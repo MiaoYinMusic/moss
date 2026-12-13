@@ -7,8 +7,9 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering::Relaxed};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, process, ptr, thread};
 
 use objc2::MainThreadOnly;
@@ -39,14 +40,21 @@ const COPY_SECONDS: u32 = 10;
 /// Runs the event loop meanwhile, as for a dialog.
 const ASK_IN_SET_STATE: u8 = b'a';
 const ASKING: f64 = 4.0;
+/// Never gets done with what it does in the background.
+const WORK_IN_SET_STATE: u8 = b'w';
+/// How long [`LOADS_LATER`] loads sounds in the background, after its start and after
+/// each new setting. It is silent meanwhile, and a new setting kills it.
+const LOADING: Duration = Duration::from_millis(400);
 
 /// The classes in this bundle, in the order of their ids.
-const CLASSES: [&CStr; 4] = [
+const CLASSES: [&CStr; 5] = [
     c"Obedient",
     c"Hangs While Loading",
     c"Dies While Loading",
     c"Refuses To Load",
+    LOADS_LATER,
 ];
+const LOADS_LATER: &CStr = c"Loads Later";
 
 /// `SIGKILL`, because a crash would leave a report and a dialog behind each time.
 fn die() -> ! {
@@ -76,6 +84,14 @@ fn ask() {
     // SAFETY: a constant.
     let mode = unsafe { kCFRunLoopDefaultMode };
     CFRunLoop::run_in_mode(mode, ASKING, false);
+}
+
+/// Keeps a processor busy.
+fn work(time: Duration) {
+    let until = Instant::now() + time;
+    while Instant::now() < until {
+        std::hint::spin_loop();
+    }
 }
 
 /// Adds a line to the file in `MOSS_TEST_LOG`, if that is set.
@@ -149,6 +165,7 @@ impl IPluginFactoryTrait for Factory {
             held: AtomicI32::new(0),
             mode: AtomicI32::new(-1),
             handler: AtomicPtr::new(ptr::null_mut()),
+            loading: Arc::default(),
         });
         let plugin = plugin.to_com_ptr::<IComponent>();
         unsafe { *object = plugin.map_or(ptr::null_mut(), ComPtr::into_raw).cast() };
@@ -162,6 +179,24 @@ struct Plugin {
     held: AtomicI32,
     mode: AtomicI32,
     handler: AtomicPtr<IComponentHandler>,
+    /// How many sounds are being loaded in the background.
+    loading: Arc<AtomicU32>,
+}
+
+impl Plugin {
+    fn load_later(&self) {
+        if self.class != LOADS_LATER {
+            return;
+        }
+        if self.loading.fetch_add(1, Relaxed) > 0 {
+            die();
+        }
+        let loading = self.loading.clone();
+        thread::spawn(move || {
+            work(LOADING);
+            loading.fetch_sub(1, Relaxed);
+        });
+    }
 }
 
 impl Class for Plugin {
@@ -174,7 +209,10 @@ impl IPluginBaseTrait for Plugin {
             Some(1) => hang(),
             Some(2) => die(),
             Some(3) => kResultFalse,
-            _ => kResultOk,
+            _ => {
+                self.load_later();
+                kResultOk
+            }
         }
     }
 
@@ -242,7 +280,9 @@ impl IComponentTrait for Plugin {
             DIE_IN_SET_STATE => die(),
             FORK_IN_SET_STATE => fork_and_die(),
             ASK_IN_SET_STATE => ask(),
+            WORK_IN_SET_STATE => _ = thread::spawn(|| work(Duration::from_secs(3600))),
             setting => {
+                self.load_later();
                 self.setting.store(setting.into(), Relaxed);
                 // SAFETY: the host withdraws the handler before releasing it.
                 if let Some(handler) = unsafe { ComRef::from_raw(self.handler.load(Relaxed)) } {
@@ -337,6 +377,12 @@ impl IAudioProcessorTrait for Plugin {
             let channel = |bus: *mut AudioBusBuffers, index: usize| {
                 *(*bus).__field0.channelBuffers32.add(index)
             };
+            if self.loading.load(Relaxed) > 0 {
+                for side in 0..2 {
+                    channel(data.outputs, side).write_bytes(0, data.numSamples as usize);
+                }
+                return kResultOk;
+            }
             for frame in 0..data.numSamples as usize {
                 let notes = self.held.load(Relaxed) as f32 * 0.125;
                 *channel(data.outputs, 0).add(frame) = *channel(data.inputs, 0).add(frame) + notes;

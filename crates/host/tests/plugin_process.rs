@@ -36,6 +36,8 @@ const OBEDIENT: usize = 0;
 const HANGS_WHILE_LOADING: usize = 1;
 const DIES_WHILE_LOADING: usize = 2;
 const REFUSES_TO_LOAD: usize = 3;
+const LOADS_LATER: usize = 4;
+const WORK_IN_SET_STATE: u8 = b'w';
 const DIE_IN_PROCESS: u8 = 0;
 const HANG_IN_PROCESS: u8 = 1;
 const STALL_IN_PROCESS: u8 = 2;
@@ -68,15 +70,24 @@ fn main() -> ExitCode {
         env::set_var("MOSS_TEST_HIDDEN_EDITOR", "1");
     }
     let scanned = moss_host::scan_bundle(&bundle, LONG).unwrap();
-    assert_eq!(scanned.len(), 4);
+    assert_eq!(scanned.len(), 5);
     let plugins = Arc::new(Plugins {
         infos: scanned,
         log,
     });
 
-    let tests: [Test; 17] = [
+    let tests: [Test; 20] = [
         ("mapped controllers and reset", controllers_and_reset),
         ("offline rendering and failure", offline_rendering),
+        ("a render waits for sounds", a_render_waits_for_sounds),
+        (
+            "settings wait until sounds are loaded",
+            settings_wait_until_sounds_are_loaded,
+        ),
+        (
+            "settings do not wait for ever",
+            settings_do_not_wait_for_ever,
+        ),
         ("sound and state go through", sound_and_state_go_through),
         ("the editor opens and closes", the_editor_opens_and_closes),
         (
@@ -367,6 +378,57 @@ fn offline_rendering(plugins: &Plugins) {
     assert_eq!(rig.process.timing().late, 1);
     assert_eq!(rig.play_until(deadline, &[]), (0.0, 0.0));
     assert_eq!(rig.process.timing().late, 2);
+}
+
+/// Settings for the plugin, which are one byte.
+fn settings_of(rig: &Rig, setting: u8) -> Vec<u8> {
+    let mut state = wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    let place = state.len() - 9;
+    state[place] = setting;
+    state
+}
+
+/// Many plugins load their sounds in the background and say nothing about it. What
+/// is rendered meanwhile would be silent.
+fn a_render_waits_for_sounds(plugins: &Plugins) {
+    let loading = PluginProcess::load_offline(&plugins.infos[LOADS_LATER], CONFIG);
+    let (process, processor) = wait_for(loading, LONG).unwrap().unwrap();
+    assert!(processor.lead_in() > Duration::ZERO);
+    let input = 0.0;
+    let mut rig = Rig {
+        process,
+        processor,
+        input,
+    };
+    let (left, _) = rig.block(Instant::now(), &[note(60, true)]);
+    assert_eq!(left, [0.125; FRAMES]);
+    let settings = settings_of(&rig, 5);
+    let loaded = wait_for(rig.process.load_state(settings), LONG).unwrap();
+    assert_eq!(loaded, Ok(()));
+    let (left, right) = rig.block(Instant::now(), &[]);
+    assert_eq!((left[0], right[1]), (0.125, 5.0));
+}
+
+fn settings_wait_until_sounds_are_loaded(plugins: &Plugins) {
+    let mut rig = plugins.load(LOADS_LATER).unwrap();
+    let settings = [3, 4, 5].map(|setting| settings_of(&rig, setting));
+    // At once, and one after the other.
+    let loaded = settings.map(|settings| rig.process.load_state(settings));
+    for loaded in loaded {
+        assert_eq!(wait_for(loaded, LONG).unwrap(), Ok(()));
+    }
+    wait_until("the sounds", || rig.hear(&[]).1 == 5.0);
+    assert_eq!(rig.process.health(), Health::Running);
+}
+
+fn settings_do_not_wait_for_ever(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    let settings = [WORK_IN_SET_STATE, 5].map(|setting| settings_of(&rig, setting));
+    for settings in settings {
+        let loaded = wait_for(rig.process.load_state(settings), LONG).unwrap();
+        assert_eq!(loaded, Ok(()));
+    }
+    assert_eq!(rig.hear(&[]).1, 5.0);
 }
 
 fn sound_and_state_go_through(plugins: &Plugins) {

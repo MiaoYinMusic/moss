@@ -1740,6 +1740,31 @@ fn a_take_is_selected_when_it_is_done(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_track_can_be_rendered_from_the_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let last = |r: &mut Rig| {
+        r.tick();
+        r.document
+            .read_with(r.cx, |w, _| w.notices.newest_first().next().cloned())
+    };
+    r.cx.dispatch_action(crate::commands::RenderTrack);
+    let notice = last(&mut r).expect("it has no instrument yet");
+    assert!(notice.is_problem && notice.text.contains("no instrument"));
+    let track = r.selected_track();
+    r.document.update(r.cx, |w, cx| {
+        let insert =
+            |session: &mut Session| session.insert_plugin(track, support::instrument(), None);
+        w.change(cx, insert).unwrap();
+    });
+    r.cx.dispatch_action(crate::commands::RenderTrack);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !last(&mut r).is_some_and(|notice| notice.text.contains("is rendered")) {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[gpui::test]
 fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestAppContext) {
     let r = Rig::new(cx);
     r.document.update(r.cx, |w, cx| {

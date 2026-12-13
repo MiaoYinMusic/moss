@@ -199,6 +199,9 @@ impl Bouncing {
                 Format::Float32 => " The file keeps the peaks, but most players cut them off.",
             };
         }
+        if peak == 0.0 {
+            report += " There is no sound in it.";
+        }
         for remark in &self.remarks {
             report += " ";
             report += remark;

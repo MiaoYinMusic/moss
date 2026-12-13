@@ -143,6 +143,17 @@ impl Timeline {
         }
     }
 
+    /// Makes the sound that people without its instrument hear, once more.
+    pub fn render_track(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            if let Some(id) = w.selection().track
+                && let Err(error) = w.session_mut().render_track(id)
+            {
+                w.complain(error.to_string(), cx);
+            }
+        });
+    }
+
     pub fn mute_track(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.document.read(cx).selection().track {
             self.mute(id, cx);

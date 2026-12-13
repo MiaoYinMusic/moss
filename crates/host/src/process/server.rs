@@ -1,12 +1,14 @@
 //! The plugin process: an app without a Dock icon that hosts one plugin.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::parent_id;
+use std::os::unix::thread::JoinHandleExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
 use std::rc::Rc;
@@ -35,6 +37,7 @@ use objc2_foundation::{
 use super::CLOSING_TIME;
 use super::protocol::{self, Reply, Request};
 use super::realtime::make_realtime;
+use super::settling::{Settling, Usage};
 use super::shared::{QUIT, SharedMemory};
 use crate::plugin::Plugin;
 use crate::window::EditorWindow;
@@ -45,6 +48,11 @@ const TICK: Duration = Duration::from_millis(10);
 
 /// How soon the audio thread notices that it should stop, at the latest.
 const STOP_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long a plugin may load in the background before it gets its settings all the
+/// same, and before a render begins. The user waits for the first one.
+const PATIENCE: Duration = Duration::from_secs(3);
+const OFFLINE_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Runs the plugin process until the app closes the connection.
 pub fn run() -> ! {
@@ -86,6 +94,13 @@ struct Server {
     socket: RefCell<UnixStream>,
     /// `None` once the app has closed the connection.
     requests: Receiver<Option<Request>>,
+    /// Those that have arrived and wait for their turn.
+    waiting: RefCell<VecDeque<Request>>,
+    /// The reply to the request before them, if it has to wait as well.
+    reply: RefCell<Option<Reply>>,
+    /// The plugin may still be loading something.
+    settling: RefCell<Option<Settling>>,
+    is_offline: Cell<bool>,
     plugin: RefCell<Option<Rc<Plugin>>>,
     audio: RefCell<Option<AudioThread>>,
     app: Retained<NSApplication>,
@@ -120,6 +135,10 @@ impl Server {
             shared,
             socket: RefCell::new(socket),
             requests,
+            waiting: RefCell::default(),
+            reply: RefCell::default(),
+            settling: RefCell::default(),
+            is_offline: Cell::default(),
             plugin: RefCell::default(),
             audio: RefCell::default(),
             app: app.clone(),
@@ -191,17 +210,73 @@ impl Server {
             self.publish(&plugin);
         }
         while let Ok(request) = self.requests.try_recv() {
+            // Nobody waits for replies any more.
             let Some(request) = request else {
                 self.shut_down();
             };
-            let reply = self.handle(request);
-            let sent = protocol::write_reply(&reply, &mut *self.socket.borrow_mut());
-            if sent.is_err() {
-                // The app has closed the connection, which comes next.
-                break;
+            self.waiting.borrow_mut().push_back(request);
+        }
+        while self.go_on() {}
+        self.busy.set(false);
+    }
+
+    /// Deals with the next request, or sends the reply to the last one. Returns
+    /// whether there may be more to do now.
+    fn go_on(&self) -> bool {
+        let is_settling = self.is_settling();
+        // What is rendered before the sounds are there would be silent.
+        if is_settling && self.reply.borrow().is_some() {
+            return false;
+        }
+        if let Some(reply) = self.reply.take() {
+            return self.send(&reply);
+        }
+        // Some plugins crash if they get settings while they load their first sound.
+        let is_early = |request: &Request| is_settling && matches!(request, Request::LoadState(_));
+        if self.waiting.borrow().front().is_none_or(is_early) {
+            return false;
+        }
+        let Some(request) = self.waiting.borrow_mut().pop_front() else {
+            return false;
+        };
+        let loads = matches!(request, Request::Load(..) | Request::LoadState(_));
+        let reply = self.handle(request);
+        if loads && reply.is_ok() {
+            let is_offline = self.is_offline.get();
+            let patience = if is_offline {
+                OFFLINE_PATIENCE
+            } else {
+                PATIENCE
+            };
+            let settling = Settling::new(patience, self.usage());
+            self.settling.replace(Some(settling));
+            if is_offline {
+                self.reply.replace(Some(reply));
+                return false;
             }
         }
-        self.busy.set(false);
+        self.send(&reply)
+    }
+
+    /// Returns `false` if the app has closed the connection, which comes next.
+    fn send(&self, reply: &Reply) -> bool {
+        protocol::write_reply(reply, &mut *self.socket.borrow_mut()).is_ok()
+    }
+
+    /// Whether the plugin still seems to load something.
+    fn is_settling(&self) -> bool {
+        let mut settling = self.settling.borrow_mut();
+        if let Some(current) = &mut *settling
+            && current.is_over(|| self.usage())
+        {
+            *settling = None;
+        }
+        settling.is_some()
+    }
+
+    fn usage(&self) -> Usage {
+        let audio = self.audio.borrow();
+        Usage::now(audio.as_ref().map(|audio| audio.thread.as_pthread_t()))
     }
 
     /// Plugins open windows of their own, such as a licence dialog while loading.
@@ -259,6 +334,7 @@ impl Server {
                 self.plugin.replace(Some(Rc::new(plugin)));
                 let audio = AudioThread::start(self.shared, processor, config, offline);
                 self.audio.replace(Some(audio));
+                self.is_offline.set(offline);
                 return Ok(Vec::new());
             }
             request => request,

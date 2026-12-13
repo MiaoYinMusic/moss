@@ -125,6 +125,11 @@ impl Drop for Lent {
 
 /// Passes on everything, also what has a default.
 impl AudioProcessor for Lent {
+    fn lead_in(&self) -> Duration {
+        let processor = self.processor.as_ref();
+        processor.map_or(Duration::ZERO, |processor| processor.lead_in())
+    }
+
     fn begin_callback(&mut self, frames: usize) {
         if let Some(processor) = &mut self.processor {
             processor.begin_callback(frames);

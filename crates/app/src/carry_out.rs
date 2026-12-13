@@ -232,6 +232,7 @@ impl Shell {
             t.duplicate_track(cx);
         }))
         .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
+        .on_action(in_timeline::<RenderTrack>(cx, |t, cx| t.render_track(cx)))
         .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
             t.step_track(-1, cx);
         }))

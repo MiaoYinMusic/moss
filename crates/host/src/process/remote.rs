@@ -13,6 +13,10 @@ use moss_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 use super::client::Link;
 use crate::midi::{CONTROLLERS, controller};
 
+/// Twice what the slowest plugin needs that is known so far. BA-1 plays no notes
+/// until it has heard 85 ms, and its timer has run after that.
+const LEAD_IN: Duration = Duration::from_millis(500);
+
 pub struct RemoteProcessor {
     /// Keeps the plugin alive for as long as the engine uses it.
     link: Arc<Link>,
@@ -36,6 +40,10 @@ impl RemoteProcessor {
 }
 
 impl AudioProcessor for RemoteProcessor {
+    fn lead_in(&self) -> Duration {
+        self.offline_timeout.map_or(Duration::ZERO, |_| LEAD_IN)
+    }
+
     fn reset(&mut self) {
         self.missed.reset();
     }

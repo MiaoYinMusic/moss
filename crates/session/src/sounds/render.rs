@@ -23,6 +23,9 @@ use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 /// A track is rendered once nobody has changed it for this long.
 const REST: Duration = Duration::from_secs(1);
 
+/// Nobody hears what stays below: -80 dB.
+const INAUDIBLE: f32 = 1e-4;
+
 type RecipeHash = [u8; 32];
 
 #[derive(Default)]
@@ -38,6 +41,8 @@ pub(super) struct Renders {
     asked: BTreeMap<TrackId, Asked>,
     /// How often these recipes did not work out.
     failures: HashMap<RecipeHash, u32>,
+    /// Tracks whose plug-ins have rendered silence, as the user knows.
+    silent: BTreeSet<TrackId>,
     /// Settings of others that are needed and not here yet.
     missing: BTreeMap<FileHash, RecipeHash>,
     is_shared: bool,
@@ -66,6 +71,7 @@ struct Render {
     bpm: Bpm,
     ensemble: Ensemble,
     step: Step,
+    has_notes: bool,
 }
 
 enum Step {
@@ -79,6 +85,7 @@ struct Written {
     file: FileHash,
     frames: u64,
     gain: f64,
+    is_silent: bool,
 }
 
 impl Renders {
@@ -261,6 +268,7 @@ impl Renders {
             }
             Err(Problem::Failed(why)) => return self.fail(render.work, &why, core),
         };
+        self.mention_silence(&render, &written, core);
         let job = render.work.job;
         let version = NewVersion {
             source: job.source,
@@ -285,6 +293,27 @@ impl Renders {
         }
     }
 
+    /// The others would hear nothing, and the owner, whose plug-in plays live, would
+    /// not notice. That is said once for each track.
+    fn mention_silence(&mut self, render: &Render, written: &Written, core: &mut Core) {
+        let track = render.work.job.sound_from;
+        if !written.is_silent {
+            self.silent.remove(&track);
+            return;
+        }
+        let is_asked = self.is_asked(&render.work);
+        if render.has_notes && (self.silent.insert(track) || is_asked) {
+            let project = core.editor.project();
+            let name = project.track(track).map_or("", |track| &track.name);
+            let notice = format!(
+                "The plug-ins on “{name}” made no sound when its notes were rendered, so others \
+                 hear nothing there. Check the instrument, and then choose Track > Render Track \
+                 for Others."
+            );
+            core.notice(notice);
+        }
+    }
+
     /// What the user has asked for does not come.
     fn give_up(&mut self, tracks: &BTreeSet<TrackId>) {
         for (track, asked) in &mut self.asked {
@@ -304,7 +333,7 @@ impl Renders {
         let name = &work.name;
         core.notice(format!(
             "“{name}” could not be rendered, so others do not hear its newest sound. {why} \
-             Render its track to try again."
+             Choose Track > Render Track for Others to try again."
         ));
     }
 
@@ -433,6 +462,7 @@ impl Render {
         let parts: Option<_> = slots.enumerate().map(part).collect();
         Some(Self {
             bpm: plan.bpm,
+            has_notes: plan.tracks.iter().any(|track| !track.notes.is_empty()),
             ensemble: Ensemble::new(parts?),
             step: Step::Preparing(plan),
             work,
@@ -549,6 +579,7 @@ fn keep(mut samples: Vec<f32>, store: &Store, signals: &Signals) -> Result<Writt
         file: file_hash(store.put_file(file.path())?),
         frames: samples.len() as u64 / 2,
         gain: f64::from(gain),
+        is_silent: peak < INAUDIBLE,
     })
 }
 

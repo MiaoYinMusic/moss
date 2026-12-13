@@ -92,7 +92,9 @@ impl Project {
         let music = postcard::to_stdvec(&ingredients).ok()?;
         let hash = |tempo: Option<f64>| {
             let mut hash = Sha256::new();
-            hash.update(b"moss recipe 1\0");
+            // Another number if renders become better, and everything is rendered again.
+            // Number 1 did not wait for the sounds of a plug-in, and could be silent.
+            hash.update(b"moss recipe 2\0");
             hash.update(&music);
             hash.update(tempo.map_or([0; 8], |bpm| bpm.to_bits().to_le_bytes()));
             hash.finalize().into()

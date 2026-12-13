@@ -475,6 +475,7 @@ impl PluginHost for StrangeHost {
                 let processor = match &*name {
                     "+1" => arithmetic(1.0, 0.125),
                     "x2" => arithmetic(2.0, 0.0),
+                    "x0" => arithmetic(0.0, 0.0),
                     _ => processor,
                 };
                 (plugin, processor)
@@ -845,6 +846,7 @@ fn the_bounce_says_what_is_wrong_with_it() {
     assert_eq!(peak(&silent), 0.0);
     let notice = rig.notices().pop().unwrap();
     assert!(notice.contains("Verse"), "{notice}");
+    assert!(notice.contains("no sound in it"), "{notice}");
 }
 
 // ---- renders --------------------------------------------------------------------
@@ -949,6 +951,37 @@ fn a_render_that_did_not_keep_up_is_thrown_away() {
     host.is_late.set(false);
     render(&mut rig, track);
     assert_eq!(rig.project().versions_of(source).count(), 1);
+}
+
+#[test]
+fn a_silent_render_is_mentioned_once() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, clip) = song(&mut rig);
+    let muffler = rig.insert_plugin(track, arithmetic(12, "x0"), None);
+    let muffler = muffler.unwrap();
+    rig.until("it is ready", |session| is_ready(session, muffler));
+    let told = |rig: &Rig| {
+        let notices = rig.notices();
+        let is_about_it = |notice: &&String| notice.contains("“Keys” made no sound");
+        notices.iter().filter(is_about_it).count()
+    };
+    render(&mut rig, track);
+    assert_eq!(told(&rig), 1, "{:?}", rig.notices());
+    // The others have what there is, and an empty region is silent with good reason.
+    let source = rig.project().clip(clip).unwrap().source;
+    assert_eq!(rig.project().versions_of(source).count(), 1);
+    let notes: Vec<_> = rig.project().notes(source).iter().map(|n| n.id).collect();
+    rig.edit(|editor| editor.delete_notes(source, &notes))
+        .unwrap();
+    render(&mut rig, track);
+    assert_eq!(rig.project().versions_of(source).count(), 2);
+    assert_eq!(told(&rig), 1);
+    // Who asks gets an answer each time.
+    rig.edit(|editor| editor.add_notes(source, &[note(0, BEAT, 60)]))
+        .unwrap();
+    render(&mut rig, track);
+    assert_eq!(told(&rig), 2);
 }
 
 #[test]

@@ -24,6 +24,7 @@ mod protocol;
 mod realtime;
 mod remote;
 mod server;
+mod settling;
 mod shared;
 
 use std::time::Duration;

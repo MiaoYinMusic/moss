@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_model::{MAX_TIME, Ticks};
@@ -65,6 +66,9 @@ pub fn render_offline(
     let length = (range.end - range.start).max(0) as f64 * per_tick;
     let length = length.round() as usize;
 
+    let lead_in = processors.iter().map(|(.., processor)| processor.lead_in());
+    let lead_in = lead_in.max().unwrap_or_default();
+
     // One for each, and three for the transport.
     let messages = keys.len() + processors.len() + 3;
     let (mut to_audio, inbox) = RingBuffer::new(messages);
@@ -75,7 +79,7 @@ pub fn render_offline(
     });
     let inserts = (processors.into_iter())
         .map(|(track, slot, processor)| Message::Insert(track, slot, Some(processor)));
-    let start = [Message::Seek(range.start), Message::Play];
+    let start = [Message::Seek(range.start)];
     for message in tracks.chain(inserts).chain(start) {
         // There is room for all of them.
         let _ = to_audio.push(message);
@@ -86,7 +90,10 @@ pub fn render_offline(
         playhead: Playhead::default(),
         samples: Vec::with_capacity(2 * (length + sample_rate as usize)),
         sample_rate,
+        lead_in: 0,
     };
+    job.lead_in(lead_in);
+    let _ = to_audio.push(Message::Play);
 
     // The first block tells the latency. The sound is that much later.
     let mut is_cancelled = false;
@@ -123,15 +130,31 @@ struct Job {
     playhead: Playhead,
     samples: Vec<f32>,
     sample_rate: f64,
+    /// The frames before the first one in `samples`.
+    lead_in: usize,
 }
 
 impl Job {
+    /// Lets the processors run for so long while the transport stands still.
+    fn lead_in(&mut self, time: Duration) {
+        let began = Instant::now();
+        let frames = (time.as_secs_f64() * self.sample_rate).ceil() as usize;
+        while self.lead_in < frames {
+            self.render(MAX_BLOCK);
+            self.samples.clear();
+            self.lead_in += MAX_BLOCK;
+            let played = Duration::from_secs_f64(self.lead_in as f64 / self.sample_rate);
+            thread::sleep(played.saturating_sub(began.elapsed()));
+        }
+    }
+
     /// Appends up to [`MAX_BLOCK`] frames, and returns the last one that is not
     /// silent.
     fn render(&mut self, frames: usize) -> Option<usize> {
         let start = self.samples.len();
         self.samples.resize(start + 2 * frames, 0.0);
-        let now = (start as f64 / 2.0 / self.sample_rate * 1e9) as u64;
+        let frame = self.lead_in + start / 2;
+        let now = (frame as f64 / self.sample_rate * 1e9) as u64;
         let timing = Timing {
             now,
             heard_at: now,
@@ -284,6 +307,53 @@ mod tests {
     /// Frames per beat of [`song`].
     fn beat(rate: f64) -> f64 {
         Plan::default().bpm.samples_per_tick(rate) * BEAT as f64
+    }
+
+    /// Some plugins wake up with a timer, some time after the first blocks.
+    #[test]
+    fn a_processor_gets_the_time_to_wake_up() {
+        /// Asleep until it has heard something and 50 ms have passed since.
+        struct Sleeper {
+            since: Option<Instant>,
+            synth: TestSynth,
+        }
+        impl AudioProcessor for Sleeper {
+            fn lead_in(&self) -> Duration {
+                Duration::from_millis(60)
+            }
+
+            fn process(
+                &mut self,
+                transport: &Transport,
+                notes: &[NoteEvent],
+                deadline: Instant,
+                left: &mut [f32],
+                right: &mut [f32],
+            ) {
+                let since = *self.since.get_or_insert_with(Instant::now);
+                if since.elapsed() < Duration::from_millis(50) {
+                    // Must not be in the file.
+                    left.fill(0.5);
+                    return;
+                }
+                (self.synth).process(transport, notes, deadline, left, right);
+            }
+        }
+
+        let range = 2 * BEAT..3 * BEAT;
+        let render = |processor| {
+            let processors = vec![(2, 0, processor)];
+            render_offline(&song(), processors, range.clone(), RATE, go_on)
+        };
+        let synth = || TestSynth::new(RATE);
+        let expected = render(Box::new(synth()));
+        let rendered = render(Box::new(Sleeper {
+            since: None,
+            synth: synth(),
+        }));
+        assert!(expected.samples.iter().any(|sample| *sample != 0.0));
+        assert!(rendered.samples == expected.samples);
+        assert_eq!(rendered.tail_start, expected.tail_start);
     }
 
     #[test]

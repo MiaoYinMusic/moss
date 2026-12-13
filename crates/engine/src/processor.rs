@@ -1,6 +1,6 @@
 //! The contract between the engine and whatever hosts a plugin.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Longest block ever passed to [`AudioProcessor::process`], in frames.
 pub const MAX_BLOCK: usize = 512;
@@ -27,6 +27,13 @@ pub const MAX_LATENCY: usize = (1 << 16) - MAX_BLOCK;
 /// and [`finish`](Self::finish), so that the processors of all tracks work at
 /// the same time.
 pub trait AudioProcessor: Send {
+    /// How long it has to run before an offline render, hearing nothing, and no
+    /// faster than it would play. Plugins get ready on threads and with timers of
+    /// their own, which a render would be far ahead of.
+    fn lead_in(&self) -> Duration {
+        Duration::ZERO
+    }
+
     /// Called on the audio thread before a callback is split into blocks.
     fn begin_callback(&mut self, _frames: usize) {}
 
