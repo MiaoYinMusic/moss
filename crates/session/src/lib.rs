@@ -1,0 +1,61 @@
+//! An open project without its window: everything that happens between what
+//! people see and the crates that do one thing each.
+//!
+//! ```text
+//!                      ┌──────────────── Session ────────────────┐
+//!  window ── edit ───► │ Editor ──► Planner ──► Engine           │ ──► ears
+//!         ◄─ project ─ │   ▲  ▲        ▲                         │
+//!                      │   │  └── sounds: files, plugins, renders │
+//!                      │   ├───── recording: keys, microphone      │
+//!                      │   └───── sharing: server, people, room    │
+//!                      └──────────────────────────────────────────┘
+//! ```
+//!
+//! [`Session`] lives on the main thread and never blocks it. What takes time
+//! happens on threads of its own, and [`Session::tick`], called about 100 times a
+//! second, collects the results and says what is different now.
+//!
+//! The three parts do not know each other. Each gets the [`Core`](state::Core),
+//! which has what they share, and `session.rs` carries between them what one has
+//! for another.
+
+mod error;
+mod plan;
+mod profile;
+mod recording;
+mod session;
+mod sharing;
+mod sounds;
+mod state;
+mod transport;
+
+pub use error::SessionError;
+pub use plan::RegionSound;
+pub use profile::Profile;
+pub use recording::{InterruptedRecording, Keyboards, LiveEvent, RecordingPreview};
+pub use session::Session;
+pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
+pub use sounds::{
+    BounceRange, FileState, LoadedPlugin, PluginHost, Reply, SlotState, SlotStatus, SystemPlugins,
+};
+pub use state::{Changed, Job, JobKind, Output, Preferences, Setup, TrackState};
+pub use transport::Transport;
+
+// What the window needs from the crates below, so that it can name it.
+pub use moss_engine::{
+    DeviceInfo, Meters, OfflineInput, OutputInfo, input_devices, output_devices,
+};
+pub use moss_host::{AudioConfig, Health, KeyPress, PluginError, PluginInfo};
+pub use moss_media::{Format, Peaks};
+pub use moss_midi::{InputId, InputInfo, MidiEvent};
+
+/// The rate at which everything is played, rendered and bounced: that of the
+/// project. The device may have another one.
+pub const SAMPLE_RATE: f64 = moss_model::SAMPLE_RATE;
+
+// So that unit tests can use the same fakes as the tests of the whole crate.
+#[cfg(test)]
+extern crate self as moss_session;
+#[cfg(test)]
+#[path = "../tests/support.rs"]
+mod support;
