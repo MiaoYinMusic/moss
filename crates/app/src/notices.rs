@@ -10,6 +10,8 @@ use gpui::SharedString;
 const PROBLEM_SHOWN_FOR: Duration = Duration::from_secs(9);
 /// Good news is short, and lies over the tracks.
 const NEWS_SHOWN_FOR: Duration = Duration::from_secs(4);
+/// What the session says may be news or a problem, but problems need more words.
+const READING_A_LETTER: Duration = Duration::from_millis(60);
 const KEPT: usize = 200;
 
 #[derive(Clone, Debug)]
@@ -46,7 +48,8 @@ impl Notices {
             true => PROBLEM_SHOWN_FOR,
             false => NEWS_SHOWN_FOR,
         };
-        self.until = Some(Instant::now() + shown_for);
+        let reading = READING_A_LETTER * text.chars().count() as u32;
+        self.until = Some(Instant::now() + shown_for.max(reading));
         let notice = Notice {
             text,
             is_problem,
@@ -112,6 +115,17 @@ mod tests {
         assert_eq!(notices.unread(), 2);
         notices.read();
         assert_eq!(notices.unread(), 0);
+    }
+
+    #[test]
+    fn a_long_notice_stays_long_enough_to_read_it() {
+        let mut notices = Notices::default();
+        let mut shown_for = |text: String| {
+            notices.tell(text);
+            notices.until.unwrap() - Instant::now()
+        };
+        assert!(shown_for("Jo has joined.".into()) <= NEWS_SHOWN_FOR);
+        assert!(shown_for("a".repeat(160)) > Duration::from_secs(9));
     }
 
     #[test]

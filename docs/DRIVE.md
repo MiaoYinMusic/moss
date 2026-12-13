@@ -13,7 +13,7 @@ scripts/drive.sh target/a a.txt --demo
 
 也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。直接运行时配置文件夹在临时目录，可用 `--profile` 或 `MOSS_DRIVE_SETTINGS` 指定。新工程的默认位置是配置文件夹里的 `Projects/`，不会碰 `~/Music`。默认看不到任何插件，要用的插件文件夹写在 `MOSS_DRIVE_PLUGINS` 里，多个用冒号隔开。两种方式都用 GPUI 分发输入、绘制截图，无需辅助功能或录屏权限。
 
-脚本里的 Moss 从不打开麦克风。录音录到的是静音，`microphone 440` 之后是 440 Hz 的正弦波，`microphone 0` 恢复静音。隐藏时插件窗口也不出现，只在 `state` 里记为 `window open`。
+脚本里的 Moss 从不打开麦克风。录音录到的是静音，`microphone 440` 之后是 440 Hz 的正弦波，`microphone 0` 恢复静音，`microphone off` 则完全没有信号，如同设备没有开。隐藏时插件窗口也不出现，只在 `state` 里记为 `window open`。
 
 ## 示例
 

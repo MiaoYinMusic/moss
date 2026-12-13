@@ -98,10 +98,10 @@ pub fn panel_answer(cx: &App) -> Option<Task<String>> {
 }
 
 /// What a script records instead of somebody in the room: a tone, or silence.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Microphone {
-    /// In Hz. 0 is silence.
-    pitch: Rc<Cell<f32>>,
+    /// In Hz. 0 is silence, and without a pitch nothing is delivered at all.
+    pitch: Rc<Cell<Option<f32>>>,
     /// Goes to the project that was opened last.
     feed: Rc<RefCell<Option<OfflineInput>>>,
 }
@@ -126,18 +126,21 @@ async fn feed(microphone: Microphone, cx: &AsyncApp) {
         pause(Duration::from_millis(5), cx).await;
         let due = (start.elapsed().as_secs_f64() * RATE) as usize;
         while delivered + FRAMES <= due {
-            let step = microphone.pitch.get() / RATE as f32;
+            let nanos = (delivered as f64 / RATE * 1e9) as u64;
+            delivered += FRAMES;
+            let Some(pitch) = microphone.pitch.get() else {
+                continue;
+            };
+            let step = pitch / RATE as f32;
             let samples: Vec<f32> = (0..FRAMES)
                 .map(|_| {
                     phase = (phase + step).fract();
                     (phase * std::f32::consts::TAU).sin() * if step > 0.0 { 0.25 } else { 0.0 }
                 })
                 .collect();
-            let nanos = (delivered as f64 / RATE * 1e9) as u64;
             if let Some(input) = &mut *microphone.feed.borrow_mut() {
                 input.feed(&samples, clock + host_time_from_nanos(nanos));
             }
-            delivered += FRAMES;
         }
     }
 }
@@ -260,7 +263,10 @@ fn open(script: Script, args: Args, parts: Parts, notice: Option<String>, cx: &m
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
-    let microphone = Microphone::default();
+    let microphone = Microphone {
+        pitch: Rc::new(Cell::new(Some(0.0))),
+        feed: Rc::default(),
+    };
     cx.set_global(microphone.clone());
     cx.spawn(async move |cx| feed(microphone, cx).await)
         .detach();
@@ -314,7 +320,7 @@ enum Action<'a> {
     Idle,
     Save(&'a str, &'a str),
     Choose(&'a str),
-    Microphone(f32),
+    Microphone(Option<f32>),
     Size(Position),
     Quit,
 }
@@ -445,7 +451,10 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
         }
         "pinch" => Action::Pinch(target(&mut line)?, number(word(&mut line)?)?.into()),
         "size" => Action::Size(pair(word(&mut line)?)?),
-        "microphone" => Action::Microphone(word(&mut line)?.parse()?),
+        "microphone" => Action::Microphone(match word(&mut line)? {
+            "off" => None,
+            pitch => Some(pitch.parse()?),
+        }),
         "wait" => Action::Wait(seconds(word(&mut line)?)?),
         "wait-for" | "wait-gone" => {
             let text = quoted(&mut line)?;
