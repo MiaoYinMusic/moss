@@ -91,9 +91,13 @@ impl Viewport {
     /// Makes tracks higher by `factor`, keeping what is at `y` in place unless
     /// that would scroll past the first or last track.
     pub fn zoom_tracks_at(&mut self, y: f32, factor: f32, extent: Extent) {
+        self.zoom_rows_at(y, factor, extent, TRACK_HEIGHT);
+    }
+
+    /// Piano keys use the same geometry but can be much shorter than tracks.
+    pub fn zoom_rows_at(&mut self, y: f32, factor: f32, extent: Extent, heights: Range<f32>) {
         let anchor = (y + self.top) / self.track_height;
-        self.track_height =
-            (self.track_height * factor).clamp(TRACK_HEIGHT.start, TRACK_HEIGHT.end);
+        self.track_height = (self.track_height * factor).clamp(heights.start, heights.end);
         self.top = anchor * self.track_height - y;
         self.clamp(extent);
     }

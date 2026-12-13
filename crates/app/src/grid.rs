@@ -64,6 +64,25 @@ impl Grid {
         TICKS_PER_WHOLE / Ticks::from(self.division)
     }
 
+    /// Nudging and quantizing need a single interval even when Smart shows
+    /// both beats and divisions that don't coincide.
+    pub fn step(&self, signature: TimeSignature, ticks_per_px: f64) -> Ticks {
+        let beat = signature.beat_length();
+        let division = self.division_length();
+        match self.snap {
+            Snap::Bar => signature.bar_length(),
+            Snap::Beat => beat,
+            Snap::Division => division,
+            Snap::Smart => [beat, division]
+                .into_iter()
+                .filter(|step| is_visible(*step, ticks_per_px))
+                .min()
+                .unwrap_or_else(|| {
+                    signature.bar_length() * bars_between(signature, MIN_LINE_PX, ticks_per_px)
+                }),
+        }
+    }
+
     /// The point to which `tick` snaps, at this zoom.
     ///
     /// While dragging, Control gives divisions, or parts of them as far as they

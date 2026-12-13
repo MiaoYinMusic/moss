@@ -17,6 +17,7 @@ pub mod musical_typing;
 mod offscreen;
 mod peaks;
 pub mod people_panel;
+pub mod piano_roll;
 mod plugin_panel;
 mod rack;
 mod ruler;
