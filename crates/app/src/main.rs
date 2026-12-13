@@ -91,10 +91,10 @@ fn main() -> ExitCode {
             }
         };
     }
-    let project = moss_model::demo::project(args.clips, DEMO_SEED);
+    let editor = moss_model::demo::editor(args.clips, DEMO_SEED);
     #[cfg(feature = "offscreen")]
     if args.bench_offscreen {
-        return match offscreen::run(Document::new(project)) {
+        return match offscreen::run(Document::new(editor)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
@@ -108,14 +108,14 @@ fn main() -> ExitCode {
         muted: args.mute,
         ..EngineOptions::default()
     };
-    let engine = Engine::start(plan::of_project(&project), options);
+    let engine = Engine::start(plan::of_project(editor.project()), options);
     match engine.problem() {
         Some(problem) => eprintln!("running without audio: {problem}"),
         None => println!("audio: {}", engine.output()),
     }
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| open(args, Document::new(project), Some(engine), cx));
+        .run(move |cx| open(args, Document::new(editor), Some(engine), cx));
     ExitCode::SUCCESS
 }
 

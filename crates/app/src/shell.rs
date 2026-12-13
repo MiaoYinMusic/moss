@@ -9,7 +9,6 @@ use gpui::{
     prelude::*,
 };
 use moss_engine::{Meters, OutputInfo};
-use moss_model::Command;
 
 use crate::commands::{
     DeleteSelection, Forward, GoToBeginning, GoToEndOfLastRegion, GoToPosition, PlayFromSelection,
@@ -18,7 +17,7 @@ use crate::commands::{
     ZoomVerticalIn, ZoomVerticalOut, plain_command,
 };
 use crate::control_bar::{Display, NumberDrag};
-use crate::document::Document;
+use crate::document::{Command, Document};
 use crate::entry::{Entry, Subject};
 use crate::menus::Popup;
 use crate::plugin_panel::PluginPanel;

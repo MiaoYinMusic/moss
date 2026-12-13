@@ -1,0 +1,139 @@
+use crate::value::{Birth, VersionBirth};
+use crate::{
+    Bpm, ChangeKind, EditError, Editor, Field, FileHash, MAX_TIME, ObjectId, Recipe, SlotId,
+    SourceId, Ticks, TimeSignature, Value, VersionId,
+};
+
+/// A finished render. [`RenderJob`](crate::RenderJob) has most of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewVersion {
+    pub source: SourceId,
+    /// The plug-ins that made it, in order.
+    pub slots: Vec<SlotId>,
+    /// Of the moment when the render began, not of when it ended.
+    pub recipe: Recipe,
+    pub file: FileHash,
+    /// What the samples must be multiplied by, 1 if the file was not turned
+    /// down.
+    pub gain: f64,
+    pub bpm: Bpm,
+    /// The frame that lies on beat zero of the source.
+    pub beat_zero: i64,
+    pub frames: u64,
+    /// Of the source.
+    pub length: Ticks,
+}
+
+impl Editor {
+    pub fn rename_project(&mut self, name: &str) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Rename Project", |editor| {
+            editor.put(ObjectId::PROJECT, Field::NAME, name);
+            Ok(())
+        })
+    }
+
+    pub fn set_bpm(&mut self, bpm: Bpm) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Change Tempo", |editor| {
+            if editor.project.bpm() != bpm {
+                editor.put(ObjectId::PROJECT, Field::BPM, bpm.get());
+            }
+            Ok(())
+        })
+    }
+
+    /// Makes a time signature start at `start`, replacing the one that starts
+    /// there, or removes it. The one at zero can be replaced but not removed.
+    pub fn set_signature(
+        &mut self,
+        start: Ticks,
+        signature: Option<TimeSignature>,
+    ) -> Result<(), EditError> {
+        let label = match signature {
+            Some(_) => "Change Time Signature",
+            None => "Delete Time Signature",
+        };
+        self.edit(ChangeKind::Edit, label, |editor| {
+            editor.put_signature(start, signature)
+        })
+    }
+
+    /// Moves the time signature that starts at `from`, as one gesture.
+    pub fn move_signature(&mut self, from: Ticks, to: Ticks) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Move Time Signature", |editor| {
+            let Some(signature) = editor.project.bars().signature_at(from) else {
+                return Err(EditError::Impossible(
+                    "this time signature has been deleted",
+                ));
+            };
+            editor.put_signature(from, None)?;
+            editor.settle();
+            editor.put_signature(to, Some(signature))
+        })
+    }
+
+    fn put_signature(
+        &mut self,
+        start: Ticks,
+        signature: Option<TimeSignature>,
+    ) -> Result<(), EditError> {
+        if start == 0 && signature.is_none() {
+            return Err(EditError::Impossible(
+                "a project always starts with a time signature; change it instead",
+            ));
+        }
+        if !(0..=MAX_TIME).contains(&start) {
+            return Err(EditError::OutOfRange(
+                "a time signature cannot start outside of the project",
+            ));
+        }
+        if self.project.bars().signature_at(start) != signature {
+            let value = signature.map_or(Value::Unset, |s| Value::Signature(s.beats(), s.unit()));
+            self.put(ObjectId::signature_at(start), Field::SIGNATURE, value);
+        }
+        Ok(())
+    }
+
+    /// Tells everybody that this computer has rendered a source. Not an edit of
+    /// a person, so undo leaves it alone.
+    pub fn publish_version(&mut self, version: NewVersion) -> Result<VersionId, EditError> {
+        let name = self.source_name(version.source);
+        let label = format!("Render {name}");
+        self.edit(ChangeKind::Automatic, &label, |editor| {
+            editor.find_source(version.source)?;
+            let id = VersionId(editor.new_id());
+            let birth = Birth::Version(Box::new(VersionBirth {
+                source: version.source,
+                slots: version.slots,
+                recipe: version.recipe.full,
+                music: version.recipe.without_tempo,
+                file: version.file,
+                gain: version.gain,
+                bpm: version.bpm.get(),
+                beat_zero: version.beat_zero,
+                frames: version.frames,
+                length: version.length,
+            }));
+            editor.put(id, Field::BIRTH, birth);
+            Ok(id)
+        })
+    }
+
+    /// The name of a clip that shows it.
+    fn source_name(&self, source: SourceId) -> String {
+        let mut clips = self.project.clips().filter(|clip| clip.source == source);
+        match clips.find(|clip| !clip.name.is_empty()) {
+            Some(clip) => format!("“{}”", clip.name),
+            None => "Region".to_owned(),
+        }
+    }
+
+    pub fn rename_version(&mut self, version: VersionId, name: &str) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Rename Version", |editor| {
+            if editor.project.version(version).is_none() {
+                return Err(EditError::Impossible("there is no such version"));
+            }
+            editor.put(version, Field::NAME, name);
+            Ok(())
+        })
+    }
+}

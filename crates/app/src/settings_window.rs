@@ -1220,12 +1220,12 @@ mod tests {
             timeline::Timeline,
         };
         setup(cx);
-        let project = moss_model::demo::project(4, 7);
+        let editor = moss_model::demo::editor(4, 7);
         let rack = Rack::new(Some(moss_engine::Engine::offline(
-            crate::plan::of_project(&project),
+            crate::plan::of_project(editor.project()),
             48_000.0,
         )));
-        let document = cx.new(|_| Document::new(project));
+        let document = cx.new(|_| Document::new(editor));
         let timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), None, cx));
         let panel = cx.new(|cx| PluginPanel::new(rack.clone(), vec![], cx));
         let (shell, cx) = cx.add_window_view(|window, cx| {

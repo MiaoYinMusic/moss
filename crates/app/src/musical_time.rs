@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use moss_model::{Bars, Bpm, MAX_TIME, TICKS_PER_QUARTER, Ticks, TimeSignature};
+use moss_model::{
+    Bars, Bpm, MAX_TIME, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TimeSignature,
+};
 
 /// Bar, beat, division and tick, all counted from one, as Logic Pro shows them.
 /// A division that does not fit into the beat is cut short by the next beat.
@@ -26,7 +28,7 @@ impl Position {
             bar: bar.index + 1,
             beat: in_bar / beat + 1,
             division: in_beat / division + 1,
-            tick: in_beat % division + 1,
+            tick: in_beat % division / TICKS_PER_SHOWN_TICK + 1,
         }
     }
 
@@ -35,8 +37,7 @@ impl Position {
         bar.start
             + (self.beat - 1) * bar.signature.beat_length()
             + (self.division - 1) * division
-            + self.tick
-            - 1
+            + (self.tick - 1) * TICKS_PER_SHOWN_TICK
     }
 }
 
@@ -137,11 +138,12 @@ mod tests {
     use super::*;
 
     const SIXTEENTH: Ticks = TICKS_PER_QUARTER / 4;
+    const T: Ticks = TICKS_PER_SHOWN_TICK;
 
     /// Two bars of 4/4, then 7/8.
     fn bars() -> Bars {
         let mut bars = Bars::default();
-        bars.set(7_680, TimeSignature::new(7, 8));
+        bars.set(7_680 * T, TimeSignature::new(7, 8));
         bars
     }
 
@@ -150,16 +152,16 @@ mod tests {
         let text = |tick| Position::of(tick, &bars(), SIXTEENTH).to_string();
         assert_eq!(text(0), "1 1 1 1");
         assert_eq!(text(-5), "1 1 1 1");
-        assert_eq!(text(3_840 + 2 * 960 + 250), "2 3 2 11");
+        assert_eq!(text((3_840 + 2 * 960 + 250) * T), "2 3 2 11");
         // An eighth note has two sixteenths.
-        assert_eq!(text(7_680 + 6 * 480 + 240), "3 7 2 1");
-        assert_eq!(text(7_680 + 7 * 480), "4 1 1 1");
+        assert_eq!(text((7_680 + 6 * 480 + 240) * T), "3 7 2 1");
+        assert_eq!(text((7_680 + 7 * 480) * T), "4 1 1 1");
     }
 
     #[test]
     fn positions_survive_a_round_trip() {
-        for division in [SIXTEENTH, 320, 20, 960] {
-            for tick in (0..20_000).step_by(7) {
+        for division in [SIXTEENTH, 320 * T, 20 * T, 960 * T] {
+            for tick in (0..20_000).step_by(7).map(|tick| tick * T) {
                 let position = Position::of(tick, &bars(), division);
                 assert_eq!(position.to_ticks(&bars(), division), tick);
             }
@@ -169,13 +171,13 @@ mod tests {
     #[test]
     fn reads_typed_positions_and_times() {
         let parse = |text| parse_position(text, &bars(), SIXTEENTH, Bpm::default());
-        assert_eq!(parse("2"), Some(3_840));
-        assert_eq!(parse("3 2"), Some(7_680 + 480));
-        assert_eq!(parse(" 2.3.2.11 "), Some(3_840 + 2 * 960 + 250));
-        assert_eq!(parse("2。3，2"), Some(3_840 + 2 * 960 + 240));
+        assert_eq!(parse("2"), Some(3_840 * T));
+        assert_eq!(parse("3 2"), Some((7_680 + 480) * T));
+        assert_eq!(parse(" 2.3.2.11 "), Some((3_840 + 2 * 960 + 250) * T));
+        assert_eq!(parse("2。3，2"), Some((3_840 + 2 * 960 + 240) * T));
         // One second is two quarters.
-        assert_eq!(parse("0:01.5"), Some(2_880));
-        assert_eq!(parse("1：00：00"), Some(3_600 * 1_920));
+        assert_eq!(parse("0:01.5"), Some(2_880 * T));
+        assert_eq!(parse("1：00：00"), Some(3_600 * 1_920 * T));
         assert_eq!(parse("99999999"), Some(MAX_TIME));
         assert_eq!(parse("99999999:00:00"), Some(MAX_TIME));
         for wrong in [
@@ -212,6 +214,9 @@ mod tests {
     fn times_have_milliseconds() {
         let bpm = Bpm::default();
         assert_eq!(time_text(0.0, bpm), "0:00:00.000");
-        assert_eq!(time_text(1_920.0 * 3_725.5, bpm), "1:02:05.500");
+        assert_eq!(
+            time_text(2.0 * 3_725.5 * TICKS_PER_QUARTER as f64, bpm),
+            "1:02:05.500"
+        );
     }
 }

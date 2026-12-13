@@ -10,12 +10,12 @@ use gpui::{
 };
 use moss_engine::Engine;
 use moss_model::{
-    ClipId, Command, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks, TimeSignature, TrackId,
-    demo,
+    ClipId, ClipTarget, Project, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
+    TimeSignature, TrackId, demo,
 };
 
 use crate::commands::{ToggleBrowser, bind_keys};
-use crate::document::Document;
+use crate::document::{Command, Document};
 use crate::entry::Subject;
 use crate::grid::Snap;
 use crate::menus::Popup;
@@ -35,12 +35,12 @@ struct Rig<'a> {
 impl<'a> Rig<'a> {
     fn new(cx: &'a mut TestAppContext) -> Self {
         cx.update(bind_keys);
-        let project = demo::project(40, 7);
+        let editor = demo::editor(40, 7);
         let rack = Rack::new(Some(Engine::offline(
-            plan::of_project(&project),
+            plan::of_project(editor.project()),
             plan::SAMPLE_RATE,
         )));
-        let document = cx.new(|_| Document::new(project));
+        let document = cx.new(|_| Document::new(editor));
         let timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), None, cx));
         let panel = cx.new(|cx| PluginPanel::new(rack.clone(), vec!["/Organ.vst3".into()], cx));
         let (shell, cx) = cx.add_window_view(|window, cx| {
@@ -267,7 +267,7 @@ fn dragging_moves_a_clip_in_one_undoable_step(cx: &mut TestAppContext) {
 fn a_drag_continues_outside_the_window_and_stops_at_the_start(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let (track, start) = rig.clip(DRUMS);
-    let from = rig.at(start + 100, 1);
+    let from = rig.at(start + 100 * T, 1);
     rig.drag(from, point(px(-500.0), from.y));
     assert_eq!(rig.clip(DRUMS), (track, 0));
     rig.drag(from, point(px(2_000.0), px(-300.0)));
@@ -283,7 +283,7 @@ fn a_click_with_an_unsteady_hand_moves_nothing(cx: &mut TestAppContext) {
     let pointer = rig.at(0, 1);
     rig.scroll(pointer, point(px(0.0), px(-300.0)), ZOOM);
     let before = rig.clip(DRUMS);
-    let from = rig.at(before.1 + 100, 1);
+    let from = rig.at(before.1 + 100 * T, 1);
     rig.drag(from, from + point(px(2.0), px(1.0)));
     assert_eq!(rig.clip(DRUMS), before);
     // Past the threshold it follows the pointer.
@@ -295,7 +295,7 @@ fn a_click_with_an_unsteady_hand_moves_nothing(cx: &mut TestAppContext) {
 fn only_the_left_button_ends_a_drag(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let before = rig.clip(DRUMS);
-    let from = rig.at(before.1 + 100, 1);
+    let from = rig.at(before.1 + 100 * T, 1);
     let to = from + point(px(200.0), px(0.0));
     let none = Modifiers::default();
     rig.cx.simulate_mouse_down(from, MouseButton::Left, none);
@@ -310,15 +310,15 @@ fn only_the_left_button_ends_a_drag(cx: &mut TestAppContext) {
 fn notes_cannot_be_dropped_on_an_audio_track(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let (track, start) = rig.clip(MIDI);
-    let (from, to) = (rig.at(start + 100, 0), rig.at(start + 2_020, 4));
+    let (from, to) = (rig.at(start + 100 * T, 0), rig.at(start + 2_020 * T, 4));
     rig.drag(from, to);
-    assert_eq!(rig.clip(MIDI), (track, start + 1_920));
+    assert_eq!(rig.clip(MIDI), (track, start + 1_920 * T));
 }
 
 #[gpui::test]
 fn control_option_scroll_zooms_around_the_pointer(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    let pointer = rig.at(20_000, 2);
+    let pointer = rig.at(20_000 * T, 2);
     let scale = |rig: &mut Rig| {
         rig.cx
             .read(|cx| rig.timeline.read(cx).viewport.ticks_per_px())
@@ -338,7 +338,7 @@ fn control_option_scroll_zooms_around_the_pointer(cx: &mut TestAppContext) {
 fn shortcuts_type_into_the_search_field_instead(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let before = rig.clip(DRUMS);
-    let from = rig.at(before.1 + 100, 1);
+    let from = rig.at(before.1 + 100 * T, 1);
     rig.drag(from, from + point(px(200.0), px(0.0)));
     let moved = rig.clip(DRUMS);
 
@@ -370,7 +370,7 @@ fn holding_a_key_toggles_once(cx: &mut TestAppContext) {
 fn command_arrows_zoom_and_keep_the_selected_clip_in_place(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let (_, start) = rig.clip(DRUMS);
-    let clip = rig.at(start + 100, 1);
+    let clip = rig.at(start + 100 * T, 1);
     rig.cx.simulate_click(clip, Modifiers::default());
     let edge = rig.at(start, 1);
     let scale = |rig: &mut Rig| {
@@ -389,7 +389,7 @@ fn command_arrows_zoom_and_keep_the_selected_clip_in_place(cx: &mut TestAppConte
 fn a_click_on_empty_space_only_deselects(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let selected = |rig: &mut Rig| rig.cx.read(|cx| rig.timeline.read(cx).selected);
-    let clip = rig.at(100, 1);
+    let clip = rig.at(100 * T, 1);
     rig.cx.simulate_click(clip, Modifiers::default());
     assert_eq!(selected(&mut rig), Some(DRUMS));
     // The ruler moves the playhead and leaves the selection alone.
@@ -400,7 +400,7 @@ fn a_click_on_empty_space_only_deselects(cx: &mut TestAppContext) {
     );
     rig.cx.simulate_click(ruler, Modifiers::default());
     assert_eq!(selected(&mut rig), Some(DRUMS));
-    let empty = rig.at(100, 1) + point(px(0.0), px(2_000.0));
+    let empty = rig.at(100 * T, 1) + point(px(0.0), px(2_000.0));
     let bottom = rig.cx.read(|cx| rig.timeline.read(cx).areas.lanes.bottom());
     rig.cx
         .simulate_click(point(empty.x, bottom - px(2.0)), Modifiers::default());
@@ -410,7 +410,7 @@ fn a_click_on_empty_space_only_deselects(cx: &mut TestAppContext) {
 #[gpui::test]
 fn backspace_deletes_the_selected_clip(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    let position = rig.at(100, 1);
+    let position = rig.at(100 * T, 1);
     rig.cx.simulate_click(position, Modifiers::default());
     rig.cx.simulate_keystrokes("backspace");
     let count = |rig: &mut Rig| {
@@ -423,6 +423,7 @@ fn backspace_deletes_the_selected_clip(cx: &mut TestAppContext) {
 }
 
 const BAR: Ticks = TICKS_PER_WHOLE;
+const T: Ticks = TICKS_PER_SHOWN_TICK;
 
 #[gpui::test]
 fn transport_keys_move_the_playhead(cx: &mut TestAppContext) {
@@ -472,7 +473,7 @@ fn locators_follow_the_selected_clip(cx: &mut TestAppContext) {
     rig.press("u", false);
     assert_eq!(rig.cycle(), before, "nothing is selected");
     let (_, start) = rig.clip(DRUMS);
-    let clip = rig.at(start + 100, 1);
+    let clip = rig.at(start + 100 * T, 1);
     rig.cx.simulate_click(clip, Modifiers::default());
     let end = rig
         .cx
@@ -647,7 +648,7 @@ fn shift_click_resizes_an_inactive_cycle_and_a_shaky_click_only_toggles_it(
 fn clip_drag_modifiers_override_the_grid_and_snap_can_be_turned_off(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let (track, start) = rig.clip(DRUMS);
-    let from = rig.at(start + 120, 1);
+    let from = rig.at(start + 120 * T, 1);
     let control = Modifiers {
         control: true,
         ..Modifiers::default()
@@ -657,11 +658,11 @@ fn clip_drag_modifiers_override_the_grid_and_snap_can_be_turned_off(cx: &mut Tes
         ..control
     };
     for (offset, modifiers, expected) in [
-        (1_287, Modifiers::default(), 960),
-        (1_287, control, 1_200),
-        (1_287, control_shift, 1_287),
+        (1_287 * T, Modifiers::default(), 960 * T),
+        (1_287 * T, control, 1_200 * T),
+        (1_287 * T, control_shift, 1_287 * T),
     ] {
-        let to = rig.at(start + 120 + offset, 1);
+        let to = rig.at(start + 120 * T + offset, 1);
         rig.drag_moves(from, to, modifiers);
         rig.cx
             .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
@@ -670,9 +671,9 @@ fn clip_drag_modifiers_override_the_grid_and_snap_can_be_turned_off(cx: &mut Tes
     }
 
     rig.press("cmd-g", false);
-    let to = rig.at(start + 120 + 1_413, 1);
+    let to = rig.at(start + (120 + 1_413) * T, 1);
     rig.drag(from, to);
-    assert_eq!(rig.clip(DRUMS), (track, start + 1_413));
+    assert_eq!(rig.clip(DRUMS), (track, start + 1_413 * T));
 }
 
 #[gpui::test]
@@ -706,7 +707,7 @@ fn zoom_to_fit_frames_the_selection_then_restores_the_view_or_shows_everything(
     cx: &mut TestAppContext,
 ) {
     let mut rig = Rig::new(cx);
-    let position = rig.at(100, 1);
+    let position = rig.at(100 * T, 1);
     rig.click(position);
     assert_eq!(rig.timeline(|timeline| timeline.selected), Some(DRUMS));
     rig.press("cmd-right", false);
@@ -742,7 +743,7 @@ fn shift_space_starts_at_the_selected_clip(cx: &mut TestAppContext) {
     let later_drums = ClipId::from_raw(0x1009);
     let (_, start) = rig.clip(later_drums);
     assert!(start > 0);
-    let position = rig.at(start + 100, 1);
+    let position = rig.at(start + 100 * T, 1);
     rig.click(position);
     assert_eq!(
         rig.timeline(|timeline| timeline.selected),
@@ -889,15 +890,10 @@ fn escape_and_outside_clicks_dismiss_the_snap_popup_without_reaching_the_timelin
 #[gpui::test]
 fn the_metronome_is_audible_in_an_otherwise_silent_project(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    let removals = rig.project(|project| {
-        project
-            .clips()
-            .map(|clip| Command::RemoveClip(clip.id))
-            .collect()
-    });
+    let clips: Vec<_> = rig.project(|project| project.clips().map(|clip| clip.id).collect());
     rig.cx.update(|_, cx| {
         rig.document.update(cx, |document, cx| {
-            document.perform(Command::Batch(removals), cx);
+            document.edit(cx, |editor| editor.delete_clips(&clips));
         });
     });
     assert_eq!(rig.project(|project| project.clips().len()), 0);
@@ -994,7 +990,7 @@ fn playback_repeats_the_range_drawn_in_the_ruler(cx: &mut TestAppContext) {
     rig.press("space", false);
     assert_eq!(rig.playhead(), (5 * BAR) as f64);
     rig.advance(2_250);
-    assert!(((5 * BAR + 470) as f64..(5 * BAR + 500) as f64).contains(&rig.playhead()));
+    assert!(((5 * BAR + 470 * T) as f64..(5 * BAR + 500 * T) as f64).contains(&rig.playhead()));
 }
 
 #[gpui::test]
@@ -1002,19 +998,11 @@ fn rounded_locators_span_a_bar_for_a_short_clip(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let (track, _) = rig.clip(DRUMS);
     rig.document.update(rig.cx, |document, cx| {
-        document.perform(
-            Command::Batch(vec![
-                Command::RemoveClip(DRUMS),
-                Command::AddClip(moss_model::Clip {
-                    id: DRUMS,
-                    track,
-                    start: 0,
-                    length: TICKS_PER_QUARTER,
-                    content: moss_model::ClipContent::Tone { seed: 0 },
-                }),
-            ]),
-            cx,
-        );
+        document.edit(cx, |editor| {
+            let (clip, start) = (DRUMS, 0);
+            editor.move_clips(&[ClipTarget { clip, track, start }])?;
+            editor.trim_right(&[(clip, TICKS_PER_QUARTER)])
+        });
     });
     let clip = rig.at(TICKS_PER_QUARTER / 2, 1);
     rig.click(clip);
@@ -1123,7 +1111,7 @@ fn dragging_elsewhere_after_releasing_the_zoom_slider_keeps_the_zoom(cx: &mut Te
     let after = scale(&mut rig);
     assert!(after < before);
 
-    let lane = rig.at(100, 1);
+    let lane = rig.at(100 * T, 1);
     rig.drag(lane, point(px(0.0), lane.y));
     assert_eq!(scale(&mut rig), after);
 }

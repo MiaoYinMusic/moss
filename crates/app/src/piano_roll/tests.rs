@@ -3,7 +3,7 @@ use gpui::{
     Entity, Keystroke, MouseUpEvent, PinchEvent, Render, ScrollDelta, TestAppContext,
     VisualTestContext, div,
 };
-use moss_model::TICKS_PER_WHOLE as BAR;
+use moss_model::{TICKS_PER_SHOWN_TICK as T, TICKS_PER_WHOLE as BAR};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -27,7 +27,7 @@ fn content() -> RollContent {
     let note = |id, start, key, velocity| RollNote {
         id,
         start,
-        length: 480,
+        length: 480 * T,
         key,
         velocity,
     };
@@ -37,9 +37,9 @@ fn content() -> RollContent {
         region: (2 * BAR, 4 * BAR),
         offset: 2 * BAR,
         notes: Arc::from([
-            note(3, 2880, 64, 100),
-            note(1, 960, 60, 65),
-            note(2, 1920, 62, 90),
+            note(3, 2880 * T, 64, 100),
+            note(1, 960 * T, 60, 65),
+            note(2, 1920 * T, 62, 90),
         ]),
         bars: Bars::default(),
         locked_by: None,
@@ -196,36 +196,36 @@ fn keyboard_glissando_and_escape_pair_every_preview(cx: &mut TestAppContext) {
 #[gpui::test]
 fn pencil_remembers_the_last_note_and_double_click_is_safe(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    r.double(r.at(1200, 60));
+    r.double(r.at(1200 * T, 60));
     assert_eq!(r.selected(), [1]);
     assert!(r.edits().is_empty());
-    let a = r.at(2430, 61);
+    let a = r.at(2430 * T, 61);
     r.cx.simulate_click(a, CMD);
     assert_eq!(
         r.edits(),
         [RollEvent::Add {
-            start: 2400,
-            length: 480,
+            start: 2400 * T,
+            length: 480 * T,
             key: 61,
             velocity: 65
         }]
     );
-    r.drag(a, r.at(3120, 61), CMD);
+    r.drag(a, r.at(3120 * T, 61), CMD);
     assert_eq!(
         r.edits(),
         [RollEvent::Add {
-            start: 2400,
-            length: 720,
+            start: 2400 * T,
+            length: 720 * T,
             key: 61,
             velocity: 65
         }]
     );
-    r.double(r.at(4800, 63));
+    r.double(r.at(4800 * T, 63));
     assert_eq!(
         r.edits(),
         [RollEvent::Add {
-            start: 4800,
-            length: 720,
+            start: 4800 * T,
+            length: 720 * T,
             key: 63,
             velocity: 65
         }]
@@ -239,8 +239,8 @@ fn pencil_remembers_the_last_note_and_double_click_is_safe(cx: &mut TestAppConte
 #[gpui::test]
 fn selection_band_shift_click_and_navigation_follow_time(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let a = r.at(1200, 60);
-    let b = r.at(2100, 62);
+    let a = r.at(1200 * T, 60);
+    let b = r.at(2100 * T, 62);
     r.cx.simulate_click(a, NONE);
     r.cx.simulate_click(b, SHIFT);
     assert_eq!(r.selected(), [1, 2]);
@@ -250,20 +250,20 @@ fn selection_band_shift_click_and_navigation_follow_time(cx: &mut TestAppContext
     assert_eq!(r.selected(), [3]);
     r.key("left");
     assert_eq!(r.selected(), [2]);
-    r.drag(r.at(2600, 63), r.at(720, 59), NONE);
+    r.drag(r.at(2600 * T, 63), r.at(720 * T, 59), NONE);
     assert_eq!(r.selected(), [1, 2]);
     r.key("cmd-a");
     assert_eq!(r.selected(), [1, 2, 3]);
     r.key("backspace");
     assert_eq!(r.edits(), [RollEvent::Delete { ids: vec![1, 2, 3] }]);
-    r.cx.simulate_click(r.at(4100, 61), NONE);
+    r.cx.simulate_click(r.at(4100 * T, 61), NONE);
     assert!(r.selected().is_empty());
 }
 
 #[gpui::test]
 fn move_copy_and_resize_apply_one_delta_to_the_chord(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let a = r.at(1200, 60);
+    let a = r.at(1200 * T, 60);
     r.cx.simulate_click(a, NONE);
     assert_eq!(
         r.take(),
@@ -277,7 +277,7 @@ fn move_copy_and_resize_apply_one_delta_to_the_chord(cx: &mut TestAppContext) {
     );
     r.key("cmd-a");
     let ids = vec![1, 2, 3];
-    let b = r.at(1700, 62);
+    let b = r.at(1700 * T, 62);
     r.cx.simulate_mouse_down(a, MouseButton::Left, NONE);
     r.cx.simulate_mouse_move(b, MouseButton::Left, NONE);
     assert_eq!(
@@ -301,34 +301,34 @@ fn move_copy_and_resize_apply_one_delta_to_the_chord(cx: &mut TestAppContext) {
             RollEvent::PreviewOff { key: 62 },
             RollEvent::Move {
                 ids: ids.clone(),
-                ticks: 480,
+                ticks: 480 * T,
                 keys: 2
             }
         ]
     );
-    r.drag(a, r.at(700, 59), Modifiers::alt());
+    r.drag(a, r.at(700 * T, 59), Modifiers::alt());
     assert_eq!(
         r.edits(),
         [RollEvent::Copy {
             ids: ids.clone(),
-            ticks: -480,
+            ticks: -480 * T,
             keys: -1
         }]
     );
-    r.drag(r.at(970, 60), r.at(730, 60), NONE);
-    r.drag(r.at(1430, 60), r.at(1910, 60), NONE);
+    r.drag(r.at(970 * T, 60), r.at(730 * T, 60), NONE);
+    r.drag(r.at(1430 * T, 60), r.at(1910 * T, 60), NONE);
     assert_eq!(
         r.edits(),
         [
             RollEvent::Resize {
                 ids: ids.clone(),
                 left: true,
-                ticks: -240
+                ticks: -240 * T
             },
             RollEvent::Resize {
                 ids,
                 left: false,
-                ticks: 480
+                ticks: 480 * T
             }
         ]
     );
@@ -337,12 +337,12 @@ fn move_copy_and_resize_apply_one_delta_to_the_chord(cx: &mut TestAppContext) {
 #[gpui::test]
 fn axis_lock_and_fine_snap_work_during_a_drag(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let a = r.at(1200, 60);
-    r.drag(a, r.at(1920, 61), SHIFT);
-    r.drag(a, r.at(1360, 63), SHIFT);
+    let a = r.at(1200 * T, 60);
+    r.drag(a, r.at(1920 * T, 61), SHIFT);
+    r.drag(a, r.at(1360 * T, 63), SHIFT);
     r.drag(
         a,
-        r.at(1328, 60),
+        r.at(1328 * T, 60),
         Modifiers {
             control: true,
             ..NONE
@@ -350,7 +350,7 @@ fn axis_lock_and_fine_snap_work_during_a_drag(cx: &mut TestAppContext) {
     );
     r.drag(
         a,
-        r.at(1473, 60),
+        r.at(1473 * T, 60),
         Modifiers {
             control: true,
             ..SHIFT
@@ -364,10 +364,10 @@ fn axis_lock_and_fine_snap_work_during_a_drag(cx: &mut TestAppContext) {
     assert_eq!(
         r.edits(),
         [
-            movement(720, 0),
+            movement(720 * T, 0),
             movement(0, 3),
-            movement(120, 0),
-            movement(273, 0)
+            movement(120 * T, 0),
+            movement(273 * T, 0)
         ]
     );
 }
@@ -375,8 +375,8 @@ fn axis_lock_and_fine_snap_work_during_a_drag(cx: &mut TestAppContext) {
 #[gpui::test]
 fn escape_and_lock_change_cancel_the_edit(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let a = r.at(1200, 60);
-    let b = r.at(2190, 62);
+    let a = r.at(1200 * T, 60);
+    let b = r.at(2190 * T, 62);
     for lock in [false, true] {
         r.cx.simulate_mouse_down(a, MouseButton::Left, NONE);
         r.cx.simulate_mouse_move(b, MouseButton::Left, NONE);
@@ -393,9 +393,9 @@ fn escape_and_lock_change_cancel_the_edit(cx: &mut TestAppContext) {
         assert!(r.selected().is_empty());
     }
     r.drag(a, b, NONE);
-    r.drag(r.at(970, 60), b, NONE);
-    r.cx.simulate_click(r.at(2600, 62), CMD);
-    r.double(r.at(2600, 62));
+    r.drag(r.at(970 * T, 60), b, NONE);
+    r.cx.simulate_click(r.at(2600 * T, 62), CMD);
+    r.double(r.at(2600 * T, 62));
     r.key("cmd-a");
     for k in ["backspace", "delete", "q", "alt-up", "alt-right"] {
         r.key(k);
@@ -411,25 +411,25 @@ fn escape_and_lock_change_cancel_the_edit(cx: &mut TestAppContext) {
 fn lower_ruler_seeks_in_project_time_once_and_respects_snap_menu(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let ruler = r.read(|v| v.areas.ruler);
-    let a = point(r.at(1040, 60).x, ruler.bottom() - px(6.0));
-    let b = point(r.at(2740, 60).x, a.y);
+    let a = point(r.at(1040 * T, 60).x, ruler.bottom() - px(6.0));
+    let b = point(r.at(2740 * T, 60).x, a.y);
     r.cx.simulate_click(point(a.x, ruler.top() + px(5.0)), NONE);
     assert!(r.take().is_empty());
     r.cx.simulate_click(a, NONE);
-    assert_eq!(r.take(), [RollEvent::GoTo(2 * BAR + 960)]);
+    assert_eq!(r.take(), [RollEvent::GoTo(2 * BAR + 960 * T)]);
     r.cx.simulate_mouse_down(a, MouseButton::Left, NONE);
     r.cx.simulate_mouse_move(b, MouseButton::Left, NONE);
     assert!(r.take().is_empty());
     r.cx.simulate_mouse_up(b, MouseButton::Left, NONE);
-    assert_eq!(r.take(), [RollEvent::GoTo(2 * BAR + 2640)]);
+    assert_eq!(r.take(), [RollEvent::GoTo(2 * BAR + 2640 * T)]);
     r.widget("roll-snap");
     r.cx.simulate_click(b, NONE);
-    assert_eq!(r.take(), [RollEvent::GoTo(2 * BAR + 2740)]);
+    assert_eq!(r.take(), [RollEvent::GoTo(2 * BAR + 2740 * T)]);
     for (selector, at) in [
         ("roll-Bar", BAR),
-        ("roll-Beat", 2880),
-        ("roll-Division", 2640),
-        ("roll-Smart", 2640),
+        ("roll-Beat", 2880 * T),
+        ("roll-Division", 2640 * T),
+        ("roll-Smart", 2640 * T),
     ] {
         r.widget("roll-menu");
         r.widget(selector);
@@ -438,15 +438,15 @@ fn lower_ruler_seeks_in_project_time_once_and_respects_snap_menu(cx: &mut TestAp
     }
     r.key("cmd-g");
     r.cx.simulate_click(b, NONE);
-    assert_eq!(r.take(), [RollEvent::GoTo(2 * BAR + 2740)]);
+    assert_eq!(r.take(), [RollEvent::GoTo(2 * BAR + 2740 * T)]);
 }
 
 #[gpui::test]
 fn velocity_interpolates_over_skipped_notes_and_cancels(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let area = r.read(|v| v.areas.velocity);
-    let a = point(r.at(960, 60).x, area.bottom() - px(10.0));
-    let b = point(r.at(2880, 60).x, area.bottom() - px(50.0));
+    let a = point(r.at(960 * T, 60).x, area.bottom() - px(10.0));
+    let b = point(r.at(2880 * T, 60).x, area.bottom() - px(50.0));
     r.drag(a, b, NONE);
     assert_eq!(
         r.take(),
@@ -482,7 +482,7 @@ fn velocity_interpolates_over_skipped_notes_and_cancels(cx: &mut TestAppContext)
 #[gpui::test]
 fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    r.cx.simulate_click(r.at(1200, 60), NONE);
+    r.cx.simulate_click(r.at(1200 * T, 60), NONE);
     for key in [
         "alt-left",
         "alt-right",
@@ -504,17 +504,17 @@ fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
         [
             RollEvent::Move {
                 ids: vec![1],
-                ticks: -240,
+                ticks: -240 * T,
                 keys: 0
             },
             RollEvent::Move {
                 ids: vec![1],
-                ticks: 240,
+                ticks: 240 * T,
                 keys: 0
             },
             RollEvent::Quantize {
                 ids: vec![1],
-                grid: 240
+                grid: 240 * T
             },
             transpose(-1),
             transpose(1),
@@ -533,7 +533,7 @@ fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
         [
             RollEvent::Quantize {
                 ids: vec![1],
-                grid: 960
+                grid: 960 * T
             },
             RollEvent::Close,
             RollEvent::Close
@@ -544,7 +544,7 @@ fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
 #[gpui::test]
 fn scrolling_zoom_and_refitting_a_different_region(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let a = r.at(1200, 60);
+    let a = r.at(1200 * T, 60);
     r.cx.simulate_click(a, NONE);
     let view = |r: &Rig| r.read(|v| v.viewport);
     let before = view(&r);
@@ -565,7 +565,7 @@ fn scrolling_zoom_and_refitting_a_different_region(cx: &mut TestAppContext) {
         ..Default::default()
     };
     r.cx.simulate_event(scroll(NONE));
-    assert!((r.at(1200, 60) - a - point(px(-25.0), px(30.0))).magnitude() < 0.01);
+    assert!((r.at(1200 * T, 60) - a - point(px(-25.0), px(30.0))).magnitude() < 0.01);
     let anchor = r.read(|v| v.tick(p.x));
     r.cx.simulate_event(scroll(Modifiers {
         control: true,
@@ -604,14 +604,14 @@ fn scrolling_zoom_and_refitting_a_different_region(cx: &mut TestAppContext) {
 fn source_offset_is_independent_of_the_left_border(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let mut c = content();
-    c.offset -= 113;
+    c.offset -= 113 * T;
     r.set(Some(c));
-    r.cx.simulate_click(r.at(2500, 61), CMD);
+    r.cx.simulate_click(r.at(2500 * T, 61), CMD);
     assert_eq!(
         r.edits(),
         [RollEvent::Add {
-            start: 2513,
-            length: 240,
+            start: 2513 * T,
+            length: 240 * T,
             key: 61,
             velocity: 96
         }]
@@ -619,7 +619,7 @@ fn source_offset_is_independent_of_the_left_border(cx: &mut TestAppContext) {
     r.roll.update(r.cx, |v, cx| v.select([2, 2, 3, 99], cx));
     assert_eq!(r.selected(), [2, 3]);
     let mut c = content();
-    c.offset -= 113;
+    c.offset -= 113 * T;
     c.notes = c.notes[..2].into();
     r.set(Some(c));
     assert_eq!(r.selected(), [3]);
@@ -632,11 +632,11 @@ fn index_keeps_sustains_and_skips_invisible_notes() {
             id: i as u128,
             key: 60,
             velocity: 80,
-            start: i * 240,
-            length: 120,
+            start: i * 240 * T,
+            length: 120 * T,
         })
         .collect();
-    notes[1000].length = 1000;
+    notes[1000].length = 1000 * T;
     notes.reverse();
     let index = Notes::new(&notes);
     let ids = |from, to| {
@@ -645,8 +645,8 @@ fn index_keeps_sustains_and_skips_invisible_notes() {
             .map(|n| n.note.id)
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids(1002 * 240, 1004 * 240), [1000, 1002, 1003]);
-    assert_eq!(ids(19000 * 240 + 120, 19002 * 240), [19001]);
+    assert_eq!(ids(1002 * 240 * T, 1004 * 240 * T), [1000, 1002, 1003]);
+    assert_eq!(ids(19000 * 240 * T + 120 * T, 19002 * 240 * T), [19001]);
 }
 
 #[gpui::test]
@@ -660,15 +660,15 @@ fn painting_tracks_hover_and_the_half_open_sounding_interval(cx: &mut TestAppCon
                 .count()
         })
     };
-    r.cx.simulate_mouse_move(r.at(240, 60), None, NONE);
+    r.cx.simulate_mouse_move(r.at(240 * T, 60), None, NONE);
     assert_eq!(count(&mut r, gpui::rgb(0x83b5ff).into()), 1);
     let accent = crate::theme::accent();
     let baseline = count(&mut r, accent);
     for (tick, playing, extra) in [
-        (960, true, 1),
-        (1439, true, 1),
-        (1440, true, 0),
-        (960, false, 0),
+        (960 * T, true, 1),
+        (1439 * T, true, 1),
+        (1440 * T, true, 0),
+        (960 * T, false, 0),
     ] {
         r.roll.update(r.cx, |v, cx| {
             v.set_playhead((2 * BAR + tick) as f64, playing);
@@ -682,14 +682,14 @@ fn painting_tracks_hover_and_the_half_open_sounding_interval(cx: &mut TestAppCon
 #[gpui::test]
 fn escape_restores_the_band_and_abandons_ruler_and_resize(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    r.cx.simulate_click(r.at(1200, 60), NONE);
+    r.cx.simulate_click(r.at(1200 * T, 60), NONE);
     let ruler = r.read(|v| v.areas.ruler);
     for a in [
-        r.at(3800, 65),
-        point(r.at(3000, 60).x, ruler.bottom() - px(5.0)),
-        r.at(1430, 60),
+        r.at(3800 * T, 65),
+        point(r.at(3000 * T, 60).x, ruler.bottom() - px(5.0)),
+        r.at(1430 * T, 60),
     ] {
-        let b = r.at(1600, 61);
+        let b = r.at(1600 * T, 61);
         r.cx.simulate_mouse_down(a, MouseButton::Left, NONE);
         r.cx.simulate_mouse_move(b, MouseButton::Left, NONE);
         r.key("escape");
@@ -706,11 +706,11 @@ fn chords_keep_separate_velocity_stems_and_the_shortest_note_limits_a_trim(
     let mut r = Rig::new(cx);
     let mut c = content();
     let notes = Arc::make_mut(&mut c.notes);
-    notes[2].start = 960;
-    notes[2].length = 120;
+    notes[2].start = 960 * T;
+    notes[2].length = 120 * T;
     r.set(Some(c));
     let a = point(
-        r.at(960, 60).x + px(STEM),
+        r.at(960 * T, 60).x + px(STEM),
         r.read(|v| v.areas.velocity.center().y),
     );
     r.cx.simulate_click(a, NONE);
@@ -721,13 +721,13 @@ fn chords_keep_separate_velocity_stems_and_the_shortest_note_limits_a_trim(
         }]
     );
     r.key("cmd-a");
-    r.drag(r.at(1430, 60), r.at(1110, 60), NONE);
+    r.drag(r.at(1430 * T, 60), r.at(1110 * T, 60), NONE);
     assert_eq!(
         r.edits(),
         [RollEvent::Resize {
             ids: vec![1, 2, 3],
             left: false,
-            ticks: -119
+            ticks: -119 * T
         }]
     );
 }
@@ -743,9 +743,9 @@ fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAp
     notes[1].start = 0;
     r.set(Some(c));
     let lanes = r.read(|r| r.areas.lanes);
-    assert!(lanes.contains(&r.at(100, 0)));
-    assert!(lanes.contains(&r.at(3000, 127)));
-    r.cx.simulate_click(r.at(2100, 62), NONE);
+    assert!(lanes.contains(&r.at(100 * T, 0)));
+    assert!(lanes.contains(&r.at(3000 * T, 127)));
+    r.cx.simulate_click(r.at(2100 * T, 62), NONE);
     r.key("cmd-a");
     for key in ["alt-up", "alt-shift-down", "alt-left"] {
         r.key(key);
@@ -756,10 +756,10 @@ fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAp
 #[gpui::test]
 fn a_velocity_edit_sets_the_next_pencil_velocity(cx: &mut TestAppContext) {
     let r = Rig::new(cx);
-    let x = r.at(960, 60).x;
+    let x = r.at(960 * T, 60).x;
     let y = r.read(|v| v.areas.velocity.center().y);
     r.cx.simulate_click(point(x, y), NONE);
-    r.cx.simulate_click(r.at(4800, 63), CMD);
+    r.cx.simulate_click(r.at(4800 * T, 63), CMD);
     assert_eq!(
         r.edits(),
         [
@@ -767,8 +767,8 @@ fn a_velocity_edit_sets_the_next_pencil_velocity(cx: &mut TestAppContext) {
                 values: vec![(1, 64)]
             },
             RollEvent::Add {
-                start: 4800,
-                length: 480,
+                start: 4800 * T,
+                length: 480 * T,
                 key: 63,
                 velocity: 64
             }

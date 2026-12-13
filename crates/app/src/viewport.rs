@@ -2,10 +2,12 @@
 
 use std::ops::Range;
 
-use moss_model::Ticks;
+use moss_model::{TICKS_PER_SHOWN_TICK, Ticks};
 
 /// Zoom limits, in ticks per logical pixel.
-const TICKS_PER_PX: Range<f64> = 1.0..3_840.0;
+const TICKS_PER_PX: Range<f64> = TICK..3_840.0 * TICK;
+/// Zooming counts in the ticks that people see.
+const TICK: f64 = TICKS_PER_SHOWN_TICK as f64;
 const TRACK_HEIGHT: Range<f32> = 28.0..400.0;
 
 /// Maps ticks and tracks to pixels relative to the top-left of the lanes.
@@ -22,7 +24,7 @@ pub struct Viewport {
 impl Default for Viewport {
     fn default() -> Self {
         Self {
-            ticks_per_px: 32.0,
+            ticks_per_px: 32.0 * TICK,
             track_height: 84.0,
             left: 0.0,
             top: 0.0,
@@ -172,7 +174,7 @@ mod tests {
     const EXTENT: Extent = Extent {
         width: 1_000.0,
         height: 400.0,
-        end: 3_840_000,
+        end: 3_840_000 * TICKS_PER_SHOWN_TICK,
         tracks: 8,
     };
 
@@ -180,7 +182,7 @@ mod tests {
     fn catch_brings_the_playhead_back_after_a_loop_wrap() {
         let mut view = Viewport::default();
         view.pan(-2_000.0, 0.0, EXTENT);
-        let loop_start = 17_000.0;
+        let loop_start = 17_000.0 * TICK;
         assert!(view.x_of(loop_start) < 0.0);
         view.follow(loop_start, EXTENT);
         assert!((0.0..EXTENT.width).contains(&view.x_of(loop_start)));
@@ -242,9 +244,10 @@ mod tests {
     #[test]
     fn fitting_shows_all_of_it_and_little_else() {
         let mut v = Viewport::default();
-        v.fit(40_000..60_000, 3..5, EXTENT);
-        assert!((0.0..40.0).contains(&v.x_of(40_000.0)));
-        assert!((960.0..=1_000.0).contains(&v.x_of(60_000.0)));
+        let (start, end) = (40_000 * TICKS_PER_SHOWN_TICK, 60_000 * TICKS_PER_SHOWN_TICK);
+        v.fit(start..end, 3..5, EXTENT);
+        assert!((0.0..40.0).contains(&v.x_of(start as f64)));
+        assert!((960.0..=1_000.0).contains(&v.x_of(end as f64)));
         assert_eq!((v.y_of_track(3), v.y_of_track(5)), (0.0, 400.0));
         // The end of the project is still somewhere else, so this must not
         // move when the view is clamped again.

@@ -1,0 +1,427 @@
+use super::*;
+use crate::{Bpm, ChangeKind, ClipTarget, EditError, UndoScope};
+
+fn to(clip: ClipId, track: TrackId, start: Ticks) -> ClipTarget {
+    ClipTarget { clip, track, start }
+}
+
+fn undo(editor: &mut Editor) -> Result<String, EditError> {
+    let result = editor.undo(UndoScope::Edits);
+    check(editor);
+    result
+}
+
+fn redo(editor: &mut Editor) -> Result<String, EditError> {
+    let result = editor.redo(UndoScope::Edits);
+    check(editor);
+    result
+}
+
+/// Every edit can be undone and done again, through its whole history.
+#[test]
+fn undo_and_redo_walk_through_all_states() {
+    let mut e = editor(0);
+    let mut states = vec![heard(&e)];
+    let mut step = |e: &mut Editor| {
+        check(e);
+        let project = heard(e);
+        assert_ne!(states.last(), Some(&project));
+        states.push(project);
+    };
+    let synth = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    step(&mut e);
+    let clip = e.add_midi_clip(synth, 0, 4 * BAR, "A").unwrap();
+    step(&mut e);
+    let source = e.project().clip(clip).unwrap().source;
+    let notes = e
+        .add_notes(source, &[note(0, BEAT, 60), note(BAR, BEAT, 62)])
+        .unwrap();
+    step(&mut e);
+    e.move_notes(source, &notes[..1], BEAT, 2).unwrap();
+    step(&mut e);
+    e.move_notes(source, &notes, BEAT, 0).unwrap();
+    step(&mut e);
+    let right = e.split_clips(&[clip], BAR).unwrap()[0];
+    step(&mut e);
+    e.move_clips(&[to(right, synth, 5 * BAR)]).unwrap();
+    step(&mut e);
+    let copies = e.copy_clips(&[to(clip, synth, 9 * BAR)], false).unwrap();
+    step(&mut e);
+    e.delete_clips(&[clip, copies[0]]).unwrap();
+    step(&mut e);
+    e.delete_notes(source, &notes).unwrap();
+    step(&mut e);
+    e.set_bpm(Bpm::new(93.0).unwrap()).unwrap();
+    step(&mut e);
+    let audio = e.add_track(TrackKind::Audio, "", Some(synth)).unwrap();
+    step(&mut e);
+    e.add_recording(audio, two_bars(1), BAR, BAR, "").unwrap();
+    step(&mut e);
+    e.delete_tracks(&[synth]).unwrap();
+    step(&mut e);
+
+    for _ in 0..2 {
+        for state in states[..states.len() - 1].iter().rev() {
+            undo(&mut e).unwrap();
+            assert_eq!(heard(&e), *state);
+        }
+        assert!(matches!(undo(&mut e), Err(EditError::NothingToUndo)));
+        for state in &states[1..] {
+            redo(&mut e).unwrap();
+            assert_eq!(heard(&e), *state);
+        }
+        assert!(matches!(redo(&mut e), Err(EditError::NothingToRedo)));
+    }
+}
+
+#[test]
+fn a_new_edit_ends_redo_but_the_mixer_does_not() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.rename_track(track, "A").unwrap();
+    undo(&mut e).unwrap();
+    e.set_volume(track, -6.0).unwrap();
+    assert_eq!(e.redo_label(UndoScope::Edits), Some("Rename Track"));
+    redo(&mut e).unwrap();
+    undo(&mut e).unwrap();
+    e.rename_track(track, "B").unwrap();
+    assert!(redo(&mut e).is_err());
+
+    // Cmd-Z leaves the mixer alone unless asked.
+    e.set_volume(track, -9.0).unwrap();
+    assert_eq!(undo(&mut e).unwrap(), "Rename Track");
+    assert_eq!(e.undo(UndoScope::Everything).unwrap(), "Change Volume");
+    assert_eq!(e.project().track(track).unwrap().volume_db, -6.0);
+}
+
+fn pair() -> (Band, TrackId, ClipId) {
+    let mut band = Band::new(2);
+    let track = band.editors[0]
+        .add_track(TrackKind::Instrument, "Lead", None)
+        .unwrap();
+    let clip = band.editors[0].chords(track, 0, 4 * BAR);
+    band.sync_all();
+    (band, track, clip)
+}
+
+/// Undo by Anna must fail, name Ben, and change nothing.
+fn assert_blocked(band: &mut Band) {
+    band.sync_all();
+    let before = band.editors[0].document().clone();
+    let error = undo(&mut band.editors[0]).unwrap_err();
+    assert!(
+        matches!(&error, EditError::UndoBlocked { who, .. } if who == "Ben"),
+        "{error}"
+    );
+    assert_eq!(*band.editors[0].document(), before);
+}
+
+#[test]
+fn undoing_a_split_that_somebody_works_with_would_lose_sound() {
+    // From COLLABORATION.md: Ben shortens the first half, then Anna undoes.
+    let (mut band, track, clip) = pair();
+    let right = band.editors[0].split_clips(&[clip], 2 * BAR).unwrap()[0];
+    band.sync_all();
+    band.editors[1].trim_right(&[(clip, BAR)]).unwrap();
+    assert_blocked(&mut band);
+    // Moving a half counts as well, although the split did not write that.
+    undo(&mut band.editors[1]).unwrap();
+    band.editors[1]
+        .move_clips(&[to(clip, track, 8 * BAR)])
+        .unwrap();
+    assert_blocked(&mut band);
+    undo(&mut band.editors[1]).unwrap();
+    band.editors[1].rename_clips(&[right], "Ben's").unwrap();
+    assert_blocked(&mut band);
+    // Once Ben has taken everything back, it works.
+    undo(&mut band.editors[1]).unwrap();
+    band.sync_all();
+    undo(&mut band.editors[0]).unwrap();
+    assert_eq!(band.editors[0].project().clips().len(), 1);
+}
+
+#[test]
+fn the_step_that_is_blocked_can_be_skipped() {
+    let (mut band, track, clip) = pair();
+    band.editors[0].move_clips(&[to(clip, track, BAR)]).unwrap();
+    band.editors[0].rename_clips(&[clip], "Verse").unwrap();
+    band.sync_all();
+    band.editors[1].rename_clips(&[clip], "Chorus").unwrap();
+    assert_blocked(&mut band);
+    band.editors[0].skip_undo(UndoScope::Edits);
+    assert_eq!(undo(&mut band.editors[0]).unwrap(), "Move Region");
+    let shown = band.editors[0].project().clip(clip).unwrap();
+    assert_eq!((shown.start, shown.name.as_str()), (0, "Chorus"));
+}
+
+#[test]
+fn what_others_have_built_on_stays() {
+    // A track that Anna made and Ben put something on.
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    band.sync_all();
+    let clip = band.editors[1]
+        .add_recording(track, two_bars(1), 0, 0, "Take")
+        .unwrap();
+    assert_blocked(&mut band);
+    band.editors[1].delete_clips(&[clip]).unwrap();
+    band.editors[1]
+        .add_slot(track, plugin("EQ", false), None, None)
+        .unwrap();
+    assert_blocked(&mut band);
+
+    // Notes that Ben shows elsewhere with an alias, and then notes of his own.
+    let (mut band, track, clip) = pair();
+    let anna = &mut band.editors[0];
+    anna.skip_undo(UndoScope::Edits); // The notes, so that the region is next.
+    let alias = band.editors[1]
+        .copy_clips(&[to(clip, track, 8 * BAR)], true)
+        .unwrap()[0];
+    assert_blocked(&mut band);
+    band.editors[1].delete_clips(&[alias]).unwrap();
+    let source = band.editors[1].project().clip(clip).unwrap().source;
+    band.editors[1]
+        .add_notes(source, &[note(0, BEAT, 90)])
+        .unwrap();
+    assert_blocked(&mut band);
+}
+
+#[test]
+fn a_track_does_not_go_away_with_what_is_on_it_now() {
+    // Ben uses the track that Anna had deleted.
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    band.editors[0].delete_tracks(&[track]).unwrap();
+    undo(&mut band.editors[0]).unwrap();
+    band.sync_all();
+    let clip = band.editors[1]
+        .add_recording(track, two_bars(1), 0, 0, "Take")
+        .unwrap();
+    band.sync_all();
+    let before = band.editors[0].project().clone();
+    let error = redo(&mut band.editors[0]).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "“Redo Delete Track” is not possible: Ben has put the region “Take” on that track"
+    );
+    assert_eq!(*band.editors[0].project(), before);
+    assert!(before.clip(clip).is_some());
+
+    // My own region is not lost either when I pick the step from the history.
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let created = e.history().last().unwrap().id;
+    e.add_recording(track, two_bars(1), 0, 0, "Take").unwrap();
+    let error = e.undo_changes(&[created]).unwrap_err().to_string();
+    assert!(
+        error.ends_with("You have put the region “Take” on that track"),
+        "{error}"
+    );
+    check(&e);
+}
+
+#[test]
+fn a_region_does_not_go_back_to_a_deleted_track() {
+    let (mut band, track, clip) = pair();
+    let anna = &mut band.editors[0];
+    let other = anna.add_track(TrackKind::Instrument, "B", None).unwrap();
+    anna.move_clips(&[to(clip, other, 0)]).unwrap();
+    band.sync_all();
+    band.editors[1].delete_tracks(&[track]).unwrap();
+    assert_blocked(&mut band);
+    assert!(band.editors[0].project().clip(clip).is_some());
+
+    let (mut band, track, clip) = pair();
+    band.editors[0].delete_clips(&[clip]).unwrap();
+    band.sync_all();
+    band.editors[1].delete_tracks(&[track]).unwrap();
+    assert_blocked(&mut band);
+}
+
+#[test]
+fn undoing_a_single_step_takes_along_what_i_did_on_top() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    for name in ["A", "B"] {
+        e.rename_track(track, name).unwrap();
+    }
+    let a = e.history()[2].id;
+    e.undo_changes(&[a]).unwrap();
+    assert_eq!(e.project().track(track).unwrap().name, "Audio 1");
+    // Nothing is left of the second name, and undo does not bring back the first.
+    assert_eq!(undo(&mut e).unwrap(), "New Audio Track");
+    assert!(e.project().tracks_in_order().is_empty());
+}
+
+#[test]
+fn undoing_twice_in_a_row_is_not_taken_for_somebody_else() {
+    let (mut band, track, clip) = pair();
+    for start in [BAR, 2 * BAR, 3 * BAR] {
+        band.editors[0]
+            .move_clips(&[to(clip, track, start)])
+            .unwrap();
+    }
+    for start in [2 * BAR, BAR, 0] {
+        undo(&mut band.editors[0]).unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[1].span(clip).0, start);
+    }
+}
+
+#[test]
+fn work_at_the_same_time_survives_the_undo_of_the_other() {
+    let (mut band, track, clip) = pair();
+    band.editors[0].move_clips(&[to(clip, track, BAR)]).unwrap();
+    band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+    band.sync_all();
+    undo(&mut band.editors[0]).unwrap();
+    band.sync_all();
+    let shown = band.editors[1].project().clip(clip).unwrap();
+    assert_eq!((shown.start, shown.gain_db), (0, -6.0));
+    assert!(matches!(
+        undo(&mut band.editors[1]),
+        Ok(label) if label == "Change Region Gain"
+    ));
+}
+
+/// The project without sources that nothing shows. They are never deleted.
+fn heard(editor: &Editor) -> Project {
+    let mut project = editor.project().clone();
+    let shown: Vec<_> = project.clips().map(|clip| clip.source).collect();
+    project.sources.retain(|id, _| shown.contains(id));
+    project.events.retain(|id, _| shown.contains(id));
+    project
+}
+
+#[test]
+fn going_back_restores_what_everybody_did_and_can_be_undone() {
+    let (mut band, track, clip) = pair();
+    band.editors[1]
+        .add_slot(track, plugin("Korg", true), None, Some(hash(1)))
+        .unwrap();
+    band.sync_all();
+    let entry = band.editors[0].history().last().unwrap().clone();
+    let past = heard(&band.editors[0]);
+
+    let synth = past.instrument(track).unwrap().id;
+    band.editors[1].set_slot_state(synth, hash(2)).unwrap();
+    band.editors[1].set_bpm(Bpm::new(80.0).unwrap()).unwrap();
+    band.editors[0].delete_clips(&[clip]).unwrap();
+    let other = band.editors[0].audio_track();
+    band.editors[0]
+        .add_recording(other, two_bars(3), 0, 0, "")
+        .unwrap();
+    band.sync_all();
+    let now = band.editors[0].project().clone();
+
+    band.editors[0].go_back_to(entry.id).unwrap();
+    assert_eq!(heard(&band.editors[0]), past);
+    band.sync_all();
+    // It overwrote what Ben did since, so his own undo must not undo that.
+    assert!(undo(&mut band.editors[1]).is_err());
+    undo(&mut band.editors[0]).unwrap();
+    assert_eq!(*band.editors[0].project(), now);
+    redo(&mut band.editors[0]).unwrap();
+    assert_eq!(heard(&band.editors[0]), past);
+    let history = band.editors[0].history();
+    assert!(matches!(history.last().unwrap().kind, ChangeKind::Redo(_)));
+    let unknown = crate::ChangeId::from_bytes([9; 16]);
+    assert!(band.editors[0].go_back_to(unknown).is_err());
+}
+
+#[test]
+fn the_history_has_one_order_for_everybody() {
+    let (mut band, _, clip) = pair();
+    // Ben is offline, and Anna's change gets to the server before his.
+    band.editors[1].rename_clips(&[clip], "Ben's").unwrap();
+    band.editors[0].rename_clips(&[clip], "Anna's").unwrap();
+    let annas = band.editors[0].history().last().unwrap().id;
+    let seen = band.editors[1].seen();
+    assert!(band.editors[1].unsent().all(|change| change.seen == seen));
+    band.sync_all();
+    let ids = |e: &Editor| e.history().iter().map(|h| h.id).collect::<Vec<_>>();
+    assert_eq!(ids(&band.editors[0]), ids(&band.editors[1]));
+    for e in &mut band.editors {
+        e.go_back_to(annas).unwrap();
+        assert_eq!(e.project().clip(clip).unwrap().name, "Anna's");
+    }
+}
+
+#[test]
+fn the_history_marks_what_two_people_changed_at_once() {
+    let (mut band, track, clip) = pair();
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    let [anna, ben] = band.editors.as_mut_slice() else {
+        unreachable!()
+    };
+    anna.rename_track(track, "Not a conflict").unwrap();
+    anna.rename_clips(&[clip], "Verse").unwrap();
+    let verse = last(anna);
+    ben.mute_clips(&[clip], true).unwrap();
+    ben.rename_clips(&[clip], "Chorus").unwrap();
+    let chorus = last(ben);
+    // Taking it back does not make it unseen.
+    undo(ben).unwrap();
+    let undone = last(ben);
+    band.sync_all();
+    let expected = [verse, chorus, undone].into();
+    assert_eq!(band.editors[0].conflicts(), expected);
+    assert_eq!(band.editors[1].conflicts(), expected);
+    // Now Ben knows what Anna did.
+    band.editors[1].rename_clips(&[clip], "Bridge").unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[0].conflicts(), expected);
+}
+
+#[test]
+fn going_back_leaves_alone_what_has_not_arrived_yet() {
+    let (mut band, track, _) = pair();
+    let start = band.editors[0].history()[0].id;
+    let clip = band.editors[0].chords(track, 8 * BAR, BAR);
+    band.sync_all();
+    band.editors[1]
+        .move_clips(&[to(clip, track, 9 * BAR)])
+        .unwrap();
+    let moved = band.editors[1].take_outgoing().pop().unwrap();
+    // Carla gets the move before the region.
+    let mut carla = editor(2);
+    let introduction = band.server[0].clone();
+    carla.receive([(1, introduction), (2, moved)]).unwrap();
+    carla.go_back_to(start).unwrap();
+    carla.receive((3..).zip(band.server.clone())).unwrap();
+    check(&carla);
+    assert_eq!(carla.span(clip).0, 9 * BAR);
+}
+
+#[test]
+fn the_history_says_who_did_what_and_what_was_undone() {
+    let (mut band, _, clip) = pair();
+    band.editors[1].rename_clips(&[clip], "Verse").unwrap();
+    band.editors[0].save().unwrap();
+    band.editors[0].mute_clips(&[clip], true).unwrap();
+    band.sync_all();
+    undo(&mut band.editors[0]).unwrap();
+    let anna = &band.editors[0];
+    let history = anna.history();
+    let lines: Vec<_> = (history[history.len() - 4..].iter())
+        .map(|h| {
+            (
+                anna.author_name(&h.author),
+                h.label.as_str(),
+                h.is_undone,
+                h.kind == ChangeKind::Save,
+            )
+        })
+        .collect();
+    // In the order of the server, which got Anna's first.
+    assert_eq!(
+        lines,
+        [
+            ("You".into(), "Save", false, true),
+            ("You".into(), "Mute Region", true, false),
+            ("Ben".to_owned(), "Rename Region", false, false),
+            ("You".into(), "Undo Mute Region", false, false),
+        ]
+    );
+    assert_eq!(history.last().unwrap().unix_ms, 1_000_000);
+}

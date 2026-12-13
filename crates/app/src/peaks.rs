@@ -6,9 +6,9 @@
 //! column reads at most a few values, and the cost of drawing a waveform depends
 //! on its width on the screen, not on clip length or zoom.
 
-use moss_model::{Ticks, demo::SplitMix64};
+use moss_model::{TICKS_PER_QUARTER, Ticks, demo::SplitMix64};
 
-const TICKS_PER_PEAK: f64 = 2.0;
+const TICKS_PER_PEAK: f64 = 32.0;
 
 /// Lowest and highest sample of a span, scaled to ±127.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +49,8 @@ impl PeakPyramid {
     pub fn synthetic(seed: u64, length: Ticks) -> Self {
         let mut rng = SplitMix64(seed);
         let mut unit = move || rng.next() as f32 / u64::MAX as f32;
-        let hit_every = [480.0, 960.0, 1920.0][(unit() * 2.99) as usize];
+        let beat = TICKS_PER_QUARTER as f32;
+        let hit_every = beat * [0.5, 1.0, 2.0][(unit() * 2.99) as usize];
         let decay = 2.0 + unit() * 6.0;
         let body = 0.1 + unit() * 0.35;
         let wobble = 1.0 + unit() * 3.0;
@@ -60,7 +61,7 @@ impl PeakPyramid {
                 let tick = i as f32 * TICKS_PER_PEAK as f32;
                 let since_hit = (tick % hit_every) / hit_every;
                 let hit = (-decay * since_hit).exp();
-                let swell = 0.75 + 0.25 * (tick / 960.0 * wobble).sin();
+                let swell = 0.75 + 0.25 * (tick / beat * wobble).sin();
                 let level = (body + (1.0 - body) * hit) * swell * 120.0;
                 Peak {
                     min: -(level * (0.4 + 0.6 * unit())) as i8,
@@ -108,7 +109,7 @@ mod tests {
 
     #[test]
     fn every_level_covers_the_level_below() {
-        let pyramid = PeakPyramid::synthetic(1, 15_361);
+        let pyramid = PeakPyramid::synthetic(1, 16 * 15_361);
         for pair in pyramid.levels.windows(2) {
             assert_eq!(pair[1].len(), pair[0].len().div_ceil(2));
             for (i, peak) in pair[0].iter().enumerate() {
@@ -121,8 +122,8 @@ mod tests {
 
     #[test]
     fn a_column_never_reads_more_than_a_few_peaks() {
-        let pyramid = PeakPyramid::synthetic(1, 1_000_000);
-        for ticks_per_column in [0.5, 1.0, 2.0, 3.0, 7.9, 64.0, 900.0] {
+        let pyramid = PeakPyramid::synthetic(1, 16_000_000);
+        for ticks_per_column in [8.0, 16.0, 32.0, 48.0, 126.4, 1_024.0, 14_400.0] {
             let level = pyramid.at_zoom(ticks_per_column);
             assert!(ticks_per_column / level.ticks_per_peak < 2.0);
         }
@@ -130,9 +131,9 @@ mod tests {
 
     #[test]
     fn lookups_outside_the_clip_are_clamped() {
-        let pyramid = PeakPyramid::synthetic(1, 3);
-        let level = pyramid.at_zoom(1.0);
-        assert_eq!(level.over(-50.0, -40.0), level.peaks[0]);
+        let pyramid = PeakPyramid::synthetic(1, 48);
+        let level = pyramid.at_zoom(16.0);
+        assert_eq!(level.over(-800.0, -640.0), level.peaks[0]);
         assert_eq!(level.over(1e9, 2e9), *level.peaks.last().unwrap());
     }
 }

@@ -1,0 +1,219 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::*;
+use crate::{FolderError, UndoScope};
+
+/// A folder of its own for each test, removed at the end.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("moss-{}-{name}", std::process::id()));
+        fs::remove_dir_all(&path).ok();
+        fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn project(&self) -> PathBuf {
+        self.0.join("Song.moss")
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn open(path: &Path) -> Editor {
+    let (editor, repaired) = Editor::open(path, person(1)).unwrap();
+    assert_eq!(repaired, None);
+    editor
+}
+
+#[test]
+fn a_project_is_there_again_with_its_undo_history() {
+    let scratch = Scratch::new("reopen");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    e.rename_clips(&[clip], "副歌").unwrap();
+    e.mute_clips(&[clip], true).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    e.save().unwrap();
+    let folder = e.folder_mut().unwrap();
+    folder
+        .update_local(|local| local.window = vec![1, 2, 3])
+        .unwrap();
+    let (project, document) = (e.project().clone(), e.document().clone());
+    drop(e);
+
+    let mut e = open(&path);
+    assert_eq!((e.project(), e.document()), (&project, &document));
+    assert_eq!(e.me(), person(0).id, "the folder knows who works in it");
+    let local = e.folder().unwrap().local();
+    assert_eq!(
+        (local.sessions, local.window.as_slice()),
+        (2, &[1, 2, 3][..])
+    );
+    assert!(e.folder().unwrap().files().is_dir());
+    assert_eq!(e.redo(UndoScope::Edits).unwrap(), "Mute Region");
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Rename Region");
+    assert_eq!(e.project().clip(clip).unwrap().name, "Chords");
+    check(&e);
+}
+
+#[test]
+fn one_folder_is_open_only_once() {
+    let scratch = Scratch::new("lock");
+    let path = scratch.project();
+    let first = Editor::create(&path, person(0)).unwrap();
+    assert!(matches!(
+        Editor::open(&path, person(1)),
+        Err(FolderError::InUse(_))
+    ));
+    assert!(matches!(
+        Editor::create(&path, person(1)),
+        Err(FolderError::AlreadyExists(_))
+    ));
+    drop(first);
+    open(&path);
+    assert!(matches!(
+        Editor::open(&scratch.0, person(1)),
+        Err(FolderError::NotAProject(_))
+    ));
+}
+
+#[test]
+fn a_damaged_end_is_cut_off_and_kept() {
+    let scratch = Scratch::new("damage");
+    let path = scratch.project();
+    let log = path.join("changes.log");
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let mut states = vec![(fs::metadata(&log).unwrap().len(), e.project().clone())];
+    for name in ["A", "B", "C"] {
+        e.rename_project(name).unwrap();
+        states.push((fs::metadata(&log).unwrap().len(), e.project().clone()));
+    }
+    drop(e);
+    let whole = fs::read(&log).unwrap();
+
+    let last_good = |length: u64| {
+        let good = states.iter().rev().find(|(end, _)| *end <= length);
+        &good.unwrap().1
+    };
+    // Cut in the middle of a record, as by a crash while writing.
+    for length in [states[3].0 - 1, states[2].0 + 1, states[1].0 + 9] {
+        fs::write(&log, &whole[..length as usize]).unwrap();
+        let (mut e, repaired) = Editor::open(&path, person(0)).unwrap();
+        assert!(repaired.is_some());
+        assert_eq!(e.project(), last_good(length));
+        // Work goes on behind the cut.
+        e.rename_project("After").unwrap();
+        drop(e);
+        assert_eq!(open(&path).project().name(), "After");
+    }
+    // A damaged byte in the middle, any byte of the second name: what is behind
+    // it is not thrown away.
+    let second = states[1].0 as usize..states[2].0 as usize;
+    for place in second.clone() {
+        let mut damaged = whole.clone();
+        damaged[place] ^= 1;
+        fs::write(&log, &damaged).unwrap();
+        let (mut e, repaired) = Editor::open(&path, person(0)).unwrap();
+        assert_eq!(e.project().name(), "A");
+        let kept = (repaired.unwrap().split("into ").last()).map(PathBuf::from);
+        let kept = kept.unwrap();
+        assert_eq!(fs::read(&kept).unwrap(), &damaged[second.start..]);
+        fs::remove_file(kept).unwrap();
+        e.rename_project("D").unwrap();
+        drop(e);
+        assert_eq!(open(&path).project().name(), "D");
+    }
+}
+
+#[test]
+fn damaged_local_settings_do_not_lock_anybody_out() {
+    let scratch = Scratch::new("local");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.rename_project("Song").unwrap();
+    drop(e);
+    fs::write(path.join("local"), b"nonsense").unwrap();
+    let e = open(&path);
+    assert_eq!(e.me(), person(1).id);
+    assert_eq!(e.project().name(), "Song");
+    assert_eq!(e.project().people().len(), 2);
+}
+
+#[test]
+fn a_project_from_the_future_is_not_touched() {
+    let scratch = Scratch::new("future");
+    let path = scratch.project();
+    drop(Editor::create(&path, person(0)).unwrap());
+    let log = path.join("changes.log");
+    let mut bytes = fs::read(&log).unwrap();
+    let start = bytes.len();
+    // One record with an unknown format number.
+    bytes.extend(3u32.to_le_bytes());
+    let payload = [0, 200, 1];
+    use sha2::Digest;
+    bytes.extend(&sha2::Sha256::digest(payload)[..4]);
+    bytes.extend(payload);
+    fs::write(&log, &bytes).unwrap();
+    let error = Editor::open(&path, person(0)).err().unwrap();
+    assert!(error.to_string().contains("update Moss"), "{error}");
+    assert_eq!(fs::read(&log).unwrap().len(), start + 11);
+}
+
+#[test]
+fn what_was_sent_is_still_known_after_a_restart() {
+    let scratch = Scratch::new("numbers");
+    let path = scratch.project();
+    let mut band = Band::new(1);
+    band.editors.push(Editor::create(&path, person(1)).unwrap());
+    let track = band.editors[0].audio_track();
+    band.editors[1].rename_project("Shared").unwrap();
+    band.sync_all();
+    band.editors[1].rename_track(track, "Later").unwrap();
+    band.editors.pop();
+
+    let e = open(&path);
+    assert_eq!(e.seen(), band.server.len() as u64);
+    let unsent: Vec<_> = e.unsent().map(|c| c.label.clone()).collect();
+    assert_eq!(unsent, ["Rename Track"]);
+}
+
+#[test]
+fn save_as_makes_a_project_of_its_own() {
+    let scratch = Scratch::new("save-as");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.rename_project("Song").unwrap();
+    let files = e.folder().unwrap().files();
+    fs::create_dir(files.join("sub")).unwrap();
+    fs::write(files.join("sub/a.caf"), b"sound").unwrap();
+    let folder = e.folder_mut().unwrap();
+    folder
+        .update_local(|local| local.invite = Some("moss://…".into()))
+        .unwrap();
+    let ids: Vec<_> = e.unsent().map(|change| change.id).collect();
+    e.acknowledged(ids[0], 1).unwrap();
+
+    let copy = scratch.0.join("Copy.moss");
+    assert!(e.save_as(&path).is_err());
+    e.save_as(&copy).unwrap();
+    e.rename_project("Copy").unwrap();
+    assert_eq!(e.folder().unwrap().path(), copy);
+    assert_eq!(e.folder().unwrap().local().invite, None);
+    assert_eq!(e.seen(), 0);
+    drop(e);
+    assert_eq!(open(&path).project().name(), "Song");
+    let e = open(&copy);
+    assert_eq!(e.project().name(), "Copy");
+    let sound = e.folder().unwrap().files().join("sub/a.caf");
+    assert_eq!(fs::read(sound).unwrap(), b"sound");
+}

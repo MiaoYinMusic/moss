@@ -1,8 +1,9 @@
 //! Typing a position, a tempo or a time signature, in the LCD or in a dialog.
 
 use gpui::{Context, Entity, Focusable, MouseButton, Subscription, Window, div, prelude::*, px};
-use moss_model::{Command, Ticks};
+use moss_model::Ticks;
 
+use crate::document::Command;
 use crate::musical_time::{Position, parse_position, parse_signature, parse_tempo, time_text};
 use crate::shell::Shell;
 use crate::text_field::{TextField, TextFieldEvent};

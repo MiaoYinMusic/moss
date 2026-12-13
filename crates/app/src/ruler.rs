@@ -1,8 +1,9 @@
 //! Input above the lanes: the cycle range, the playhead and time signatures.
 
 use gpui::{Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Point};
-use moss_model::{Command, Ticks, TimeSignature};
+use moss_model::{Ticks, TimeSignature};
 
+use crate::document::Command;
 use crate::grid::{Grid, Snap};
 use crate::timeline::{EditSignature, Gesture, Timeline, passed_threshold};
 
@@ -261,16 +262,9 @@ impl Timeline {
         if drag.shown == drag.start {
             return;
         }
-        let bars = self.document.read(cx).project().bars();
-        let signature = bars
-            .signatures()
-            .find_map(|(start, signature)| (start == drag.start).then_some(signature));
         self.selected_signature = Some(drag.shown);
-        let set = |start, signature| Command::SetSignature { start, signature };
-        self.perform(
-            Command::Batch(vec![set(drag.start, None), set(drag.shown, signature)]),
-            cx,
-        );
+        let (from, to) = (drag.start, drag.shown);
+        self.perform(Command::MoveSignature { from, to }, cx);
     }
 }
 

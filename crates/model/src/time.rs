@@ -4,12 +4,21 @@ use std::fmt;
 /// time signature moves bar lines but never content.
 pub type Ticks = i64;
 
-pub const TICKS_PER_QUARTER: Ticks = 960;
+/// Fine enough to cut audio with: 1.6 samples at 120 bpm.
+pub const TICKS_PER_QUARTER: Ticks = 15_360;
 pub const TICKS_PER_WHOLE: Ticks = TICKS_PER_QUARTER * 4;
+
+/// What people see and type is in coarser ticks, 960 to the quarter note, as in
+/// Logic Pro. This many of ours make one of those.
+pub const TICKS_PER_SHOWN_TICK: Ticks = TICKS_PER_QUARTER / 960;
 
 /// Nothing in a project may end later than this, some 39 hours at 120 bpm.
 /// Views and the engine may size buffers by a clip's length.
-pub const MAX_TIME: Ticks = 1 << 28;
+pub const MAX_TIME: Ticks = 1 << 32;
+
+/// Samples per second of everything in a project. All numbers of frames in this
+/// crate count these.
+pub const SAMPLE_RATE: f64 = 48_000.0;
 
 /// Tempo in quarter notes per minute, always within [`Bpm::MIN`]..=[`Bpm::MAX`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,7 +128,10 @@ mod tests {
                 "{signature}"
             );
         }
-        assert_eq!(TimeSignature::new(7, 8).unwrap().bar_length(), 3_360);
+        assert_eq!(
+            TimeSignature::new(7, 8).unwrap().bar_length(),
+            7 * TICKS_PER_QUARTER / 2
+        );
         assert_eq!(TimeSignature::new(0, 4), None);
         assert_eq!(TimeSignature::new(99, 4).unwrap().beats(), 99);
         assert_eq!(TimeSignature::new(100, 4), None);

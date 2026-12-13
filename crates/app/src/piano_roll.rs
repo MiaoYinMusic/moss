@@ -16,7 +16,7 @@ use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, TouchPhase,
     Window, point, prelude::*, px, size,
 };
-use moss_model::{Bars, MAX_TIME, Ticks};
+use moss_model::{Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, Ticks};
 
 use crate::grid::Grid;
 use crate::viewport::{Extent, Viewport};
@@ -627,8 +627,15 @@ impl PianoRoll {
                 }
                 edit.copy = m.alt;
             }
-            Part::Left => edit.ticks = ticks.clamp(-l.earliest, l.shortest - 1),
-            Part::Right => edit.ticks = ticks.clamp(1 - l.shortest, MAX_TIME - l.latest),
+            Part::Left => {
+                edit.ticks = ticks.clamp(-l.earliest, (l.shortest - TICKS_PER_SHOWN_TICK).max(0))
+            }
+            Part::Right => {
+                edit.ticks = ticks.clamp(
+                    (TICKS_PER_SHOWN_TICK - l.shortest).min(0),
+                    MAX_TIME - l.latest,
+                )
+            }
         }
     }
 

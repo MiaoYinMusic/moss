@@ -9,10 +9,10 @@ use gpui::{
     MouseMoveEvent, PinchEvent, Pixels, Point, Render, ScrollEvent, TouchPhase, Window, point,
     prelude::*, px, size,
 };
-use moss_model::{Clip, ClipContent, ClipId, Command, Ticks, TrackId};
+use moss_model::{Clip, ClipId, Ticks, TrackId};
 
 use crate::bench::Bench;
-use crate::document::Document;
+use crate::document::{Command, Document};
 use crate::frame_stats::{FrameStats, Summary};
 use crate::grid::Grid;
 use crate::peaks::PeakPyramid;
@@ -188,7 +188,10 @@ impl Timeline {
         let project = self.document.read(cx).project();
         self.peaks.retain(|id, _| project.clip(*id).is_some());
         for clip in project.clips() {
-            if let ClipContent::Tone { seed } = clip.content {
+            if let Some(recording) = project.recording(clip.source) {
+                // The demo project has no files, only these random numbers.
+                let seed = recording.file.0.first_chunk().copied().unwrap_or_default();
+                let seed = u64::from_le_bytes(seed);
                 self.peaks
                     .entry(clip.id)
                     .or_insert_with(|| PeakPyramid::synthetic(seed, clip.length));

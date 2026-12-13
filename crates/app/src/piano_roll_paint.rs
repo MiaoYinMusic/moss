@@ -637,7 +637,7 @@ impl PianoRoll {
                 "{}    {}    Length {} ticks    Vel {}",
                 name(n.key),
                 position(n.start + c.offset),
-                n.length,
+                n.length / TICKS_PER_SHOWN_TICK,
                 n.velocity
             )
         };

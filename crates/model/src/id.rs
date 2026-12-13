@@ -1,0 +1,261 @@
+//! Identities. Nothing outside this crate refers to anything by position.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+use ulid::Ulid;
+
+/// Identity of anything in a project.
+///
+/// Every time a project is opened, a random session number is drawn, and the
+/// session counts the objects that it creates. So two computers can both create
+/// objects without asking each other, and the same session gives the same ids.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ObjectId {
+    pub(crate) session: u64,
+    pub(crate) number: u64,
+}
+
+impl ObjectId {
+    /// The project itself: its name and its tempo.
+    pub(crate) const PROJECT: Self = Self::from_raw(0);
+
+    /// Two people who change the time signature of the same bar must write to
+    /// the same place, so these ids follow from the time.
+    const SIGNATURES: u64 = u64::MAX;
+
+    pub(crate) fn signature_at(tick: crate::Ticks) -> Self {
+        Self {
+            session: Self::SIGNATURES,
+            number: tick as u64,
+        }
+    }
+
+    /// The opposite of [`Self::signature_at`].
+    pub(crate) fn as_signature(self) -> Option<crate::Ticks> {
+        (self.session == Self::SIGNATURES).then_some(self.number as crate::Ticks)
+    }
+
+    pub const fn from_raw(raw: u128) -> Self {
+        Self {
+            session: (raw >> 64) as u64,
+            number: raw as u64,
+        }
+    }
+
+    pub const fn raw(self) -> u128 {
+        (self.session as u128) << 64 | self.number as u128
+    }
+}
+
+impl fmt::Debug for ObjectId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:x}:{}", self.session, self.number)
+    }
+}
+
+/// Random bits for a session number. Zero and the largest number have a meaning
+/// of their own.
+pub(crate) fn random_session() -> u64 {
+    (Ulid::generate().random() as u64).clamp(1, u64::MAX - 1)
+}
+
+macro_rules! entity_id {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+        pub struct $name(pub(crate) ObjectId);
+
+        impl $name {
+            /// A reproducible id, for synthetic projects and tests.
+            pub const fn from_raw(raw: u128) -> Self {
+                Self(ObjectId::from_raw(raw))
+            }
+
+            pub const fn raw(self) -> u128 {
+                self.0.raw()
+            }
+        }
+
+        impl From<$name> for ObjectId {
+            fn from(id: $name) -> Self {
+                id.0
+            }
+        }
+
+        impl fmt::Debug for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, concat!(stringify!($name), "({:?})"), self.0)
+            }
+        }
+    };
+}
+
+entity_id!(
+    /// Stable identity of a track.
+    TrackId
+);
+entity_id!(
+    /// Stable identity of a plug-in slot.
+    SlotId
+);
+entity_id!(
+    /// Stable identity of a source: the notes or the recording that clips show.
+    SourceId
+);
+entity_id!(
+    /// Stable identity of a clip. It survives moves between tracks.
+    ClipId
+);
+entity_id!(
+    /// Stable identity of a note.
+    NoteId
+);
+entity_id!(
+    /// Stable identity of a controller event.
+    ControlId
+);
+entity_id!(
+    /// Stable identity of a rendered version.
+    VersionId
+);
+entity_id!(
+    /// Stable identity of a person, the same on all their computers.
+    PersonId
+);
+
+impl PersonId {
+    pub fn generate() -> Self {
+        Self::from_raw(Ulid::generate().0)
+    }
+
+    /// As `moss-sync` wants it.
+    pub fn to_bytes(self) -> [u8; 16] {
+        self.raw().to_be_bytes()
+    }
+
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self::from_raw(u128::from_be_bytes(bytes))
+    }
+}
+
+/// Identity of a [`Change`](crate::Change), and at the same time the moment at
+/// which it was made. Where two changes wrote the same value, the greater one
+/// wins: the later time, then the greater session number.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ChangeId {
+    /// Milliseconds since 1970 in the upper 48 bits, below them a counter.
+    pub(crate) time: u64,
+    pub(crate) session: u64,
+}
+
+impl ChangeId {
+    /// Older than every change. Marks a value that nobody wrote.
+    pub(crate) const NOBODY: Self = Self {
+        time: 0,
+        session: 0,
+    };
+
+    /// When it was made, in milliseconds since 1970, by a clock that the server
+    /// has corrected.
+    pub fn unix_ms(self) -> u64 {
+        self.time >> 16
+    }
+
+    /// As `moss-sync` wants it.
+    pub fn to_bytes(self) -> [u8; 16] {
+        (u128::from(self.time) << 64 | u128::from(self.session)).to_be_bytes()
+    }
+
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        let raw = u128::from_be_bytes(bytes);
+        Self {
+            time: (raw >> 64) as u64,
+            session: raw as u64,
+        }
+    }
+}
+
+impl fmt::Debug for ChangeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (ms, count) = (self.unix_ms(), self.time & 0xffff);
+        write!(f, "ChangeId({ms}.{count} by {:x})", self.session)
+    }
+}
+
+/// SHA-256 of a file's contents. It names recordings, renders and plug-in
+/// settings in the `files` folder of a project.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FileHash(pub [u8; 32]);
+
+impl fmt::Display for FileHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl fmt::Debug for FileHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FileHash({self})")
+    }
+}
+
+impl FromStr for FileHash {
+    type Err = ParseHashError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let (digits, rest) = text.as_bytes().as_chunks::<2>();
+        if digits.len() != 32 || !rest.is_empty() {
+            return Err(ParseHashError);
+        }
+        let digit = |byte: u8| (byte as char).to_digit(16).ok_or(ParseHashError);
+        let mut bytes = [0; 32];
+        for (byte, [high, low]) in bytes.iter_mut().zip(digits) {
+            *byte = (digit(*high)? << 4 | digit(*low)?) as u8;
+        }
+        Ok(Self(bytes))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseHashError;
+
+impl fmt::Display for ParseHashError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a file name must have 64 hexadecimal digits")
+    }
+}
+
+impl std::error::Error for ParseHashError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_and_hashes_survive_a_round_trip() {
+        let raw = 0x0123_4567_89ab_cdef_0011_2233_4455_6677;
+        assert_eq!(ClipId::from_raw(raw).raw(), raw);
+        let person = PersonId::generate();
+        assert_eq!(PersonId::from_bytes(person.to_bytes()), person);
+        let change = ChangeId {
+            time: 5 << 16,
+            session: 7,
+        };
+        assert_eq!(ChangeId::from_bytes(change.to_bytes()), change);
+        assert_eq!(change.unix_ms(), 5);
+
+        let hash = FileHash(std::array::from_fn(|i| i as u8 * 7));
+        assert_eq!(hash.to_string().parse(), Ok(hash));
+        assert_eq!("12".parse::<FileHash>(), Err(ParseHashError));
+        assert_eq!("g".repeat(64).parse::<FileHash>(), Err(ParseHashError));
+        assert_eq!("é".repeat(32).parse::<FileHash>(), Err(ParseHashError));
+    }
+
+    #[test]
+    fn signatures_have_an_id_for_every_time() {
+        assert_eq!(ObjectId::signature_at(960).as_signature(), Some(960));
+        assert_eq!(ObjectId::PROJECT.as_signature(), None);
+    }
+}

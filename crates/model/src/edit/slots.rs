@@ -1,0 +1,173 @@
+use super::keys_between;
+use crate::value::Birth;
+use crate::{
+    ChangeKind, Device, EditError, Editor, Field, FileHash, PersonId, Slot, SlotId, TrackId,
+    TrackKind, Value,
+};
+
+impl Editor {
+    /// Adds a plug-in, which then belongs to me. An instrument takes the place
+    /// of the one that is there; an effect goes to `index` among the effects, or
+    /// to the end.
+    pub fn add_slot(
+        &mut self,
+        track: TrackId,
+        device: Device,
+        index: Option<usize>,
+        state: Option<FileHash>,
+    ) -> Result<SlotId, EditError> {
+        let label = format!("Add {}", device.name());
+        self.edit(ChangeKind::Plugin, &label, |editor| {
+            let kind = editor.find_track(track)?.kind;
+            if device.is_instrument() {
+                if kind == TrackKind::Audio {
+                    return Err(EditError::WrongKind(
+                        "instruments need a software instrument track; this is an audio track",
+                    ));
+                }
+                if let Some(old) = editor.project.instrument(track).cloned() {
+                    editor.check_slot(&old)?;
+                    editor.put(old.id, Field::DELETED, true);
+                }
+            }
+            let slot = SlotId(editor.new_id());
+            editor.put(slot, Field::BIRTH, Birth::Slot(Box::new(device.clone())));
+            editor.put(slot, Field::OWNER, Value::Object(editor.me.0));
+            editor.put(slot, Field::STATE, state);
+            match device.is_instrument() {
+                true => editor.put(slot, Field::STRIP, Value::Strip(track, 0)),
+                false => editor.place_effect(slot, track, index),
+            }
+            Ok(slot)
+        })
+    }
+
+    /// Puts an effect at `index` among the other effects of the track.
+    fn place_effect(&mut self, slot: SlotId, track: TrackId, index: Option<usize>) {
+        let effects: Vec<_> = (self.project.slots(track).iter())
+            .filter(|other| !other.device.is_instrument() && other.id != slot)
+            .map(|other| (other.id, other.position))
+            .collect();
+        let index = index.unwrap_or(effects.len()).min(effects.len());
+        let before = index.checked_sub(1).map(|i| effects[i].1);
+        let after = effects.get(index).map(|effect| effect.1);
+        if let Some(keys) = keys_between(before, after, 1) {
+            self.put(slot, Field::STRIP, Value::Strip(track, keys[0]));
+            return;
+        }
+        let mut all: Vec<_> = effects.iter().map(|(id, _)| *id).collect();
+        all.insert(index, slot);
+        let keys = keys_between(None, None, all.len()).unwrap_or_default();
+        for (slot, key) in all.into_iter().zip(keys) {
+            self.put(slot, Field::STRIP, Value::Strip(track, key));
+        }
+    }
+
+    /// Puts another plug-in in the place of one that is mine. An instrument
+    /// takes the place of an instrument, an effect that of an effect.
+    pub fn replace_slot(
+        &mut self,
+        slot: SlotId,
+        device: Device,
+        state: Option<FileHash>,
+    ) -> Result<SlotId, EditError> {
+        let label = format!("Replace with {}", device.name());
+        self.edit(ChangeKind::Plugin, &label, |editor| {
+            let old = editor.find_slot(slot)?;
+            editor.check_slot(&old)?;
+            if old.device.is_instrument() != device.is_instrument() {
+                return Err(EditError::WrongKind(
+                    "an instrument and an effect cannot take each other's place",
+                ));
+            }
+            editor.put(slot, Field::DELETED, true);
+            let new = SlotId(editor.new_id());
+            editor.put(new, Field::BIRTH, Birth::Slot(Box::new(device)));
+            editor.put(new, Field::OWNER, Value::Object(editor.me.0));
+            editor.put(new, Field::STATE, state);
+            editor.put(new, Field::STRIP, Value::Strip(old.track, old.position));
+            Ok(new)
+        })
+    }
+
+    /// Moves an effect that is mine to `index` among the effects of a track.
+    pub fn move_slot(
+        &mut self,
+        slot: SlotId,
+        track: TrackId,
+        index: usize,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Plugin, "Move Plug-in", |editor| {
+            let old = editor.find_slot(slot)?;
+            editor.find_track(track)?;
+            editor.check_slot(&old)?;
+            if old.device.is_instrument() {
+                return Err(EditError::Impossible(
+                    "an instrument always comes first on its track; add it to the other track instead",
+                ));
+            }
+            editor.place_effect(slot, track, Some(index));
+            Ok(())
+        })
+    }
+
+    /// Effects can be removed by everybody, an instrument only by its owner.
+    pub fn remove_slot(&mut self, slot: SlotId) -> Result<(), EditError> {
+        let old = self.find_slot(slot)?;
+        let label = format!("Remove {}", old.device.name());
+        self.edit(ChangeKind::Plugin, &label, |editor| {
+            editor.check_slot_removal(&old)?;
+            editor.put(slot, Field::DELETED, true);
+            Ok(())
+        })
+    }
+
+    /// The same people may do this as may remove it.
+    pub fn bypass_slot(&mut self, slot: SlotId, bypassed: bool) -> Result<(), EditError> {
+        let old = self.find_slot(slot)?;
+        let verb = if bypassed { "Bypass" } else { "Turn On" };
+        let label = format!("{verb} {}", old.device.name());
+        self.edit(ChangeKind::Plugin, &label, |editor| {
+            editor.check_slot_removal(&old)?;
+            editor.put(slot, Field::BYPASSED, bypassed);
+            Ok(())
+        })
+    }
+
+    /// The settings have changed and are now in the file `state`. Call it only
+    /// when the plug-in reported a change or its window was closed: some give
+    /// different bytes every time they are asked.
+    pub fn set_slot_state(&mut self, slot: SlotId, state: FileHash) -> Result<(), EditError> {
+        let old = self.find_slot(slot)?;
+        let label = format!("Change {}", old.device.name());
+        self.edit(ChangeKind::Plugin, &label, |editor| {
+            editor.check_slot(&old)?;
+            editor.put(slot, Field::STATE, state);
+            Ok(())
+        })
+    }
+
+    /// Makes a plug-in mine. Check first that it is installed here.
+    pub fn take_over_slot(&mut self, slot: SlotId) -> Result<(), EditError> {
+        let old = self.find_slot(slot)?;
+        self.change_owner(&old, self.me, "Take Over")
+    }
+
+    /// Gives a plug-in of mine to somebody who has it, too.
+    pub fn hand_over_slot(&mut self, slot: SlotId, to: PersonId) -> Result<(), EditError> {
+        let old = self.find_slot(slot)?;
+        self.check_slot(&old)?;
+        self.change_owner(&old, to, "Hand Over")
+    }
+
+    fn change_owner(&mut self, slot: &Slot, to: PersonId, verb: &str) -> Result<(), EditError> {
+        if slot.owner.is_none() {
+            return Ok(());
+        }
+        let label = format!("{verb} {}", slot.device.name());
+        self.edit(ChangeKind::Plugin, &label, |editor| {
+            editor.put(slot.id, Field::OWNER, Value::Object(to.0));
+            Ok(())
+        })
+    }
+}
