@@ -390,9 +390,10 @@ mod tests {
         let mut rig = Rig::new("Lee");
         for number in 1..theme::TRACK_COLOURS {
             let person = Person {
-                id: PersonId::generate(),
+                id: PersonId::from_raw(number as _),
                 name: "Anna".into(),
-                colour: (number == 1).then(|| theme::person(3)),
+                // Number 3 would get this one if it were free.
+                colour: (number == 7).then(|| theme::person(3)),
             };
             rig.edit(|e| e.introduce(&person)).unwrap();
         }
@@ -405,6 +406,21 @@ mod tests {
         for (i, colour) in colours.iter().enumerate() {
             assert!(!colours[..i].contains(colour), "{colours:?}");
         }
+        let third = person_colour(project, PersonId::from_raw(3), None);
+        assert_ne!(third, theme::track(3).wave);
+    }
+
+    #[test]
+    fn sharing_saves_first() {
+        let mut rig = Rig::new("Lee");
+        let is_saved = |rig: &Rig| rig.history().iter().any(|e| e.kind == ChangeKind::Save);
+        assert!(!is_saved(&rig));
+        let people = People::default();
+        people.share_event(&mut rig, &ShareEvent::Share).unwrap();
+        assert!(is_saved(&rig) && rig.sharing().is_host);
+        people
+            .share_event(&mut rig, &ShareEvent::StopSharing)
+            .unwrap();
     }
 
     #[gpui::test]

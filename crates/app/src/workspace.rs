@@ -54,6 +54,9 @@ pub struct Workspace {
     take: Option<Take>,
     // The preview can start on a bar line or wrap around the cycle.
     before_recording: Ticks,
+    /// The audio track that the key R has armed, not the user. It is armed for as
+    /// long as it is selected.
+    armed_by_key: Option<TrackId>,
     /// The recordings of the demo are not on any disk.
     demo_peaks: HashMap<FileHash, Arc<Peaks>>,
     /// For pictures and tests without a microphone.
@@ -136,6 +139,7 @@ impl Workspace {
             sounds: RefCell::default(),
             take: None,
             before_recording: 0,
+            armed_by_key: None,
             demo_peaks: HashMap::new(),
             #[cfg(any(test, feature = "capture"))]
             example_recording: None,
@@ -279,6 +283,15 @@ impl Workspace {
         let mut selected = HashSet::new();
         regions.retain(|id| project.clip(*id).is_some() && selected.insert(*id));
         self.selected = selected;
+        let was_armed = self.armed_by_key.filter(|id| track != Some(*id));
+        if let Some(id) = was_armed
+            && !self.session().transport().recording
+        {
+            self.armed_by_key = None;
+            if self.session().track_state(id).armed {
+                self.session_mut().arm_track(None);
+            }
+        }
         // This also makes it the track that is played live.
         self.session_mut().select_track(track);
         let next = Selection { track, regions };
@@ -367,6 +380,7 @@ impl Workspace {
         }
         self.with_microphone(cx, move |this, cx| {
             this.session_mut().arm_track(selected);
+            this.armed_by_key = selected;
             this.change(cx, Session::record);
         });
     }
@@ -444,6 +458,7 @@ impl Workspace {
         }
         self.with_microphone(cx, move |this, cx| {
             this.session_mut().arm_track(Some(track));
+            this.armed_by_key = None;
             cx.notify();
         });
     }

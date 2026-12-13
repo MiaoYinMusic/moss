@@ -45,6 +45,8 @@ const METERS_EVERY: u64 = 3;
 const BANNER_TOP: f32 = CONTROL_BAR_HEIGHT + 78.0;
 /// The state of the window is kept at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
+/// How often a copy that waits for files looks whether they are here.
+const FILES_EVERY: Duration = Duration::from_millis(500);
 
 pub struct Shell {
     pub focus: FocusHandle,
@@ -88,6 +90,8 @@ pub struct Shell {
     title: String,
     intervals: u64,
     awake: Option<Awake>,
+    /// The panel and the question of Save As, and then the wait for files.
+    saving_as: Option<Task<()>>,
     _housekeeping: Task<()>,
 }
 
@@ -204,6 +208,7 @@ impl Shell {
             title: program::title(w, cx),
             intervals: 0,
             awake: None,
+            saving_as: None,
             document,
             _housekeeping: housekeeping,
         }
@@ -581,21 +586,71 @@ impl Shell {
         self.people.saved();
     }
 
-    pub fn save_as(&mut self, cx: &mut Context<Self>) {
+    pub fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = projects::save_as_panel(self.document.read(cx).session(), cx);
-        cx.spawn(async move |this, cx| {
-            let result = panel.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(Some(path)) => this.document.update(cx, |w, cx| {
-                    if w.change(cx, |session| session.save_as(&path)).is_some() {
+        // Choosing it again ends the wait of the last time.
+        self.saving_as = Some(cx.spawn_in(window, async move |this, cx| {
+            let path = match panel.await {
+                Ok(Some(path)) => path,
+                Ok(None) => return,
+                Err(problem) => {
+                    let _ = this.update(cx, |this, cx| this.complain(problem, cx));
+                    return;
+                }
+            };
+            let Ok(question) = this.update_in(cx, Self::ask_about_files) else {
+                return;
+            };
+            let answer = match question {
+                Some(answer) => answer.await,
+                None => Some(0),
+            };
+            let as_it_is = match answer {
+                Some(0) => false,
+                Some(1) => true,
+                _ => return,
+            };
+            let is_waiting = |this: &Self, cx: &App| !as_it_is && this.files_on_their_way(cx) > 0;
+            while this.read_with(cx, is_waiting).unwrap_or(false) {
+                cx.background_executor().timer(FILES_EVERY).await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.document.update(cx, |w, cx| {
+                    let save = |session: &mut Session| match as_it_is {
+                        true => session.save_as_it_is(&path),
+                        false => session.save_as(&path),
+                    };
+                    if !w.is_closed() && w.change(cx, save).is_some() {
                         program::remember(w.session(), cx);
                     }
-                }),
-                Ok(None) => {}
-                Err(problem) => this.complain(problem, cx),
+                });
             });
-        })
-        .detach();
+        }));
+    }
+
+    fn files_on_their_way(&self, cx: &App) -> usize {
+        let w = self.document.read(cx);
+        match w.is_closed() {
+            true => 0,
+            false => w.session().files_on_their_way(),
+        }
+    }
+
+    /// A copy without the files of the others stays silent there for good.
+    fn ask_about_files(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Option<usize>>> {
+        let question = match self.files_on_their_way(cx) {
+            0 => return None,
+            1 => "A file of the others is still on its way.".to_owned(),
+            files => format!("{files} files of the others are still on their way."),
+        };
+        let detail = "Without them, their regions stay silent in the copy for good. \
+            Moss can wait, and then save the copy by itself.";
+        let buttons = &["Wait", "Save Anyway", "Cancel"];
+        Some(panels::ask(&question, Some(detail), buttons, window, cx))
     }
 
     /// Onto the selected audio track, or else a new one.

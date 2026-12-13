@@ -11,7 +11,7 @@ use gpui::{
 };
 use moss_model::{
     ClipId, ClipTarget, Project, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
-    TimeSignature, TrackId, demo,
+    TimeSignature, TrackId, TrackKind, demo,
 };
 use moss_session::{Session, Transport};
 
@@ -1461,6 +1461,69 @@ fn the_record_button_of_a_strip_arms_and_disarms(cx: &mut TestAppContext) {
         };
         let is_one_armed = armed || track == first;
         assert_eq!(r.state(expected).armed, is_one_armed, "{event:?}");
+    }
+}
+
+#[gpui::test]
+fn the_key_r_records_on_the_selected_audio_track(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().use_offline_input(false);
+    });
+    let (first, second) = (TrackId::from_raw(2), TrackId::from_raw(3));
+    let select = |r: &mut Rig, track| {
+        r.document.update(r.cx, |w, cx| w.select_track(track, cx));
+    };
+    for track in [first, second] {
+        select(&mut r, track);
+        r.press("r", false);
+        let recorded = r.document.read_with(r.cx, |w, _| {
+            w.session().recording().map(|recording| recording.track)
+        });
+        assert_eq!(recorded, Some(track));
+        // No file to wait for.
+        r.press("cmd-.", false);
+        assert!(r.state(track).armed);
+    }
+    select(&mut r, first);
+    assert!(!r.state(second).armed);
+
+    // What the user has armed stays armed, also after the key has done it.
+    select(&mut r, second);
+    r.press("r", false);
+    r.press("cmd-.", false);
+    for armed in [false, true] {
+        r.document.update(r.cx, |w, cx| w.toggle_arm(second, cx));
+        assert_eq!(r.state(second).armed, armed);
+    }
+    select(&mut r, first);
+    assert!(r.state(second).armed);
+}
+
+#[gpui::test]
+fn only_regions_that_share_their_notes_are_aliases(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for kind in [TrackKind::Instrument, TrackKind::Audio] {
+        let clip = r.project(|p| {
+            let clip = p.clips().find(|c| c.kind == kind).unwrap();
+            (clip.id, clip.track)
+        });
+        let target = ClipTarget {
+            clip: clip.0,
+            track: clip.1,
+            start: r.project(|p| p.end()),
+        };
+        let is_alias = |r: &mut Rig, id| r.document.read_with(r.cx, |w, _| w.is_alias(id));
+        for alias in [false, true] {
+            let edit = |w: &mut Workspace, cx: &mut gpui::Context<Workspace>| {
+                w.edit(cx, |e| e.copy_clips(&[target], alias)).unwrap()[0]
+            };
+            let copy = r.document.update(r.cx, edit);
+            r.tick();
+            let expected = alias && kind == TrackKind::Instrument;
+            assert_eq!(is_alias(&mut r, copy), expected);
+            assert_eq!(is_alias(&mut r, clip.0), expected);
+        }
     }
 }
 
