@@ -25,7 +25,9 @@ pub enum SlotStatus {
     Ready,
     /// It works, but has not kept up with playing during the last seconds.
     Late,
-    /// It is silent until [`Session::restart_plugin`]. Says how it ended.
+    /// It did not start, has crashed or does not respond. An instrument is silent
+    /// then, an effect lets the sound pass, until [`Session::restart_plugin`]. A
+    /// sentence for the user that says why.
     Crashed(String),
     /// Mine, but not installed on this Mac.
     NotInstalled,
@@ -224,7 +226,7 @@ impl Session {
     /// Everything that takes time now: loading, importing, rendering, bouncing,
     /// sending, receiving.
     pub fn jobs(&self) -> Vec<Job> {
-        let mut jobs = self.sounds.jobs();
+        let mut jobs = self.sounds.jobs(self.project());
         jobs.extend(self.sharing.jobs());
         jobs
     }

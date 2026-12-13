@@ -1,0 +1,662 @@
+//! What a window cannot cause: other people, files that arrive, and plugins that
+//! behave strangely. The rest is in `tests/sounds.rs`.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use moss_engine::AudioProcessor;
+use moss_host::{AudioConfig, Health, KeyPress, Timing};
+use moss_media::{Format, write_wav};
+use moss_model::{NewNote, Plugin, SourceId, TICKS_PER_QUARTER, Ticks};
+
+use super::*;
+use crate::state::{file_hash, media_hash};
+use crate::support::{FakePlugins, LIMIT, Rig, TICK, difference, effect, peak};
+use crate::{BounceRange, JobKind, SAMPLE_RATE, Session, SlotStatus};
+
+const BAR: Ticks = 4 * TICKS_PER_QUARTER;
+
+/// The session without its other parts, so that a test says what comes from there.
+struct Stage {
+    rig: Rig,
+    is_shared: bool,
+    online: BTreeSet<PersonId>,
+    needs: Vec<Need>,
+}
+
+impl Stage {
+    fn new() -> Self {
+        Self::of(Rig::new("Anna"))
+    }
+
+    fn of(rig: Rig) -> Self {
+        Self {
+            rig,
+            is_shared: false,
+            online: BTreeSet::new(),
+            needs: Vec::new(),
+        }
+    }
+
+    fn tick(&mut self, arrived: &[FileHash]) -> News {
+        let session: &mut Session = &mut self.rig;
+        let dirty = session.core.editor.take_dirty();
+        let around = Surroundings {
+            dirty: &dirty,
+            needs: &self.needs,
+            arrived,
+            is_shared: self.is_shared,
+            online: &self.online,
+        };
+        let news = session.sounds.tick(&mut session.core, &around);
+        drop(session.core.engine.poll());
+        self.rig.let_pass(TICK);
+        news
+    }
+
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Session) -> bool) {
+        let start = Instant::now();
+        while !done(&self.rig) {
+            let notices = &self.rig.core.changed.notices;
+            assert!(start.elapsed() < LIMIT, "{what}. Notices: {notices:?}");
+            self.tick(&[]);
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn rest(&mut self, milliseconds: u64) {
+        let start = Instant::now();
+        let time = Duration::from_millis(milliseconds);
+        self.until("a rest", |_| start.elapsed() > time);
+    }
+
+    /// An instrument track with a region of some bars that has a note in it.
+    fn add_song(&mut self, name: &str, bars: Ticks) -> (TrackId, SlotId, SourceId) {
+        let (track, slot) = self.rig.add_instrument(name);
+        let clip = self
+            .rig
+            .edit(|editor| editor.add_midi_clip(track, 0, bars * BAR, name));
+        let source = self.rig.project().clip(clip.unwrap()).unwrap().source;
+        self.add_note(source, 60);
+        (track, slot, source)
+    }
+
+    fn add_note(&mut self, source: SourceId, key: u8) {
+        let note = NewNote {
+            start: 0,
+            length: TICKS_PER_QUARTER,
+            key,
+            velocity: 100,
+        };
+        (self.rig.edit(|editor| editor.add_notes(source, &[note]))).unwrap();
+    }
+
+    fn versions(&self, source: SourceId) -> usize {
+        self.rig.project().versions_of(source).count()
+    }
+
+    /// Puts bytes into the store and takes the file away again. Returns where it was
+    /// and where it is.
+    fn hide(&self, bytes: &[u8], extension: &str) -> (FileHash, PathBuf, PathBuf) {
+        let store = &self.rig.core.store;
+        let hash = store.put_bytes(bytes, extension).unwrap();
+        let path = store.path(&hash).unwrap();
+        let hidden = self.rig.folder().join(hash.to_string());
+        std::fs::rename(&path, &hidden).unwrap();
+        (file_hash(hash), path, hidden)
+    }
+}
+
+fn is_ready(session: &Session, slot: SlotId) -> bool {
+    session.slot_state(slot).status == SlotStatus::Ready
+}
+
+fn ben(stage: &mut Stage) -> PersonId {
+    let ben = Rig::without_project("Ben").profile.me().clone();
+    (stage.rig.edit(|editor| editor.introduce(&ben))).unwrap();
+    ben.id
+}
+
+// ---- renders ----------------------------------------------------------------------
+
+#[test]
+fn what_is_shared_is_rendered_after_a_rest() {
+    let mut stage = Stage::new();
+    let (.., source) = stage.add_song("Keys", 1);
+    stage.rest(1_300);
+    assert_eq!(stage.versions(source), 0, "nobody needs it");
+
+    stage.is_shared = true;
+    stage.until("it is rendered", |session| {
+        session.project().versions_of(source).count() == 1
+    });
+    let mut was_slow = false;
+    for key in 64..69 {
+        stage.add_note(source, key);
+        let start = Instant::now();
+        stage.rest(300);
+        // On a busy computer, this can look like a rest.
+        was_slow |= start.elapsed() > Duration::from_millis(900);
+        assert!(was_slow || stage.versions(source) == 1, "somebody works");
+    }
+    let is_new = |session: &Session| {
+        let project = session.project();
+        let clip = project.clips().next().unwrap();
+        let version = project.version_for(clip);
+        version.is_some_and(|(_, fit)| fit == moss_model::Fit::Exact)
+    };
+    stage.until("it is rendered again", is_new);
+    let count = stage.versions(source);
+    stage.rest(1_300);
+    assert_eq!(stage.versions(source), count, "once is enough");
+}
+
+#[test]
+fn the_newest_edit_is_rendered_first() {
+    let mut stage = Stage::new();
+    stage.is_shared = true;
+    let sources = ["A", "B", "C"].map(|name| stage.add_song(name, 1).2);
+    // One file would be enough for equal ones.
+    for (source, key) in sources.iter().zip(70..) {
+        stage.add_note(*source, key);
+    }
+    stage.tick(&[]);
+    stage.add_note(sources[1], 64);
+    // A recording is not disturbed.
+    stage.rig.core.transport.recording = true;
+    stage.rest(1_300);
+    assert_eq!(stage.rig.jobs().len(), 3);
+    assert!(!stage.rig.sounds.renders.is_rendering());
+    stage.rig.core.transport.recording = false;
+    let mut order = Vec::new();
+    while order.len() < 3 {
+        stage.until("another one", |session| {
+            let versions = |s: &SourceId| session.project().versions_of(*s).count();
+            sources.iter().map(versions).sum::<usize>() > order.len()
+        });
+        let is_new = |i: &usize| stage.versions(sources[*i]) == 1 && !order.contains(i);
+        let new: Vec<_> = (0..3).filter(is_new).collect();
+        order.extend(new);
+    }
+    assert_eq!(order, [1, 0, 2]);
+}
+
+#[test]
+fn an_edit_stops_the_render_of_the_old_notes() {
+    let mut stage = Stage::new();
+    stage.is_shared = true;
+    let (track, _, source) = stage.add_song("Keys", 3_000);
+    stage.until("it is rendering", |session| {
+        (session.jobs().iter()).any(|job| job.fraction.is_some_and(|share| share > 0.0))
+    });
+    // Others can do what they want.
+    stage.rig.add_instrument("Other");
+    stage.tick(&[]);
+    assert!(stage.rig.sounds.renders.is_rendering());
+    stage.add_note(source, 64);
+    stage.tick(&[]);
+    assert!(!stage.rig.sounds.renders.is_rendering());
+    (stage.rig.edit(|editor| editor.delete_tracks(&[track]))).unwrap();
+    stage.rest(1_200);
+    assert!(stage.rig.jobs().is_empty());
+    assert_eq!(stage.versions(source), 0);
+}
+
+#[test]
+fn who_is_away_is_rendered_by_somebody_else() {
+    let mut stage = Stage::new();
+    stage.is_shared = true;
+    let ben = ben(&mut stage);
+    let (track, slot, source) = stage.add_song("Keys", 1);
+    (stage.rig.edit(|editor| editor.hand_over_slot(slot, ben))).unwrap();
+    stage.online = [ben].into();
+    stage.rest(1_300);
+    assert_eq!(stage.versions(source), 0, "he does it himself");
+    let status = stage.rig.slot_state(slot).status;
+    assert_eq!(status, SlotStatus::SomebodyElses("Ben".into()));
+    let error = stage.rig.render_track(track).unwrap_err().to_string();
+    assert!(error.contains("Ben"), "{error}");
+
+    stage.online.clear();
+    stage.until("it is rendered", |session| {
+        session.project().versions_of(source).count() == 1
+    });
+    assert!(stage.rig.render_track(track).is_ok());
+}
+
+#[test]
+fn a_render_waits_for_settings_that_are_on_their_way() {
+    let mut stage = Stage::new();
+    stage.is_shared = true;
+    let ben = ben(&mut stage);
+    let (_, slot, source) = stage.add_song("Keys", 1);
+    let (settings, path, hidden) = stage.hide(&[1, 50, 1], "state");
+    (stage.rig)
+        .edit(|editor| {
+            editor.set_slot_state(slot, settings)?;
+            editor.hand_over_slot(slot, ben)
+        })
+        .unwrap();
+    stage.until("the settings are missing", |session| {
+        session.sounds.missing() == [settings]
+    });
+    std::fs::rename(hidden, path).unwrap();
+    stage.tick(&[settings]);
+    assert!(stage.rig.sounds.missing().is_empty());
+    stage.until("it is rendered", |session| {
+        session.project().versions_of(source).count() == 1
+    });
+}
+
+#[test]
+fn a_render_has_the_effects_that_are_heard() {
+    let mut stage = Stage::new();
+    let (track, slot, source) = stage.add_song("Keys", 1);
+    for _ in 0..9 {
+        stage.rig.insert_plugin(track, effect(), None).unwrap();
+    }
+    stage.until("it is ready", |session| is_ready(session, slot));
+    stage.rig.render_track(track).unwrap();
+    stage.until("it is rendered", |session| session.jobs().is_empty());
+    let notices = &stage.rig.core.changed.notices;
+    assert_eq!(stage.versions(source), 1, "{notices:?}");
+    // The instrument, and eight each time.
+    assert_eq!(stage.rig.plugins.loads.get(), 2 * 9);
+}
+
+#[test]
+fn the_effects_of_a_file_are_heard_once() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = rig.add_instrument("Keys");
+    let clip = rig.edit(|editor| editor.add_midi_clip(track, 0, BAR, ""));
+    let source = rig.project().clip(clip.unwrap()).unwrap().source;
+    let note = NewNote {
+        start: 0,
+        length: BAR / 2,
+        key: 60,
+        velocity: 100,
+    };
+    rig.edit(|editor| editor.add_notes(source, &[note]))
+        .unwrap();
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("both are ready", |session| {
+        is_ready(session, slot) && is_ready(session, gain)
+    });
+    rig.plugin().turn_knob(128);
+    let bounce = |rig: &mut Rig, name: &str| {
+        let path = rig.folder().join(name);
+        (rig.bounce(&path, BounceRange::Song, Format::Float32)).unwrap();
+        rig.until("the bounce is done", |session| session.jobs().is_empty());
+        let sound = moss_media::Sound::load(&path, SAMPLE_RATE, |_| true).unwrap();
+        sound.samples[..96_000].to_vec()
+    };
+    let live = bounce(&mut rig, "Live.wav");
+    assert!(peak(&live) > 0.01);
+    rig.render_track(track).unwrap();
+    rig.until("it is rendered", |session| session.jobs().is_empty());
+
+    // Now its file plays, and the effect still runs.
+    rig.plugins.running()[0].crash();
+    rig.until("the file is loaded", |session| {
+        let mut versions = session.project().versions_of(source);
+        session.file_state(versions.next().unwrap().file) == FileState::Ready
+            && !is_ready(session, slot)
+    });
+    assert!(is_ready(&rig, gain));
+    rig.play_for(Duration::from_millis(100));
+    rig.play_from(0);
+    let mut heard = rig.play_for(Duration::from_millis(1_050));
+    heard.truncate(96_000);
+    assert!(difference(&live, &heard) < 1e-5);
+    let file = bounce(&mut rig, "File.wav");
+    assert!(difference(&live, &file) < 1e-5);
+}
+
+// ---- files --------------------------------------------------------------------------
+
+/// Six files of 20 seconds in the store, and the need for one of them.
+fn six_files(stage: &Stage) -> [Need; 6] {
+    [0, 1, 2, 3, 4, 5].map(|i| {
+        let path = stage.rig.folder().join(format!("{i}.wav"));
+        let samples = vec![0.1 * i as f32; 2_000_000];
+        write_wav(&path, &samples, SAMPLE_RATE, 2, Format::Pcm24).unwrap();
+        Need {
+            file: file_hash(stage.rig.core.store.put_file(&path).unwrap()),
+            speed: 1.0,
+            start: 0,
+            end: BAR,
+        }
+    })
+}
+
+#[test]
+fn files_come_in_the_order_in_which_they_are_heard() {
+    let mut stage = Stage::new();
+    let needs = six_files(&stage);
+    stage.needs = needs.into();
+    let mut count = 0;
+    while count < 6 {
+        let news = stage.tick(&[]).files;
+        for file in &news {
+            let index = needs.iter().position(|need| need.file == *file);
+            // Three are read at the same time, and the next one when one is done.
+            assert!(index.unwrap() < count + 3, "{index:?} after {count}");
+        }
+        count += news.len();
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn what_is_not_needed_any_more_makes_room() {
+    let mut stage = Stage::new();
+    let needs = six_files(&stage);
+    stage.needs = needs.into();
+    let files = needs.map(|need| need.file);
+    stage.tick(&[]);
+    let state = |stage: &Stage, i: usize| stage.rig.sounds.file_state(files[i]);
+    let jobs = |stage: &Stage| stage.rig.sounds.files.jobs().count();
+    assert_eq!(jobs(&stage), 3, "not all at once");
+    assert_eq!(state(&stage, 5), FileState::Loading(0.0), "it waits");
+
+    // The playhead jumps to the end.
+    stage.needs = [5, 4, 5].map(|i| needs[i]).into();
+    stage.tick(&[]);
+    assert_eq!(jobs(&stage), 2, "the others can wait");
+    let news = Cell::new(0);
+    while news.get() < 2 {
+        news.set(news.get() + stage.tick(&[]).files.len());
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(state(&stage, 5), FileState::Ready);
+    let samples = stage.rig.sounds.samples(files[5], 1.0).unwrap();
+    assert!((samples.data[0] - 0.5).abs() < 1e-5);
+
+    // What is not needed any more stays for a while: undo may bring it back.
+    stage.needs.clear();
+    stage.tick(&[]);
+    assert_eq!(state(&stage, 4), FileState::Ready);
+}
+
+#[test]
+fn what_is_missing_is_asked_for_and_comes() {
+    let mut stage = Stage::new();
+    stage.is_shared = true;
+    let (track, slot, _) = stage.add_song("Keys", 1);
+    let (settings, settings_path, settings_hidden) = stage.hide(&[1, 50, 1], "state");
+    (stage
+        .rig
+        .edit(|editor| editor.set_slot_state(slot, settings)))
+    .unwrap();
+    let path = stage.rig.folder().join("Tone.wav");
+    write_wav(&path, &[0.5; 9_600], SAMPLE_RATE, 2, Format::Pcm24).unwrap();
+    let (file, file_path, file_hidden) = stage.hide(&std::fs::read(path).unwrap(), "wav");
+    stage.needs = vec![Need {
+        file,
+        speed: 1.0,
+        start: 0,
+        end: BAR,
+    }];
+    stage.until("both are missing", |session| {
+        session.sounds.missing() == [settings, file]
+    });
+    assert_eq!(stage.rig.slot_state(slot).status, SlotStatus::Loading);
+    assert_eq!(stage.rig.sounds.file_state(file), FileState::Missing);
+
+    std::fs::rename(settings_hidden, settings_path).unwrap();
+    std::fs::rename(file_hidden, file_path).unwrap();
+    stage.tick(&[settings, file]);
+    stage.until("both are there", |session| {
+        is_ready(session, slot) && session.sounds.file_state(file) == FileState::Ready
+    });
+    assert!(stage.rig.sounds.missing().is_empty());
+    assert!(stage.rig.sounds.plays_live(track));
+    assert_eq!(stage.rig.plugin().knob(), 50);
+}
+
+#[test]
+fn settings_that_nobody_can_send_are_a_failure() {
+    let mut stage = Stage::new();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    let (settings, path, hidden) = stage.hide(&[1, 50, 1], "state");
+    (stage
+        .rig
+        .edit(|editor| editor.set_slot_state(slot, settings)))
+    .unwrap();
+    stage.until("it says so", |session| {
+        let status = session.slot_state(slot).status;
+        matches!(status, SlotStatus::Crashed(why) if why.contains("missing"))
+    });
+    std::fs::rename(hidden, path).unwrap();
+    stage.rig.restart_plugin(slot).unwrap();
+    stage.until("it is ready", |session| is_ready(session, slot));
+    assert_eq!(stage.rig.plugin().knob(), 50);
+}
+
+// ---- strange plugins --------------------------------------------------------------------
+
+/// Plugins with moods that the test decides on.
+#[derive(Default)]
+struct MoodyHost {
+    fakes: FakePlugins,
+    mood: Rc<Mood>,
+}
+
+#[derive(Default)]
+struct Mood {
+    is_stuck: Cell<bool>,
+    late: Cell<u64>,
+    /// It says that something has changed whenever it is asked.
+    is_restless: Cell<bool>,
+    /// Its settings contain the time, so to say.
+    is_forgetful: Cell<bool>,
+    count: Cell<u32>,
+}
+
+struct Moody(Box<dyn LoadedPlugin>, Rc<Mood>);
+
+impl Moody {
+    fn count(&self) -> u32 {
+        self.1.count.update(|count| count + 1);
+        self.1.count.get()
+    }
+}
+
+impl PluginHost for MoodyHost {
+    fn is_installed(&self, plugin: &Plugin) -> bool {
+        self.fakes.is_installed(plugin)
+    }
+
+    fn load(
+        &self,
+        plugin: &Plugin,
+        config: AudioConfig,
+        offline: bool,
+    ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
+        let reply = self.fakes.load(plugin, config, offline);
+        let mood = self.mood.clone();
+        Box::pin(async move {
+            let (plugin, processor) = reply.await?;
+            let plugin: Box<dyn LoadedPlugin> = match offline {
+                true => plugin,
+                false => Box::new(Moody(plugin, mood)),
+            };
+            Ok((plugin, processor))
+        })
+    }
+}
+
+impl LoadedPlugin for Moody {
+    fn health(&self) -> Health {
+        match self.1.is_stuck.get() {
+            true => Health::NotResponding,
+            false => self.0.health(),
+        }
+    }
+
+    fn changes(&self) -> u32 {
+        match self.1.is_restless.get() {
+            true => self.count(),
+            false => self.0.changes(),
+        }
+    }
+
+    fn save_state(&self) -> Reply<Vec<u8>> {
+        let reply = self.0.save_state();
+        let count = self.1.is_forgetful.get().then(|| self.count() as u8);
+        Box::pin(async move {
+            let mut state = reply.await?;
+            state.extend(count);
+            Ok(state)
+        })
+    }
+
+    fn load_state(&self, state: Vec<u8>) -> Reply<()> {
+        self.0.load_state(state)
+    }
+
+    fn open_editor(&self) -> Reply<()> {
+        self.0.open_editor()
+    }
+
+    fn close_editor(&self) -> Reply<()> {
+        self.0.close_editor()
+    }
+
+    fn is_editor_open(&self) -> bool {
+        self.0.is_editor_open()
+    }
+
+    fn take_keys(&self) -> Vec<KeyPress> {
+        self.0.take_keys()
+    }
+
+    fn take_quit_request(&self) -> bool {
+        self.0.take_quit_request()
+    }
+
+    fn latency(&self) -> u32 {
+        self.0.latency()
+    }
+
+    fn timing(&self) -> Timing {
+        Timing {
+            late: self.1.late.get(),
+            ..self.0.timing()
+        }
+    }
+}
+
+fn moody() -> (Rc<MoodyHost>, Stage) {
+    let host = Rc::new(MoodyHost::default());
+    let rig = Rig::with_plugins("Anna", host.clone());
+    (host, Stage::of(rig))
+}
+
+#[test]
+fn who_is_late_or_stuck_is_marked() {
+    let (host, mut stage) = moody();
+    let (track, slot, _) = stage.add_song("Keys", 1);
+    stage.until("it is ready", |session| is_ready(session, slot));
+    host.mood.late.set(5);
+    stage.tick(&[]);
+    assert_eq!(stage.rig.slot_state(slot).status, SlotStatus::Late);
+    stage.until("it has caught up", |session| is_ready(session, slot));
+
+    host.mood.is_stuck.set(true);
+    stage.tick(&[]);
+    let status = stage.rig.slot_state(slot).status;
+    assert!(matches!(status, SlotStatus::Crashed(_)), "{status:?}");
+    assert!(stage.rig.sounds.plays_live(track), "it may come back");
+    host.mood.is_stuck.set(false);
+    stage.tick(&[]);
+    assert!(is_ready(&stage.rig, slot));
+    assert_eq!(host.fakes.loads.get(), 1);
+
+    host.mood.is_stuck.set(true);
+    stage.tick(&[]);
+    stage.rig.restart_plugin(slot).unwrap();
+    host.mood.is_stuck.set(false);
+    stage.until("another one is there", |session| is_ready(session, slot));
+    assert_eq!(host.fakes.loads.get(), 2);
+    stage.rig.restart_plugin(slot).unwrap();
+    stage.tick(&[]);
+    assert_eq!(host.fakes.loads.get(), 2, "nothing is wrong with it");
+}
+
+#[test]
+fn a_restless_plugin_is_rendered_and_bounced_all_the_same() {
+    let (host, mut stage) = moody();
+    let (_, slot, source) = stage.add_song("Keys", 1);
+    host.mood.is_restless.set(true);
+    stage.until("it is ready", |session| is_ready(session, slot));
+    let path = stage.rig.folder().join("Song.wav");
+    (stage.rig)
+        .bounce(&path, BounceRange::Song, Format::Pcm24)
+        .unwrap();
+    let start = Instant::now();
+    stage.until("it is bounced", |session| session.jobs().is_empty());
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(path.exists());
+    stage.is_shared = true;
+    stage.until("it is rendered", |session| {
+        session.project().versions_of(source).count() == 1
+    });
+    assert_eq!(stage.rig.project().slot(slot).unwrap().state, None);
+}
+
+#[test]
+fn settings_that_are_never_the_same_are_saved_if_the_user_was_there() {
+    let (host, mut stage) = moody();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    host.mood.is_forgetful.set(true);
+    stage.until("it is ready", |session| is_ready(session, slot));
+    let plugin = host.fakes.running().remove(0);
+    let state = |stage: &Stage| stage.rig.project().slot(slot).unwrap().state;
+    // As many plugins do some time after they were loaded.
+    plugin.turn_knob(0);
+    stage.rest(1_300);
+    assert_eq!(state(&stage), None);
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.tick(&[]);
+    plugin.turn_knob(9);
+    stage.until("it is saved", |session| {
+        session.project().slot(slot).unwrap().state.is_some()
+    });
+    let saved = state(&stage).unwrap();
+    let path = stage.rig.core.store.path(&media_hash(saved)).unwrap();
+    assert_eq!(std::fs::read(path).unwrap()[..3], [1, 9, 1]);
+}
+
+#[test]
+fn a_plugin_that_cannot_save_says_so_once() {
+    let mut stage = Stage::new();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    stage.until("it is ready", |session| is_ready(session, slot));
+    let seen = RefCell::new(Vec::new());
+    let plugin = stage.rig.plugin();
+    plugin.turn_knob(9);
+    // The folder of the project is gone, for example with a disk.
+    let files = stage.rig.song().join("files");
+    std::fs::rename(&files, stage.rig.folder().join("gone")).unwrap();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(4_500) {
+        stage.tick(&[]);
+        let notices = std::mem::take(&mut stage.rig.core.changed.notices);
+        seen.borrow_mut().extend(notices);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let seen = seen.into_inner();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].contains("Fake Organ"), "{seen:?}");
+    assert!(!seen[0].contains(".."), "{seen:?}");
+    assert_eq!(plugin.knob(), 9, "it goes on");
+    std::fs::rename(stage.rig.folder().join("gone"), files).unwrap();
+    stage.until("it is saved after all", |session| {
+        session.project().slot(slot).unwrap().state.is_some()
+    });
+    assert_eq!(stage.rig.core.changed.notices, Vec::<String>::new());
+    let jobs = stage.rig.jobs();
+    assert!(jobs.iter().all(|job| job.kind != JobKind::Bouncing));
+}

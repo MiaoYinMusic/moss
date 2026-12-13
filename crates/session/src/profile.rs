@@ -104,8 +104,6 @@ impl Profile {
     }
 }
 
-// Until part C is there. Remove it then.
-#[allow(dead_code)]
 impl Profile {
     /// Where the server inside Moss keeps the projects that are shared from here.
     pub(crate) fn server_folder(&self) -> PathBuf {

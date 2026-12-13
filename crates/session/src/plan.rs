@@ -189,7 +189,7 @@ impl Mix {
         (
             volume.unwrap_or(track.volume_db),
             pan.unwrap_or(track.pan),
-            track.muted || self.is_silenced_by_solo(id),
+            track.muted || self.is_silenced_by_solo(id) || self.recorded == Some(id),
         )
     }
 

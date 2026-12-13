@@ -63,6 +63,9 @@ pub struct FollowState {
 impl Session {
     /// Starts a server inside of Moss and puts the project there. The invitation
     /// is in [`Session::sharing`] when this returns; files follow.
+    ///
+    /// A project that was shared before goes on with the same people and the same
+    /// invitation. Save As makes one that can be shared with others.
     pub fn share(&mut self) -> Result<(), SessionError> {
         self.sharing.share(&mut self.core)
     }
@@ -74,6 +77,10 @@ impl Session {
 
     /// Makes a copy of a shared project at `path` and opens it. It is empty at
     /// first, and fills up in the next ticks.
+    ///
+    /// With a new invitation to the same project, `path` can also be the copy that
+    /// is there already and not open. A wrong invitation leaves nothing behind.
+    /// Waits for the server: some milliseconds, and 3 seconds if it hangs.
     pub fn join(invite: &str, path: &Path, setup: Setup) -> Result<Self, SessionError> {
         Sharing::prepare_join(invite, path, &setup)?;
         let (session, _) = Self::open(path, setup)?;
@@ -87,7 +94,7 @@ impl Session {
     /// Everybody who has ever worked on the project, me first, then those who are
     /// online.
     pub fn people(&self) -> Vec<PersonState> {
-        Vec::new()
+        self.sharing.people(&self.core)
     }
 
     /// Plays what the others play, and lets them hear what I play. Whoever presses
@@ -97,6 +104,6 @@ impl Session {
     }
 
     pub fn follow_state(&self) -> FollowState {
-        FollowState::default()
+        self.sharing.follow_state()
     }
 }

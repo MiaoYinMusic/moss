@@ -164,6 +164,9 @@ pub(crate) struct Mix {
     pub selected: Option<TrackId>,
     pub soloed: BTreeSet<TrackId>,
     pub armed: Option<TrackId>,
+    /// The audio track that is being recorded. Its old regions are silent, as in
+    /// Logic, so that nobody sings along with themselves.
+    pub recorded: Option<TrackId>,
     pub master_db: f64,
     /// Volume in dB and pan of faders that are being dragged.
     pub dragged: HashMap<TrackId, (Option<f64>, Option<f64>)>,

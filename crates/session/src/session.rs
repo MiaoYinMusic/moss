@@ -134,7 +134,7 @@ impl Session {
     /// Writes a copy with all files and the history, and goes on with that. The
     /// copy is not shared. Blocks while it copies.
     pub fn save_as(&mut self, path: &Path) -> Result<(), SessionError> {
-        if self.core.transport.recording {
+        if self.core.transport.recording || self.recording.is_finishing() {
             return Err(SessionError::say("Stop recording first."));
         }
         self.core.editor.save_as(path)?;
@@ -149,8 +149,9 @@ impl Session {
             remove_temporary(&temporary);
         }
         self.core.store = store;
-        self.sharing.close(&mut self.core);
-        self.sharing = Sharing::default();
+        self.sounds.store_changed(&self.core);
+        self.sharing.leave_room(&mut self.core);
+        self.sharing.close();
         self.core.changed.sharing = true;
         self.unseen.other = true;
         Ok(())
@@ -177,8 +178,7 @@ impl Session {
         self.sounds.close(&mut self.core);
         let changes = self.core.editor.take_outgoing();
         self.sharing.send(&mut self.core, changes, &[]);
-        self.sharing.close(&mut self.core);
-        self.core.keyboards.disconnect();
+        self.sharing.close();
         if let Some(temporary) = self.temporary.take() {
             remove_temporary(&temporary);
         }

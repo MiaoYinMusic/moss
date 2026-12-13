@@ -79,6 +79,7 @@ impl Session {
     }
 
     pub fn play_from(&mut self, tick: Ticks) {
+        self.punch_out();
         if !self.sharing.play(&mut self.core, tick) {
             self.core.play_from(tick);
         }
@@ -106,9 +107,11 @@ impl Session {
         }
     }
 
-    /// Moves the playhead, and goes on playing from there.
+    /// Moves the playhead, and goes on playing from there. A recording ends before
+    /// that, and is kept.
     pub fn seek(&mut self, tick: Ticks) {
         let tick = tick.clamp(0, moss_model::MAX_TIME);
+        self.punch_out();
         if !self.sharing.seek(&mut self.core, tick) {
             self.core.engine.seek(tick);
         }
@@ -143,30 +146,43 @@ impl Session {
             self.recording.stop(&mut self.core);
             return Ok(());
         }
+        // The plan stands still during a recording, so it must be up to date.
+        self.core.changed = self.tick();
         if self.recording.is_finishing() {
             return Err(SessionError::say(
                 "The last recording is still being written. Try again in a moment.",
             ));
         }
+        // Recording is for oneself: what others do with the transport must not
+        // touch it.
+        let is_following = self.sharing.follow_state().is_following;
+        self.sharing.leave_room(&mut self.core);
         let start = self.core.transport.active_cycle().map(|(start, _)| start);
         let here = self.core.engine.playhead().max(0.0) as Ticks;
         let from = match self.core.transport.playing {
             true => here,
             false => start.unwrap_or(here),
         };
-        // Recording is for oneself: what others do with the transport must not
-        // touch it.
-        self.sharing.leave_room(&mut self.core);
-        self.recording.start(&mut self.core, from)
+        let result = self.recording.start(&mut self.core, from);
+        if result.is_err() {
+            self.sharing.follow(&mut self.core, is_following);
+        }
+        result
     }
 
     /// Ends a recording without keeping it, and stops.
     pub fn cancel_recording(&mut self) {
+        let was_recording = self.core.transport.recording;
         self.recording.cancel(&mut self.core);
-        if self.core.transport.recording {
-            self.core.transport.recording = false;
-            self.core.update_metronome();
+        if was_recording {
             self.core.stop_playing();
+        }
+    }
+
+    /// Ends a recording and keeps it, because the playhead goes somewhere else.
+    fn punch_out(&mut self) {
+        if self.core.transport.recording {
+            self.recording.stop(&mut self.core);
         }
     }
 }

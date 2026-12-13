@@ -1,0 +1,184 @@
+//! The server inside Moss. It only listens on this Mac.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::thread::{self, JoinHandle};
+
+use moss_sync::{Id, Server};
+
+use crate::{Profile, SessionError};
+
+const UNUSABLE: &str = "The server inside Moss could not start";
+
+/// All projects that are shared with one profile use the same server, also while
+/// the window opens the next one before it closes the last one.
+///
+/// It stops when the last one closes. That can take a moment, so it happens on a
+/// thread of its own.
+pub(super) struct Host {
+    folder: PathBuf,
+    address: SocketAddr,
+    server: Option<Server>,
+}
+
+enum Entry {
+    Running(Weak<Host>),
+    Stopping(JoinHandle<()>),
+}
+
+/// The servers of this process by their folder.
+static SERVERS: Mutex<BTreeMap<PathBuf, Entry>> = Mutex::new(BTreeMap::new());
+
+fn servers() -> MutexGuard<'static, BTreeMap<PathBuf, Entry>> {
+    // Every change of the map is complete, so a panic elsewhere has not harmed it.
+    SERVERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Host {
+    /// Starts the server, or joins in if it runs already. It has the same port as
+    /// the last time, unless another program uses that now.
+    pub fn start(profile: &Profile) -> Result<Arc<Self>, SessionError> {
+        let folder = profile.server_folder();
+        let running = servers().remove(&folder);
+        let running = match running {
+            Some(Entry::Running(host)) => host.upgrade(),
+            Some(Entry::Stopping(thread)) => {
+                // It still has the port. A panic in there has released it, too.
+                let _ = thread.join();
+                None
+            }
+            None => None,
+        };
+        let host = match running {
+            Some(host) => host,
+            None => {
+                let server = start_server(&folder, profile.server_port())
+                    .map_err(|error| SessionError::Io(UNUSABLE, error))?;
+                Arc::new(Self {
+                    folder: folder.clone(),
+                    address: server.address(),
+                    server: Some(server),
+                })
+            }
+        };
+        servers().insert(folder, Entry::Running(Arc::downgrade(&host)));
+        profile.set_server_port(host.address.port())?;
+        Ok(host)
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+}
+
+fn start_server(folder: &Path, port: Option<u16>) -> io::Result<Server> {
+    if let Some(port) = port {
+        match Server::start(folder, port) {
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+            result => return result,
+        }
+    }
+    // Port 0 lets the system choose a free one.
+    Server::start(folder, 0)
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let server = self.server.take();
+        let thread = thread::spawn(move || drop(server));
+        servers().insert(self.folder.clone(), Entry::Stopping(thread));
+    }
+}
+
+// ---- which projects are ours ------------------------------------------------
+
+/// Where the server keeps a project. Its changes are in there, and its files.
+fn folder_of(profile: &Profile, project: &Id) -> PathBuf {
+    let name = format!("{:032x}", u128::from_be_bytes(*project));
+    profile.server_folder().join(name)
+}
+
+/// Whether a project is shared from here. Otherwise somebody else's server has it.
+pub(super) fn is_host_of(profile: &Profile, project: &Id) -> bool {
+    folder_of(profile, project).is_dir()
+}
+
+/// Before the invitation is written: without this folder, Moss would look for the
+/// server elsewhere after a crash.
+pub(super) fn make_room_for(profile: &Profile, project: &Id) -> Result<(), SessionError> {
+    fs::create_dir_all(folder_of(profile, project))
+        .map_err(|error| SessionError::Io("The project could not be shared", error))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpStream;
+
+    use super::*;
+    use crate::support::TempFolder;
+
+    fn profile() -> (TempFolder, Profile) {
+        let folder = TempFolder::new("host");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        (folder, profile)
+    }
+
+    #[test]
+    fn it_runs_as_long_as_somebody_uses_it() {
+        let (_folder, profile) = profile();
+        let first = Host::start(&profile).unwrap();
+        let address = first.address();
+        assert!(address.ip().is_loopback());
+        assert_eq!(profile.server_port(), Some(address.port()));
+        let second = Host::start(&profile).unwrap();
+        assert_eq!(second.address(), address);
+        drop(first);
+        assert!(TcpStream::connect(address).is_ok());
+        drop(second);
+        // At once, while the old one is perhaps still there.
+        for _ in 0..5 {
+            assert_eq!(Host::start(&profile).unwrap().address(), address);
+        }
+        // Waits until the last one is gone.
+        if let Some(Entry::Stopping(thread)) = servers().remove(&profile.server_folder()) {
+            thread.join().unwrap();
+        }
+        assert!(TcpStream::connect(address).is_err());
+    }
+
+    #[test]
+    fn the_server_finds_the_folder_that_was_made_for_it() {
+        // The name of the folder is up to `moss-sync`.
+        let (_folder, profile) = profile();
+        let host = Host::start(&profile).unwrap();
+        let invite = moss_sync::Invite::new(host.address()).unwrap();
+        assert!(!is_host_of(&profile, &invite.project));
+        make_room_for(&profile, &invite.project).unwrap();
+        let client = moss_sync::Client::connect(moss_sync::ClientConfig {
+            address: invite.address,
+            project: invite.project,
+            secret: invite.secret,
+            person: [1; 16],
+            name: String::new(),
+            colour: 0,
+            seen: 0,
+        });
+        let start = std::time::Instant::now();
+        while !client.poll().contains(&moss_sync::Event::Connected) {
+            assert!(start.elapsed().as_secs() < 20);
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let projects = fs::read_dir(profile.server_folder()).unwrap();
+        let projects = projects.filter(|entry| entry.as_ref().unwrap().path().is_dir());
+        assert_eq!(projects.count(), 1);
+        assert!(
+            folder_of(&profile, &invite.project)
+                .join("changes")
+                .exists()
+        );
+    }
+}
