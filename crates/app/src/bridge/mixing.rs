@@ -1,7 +1,7 @@
 //! One bridge per project. The window supplies its selected regions and
 //! forwards events from both panels. The session owns track selection.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gpui::{App, Entity, Subscription, prelude::*, rgb};
@@ -27,7 +27,6 @@ pub struct Mixing {
     regions: Vec<RegionData>,
     levels: Vec<Levels>,
     muted_master: Option<f64>,
-    opening: BTreeSet<SlotId>,
 }
 
 impl Mixing {
@@ -52,7 +51,6 @@ impl Mixing {
             regions: Vec::new(),
             levels: Vec::new(),
             muted_master: None,
-            opening: BTreeSet::new(),
         }
     }
 
@@ -100,7 +98,7 @@ impl Mixing {
                 i.set_data(self.regions.clone(), selected, output, None, cx)
             });
         }
-        self.open_ready(|id| session.open_plugin_window(id))
+        Ok(())
     }
 
     fn with_levels(&self, strip: &StripData) -> StripData {
@@ -151,38 +149,6 @@ impl Mixing {
         }
         self.mixer.update(cx, |m, cx| m.set_data(strips, cx));
         refresh
-    }
-
-    /// The processor may not even exist until the tick after insertion.
-    fn open_ready(
-        &mut self,
-        mut open: impl FnMut(SlotId) -> Result<(), SessionError>,
-    ) -> Result<(), String> {
-        let mut result = Ok(());
-        self.opening.retain(|id| {
-            let Some(slot) = self
-                .strips
-                .iter()
-                .flat_map(|s| &s.slots)
-                .find(|s| s.id == id.raw())
-            else {
-                return false;
-            };
-            if slot.window_open || slot.locked_by.is_some() {
-                return false;
-            }
-            match slot.state {
-                SlotState::Loading => return true,
-                SlotState::Ready | SlotState::Late => {
-                    if let Err(error) = open(*id) {
-                        result = Err(error.to_string());
-                    }
-                }
-                _ => {}
-            }
-            false
-        });
-        result
     }
 
     /// Meter reads consume peaks. Reuse the returned master reading for the
@@ -333,15 +299,14 @@ impl Mixing {
             } => {
                 library::choose(choice, cx, |plugin| {
                     let slot = session.insert_plugin(track_id(track), plugin, Some(position))?;
-                    self.opening.insert(slot);
-                    Ok(())
+                    // As soon as it is loaded.
+                    session.open_plugin_window(slot)
                 })?;
             }
             ReplacePlugin { slot, ref choice } => {
                 library::choose(choice, cx, |plugin| {
                     let slot = session.replace_plugin(slot_id(slot), plugin)?;
-                    self.opening.insert(slot);
-                    Ok(())
+                    session.open_plugin_window(slot)
                 })?;
             }
             RemovePlugin { slot } => session.remove_plugin(slot_id(slot)).map_err(sentence)?,
@@ -355,12 +320,9 @@ impl Mixing {
             } => session
                 .move_plugin(slot_id(slot), track_id(track), position)
                 .map_err(sentence)?,
-            OpenPlugin { slot } => {
-                session
-                    .open_plugin_window(slot_id(slot))
-                    .map_err(sentence)?;
-                self.opening.remove(&slot_id(slot));
-            }
+            OpenPlugin { slot } => session
+                .open_plugin_window(slot_id(slot))
+                .map_err(sentence)?,
             RestartPlugin { slot } => session.restart_plugin(slot_id(slot)).map_err(sentence)?,
             ResetPeak { track } => {
                 if let Some(level) = self.levels.iter_mut().find(|l| l.0 == track) {
@@ -933,7 +895,6 @@ mod tests {
             let p = panel.read(cx);
             let slot = p.session.project().instrument(track).unwrap();
             assert_eq!(slot.device.name(), "Concert Grand");
-            assert!(p.mixing.opening.contains(&slot.id));
             let catalog = p.library.catalog.read(cx);
             let key = &catalog.recent[0];
             catalog
@@ -944,32 +905,9 @@ mod tests {
                 .clone()
         });
         panel.update(cx, |p, cx| {
-            // Part A is a stub in this worktree. Supply its Ready notification
-            // and use the session test host to observe the editor opening.
-            let config = moss_session::AudioConfig {
-                sample_rate: moss_session::SAMPLE_RATE,
-                buffer_frames: 128,
-            };
-            let mut reply = p
-                .session
-                .plugins
-                .load(&SystemPlugins::describe(&info), config, false);
-            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-            let std::task::Poll::Ready(Ok((loaded, _))) = reply.as_mut().poll(&mut context) else {
-                panic!("fake load must finish on the first poll");
-            };
             let slot = p.session.project().instrument(track).unwrap().id;
-            assert!(!loaded.is_editor_open());
-            p.mixing.strips[0].slots[0].state = slot_status(SlotStatus::Ready);
-            p.mixing
-                .open_ready(|id| {
-                    assert_eq!(id, slot);
-                    drop(loaded.open_editor());
-                    Ok(())
-                })
-                .unwrap();
-            assert!(loaded.is_editor_open());
-            p.mixing.open_ready(|_| panic!("opened twice")).unwrap();
+            // The window opens by itself when the plugin is loaded.
+            (p.session).until("the window", |s| s.slot_state(slot).window_is_open);
             let lib = plugins_tab::library(cx).unwrap();
             lib.update(cx, |lib, cx| {
                 lib.set_enabled(&info.path, false).unwrap();

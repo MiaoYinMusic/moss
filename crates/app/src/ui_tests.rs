@@ -1777,7 +1777,6 @@ fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppCo
     assert!(saved.cycle_is_on);
 }
 
-#[ignore = "until the sounds of the session are there"]
 #[gpui::test]
 fn a_plugin_window_opens_with_v_and_passes_on_the_transport_keys(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);

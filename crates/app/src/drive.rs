@@ -1122,8 +1122,15 @@ quit"#
         assert!(read("before").contains("note 0+"));
         assert_ne!(read("before"), read("moved"));
         assert!(read("moved").contains(&format!("start {} ", 2 * moss_model::TICKS_PER_QUARTER)));
-        // What is selected stays as it is.
-        let project = |name: &str| read(name).split("transport").next().unwrap().to_owned();
+        // What is selected stays as it is, and files go on loading.
+        let project = |name: &str| -> Vec<String> {
+            let state = read(name);
+            let lines = state.lines().take_while(|l| !l.starts_with("transport"));
+            lines
+                .filter(|l| !l.contains(" here "))
+                .map(str::to_owned)
+                .collect()
+        };
         assert_eq!(project("before"), project("after"));
         let (settings, _) = crate::settings::Settings::load(&folder).unwrap();
         assert_eq!(settings.name, "青苔工作室");

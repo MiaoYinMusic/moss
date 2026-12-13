@@ -221,7 +221,11 @@ impl Shell {
         self.tell_views(&changed, cx);
         for key in &changed.keys {
             if let Some(command) = commands::from_plugin_window(key) {
-                self.focus.dispatch_action(&*(command.action)(), window, cx);
+                let (focus, action) = (self.focus.clone(), (command.action)());
+                // It is carried out by this view, which is being updated now.
+                window.defer(cx, move |window, cx| {
+                    focus.dispatch_action(&*action, window, cx);
+                });
             }
         }
         if changed.wants_to_quit {
