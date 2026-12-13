@@ -1,0 +1,437 @@
+//! From the project to what the engine plays.
+//!
+//! Computing a track takes longer than everything else here, so it is done only
+//! when something about it has changed, and the result is shared between plans.
+//! Volume, pan and mute are cheap and come from the project each time.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use moss_engine::{NoteKind, Plan, PlanClip, PlanControl, PlanNote, PlanTrack};
+use moss_model::{
+    Bars, Bpm, Clip, ControlKind, Dirty, FileHash, Fit, MIN_VOLUME_DB, Performance, Project, Ticks,
+    TrackId, TrackKind, VersionId,
+};
+
+use crate::SAMPLE_RATE;
+use crate::sounds::FileState;
+use crate::state::{Mix, key_of};
+
+/// What the sounds of a project are made of. [`Sounds`](crate::sounds::Sounds) has
+/// it.
+pub(crate) trait Material {
+    /// The samples of a file, `speed` times faster without a change of pitch.
+    /// `None` while they are not there.
+    fn samples(&self, file: FileHash, speed: f64) -> Option<Samples>;
+
+    /// Whether the instrument of this track runs here and is ready to play.
+    fn plays_live(&self, track: TrackId) -> bool;
+
+    fn file_state(&self, file: FileHash) -> FileState;
+}
+
+#[derive(Clone)]
+pub(crate) struct Samples {
+    /// Interleaved stereo at [`SAMPLE_RATE`].
+    pub data: Arc<[f32]>,
+    /// How much faster than the file it is. 1 if it could not be stretched, so
+    /// that it runs at its own speed.
+    pub speed: f64,
+}
+
+/// A part of the timeline needs this file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Need {
+    pub file: FileHash,
+    pub speed: f64,
+    pub start: Ticks,
+    pub end: Ticks,
+}
+
+/// Notes that are heard already, but are not in the project yet: those of the
+/// earlier passes of a recording with the cycle on.
+#[derive(Clone, Debug)]
+pub(crate) struct Overlay {
+    pub track: TrackId,
+    pub notes: Arc<[PlanNote]>,
+    pub controls: Arc<[PlanControl]>,
+}
+
+/// How a region of notes is heard on this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegionSound {
+    /// As its notes and plugins say now.
+    UpToDate,
+    /// The user has chosen this version of it.
+    Pinned,
+    /// An older version plays until the new one is there, or one in another tempo.
+    Older,
+    /// The right file is on its way; nothing is heard until then.
+    Loading,
+    /// Nobody has made a file of it yet, and its instrument does not run here.
+    NoSound,
+}
+
+#[derive(Default)]
+pub(crate) struct Planner {
+    tracks: HashMap<TrackId, Planned>,
+    song: Song,
+}
+
+/// What stays the same during a recording, whatever others do.
+#[derive(Clone, Default)]
+struct Song {
+    bpm: Bpm,
+    bars: Bars,
+    tracks: Vec<(TrackId, TrackKind)>,
+}
+
+#[derive(Clone)]
+struct Planned {
+    notes: Arc<[PlanNote]>,
+    controls: Arc<[PlanControl]>,
+    clips: Arc<[PlanClip]>,
+    needs: Vec<Need>,
+    /// Tracks whose instruments have made some of the sound.
+    borrowed: Vec<TrackId>,
+    plays_files_of_notes: bool,
+}
+
+impl Planner {
+    /// Computes these again in the next plan: what an edit has changed, tracks
+    /// that use `files`, and `tracks` whose instrument has come or gone.
+    pub fn forget(&mut self, dirty: &Dirty, files: &[FileHash], tracks: &[TrackId]) {
+        if dirty.time {
+            self.tracks.clear();
+        }
+        let is_dirty = |track: &TrackId| dirty.tracks.contains(track) || tracks.contains(track);
+        self.tracks.retain(|id, planned| {
+            !is_dirty(id)
+                && !planned.borrowed.iter().any(is_dirty)
+                // A version may have come.
+                && !(dirty.other && planned.plays_files_of_notes)
+                && !planned.needs.iter().any(|need| files.contains(&need.file))
+        });
+    }
+
+    /// `is_held` keeps the notes, regions and the tempo of the last plan. Mute, solo
+    /// and the faders work all the same.
+    pub fn plan(
+        &mut self,
+        project: &Project,
+        material: &impl Material,
+        mix: &Mix,
+        overlay: Option<&Overlay>,
+        is_held: bool,
+    ) -> Plan {
+        if !is_held {
+            let tracks = project.tracks_in_order();
+            self.song = Song {
+                bpm: project.bpm(),
+                bars: project.bars().clone(),
+                tracks: tracks.iter().map(|track| (track.id, track.kind)).collect(),
+            };
+            self.tracks.retain(|id, _| project.track(*id).is_some());
+        }
+        let tracks = self.song.tracks.clone();
+        let tracks = tracks.into_iter().map(|(id, kind)| {
+            let planned = (self.tracks.entry(id))
+                .or_insert_with(|| Planned::new(project, material, id, kind))
+                .clone();
+            let overlay = overlay.filter(|overlay| overlay.track == id);
+            let (notes, controls) = match overlay {
+                Some(overlay) => overlay.onto(&planned),
+                None => (planned.notes, planned.controls),
+            };
+            let (volume_db, pan, muted) = mix.of(project, id);
+            PlanTrack {
+                key: key_of(id),
+                is_instrument: kind == TrackKind::Instrument,
+                gain: gain(volume_db),
+                pan: pan as f32,
+                muted,
+                notes,
+                controls,
+                clips: planned.clips,
+            }
+        });
+        Plan {
+            tracks: tracks.collect(),
+            bpm: self.song.bpm,
+            bars: self.song.bars.clone(),
+            master_gain: gain(mix.master_db),
+        }
+    }
+
+    /// The files of the last plan, also those that are there already. What is
+    /// heard next comes first.
+    pub fn needs(&self, playhead: Ticks) -> Vec<Need> {
+        let mut needs: Vec<_> = self.tracks.values().flat_map(|t| &t.needs).collect();
+        // What lies behind the playhead is heard after the rest.
+        needs.sort_by_key(|need| match need.end > playhead {
+            true => (0, (need.start - playhead).max(0), need.file),
+            false => (1, playhead - need.end, need.file),
+        });
+        let mut known = std::collections::HashSet::new();
+        needs.retain(|need| known.insert((need.file, need.speed.to_bits())));
+        needs.into_iter().copied().collect()
+    }
+}
+
+impl Mix {
+    /// Volume in dB, pan, and whether the track is silent.
+    fn of(&self, project: &Project, id: TrackId) -> (f64, f64, bool) {
+        // Deleted by somebody during a recording.
+        let Some(track) = project.track(id) else {
+            return (MIN_VOLUME_DB, 0.0, true);
+        };
+        let (volume, pan) = self.dragged.get(&id).copied().unwrap_or_default();
+        (
+            volume.unwrap_or(track.volume_db),
+            pan.unwrap_or(track.pan),
+            track.muted || self.is_silenced_by_solo(id),
+        )
+    }
+
+    pub fn is_silenced_by_solo(&self, track: TrackId) -> bool {
+        !self.soloed.is_empty() && !self.soloed.contains(&track)
+    }
+}
+
+impl Overlay {
+    fn onto(&self, planned: &Planned) -> (Arc<[PlanNote]>, Arc<[PlanControl]>) {
+        let notes = planned.notes.iter().chain(&*self.notes).copied();
+        let mut controls: Vec<_> = (planned.controls.iter())
+            .chain(&*self.controls)
+            .copied()
+            .collect();
+        controls.sort_by_key(|control| control.tick);
+        (PlanNote::sorted(notes), controls.into())
+    }
+}
+
+impl Planned {
+    fn new(project: &Project, material: &impl Material, track: TrackId, kind: TrackKind) -> Self {
+        match kind {
+            TrackKind::Audio => Self::of_audio(project, material, track),
+            TrackKind::Instrument => Self::of_notes(project, material, track),
+        }
+    }
+
+    fn of_audio(project: &Project, material: &impl Material, track: TrackId) -> Self {
+        let spans = project.audio_spans(track);
+        let mut needs: Vec<_> = (spans.iter())
+            .map(|span| Need {
+                file: span.file,
+                speed: span.speed,
+                start: span.start,
+                end: span.end,
+            })
+            .collect();
+        // Regions that are muted or covered show a waveform, too.
+        needs.extend(project.clips_on(track).filter_map(|clip| {
+            Some(Need {
+                file: project.recording(clip.source)?.file,
+                speed: 1.0,
+                start: clip.start,
+                end: clip.repeats_until,
+            })
+        }));
+        let clips = spans.iter().filter_map(|span| {
+            let samples = material.samples(span.file, span.speed)?;
+            let frames = |ms: f64| (ms / 1000.0 * SAMPLE_RATE).round() as u32;
+            Some(PlanClip {
+                start: span.start,
+                end: span.end,
+                first_frame: (span.first_frame as f64 / samples.speed).round() as u64,
+                samples: samples.data,
+                gain: 10f32.powf(span.gain_db as f32 / 20.0),
+                fade_in: frames(span.fade_in_ms),
+                fade_out: frames(span.fade_out_ms),
+            })
+        });
+        Self {
+            notes: [].into(),
+            controls: [].into(),
+            clips: clips.collect(),
+            needs,
+            borrowed: Vec::new(),
+            plays_files_of_notes: false,
+        }
+    }
+
+    fn of_notes(project: &Project, material: &impl Material, track: TrackId) -> Self {
+        let is_live = material.plays_live(track);
+        let performance = match is_live {
+            true => project.performance(track),
+            false => Performance::default(),
+        };
+        let from_files =
+            (project.clips_on(track)).filter(|clip| !clip.muted && !(is_live && plays_here(clip)));
+        let mut windows: Vec<_> = (from_files)
+            .flat_map(|clip| FileWindow::of(project, clip))
+            .collect();
+        merge(&mut windows);
+        let clips = windows.iter().filter_map(|window| window.clip(material));
+        let mut clips: Vec<_> = clips.collect();
+        clips.sort_by_key(|clip| clip.start);
+        Self {
+            notes: plan_notes(&performance),
+            controls: plan_controls(&performance),
+            clips: clips.into(),
+            needs: windows.iter().map(|window| window.need).collect(),
+            borrowed: project.borrowed_instruments(track),
+            plays_files_of_notes: project.clips_on(track).any(|c| !is_live || !plays_here(c)),
+        }
+    }
+}
+
+/// Whether the live instrument of the track it lies on plays it.
+fn plays_here(clip: &Clip) -> bool {
+    clip.sound_from == clip.track && clip.pinned.is_none()
+}
+
+/// A part of the file that stands for some notes, on the timeline.
+#[derive(Clone, Copy)]
+struct FileWindow {
+    need: Need,
+    version: VersionId,
+    /// Where beat zero of the source lies on the timeline.
+    zero: Ticks,
+    gain: f64,
+    /// Frames of the file, at its own tempo.
+    first_frame: f64,
+    /// Frames of the file from beat zero to its end, and how many of them last a
+    /// tick of the project. `None` if the window ends in the middle of the source,
+    /// and the sound with it.
+    tail: Option<(f64, f64)>,
+}
+
+impl FileWindow {
+    fn of(project: &Project, clip: &Clip) -> Vec<Self> {
+        let Some((version, _)) = project.version_for(clip) else {
+            return Vec::new();
+        };
+        // Of the file. `samples_per_tick` counts at the rate of the model, as the
+        // frames of a version do.
+        let per_tick = version.bpm.samples_per_tick(moss_model::SAMPLE_RATE);
+        let speed = project.bpm().get() / version.bpm.get();
+        let length = version.frames as f64 - version.beat_zero as f64;
+        let window = |(start, end): (Ticks, Ticks)| {
+            let zero = start - clip.source_start;
+            Self {
+                need: Need {
+                    file: version.file,
+                    speed,
+                    start,
+                    end,
+                },
+                version: version.id,
+                zero,
+                gain: version.gain * 10f64.powf(clip.gain_db / 20.0),
+                first_frame: version.beat_zero as f64 + clip.source_start as f64 * per_tick,
+                tail: (end - zero >= version.length).then_some((length, per_tick / speed)),
+            }
+        };
+        clip.passes().map(window).collect()
+    }
+
+    fn clip(&self, material: &impl Material) -> Option<PlanClip> {
+        let samples = material.samples(self.need.file, self.need.speed)?;
+        // After the notes, the sound dies away.
+        let tail = self.tail.map_or(0, |(frames, per_tick)| {
+            self.zero + (frames / samples.speed / per_tick).ceil() as Ticks
+        });
+        Some(PlanClip {
+            start: self.need.start,
+            end: self.need.end.max(tail),
+            first_frame: (self.first_frame.max(0.0) / samples.speed).round() as u64,
+            samples: samples.data,
+            gain: self.gain as f32,
+            fade_in: 0,
+            fade_out: 0,
+        })
+    }
+}
+
+/// Two windows that show the same file at the same place are one. So the halves of
+/// a split region play on, and nothing sounds twice after two people have split
+/// the same region.
+fn merge(windows: &mut Vec<FileWindow>) {
+    let place = |w: &FileWindow| (w.version, w.zero, w.gain.to_bits());
+    windows.sort_by_key(|window| (place(window), window.need.start));
+    windows.dedup_by(|next, kept| {
+        let joins = place(next) == place(kept) && next.need.start <= kept.need.end;
+        if joins {
+            kept.need.end = kept.need.end.max(next.need.end);
+            kept.tail = kept.tail.or(next.tail);
+        }
+        joins
+    });
+}
+
+/// How `clip` is heard. Reads all its notes, so do not ask in every frame.
+pub(crate) fn region_sound(
+    project: &Project,
+    material: &impl Material,
+    clip: &Clip,
+) -> RegionSound {
+    if clip.kind == TrackKind::Audio {
+        return match project.recording(clip.source) {
+            Some(recording) => match material.file_state(recording.file) {
+                FileState::Ready => RegionSound::UpToDate,
+                _ => RegionSound::Loading,
+            },
+            None => RegionSound::NoSound,
+        };
+    }
+    if plays_here(clip) && material.plays_live(clip.track) {
+        return RegionSound::UpToDate;
+    }
+    match project.version_for(clip) {
+        None => RegionSound::NoSound,
+        Some((version, _)) if material.file_state(version.file) != FileState::Ready => {
+            RegionSound::Loading
+        }
+        Some((_, Fit::Exact)) => RegionSound::UpToDate,
+        Some((_, Fit::Pinned)) => RegionSound::Pinned,
+        Some((_, Fit::OtherTempo | Fit::Outdated)) => RegionSound::Older,
+    }
+}
+
+pub(crate) fn plan_notes(performance: &Performance) -> Arc<[PlanNote]> {
+    PlanNote::sorted(performance.notes.iter().map(|note| PlanNote {
+        start: note.start,
+        end: note.end,
+        key: note.key,
+        velocity: f32::from(note.velocity.min(127)) / 127.0,
+    }))
+}
+
+pub(crate) fn plan_controls(performance: &Performance) -> Arc<[PlanControl]> {
+    let controls = performance.controls.iter().map(|control| PlanControl {
+        tick: control.tick,
+        kind: note_kind(control.kind, control.amount),
+    });
+    controls.collect()
+}
+
+/// As the engine and plugins get it.
+pub(crate) fn note_kind(kind: ControlKind, value: f32) -> NoteKind {
+    match kind {
+        ControlKind::Controller(controller) => NoteKind::Control { controller, value },
+        ControlKind::PitchBend => NoteKind::PitchBend(value),
+        ControlKind::Pressure => NoteKind::Pressure(value),
+    }
+}
+
+/// The lowest volume of a fader is silence.
+pub(crate) fn gain(db: f64) -> f32 {
+    match db <= MIN_VOLUME_DB {
+        true => 0.0,
+        false => 10f64.powf(db / 20.0) as f32,
+    }
+}
+
+#[cfg(test)]
+mod tests;

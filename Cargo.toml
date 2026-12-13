@@ -7,6 +7,7 @@ members = [
     "crates/media",
     "crates/midi",
     "crates/sync",
+    "crates/session",
     "crates/app",
 ]
 
@@ -24,6 +25,7 @@ moss-host = { path = "crates/host" }
 moss-media = { path = "crates/media" }
 moss-midi = { path = "crates/midi" }
 moss-sync = { path = "crates/sync" }
+moss-session = { path = "crates/session" }
 
 # UI. `runtime_shaders` compiles Metal shaders at startup, so the separate
 # Xcode "Metal Toolchain" download is not needed.
