@@ -271,12 +271,14 @@ fn sound_and_state_go_through(plugins: &Plugins) {
 fn the_editor_opens_and_closes(plugins: &Plugins) {
     let rig = plugins.load(OBEDIENT).unwrap();
     assert!(!rig.process.is_editor_open());
+    let before = rig.process.changes();
     for _ in 0..2 {
         wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
         assert!(rig.process.is_editor_open());
     }
     wait_for(rig.process.close_editor(), LONG).unwrap().unwrap();
     assert!(!rig.process.is_editor_open());
+    assert_ne!(rig.process.changes(), before);
 }
 
 fn a_dying_plugin_falls_silent(plugins: &Plugins) {
@@ -337,6 +339,12 @@ fn a_hanging_audio_thread_is_left(plugins: &Plugins) {
 fn a_late_plugin_catches_up(plugins: &Plugins) {
     let mut rig = plugins.load(OBEDIENT).unwrap();
     assert_eq!(rig.hear(&[note(60, true)]).0, 0.125);
+    rig.play_within(Duration::ZERO, &[note(64, true)]);
+    rig.play_within(
+        Duration::ZERO,
+        &[note(64, false), note(60, false), note(60, true)],
+    );
+    assert_eq!(rig.hear(&[]).0, 0.125);
     let late = rig.process.timing().late;
     // A callback of several blocks is late once.
     let deadline = Instant::now() + BLOCK_TIME;

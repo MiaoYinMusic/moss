@@ -262,7 +262,7 @@ impl BusBuffers {
             [] => {}
             [mono] => {
                 for ((sample, left), right) in mono.iter_mut().zip(left).zip(right) {
-                    *sample = (left + right) * 0.5;
+                    *sample = left.midpoint(*right);
                 }
             }
             [first, second, ..] => {
@@ -400,6 +400,14 @@ mod tests {
         let mut fixture = Fixture::new(&[bus(2, false)], &[MAIN_STEREO]);
         fixture.process(&[]);
         assert_eq!(fixture.plugin.script().seen_inputs, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn mono_average_cannot_overflow() {
+        let mut fixture = Fixture::new(&[bus(1, true)], &[MAIN_STEREO]);
+        let inputs = &mut fixture.processor.inputs;
+        inputs.write_main(&[f32::MAX, f32::MIN, 0.5], &[f32::MAX, f32::MIN, 1.0]);
+        assert_eq!(&inputs.channels[0][..3], &[f32::MAX, f32::MIN, 0.75]);
     }
 
     #[test]

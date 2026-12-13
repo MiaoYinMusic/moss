@@ -43,7 +43,9 @@ mod window;
 use error::HostError;
 
 pub use info::{AudioConfig, PluginInfo, PluginKind};
-pub use process::{Health, PluginError, PluginProcess, Timing, make_realtime, wait_for};
+pub use process::{
+    Health, PluginError, PluginProcess, RetiredPlugin, Timing, make_realtime, wait_for,
+};
 pub use scan::{ScanError, default_plugin_dir, find_bundles, scan_bundle};
 
 /// Must be the first call in `main()` of every program that scans or loads

@@ -35,7 +35,7 @@ use objc2_foundation::{
 use super::CLOSING_TIME;
 use super::protocol::{self, Reply, Request};
 use super::realtime::make_realtime;
-use super::shared::SharedMemory;
+use super::shared::{QUIT, SharedMemory};
 use crate::plugin::Plugin;
 use crate::window::EditorWindow;
 use crate::{AudioConfig, module};
@@ -92,7 +92,6 @@ struct Server {
     /// [`tick`](Self::tick) is calling the plugin. That may run an event loop of
     /// its own, for example for a dialog, in which `tick` is called again.
     busy: Cell<bool>,
-    editor_was_open: Cell<bool>,
     /// Numbers of the windows that were visible at the last look.
     windows: RefCell<Vec<isize>>,
 }
@@ -125,7 +124,6 @@ impl Server {
             audio: RefCell::default(),
             app: app.clone(),
             busy: Cell::new(false),
-            editor_was_open: Cell::new(false),
             windows: RefCell::default(),
         }));
         server.schedule_tick();
@@ -227,14 +225,11 @@ impl Server {
 
     /// Tells the app about the plugin.
     fn publish(&self, plugin: &Plugin) {
-        let open = plugin.is_editor_open();
-        self.shared
-            .editor_open
-            .store(open.into(), Ordering::Relaxed);
+        let closed = self.shared.publish_editor(plugin.is_editor_open());
         self.shared
             .changes
             .store(plugin.changes(), Ordering::Relaxed);
-        if self.editor_was_open.replace(open) && !open && self.app.isActive() {
+        if closed && self.app.isActive() {
             self.activate_app();
         }
     }
@@ -333,18 +328,34 @@ impl AudioThread {
         mut processor: Box<dyn AudioProcessor>,
         config: AudioConfig,
     ) -> Self {
+        shared
+            .buffer_frames
+            .store(config.buffer_frames, Ordering::Relaxed);
         let stop = Arc::new(AtomicBool::new(false));
         let thread = thread::spawn({
             let stop = stop.clone();
             move || {
-                let frames = config.buffer_frames.clamp(1, MAX_BLOCK as u32);
-                let period = Duration::from_secs_f64(f64::from(frames) / config.sample_rate);
-                if !make_realtime(period) {
+                // A short block at a loop boundary says nothing about the callback rate.
+                let frames = || {
+                    shared
+                        .buffer_frames
+                        .load(Ordering::Relaxed)
+                        .clamp(1, MAX_BLOCK as u32)
+                };
+                let period = |n| Duration::from_secs_f64(f64::from(n) / config.sample_rate);
+                let mut current = frames();
+                if !make_realtime(period(current)) {
                     eprintln!("moss-host: the audio thread did not become real-time");
                 }
                 while !stop.load(Ordering::Relaxed) {
                     shared.serve(STOP_INTERVAL, |block| {
                         let _guard = AudioThreadGuard::enter();
+                        let next = frames();
+                        // Some devices ask for a few frames more or less each time.
+                        if next.abs_diff(current) > current / 8 {
+                            current = next;
+                            make_realtime(period(current));
+                        }
                         processor.process(
                             &block.transport,
                             block.notes,
@@ -391,7 +402,7 @@ define_class!(
         #[unsafe(method(quitApp:))]
         fn quit_app(&self, _sender: *mut NSObject) {
             let shared = objc2::DefinedClass::ivars(self);
-            shared.quit_requested.store(1, Ordering::Relaxed);
+            shared.quit_requested.store(QUIT, Ordering::Relaxed);
         }
     }
 );
@@ -443,4 +454,80 @@ fn main_menu(target: &MenuTarget, main_thread: MainThreadMarker) -> Retained<NSM
         main_menu.addItem(&holder);
     }
     main_menu
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    use moss_engine::{NoteEvent, Transport};
+
+    use super::*;
+
+    struct Period;
+
+    impl AudioProcessor for Period {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            _: &mut [f32],
+        ) {
+            let mut count = libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+            let mut default = 0;
+            // SAFETY: the policy is a plain C struct, and only this thread writes it.
+            unsafe {
+                let mut policy: libc::thread_time_constraint_policy = std::mem::zeroed();
+                let result = libc::thread_policy_get(
+                    libc::pthread_mach_thread_np(libc::pthread_self()),
+                    libc::THREAD_TIME_CONSTRAINT_POLICY as libc::thread_policy_flavor_t,
+                    (&raw mut policy).cast(),
+                    &mut count,
+                    &mut default,
+                );
+                if result == libc::KERN_SUCCESS {
+                    left[0] = policy.period as f32;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn realtime_period_follows_the_callback_size() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(SharedMemory::for_test);
+        let config = AudioConfig {
+            sample_rate: 48_000.0,
+            buffer_frames: 512,
+        };
+        let audio = AudioThread::start(shared, Box::new(Period), config);
+        let transport = Transport {
+            playing: false,
+            bpm: 120.0,
+            position_beats: 0.0,
+            position_samples: 0,
+            continuous_samples: 0,
+            loop_beats: None,
+        };
+        let period = |frames| {
+            shared.buffer_frames.store(frames, Ordering::Relaxed);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let mut left = [0.0];
+            assert!(shared.send(&transport, std::iter::empty(), deadline, &left, &[0.0]));
+            assert!(shared.receive_result(deadline, || false, &mut left, &mut [0.0]));
+            left[0]
+        };
+        let initial = period(512);
+        let similar = period(471);
+        let short = period(32);
+        let split = period(2048);
+        drop(audio.stop());
+        assert!(initial > 0.0 && short > 0.0);
+        assert_eq!(similar, initial);
+        assert!((initial / short - 16.0).abs() < 0.01, "{initial} / {short}");
+        assert_eq!(split, initial);
+    }
 }

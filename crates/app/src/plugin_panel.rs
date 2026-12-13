@@ -718,40 +718,74 @@ async fn load(
     Ok(plugin)
 }
 
+struct SnapshotSchedule {
+    saved: Option<u32>,
+    seen: Option<u32>,
+    unsaved_since: Instant,
+    retry_at: Instant,
+    delay: Duration,
+}
+
+impl SnapshotSchedule {
+    fn new(now: Instant) -> Self {
+        Self {
+            saved: None,
+            seen: None,
+            unsaved_since: now,
+            retry_at: now,
+            delay: SNAPSHOT_INTERVAL,
+        }
+    }
+
+    fn due(&mut self, changes: u32, now: Instant) -> bool {
+        if self.seen == self.saved {
+            self.unsaved_since = now;
+        }
+        let stable = self.seen.replace(changes) == Some(changes);
+        now >= self.retry_at
+            && self.saved != Some(changes)
+            && (stable || now.duration_since(self.unsaved_since) >= SNAPSHOT_MAX_AGE)
+    }
+
+    fn finished(&mut self, success: bool, now: Instant) {
+        if success {
+            self.saved = self.seen;
+            self.delay = SNAPSHOT_INTERVAL;
+        } else {
+            // Some plugins can never save, others just need time to load a preset.
+            self.delay = (self.delay * 2).min(Duration::from_secs(60));
+            self.retry_at = now + self.delay;
+        }
+    }
+}
+
 /// Saves the plugin's settings soon after they have changed, until it is closed.
 async fn keep_snapshot(plugin: Weak<LoadedPlugin>, cx: &mut AsyncApp) {
-    let mut saved = None;
-    let mut unsaved_since = Instant::now();
-    let mut seen = None;
+    let mut schedule = SnapshotSchedule::new(Instant::now());
     loop {
         cx.background_executor().timer(SNAPSHOT_INTERVAL).await;
         let Some(strong) = plugin.upgrade() else {
             return;
         };
-        // Not every plugin reports every change, but most changes are made in the
-        // editor. So closing it counts as one.
-        let now = Some((strong.process.changes(), strong.process.is_editor_open()));
-        if seen == saved {
-            unsaved_since = Instant::now();
+        if matches!(strong.process.health(), Health::Ended(_)) {
+            return;
         }
-        let is_due = now == seen || unsaved_since.elapsed() >= SNAPSHOT_MAX_AGE;
-        if now != saved && is_due {
+        if schedule.due(strong.process.changes(), Instant::now()) {
             let state = strong.process.save_state();
             // While waiting, the plugin must not be kept from being removed.
             drop(strong);
-            match state.await {
+            let result = state.await;
+            schedule.finished(result.is_ok(), Instant::now());
+            match result {
                 Ok(state) => {
                     if let Some(strong) = plugin.upgrade() {
                         strong.snapshot.replace(Some(state));
                     }
                 }
                 Err(PluginError::Ended(_)) => return,
-                // It cannot save its settings.
                 Err(_) => {}
             }
-            saved = now;
         }
-        seen = now;
     }
 }
 
@@ -847,4 +881,40 @@ fn spawn_scan_workers(paths: Vec<PathBuf>) -> mpsc::Receiver<ScanResult> {
         });
     }
     receiver
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_snapshot_is_retried_without_another_edit() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut saves = SnapshotSchedule::new(start);
+        assert!(!saves.due(0, start));
+        assert!(saves.due(0, at(1)));
+        saves.finished(true, at(1));
+        assert!(!saves.due(1, at(2)));
+        assert!(saves.due(1, at(3)));
+        saves.finished(false, at(3));
+        assert!(!saves.due(1, at(4)));
+        assert!(saves.due(1, at(5)));
+        saves.finished(false, at(5));
+        assert!(!saves.due(1, at(8)));
+        assert!(saves.due(1, at(9)));
+        saves.finished(true, at(9));
+        assert!(!saves.due(1, at(20)));
+        assert!(!saves.due(2, at(21)));
+        assert!(saves.due(2, at(22)));
+        saves.finished(false, at(22));
+        assert!(saves.due(2, at(24)));
+        let mut now = 24;
+        for delay in [4, 8, 16, 32, 60, 60] {
+            saves.finished(false, at(now));
+            now += delay;
+            assert!(!saves.due(2, at(now - 1)));
+            assert!(saves.due(2, at(now)));
+        }
+    }
 }

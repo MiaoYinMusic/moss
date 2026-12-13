@@ -7,13 +7,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use moss_engine::{AudioProcessor, Engine, Slot};
-use moss_host::PluginProcess;
+use moss_host::{PluginProcess, RetiredPlugin};
 
 pub struct Rack {
     /// `None` without a sound card, and once the app is quitting.
     engine: RefCell<Option<Engine>>,
     instrument: RefCell<Option<Rc<LoadedPlugin>>>,
     effect: RefCell<Option<Rc<LoadedPlugin>>>,
+    retired: RefCell<Vec<RetiredPlugin>>,
 }
 
 /// A plugin in a slot. It stays there after a crash, until the user decides.
@@ -35,6 +36,7 @@ impl Rack {
             engine: RefCell::new(engine),
             instrument: RefCell::default(),
             effect: RefCell::default(),
+            retired: RefCell::default(),
         })
     }
 
@@ -56,19 +58,42 @@ impl Rack {
 
     /// Puts a plugin into `slot`, replacing the current one.
     pub fn insert(&self, slot: Slot, plugin: Rc<LoadedPlugin>, processor: Box<dyn AudioProcessor>) {
-        self.engine(|engine| engine.set_plugin(slot, Some(processor)));
-        self.cell(slot).replace(Some(plugin));
+        self.replace(slot, Some(plugin), Some(processor));
     }
 
     pub fn remove(&self, slot: Slot) {
-        self.engine(|engine| engine.set_plugin(slot, None));
-        self.cell(slot).take();
+        self.replace(slot, None, None);
+    }
+
+    fn replace(
+        &self,
+        slot: Slot,
+        plugin: Option<Rc<LoadedPlugin>>,
+        processor: Option<Box<dyn AudioProcessor>>,
+    ) {
+        self.engine(|engine| {
+            if !engine.has_failed() {
+                engine.set_plugin(slot, processor);
+            }
+        });
+        if let Some(old) = self.cell(slot).replace(plugin) {
+            self.retired.borrow_mut().push(old.process.retirement());
+        }
     }
 
     /// Housekeeping, about 100 times a second.
     pub fn tick(&self) {
         // Closes plugins that were replaced, once the audio thread lets go.
         drop(self.engine(Engine::poll));
+        let mut retired = self.retired.borrow_mut();
+        // The stream can fail between queuing a replacement and applying it.
+        if self.engine(|engine| engine.has_failed()) {
+            for plugin in retired.drain(..) {
+                plugin.close();
+            }
+        } else {
+            retired.retain(RetiredPlugin::still_in_use);
+        }
     }
 
     /// Whether the user pressed Cmd-Q in a plugin window.

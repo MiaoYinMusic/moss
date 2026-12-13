@@ -156,6 +156,13 @@ impl Renderer {
         mut on_block: impl FnMut(usize, f64, f64),
     ) -> [f32; 2] {
         self.receive();
+        let frames = output.len() / channels.max(1);
+        for processor in [&mut self.instrument, &mut self.effect]
+            .into_iter()
+            .flatten()
+        {
+            processor.begin_callback(frames);
+        }
         let mut peaks = [0.0f32; 2];
         let mut rendered = 0;
         let mut rest = output;
@@ -313,9 +320,10 @@ impl Renderer {
         let notes = self.events.as_slice();
         if let Some(instrument) = &mut self.instrument {
             instrument.process(&transport, notes, deadline, left, right);
-            // Filters and reverbs keep a NaN in their memory for good.
+            // Even a finite sample can overflow in a feedback loop. Leave 120 dB
+            // of headroom for effects that expect a hot input.
             for sample in left.iter_mut().chain(right.iter_mut()) {
-                if !sample.is_finite() {
+                if !sample.is_finite() || sample.abs() > 1_000_000.0 {
                     *sample = 0.0;
                 }
             }
@@ -613,6 +621,41 @@ mod tests {
     }
 
     #[test]
+    fn processors_see_the_callback_size_even_in_a_short_last_block() {
+        struct Probe(f32);
+
+        impl AudioProcessor for Probe {
+            fn begin_callback(&mut self, frames: usize) {
+                self.0 = frames as f32 / 2048.0;
+            }
+
+            fn process(
+                &mut self,
+                _: &Transport,
+                _: &[NoteEvent],
+                _: Instant,
+                left: &mut [f32],
+                _: &mut [f32],
+            ) {
+                for sample in left {
+                    *sample += self.0;
+                }
+            }
+        }
+
+        let mut rig = Rig::new(&[]);
+        rig.send(Message::Insert(Slot::Effect, Some(Box::new(Probe(0.0)))));
+        rig.send(Message::Insert(
+            Slot::Instrument,
+            Some(Box::new(Probe(0.0))),
+        ));
+        for frames in [MAX_BLOCK + 1, 32] {
+            let out = rig.run(frames, frames);
+            assert!(out.iter().step_by(2).all(|s| *s == frames as f32 / 1024.0));
+        }
+    }
+
+    #[test]
     fn notes_are_sample_accurate_for_any_buffer_size() {
         let beat = FRAMES_PER_BEAT as i64;
         for callback in [1, 37, 128, 512, 4_096, 5_000] {
@@ -771,6 +814,8 @@ mod tests {
         ) {
             l.fill(f32::NAN);
             r.fill(1e30);
+            l[0] = f32::MAX;
+            r[0] = f32::MAX;
         }
     }
 
@@ -786,7 +831,7 @@ mod tests {
                 l: &mut [f32],
                 r: &mut [f32],
             ) {
-                let is_fine = l.iter().chain(r.iter()).all(|s| s.is_finite());
+                let is_fine = l.iter().chain(r.iter()).all(|s| s.abs() <= 1_000_000.0);
                 l.fill(if is_fine { 0.5 } else { -0.5 });
             }
         }

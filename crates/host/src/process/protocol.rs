@@ -8,7 +8,12 @@ use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 
+use crate::com::MemoryStream;
 use crate::{AudioConfig, PluginInfo};
+
+// A component and a controller, plus the header and both lengths.
+const MAX_STATE: u64 = 2 * MemoryStream::MAX_SIZE + 8 + 4 + 16 + 2 * 8;
+const MAX_ERROR: u64 = 64 * 1024;
 
 #[derive(Debug)]
 pub enum Request {
@@ -25,6 +30,14 @@ pub enum Request {
 pub type Reply = Result<Vec<u8>, String>;
 
 impl Request {
+    pub fn reply_limit(&self) -> u64 {
+        match self {
+            Self::Load(..) => 4,
+            Self::SaveState => MAX_STATE,
+            Self::OpenEditor | Self::CloseEditor | Self::LoadState(_) => 0,
+        }
+    }
+
     pub fn write(&self, to: &mut impl Write) -> io::Result<()> {
         match self {
             Request::Load(info, config) => write_message(to, 0, &encode_load(info, config)),
@@ -36,7 +49,8 @@ impl Request {
     }
 
     pub fn read(from: &mut impl Read) -> io::Result<Self> {
-        let (tag, body) = read_message(from)?;
+        let (tag, length) = read_header(from)?;
+        let body = read_body(from, length)?;
         Ok(match tag {
             0 => {
                 let (info, config) = decode_load(&body).ok_or_else(damaged)?;
@@ -58,11 +72,16 @@ pub fn write_reply(reply: &Reply, to: &mut impl Write) -> io::Result<()> {
     }
 }
 
-pub fn read_reply(from: &mut impl Read) -> io::Result<Reply> {
-    let (tag, body) = read_message(from)?;
+pub fn read_reply(from: &mut impl Read, limit: impl FnOnce() -> Option<u64>) -> io::Result<Reply> {
+    let (tag, length) = read_header(from)?;
+    // The request may have arrived while we waited for the header.
+    let limit = limit().ok_or_else(damaged)?;
     match tag {
-        0 => Ok(Ok(body)),
-        1 => Ok(Err(String::from_utf8_lossy(&body).into_owned())),
+        0 if length <= limit => Ok(Ok(read_body(from, length)?)),
+        1 if length <= MAX_ERROR => {
+            let body = read_body(from, length)?;
+            Ok(Err(String::from_utf8_lossy(&body).into_owned()))
+        }
         _ => Err(damaged()),
     }
 }
@@ -79,18 +98,21 @@ fn write_message(to: &mut impl Write, tag: u8, body: &[u8]) -> io::Result<()> {
     to.write_all(body)
 }
 
-fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+fn read_header(from: &mut impl Read) -> io::Result<(u8, u64)> {
     let mut head = [0; 9];
     from.read_exact(&mut head)?;
     let [tag, length @ ..] = head;
-    let length = u64::from_le_bytes(length);
+    Ok((tag, u64::from_le_bytes(length)))
+}
+
+fn read_body(from: &mut impl Read, length: u64) -> io::Result<Vec<u8>> {
     // Memory is only taken for what really arrives, whatever the length says.
     let mut body = Vec::new();
     from.take(length).read_to_end(&mut body)?;
     if body.len() as u64 != length {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
-    Ok((tag, body))
+    Ok(body)
 }
 
 fn encode_load(info: &PluginInfo, config: &AudioConfig) -> Vec<u8> {
@@ -180,11 +202,43 @@ mod tests {
     }
 
     #[test]
+    fn bad_replies_are_rejected_before_the_body() {
+        let load = Request::Load(
+            info(),
+            AudioConfig {
+                sample_rate: 48_000.0,
+                buffer_frames: 32,
+            },
+        );
+        let save = Some(Request::SaveState.reply_limit());
+        assert_eq!(save, Some((2u64 << 30) + 44));
+        for (limit, tag, length) in [
+            (save, 0, MAX_STATE + 1),
+            (save, 1, 65_537),
+            (save, 9, 1),
+            (Some(load.reply_limit()), 0, 5),
+            (Some(Request::CloseEditor.reply_limit()), 0, 1),
+            (None, 0, 1),
+            (None, 1, 1),
+        ] {
+            let mut bytes = vec![tag];
+            bytes.extend_from_slice(&length.to_le_bytes());
+            bytes.push(42);
+            let mut input = &bytes[..];
+            assert!(read_reply(&mut input, || limit).is_err());
+            assert_eq!(input, [42]);
+        }
+    }
+
+    #[test]
     fn replies_round_trip() {
         for reply in [Ok(vec![]), Ok(vec![1, 2]), Err("no editor".to_owned())] {
             let mut bytes = Vec::new();
             write_reply(&reply, &mut bytes).unwrap();
-            assert_eq!(read_reply(&mut &bytes[..]).unwrap(), reply);
+            assert_eq!(
+                read_reply(&mut &bytes[..], || Some(MAX_STATE)).unwrap(),
+                reply
+            );
         }
     }
 
@@ -202,9 +256,15 @@ mod tests {
         for end in 0..body.len() {
             assert!(decode_load(&body[..end]).is_none(), "{end}");
         }
-        assert!(read_reply(&mut &[9, 0, 0, 0, 0, 0, 0, 0, 0][..]).is_err());
+        assert!(read_reply(&mut &[9, 0, 0, 0, 0, 0, 0, 0, 0][..], || Some(MAX_STATE)).is_err());
         // An absurd length must not reserve memory.
-        assert!(read_reply(&mut &[0xff; 20][..]).is_err());
-        assert!(read_reply(&mut &[0, 255, 255, 255, 255, 255, 255, 255, 255, 1][..]).is_err());
+        assert!(read_reply(&mut &[0xff; 20][..], || Some(MAX_STATE)).is_err());
+        assert!(
+            read_reply(
+                &mut &[0, 255, 255, 255, 255, 255, 255, 255, 255, 1][..],
+                || Some(MAX_STATE)
+            )
+            .is_err()
+        );
     }
 }

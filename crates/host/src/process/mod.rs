@@ -27,7 +27,7 @@ mod shared;
 
 use std::time::Duration;
 
-pub use client::{Health, PluginError, PluginProcess, wait_for};
+pub use client::{Health, PluginError, PluginProcess, RetiredPlugin, wait_for};
 pub use realtime::make_realtime;
 pub use remote::Timing;
 

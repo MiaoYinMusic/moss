@@ -18,6 +18,9 @@ pub const MAX_EVENTS: usize = 384;
 /// 3. When replaced, it is sent back and dropped on the main thread. It is
 ///    never dropped on the audio thread, so `Drop` may deactivate and free.
 pub trait AudioProcessor: Send {
+    /// Called on the audio thread before a callback is split into blocks.
+    fn begin_callback(&mut self, _frames: usize) {}
+
     /// Processes one block in place.
     ///
     /// `left` and `right` have equal lengths, at most [`MAX_BLOCK`] and never

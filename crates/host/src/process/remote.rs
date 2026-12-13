@@ -28,6 +28,14 @@ impl RemoteProcessor {
 }
 
 impl AudioProcessor for RemoteProcessor {
+    fn begin_callback(&mut self, frames: usize) {
+        self.link
+            .process
+            .shared
+            .buffer_frames
+            .store(frames as u32, Relaxed);
+    }
+
     fn process(
         &mut self,
         transport: &Transport,
@@ -81,7 +89,8 @@ impl RemoteProcessor {
             self.count_late(deadline);
             return false;
         }
-        self.missed = MissedNotes::default();
+        // Even if the result is late, these notes reached the plugin.
+        self.missed.sent(notes);
         if !process
             .shared
             .receive_result(deadline, || process.has_ended(), left, right)
@@ -110,6 +119,8 @@ impl RemoteProcessor {
 /// What happened to the keys while the plugin was busy. It is told later: a note
 /// that begins late is better than none, and than one that never ends.
 struct MissedNotes {
+    /// Keys down at the end of the last block sent to the plugin.
+    held: u128,
     /// Keys that were released, one bit each.
     released: u128,
     /// Keys that were pressed, after any release, and are still down.
@@ -121,6 +132,7 @@ struct MissedNotes {
 impl Default for MissedNotes {
     fn default() -> Self {
         Self {
+            held: 0,
             released: 0,
             pressed: 0,
             velocities: [0.0; 128],
@@ -138,11 +150,18 @@ impl MissedNotes {
                     self.velocities[usize::from(key)] = velocity;
                 }
                 NoteKind::Off => {
-                    self.released |= 1 << key;
+                    self.released |= self.held & (1 << key);
                     self.pressed &= !(1 << key);
                 }
             }
         }
+    }
+
+    fn sent(&mut self, notes: &[NoteEvent]) {
+        self.record(notes);
+        self.held = (self.held & !self.released) | self.pressed;
+        self.released = 0;
+        self.pressed = 0;
     }
 
     /// The events that lead to the same keys being down.
@@ -235,7 +254,13 @@ mod tests {
         let at_once = |note| NoteEvent { offset: 0, ..note };
         assert_eq!(
             missed.iter().collect::<Vec<_>>(),
-            [off(0), off(60), off(127), on(60, 0.3)].map(at_once)
+            [on(60, 0.3)].map(at_once)
+        );
+        missed.sent(&[on(127, 1.0)]);
+        missed.record(&[off(60), off(127), on(60, 0.4)]);
+        assert_eq!(
+            missed.iter().collect::<Vec<_>>(),
+            [off(60), off(127), on(60, 0.4)].map(at_once)
         );
     }
 

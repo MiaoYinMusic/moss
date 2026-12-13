@@ -21,8 +21,9 @@ use objc2_app_kit::{NSApplication, NSRunningApplication};
 use super::program;
 use super::protocol::{self, Reply, Request};
 use super::remote::{RemoteProcessor, Timing, TimingCounters};
-use super::shared::SharedMemory;
+use super::shared::{QUIT, SharedMemory};
 use super::{CLOSING_TIME, VARIABLE};
+use crate::state::State;
 use crate::{AudioConfig, PluginInfo};
 
 /// A plugin counts as hanging after this time without a sign of life.
@@ -139,16 +140,24 @@ impl PluginProcess {
         self.link.process.timing.read()
     }
 
-    /// Changes with every edit that the plugin reported, such as a turned knob.
+    /// Not all edits are reported, so closing the editor also counts as one.
     pub fn changes(&self) -> u32 {
-        self.link.process.shared.changes.load(Ordering::Relaxed)
+        let shared = &self.link.process.shared;
+        shared
+            .changes
+            .load(Ordering::Relaxed)
+            .wrapping_add(shared.editor_closes.load(Ordering::Relaxed))
     }
 
     /// Whether the user pressed Cmd-Q in a window of the plugin since the last
     /// call.
     pub fn take_quit_request(&self) -> bool {
-        let request = &self.link.process.shared.quit_requested;
-        request.swap(0, Ordering::Relaxed) != 0
+        let process = &self.link.process;
+        process.shared.quit_requested.swap(0, Ordering::Relaxed) == QUIT
+            && !process.has_ended()
+            && !process.killed.load(Ordering::Relaxed)
+            // The supervisor may still be reading the last reply after a crash.
+            && matches!(process.child().try_wait(), Ok(None))
     }
 
     pub fn is_editor_open(&self) -> bool {
@@ -177,7 +186,15 @@ impl PluginProcess {
     ///
     /// Two saves of the same settings can differ, so do not compare the bytes.
     pub fn save_state(&self) -> impl Future<Output = Result<Vec<u8>, PluginError>> + use<> {
-        self.link.request(Request::SaveState)
+        let reply = self.link.request(Request::SaveState);
+        let class_id = self.info.class_id;
+        async move {
+            let bytes = reply.await?;
+            // Both the recovery copy and the user's file may depend on this reply.
+            State::decode(&bytes, &class_id)
+                .map_err(|error| PluginError::Refused(error.to_string()))?;
+            Ok(bytes)
+        }
     }
 
     /// Restores settings saved by the same plugin, on any machine.
@@ -191,9 +208,31 @@ impl PluginProcess {
         async { reply.await.map(drop) }
     }
 
+    /// Keeps a way to close the connection if audio stops before the next callback.
+    pub fn retirement(&self) -> RetiredPlugin {
+        RetiredPlugin(Arc::downgrade(&self.link))
+    }
+
     /// Ends the process at once. The plugin gets no chance to clean up.
     pub fn kill(&self) {
         self.link.process.kill();
+    }
+}
+
+/// A removed plugin may still be in the engine's queue when the stream fails.
+pub struct RetiredPlugin(std::sync::Weak<Link>);
+
+impl RetiredPlugin {
+    pub fn still_in_use(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+
+    pub fn close(self) {
+        if let Some(link) = self.0.upgrade() {
+            link.close();
+            // The engine may keep the sender alive even after the socket closes.
+            let _ = link.requests.send(None);
+        }
     }
 }
 
@@ -267,7 +306,7 @@ pub struct Link {
     pub process: Arc<Process>,
     socket: UnixStream,
     /// Drained by a thread, because writing blocks while the plugin hangs.
-    requests: mpsc::Sender<Request>,
+    requests: mpsc::Sender<Option<Request>>,
 }
 
 impl Link {
@@ -281,6 +320,8 @@ impl Link {
         }
         let (socket, theirs) = UnixStream::pair()?;
         socket.set_read_timeout(Some(LOOK_INTERVAL))?;
+        let mut writer = socket.try_clone()?;
+        let reader = socket.try_clone()?;
         let (shared, memory) = SharedMemory::create()?;
         // Taking the place of stdin and stdout is the one way to pass on
         // descriptors that the standard library offers.
@@ -289,31 +330,22 @@ impl Link {
             .stdin(OwnedFd::from(theirs))
             .stdout(memory)
             .spawn()?;
-        let process = Arc::new(Process {
-            shared,
-            child: Mutex::new(child),
-            pending: Mutex::default(),
-            killed: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
-            ended: OnceLock::new(),
-            timing: TimingCounters::default(),
-        });
+        let process = Arc::new(Process::new(shared, child));
 
-        let (requests, outgoing) = mpsc::channel::<Request>();
+        let (requests, outgoing) = mpsc::channel::<Option<Request>>();
         let this = Self {
             process: process.clone(),
-            socket: socket.try_clone()?,
+            socket,
             requests,
         };
-        let mut writer = socket.try_clone()?;
-        thread::spawn(move || {
-            for request in outgoing {
+        thread::Builder::new().spawn(move || {
+            while let Ok(Some(request)) = outgoing.recv() {
                 if request.write(&mut writer).is_err() {
                     break;
                 }
             }
-        });
-        thread::spawn(move || process.supervise(socket));
+        })?;
+        thread::Builder::new().spawn(move || process.supervise(reader))?;
         Ok(this)
     }
 
@@ -328,9 +360,9 @@ impl Link {
             // Once the process has ended, nobody would answer. Dropping the sender
             // tells the future.
             if self.process.ended.get().is_none() {
-                pending.push_back(sender);
+                pending.push_back((request.reply_limit(), sender));
                 // Fails if the process is just ending, which is dealt with below.
-                let _ = self.requests.send(request);
+                let _ = self.requests.send(Some(request));
             }
         }
         let process = self.process.clone();
@@ -343,14 +375,18 @@ impl Link {
             }
         }
     }
-}
 
-impl Drop for Link {
-    fn drop(&mut self) {
+    fn close(&self) {
         self.process.closed.store(true, Ordering::Relaxed);
         // Reaches the other copies of the socket too, also one that is blocked.
         // It fails if the process is gone already.
         let _ = self.socket.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -360,7 +396,7 @@ pub struct Process {
     pub timing: TimingCounters,
     child: Mutex<Child>,
     /// Who waits for the next replies, in order.
-    pending: Mutex<VecDeque<oneshot::Sender<Reply>>>,
+    pending: Mutex<VecDeque<(u64, oneshot::Sender<Reply>)>>,
     killed: AtomicBool,
     /// The app has closed the connection.
     closed: AtomicBool,
@@ -369,12 +405,24 @@ pub struct Process {
 }
 
 impl Process {
+    fn new(shared: SharedMemory, child: Child) -> Self {
+        Self {
+            shared,
+            child: Mutex::new(child),
+            pending: Mutex::default(),
+            killed: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
+            ended: OnceLock::new(),
+            timing: TimingCounters::default(),
+        }
+    }
+
     /// Real-time safe.
     pub fn has_ended(&self) -> bool {
         self.ended.get().is_some()
     }
 
-    fn pending(&self) -> MutexGuard<'_, VecDeque<oneshot::Sender<Reply>>> {
+    fn pending(&self) -> MutexGuard<'_, VecDeque<(u64, oneshot::Sender<Reply>)>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -393,17 +441,18 @@ impl Process {
         let mut replies = Replies {
             socket,
             process: self,
+            drain_until: None,
         };
-        while let Ok(reply) = protocol::read_reply(&mut replies) {
-            // A process that answers without being asked is out of control.
-            let Some(waiting) = self.pending().pop_front() else {
+        let limit = || self.pending().front().map(|(limit, _)| *limit);
+        while let Ok(reply) = protocol::read_reply(&mut replies, limit) {
+            let Some((_, waiting)) = self.pending().pop_front() else {
                 break;
             };
             // Fails if nobody is interested any more.
             let _ = waiting.send(reply);
         }
-        // This is the last copy. `shutdown` alone does not always reach a process
-        // that has just received a large request.
+        // A malformed reply ends the connection even if the writer is still busy.
+        let _ = replies.socket.shutdown(std::net::Shutdown::Both);
         drop(replies);
         let how = self.wait_for_end();
         let mut pending = self.pending();
@@ -436,6 +485,17 @@ impl Process {
     }
 }
 
+impl Drop for Process {
+    fn drop(&mut self) {
+        // If either thread failed to start, there is no supervisor to reap it.
+        if !self.has_ended() {
+            let child = self.child.get_mut().unwrap_or_else(PoisonError::into_inner);
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 /// Reads from a plugin process until that has ended.
 ///
 /// The connection may stay open longer: a plugin can have made a copy of its
@@ -444,16 +504,24 @@ struct Replies<'a> {
     /// Has a read timeout of [`LOOK_INTERVAL`].
     socket: UnixStream,
     process: &'a Process,
+    drain_until: Option<Instant>,
 }
 
 impl Read for Replies<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         loop {
             // Asked before reading, so that a last reply is not lost.
-            let is_running = matches!(self.process.child().try_wait(), Ok(None));
+            if self.drain_until.is_none() && !matches!(self.process.child().try_wait(), Ok(None)) {
+                // A copy can keep writing even after the original has exited.
+                self.drain_until = Some(Instant::now() + LOOK_INTERVAL);
+                self.socket.set_nonblocking(true)?;
+            }
+            if self.drain_until.is_some_and(|end| Instant::now() >= end) {
+                return Ok(0);
+            }
             match self.socket.read(buffer) {
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    if !is_running {
+                    if self.drain_until.is_some() {
                         return Ok(0);
                     }
                 }
@@ -465,7 +533,165 @@ impl Read for Replies<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
     use super::*;
+
+    // No supervisor. The test supplies replies and decides when the child exits.
+    fn process() -> Process {
+        let shared = SharedMemory::for_test();
+        let child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Process::new(shared, child)
+    }
+
+    fn plugin() -> PluginProcess {
+        let (socket, peer) = UnixStream::pair().unwrap();
+        let child = Command::new("/bin/cat")
+            .stdin(OwnedFd::from(peer))
+            .spawn()
+            .unwrap();
+        let (requests, _) = mpsc::channel();
+        PluginProcess {
+            info: PluginInfo {
+                path: Default::default(),
+                class_id: [7; 16],
+                name: String::new(),
+                vendor: String::new(),
+                version: String::new(),
+                categories: String::new(),
+            },
+            latency: 0,
+            link: Arc::new(Link {
+                process: Arc::new(Process::new(SharedMemory::for_test(), child)),
+                socket,
+                requests,
+            }),
+            main_thread: Watch::default(),
+            audio_thread: Watch::default(),
+        }
+    }
+
+    #[test]
+    fn a_failed_stream_cannot_keep_a_removed_child_alive() {
+        let plugin = plugin();
+        let processor = RemoteProcessor::new(plugin.link.clone());
+        let process = plugin.link.process.clone();
+        let removed = plugin.retirement();
+        drop(plugin);
+        assert!(removed.still_in_use());
+        assert!(process.child().try_wait().unwrap().is_none());
+        removed.close();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while process.child().try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(processor);
+    }
+
+    #[test]
+    fn callback_size_reaches_the_plugin_mapping() {
+        let plugin = plugin();
+        let mut processor = RemoteProcessor::new(plugin.link.clone());
+        let frames = &plugin.link.process.shared.buffer_frames;
+        for size in [512, 32] {
+            processor.begin_callback(size);
+            assert_eq!(frames.load(Ordering::Relaxed), size as u32);
+        }
+    }
+
+    #[test]
+    fn closing_between_polls_counts_as_a_change() {
+        let plugin = plugin();
+        let shared = &plugin.link.process.shared;
+        let before = plugin.changes();
+        assert!(!shared.publish_editor(true));
+        assert!(shared.publish_editor(false));
+        assert!(!shared.publish_editor(false));
+        assert!(!plugin.is_editor_open());
+        assert_eq!(plugin.changes(), before + 1);
+    }
+
+    #[test]
+    fn an_unsupervised_child_is_reaped() {
+        let process = process();
+        let pid = process.child().id() as i32;
+        drop(process);
+        // SAFETY: only this test waits for this child. Reap it even on failure.
+        let result = unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+        assert_eq!(result, -1);
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
+    }
+
+    #[test]
+    fn quit_needs_the_exact_request_from_a_live_child() {
+        let plugin = plugin();
+        let process = &plugin.link.process;
+        let ask = |word| {
+            process.shared.quit_requested.store(word, Ordering::Relaxed);
+            plugin.take_quit_request()
+        };
+        let quit = u32::from_le_bytes(*b"QUIT");
+        assert!(!ask(1));
+        assert!(!ask(u32::MAX));
+        assert!(ask(quit));
+        assert!(!plugin.take_quit_request());
+        process.child().kill().unwrap();
+        process.child().wait().unwrap();
+        assert!(!ask(quit));
+        process.ended.set("crashed".into()).unwrap();
+        assert!(!ask(quit));
+    }
+
+    #[test]
+    fn a_successful_save_must_contain_this_plugins_state() {
+        let plugin = plugin();
+        let state = State {
+            component: b"hello",
+            controller: b"",
+        };
+        let good = state.encode(&plugin.info.class_id);
+        let save = |body| {
+            let request = plugin.save_state();
+            let (_, sender) = plugin.link.process.pending().pop_front().unwrap();
+            sender.send(Ok(body)).unwrap();
+            wait_for(request, Duration::ZERO).unwrap()
+        };
+        for bad in [
+            vec![],
+            good[..good.len() - 1].to_vec(),
+            state.encode(&[0; 16]),
+        ] {
+            assert!(matches!(save(bad), Err(PluginError::Refused(_))));
+        }
+        assert_eq!(save(good.clone()), Ok(good));
+    }
+
+    #[test]
+    fn a_readable_socket_cannot_hide_a_dead_child() {
+        let process = process();
+        let (socket, mut copy) = UnixStream::pair().unwrap();
+        let mut replies = Replies {
+            socket,
+            process: &process,
+            drain_until: None,
+        };
+        process.child().wait().unwrap();
+        copy.write_all(b"ab").unwrap();
+        let mut byte = [0];
+        replies.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'a']);
+        assert!(replies.drain_until.is_some());
+        replies.drain_until = Some(Instant::now());
+        assert_eq!(replies.read(&mut byte).unwrap(), 0);
+    }
 
     #[test]
     fn a_counter_is_stuck_only_after_a_while() {

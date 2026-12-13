@@ -12,14 +12,14 @@ use vst3::Steinberg::{
 };
 use vst3::{Class, ComWrapper};
 
-/// Larger than any plugin's state. Keeps a nonsensical position or size from
-/// exhausting the memory.
-const MAX_SIZE: u64 = 1 << 30;
-
 /// Plugin state in memory. Main thread only.
 pub struct MemoryStream(RefCell<Cursor<Vec<u8>>>);
 
 impl MemoryStream {
+    /// Larger than any plugin's state. Keeps a nonsensical position or size from
+    /// exhausting the memory.
+    pub const MAX_SIZE: u64 = 1 << 30;
+
     /// A stream positioned at the start of `bytes`.
     pub fn new(bytes: Vec<u8>) -> ComWrapper<Self> {
         ComWrapper::new(Self(RefCell::new(Cursor::new(bytes))))
@@ -67,7 +67,7 @@ impl IBStreamTrait for MemoryStream {
             // null.
             let buffer = unsafe { slice::from_raw_parts(buffer.cast(), count) };
             let mut stream = self.0.borrow_mut();
-            let fits = stream.position().saturating_add(count as u64) <= MAX_SIZE;
+            let fits = stream.position().saturating_add(count as u64) <= Self::MAX_SIZE;
             if !fits || stream.write_all(buffer).is_err() {
                 return kResultFalse;
             }
@@ -117,7 +117,7 @@ impl ISizeableStreamTrait for MemoryStream {
     }
 
     unsafe fn setStreamSize(&self, size: int64) -> tresult {
-        if !(0..=MAX_SIZE as int64).contains(&size) {
+        if !(0..=Self::MAX_SIZE as int64).contains(&size) {
             return kInvalidArgument;
         }
         self.0.borrow_mut().get_mut().resize(size as usize, 0);
