@@ -1,0 +1,292 @@
+//! File > Share and the control bar button. Only the host can stop sharing.
+
+use crate::people_panel::PersonData;
+use crate::{theme, ui};
+use gpui::{
+    ClipboardItem, Context, Div, EventEmitter, FocusHandle, MouseButton, Stateful, Window, div,
+    prelude::*, px,
+};
+
+#[derive(Default, Clone, PartialEq, Eq)]
+pub enum ShareState {
+    #[default]
+    NotShared,
+    Connecting,
+    Connected,
+    Offline {
+        reason: String,
+        unsent: usize,
+    },
+    Refused {
+        reason: String,
+    },
+}
+
+#[derive(Default, Clone)]
+pub struct ShareData {
+    pub state: ShareState,
+    pub invite: Option<String>,
+    pub people: Vec<PersonData>,
+    pub is_host: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareEvent {
+    Share,
+    StopSharing,
+    Close,
+}
+
+/// Attach the same click handler as File > Share.
+pub fn share_button(people: &[PersonData]) -> Stateful<Div> {
+    let online = people.iter().filter(|person| person.online);
+    let count = online.clone().count();
+    ui::button("show-share", "Share")
+        .gap_1()
+        .px_1()
+        .children(online.take(3).map(PersonData::badge))
+        .when(count > 3, |button| button.child(format!("+{}", count - 3)))
+}
+
+pub struct ShareDialog {
+    data: ShareData,
+    focus: FocusHandle,
+    copied: bool,
+    confirming: bool,
+}
+
+impl EventEmitter<ShareEvent> for ShareDialog {}
+
+impl ShareDialog {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        Self {
+            data: ShareData::default(),
+            focus,
+            copied: false,
+            confirming: false,
+        }
+    }
+
+    pub fn set_data(&mut self, data: ShareData, cx: &mut Context<Self>) {
+        if self.data.invite != data.invite || data.state == ShareState::NotShared {
+            self.copied = false;
+            self.confirming = false;
+        }
+        self.confirming &= data.is_host;
+        self.data = data;
+        cx.notify();
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.confirming {
+            self.confirming = false;
+            cx.notify();
+        } else {
+            cx.emit(ShareEvent::Close);
+        }
+    }
+
+    fn shared(&self, cx: &Context<Self>) -> Div {
+        let (message, colour) = match &self.data.state {
+            ShareState::Connected => ("Connected".into(), theme::track(1).wave),
+            ShareState::Connecting => ("Connecting…".into(), theme::text()),
+            ShareState::Offline { reason, unsent } => (
+                format!("Offline. Changes are kept and sent later ({unsent} unsent). {reason}"),
+                theme::cycle(),
+            ),
+            ShareState::Refused { reason } => (
+                format!("Refused. {reason} Ask the host for a new invite."),
+                theme::playhead(),
+            ),
+            ShareState::NotShared => return div(),
+        };
+        let people = &self.data.people;
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_h_0()
+            .child(div().text_color(colour).child(message))
+            .children(self.data.invite.as_ref().map(|invite| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .rounded_md()
+                            .bg(theme::lcd())
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .truncate()
+                            .child(invite.clone()),
+                    )
+                    .child(
+                        ui::button("copy-invite", if self.copied { "Copied" } else { "Copy" })
+                            .w(px(68.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(link) = &this.data.invite {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                                    this.copied = true;
+                                    cx.notify();
+                                }
+                            })),
+                    )
+            }))
+            .child(
+                div()
+                    .id("shared-people")
+                    .min_h_0()
+                    .max_h(px(156.))
+                    .overflow_y_scroll()
+                    .when(people.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .text_color(theme::text_dim())
+                                .child("No one is here yet."),
+                        )
+                    })
+                    .children(people.iter().map(PersonData::row)),
+            )
+    }
+
+    fn actions(&self, cx: &Context<Self>) -> Div {
+        let row = div()
+            .flex_none()
+            .flex()
+            .gap_2()
+            .items_center()
+            .justify_end();
+        let cancel = |label| {
+            ui::button("share-close", label).on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+        };
+        if self.confirming {
+            return row.child(cancel("Cancel")).child(
+                ui::button("confirm-stop", "Stop Sharing")
+                    .text_color(theme::playhead())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if this.confirming && this.data.is_host {
+                            this.confirming = false;
+                            cx.emit(ShareEvent::StopSharing);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+        if self.data.state == ShareState::NotShared {
+            return row.child(cancel("Cancel")).child(
+                ui::toggle("share", "Share", true)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Share))),
+            );
+        }
+        row.when(self.data.is_host, |row| {
+            row.child(
+                ui::button("stop-sharing", "Stop Sharing…").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.confirming = true;
+                        cx.notify();
+                    },
+                )),
+            )
+        })
+        .child(div().flex_1())
+        .child(cancel("Done"))
+    }
+}
+
+impl Render for ShareDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dialog = div().occlude().w(px(420.)).max_w_full().max_h_full()
+            .flex().flex_col().gap_3().p_4().bg(theme::panel()).border_1()
+            .border_color(theme::border()).rounded_lg().shadow_lg()
+            .track_focus(&self.focus).key_context("TextField")
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !event.is_held {
+                    this.cancel(cx);
+                }
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(div().font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(if self.confirming { "Stop Sharing?" } else { "Share Project" }))
+            .child(if self.confirming {
+                div().child("Other windows will disconnect. They’ll keep their local copies.")
+            } else if self.data.state == ShareState::NotShared {
+                div().child("Others can arrange and record. They hear your plug-ins as audio and cannot change their settings.")
+            } else {
+                self.shared(cx)
+            })
+            .when(!self.confirming, |dialog| dialog.child(div().text_xs().text_color(theme::text_dim())
+                .child("For now only Moss windows on this Mac can join.")))
+            .child(self.actions(cx));
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_2()
+            .text_sm()
+            .text_color(theme::text())
+            .child(dialog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext, size};
+
+    fn click(cx: &mut VisualTestContext, id: &'static str) {
+        let p = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(p, Default::default());
+    }
+
+    #[gpui::test]
+    fn copy_uses_the_full_current_invite_and_only_host_can_confirm(cx: &mut TestAppContext) {
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut events = cx.events(&dialog);
+        cx.simulate_resize(size(px(360.), px(450.)));
+        click(cx, "share");
+        assert_eq!(events.try_recv().unwrap(), ShareEvent::Share);
+        let link = format!("moss://{}", "a".repeat(140));
+        let set = |cx: &mut VisualTestContext, host, link: &str| {
+            dialog.update(cx, |dialog, cx| {
+                dialog.set_data(
+                    ShareData {
+                        state: ShareState::Connected,
+                        is_host: host,
+                        invite: Some(link.into()),
+                        people: vec![],
+                    },
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+        };
+        set(cx, false, &link);
+        assert!(cx.debug_bounds("stop-sharing").is_none());
+        click(cx, "copy-invite");
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), link);
+        assert!(cx.read(|cx| dialog.read(cx).copied));
+        set(cx, true, "moss://replacement");
+        assert!(!cx.read(|cx| dialog.read(cx).copied));
+        click(cx, "stop-sharing");
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("confirm-stop").is_none());
+        click(cx, "stop-sharing");
+        assert!(events.try_recv().is_err());
+        click(cx, "confirm-stop");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(events.try_recv().unwrap(), ShareEvent::StopSharing);
+        assert_eq!(events.try_recv().unwrap(), ShareEvent::Close);
+        assert!(events.try_recv().is_err());
+    }
+}

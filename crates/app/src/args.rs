@@ -25,6 +25,8 @@ pub struct Args {
     /// Where to save a picture of the window, and after how long.
     #[cfg(feature = "capture")]
     pub capture: Option<(PathBuf, std::time::Duration)>,
+    #[cfg(feature = "capture")]
+    pub show: Option<String>,
 }
 
 impl Args {
@@ -40,6 +42,8 @@ impl Args {
             bench_offscreen: false,
             #[cfg(feature = "capture")]
             capture: None,
+            #[cfg(feature = "capture")]
+            show: None,
         };
         while let Some(arg) = args.next() {
             let name = arg.to_string_lossy().into_owned();
@@ -61,6 +65,8 @@ impl Args {
                 "--bench" => parsed.bench = true,
                 #[cfg(feature = "offscreen")]
                 "--bench-offscreen" => parsed.bench_offscreen = true,
+                #[cfg(feature = "capture")]
+                "--show" => parsed.show = Some(value()?.to_string_lossy().into_owned()),
                 #[cfg(feature = "capture")]
                 "--capture" => {
                     let path = value()?.into();

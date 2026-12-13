@@ -9,17 +9,22 @@ mod document;
 mod entry;
 mod frame_stats;
 mod grid;
+pub mod history_panel;
 mod menus;
 mod musical_time;
+pub mod musical_typing;
 #[cfg(feature = "offscreen")]
 mod offscreen;
 mod peaks;
+pub mod people_panel;
 mod plugin_panel;
 mod rack;
 mod ruler;
 mod settings;
 mod settings_window;
+pub mod share_dialog;
 mod shell;
+pub mod start_window;
 mod text_field;
 mod theme;
 mod timeline;
@@ -66,6 +71,10 @@ fn main() -> ExitCode {
     #[cfg(feature = "capture")]
     if let Ok(tab) = std::env::var("MOSS_CAPTURE_SETTINGS") {
         return settings_window::capture(&args, &tab);
+    }
+    #[cfg(feature = "capture")]
+    if let Some(name) = &args.show {
+        return start_window::preview::capture(name, &args);
     }
     let project = moss_model::demo::project(args.clips, DEMO_SEED);
     #[cfg(feature = "offscreen")]
