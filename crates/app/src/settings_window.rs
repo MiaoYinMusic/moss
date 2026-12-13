@@ -1,7 +1,6 @@
 //! A single, modeless Settings window. All device calls are on the UI thread.
 
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_void};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -12,6 +11,7 @@ use gpui::{
 };
 use moss_midi::{InputId, InputInfo, MidiInput};
 
+use crate::macos::{self, MicrophoneAccess};
 use crate::plugins_tab::PluginsTab;
 use crate::settings::{AudioSettings, BUFFER_SIZES, COLORS, DELAYS, Settings};
 use crate::text_field::{TextField, TextFieldEvent};
@@ -29,13 +29,6 @@ pub struct DeviceInfo {
     pub channels: u32,
     pub sample_rate: f64,
     pub is_default: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MicrophoneAccess {
-    Unknown,
-    Granted,
-    Denied,
 }
 
 pub trait Devices {
@@ -96,7 +89,7 @@ impl Devices for SystemDevices {
     }
 
     fn microphone(&self) -> MicrophoneAccess {
-        microphone_access()
+        macos::microphone()
     }
 
     fn midi_inputs(&self) -> Vec<InputInfo> {
@@ -109,34 +102,6 @@ impl Devices for SystemDevices {
         if let Some(midi) = &self.midi {
             midi.set_disabled(ids);
         }
-    }
-}
-
-/// Checking authorization never requests it or starts a capture session.
-fn microphone_access() -> MicrophoneAccess {
-    type Object = *const c_void;
-    #[link(name = "AVFoundation", kind = "framework")]
-    unsafe extern "C" {
-        static AVMediaTypeAudio: Object;
-    }
-    #[link(name = "objc")]
-    unsafe extern "C" {
-        fn objc_getClass(name: *const c_char) -> Object;
-        fn sel_registerName(name: *const c_char) -> Object;
-        #[link_name = "objc_msgSend"]
-        fn authorization_status(class: Object, selector: Object, media_type: Object) -> isize;
-    }
-    // SAFETY: +authorizationStatusForMediaType: takes one NSString and
-    // returns AVAuthorizationStatus (NSInteger). AVFoundation owns the string.
-    let status = unsafe {
-        let class = objc_getClass(c"AVCaptureDevice".as_ptr());
-        let selector = sel_registerName(c"authorizationStatusForMediaType:".as_ptr());
-        authorization_status(class, selector, AVMediaTypeAudio)
-    };
-    match status {
-        1 | 2 => MicrophoneAccess::Denied,
-        3 => MicrophoneAccess::Granted,
-        _ => MicrophoneAccess::Unknown,
     }
 }
 
@@ -393,6 +358,21 @@ impl SettingsWindow {
     fn test(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.testing == on {
             return;
+        }
+        if on && macos::must_ask_for_microphone() {
+            let answer = macos::ask_for_microphone(cx);
+            return cx
+                .spawn(async move |this, cx| {
+                    let access = answer.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.access = access;
+                        if access == MicrophoneAccess::Granted && this.tab == Tab::Audio {
+                            this.test(true, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
         }
         match self.devices.clone().test_input(on, cx) {
             Ok(()) => {

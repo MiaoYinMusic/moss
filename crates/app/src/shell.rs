@@ -11,7 +11,7 @@ use gpui::{
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_model::{SlotId, Ticks, TrackId, TrackKind};
-use moss_session::{Changed, Job, Meters, Session};
+use moss_session::{Changed, Job, Meters, Session, SharingStatus};
 
 use crate::bench::Bench;
 use crate::bounce_dialog::BounceDialog;
@@ -27,6 +27,7 @@ use crate::entry::{Entry, Subject};
 use crate::history_panel::{HistoryEvent, HistoryPanel};
 use crate::inspector::{Quantize, RegionEvent};
 use crate::layout::{CONTROL_BAR_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side};
+use crate::macos::Awake;
 use crate::menus::Popup;
 use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::people_panel::{PeopleEvent, PeoplePanel};
@@ -85,6 +86,7 @@ pub struct Shell {
     saved_at: Instant,
     title: String,
     intervals: u64,
+    awake: Option<Awake>,
     _housekeeping: Task<()>,
 }
 
@@ -199,6 +201,7 @@ impl Shell {
             saved_at: Instant::now(),
             title: program::title(w, cx),
             intervals: 0,
+            awake: None,
             document,
             _housekeeping: housekeeping,
         }
@@ -229,10 +232,16 @@ impl Shell {
             cx.notify();
         }
         self.intervals += 1;
+        let playing = self.is_playing(cx);
         if self.intervals.is_multiple_of(METERS_EVERY) {
             self.read_meters(cx);
+            let sharing = self.document.read(cx).session().sharing();
+            let is_busy =
+                playing || !self.jobs.is_empty() || sharing.status != SharingStatus::NotShared;
+            if is_busy != self.awake.is_some() {
+                self.awake = is_busy.then(Awake::new);
+            }
         }
-        let playing = self.is_playing(cx);
         let status = Status {
             playhead: self.document.read(cx).playhead(),
             cpu_percent: (self.meters.load * 100.0).round() as u32,
@@ -393,6 +402,12 @@ impl Shell {
                 });
             }
             StripEvent::Record => self.document.update(cx, Workspace::record),
+            StripEvent::SetArmed { track, armed } => self.document.update(cx, |w, cx| {
+                let track = TrackId::from_raw(track);
+                if w.session().track_state(track).armed != armed {
+                    w.toggle_arm(track, cx);
+                }
+            }),
             // Nothing in the project changes before the button is released.
             StripEvent::SetVolume {
                 finished: false, ..

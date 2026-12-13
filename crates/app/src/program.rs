@@ -13,7 +13,9 @@ use gpui::{
     WindowOptions, div, point, prelude::*, px, size,
 };
 use moss_model::demo;
-use moss_session::{Keyboards, Output, PluginHost, Profile, Session, Setup, SystemPlugins};
+use moss_session::{
+    Keyboards, Output, PersonState, PluginHost, Profile, Session, Setup, SystemPlugins,
+};
 
 use crate::args::Args;
 use crate::bench::Bench;
@@ -50,6 +52,8 @@ pub struct Program {
     start: Option<(WindowHandle<StartWindow>, Entity<StartWindow>)>,
     /// A window is being opened, or a project. Nothing else may be meanwhile.
     is_busy: bool,
+    /// The question whether to leave the others is on the screen.
+    is_asking: bool,
 }
 
 impl Global for Program {}
@@ -154,6 +158,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         project: None,
         start: None,
         is_busy: false,
+        is_asking: false,
     });
     // Quitting ends in `exit`, which runs no Rust destructors.
     cx.on_app_quit(|cx| {
@@ -459,6 +464,10 @@ fn open_project(event: StartEvent, cx: &mut App) {
             return activate_project(cx);
         }
     }
+    ask_to_leave(&["Close", "Cancel"], cx, |cx| replace_project(event, cx));
+}
+
+fn replace_project(event: StartEvent, cx: &mut App) {
     if std::mem::replace(&mut cx.global_mut::<Program>().is_busy, true) {
         return;
     }
@@ -590,11 +599,75 @@ fn centered(size: Size<Pixels>, cx: &App) -> WindowBounds {
 
 /// File > Close, and the red button. Shows the start window instead.
 pub fn close_project(cx: &mut App) {
-    let program = cx.global::<Program>();
-    if program.project.is_some() && !program.is_busy {
-        let problem = close_window(cx).err();
-        show_start(problem, cx);
+    ask_to_leave(&["Close", "Cancel"], cx, |cx| {
+        let program = cx.global::<Program>();
+        if program.project.is_some() && !program.is_busy {
+            let problem = close_window(cx).err();
+            show_start(problem, cx);
+        }
+    });
+}
+
+/// Carries on, but asks first if others are connected through this copy of Moss.
+/// The first button is the one that does it.
+fn ask_to_leave(
+    buttons: &'static [&'static str],
+    cx: &mut App,
+    then: impl FnOnce(&mut App) + 'static,
+) {
+    if cx.global::<Program>().is_asking {
+        return;
     }
+    let question = project(cx).and_then(|workspace| {
+        let workspace = workspace.read(cx);
+        if workspace.is_closed() || !workspace.session().sharing().is_host {
+            return None;
+        }
+        who_is_left(&workspace.session().people())
+    });
+    let window = cx.global::<Program>().project.as_ref().map(|open| open.0);
+    let (Some(question), Some(window)) = (question, window) else {
+        return then(cx);
+    };
+    let answer = window.update(cx, |_, window, cx| {
+        let detail = "Moss connects them from this Mac. Until you open the project again, \
+            everybody works on a copy of their own. Then all changes come together.";
+        panels::ask(&question, Some(detail), buttons, window, cx)
+    });
+    let Ok(answer) = answer else {
+        return then(cx);
+    };
+    cx.global_mut::<Program>().is_asking = true;
+    cx.spawn(async move |cx| {
+        let answer = answer.await;
+        cx.update(|cx| {
+            cx.global_mut::<Program>().is_asking = false;
+            if answer == Some(0) {
+                then(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn who_is_left(people: &[PersonState]) -> Option<String> {
+    let names: Vec<_> = people
+        .iter()
+        .filter(|person| person.is_online && !person.is_me)
+        .map(|person| match person.name.as_str() {
+            "" => "Somebody",
+            name => name,
+        })
+        .collect();
+    Some(match names[..] {
+        [] => return None,
+        [one] => format!("{one} is still working on this project."),
+        [one, two] => format!("{one} and {two} are still working on this project."),
+        [one, two, ..] => {
+            let more = names.len() - 2;
+            format!("{one}, {two} and {more} more are still working on this project.")
+        }
+    })
 }
 
 /// Closes the project, and then its window. The error says what could not be
@@ -624,6 +697,10 @@ fn close_session(cx: &mut App) -> Result<(), String> {
 
 /// Moss > Quit, also from a plugin window.
 pub fn quit(cx: &mut App) {
+    ask_to_leave(&["Quit", "Cancel"], cx, quit_now);
+}
+
+pub fn quit_now(cx: &mut App) {
     let Err(problem) = close_session(cx) else {
         return cx.quit();
     };
@@ -829,5 +906,29 @@ mod tests {
         requests.add(vec!["file:///a.moss".into(), "moss://x".into()]);
         assert_eq!(requests.take(), Some("/a.moss".into()));
         assert_eq!(requests.take(), None);
+    }
+
+    #[test]
+    fn the_question_names_who_is_left() {
+        let person = |id, name: &str, is_online, is_me| PersonState {
+            id: moss_model::PersonId::from_raw(id),
+            name: name.into(),
+            colour: None,
+            is_me,
+            is_online,
+            selected_track: None,
+            recording: None,
+            is_playing: false,
+            playhead: None,
+        };
+        let mut people = vec![person(1, "Me", true, true), person(2, "Gone", false, false)];
+        assert_eq!(who_is_left(&people), None);
+        let mut ask = |name| {
+            people.push(person(3, name, true, false));
+            who_is_left(&people).unwrap()
+        };
+        assert!(ask("Ann").starts_with("Ann is"));
+        assert!(ask("").starts_with("Ann and Somebody are"));
+        assert!(ask("Cy").starts_with("Ann, Somebody and 1 more are"));
     }
 }

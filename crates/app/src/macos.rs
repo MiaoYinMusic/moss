@@ -1,0 +1,224 @@
+//! What Moss needs from macOS and GPUI does not offer.
+
+use std::ffi::{c_char, c_void};
+use std::ptr;
+use std::time::Duration;
+
+use gpui::{App, Task};
+
+type Object = *const c_void;
+
+#[link(name = "AVFoundation", kind = "framework")]
+unsafe extern "C" {
+    static AVMediaTypeAudio: Object;
+}
+
+#[link(name = "objc")]
+#[allow(clashing_extern_declarations, reason = "see objc_msgSend below")]
+unsafe extern "C" {
+    static _NSConcreteGlobalBlock: c_void;
+    fn objc_getClass(name: *const c_char) -> Object;
+    fn sel_registerName(name: *const c_char) -> Object;
+    fn objc_retain(object: Object) -> Object;
+    fn objc_release(object: Object);
+    // This function has the signature of the method that it calls, so it needs one
+    // name here for each signature that is used.
+    #[link_name = "objc_msgSend"]
+    fn send(receiver: Object, selector: Object) -> Object;
+    #[link_name = "objc_msgSend"]
+    fn send_object(receiver: Object, selector: Object, argument: Object) -> Object;
+    #[link_name = "objc_msgSend"]
+    fn send_text(receiver: Object, selector: Object, text: *const c_char) -> Object;
+    #[link_name = "objc_msgSend"]
+    fn send_for_number(receiver: Object, selector: Object, argument: Object) -> isize;
+    #[link_name = "objc_msgSend"]
+    fn send_two(receiver: Object, selector: Object, first: Object, second: Object);
+    #[link_name = "objc_msgSend"]
+    fn send_options(receiver: Object, selector: Object, options: u64, reason: Object) -> Object;
+}
+
+// ---- microphone ----------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicrophoneAccess {
+    Unknown,
+    Granted,
+    Denied,
+}
+
+pub const MICROPHONE_DENIED: &str = "Moss may not use the microphone. Allow it in System \
+    Settings > Privacy & Security > Microphone, and try again.";
+
+/// Checking authorization never requests it or starts a capture session.
+pub fn microphone() -> MicrophoneAccess {
+    // SAFETY: +authorizationStatusForMediaType: takes one NSString and
+    // returns AVAuthorizationStatus (NSInteger). AVFoundation owns the string.
+    let status = unsafe {
+        let class = objc_getClass(c"AVCaptureDevice".as_ptr());
+        let selector = sel_registerName(c"authorizationStatusForMediaType:".as_ptr());
+        send_for_number(class, selector, AVMediaTypeAudio)
+    };
+    match status {
+        1 | 2 => MicrophoneAccess::Denied,
+        3 => MicrophoneAccess::Granted,
+        _ => MicrophoneAccess::Unknown,
+    }
+}
+
+/// Whether macOS has to be asked before the input is opened. It ends programs
+/// that ask without saying what for, and only Moss.app says it. Started from a
+/// terminal, Moss has the permissions of the terminal.
+pub fn must_ask_for_microphone() -> bool {
+    microphone() == MicrophoneAccess::Unknown && {
+        // SAFETY: +mainBundle and -objectForInfoDictionaryKey: return objects that
+        // belong to the bundle, which is never released. The key is an NSString.
+        let usage = unsafe {
+            let bundle = send(
+                objc_getClass(c"NSBundle".as_ptr()),
+                sel_registerName(c"mainBundle".as_ptr()),
+            );
+            let key = string(c"NSMicrophoneUsageDescription".as_ptr());
+            let selector = sel_registerName(c"objectForInfoDictionaryKey:".as_ptr());
+            send_object(bundle, selector, key)
+        };
+        !usage.is_null()
+    }
+}
+
+/// Shows the question of macOS. The answer comes when the user gives it.
+pub fn ask_for_microphone(cx: &App) -> Task<MicrophoneAccess> {
+    // AVFoundation wants somebody to tell the answer to. It is read below instead,
+    // so that nothing has to cross from its thread to this one.
+    extern "C" fn ignore(_: *const Block, _: i8) {}
+    #[repr(C)]
+    struct Block {
+        class: *const c_void,
+        flags: i32,
+        reserved: i32,
+        invoke: extern "C" fn(*const Block, i8),
+        descriptor: &'static Descriptor,
+    }
+    #[repr(C)]
+    struct Descriptor {
+        reserved: usize,
+        size: usize,
+    }
+    // SAFETY: immutable, and the pointer is the address of a class.
+    unsafe impl Sync for Block {}
+    const IS_GLOBAL: i32 = 1 << 28;
+    static DESCRIPTOR: Descriptor = Descriptor {
+        reserved: 0,
+        size: size_of::<Block>(),
+    };
+    static IGNORE: Block = Block {
+        class: &raw const _NSConcreteGlobalBlock,
+        flags: IS_GLOBAL,
+        reserved: 0,
+        invoke: ignore,
+        descriptor: &DESCRIPTOR,
+    };
+    // SAFETY: +requestAccessForMediaType:completionHandler: takes an NSString and
+    // a block that gets a BOOL. `IGNORE` has the layout of a block without captured
+    // variables, and lives as long as the program.
+    unsafe {
+        send_two(
+            objc_getClass(c"AVCaptureDevice".as_ptr()),
+            sel_registerName(c"requestAccessForMediaType:completionHandler:".as_ptr()),
+            AVMediaTypeAudio,
+            ptr::from_ref(&IGNORE).cast(),
+        );
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            let access = microphone();
+            if access != MicrophoneAccess::Unknown {
+                return access;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+        }
+    })
+}
+
+// ---- staying awake ---------------------------------------------------------------
+
+/// While this exists, macOS does not slow Moss down when its window is covered.
+/// Others who listen together would hear it, and renders would take forever.
+pub struct Awake(Object);
+
+impl Awake {
+    pub fn new() -> Self {
+        const USER_INITIATED_ALLOWING_IDLE_SYSTEM_SLEEP: u64 = 0x00EF_FFFF;
+        const LATENCY_CRITICAL: u64 = 0xFF_0000_0000;
+        // SAFETY: -beginActivityWithOptions:reason: takes a uint64_t and an
+        // NSString, and returns an object that must be kept until the activity ends.
+        unsafe {
+            let selector = sel_registerName(c"beginActivityWithOptions:reason:".as_ptr());
+            let options = USER_INITIATED_ALLOWING_IDLE_SYSTEM_SLEEP | LATENCY_CRITICAL;
+            let reason = string(c"Playing, rendering or working together".as_ptr());
+            Self(objc_retain(send_options(
+                process_info(),
+                selector,
+                options,
+                reason,
+            )))
+        }
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        // SAFETY: the object is the one that beginning the activity returned, is
+        // still retained, and is ended and released only here.
+        unsafe {
+            let selector = sel_registerName(c"endActivity:".as_ptr());
+            send_object(process_info(), selector, self.0);
+            objc_release(self.0);
+        }
+    }
+}
+
+/// # Safety
+/// None beyond calling Objective-C: the object lives as long as the process.
+unsafe fn process_info() -> Object {
+    // SAFETY: +processInfo takes nothing and returns the shared object.
+    unsafe {
+        send(
+            objc_getClass(c"NSProcessInfo".as_ptr()),
+            sel_registerName(c"processInfo".as_ptr()),
+        )
+    }
+}
+
+/// # Safety
+/// `text` must be UTF-8 that ends with a zero. The string belongs to the current
+/// autorelease pool.
+unsafe fn string(text: *const c_char) -> Object {
+    // SAFETY: see above. +stringWithUTF8String: copies the text.
+    unsafe {
+        send_text(
+            objc_getClass(c"NSString".as_ptr()),
+            sel_registerName(c"stringWithUTF8String:".as_ptr()),
+            text,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_does_not_say_what_for_never_asks() {
+        assert!(!must_ask_for_microphone());
+    }
+
+    #[test]
+    fn an_activity_begins_and_ends() {
+        drop(Awake::new());
+        let (first, second) = (Awake::new(), Awake::new());
+        assert!(!first.0.is_null() && !second.0.is_null());
+        assert_ne!(first.0, second.0);
+    }
+}

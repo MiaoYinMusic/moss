@@ -18,6 +18,7 @@ mod grid;
 pub mod history_panel;
 pub mod inspector;
 mod layout;
+mod macos;
 mod menus;
 pub mod mixer;
 mod musical_time;

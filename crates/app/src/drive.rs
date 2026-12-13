@@ -211,7 +211,7 @@ fn open(script: Script, args: Args, parts: Parts, notice: Option<String>, cx: &m
                 cx.update(|cx| cx.shutdown());
                 std::process::exit(1);
             }
-            cx.update(program::quit);
+            cx.update(program::quit_now);
         }
     })
     .detach();

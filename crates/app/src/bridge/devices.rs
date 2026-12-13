@@ -6,8 +6,9 @@ use std::rc::Rc;
 use gpui::{App, Entity, WeakEntity};
 use moss_session::{InputId, InputInfo, Keyboards, Preferences, Profile};
 
+use crate::macos::MicrophoneAccess;
 pub use crate::settings::{AudioSettings, Settings};
-use crate::settings_window::{DeviceInfo, Devices, MicrophoneAccess, SystemDevices};
+use crate::settings_window::{DeviceInfo, Devices, SystemDevices};
 use crate::theme;
 use crate::workspace::Workspace;
 

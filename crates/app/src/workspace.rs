@@ -13,6 +13,7 @@ use moss_model::{
 };
 use moss_session::{Changed, RecordingPreview, RegionSound, Session, SessionError};
 
+use crate::macos::{self, MicrophoneAccess};
 use crate::notices::Notices;
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -303,10 +304,39 @@ impl Workspace {
         let is_audio = selected
             .and_then(|id| self.project().track(id))
             .is_some_and(|track| track.kind == TrackKind::Audio);
-        if is_audio && self.records_on().is_none() {
-            self.session_mut().arm_track(selected);
+        if !is_audio || self.records_on().is_some() {
+            self.change(cx, Session::record);
+            return;
         }
-        self.change(cx, Session::record);
+        self.with_microphone(cx, move |this, cx| {
+            this.session_mut().arm_track(selected);
+            this.change(cx, Session::record);
+        });
+    }
+
+    /// Opening the input is not enough: macOS then records silence until the user
+    /// has answered its question, and that is the first take.
+    fn with_microphone(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        if macos::microphone() == MicrophoneAccess::Denied {
+            return self.complain(macos::MICROPHONE_DENIED, cx);
+        }
+        if !macos::must_ask_for_microphone() {
+            return then(self, cx);
+        }
+        let answer = macos::ask_for_microphone(cx);
+        cx.spawn(async move |this, cx| {
+            let access = answer.await;
+            let _ = this.update(cx, |this, cx| match access {
+                _ if this.is_closed() => {}
+                MicrophoneAccess::Granted => then(this, cx),
+                _ => this.complain(macos::MICROPHONE_DENIED, cx),
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_solo(&mut self, track: TrackId, clear_all: bool, cx: &mut Context<Self>) {
@@ -340,9 +370,14 @@ impl Workspace {
             self.session_mut().arm_track(None);
             return self.select_track(track, cx);
         }
-        let armed = !self.session().track_state(track).armed;
-        self.session_mut().arm_track(armed.then_some(track));
-        cx.notify();
+        if self.session().track_state(track).armed {
+            self.session_mut().arm_track(None);
+            return cx.notify();
+        }
+        self.with_microphone(cx, move |this, cx| {
+            this.session_mut().arm_track(Some(track));
+            cx.notify();
+        });
     }
 
     pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
