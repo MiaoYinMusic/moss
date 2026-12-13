@@ -135,7 +135,10 @@ impl Shell {
             return root;
         }
         let ids = &w.selection().regions;
-        let can_paste = !t.clipboard.is_empty() && w.selection().track.is_some();
+        // Each view owns its snapshot. A note copy supersedes any saved regions.
+        let can_paste = !self.roll.read(cx).has_clipboard()
+            && !t.clipboard.is_empty()
+            && w.selection().track.is_some();
         let can_delete = !ids.is_empty() || t.selected_signature.is_some_and(|at| at > 0);
         let root = root
             .when(can_paste, |root| {
@@ -172,8 +175,8 @@ impl Shell {
             && selected
                 .next()
                 .is_some_and(|first| selected.all(|c| c.track == first.track));
-        root.on_action(in_timeline::<Cut>(cx, |t, cx| t.copy(true, cx)))
-            .on_action(in_timeline::<Copy>(cx, |t, cx| t.copy(false, cx)))
+        root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
+            .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
             .when(can_join, |root| {
                 root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
             })
@@ -203,6 +206,14 @@ impl Shell {
                 this.timeline
                     .update(cx, |t, cx| t.rename_regions(window, cx));
             }))
+    }
+
+    fn copy_regions(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if !self.document.read(cx).selection().regions.is_empty() {
+            self.timeline.update(cx, |t, cx| t.copy(cut, cx));
+            self.roll
+                .update(cx, crate::piano_roll::PianoRoll::clear_clipboard);
+        }
     }
 
     fn with_tracks(&self, root: Div, cx: &Context<Self>) -> Div {

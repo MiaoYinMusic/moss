@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, Context, Div, MouseButton, SharedString, Window, anchored, deferred, div, point,
-    prelude::*, px,
+    Action, Context, Div, Focusable, MouseButton, SharedString, Window, anchored, deferred, div,
+    point, prelude::*, px,
 };
 
 use crate::commands::*;
@@ -13,6 +13,8 @@ use crate::grid::{DIVISIONS, Snap};
 use crate::shell::Shell;
 use crate::viewport::ZoomLevels;
 use crate::{theme, ui};
+
+gpui::actions!(daw, [ForceLegato, RemoveOverlaps]);
 
 /// A menu that is opened by a button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +60,23 @@ fn command<A: Action + Default>(checked: bool) -> Item {
         key: command.key_hint(),
         action: Some(command.action),
         checked,
+        run: Rc::new(|_, window, cx| window.dispatch_action(Box::new(A::default()), cx)),
+    }
+}
+
+fn note_command<A: Action + Default>(label: &'static str) -> Item {
+    Item {
+        label: label.into(),
+        ..command::<A>(false)
+    }
+}
+
+fn function<A: Action + Default>(label: &'static str) -> Item {
+    Item {
+        label: label.into(),
+        key: String::new(),
+        action: Some(|| Box::new(A::default())),
+        checked: false,
         run: Rc::new(|_, window, cx| window.dispatch_action(Box::new(A::default()), cx)),
     }
 }
@@ -184,7 +203,7 @@ impl Shell {
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let sections = self.popup_items(popup, cx).into_iter().enumerate();
+        let sections = self.popup_items(popup, window, cx).into_iter().enumerate();
         let list = div()
             .occlude()
             .py_1()
@@ -231,9 +250,10 @@ impl Shell {
     }
 
     /// The items of a menu, in sections.
-    fn popup_items(&self, popup: Popup, cx: &Context<Self>) -> Vec<Vec<Item>> {
+    fn popup_items(&self, popup: Popup, window: &Window, cx: &Context<Self>) -> Vec<Vec<Item>> {
         let timeline = self.timeline.read(cx);
         let grid = timeline.grid;
+        let roll = self.roll.focus_handle(cx).is_focused(window);
         match popup {
             Popup::Edit => vec![
                 vec![command::<Undo>(false), command::<Redo>(false)],
@@ -244,21 +264,42 @@ impl Shell {
                     command::<DeleteSelection>(false),
                     command::<SelectAll>(false),
                 ],
-                vec![
-                    command::<Split>(false),
-                    command::<Join>(false),
-                    command::<Repeat>(false),
-                    command::<Independent>(false),
-                    command::<RenameRegions>(false),
-                ],
+                if roll {
+                    vec![
+                        note_command::<Split>("Split Notes at Playhead Position"),
+                        note_command::<Join>("Join Notes"),
+                        note_command::<Repeat>("Repeat Notes"),
+                        note_command::<MoveToPlayhead>("Move Notes to Playhead Position"),
+                    ]
+                } else {
+                    vec![
+                        command::<Split>(false),
+                        command::<Join>(false),
+                        command::<Repeat>(false),
+                        command::<Independent>(false),
+                        command::<RenameRegions>(false),
+                        command::<MoveToPlayhead>(false),
+                    ]
+                },
             ],
             Popup::Functions => vec![
                 vec![
-                    command::<Quantize>(false),
+                    if roll {
+                        note_command::<Quantize>("Quantize Selected Notes")
+                    } else {
+                        command::<Quantize>(false)
+                    },
                     command::<TransposeUp>(false),
                     command::<TransposeDown>(false),
                 ],
-                vec![command::<MuteRegions>(false), command::<LoopRegions>(false)],
+                if roll {
+                    vec![
+                        function::<ForceLegato>("Force Legato"),
+                        function::<RemoveOverlaps>("Remove Overlaps"),
+                    ]
+                } else {
+                    vec![command::<MuteRegions>(false), command::<LoopRegions>(false)]
+                },
                 vec![
                     command::<SetRoundedLocators>(false),
                     command::<SetLocators>(false),
