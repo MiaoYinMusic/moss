@@ -60,8 +60,12 @@ impl Editor {
             .filter(|track| !moving.contains(&track.id))
             .map(|track| (track.id, track.order))
             .collect();
-        let place = still.iter().position(|(id, _)| Some(*id) == below);
-        let place = place.unwrap_or(still.len());
+        // `below` may be moving itself, when tracks are dropped where they were.
+        let place = tracks.iter().position(|track| Some(track.id) == below);
+        let above = &tracks[..place.unwrap_or(tracks.len())];
+        let place = (above.iter())
+            .filter(|track| !moving.contains(&track.id))
+            .count();
         let above = place.checked_sub(1).map(|i| still[i].1);
         let keys = keys_between(above, still.get(place).map(|t| t.1), moving.len());
         if let Some(keys) = keys {

@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashSet};
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
-    Bpm, ChangeId, ChangeKind, ClipTarget, ControlKind, EditError, Loop, NewControl, TimeSignature,
-    UndoScope,
+    Agent, Bpm, ChangeId, ChangeKind, ClipTarget, ControlKind, EditError, Loop, NewControl,
+    TimeSignature, UndoScope,
 };
 
 struct Session {
@@ -62,7 +62,7 @@ impl Session {
             .flat_map(|track| project.slots(*track))
             .map(|slot| slot.id)
             .collect();
-        let action = self.below(34);
+        let action = self.below(42);
         let tick = self.rng.below(40) as Ticks * BEAT + self.rng.below(3) as Ticks * 77;
         let (clip, track) = (self.pick(&clips), self.pick(&tracks));
         let few = self.some(&clips);
@@ -155,6 +155,42 @@ impl Session {
             (31, _, _, Some(slot), _) => e.take_over_slot(slot)?,
             (32, _, _, Some(slot), _) => e.set_slot_state(slot, hash(number as u8))?,
             (33, ..) => e.make_independent(&few)?,
+            (34, ..) => e.set_follow_tempo(&few, number.is_multiple_of(2))?,
+            (35, _, Some(track), ..) => {
+                e.duplicate_track(track, |_| !number.is_multiple_of(3))?;
+            }
+            (36, _, _, Some(slot), _) => e.bypass_slot(slot, number.is_multiple_of(2))?,
+            (37, _, _, Some(slot), _) => {
+                let is_instrument = e.project().slot(slot).unwrap().device.is_instrument();
+                e.replace_slot(slot, plugin("New", is_instrument), None)?;
+            }
+            (38, Some(clip), ..) => {
+                let version = e.render(clip);
+                let version = version.filter(|_| number.is_multiple_of(2));
+                e.pin_version(clip, version)?;
+            }
+            (40 | 41, _, Some(track), ..) => {
+                let into = clip.filter(|_| !number.is_multiple_of(3));
+                let played = [note(tick, BAR, 62), note(tick + BAR, BEAT, 64)];
+                let pedal = NewControl {
+                    tick,
+                    kind: ControlKind::Controller(64),
+                    amount: 1.0,
+                };
+                e.record_midi(track, into, tick, tick + 2 * BAR, &played, &[pedal])?;
+            }
+            (39, ..) => {
+                e.set_agent(Some(Agent {
+                    task: 1,
+                    name: "Claude".into(),
+                }));
+                let done = e.group("Tidy up", |e| {
+                    e.rename_clips(&few, name)?;
+                    e.move_clips(&targets)
+                });
+                e.set_agent(None);
+                done?;
+            }
             _ => {}
         }
         Ok(())
@@ -322,5 +358,132 @@ fn everybody_ends_with_the_same_project() {
     for seed in 0..seeds {
         let result = std::panic::catch_unwind(|| Session::new(seed).run());
         assert!(result.is_ok(), "seed {seed}");
+    }
+}
+
+/// The engine computes only dirty tracks again, so all others must look and
+/// sound as before.
+#[test]
+fn what_is_not_dirty_has_not_changed() {
+    for seed in 0..100 {
+        let mut session = Session::new(seed);
+        for _ in 0..80 {
+            let who = session.below(session.editors.len());
+            session.editors[who].take_dirty();
+            let before = session.editors[who].project().clone();
+            match session.rng.below(6) {
+                0 => session.undo(who),
+                1 | 2 => {
+                    session.send(who);
+                    session.deliver(who, false);
+                }
+                3 => {
+                    let clips: Vec<_> = before.clips().map(|clip| clip.id).collect();
+                    if let Some(clip) = session.pick(&clips) {
+                        session.editors[who].render(clip);
+                    }
+                }
+                _ => drop(session.act(who)),
+            }
+            let dirty = session.editors[who].take_dirty();
+            let after = session.editors[who].project();
+            if dirty.time {
+                continue;
+            }
+            let tracks = before.tracks.keys().chain(after.tracks.keys());
+            for track in tracks.filter(|track| !dirty.tracks.contains(track)) {
+                assert_eq!(heard_on(&before, *track), heard_on(after, *track), "{seed}");
+            }
+        }
+    }
+}
+
+/// Everything that a track is and plays, as text.
+fn heard_on(project: &Project, track: TrackId) -> String {
+    let versions = project.clips_on(track).map(|clip| {
+        let version = project.version_for(clip);
+        version.map(|(version, fit)| (version.id, fit))
+    });
+    let borrowed = project.borrowed_instruments(track).into_iter().map(|from| {
+        let played = project.performance_from(track, from);
+        (project.slots(from), played)
+    });
+    format!(
+        "{:?}",
+        (
+            project.track(track),
+            project.slots(track),
+            project.clips_on(track).collect::<Vec<_>>(),
+            versions.collect::<Vec<_>>(),
+            project.performance(track),
+            borrowed.collect::<Vec<_>>(),
+            project.audio_spans(track),
+        )
+    )
+}
+
+/// `audio_spans` against the rule itself, at many single times.
+#[test]
+fn of_audio_regions_the_one_that_starts_last_is_heard() {
+    for seed in 0..300 {
+        let mut rng = SplitMix64(seed);
+        let mut e = editor(0);
+        let track = e.audio_track();
+        for file in 0..2 + rng.below(5) {
+            let recording = NewRecording {
+                frames: 1_000 + rng.below(6_000),
+                beat_zero: rng.below(3_000) as i64 - 1_500,
+                bpm: Bpm::new(80.0 + rng.below(3) as f64 * 40.0),
+                follow_tempo: rng.below(2) == 0,
+                ..two_bars(file as u8)
+            };
+            let at = rng.below(20) as Ticks * 400;
+            let Ok(clip) = e.add_recording(track, recording, at, at, "") else {
+                continue;
+            };
+            let (start, end) = e.span(clip);
+            match rng.below(5) {
+                0 => {
+                    let until = Loop::Until(end + rng.below(5_000) as Ticks);
+                    e.loop_clips(&[clip], until).unwrap();
+                }
+                1 => e.loop_clips(&[clip], Loop::UntilNext).unwrap(),
+                2 => drop(e.split_clips(&[clip], (start + end) / 2)),
+                3 => e.mute_clips(&[clip], true).unwrap(),
+                _ => {}
+            }
+        }
+        let project = e.project();
+        let spans = project.audio_spans(track);
+        for tick in (0..spans.last().map_or(0, |span| span.end) + 50).step_by(7) {
+            let under = project
+                .clips_on(track)
+                .filter(|clip| !clip.muted && (clip.start..clip.repeats_until).contains(&tick));
+            let top = under.max_by_key(|c| (c.start, c.layer, c.source_start, c.id));
+            let expected = top.map(|clip| {
+                let recording = project.recording(clip.source).unwrap();
+                let into_pass = (tick - clip.start) % clip.length;
+                let source_tick = clip.source_start as f64 + into_pass as f64 / clip.ratio;
+                let per_tick = recording.bpm.samples_per_tick(crate::SAMPLE_RATE);
+                let frame = recording.beat_zero as f64 + source_tick * per_tick;
+                (recording.file, frame)
+            });
+            let span = spans.iter().find(|s| (s.start..s.end).contains(&tick));
+            let played = span.map(|span| {
+                let part = (tick - span.start) as f64 / (span.end - span.start) as f64;
+                (
+                    span.file,
+                    span.first_frame as f64 + part * span.frames as f64,
+                )
+            });
+            let agrees = match (expected, played) {
+                (Some((file, frame)), Some((other, played))) => {
+                    file == other && (frame - played).abs() < 4.0
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            assert!(agrees, "seed {seed}, {tick}: {expected:?}, {played:?}");
+        }
     }
 }

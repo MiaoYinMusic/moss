@@ -187,6 +187,47 @@ fn what_others_have_built_on_stays() {
 }
 
 #[test]
+fn notes_stay_for_an_alias_on_a_track_that_may_come_back() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+    let other = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+    let notes = [note(0, BEAT, 60)];
+    let clip = anna.record_midi(track, None, 0, BAR, &notes, &[]).unwrap();
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    ben.copy_clips(&[to(clip, other, 0)], true).unwrap();
+    ben.delete_tracks(&[other]).unwrap();
+    assert_blocked(&mut band);
+    undo(&mut band.editors[1]).unwrap();
+    assert_eq!(band.editors[1].project().performance(other).notes.len(), 1);
+}
+
+#[test]
+fn undo_is_not_a_part_of_another_edit() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    for name in ["A", "B"] {
+        e.rename_track(track, name).unwrap();
+    }
+    let (project, id) = (e.project().clone(), e.history()[0].id);
+    let mut refused = |edit: fn(&mut Editor, crate::ChangeId) -> Result<(), EditError>| {
+        let result = e.group("Group", |e| edit(e, id));
+        assert!(
+            matches!(result, Err(EditError::Impossible(_))),
+            "{result:?}"
+        );
+    };
+    refused(|e, _| e.undo(UndoScope::Edits).map(drop));
+    refused(|e, id| e.go_back_to(id));
+    refused(|e, _| e.save());
+    assert_eq!(*e.project(), project);
+    // Nothing of my history is lost.
+    assert_eq!(undo(&mut e).unwrap(), "Rename Track");
+    assert_eq!(e.project().track(track).unwrap().name, "A");
+}
+
+#[test]
 fn a_track_does_not_go_away_with_what_is_on_it_now() {
     // Ben uses the track that Anna had deleted.
     let mut band = Band::new(2);
