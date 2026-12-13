@@ -20,6 +20,8 @@ pub struct AudioSettings {
     pub output: Option<String>,
     pub input: Option<String>,
     pub buffer_frames: u32,
+    pub input_channel: u16,
+    pub input_is_stereo: bool,
 }
 
 impl Default for AudioSettings {
@@ -28,6 +30,8 @@ impl Default for AudioSettings {
             output: None,
             input: None,
             buffer_frames: 128,
+            input_channel: 0,
+            input_is_stereo: false,
         }
     }
 }
@@ -36,6 +40,7 @@ impl Default for AudioSettings {
 pub struct Settings {
     pub audio: AudioSettings,
     pub count_in_bars: u8,
+    pub input_quantize: Option<moss_model::Ticks>,
     pub metronome_while_recording: bool,
     /// Samples, signed.
     pub recording_delay: i32,
@@ -50,6 +55,7 @@ impl Default for Settings {
         Self {
             audio: AudioSettings::default(),
             count_in_bars: 1,
+            input_quantize: None,
             metronome_while_recording: true,
             recording_delay: 0,
             disabled_midi: BTreeMap::new(),
@@ -147,6 +153,9 @@ impl Settings {
     fn valid(&self) -> bool {
         BUFFER_SIZES.contains(&self.audio.buffer_frames)
             && self.count_in_bars <= 2
+            && self
+                .input_quantize
+                .is_none_or(|grid| (1..=moss_model::MAX_TIME).contains(&grid))
             && DELAYS.contains(&self.recording_delay)
             && self.color < COLORS
             && self.audio.output.as_ref().is_none_or(|id| !id.is_empty())
@@ -159,6 +168,12 @@ impl Settings {
             format!("audio.output = {}", device(&self.audio.output)),
             format!("audio.input = {}", device(&self.audio.input)),
             format!("audio.buffer_frames = {}", self.audio.buffer_frames),
+            format!("audio.input_channel = {}", self.audio.input_channel),
+            format!("audio.input_is_stereo = {}", self.audio.input_is_stereo),
+            format!(
+                "recording.input_quantize = {}",
+                self.input_quantize.unwrap_or(0)
+            ),
             format!("recording.count_in_bars = {}", self.count_in_bars),
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
@@ -195,6 +210,12 @@ impl Settings {
                     }
                 }
                 "audio.buffer_frames" => settings.audio.buffer_frames = value.parse().ok()?,
+                "audio.input_channel" => settings.audio.input_channel = value.parse().ok()?,
+                "audio.input_is_stereo" => settings.audio.input_is_stereo = value.parse().ok()?,
+                "recording.input_quantize" => {
+                    let grid = value.parse().ok()?;
+                    settings.input_quantize = (grid != 0).then_some(grid);
+                }
                 "recording.count_in_bars" => settings.count_in_bars = value.parse().ok()?,
                 "recording.metronome" => settings.metronome_while_recording = value.parse().ok()?,
                 "recording.delay" => settings.recording_delay = value.parse().ok()?,

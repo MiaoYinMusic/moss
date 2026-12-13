@@ -92,6 +92,8 @@ pub enum StripEvent {
         track: u128,
         soloed: bool,
     },
+    ClearSolo,
+    Record,
     SetArmed {
         track: u128,
         armed: bool,
@@ -228,6 +230,18 @@ impl ChannelStrip {
             controls.data = data;
             controls.rows = rows;
             cx.notify();
+        });
+    }
+
+    /// Reflect a drag on the other copy of this strip without emitting an event.
+    pub(crate) fn preview(&self, db: f32, pan: f32, cx: &mut App) {
+        self.controls.update(cx, |controls, cx| {
+            let data = &mut controls.data;
+            if (data.volume_db, data.pan) != (db, pan) {
+                data.volume_db = db;
+                data.pan = pan;
+                cx.notify();
+            }
         });
     }
 
@@ -495,6 +509,9 @@ impl Controls {
             .flex()
             .items_center()
             .justify_center();
+        if self.data.kind == StripKind::Output {
+            return row.child(strip_caption("Stereo"));
+        }
         if let Some(field) = self.field(Field::Pan) {
             return row.px_2().child(field);
         }
@@ -660,10 +677,14 @@ impl Controls {
         if let Some(track) = track {
             let soloed = d.soloed;
             switches = switches.child(button("S", soloed, theme::cycle()).on_click(cx.listener(
-                move |_, _, _, cx| {
-                    cx.emit(StripEvent::SetSolo {
-                        track,
-                        soloed: !soloed,
+                move |_, e: &ClickEvent, _, cx| {
+                    cx.emit(if e.modifiers().alt {
+                        StripEvent::ClearSolo
+                    } else {
+                        StripEvent::SetSolo {
+                            track,
+                            soloed: !soloed,
+                        }
                     })
                 },
             )));
@@ -723,7 +744,11 @@ impl Controls {
                     }
                 }),
             )
-            .child(d.name.clone());
+            .child(match d.kind {
+                StripKind::Instrument => format!("♫  {}", d.name),
+                StripKind::Audio => format!("∿  {}", d.name),
+                StripKind::Output => d.name.clone(),
+            });
         div()
             .flex_none()
             .h(px(FOOT))

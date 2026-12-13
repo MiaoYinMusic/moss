@@ -3052,6 +3052,7 @@ dependencies = [
  "moss-media",
  "moss-midi",
  "moss-model",
+ "moss-session",
  "moss-sync",
  "postcard",
  "serde",
