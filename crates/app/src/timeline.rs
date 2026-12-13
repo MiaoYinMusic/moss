@@ -12,7 +12,7 @@ use moss_model::{Clip, ClipId, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
 
 use crate::bench::Bench;
-use crate::frame_stats::{FrameStats, Summary};
+use crate::frame_stats::FrameClock;
 use crate::grid::Grid;
 use crate::region_clipboard::Clipboard;
 use crate::regions::{Band, RegionDrag};
@@ -34,9 +34,6 @@ const GLOBALS_HEIGHT: f32 = 22.0;
 /// Things stay put until the pointer has moved this far, so that a click with
 /// an unsteady hand moves nothing.
 const DRAG_THRESHOLD: f32 = 3.0;
-
-/// Rebuilding the statistics text every frame would make it unreadable.
-const SUMMARY_INTERVAL: Duration = Duration::from_millis(250);
 
 pub struct Timeline {
     pub document: Entity<Workspace>,
@@ -62,7 +59,6 @@ pub struct Timeline {
     /// Whether the view follows the playhead.
     pub catch: bool,
     pub shows_globals: bool,
-    pub summary: Option<Summary>,
     pub bench: Option<Bench>,
     /// The latest point that playback or a loop has reached. It can lie after
     /// the last clip, and one must be able to scroll there. Never shrinks, or
@@ -73,8 +69,7 @@ pub struct Timeline {
     has_jumped: bool,
     /// The view before and after the last zoom to fit.
     fitted: Option<(Viewport, Viewport)>,
-    stats: FrameStats,
-    summary_at: Option<Instant>,
+    frames: FrameClock,
     scrolled_at: Option<Instant>,
     scroll_zooms: bool,
 }
@@ -181,14 +176,12 @@ impl Timeline {
             grid: Grid::default(),
             catch: true,
             shows_globals: false,
-            summary: None,
             bench,
             reached: 0,
             playing: false,
             has_jumped: false,
             fitted: None,
-            stats: FrameStats::default(),
-            summary_at: None,
+            frames: FrameClock::default(),
             scrolled_at: None,
             scroll_zooms: false,
         };
@@ -361,18 +354,9 @@ impl Timeline {
     /// Called once per frame, after painting. `refresh` is the time between
     /// refreshes of the display, if known.
     pub fn finish_frame(&mut self, started: Instant, quads: usize, refresh: Option<Duration>) {
-        let Some(frame) = self.stats.record(started, quads) else {
-            return;
-        };
-        if let Some(bench) = &mut self.bench {
+        let frame = self.frames.finish(started, quads);
+        if let (Some(bench), Some(frame)) = (&mut self.bench, frame) {
             bench.record(frame, refresh);
-        }
-        if self
-            .summary_at
-            .is_none_or(|at| at.elapsed() > SUMMARY_INTERVAL)
-        {
-            self.summary = self.stats.summary();
-            self.summary_at = Some(started);
         }
     }
 

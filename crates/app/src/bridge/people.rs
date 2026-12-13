@@ -93,6 +93,11 @@ impl People {
         redraw
     }
 
+    /// How many people the share button has to show.
+    pub fn online(&self) -> usize {
+        self.online.len()
+    }
+
     pub fn share_button(&self) -> Stateful<Div> {
         let tip = self.connection.clone();
         share_dialog::share_button(&self.online)

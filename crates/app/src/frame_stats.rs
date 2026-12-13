@@ -1,14 +1,4 @@
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
-
-/// Frames kept for the on-screen statistics: two seconds at 120 Hz.
-const WINDOW: usize = 240;
-
-/// Fewer frames say nothing about the frame rate.
-const MIN_FRAMES: usize = 30;
-
-/// A longer gap means nothing needed drawing, not that a frame was late.
-const IDLE: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
@@ -19,37 +9,21 @@ pub struct Frame {
     pub quads: usize,
 }
 
+/// Measures the frames of the timeline.
 #[derive(Default)]
-pub struct FrameStats {
+pub struct FrameClock {
     previous: Option<Instant>,
-    frames: VecDeque<Frame>,
 }
 
-impl FrameStats {
-    /// Records a frame whose painting started at `started` and has just ended.
-    /// Returns it unless it is the very first one.
-    ///
-    /// The first frame after an idle period does not enter the summary.
-    pub fn record(&mut self, started: Instant, quads: usize) -> Option<Frame> {
-        let frame = Frame {
+impl FrameClock {
+    /// The frame whose painting started at `started` and has just ended. The very
+    /// first one has no interval and is not returned.
+    pub fn finish(&mut self, started: Instant, quads: usize) -> Option<Frame> {
+        Some(Frame {
             interval: started.duration_since(self.previous.replace(started)?),
             paint: started.elapsed(),
             quads,
-        };
-        if frame.interval <= IDLE {
-            if self.frames.len() == WINDOW {
-                self.frames.pop_front();
-            }
-            self.frames.push_back(frame);
-        }
-        Some(frame)
-    }
-
-    pub fn summary(&self) -> Option<Summary> {
-        if self.frames.len() < MIN_FRAMES {
-            return None;
-        }
-        Summary::of(self.frames.iter())
+        })
     }
 }
 
@@ -80,10 +54,6 @@ impl Summary {
             mean_quads: frames.map(|f| f.quads).sum::<usize>() / count,
         })
     }
-
-    pub fn fps(&self) -> f64 {
-        1_000.0 / self.interval.p50
-    }
 }
 
 pub fn percentiles(values: impl Iterator<Item = Duration>) -> Option<Percentiles> {
@@ -108,17 +78,5 @@ mod tests {
         let p = percentiles((0..=100).rev().map(Duration::from_millis)).unwrap();
         assert_eq!((p.p50, p.p95, p.p99, p.max), (50.0, 95.0, 99.0, 100.0));
         assert_eq!(percentiles(std::iter::empty()), None);
-    }
-
-    #[test]
-    fn idle_gaps_are_not_frames() {
-        let mut stats = FrameStats::default();
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        for ms in [0, 8, 900, 908] {
-            stats.record(at(ms), 1);
-        }
-        let intervals: Vec<_> = stats.frames.iter().map(|f| f.interval).collect();
-        assert_eq!(intervals, [Duration::from_millis(8); 2]);
     }
 }

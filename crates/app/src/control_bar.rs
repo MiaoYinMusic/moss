@@ -24,11 +24,19 @@ use crate::{theme, ui};
 /// Dragging a number by this much changes it by one.
 const PIXELS_PER_STEP: f32 = 5.0;
 
-/// In a narrower window there is no room for the state of the sound card.
-const STATUS_FROM_WIDTH: f32 = 1340.0;
-/// Rewind and forward are only shown in windows at least this wide. The keys work
-/// in any case.
-const REWIND_FROM_WIDTH: f32 = 1240.0;
+/// A window this wide has room for everything while nobody else is here.
+const FULL_WIDTH: f32 = 1364.0;
+/// What each face in the share button needs. It shows three at most.
+const FACE: f32 = 24.0;
+/// The state of the sound card.
+const STATUS: f32 = 170.0;
+
+/// Whether the state of the sound card fits into the window, and whether rewind and
+/// forward do. The state goes first, as the buttons are used more.
+fn what_fits(width: f32, faces: usize) -> (bool, bool) {
+    let room = width - FULL_WIDTH - FACE * faces.min(3) as f32;
+    (room >= 0.0, room + STATUS >= 0.0)
+}
 
 /// What the LCD shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,10 +104,13 @@ impl Shell {
         let counts_in = session.preferences().count_in_bars > 0;
         let has_audio = session.output_problem().is_none();
         // Without audio, the reason takes the place of the levels.
-        let width = window.viewport_size().width;
-        let has_room = width >= px(STATUS_FROM_WIDTH);
-        let status =
-            (has_room || !has_audio || !self.jobs.is_empty()).then(|| self.render_status(cx));
+        let width = window.viewport_size().width.as_f32();
+        let (fits_status, fits_rewind) = what_fits(width, self.people.online());
+        // These must be seen in every window: why there is no sound, and the only
+        // job that was asked for and can be cancelled. They take the place of the
+        // two buttons beside them, which have keys.
+        let is_urgent = !has_audio || self.jobs.iter().any(|job| job.kind == JobKind::Bouncing);
+        let status = (fits_status || is_urgent).then(|| self.render_status(cx));
         let volume = self.render_volume(window, cx);
         let lower = self.layout.lower;
         let panels = group()
@@ -121,7 +132,7 @@ impl Shell {
             );
         let cycling = transport.cycle_is_on;
         let buttons = group()
-            .when(width >= px(REWIND_FROM_WIDTH), |buttons| {
+            .when(fits_rewind, |buttons| {
                 buttons
                     .child(
                         button("rewind", "◀◀", false).on_click(cx.listener(|this, _, _, cx| {
@@ -193,7 +204,7 @@ impl Shell {
             .border_color(theme::border())
             .child(
                 div()
-                    .flex_1()
+                    .flex_auto()
                     .flex()
                     .justify_between()
                     .gap_3()
@@ -203,15 +214,21 @@ impl Shell {
             .child(self.render_lcd(cx))
             .child(
                 div()
-                    .flex_1()
+                    .flex_auto()
                     .min_w_0()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .child(click)
-                    .child(div().flex_1().min_w_0().children(status))
+                    .when(fits_status || !is_urgent, |right| right.child(click))
+                    .child(
+                        div()
+                            .flex_auto()
+                            .min_w_0()
+                            .max_w(px(STATUS))
+                            .children(status),
+                    )
                     .when(has_audio, |right| right.child(volume))
-                    .child(group().flex_none().child(share).child(side)),
+                    .child(group().flex_none().ml_auto().child(share).child(side)),
             )
     }
 
@@ -310,13 +327,10 @@ impl Shell {
                 );
         }
         let output = session.output();
-        let mut load = format!(
+        let load = format!(
             "CPU {}% · {} dropouts",
             self.status.cpu_percent, self.meters.underruns
         );
-        if let Some(summary) = self.timeline.read(cx).summary {
-            load += &format!(" · {:.0} fps", summary.fps());
-        }
         small
             .child(line(output.device.clone()))
             .child(line(format!(
@@ -689,4 +703,17 @@ fn level_meter(levels: [f32; 2]) -> impl IntoElement {
                     theme::accent()
                 }))
         }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_window_hides_the_sound_card_before_rewind() {
+        assert_eq!(what_fits(1440.0, 0), (true, true));
+        assert_eq!(what_fits(1440.0, 9), (true, true));
+        assert_eq!(what_fits(1300.0, 0), (false, true));
+        assert_eq!(what_fits(1120.0, 0), (false, false));
+    }
 }
