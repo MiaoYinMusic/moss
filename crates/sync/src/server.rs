@@ -1,0 +1,434 @@
+use std::collections::{HashMap, VecDeque};
+use std::fs::{self, File};
+use std::io::{self, Seek, SeekFrom, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
+use crate::log::{self, Log};
+use crate::wire::{self, Hello, Reply, Request, SILENCE, invalid};
+use crate::{Id, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room, files, hex};
+
+const QUEUE: usize = 32;
+
+pub struct Server {
+    address: SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    /// Pass a port (including 0) for loopback, or an explicit IP:port.
+    pub fn start(folder: impl AsRef<Path>, address: impl ToString) -> io::Result<Self> {
+        let address = address.to_string();
+        let address = match address.parse::<u16>() {
+            Ok(port) => SocketAddr::from(([127, 0, 0, 1], port)),
+            Err(_) => address
+                .parse()
+                .map_err(|_| invalid("Use a port or an IP address and port."))?,
+        };
+        let listener = TcpListener::bind(address)?;
+        let address = listener.local_addr()?;
+        listener.set_nonblocking(true)?;
+        let root = folder.as_ref().to_owned();
+        fs::create_dir_all(&root)?;
+        let guard = File::create(root.join("server.lock"))?;
+        guard
+            .try_lock()
+            .map_err(|_| io::Error::other("Close the other Moss server using this folder."))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let thread = thread::Builder::new()
+            .name("Moss server".into())
+            .spawn(move || {
+                let _guard = guard;
+                let projects = Projects {
+                    root,
+                    ..Projects::default()
+                };
+                accept(listener, &projects, &stopping);
+            })?;
+        Ok(Self {
+            address,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            thread.thread().unpark();
+            let _ = thread.join();
+        }
+    }
+}
+
+fn accept(listener: TcpListener, projects: &Projects, stop: &AtomicBool) {
+    thread::scope(|scope| {
+        let mut clients: Vec<(Arc<TcpStream>, thread::ScopedJoinHandle<'_, ()>)> = Vec::new();
+        while !stop.load(Ordering::Acquire) {
+            let Ok((socket, _)) = listener.accept() else {
+                thread::park_timeout(Duration::from_millis(5));
+                continue;
+            };
+            clients.retain(|(_, thread)| !thread.is_finished());
+            if clients.len() >= wire::MAX_CLIENTS {
+                continue;
+            }
+            let socket = Arc::new(socket);
+            let connection = socket.clone();
+            if let Ok(handle) = thread::Builder::new().spawn_scoped(scope, move || {
+                let _ = serve(&connection, projects);
+                let _ = connection.shutdown(Shutdown::Both);
+            }) {
+                clients.push((socket, handle));
+            }
+        }
+        for (socket, _) in clients {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    });
+}
+
+type ProjectSlot = Arc<Mutex<Option<Arc<Project>>>>;
+
+#[derive(Default)]
+struct Projects {
+    root: PathBuf,
+    entries: Mutex<HashMap<Id, ProjectSlot>>,
+}
+
+impl Projects {
+    fn get(&self, hello: &Hello) -> io::Result<Option<Arc<Project>>> {
+        // Opening a long history must not stall joins to other projects.
+        let mut entries = self.entries.lock().expect("project registry");
+        // Bound the number of idle log handles and indexes. Never evict a
+        // slot that another thread is opening or a connected client uses.
+        if entries.len() >= 64 && !entries.contains_key(&hello.project) {
+            entries.retain(|_, slot| {
+                Arc::strong_count(slot) > 1
+                    || slot
+                        .lock()
+                        .expect("project slot")
+                        .as_ref()
+                        .is_some_and(|p| Arc::strong_count(p) > 1)
+            });
+        }
+        let slot = entries.entry(hello.project).or_default().clone();
+        drop(entries);
+        let mut entry = slot.lock().expect("project slot");
+        let key: [u8; 32] = Sha256::digest(hello.secret).into();
+        if entry.is_none() {
+            let folder = self.root.join(hex(&hello.project));
+
+            let path = folder.join("key");
+            let stored = match fs::read(&path) {
+                Ok(bytes) => bytes
+                    .try_into()
+                    .map_err(|_| invalid("Damaged project key. Restore the server backup."))?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound && hello.seen == 0 => {
+                    fs::create_dir_all(&folder)?;
+                    let temp = folder.join("key.tmp");
+                    let mut file = File::create(&temp)?;
+                    file.write_all(&key)?;
+                    file.sync_all()?;
+                    fs::rename(temp, path)?;
+                    key
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            if !same_key(&stored, &key) {
+                return Ok(None);
+            }
+            let log = Log::open(&folder.join("changes"))?;
+            *entry = Some(Arc::new(Project {
+                key: stored,
+                published: AtomicU64::new(log.count()),
+                log: Mutex::new(log),
+                files: files::Store::new(folder.clone()),
+                folder,
+                live: Mutex::default(),
+            }));
+        }
+        Ok(entry
+            .as_ref()
+            .filter(|project| same_key(&project.key, &key))
+            .cloned())
+    }
+}
+
+fn same_key(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    // Keep all 32 comparisons even when an earlier byte differs.
+    let mut diff = 0;
+    for i in 0..32 {
+        diff |= std::hint::black_box(a[i] ^ b[i]);
+    }
+    std::hint::black_box(diff) == 0
+}
+
+struct Project {
+    key: [u8; 32],
+    folder: PathBuf,
+    log: Mutex<Log>,
+    published: AtomicU64,
+    files: files::Store,
+    live: Mutex<Live>,
+}
+
+#[derive(Default)]
+struct Live {
+    room: Option<Room>,
+    peers: Vec<Peer>,
+}
+
+// Only one wake-up needs to be pending, even if the log grows by
+// thousands of changes while this peer is catching up.
+type Messages = Arc<Mutex<VecDeque<Arc<Reply>>>>;
+
+#[derive(Clone)]
+struct Outbox {
+    messages: Messages,
+    wake: mpsc::SyncSender<()>,
+}
+
+impl Outbox {
+    fn push(&self, message: Arc<Reply>) -> io::Result<()> {
+        let mut queue = self.messages.lock().expect("outbox");
+        // A burst of cursor or transport updates must not evict a healthy
+        // peer. Replace stale snapshots under pressure, never an ack.
+        if queue.len() >= QUEUE / 2 {
+            queue.retain(|old| {
+                !matches!(
+                    (&**old, &*message),
+                    (Reply::People(_), Reply::People(_)) | (Reply::Room(_), Reply::Room(_))
+                )
+            });
+        }
+        if queue.len() >= QUEUE {
+            return Err(invalid("Client stopped reading."));
+        }
+        queue.push_back(message);
+        drop(queue);
+        let _ = self.wake.try_send(());
+        Ok(())
+    }
+}
+
+struct Peer {
+    person: Person,
+    socket: Arc<TcpStream>,
+    tx: Outbox,
+}
+
+impl Live {
+    fn broadcast(&self, message: Reply) {
+        let message = Arc::new(message);
+        for peer in &self.peers {
+            if peer.tx.push(message.clone()).is_err() {
+                let _ = peer.socket.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
+    fn presence(&self) {
+        self.broadcast(Reply::People(
+            self.peers.iter().map(|p| p.person.clone()).collect(),
+        ));
+    }
+}
+
+fn refuse(socket: &TcpStream, reason: &str) -> io::Result<()> {
+    wire::write(socket, &Reply::Refused(reason.into()))
+}
+
+fn serve(socket: &Arc<TcpStream>, projects: &Projects) -> io::Result<()> {
+    // Accepted sockets can inherit O_NONBLOCK on macOS.
+    socket.set_nonblocking(false)?;
+    socket.set_nodelay(true)?;
+    socket.set_write_timeout(Some(SILENCE))?;
+    let deadline = Instant::now() + SILENCE;
+    let mut preface = [0; 6];
+    wire::read_exact(socket, &mut preface, deadline)?;
+    if &preface != wire::PREFACE {
+        return refuse(
+            socket,
+            "Incompatible Moss protocol version. Update Moss on both computers.",
+        );
+    }
+    let hello: Hello = wire::read(socket, MAX_NAME + MAX_STATUS + 128, deadline)?;
+    if hello.person.name.len() > MAX_NAME || hello.person.status.len() > MAX_STATUS {
+        return refuse(socket, "Shorten the name or status and reconnect.");
+    }
+    let Some(project) = projects.get(&hello)? else {
+        return refuse(socket, "Cannot join. Check the invite and try again.");
+    };
+    let Some(offset) = project.log.lock().expect("change log").offset(hello.seen) else {
+        return refuse(
+            socket,
+            "The server is missing changes. Check the project and server backup.",
+        );
+    };
+    let mut file = File::open(project.folder.join("changes"))?;
+    file.seek(SeekFrom::Start(offset))?;
+    let (wake, rx) = mpsc::sync_channel(1);
+    let messages = Messages::default();
+    let tx = Outbox {
+        messages: messages.clone(),
+        wake,
+    };
+    wire::write(socket, &Reply::Welcome)?;
+    let id = hello.person.id;
+    {
+        let mut live = project.live.lock().expect("room");
+        if let Some(room) = live.room {
+            enqueue(&tx, Reply::Room(room))?;
+        }
+        live.peers.push(Peer {
+            person: hello.person,
+            socket: socket.clone(),
+            tx: tx.clone(),
+        });
+        live.presence();
+    }
+    thread::scope(|scope| {
+        let writer = thread::Builder::new().spawn_scoped(scope, || {
+            let _ = write_loop(socket, &project, file, hello.seen, messages, rx);
+            let _ = socket.shutdown(Shutdown::Both);
+        });
+        if writer.is_ok() {
+            let _ = read_loop(socket, id, &project, &tx);
+        }
+        let _ = socket.shutdown(Shutdown::Both);
+        let mut live = project.live.lock().expect("room");
+        live.peers.retain(|p| !Arc::ptr_eq(&p.socket, socket));
+        live.presence();
+        drop(tx);
+    });
+    Ok(())
+}
+
+fn enqueue(tx: &Outbox, reply: Reply) -> io::Result<()> {
+    tx.push(Arc::new(reply))
+}
+
+fn write_loop(
+    socket: &TcpStream,
+    project: &Project,
+    mut file: File,
+    mut seen: u64,
+    messages: Messages,
+    rx: mpsc::Receiver<()>,
+) -> io::Result<()> {
+    loop {
+        let message = messages.lock().expect("outbox").pop_front();
+        if let Some(reply) = &message {
+            wire::write(socket, reply.as_ref())?;
+        }
+        if seen < project.published.load(Ordering::Acquire) {
+            seen += 1;
+            wire::write(socket, &Reply::Change(seen, log::read(&mut file)?))?;
+        } else if message.is_none() && rx.recv().is_err() {
+            return Ok(());
+        }
+    }
+}
+
+fn read_loop(socket: &Arc<TcpStream>, id: Id, project: &Project, tx: &Outbox) -> io::Result<()> {
+    let mut upload = None;
+    loop {
+        let request = wire::read(socket, wire::FRAME_LIMIT, Instant::now() + SILENCE)?;
+        match request {
+            Request::Ping { t0 } => enqueue(
+                tx,
+                Reply::Pong {
+                    t0,
+                    time: wire::now(),
+                },
+            )?,
+            Request::Send(change) if change.bytes.len() <= MAX_CHANGE => {
+                let id = change.id;
+                let number = {
+                    let mut log = project.log.lock().expect("change log");
+                    let number = log.append(change)?;
+                    project.published.store(log.count(), Ordering::Release);
+                    number
+                };
+                for peer in &project.live.lock().expect("room").peers {
+                    let _ = peer.tx.wake.try_send(());
+                }
+                enqueue(tx, Reply::Ack(id, number))?;
+            }
+            Request::Status(status) if status.len() <= MAX_STATUS => {
+                let mut live = project.live.lock().expect("room");
+                if let Some(peer) = live
+                    .peers
+                    .iter_mut()
+                    .find(|p| Arc::ptr_eq(&p.socket, socket))
+                {
+                    peer.person.status = status;
+                    live.presence();
+                }
+            }
+            Request::Room(mut room) if room.valid() => {
+                let mut live = project.live.lock().expect("room");
+                room.number = live.room.map_or(1, |last| last.number + 1);
+                room.controller = id;
+                live.room = Some(room);
+                live.broadcast(Reply::Room(room));
+            }
+            Request::Offer { hash, total } => {
+                let reply = project.files.offer(hash, total)?;
+                upload = match reply {
+                    Reply::Resume(_, offset) => Some((hash, total, offset)),
+                    _ => None,
+                };
+                enqueue(tx, reply)?;
+            }
+            Request::Put {
+                hash,
+                total,
+                offset,
+                bytes,
+            } => {
+                if upload.take() != Some((hash, total, offset)) {
+                    return Err(invalid("Request the current upload offset first."));
+                }
+                let reply = project.files.put(hash, total, offset, bytes)?;
+                if let Reply::Resume(_, next) = reply {
+                    upload = Some((hash, total, next));
+                }
+                if matches!(reply, Reply::Uploaded(_)) {
+                    project
+                        .live
+                        .lock()
+                        .expect("room")
+                        .broadcast(Reply::Available(hash));
+                }
+                enqueue(tx, reply)?;
+            }
+            Request::Get { hash, offset } => {
+                let reply = project.files.get(hash, offset)?;
+                let missing = matches!(reply, Reply::Missing(_));
+                enqueue(tx, reply)?;
+                // A rename and broadcast could have raced the Missing reply.
+                if missing && project.files.exists(hash)? {
+                    enqueue(tx, Reply::Available(hash))?;
+                }
+            }
+            _ => return Err(invalid("Invalid room, status or change.")),
+        }
+    }
+}
