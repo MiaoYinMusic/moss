@@ -1465,6 +1465,36 @@ fn the_record_button_of_a_strip_arms_and_disarms(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_key_r_records_on_the_selected_audio_track(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().use_offline_input(false);
+    });
+    let (first, second) = (TrackId::from_raw(2), TrackId::from_raw(3));
+    let select = |r: &mut Rig, track| {
+        r.document.update(r.cx, |w, cx| w.select_track(track, cx));
+    };
+    for track in [first, second] {
+        select(&mut r, track);
+        r.press("r", false);
+        let recorded = r.document.read_with(r.cx, |w, _| {
+            w.session().recording().map(|recording| recording.track)
+        });
+        assert_eq!(recorded, Some(track));
+        // No file to wait for.
+        r.press("cmd-.", false);
+        assert!(r.state(track).armed);
+    }
+    select(&mut r, first);
+    assert!(!r.state(second).armed);
+
+    // What the user has armed stays armed.
+    r.document.update(r.cx, |w, cx| w.toggle_arm(second, cx));
+    select(&mut r, first);
+    assert!(r.state(second).armed);
+}
+
+#[gpui::test]
 fn text_clipboard_actions_do_not_change_the_region_clipboard(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let pos = r.at(BAR / 4, 0);
