@@ -503,6 +503,8 @@ fn show_demo(cx: &mut App) {
 
 /// Opens the window of a project. The start window goes away.
 fn show(session: Session, notices: Vec<String>, cx: &mut App) {
+    #[cfg(feature = "drive")]
+    let session = crate::drive::without_microphone(session, cx);
     let program = cx.global_mut::<Program>();
     program.is_busy = true;
     let args = program.args.clone();

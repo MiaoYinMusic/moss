@@ -18,6 +18,9 @@ use gpui::{
     ScrollEvent, Task, TouchPhase, Window, point, px,
 };
 
+use moss_engine::{host_time, host_time_from_nanos};
+use moss_session::{OfflineInput, Session};
+
 use crate::program::{self, OpenRequests, Parts};
 use crate::{Args, drive_state, ui};
 
@@ -88,6 +91,51 @@ pub fn panel_answer(cx: &App) -> Option<Task<String>> {
             cx.background_executor().timer(FRAME).await;
         }
     }))
+}
+
+/// What a script records instead of somebody in the room: a tone, or silence.
+#[derive(Clone, Default)]
+struct Microphone {
+    /// In Hz. 0 is silence.
+    pitch: Rc<Cell<f32>>,
+    /// Goes to the project that was opened last.
+    feed: Rc<RefCell<Option<OfflineInput>>>,
+}
+impl Global for Microphone {}
+
+/// Before a project is shown, so that a script can never open the real one.
+pub fn without_microphone(mut session: Session, cx: &App) -> Session {
+    if let Some(microphone) = cx.try_global::<Microphone>() {
+        let is_stereo = false;
+        *microphone.feed.borrow_mut() = Some(session.use_offline_input(is_stereo));
+    }
+    session
+}
+
+/// Delivers the tone in the small portions of a device, in real time.
+async fn feed(microphone: Microphone, cx: &AsyncApp) {
+    const RATE: f64 = moss_session::SAMPLE_RATE;
+    const FRAMES: usize = 480;
+    let (start, clock) = (Instant::now(), host_time());
+    let (mut delivered, mut phase) = (0, 0.0_f32);
+    loop {
+        pause(Duration::from_millis(5), cx).await;
+        let due = (start.elapsed().as_secs_f64() * RATE) as usize;
+        while delivered + FRAMES <= due {
+            let step = microphone.pitch.get() / RATE as f32;
+            let samples: Vec<f32> = (0..FRAMES)
+                .map(|_| {
+                    phase = (phase + step).fract();
+                    (phase * std::f32::consts::TAU).sin() * if step > 0.0 { 0.25 } else { 0.0 }
+                })
+                .collect();
+            let nanos = (delivered as f64 / RATE * 1e9) as u64;
+            if let Some(input) = &mut *microphone.feed.borrow_mut() {
+                input.feed(&samples, clock + host_time_from_nanos(nanos));
+            }
+            delivered += FRAMES;
+        }
+    }
 }
 
 fn clock(cx: &App) -> Result<String> {
@@ -189,6 +237,10 @@ fn open(script: Script, args: Args, parts: Parts, notice: Option<String>, cx: &m
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
+    let microphone = Microphone::default();
+    cx.set_global(microphone.clone());
+    cx.spawn(async move |cx| feed(microphone, cx).await)
+        .detach();
     observe_fields(cx);
     program::install(args, parts, cx);
     program::start(OpenRequests::default(), notice, cx);
@@ -238,6 +290,7 @@ enum Action<'a> {
     Idle,
     Save(&'a str, &'a str),
     Choose(&'a str),
+    Microphone(f32),
     Size(Position),
     Quit,
 }
@@ -367,6 +420,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
             }
         }
         "size" => Action::Size(pair(word(&mut line)?)?),
+        "microphone" => Action::Microphone(word(&mut line)?.parse()?),
         "wait" => Action::Wait(seconds(word(&mut line)?)?),
         "wait-for" | "wait-gone" => {
             let text = quoted(&mut line)?;
@@ -612,6 +666,9 @@ impl Driver {
             Action::Choose(answer) => {
                 let answers = cx.update(|cx| cx.global::<Answers>().clone());
                 answers.0.borrow_mut().push_back(answer.to_owned());
+            }
+            Action::Microphone(pitch) => {
+                cx.update(|cx| cx.global::<Microphone>().pitch.set(pitch));
             }
             Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx)?,
             Action::Drag(from, to, mods, duration) => {

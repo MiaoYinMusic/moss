@@ -123,7 +123,7 @@ impl Session {
         self.recording.input_level()
     }
 
-    /// For tests of a session with [`Output::Offline`](crate::Output::Offline).
+    /// For tests. Also with a sound card, no microphone is opened after this.
     #[doc(hidden)]
     pub fn use_offline_input(&mut self, stereo: bool) -> OfflineInput {
         self.recording.use_offline_input(&mut self.core, stereo)
