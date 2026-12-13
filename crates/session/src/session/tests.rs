@@ -171,3 +171,33 @@ fn plugins_are_edits_that_can_be_refused() {
     let error = rig.remove_plugin(gain).unwrap_err();
     assert_eq!(error.to_string(), "This plug-in has been removed.");
 }
+
+#[test]
+fn a_dragged_fader_stays_until_its_value_comes() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Keys");
+    rig.tick();
+    let heard = |rig: &Rig| {
+        let dragged = rig.core.mix.dragged.get(&track);
+        dragged.map(|it| (it.volume_db, it.pan))
+    };
+    rig.drag_fader(track, Some(-20.0), Some(0.5));
+    // Work on the same track, by anybody, and a render that has arrived.
+    rig.edit(|e| e.add_midi_clip(track, 0, BAR, "Verse"))
+        .unwrap();
+    rig.edit(|e| e.mute_tracks(&[track], true)).unwrap();
+    rig.tick();
+    assert_eq!(heard(&rig), Some((Some(-20.0), Some(0.5))));
+    rig.drag_fader(track, Some(-21.0), Some(0.5));
+    // One of the two is set. The other one is still in the hand.
+    rig.edit(|e| e.set_volume(track, -21.0)).unwrap();
+    rig.tick();
+    assert_eq!(heard(&rig), Some((None, Some(0.5))));
+    rig.drag_fader(track, None, None);
+    assert_eq!(heard(&rig), None);
+
+    rig.drag_fader(track, Some(-30.0), None);
+    rig.edit(|e| e.delete_tracks(&[track])).unwrap();
+    rig.tick();
+    assert_eq!(heard(&rig), None);
+}

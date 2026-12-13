@@ -1,8 +1,10 @@
 //! How a complete file becomes regions, next to those that are there.
 
+use moss_engine::{Engine, Plan};
 use moss_model::{Bpm, Clip, Person, PersonId, TICKS_PER_QUARTER, Ticks};
 
 use super::*;
+use crate::support::{LIMIT, TempFolder};
 
 const BAR: Ticks = 4 * TICKS_PER_QUARTER;
 /// Of a bar at 120 bpm.
@@ -117,4 +119,75 @@ fn a_file_without_music_changes_nothing() {
     written.facts.segments[0].tick = 0.0;
     assert!(!land(&mut editor, &written).unwrap());
     assert_eq!(editor.project().clips_on(track).count(), 0);
+}
+
+/// A take of which nobody looks at the previews, and its microphone.
+struct Forgotten {
+    take: AudioTake,
+    microphone: moss_engine::OfflineInput,
+    engine: moss_engine::Engine,
+    // Last, because the take writes into it.
+    _folder: TempFolder,
+}
+
+impl Forgotten {
+    fn new() -> Self {
+        let engine = Engine::offline(Plan::default(), 48_000.0);
+        let open = engine.open_offline_input(48_000.0, false, Duration::ZERO);
+        let (mut input, microphone) = open;
+        let folder = TempFolder::new("take");
+        let store = Store::open(folder.path().join("files")).unwrap();
+        let facts = Facts::of_lost_file(48_000.0, Bpm::default());
+        let take = AudioTake::start(folder.path(), facts, store, || input.start_take());
+        // The take ends without its input.
+        std::mem::forget(input);
+        Self {
+            take: take.unwrap(),
+            microphone,
+            engine,
+            _folder: folder,
+        }
+    }
+
+    /// Sings for a moment, and waits longer than from one preview to the next.
+    fn sing(&mut self) {
+        (self.microphone).feed(&[0.1; 480], self.engine.host_time());
+        std::thread::sleep(PREVIEW + Duration::from_millis(40));
+    }
+}
+
+/// Waits for the thread of the take.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < LIMIT, "waited for too long: {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn only_one_preview_waits_while_nobody_looks() {
+    let mut forgotten = Forgotten::new();
+    forgotten.sing();
+    let waiting = |it: &Forgotten| lock(&it.take.preview).as_ref().map(|it| it.0.clone());
+    until("there is a preview", || waiting(&forgotten).is_some());
+    let first = waiting(&forgotten).unwrap();
+    for _ in 0..4 {
+        forgotten.sing();
+    }
+    let second = waiting(&forgotten).unwrap();
+    assert!(Arc::ptr_eq(&first, &second), "another copy for nobody");
+
+    // The next one has everything.
+    let take = &mut forgotten.take;
+    take.look();
+    let frames = |take: &AudioTake| take.peaks.as_ref().unwrap().frames();
+    assert_eq!(frames(take), 480);
+    until("all of it is shown", || {
+        take.look();
+        frames(take) == 5 * 480
+    });
+    // And when nothing is new, there is none.
+    std::thread::sleep(2 * PREVIEW);
+    assert!(waiting(&forgotten).is_none());
 }

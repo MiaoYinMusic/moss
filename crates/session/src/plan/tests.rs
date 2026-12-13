@@ -17,6 +17,8 @@ const FRAMES_PER_BAR: u64 = 96_000;
 struct Fake {
     files: HashMap<FileHash, Arc<[f32]>>,
     live: HashSet<TrackId>,
+    /// On the disk, and not loaded.
+    here: HashSet<FileHash>,
     asked: Cell<usize>,
 }
 
@@ -47,6 +49,10 @@ impl Material for Fake {
             true => FileState::Ready,
             false => FileState::Missing,
         }
+    }
+
+    fn is_here(&self, file: FileHash) -> bool {
+        self.here.contains(&file)
     }
 }
 
@@ -82,6 +88,10 @@ fn notes(editor: &mut Editor) -> (TrackId, Clip) {
 
 /// A file of 2 bars and one bar of tail, with 100 frames before beat zero.
 fn publish(editor: &mut Editor, track: TrackId, clip: &Clip) -> FileHash {
+    publish_as(editor, track, clip, file(1))
+}
+
+fn publish_as(editor: &mut Editor, track: TrackId, clip: &Clip, file: FileHash) -> FileHash {
     let project = editor.project();
     let version = NewVersion {
         source: clip.source,
@@ -89,7 +99,7 @@ fn publish(editor: &mut Editor, track: TrackId, clip: &Clip) -> FileHash {
             .map(|slot| slot.id)
             .collect(),
         recipe: project.recipe(clip.source, track).unwrap(),
-        file: file(1),
+        file,
         gain: 2.0,
         bpm: project.bpm(),
         beat_zero: 100,
@@ -97,7 +107,17 @@ fn publish(editor: &mut Editor, track: TrackId, clip: &Clip) -> FileHash {
         length: 2 * BAR,
     };
     editor.publish_version(version).unwrap();
-    file(1)
+    file
+}
+
+fn add_note(editor: &mut Editor, clip: &Clip, key: u8) {
+    let note = NewNote {
+        start: 0,
+        length: BAR,
+        key,
+        velocity: 1,
+    };
+    editor.add_notes(clip.source, &[note]).unwrap();
 }
 
 fn plan(planner: &mut Planner, editor: &Editor, material: &Fake) -> Plan {
@@ -163,17 +183,81 @@ fn a_new_note_makes_the_file_older() {
     let (track, clip) = notes(&mut editor);
     let file = publish(&mut editor, track, &clip);
     let material = Fake::default().with_file(file, 100 + 3 * FRAMES_PER_BAR);
-    let note = NewNote {
-        start: 0,
-        length: BAR,
-        key: 64,
-        velocity: 1,
-    };
-    editor.add_notes(clip.source, &[note]).unwrap();
+    add_note(&mut editor, &clip, 64);
     let sound = region_sound(editor.project(), &material, &clip);
     assert_eq!(sound, RegionSound::Older);
     let played = plan(&mut Planner::default(), &editor, &material);
     assert_eq!(played.tracks[0].clips.len(), 1, "better than silence");
+}
+
+#[test]
+fn the_old_file_plays_until_the_new_one_is_here() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let frames = 100 + 3 * FRAMES_PER_BAR;
+    let files = [1, 2, 3].map(file);
+    let mut material = Fake::default();
+    for (key, file) in [60, 62, 64].into_iter().zip(files) {
+        add_note(&mut editor, &clip, key);
+        publish_as(&mut editor, track, &clip, file);
+    }
+    let mut planner = Planner::default();
+    let mut heard = |material: &Fake, come: &[FileHash]| {
+        planner.forget(&Dirty::default(), come, &[]);
+        let played = plan(&mut planner, &editor, material);
+        let clips = played.tracks[0].clips.iter();
+        let file = clips.map(|clip| {
+            let found = (material.files.iter()).find(|(_, data)| Arc::ptr_eq(data, &clip.samples));
+            *found.unwrap().0
+        });
+        let mut needs = planner.needs(0);
+        needs.sort_by_key(|need| need.file);
+        let sound = region_sound(editor.project(), material, &clip);
+        let needs = needs.into_iter().map(|need| need.file);
+        (file.collect::<Vec<_>>(), needs.collect::<Vec<_>>(), sound)
+    };
+    let (loading, older) = (RegionSound::Loading, RegionSound::Older);
+    assert_eq!(heard(&material, &[]), (vec![], vec![files[2]], loading));
+
+    // The project was just opened: the older ones are on the disk.
+    material.here.extend([files[0], files[1]]);
+    let both = vec![files[1], files[2]];
+    let found = heard(&material, &[files[2]]);
+    assert_eq!(found, (vec![], both.clone(), loading));
+    material.add(files[1], frames);
+    let found = heard(&material, &[files[1]]);
+    assert_eq!(found, (vec![files[1]], both.clone(), older));
+
+    // The new one is on the disk, and still being read.
+    material.here.insert(files[2]);
+    let found = heard(&material, &[files[2]]);
+    assert_eq!(found, (vec![files[1]], both, older));
+    material.add(files[2], frames);
+    let found = heard(&material, &[files[2]]);
+    let new = vec![files[2]];
+    assert_eq!(found, (new.clone(), new, RegionSound::UpToDate));
+}
+
+#[test]
+fn a_copy_plays_what_it_was_copied_from_until_its_own_file_is_here() {
+    let mut editor = editor();
+    let (track, clip) = notes(&mut editor);
+    let frames = 100 + 3 * FRAMES_PER_BAR;
+    let original = publish(&mut editor, track, &clip);
+    let copy = ClipTarget {
+        clip: clip.id,
+        track,
+        start: 10 * BAR,
+    };
+    let copy = editor.copy_clips(&[copy], false).unwrap()[0];
+    let copy = editor.project().clip(copy).unwrap().clone();
+    add_note(&mut editor, &copy, 70);
+    publish_as(&mut editor, track, &copy, file(2));
+    let material = Fake::default().with_file(original, frames);
+    let sound = region_sound(editor.project(), &material, &copy);
+    assert_eq!(sound, RegionSound::Older);
+    let played = plan(&mut Planner::default(), &editor, &material);
+    assert_eq!(played.tracks[0].clips.len(), 2);
 }
 
 #[test]

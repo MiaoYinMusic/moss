@@ -10,6 +10,10 @@ use moss_model::{
 };
 
 use super::keyboards::Played;
+use diary::{Diary, KindText};
+
+mod diary;
+pub(super) use diary::read;
 
 /// Somebody who plays this much before the recording begins means its beginning.
 pub(super) const EARLY: Ticks = TICKS_PER_QUARTER / 4;
@@ -59,6 +63,16 @@ impl Hands {
             }
         }
     }
+
+    /// The engine does the same when it stops: the keys and the pedals that are
+    /// still down are not heard any more. A wheel stays where it is.
+    pub fn let_go(&mut self) {
+        self.keys.clear();
+        self.controls.retain(|kind, _| match kind {
+            ControlKind::Controller(number) => !(64..=69).contains(number),
+            ControlKind::PitchBend | ControlKind::Pressure => false,
+        });
+    }
 }
 
 struct Stroke {
@@ -78,7 +92,7 @@ struct Move {
 /// A recording of notes. Times are on the timeline.
 pub(super) struct NoteTake {
     pub track: TrackId,
-    track_name: String,
+    pub track_name: String,
     pub from: Ticks,
     bars: Bars,
     /// Notes begin on this grid.
@@ -99,6 +113,7 @@ pub(super) struct NoteTake {
     /// Where the keys that are down are in `strokes`.
     down: BTreeMap<u8, usize>,
     moves: Vec<Move>,
+    diary: Diary,
 }
 
 /// Where a [`NoteTake`] begins.
@@ -149,26 +164,29 @@ impl NoteTake {
             strokes: Vec::new(),
             down: BTreeMap::new(),
             moves: Vec::new(),
+            diary: Diary::default(),
         };
         for (key, velocity) in &hands.keys {
-            take.strike(*key, *velocity, BEFORE);
+            take.press(*key, *velocity, BEFORE);
         }
-        take.moves = (hands.controls.iter())
-            .map(|(kind, amount)| Move {
-                place: BEFORE,
-                kind: *kind,
-                amount: *amount,
-            })
-            .collect();
+        for (kind, amount) in &hands.controls {
+            take.turn(*kind, *amount, BEFORE);
+        }
         take
     }
 
     /// Time goes on. `heard` is heard now, and `playhead` is where the engine was
     /// told to be.
     pub fn look(&mut self, heard: Option<Heard>, playhead: f64, cycle: Option<(Ticks, Ticks)>) {
-        self.is_cycling = cycle.is_some();
         // After a jump, the cycle is already the one that has caused it.
-        self.cycle = cycle.or(self.cycle);
+        let new = (cycle.or(self.cycle), cycle.is_some());
+        if let (Some((start, end)), is_on) = new
+            && new != (self.cycle, self.is_cycling)
+        {
+            let is_on = u8::from(is_on);
+            (self.diary).add(format_args!("cycle = {start} {end} {is_on}"));
+        }
+        (self.cycle, self.is_cycling) = new;
         let Some(heard) = heard.filter(|heard| heard.playing) else {
             return;
         };
@@ -187,6 +205,7 @@ impl NoteTake {
         while self.jumps.len() < pass {
             let (start, end) = self.cycle.unwrap_or((tick, tick));
             self.jumps.push((end, start));
+            self.diary.add(format_args!("jump = {end} {start}"));
         }
         if let Some((end, _)) = self.jumps.get(pass) {
             tick = tick.min(end - 1);
@@ -214,18 +233,34 @@ impl NoteTake {
         };
         self.now = self.now.max(place);
         match played.kind {
-            NoteKind::On { velocity } => self.strike(played.key, velocity_of(velocity), place),
-            NoteKind::Off => self.release(played.key, place),
+            NoteKind::On { velocity } => self.press(played.key, velocity_of(velocity), place),
+            NoteKind::Off => {
+                let Place { pass, tick } = place;
+                (self.diary).add(format_args!("off = {pass} {tick} {}", played.key));
+                self.release(played.key, place);
+            }
             kind => {
                 if let Some((kind, amount)) = control_of(kind) {
-                    self.moves.push(Move {
-                        place,
-                        kind,
-                        amount,
-                    });
+                    self.turn(kind, amount, place);
                 }
             }
         }
+    }
+
+    fn press(&mut self, key: u8, velocity: u8, place: Place) {
+        let Place { pass, tick } = place;
+        (self.diary).add(format_args!("on = {pass} {tick} {key} {velocity}"));
+        self.strike(key, velocity, place);
+    }
+
+    fn turn(&mut self, kind: ControlKind, amount: f32, place: Place) {
+        let (Place { pass, tick }, text) = (place, KindText(kind));
+        (self.diary).add(format_args!("move = {pass} {tick} {text} {amount}"));
+        self.moves.push(Move {
+            place,
+            kind,
+            amount,
+        });
     }
 
     fn strike(&mut self, key: u8, velocity: u8, start: Place) {
@@ -259,6 +294,27 @@ impl NoteTake {
         let start = starts.min().map_or(self.from, |start| start.min(self.from));
         let end = ends.max().unwrap_or(self.from);
         (start, end.max(self.now.tick).max(self.from))
+    }
+
+    /// How much time has been recorded, with all passes.
+    pub fn length(&self) -> Ticks {
+        let mut length = 0;
+        let mut start = self.from;
+        for (end, next) in &self.jumps {
+            length += end - start;
+            start = *next;
+        }
+        length + (self.now.tick - start).max(0)
+    }
+
+    /// Whether nothing was played.
+    pub fn is_empty(&self) -> bool {
+        let first = Place {
+            pass: 0,
+            tick: self.from,
+        };
+        let has_moved = self.moves.iter().any(|m| m.place >= first);
+        !has_moved && self.notes_at(self.now).is_empty()
     }
 
     /// The region that takes the notes, if there is one.
@@ -399,15 +455,10 @@ impl NoteTake {
 
     /// Puts it into the project, as one step. `false` if nothing was played.
     pub fn land(&self, editor: &mut Editor) -> Result<bool, EditError> {
-        let notes = self.notes_at(self.now);
-        let first = Place {
-            pass: 0,
-            tick: self.from,
-        };
-        let has_moved = self.moves.iter().any(|m| m.place >= first);
-        if notes.is_empty() && !has_moved {
+        if self.is_empty() {
             return Ok(false);
         }
+        let notes = self.notes_at(self.now);
         let (start, end) = self.range();
         let end = end.max(self.from + 1);
         let controls = self.controls_at(self.now, true);

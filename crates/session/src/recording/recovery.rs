@@ -2,17 +2,22 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use moss_model::Bpm;
+use moss_model::{Bpm, Project};
 
 use super::api::InterruptedRecording;
+use super::notes;
 use super::place::{Facts, seconds};
 use super::take::note_of;
 
 /// Where files go that nobody wants.
 const DISCARDED: &str = "discarded";
+
+/// The extensions of unfinished recordings.
+pub(super) const AUDIO: &str = "caf";
+pub(super) const NOTES: &str = "notes";
 
 /// What [`moss_media::Recorder`] writes before the samples.
 const HEADER: u64 = 68;
@@ -54,28 +59,42 @@ impl Unfinished {
     }
 }
 
+/// Whether notes are in it, and no sound.
+pub(super) fn has_notes(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == NOTES)
+}
+
 /// `None` if it cannot be read or has no music.
-pub(super) fn look_at(path: &Path, bpm: Bpm) -> Option<InterruptedRecording> {
-    let unfinished = Unfinished::read(path, bpm).ok()?;
-    let seconds = unfinished.seconds();
+pub(super) fn look_at(path: &Path, project: &Project) -> Option<InterruptedRecording> {
+    let bpm = project.bpm();
+    let (seconds, track) = match has_notes(path) {
+        true => {
+            let take = notes::read(path, project.bars()).ok()?;
+            (seconds(take.length() as f64, bpm), take.track_name)
+        }
+        false => {
+            let unfinished = Unfinished::read(path, bpm).ok()?;
+            (unfinished.seconds(), unfinished.facts.track_name)
+        }
+    };
     let modified = fs::metadata(path).and_then(|data| data.modified());
     (seconds > 0.0).then(|| InterruptedRecording {
         path: path.to_owned(),
         when: modified.unwrap_or(SystemTime::UNIX_EPOCH),
         seconds,
-        track: unfinished.facts.track_name,
+        track,
     })
 }
 
 /// Looks for files that were never completed. Those without any music are put away.
-pub(super) fn find(folder: &Path, bpm: Bpm) -> Vec<InterruptedRecording> {
+pub(super) fn find(folder: &Path, project: &Project) -> Vec<InterruptedRecording> {
     // Usually there is no such folder, because nothing was recorded yet.
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
     let files = entries.map(|entry| entry.path());
     let mut found: Vec<_> = files
-        .filter(|path| path.extension().is_some_and(|extension| extension == "caf"))
+        .filter(|path| has_notes(path) || path.extension().is_some_and(|it| it == AUDIO))
         .filter_map(|path| {
-            let recording = look_at(&path, bpm);
+            let recording = look_at(&path, project);
             if recording.is_none() {
                 // If this fails, it is looked at again the next time.
                 let _ = discard(&path);
@@ -101,4 +120,18 @@ pub(super) fn discard(path: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Copies a file with its note into the folder of another project. Returns where the
+/// copy is.
+pub(super) fn copy(path: &Path, folder: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(folder)?;
+    let copy = folder.join(path.file_name().unwrap_or_default());
+    // The note first: a file without one has no place in the project.
+    let note = note_of(path);
+    if note.exists() {
+        fs::copy(&note, note_of(&copy))?;
+    }
+    fs::copy(path, &copy)?;
+    Ok(copy)
 }

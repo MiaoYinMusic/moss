@@ -127,6 +127,71 @@ pub fn read<T: DeserializeOwned>(
     decode(&bytes)
 }
 
+/// Reads the messages of a connection. What arrives together with a message stays
+/// here, so that it is known without waiting whether there is another one.
+pub struct Reader<'a> {
+    socket: &'a TcpStream,
+    bytes: Vec<u8>,
+    // What lies before this has been read.
+    start: usize,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(socket: &'a TcpStream) -> Self {
+        Self {
+            socket,
+            bytes: Vec::new(),
+            start: 0,
+        }
+    }
+
+    pub fn read<T: DeserializeOwned>(&mut self, limit: usize, until: Instant) -> io::Result<T> {
+        loop {
+            if let Some(message) = self.next(limit)? {
+                return Ok(message);
+            }
+            self.fill(until)?;
+        }
+    }
+
+    /// The next message, if all of it is here.
+    pub fn next<T: DeserializeOwned>(&mut self, limit: usize) -> io::Result<Option<T>> {
+        let bytes = &self.bytes[self.start..];
+        let Some((length, rest)) = bytes.split_first_chunk::<4>() else {
+            return Ok(None);
+        };
+        let size = u32::from_be_bytes(*length) as usize;
+        if size == 0 || size > limit {
+            return Err(invalid("Invalid message size."));
+        }
+        let Some(message) = rest.get(..size) else {
+            return Ok(None);
+        };
+        let message = decode(message)?;
+        self.start += 4 + size;
+        Ok(Some(message))
+    }
+
+    fn fill(&mut self, until: Instant) -> io::Result<()> {
+        const PART: usize = 64 * 1024;
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.socket.set_read_timeout(Some(remaining))?;
+        self.bytes.drain(..self.start);
+        self.start = 0;
+        let end = self.bytes.len();
+        self.bytes.resize(end + PART, 0);
+        let count = self.socket.read(&mut self.bytes[end..])?;
+        self.bytes.truncate(end + count);
+        match count {
+            0 => Err(io::ErrorKind::UnexpectedEof.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
 pub fn now() -> i64 {
     // Calendar time gives timestamps a useful origin. Use elapsed time after
     // that so a change to the computer's clock cannot move the playhead.

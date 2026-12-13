@@ -1,8 +1,5 @@
 //! What the parts of a session share, and the small public types.
 
-// Until parts A, B and C are there. Remove it then.
-#![allow(dead_code)]
-
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -168,10 +165,20 @@ pub(crate) struct Mix {
     /// Logic, so that nobody sings along with themselves.
     pub recorded: Option<TrackId>,
     pub master_db: f64,
-    /// Volume in dB and pan of faders that are being dragged.
-    pub dragged: HashMap<TrackId, (Option<f64>, Option<f64>)>,
+    /// Faders that are being dragged.
+    pub dragged: HashMap<TrackId, Dragged>,
     /// The engine does not know the newest state yet.
     pub is_new: bool,
+}
+
+/// A fader under the mouse. Its value is heard, and not in the project yet.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Dragged {
+    pub volume_db: Option<f64>,
+    pub pan: Option<f64>,
+    /// Volume and pan in the project when this began. When they are others, the new
+    /// value has come, or somebody else has set one.
+    pub before: (f64, f64),
 }
 
 impl Core {

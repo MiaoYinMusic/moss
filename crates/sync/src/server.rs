@@ -16,6 +16,10 @@ use crate::{Id, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room, files, hex};
 
 const QUEUE: usize = 32;
 
+/// Changes that are written together. Their acknowledgements have to fit into the
+/// queue of the client.
+const BATCH: usize = QUEUE / 2;
+
 pub struct Server {
     address: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -360,8 +364,13 @@ fn write_loop(
 
 fn read_loop(socket: &Arc<TcpStream>, id: Id, project: &Project, tx: &Outbox) -> io::Result<()> {
     let mut upload = None;
+    let mut reader = wire::Reader::new(socket);
+    let mut read_already = None;
     loop {
-        let request = wire::read(socket, wire::FRAME_LIMIT, Instant::now() + SILENCE)?;
+        let request = match read_already.take() {
+            Some(request) => request,
+            None => reader.read(wire::FRAME_LIMIT, Instant::now() + SILENCE)?,
+        };
         match request {
             Request::Ping { t0 } => enqueue(
                 tx,
@@ -371,17 +380,34 @@ fn read_loop(socket: &Arc<TcpStream>, id: Id, project: &Project, tx: &Outbox) ->
                 },
             )?,
             Request::Send(change) if change.bytes.len() <= MAX_CHANGE => {
-                let id = change.id;
-                let number = {
+                let mut changes = vec![change];
+                // Those that have arrived while the disk was busy go along. Otherwise
+                // a project that has just been shared takes seconds.
+                while changes.len() < BATCH
+                    && let Some(request) = reader.next(wire::FRAME_LIMIT)?
+                {
+                    match request {
+                        Request::Send(change) if change.bytes.len() <= MAX_CHANGE => {
+                            changes.push(change);
+                        }
+                        other => {
+                            read_already = Some(other);
+                            break;
+                        }
+                    }
+                }
+                let numbers = {
                     let mut log = project.log.lock().expect("change log");
-                    let number = log.append(change)?;
+                    let numbers = log.append(&changes)?;
                     project.published.store(log.count(), Ordering::Release);
-                    number
+                    numbers
                 };
                 for peer in &project.live.lock().expect("room").peers {
                     let _ = peer.tx.wake.try_send(());
                 }
-                enqueue(tx, Reply::Ack(id, number))?;
+                for (change, number) in changes.iter().zip(numbers) {
+                    enqueue(tx, Reply::Ack(change.id, number))?;
+                }
             }
             Request::Status(status) if status.len() <= MAX_STATUS => {
                 let mut live = project.live.lock().expect("room");
@@ -444,5 +470,75 @@ fn read_loop(socket: &Arc<TcpStream>, id: Id, project: &Project, tx: &Outbox) ->
             }
             _ => return Err(invalid("Invalid room, status or change.")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Change;
+
+    #[test]
+    fn what_arrives_together_waits_for_the_disk_once() {
+        let root = std::env::temp_dir().join(format!("moss-batch-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let hello = Hello {
+            project: [1; 16],
+            secret: [2; 32],
+            person: Person {
+                id: [3; 16],
+                name: "Guest".into(),
+                colour: 1,
+                status: Vec::new(),
+            },
+            seen: 0,
+        };
+        let change = |n: u8| Change {
+            id: [n; 16],
+            author: [3; 16],
+            bytes: vec![n; 64],
+        };
+        socket.write_all(wire::PREFACE).unwrap();
+        wire::write(&socket, &hello).unwrap();
+        // The fifth is sent twice, as after a reconnect.
+        let sent = [1, 2, 3, 4, 5, 5, 6, 7, 8];
+        for n in sent {
+            wire::write(&socket, &Request::Send(change(n))).unwrap();
+        }
+        wire::write(&socket, &Request::Ping { t0: 42 }).unwrap();
+        wire::write(&socket, &Request::Send(change(9))).unwrap();
+
+        // All of it is there before the server looks.
+        let projects = Projects {
+            root: root.clone(),
+            ..Projects::default()
+        };
+        let (accepted, _) = listener.accept().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&Arc::new(accepted), &projects));
+            let (mut acks, mut history, mut pong_after) = (Vec::new(), Vec::new(), None);
+            while acks.len() < 10 || history.len() < 9 {
+                let deadline = Instant::now() + Duration::from_secs(3);
+                match wire::read(&socket, wire::FRAME_LIMIT, deadline).unwrap() {
+                    Reply::Ack(id, number) => acks.push((id[0], number)),
+                    Reply::Change(number, change) => history.push((change.id[0], number)),
+                    Reply::Pong { t0: 42, .. } => pong_after = Some(acks.len()),
+                    _ => {}
+                }
+            }
+            let expected = sent.map(|n| (n, u64::from(n)));
+            assert_eq!(acks[..9], expected);
+            assert_eq!((acks[9], pong_after), ((9, 9), Some(9)));
+            assert_eq!(
+                history,
+                [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|n| (n, u64::from(n)))
+            );
+            let _ = socket.shutdown(Shutdown::Both);
+        });
+        let project = projects.get(&hello).unwrap().unwrap();
+        assert!(project.log.lock().unwrap().syncs <= 3);
+        fs::remove_dir_all(root).unwrap();
     }
 }

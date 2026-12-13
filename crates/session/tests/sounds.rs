@@ -959,12 +959,41 @@ fn what_cannot_be_rendered_says_why() {
     assert!(error.to_string().contains("instrument"), "{error}");
     let empty = rig.edit(|editor| editor.add_track(TrackKind::Instrument, "", None));
     assert!(rig.render_track(empty.unwrap()).is_err());
-    let (track, ..) = song(&mut rig);
+    let (track, _) = rig.add_instrument("Keys");
     render(&mut rig, track);
-    let count = rig.plugins.loads.get();
-    // There is nothing to do the second time.
+    let notices = rig.notices();
+    assert!(notices[0].contains("no regions on “Keys”"), "{notices:?}");
+}
+
+#[test]
+fn a_track_is_rendered_again_if_the_user_wants_it() {
+    let mut rig = Rig::new("Anna");
+    let (track, _, clip) = song(&mut rig);
+    let source = rig.project().clip(clip).unwrap().source;
+    let (_, second) = add_region(&mut rig, track, BAR, 72);
+    for count in 1..=2 {
+        render(&mut rig, track);
+        // Each region once, though a new version is a reason to look again.
+        assert_eq!(rig.project().versions_of(second).count(), count);
+        let versions: Vec<_> = rig.project().versions_of(source).cloned().collect();
+        assert_eq!(versions.len(), count);
+        // The newest one is heard, by everybody.
+        let found = rig.project().clip(clip).unwrap();
+        let heard = rig.project().version_for(found).unwrap().0;
+        assert_eq!(heard.id, versions[count - 1].id);
+        let notices = rig.notices();
+        assert_eq!(notices.len(), count);
+        assert!(notices[count - 1].contains("“Keys” is rendered"));
+    }
+
+    // Not if nothing has become of it.
+    rig.plugins.is_broken.set(true);
     render(&mut rig, track);
-    assert_eq!(rig.plugins.loads.get(), count);
+    let notices = rig.notices();
+    assert_eq!(notices.len(), 4, "one for each region: {notices:?}");
+    let failed = |notice: &&String| notice.contains("could not be rendered");
+    assert_eq!(notices[2..].iter().filter(failed).count(), 2);
+    assert_eq!(rig.project().versions_of(source).count(), 2);
 }
 
 #[test]

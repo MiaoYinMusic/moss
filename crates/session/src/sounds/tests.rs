@@ -8,11 +8,11 @@ use std::rc::Rc;
 use moss_engine::AudioProcessor;
 use moss_host::{AudioConfig, Health, KeyPress, Timing};
 use moss_media::{Format, write_wav};
-use moss_model::{NewNote, Plugin, SourceId, TICKS_PER_QUARTER, Ticks};
+use moss_model::{NewNote, Plugin, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind};
 
 use super::*;
 use crate::state::{file_hash, media_hash};
-use crate::support::{FakePlugins, LIMIT, Rig, TICK, difference, effect, peak};
+use crate::support::{FakePlugins, LIMIT, Rig, TICK, difference, effect, instrument, peak};
 use crate::{BounceRange, JobKind, SAMPLE_RATE, Session, SlotStatus};
 
 const BAR: Ticks = 4 * TICKS_PER_QUARTER;
@@ -223,6 +223,71 @@ fn who_is_away_is_rendered_by_somebody_else() {
         session.project().versions_of(source).count() == 1
     });
     assert!(stage.rig.render_track(track).is_ok());
+}
+
+#[test]
+fn another_version_of_a_plugin_does_not_stand_in() {
+    let mut stage = Stage::new();
+    stage.is_shared = true;
+    stage.rig.plugins.update(&instrument());
+    let ben = ben(&mut stage);
+    let (track, slot, of_ben) = stage.add_song("Ben's Keys", 1);
+    (stage.rig.edit(|editor| editor.hand_over_slot(slot, ben))).unwrap();
+    let (.., mine) = stage.add_song("My Keys", 1);
+    stage.add_note(mine, 72);
+    // I know that I have a new version, and have heard it.
+    stage.until("mine is rendered", |session| {
+        session.project().versions_of(mine).count() == 1
+    });
+    stage.rest(1_300);
+    assert_eq!(stage.versions(of_ben), 0, "it would count as his sound");
+    let error = stage.rig.render_track(track).unwrap_err().to_string();
+    assert!(error.contains("Ben"), "{error}");
+}
+
+#[test]
+fn the_version_of_an_installed_plugin_is_compared() {
+    let plugins = SystemPlugins::default();
+    let plugin = instrument();
+    assert!(!plugins.has_same_version(&plugin));
+    let info = |version: &str| moss_host::PluginInfo {
+        path: PathBuf::new(),
+        class_id: plugin.class_id,
+        name: plugin.name.clone(),
+        vendor: plugin.vendor.clone(),
+        version: version.into(),
+        categories: "Instrument".into(),
+    };
+    plugins.add([info("1.1")]);
+    assert!(plugins.is_installed(&plugin) && !plugins.has_same_version(&plugin));
+    plugins.add([info(&plugin.version)]);
+    assert!(plugins.has_same_version(&plugin));
+}
+
+#[test]
+fn a_track_is_rendered_again_only_once_for_each_wish() {
+    let mut stage = Stage::new();
+    stage.is_shared = true;
+    let (track, _, source) = stage.add_song("Keys", 1);
+    let (other, _, same) = stage.add_song("Same Keys", 1);
+    let versions = |session: &Session| {
+        let count = |source| session.project().versions_of(source).count();
+        count(source) + count(same)
+    };
+    // One file is enough for both.
+    stage.until("it is rendered", |session| versions(session) == 1);
+    for (count, wishes) in [(2, &[track][..]), (3, &[track, other])] {
+        for track in wishes {
+            stage.rig.render_track(*track).unwrap();
+        }
+        stage.until("it is rendered again", |session| versions(session) == count);
+        stage.rest(1_300);
+        assert_eq!(versions(&stage.rig), count);
+        let notices = std::mem::take(&mut stage.rig.core.changed.notices);
+        assert_eq!(notices.len(), wishes.len(), "{notices:?}");
+        assert!(notices.iter().all(|it| it.contains("is rendered")));
+        assert!(stage.rig.jobs().is_empty());
+    }
 }
 
 #[test]
@@ -662,3 +727,50 @@ fn a_plugin_that_cannot_save_says_so_once() {
 }
 
 mod tempo;
+
+// ---- imports ------------------------------------------------------------------------
+
+#[test]
+fn imports_go_on_after_the_project_was_closed() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|editor| editor.add_track(TrackKind::Audio, "Voice", None));
+    let voice = voice.unwrap();
+    for name in ["One", "Two", "Three"] {
+        let path = rig.folder().join(format!("{name}.wav"));
+        write_wav(&path, &[0.5; 4_800], SAMPLE_RATE, 2, Format::Float32).unwrap();
+        let track = (name == "Two").then_some(voice);
+        rig.import_audio(&path, track, BAR).unwrap();
+    }
+    // They take longer than the project waits for them.
+    let imports = std::mem::take(&mut rig.sounds.imports);
+    assert!(imports.close(&rig.core).is_empty(), "nothing is lost");
+    std::fs::remove_file(rig.folder().join("Three.wav")).unwrap();
+    rig.open();
+    assert_eq!(rig.jobs().len(), 2);
+    rig.until("both are there", |session| {
+        session.project().clips().len() == 2
+    });
+    let clips = rig.project().clips();
+    let mut places: Vec<_> = clips
+        .map(|clip| (clip.name.clone(), clip.start, clip.track == voice))
+        .collect();
+    places.sort();
+    let expected = [
+        ("One".to_owned(), BAR, false),
+        ("Two".to_owned(), BAR, true),
+    ];
+    assert_eq!(places, expected);
+    let notices = rig.notices();
+    assert!(notices[0].contains("“Three.wav” was not imported"));
+    rig.open();
+    assert!(rig.jobs().iter().all(|job| job.kind != JobKind::Importing));
+
+    // A disk that refuses the list: at least the user hears of it.
+    let path = rig.folder().join("One.wav");
+    rig.import_audio(&path, None, 0).unwrap();
+    let unfinished = rig.song().join("unfinished");
+    let _ = std::fs::remove_dir_all(&unfinished);
+    std::fs::write(&unfinished, "in the way").unwrap();
+    let imports = std::mem::take(&mut rig.sounds.imports);
+    assert_eq!(imports.close(&rig.core), ["the file “One.wav”"]);
+}

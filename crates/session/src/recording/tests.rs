@@ -267,3 +267,108 @@ fn the_old_take_is_silent_while_a_new_one_is_recorded() {
     rig.record().unwrap();
     assert!(last(rig.play_for(BAR_TIME / 4)) > 0.1);
 }
+
+/// A voice track that is armed, with a microphone.
+fn singer() -> (Rig, TrackId, OfflineInput) {
+    let mut rig = Rig::new("Ben");
+    let add = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let track = add.unwrap();
+    let microphone = rig.use_offline_input(false);
+    rig.arm_track(Some(track));
+    (rig, track, microphone)
+}
+
+fn sing(rig: &mut Rig, microphone: &mut OfflineInput, time: Duration) {
+    for _ in 0..time.as_millis() / TICK.as_millis() {
+        rig.tick();
+        let at = rig.host_time();
+        let heard = rig.let_pass(TICK);
+        microphone.feed(&vec![0.2; heard.len() / 2], at);
+    }
+}
+
+#[test]
+fn the_microphone_is_closed_after_the_last_recording() {
+    let (mut rig, _, mut microphone) = singer();
+    rig.record().unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    rig.stop();
+    // From here on as with a device: an input that nobody needs is closed. None is
+    // opened, because the one that is there works.
+    rig.core.is_offline = false;
+    rig.recording.input_is_fed = false;
+    rig.arm_track(None);
+    assert!(
+        rig.recording.input.is_some(),
+        "the last samples are missing"
+    );
+    sing(&mut rig, &mut microphone, Duration::from_millis(50));
+    rig.until("it is complete", |session| {
+        !session.recording.is_finishing()
+    });
+    assert!(rig.recording.input.is_none());
+}
+
+#[test]
+fn notes_that_the_disk_refuses_are_tried_again() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Keys");
+    rig.select_track(Some(track));
+    let record = |rig: &mut Rig| {
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME);
+        rig.play_live(LiveEvent::NoteOn {
+            key: 60,
+            velocity: 100,
+        });
+        rig.play_for(BAR_TIME / 4);
+        rig.recording.disk_is_full = true;
+        rig.stop();
+        rig.play_for(3 * BAR_TIME);
+    };
+    record(&mut rig);
+    assert_eq!(rig.project().clips().len(), 0);
+    assert_eq!(rig.notices().len(), 1, "{:?}", rig.notices());
+    assert!(rig.notices()[0].contains("tries again"));
+
+    rig.recording.disk_is_full = false;
+    rig.play_for(BAR_TIME);
+    assert_eq!(rig.project().clips_on(track).count(), 1);
+    assert_eq!(rig.notices().len(), 2);
+    let unfinished = rig.song().join("unfinished");
+    assert_eq!(std::fs::read_dir(&unfinished).unwrap().count(), 0);
+
+    // If it does not work until the end, the file is offered the next time.
+    record(&mut rig);
+    rig.open();
+    assert_eq!(rig.project().clips_on(track).count(), 1);
+    assert_eq!(rig.interrupted_recordings().len(), 1);
+}
+
+#[test]
+fn a_file_without_a_place_is_offered() {
+    let (mut rig, track, mut microphone) = singer();
+    rig.seek(BAR);
+    rig.record().unwrap();
+    // The output has no device: time goes on, but not the song.
+    for _ in 0..30 {
+        microphone.feed(&[0.3; 4_800], rig.host_time());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    rig.core.engine.stop();
+    rig.stop();
+    microphone.feed(&[0.3; 4_800], rig.host_time());
+    rig.until("it is complete", |session| session.recording().is_none());
+    assert_eq!(rig.project().clips().len(), 0);
+    let [kept] = rig.interrupted_recordings() else {
+        panic!("it is lost: {:?}", rig.notices());
+    };
+    let kept = kept.clone();
+    assert!((kept.seconds - 3.0).abs() < 0.3, "{kept:?}");
+    assert!(rig.notices()[0].contains("kept as an interrupted recording"));
+    rig.recover_recording(&kept.path).unwrap();
+    rig.until("it is recovered", |session| {
+        session.project().clips_on(track).count() == 1
+    });
+    assert_eq!(rig.project().clips().next().unwrap().start, BAR);
+}

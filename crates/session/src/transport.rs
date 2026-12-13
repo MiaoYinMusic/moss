@@ -94,6 +94,7 @@ impl Session {
             let cycle = self.core.transport.active_cycle();
             return self.seek(cycle.map_or(0, |(start, _)| start));
         }
+        self.recording.hear(&self.core);
         if !self.sharing.stop(&mut self.core) {
             self.core.stop_playing();
         }
@@ -148,6 +149,7 @@ impl Session {
         }
         // The plan stands still during a recording, so it must be up to date.
         self.core.changed = self.tick();
+        self.recording.forget_undone();
         if self.recording.is_finishing() {
             return Err(SessionError::say(
                 "The last recording is still being written. Try again in a moment.",
