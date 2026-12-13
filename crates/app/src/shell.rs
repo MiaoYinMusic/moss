@@ -412,7 +412,6 @@ impl Shell {
                     w.select(track, regions, cx);
                 });
             }
-            StripEvent::Record => self.document.update(cx, Workspace::record),
             StripEvent::SetArmed { track, armed } => self.document.update(cx, |w, cx| {
                 let track = TrackId::from_raw(track);
                 if w.session().track_state(track).armed != armed {

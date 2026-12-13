@@ -93,7 +93,6 @@ pub enum StripEvent {
         soloed: bool,
     },
     ClearSolo,
-    Record,
     SetArmed {
         track: u128,
         armed: bool,
