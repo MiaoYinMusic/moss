@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,6 +33,7 @@ pub enum Event {
         reason: String,
     },
     Changes(Vec<(u64, Change)>),
+    /// Changes through this number were already seen or queued before this event.
     Acknowledged {
         id: Id,
         number: u64,
@@ -58,13 +59,14 @@ pub enum Event {
         hash: Hash,
     },
     Room(Room),
+    /// One entry per person, using the last connection to join or update status.
     People(Vec<Person>),
 }
 
 enum Command {
     Send(Change),
-    Room(Room),
-    Status(Vec<u8>),
+    Room(u64, Room),
+    Status,
     File(Job),
 }
 
@@ -73,8 +75,12 @@ type Waker = Arc<dyn Fn() + Send + Sync>;
 #[derive(Default)]
 struct Shared {
     waker: Mutex<Option<Waker>>,
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
+    socket: Mutex<Option<TcpStream>>,
+    status: Mutex<Option<Vec<u8>>>,
     offset: AtomicI64,
+    // Odd while connected. Room commands expire with the connection.
+    generation: AtomicU64,
 }
 
 pub struct Client {
@@ -96,7 +102,7 @@ impl Client {
             shared: shared.clone(),
             pending: VecDeque::new(),
             status: Vec::new(),
-            transfers: Transfers::default(),
+            transfers: Transfers::new(shared.stop.clone()),
         };
         let worker = thread::spawn(move || state.run());
         Self {
@@ -162,18 +168,34 @@ impl Client {
     }
 
     /// Schedule with server_time_us(). The server fills controller and number.
+    /// Fails while offline. A reconnect discards stale transport commands.
     pub fn set_room(&self, room: Room) -> io::Result<()> {
         if !room.valid() {
             return Err(invalid("Check the beat, tempo and cycle range."));
         }
-        self.queue(Command::Room(room))
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        if generation.is_multiple_of(2) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "Wait for Moss to reconnect before controlling the room.",
+            ));
+        }
+        self.queue(Command::Room(generation, room))
     }
 
+    /// Replaces the last snapshot. Intermediate updates may be skipped.
     pub fn set_status(&self, status: Vec<u8>) -> io::Result<()> {
         if status.len() > MAX_STATUS {
             return Err(invalid("Shorten the status to 4 KiB."));
         }
-        self.queue(Command::Status(status))
+        // Presence is a snapshot. Keep at most one pending update even
+        // during a long outage, when the worker cannot read commands.
+        let mut pending = self.shared.status.lock().expect("status");
+        if pending.is_none() {
+            self.queue(Command::Status)?;
+        }
+        *pending = Some(status);
+        Ok(())
     }
 
     /// Microseconds, using the local estimate until the first ping returns.
@@ -186,6 +208,9 @@ impl Drop for Client {
     fn drop(&mut self) {
         // Do not join a pending connect or disk operation on the UI thread.
         self.shared.stop.store(true, Ordering::Release);
+        if let Some(socket) = self.shared.socket.lock().expect("connection").take() {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
         self.worker.thread().unpark();
     }
 }
@@ -266,6 +291,9 @@ impl Worker {
         let mut socket = TcpStream::connect_timeout(&config.address, Duration::from_secs(2))?;
         socket.set_nodelay(true)?;
         socket.set_write_timeout(Some(SILENCE))?;
+        if let Some(status) = self.shared.status.lock().expect("status").take() {
+            self.status = status;
+        }
         socket.write_all(wire::PREFACE)?;
         wire::write(
             &socket,
@@ -281,6 +309,7 @@ impl Worker {
                 },
             },
         )?;
+        let interrupt = socket.try_clone()?;
         thread::scope(|scope| {
             let (tx, rx) = mpsc::sync_channel(4);
             let worker = thread::current();
@@ -296,25 +325,40 @@ impl Worker {
                     }
                 }
             })?;
+            *self.shared.socket.lock().expect("connection") = Some(interrupt);
             let result = self.pump(&socket, rx, delay);
+            self.shared.socket.lock().expect("connection").take();
+            self.shared
+                .generation
+                .update(Ordering::Release, Ordering::Relaxed, |n| {
+                    n.next_multiple_of(2)
+                });
             let _ = socket.shutdown(Shutdown::Both);
             result
         })
     }
 
-    fn receive(&mut self, reply: Reply, sent: &mut usize) -> io::Result<()> {
+    fn receive(&mut self, reply: Reply, sent: &mut VecDeque<(Id, Option<u64>)>) -> io::Result<()> {
         match reply {
-            Reply::Ack(id, number)
-                if *sent > 0 && self.pending.front().is_some_and(|c| c.id == id) && number > 0 =>
-            {
-                *sent -= 1;
-                self.pending.pop_front();
-                self.emit(Event::Acknowledged { id, number });
+            Reply::Ack(id, number) if number > 0 => {
+                let Some((expected, ack)) = sent.iter_mut().find(|(_, ack)| ack.is_none()) else {
+                    return Err(invalid("Unexpected acknowledgement."));
+                };
+                if *expected != id {
+                    return Err(invalid("Acknowledgement out of order."));
+                }
+                *ack = Some(number);
             }
             Reply::Change(number, change)
                 if self.config.seen.checked_add(1) == Some(number)
                     && change.bytes.len() <= MAX_CHANGE =>
             {
+                if sent
+                    .iter()
+                    .any(|(id, n)| *n == Some(number) && *id != change.id)
+                {
+                    return Err(invalid("Acknowledgement disagrees with project history."));
+                }
                 self.config.seen = number;
                 self.emit(Event::Changes(vec![(number, change)]));
             }
@@ -340,6 +384,15 @@ impl Worker {
             _ => return Err(invalid("Unexpected message or gap in the project history.")),
         }
 
+        // An ack can overtake replay. Keep the change eligible for retry
+        // until its place in history has reached the application queue.
+        while let Some(&(id, Some(number))) = sent.front()
+            && number <= self.config.seen
+        {
+            sent.pop_front();
+            self.pending.pop_front();
+            self.emit(Event::Acknowledged { id, number });
+        }
         Ok(())
     }
 
@@ -367,8 +420,9 @@ impl Worker {
         }
         *delay = BACKOFF;
         self.transfers.reconnect();
+        let generation = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.emit(Event::Connected);
-        let mut sent = 0;
+        let mut sent = VecDeque::new();
         let mut ping = Instant::now();
         let mut clock = Clock::default();
         let mut outstanding = VecDeque::new();
@@ -398,19 +452,26 @@ impl Worker {
                 match command {
                     Command::Send(change) => self.pending.push_back(change),
                     Command::File(job) => self.transfers.push(job),
-                    Command::Status(status) => {
-                        self.status = status;
-                        wire::write(socket, &Request::Status(self.status.clone()))?;
+                    Command::Status => {
+                        let status = self.shared.status.lock().expect("status").take();
+                        if let Some(status) = status {
+                            self.status = status;
+                            wire::write(socket, &Request::Status(self.status.clone()))?;
+                        }
                     }
-                    Command::Room(room) => wire::write(socket, &Request::Room(room))?,
+                    Command::Room(when, room) => {
+                        if when == generation {
+                            wire::write(socket, &Request::Room(room))?;
+                        }
+                    }
                 }
             }
-            if sent < 8
-                && let Some(change) = self.pending.get(sent)
+            if sent.len() < 8
+                && let Some(change) = self.pending.get(sent.len())
             {
                 idle = false;
                 wire::write(socket, &Request::Send(change.clone()))?;
-                sent += 1;
+                sent.push_back((change.id, None));
             }
             if let Some(request) = self.transfers.request() {
                 idle = false;

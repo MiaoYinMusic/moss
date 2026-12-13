@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -49,9 +49,10 @@ impl Server {
                 let _guard = guard;
                 let projects = Projects {
                     root,
+                    stop: stopping,
                     ..Projects::default()
                 };
-                accept(listener, &projects, &stopping);
+                accept(listener, &projects);
             })?;
         Ok(Self {
             address,
@@ -75,10 +76,10 @@ impl Drop for Server {
     }
 }
 
-fn accept(listener: TcpListener, projects: &Projects, stop: &AtomicBool) {
+fn accept(listener: TcpListener, projects: &Projects) {
     thread::scope(|scope| {
         let mut clients: Vec<(Arc<TcpStream>, thread::ScopedJoinHandle<'_, ()>)> = Vec::new();
-        while !stop.load(Ordering::Acquire) {
+        while !projects.stop.load(Ordering::Acquire) {
             let Ok((socket, _)) = listener.accept() else {
                 thread::park_timeout(Duration::from_millis(5));
                 continue;
@@ -107,6 +108,7 @@ type ProjectSlot = Arc<Mutex<Option<Arc<Project>>>>;
 #[derive(Default)]
 struct Projects {
     root: PathBuf,
+    stop: Arc<AtomicBool>,
     entries: Mutex<HashMap<Id, ProjectSlot>>,
 }
 
@@ -139,7 +141,13 @@ impl Projects {
                     .try_into()
                     .map_err(|_| invalid("Damaged project key. Restore the server backup."))?,
                 Err(e) if e.kind() == io::ErrorKind::NotFound && hello.seen == 0 => {
+                    // A lost key must never let a new invite claim old files.
                     fs::create_dir_all(&folder)?;
+                    if fs::read_dir(&folder)?
+                        .any(|entry| !entry.is_ok_and(|e| e.file_name() == "key.tmp"))
+                    {
+                        return Ok(None);
+                    }
                     let temp = folder.join("key.tmp");
                     let mut file = File::create(&temp)?;
                     file.write_all(&key)?;
@@ -158,7 +166,7 @@ impl Projects {
                 key: stored,
                 published: AtomicU64::new(log.count()),
                 log: Mutex::new(log),
-                files: files::Store::new(folder.clone()),
+                files: files::Store::new(folder.clone(), self.stop.clone()),
                 folder,
                 live: Mutex::default(),
             }));
@@ -244,9 +252,13 @@ impl Live {
     }
 
     fn presence(&self) {
-        self.broadcast(Reply::People(
-            self.peers.iter().map(|p| p.person.clone()).collect(),
-        ));
+        // One row per person. Keep every connection subscribed and fall
+        // back to its previous status if the most active copy leaves.
+        let mut people = BTreeMap::new();
+        for peer in &self.peers {
+            people.insert(peer.person.id, &peer.person);
+        }
+        self.broadcast(Reply::People(people.into_values().cloned().collect()));
     }
 }
 
@@ -373,12 +385,14 @@ fn read_loop(socket: &Arc<TcpStream>, id: Id, project: &Project, tx: &Outbox) ->
             }
             Request::Status(status) if status.len() <= MAX_STATUS => {
                 let mut live = project.live.lock().expect("room");
-                if let Some(peer) = live
+                if let Some(index) = live
                     .peers
-                    .iter_mut()
-                    .find(|p| Arc::ptr_eq(&p.socket, socket))
+                    .iter()
+                    .position(|p| Arc::ptr_eq(&p.socket, socket))
                 {
+                    let mut peer = live.peers.remove(index);
                     peer.person.status = status;
+                    live.peers.push(peer);
                     live.presence();
                 }
             }

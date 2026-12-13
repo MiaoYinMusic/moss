@@ -388,6 +388,7 @@ fn a_stalled_download_does_not_delay_changes_or_room_commands() {
 // Cut a seeded byte within a reply, including the case where the change
 // is already durable and the acknowledgement is lost.
 enum Cut {
+    Welcome,
     Ack,
     Upload,
     Download,
@@ -440,13 +441,14 @@ fn proxy(address: SocketAddr, cuts: Vec<Cut>, test: impl FnOnce(SocketAddr)) {
                         break;
                     };
                     let candidate = match cut {
+                        Cut::Welcome => matches!(reply, Reply::Welcome),
                         Cut::Ack => matches!(reply, Reply::Ack(..)),
                         Cut::Upload => matches!(reply,Reply::Resume(_,n) if n>0),
                         Cut::Download => matches!(reply, Reply::Chunk { .. }),
                         Cut::None => false,
                     };
                     thread::sleep(Duration::from_micros((random() % 900) as u64));
-                    if candidate && skip == 0 {
+                    if candidate && (skip == 0 || matches!(cut, Cut::Welcome)) {
                         let body = wire::encode(&reply).unwrap();
                         let count = random() as usize % body.len();
                         downstream
@@ -677,4 +679,502 @@ fn a_new_uploader_resumes_a_partial_file_after_server_restart() {
     );
     a.wait(|e| e == &Event::Uploaded { hash });
     assert_eq!(fs::read(temp.folder().join(hex(&hash))).unwrap(), data);
+}
+
+#[test]
+fn one_person_can_edit_from_two_connections_without_duplicate_presence() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut a = Guest::join(server.address(), 1);
+    let mut b = Guest::join(server.address(), 1);
+    b.client.set_status(vec![42]).unwrap();
+    let people = a.wait(|e| matches!(e,Event::People(p) if p.iter().any(|p|p.status == [42])));
+    assert!(matches!(people, Event::People(p) if p.len()==1));
+    a.client.set_status(vec![43]).unwrap();
+    b.wait(|e| matches!(e,Event::People(p) if p.len()==1 && p[0].status == [43]));
+    for c in [&a, &b] {
+        c.client.send(change(1)).unwrap();
+        c.client.send(change(1)).unwrap();
+    }
+    a.client.send(change(2)).unwrap();
+    b.client.send(change(3)).unwrap();
+    a.history(3);
+    b.history(3);
+    assert_eq!(a.changes, b.changes);
+    b.events.clear();
+    drop(a);
+    b.wait(|e| matches!(e,Event::People(p) if p.len()==1 && p[0].status == [42]));
+}
+
+#[test]
+fn cannot_queue_a_room_takeover_while_disconnected() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let client = Client::connect(config(listener.local_addr().unwrap(), 1));
+    let (_socket, _) = listener.accept().unwrap();
+    assert!(client.set_room(room()).is_err());
+}
+
+fn accept_hello(listener: &TcpListener) -> (TcpStream, Hello) {
+    let deadline = Instant::now() + LIMIT;
+    listener.set_nonblocking(true).unwrap();
+    let socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(1))
+            }
+            Err(e) => panic!("Expected a Moss connection. {e}"),
+        }
+    };
+    socket.set_nonblocking(false).unwrap();
+    let mut preface = [0; 6];
+    wire::read_exact(&socket, &mut preface, deadline).unwrap();
+    assert_eq!(&preface, wire::PREFACE);
+    let hello = wire::read(&socket, 8192, deadline).unwrap();
+    (socket, hello)
+}
+
+#[test]
+fn an_early_ack_waits_for_the_matching_history() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    guest.client.send(change(2)).unwrap();
+    // Drop after the ack, then after replay of another person's change.
+    // The final greeting must resume at 1 and still retry our change.
+    for (attempt, seen) in [0, 0, 1].into_iter().enumerate() {
+        let (socket, hello) = accept_hello(&listener);
+        assert_eq!(hello.seen, seen);
+        wire::write(&socket, &Reply::Welcome).unwrap();
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            match wire::read::<Request>(&socket, 8192, deadline).unwrap() {
+                Request::Send(c) => {
+                    assert_eq!(c, change(2));
+                    break;
+                }
+                Request::Ping { .. } => {}
+                _ => panic!("expected a pending change"),
+            }
+        }
+        wire::write(&socket, &Reply::Ack(change(2).id, 2)).unwrap();
+        if attempt == 2 {
+            wire::write(&socket, &Reply::Change(2, change(2))).unwrap();
+            guest.wait(|e| matches!(e, Event::Acknowledged { number: 2, .. }));
+            break;
+        }
+        if attempt == 1 {
+            wire::write(&socket, &Reply::Change(1, change(1))).unwrap();
+            guest.history(1);
+        }
+        drop(socket);
+        guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+        assert!(
+            !guest
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::Acknowledged { .. }))
+        );
+    }
+    assert_eq!(guest.changes, [(1, change(1)), (2, change(2))]);
+}
+
+#[test]
+fn a_server_behind_seen_cannot_start_a_second_history() {
+    let temp = Temp::new();
+    let server = temp.server();
+    for existing in [false, true] {
+        let mut guest = Guest::new(ClientConfig {
+            seen: if existing { 2 } else { u64::MAX },
+            ..config(server.address(), 2)
+        });
+        guest.client.send(change(3)).unwrap();
+        guest.wait(|e| matches!(e, Event::Refused { .. }));
+        if !existing {
+            assert!(!temp.folder().exists());
+            let mut a = Guest::join(server.address(), 1);
+            a.client.send(change(1)).unwrap();
+            a.history(1);
+        }
+    }
+    let mut a = Guest::join(server.address(), 1);
+    a.client.send(change(2)).unwrap();
+    a.history(2);
+    assert_eq!(a.changes, [(1, change(1)), (2, change(2))]);
+}
+
+#[test]
+fn a_good_upload_repairs_a_damaged_server_copy() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut a = Guest::join(server.address(), 1);
+    let path = temp.0.join("source");
+    fs::write(&path, b"good").unwrap();
+    let hash: Hash = Sha256::digest(b"good").into();
+    let published = temp.folder().join(hex(&hash));
+    fs::write(&published, b"oops").unwrap();
+    a.client.upload(hash, path);
+    a.wait(|e| e == &Event::Uploaded { hash });
+    assert_eq!(fs::read(published).unwrap(), b"good");
+}
+
+#[test]
+fn a_bad_abandoned_prefix_does_not_poison_the_next_upload() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut a = Guest::join(server.address(), 1);
+    let path = temp.0.join("source");
+    fs::write(&path, b"good").unwrap();
+    let hash: Hash = Sha256::digest(b"good").into();
+    let published = temp.folder().join(hex(&hash));
+    fs::write(published.with_extension("part"), b"ba").unwrap();
+    a.client.upload(hash, path);
+    let done = a.wait(|e| matches!(e, Event::Uploaded { .. } | Event::FileError { .. }));
+    assert_eq!(done, Event::Uploaded { hash });
+    assert_eq!(fs::read(published).unwrap(), b"good");
+}
+
+#[test]
+fn downloads_reject_a_changing_total_even_if_the_hash_matches() {
+    use crate::transfers::{Job, Transfers};
+    let temp = Temp::new();
+    let bytes = vec![7; CHUNK_SIZE];
+    let hash = Sha256::digest(&bytes).into();
+    let mut t = Transfers::default();
+    t.push(Job {
+        hash,
+        path: temp.0.clone(),
+        upload: false,
+    });
+    assert!(matches!(
+        t.request(),
+        Some(Ok(Request::Get { offset: 0, .. }))
+    ));
+    let offset = CHUNK_SIZE as u64;
+    t.receive(Reply::Chunk {
+        hash,
+        total: offset + 1,
+        offset: 0,
+        bytes,
+    })
+    .unwrap();
+    assert!(matches!(t.request(), Some(Ok(Request::Get { .. }))));
+    let event = t
+        .receive(Reply::Chunk {
+            hash,
+            total: offset,
+            offset,
+            bytes: vec![],
+        })
+        .unwrap();
+    assert!(matches!(event, Some(Event::FileError { .. })));
+    assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+}
+
+#[test]
+fn repeated_requests_for_a_missing_file_wait_only_once() {
+    use crate::transfers::{Job, Transfers};
+    let temp = Temp::new();
+    let hash = [0; 32];
+    let mut t = Transfers::default();
+    for _ in 0..1000 {
+        t.push(Job {
+            hash,
+            path: temp.0.clone(),
+            upload: false,
+        });
+        if t.request().is_some() {
+            t.receive(Reply::Missing(hash)).unwrap();
+        }
+    }
+    t.receive(Reply::Available(hash)).unwrap();
+    assert!(t.request().is_some());
+    t.receive(Reply::Missing(hash)).unwrap();
+    assert!(t.request().is_none());
+}
+
+#[test]
+fn losing_the_key_file_cannot_give_away_existing_history() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut a = Guest::join(server.address(), 1);
+    a.client.send(change(1)).unwrap();
+    a.history(1);
+    drop(a);
+    drop(server);
+    fs::remove_file(temp.folder().join("key")).unwrap();
+    let server = temp.server();
+    let mut b = Guest::new(ClientConfig {
+        secret: [9; 32],
+        ..config(server.address(), 2)
+    });
+    let result = b.wait(|e| {
+        matches!(
+            e,
+            Event::Connected | Event::Refused { .. } | Event::Disconnected { .. }
+        )
+    });
+    assert!(matches!(result, Event::Refused { .. }));
+    assert!(!temp.folder().join("key").exists());
+}
+
+#[test]
+fn a_changed_upload_size_does_not_disconnect_the_project() {
+    use crate::transfers::{Job, Transfers};
+    let temp = Temp::new();
+    let path = temp.0.join("source");
+    fs::write(&path, b"abc").unwrap();
+    let hash = [0; 32];
+    let mut t = Transfers::default();
+    t.push(Job {
+        hash,
+        path: path.clone(),
+        upload: true,
+    });
+    assert!(matches!(
+        t.request(),
+        Some(Ok(Request::Offer { total: 3, .. }))
+    ));
+    t.receive(Reply::Resume(hash, 0)).unwrap();
+    fs::write(path, b"abcd").unwrap();
+    assert!(matches!(t.request(), Some(Err(Event::FileError { .. }))));
+}
+
+#[test]
+fn torn_record_prefix_recovers_the_same_sequence() {
+    let temp = Temp::new();
+    let path = temp.0.join("record");
+    let mut log = log::Log::open(&path).unwrap();
+    log.append(change(1)).unwrap();
+    let n = log.offset(1).unwrap() as usize;
+    log.append(change(2)).unwrap();
+    drop(log);
+    let bytes = fs::read(&path).unwrap();
+    for end in [
+        n,
+        n + 1,
+        n + 3,
+        n + 4,
+        n + 5,
+        bytes.len() - 33,
+        bytes.len() - 32,
+        bytes.len() - 1,
+    ] {
+        fs::write(&path, &bytes[..end]).unwrap();
+        let mut log = log::Log::open(&path).unwrap();
+        assert_eq!(log.count(), 1);
+        assert_eq!(log.append(change(2)).unwrap(), 2);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn repeated_greetings_and_shutdown_with_an_incomplete_hello() {
+    let temp = Temp::new();
+    let server = temp.server();
+    for _ in 0..12 {
+        let socket = raw(server.address());
+        assert!(matches!(reply(&socket), Reply::People(_)));
+    }
+    let mut socket = TcpStream::connect(server.address()).unwrap();
+    socket.write_all(b"M").unwrap();
+    let ready = raw(server.address());
+    let start = Instant::now();
+    drop(server);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    drop(ready);
+}
+
+#[test]
+fn greeting_cut_twice_before_welcome_keeps_offline_changes() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut a = Guest::join(server.address(), 1);
+    a.client.send(change(1)).unwrap();
+    a.history(1);
+    proxy(
+        server.address(),
+        vec![Cut::Welcome, Cut::Welcome, Cut::None],
+        |addr| {
+            let mut b = Guest::new(config(addr, 2));
+            b.client.send(change(2)).unwrap();
+            b.client.send(change(2)).unwrap();
+            b.wait(|e| matches!(e, Event::Acknowledged { number: 2, .. }));
+            b.history(2);
+            assert_eq!(b.changes, [(1, change(1)), (2, change(2))]);
+            assert_eq!(
+                b.events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Disconnected { .. }))
+                    .count(),
+                2
+            );
+        },
+    );
+}
+
+#[test]
+fn two_uploaders_can_restore_a_deleted_file_for_a_waiting_reader() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut a = Guest::join(server.address(), 1);
+    let mut b = Guest::join(server.address(), 2);
+    let mut c = Guest::join(server.address(), 3);
+    let bytes = vec![51; CHUNK_SIZE * 3 + 47];
+    let path = temp.0.join("take");
+    fs::write(&path, &bytes).unwrap();
+    let hash: Hash = Sha256::digest(&bytes).into();
+    a.client.upload(hash, &path);
+    a.wait(|e| e == &Event::Uploaded { hash });
+    fs::remove_file(temp.folder().join(hex(&hash))).unwrap();
+    c.client.download(hash, &temp.0);
+    c.wait(|e| e == &Event::FileMissing { hash });
+    a.client.upload(hash, &path);
+    b.client.upload(hash, &path);
+    for guest in [&mut a, &mut b] {
+        guest.wait(|e| e == &Event::Uploaded { hash });
+    }
+    c.wait(|e| matches!(e, Event::FileReady { .. }));
+    assert_eq!(fs::read(temp.0.join(hex(&hash))).unwrap(), bytes);
+}
+
+#[test]
+fn a_shortened_open_log_must_not_acknowledge_a_hole() {
+    let temp = Temp::new();
+    let path = temp.0.join("record");
+    let mut log = log::Log::open(&path).unwrap();
+    log.append(change(1)).unwrap();
+    fs::write(&path, []).unwrap();
+    assert!(log.append(change(2)).is_err());
+    assert!(log.append(change(1)).is_err());
+    assert_eq!(fs::metadata(path).unwrap().len(), 0);
+}
+
+#[test]
+fn offline_status_is_a_snapshot_in_the_next_greeting() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    let (socket, _) = accept_hello(&listener);
+    for n in 0..1000u32 {
+        guest.client.set_status(n.to_le_bytes().to_vec()).unwrap();
+    }
+    drop(socket);
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    let (_socket, hello) = accept_hello(&listener);
+    assert_eq!(hello.person.status, 999u32.to_le_bytes());
+}
+
+#[test]
+fn dropping_a_client_releases_a_blocked_writer() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let client = Client::connect(config(listener.local_addr().unwrap(), 1));
+    let (done, closed) = std::sync::mpsc::channel::<()>();
+    client.set_waker(move || {
+        let _ = &done;
+    });
+    let (socket, _) = accept_hello(&listener);
+    let deadline = Instant::now() + LIMIT;
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    assert!(matches!(
+        wire::read::<Request>(&socket, 128, deadline).unwrap(),
+        Request::Ping { .. }
+    ));
+    client
+        .send(Change {
+            bytes: vec![1; MAX_CHANGE],
+            ..change(1)
+        })
+        .unwrap();
+    // Read the header and one byte so the writer is sending a large body.
+    wire::read_exact(&socket, &mut [0; 5], deadline).unwrap();
+    drop(client);
+    assert_eq!(
+        closed.recv_timeout(Duration::from_secs(1)),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn malformed_messages_and_extreme_lengths_do_not_break_the_decoder() {
+    assert!(files::chunk_len(0, files::MAX_FILE + 1).is_err());
+    assert!(files::chunk_len(u64::MAX, 1).is_err());
+    let mut seed = 0x724e2c12u32;
+    let mut bytes = [0; 128];
+    for i in 0..512 {
+        for b in &mut bytes {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (seed >> 24) as u8;
+        }
+        let bytes = &bytes[..i % bytes.len()];
+        let _ = wire::decode::<Request>(bytes);
+        let _ = wire::decode::<Reply>(bytes);
+        let _ = wire::decode::<Hello>(bytes);
+    }
+    let mut bytes = wire::encode(&Request::Status(vec![])).unwrap();
+    bytes.pop();
+    bytes.extend(wire::encode(&usize::MAX).unwrap());
+    assert!(wire::decode::<Request>(&bytes).is_err());
+}
+
+#[test]
+fn cancelled_verification_leaves_the_partial_upload_for_restart() {
+    let temp = Temp::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let store = files::Store::new(temp.0.clone(), stop.clone());
+    let hash = Sha256::digest(b"audio").into();
+    stop.store(true, Ordering::Release);
+    let error = store.put(hash, 5, 0, b"audio".to_vec()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+    assert!(!store.exists(hash).unwrap());
+    stop.store(false, Ordering::Release);
+    assert!(matches!(store.offer(hash, 5).unwrap(), Reply::Resume(_, 5)));
+    assert!(matches!(
+        store.put(hash, 5, 5, vec![]).unwrap(),
+        Reply::Uploaded(_)
+    ));
+}
+
+#[test]
+fn a_truncated_server_file_during_resume_does_not_disconnect_the_project() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let socket = raw(server.address());
+    assert!(matches!(reply(&socket), Reply::People(_)));
+    let hash = [7; 32];
+    let path = temp.folder().join(hex(&hash));
+    fs::write(&path, vec![8; CHUNK_SIZE + 1]).unwrap();
+    wire::write(&socket, &Request::Get { hash, offset: 0 }).unwrap();
+    assert!(matches!(reply(&socket), Reply::Chunk { .. }));
+    fs::write(&path, []).unwrap();
+    wire::write(
+        &socket,
+        &Request::Get {
+            hash,
+            offset: CHUNK_SIZE as u64,
+        },
+    )
+    .unwrap();
+    assert!(matches!(reply(&socket), Reply::BadHash(_)));
+    wire::write(&socket, &Request::Ping { t0: 42 }).unwrap();
+    assert!(matches!(reply(&socket), Reply::Pong { t0: 42, .. }));
+}
+
+#[test]
+fn an_upload_cannot_repeat_the_same_chunk_forever() {
+    use crate::transfers::{Job, Transfers};
+    let temp = Temp::new();
+    let path = temp.0.join("data");
+    fs::write(&path, b"data").unwrap();
+    let hash = [4; 32];
+    let mut t = Transfers::default();
+    t.push(Job {
+        hash,
+        path,
+        upload: true,
+    });
+    assert!(matches!(t.request(), Some(Ok(Request::Offer { .. }))));
+    t.receive(Reply::Resume(hash, 0)).unwrap();
+    assert!(matches!(t.request(), Some(Ok(Request::Put { .. }))));
+    let event = t.receive(Reply::Resume(hash, 0)).unwrap();
+    assert!(matches!(event, Some(Event::FileError { .. })));
+    assert!(t.request().is_none());
 }
