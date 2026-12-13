@@ -123,7 +123,20 @@ impl Render for PianoRoll {
                     .flex_1()
                     .min_h_0()
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
-                    .child(drawing),
+                    .relative()
+                    .child(drawing)
+                    .when(self.content.is_none(), |area| {
+                        area.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(theme::text_dim())
+                                .child("Select a MIDI region to edit its notes."),
+                        )
+                    }),
             )
     }
 }
@@ -132,6 +145,11 @@ impl PianoRoll {
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let c = self.content.as_ref();
         let title = c.map_or_else(|| "No Region Selected".to_owned(), |c| c.name.clone());
+        let locked = c.and_then(|c| c.locked_by.as_ref());
+        let caption = locked.map_or_else(
+            || title.clone(),
+            |owner| format!("Locked by {owner} · {title}"),
+        );
         let snap = format!("{} ▾", self.grid.snap.label());
         div()
             .h(px(32.0))
@@ -156,20 +174,23 @@ impl PianoRoll {
             .child(
                 div()
                     .w(px(4.0))
+                    .flex_none()
                     .h(px(16.0))
                     .rounded_sm()
                     .bg(c.map_or(theme::border(), |c| c.color)),
             )
-            .child(div().px_1().truncate().child(title))
-            .when_some(c.and_then(|c| c.locked_by.clone()), |bar, owner| {
-                bar.child(
-                    div()
-                        .text_color(theme::cycle())
-                        .child(format!("Locked by {owner}")),
-                )
-            })
-            .child(div().flex_1())
-            .when(!self.selected.is_empty(), |bar| {
+            .child(
+                div()
+                    .id("roll-caption")
+                    .flex_1()
+                    .min_w_0()
+                    .px_1()
+                    .truncate()
+                    .when(locked.is_some(), |label| label.text_color(theme::cycle()))
+                    .child(caption.clone())
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip(caption.clone())).into()),
+            )
+            .when(!self.selected.is_empty() && locked.is_none(), |bar| {
                 bar.child(
                     div()
                         .px_2()
@@ -580,6 +601,11 @@ impl PianoRoll {
                 n.velocity = v;
             }
             draw(n, item.chord_slot, selected && edit.is_none());
+        }
+        for &n in &self.recording {
+            if (n.start as f64) < last && ((n.start + n.length) as f64) > first {
+                draw(n, 0, false);
+            }
         }
         // Query the original time range of whatever could land on screen.
         if let Some(e) = edit {

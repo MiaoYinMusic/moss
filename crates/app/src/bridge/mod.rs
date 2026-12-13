@@ -1,6 +1,12 @@
+//! Between the open project and the views: turns what the session knows into
+//! what a view shows, and what a view says into calls of the session.
+
 pub mod devices;
 pub mod library;
 pub mod mixing;
+pub mod notes;
+pub mod people;
+pub mod projects;
 
 #[cfg(test)]
 #[path = "../../../session/tests/support.rs"]

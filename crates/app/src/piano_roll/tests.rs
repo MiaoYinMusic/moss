@@ -32,6 +32,7 @@ fn content() -> RollContent {
         velocity,
     };
     RollContent {
+        id: 42,
         name: "Keys".into(),
         color: crate::theme::accent(),
         region: (2 * BAR, 4 * BAR),
@@ -587,6 +588,11 @@ fn scrolling_zoom_and_refitting_a_different_region(cx: &mut TestAppContext) {
     assert_eq!(r.selected(), [1]);
     assert_eq!(view(&r), retained);
     let mut c = content();
+    c.name = "Renamed".into();
+    r.set(Some(c.clone()));
+    assert_eq!(r.selected(), [1]);
+    assert_eq!(view(&r), retained);
+    c.id = 43;
     c.region = (20 * BAR, 21 * BAR);
     c.offset = 20 * BAR;
     for n in Arc::make_mut(&mut c.notes) {
@@ -736,6 +742,7 @@ fn chords_keep_separate_velocity_stems_and_the_shortest_note_limits_a_trim(
 fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let mut c = content();
+    c.id = 43;
     c.name = "Full range".into();
     let notes = Arc::make_mut(&mut c.notes);
     notes[0].key = 127;
