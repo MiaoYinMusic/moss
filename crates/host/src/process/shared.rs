@@ -18,6 +18,7 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use super::KeyQueue;
 use moss_engine::{MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
 
 /// An arbitrary nonzero word could be damage from a crash.
@@ -44,6 +45,8 @@ pub struct Shared {
     // What the plugin process tells about itself.
     /// How long the plugin took for the newest block.
     pub plugin_nanos: AtomicU64,
+    pub latency: AtomicU32,
+    pub keys: KeyQueue,
     /// Counts up while the main thread handles events.
     pub heartbeat: AtomicU32,
     pub editor_open: AtomicU32,
@@ -146,7 +149,12 @@ impl SharedMemory {
             }
             // macOS ends a wait too late by up to a quarter of its length. So wait
             // for less, and then again for the rest.
-            wait(&self.finished.0, finished, remaining * 3 / 4);
+            // A child can also die just before the wait starts, losing the wake.
+            wait(
+                &self.finished.0,
+                finished,
+                (remaining * 3 / 4).min(Duration::from_millis(100)),
+            );
         }
         let block = self.block.get();
         // SAFETY: as in `send`. Every bit pattern is a valid `f32`.

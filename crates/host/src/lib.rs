@@ -29,6 +29,7 @@ mod factory;
 mod info;
 mod instance;
 mod main_thread;
+mod midi;
 mod module;
 mod plugin;
 mod process;
@@ -44,7 +45,7 @@ use error::HostError;
 
 pub use info::{AudioConfig, PluginInfo, PluginKind};
 pub use process::{
-    Health, PluginError, PluginProcess, RetiredPlugin, Timing, make_realtime, wait_for,
+    Health, KeyPress, PluginError, PluginProcess, RetiredPlugin, Timing, make_realtime, wait_for,
 };
 pub use scan::{ScanError, default_plugin_dir, find_bundles, scan_bundle};
 

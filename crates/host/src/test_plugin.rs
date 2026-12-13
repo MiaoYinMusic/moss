@@ -56,7 +56,11 @@ impl TestPlugin {
     }
 
     pub fn script(&self) -> MutexGuard<'_, Script> {
-        self.0.lock().unwrap()
+        // A failed assertion may have held the guard. Let teardown finish
+        // without a second panic across the plugin's C interface.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn factory(&self) -> Factory {
@@ -339,7 +343,24 @@ impl IConnectionPointTrait for Component {
 struct Controller(TestPlugin);
 
 impl Class for Controller {
-    type Interfaces = (IEditController, IConnectionPoint);
+    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping);
+}
+
+impl IMidiMappingTrait for Controller {
+    unsafe fn getMidiControllerAssignment(
+        &self,
+        bus: i32,
+        channel: i16,
+        number: CtrlNumber,
+        id: *mut ParamID,
+    ) -> tresult {
+        if (bus, channel) != (0, 0) || !matches!(number, 64 | 128 | 129) {
+            return kResultFalse;
+        }
+        // SAFETY: the host passes a valid pointer.
+        unsafe { *id = number as u32 };
+        kResultOk
+    }
 }
 
 impl IPluginBaseTrait for Controller {

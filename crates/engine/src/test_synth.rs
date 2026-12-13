@@ -57,6 +57,7 @@ impl TestSynth {
                     }
                 }
             }
+            NoteKind::Control { .. } | NoteKind::PitchBend(_) | NoteKind::Pressure(_) => {}
         }
     }
 }

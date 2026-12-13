@@ -21,6 +21,9 @@ pub trait AudioProcessor: Send {
     /// Called on the audio thread before a callback is split into blocks.
     fn begin_callback(&mut self, _frames: usize) {}
 
+    /// Called on the audio thread before the next block after a stop, jump or loop.
+    fn reset(&mut self) {}
+
     /// Processes one block in place.
     ///
     /// `left` and `right` have equal lengths, at most [`MAX_BLOCK`] and never
@@ -63,6 +66,7 @@ pub struct Transport {
 pub struct NoteEvent {
     /// Frame within the block.
     pub offset: u32,
+    /// Zero for controllers, pitch bend and channel pressure.
     pub key: u8,
     pub kind: NoteKind,
 }
@@ -74,4 +78,13 @@ pub enum NoteKind {
         velocity: f32,
     },
     Off,
+    /// MIDI CC 0 through 127, with a value in `0.0..=1.0`.
+    Control {
+        controller: u8,
+        value: f32,
+    },
+    /// In `-1.0..=1.0`, centred at zero.
+    PitchBend(f32),
+    /// Channel pressure in `0.0..=1.0`.
+    Pressure(f32),
 }

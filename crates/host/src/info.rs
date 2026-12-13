@@ -33,8 +33,12 @@ pub struct PluginInfo {
 }
 
 impl PluginInfo {
+    pub fn is_instrument(&self) -> bool {
+        self.categories.split('|').any(|c| c == "Instrument")
+    }
+
     pub fn kind(&self) -> PluginKind {
-        if self.categories.split('|').any(|c| c == "Instrument") {
+        if self.is_instrument() {
             PluginKind::Instrument
         } else {
             PluginKind::Effect
@@ -63,6 +67,7 @@ mod tests {
         assert_eq!(kind_of("Instrument|Synth"), PluginKind::Instrument);
         assert_eq!(kind_of("Synth|Instrument"), PluginKind::Instrument);
         assert_eq!(kind_of("Fx|Reverb"), PluginKind::Effect);
+        assert_eq!(kind_of("Fx|Instrumental"), PluginKind::Effect);
         assert_eq!(kind_of(""), PluginKind::Effect);
     }
 }

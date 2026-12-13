@@ -225,6 +225,9 @@ impl Server {
 
     /// Tells the app about the plugin.
     fn publish(&self, plugin: &Plugin) {
+        self.shared
+            .latency
+            .store(plugin.latency(), Ordering::Release);
         let closed = self.shared.publish_editor(plugin.is_editor_open());
         self.shared
             .changes
@@ -249,14 +252,14 @@ impl Server {
             result.map(|()| Vec::new()).map_err(|e| e.to_string())
         };
         let request = match request {
-            Request::Load(info, config) => {
+            Request::Load(info, config, offline) => {
                 let (plugin, processor) =
-                    Plugin::load(&info, config).map_err(|error| error.to_string())?;
-                let latency = plugin.latency().to_le_bytes();
+                    Plugin::load(&info, config, offline).map_err(|error| error.to_string())?;
+                self.publish(&plugin);
                 self.plugin.replace(Some(Rc::new(plugin)));
-                let audio = AudioThread::start(self.shared, processor, config);
+                let audio = AudioThread::start(self.shared, processor, config, offline);
                 self.audio.replace(Some(audio));
-                return Ok(latency.into());
+                return Ok(Vec::new());
             }
             request => request,
         };
@@ -264,7 +267,7 @@ impl Server {
         match request {
             Request::Load(..) => unreachable!("handled above"),
             Request::OpenEditor => {
-                let result = plugin.open_editor();
+                let result = plugin.open_editor(&self.shared.keys);
                 self.publish(&plugin);
                 done(result)
             }
@@ -274,7 +277,11 @@ impl Server {
                 Ok(Vec::new())
             }
             Request::SaveState => plugin.save_state().map_err(|error| error.to_string()),
-            Request::LoadState(state) => done(plugin.load_state(&state)),
+            Request::LoadState(state) => {
+                let result = plugin.load_state(&state);
+                self.publish(&plugin);
+                done(result)
+            }
         }
     }
 
@@ -327,6 +334,7 @@ impl AudioThread {
         shared: &'static SharedMemory,
         mut processor: Box<dyn AudioProcessor>,
         config: AudioConfig,
+        offline: bool,
     ) -> Self {
         shared
             .buffer_frames
@@ -344,7 +352,7 @@ impl AudioThread {
                 };
                 let period = |n| Duration::from_secs_f64(f64::from(n) / config.sample_rate);
                 let mut current = frames();
-                if !make_realtime(period(current)) {
+                if !offline && !make_realtime(period(current)) {
                     eprintln!("moss-host: the audio thread did not become real-time");
                 }
                 while !stop.load(Ordering::Relaxed) {
@@ -352,7 +360,7 @@ impl AudioThread {
                         let _guard = AudioThreadGuard::enter();
                         let next = frames();
                         // Some devices ask for a few frames more or less each time.
-                        if next.abs_diff(current) > current / 8 {
+                        if !offline && next.abs_diff(current) > current / 8 {
                             current = next;
                             make_realtime(period(current));
                         }
@@ -503,7 +511,7 @@ mod tests {
             sample_rate: 48_000.0,
             buffer_frames: 512,
         };
-        let audio = AudioThread::start(shared, Box::new(Period), config);
+        let audio = AudioThread::start(shared, Box::new(Period), config, false);
         let transport = Transport {
             playing: false,
             bpm: 120.0,
@@ -531,5 +539,10 @@ mod tests {
         assert_eq!(similar, initial);
         assert!((initial / short - 16.0).abs() < 0.01, "{initial} / {short}");
         assert_eq!(split, initial);
+
+        let audio = AudioThread::start(shared, Box::new(Period), config, true);
+        assert_eq!(period(512), 0.0);
+        assert_eq!(period(32), 0.0);
+        drop(audio.stop());
     }
 }
