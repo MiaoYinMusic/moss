@@ -510,13 +510,13 @@ mod tests {
         engine.advance(BLOCK);
         assert_eq!(engine.playhead(), 0.0);
         engine.seek(5 * TICKS_PER_QUARTER);
-        assert_eq!(engine.playhead(), 4_800.0);
+        assert_eq!(engine.playhead(), 5.0 * TICKS_PER_QUARTER as f64);
         engine.seek(engine.playhead() as Ticks + TICKS_PER_QUARTER);
         engine.play();
-        assert_eq!(engine.playhead(), 5_760.0);
+        assert_eq!(engine.playhead(), 6.0 * TICKS_PER_QUARTER as f64);
         engine.advance(Duration::from_secs(1));
         // One second is two quarters at 120 bpm. Whole blocks take a bit longer.
-        assert!((engine.playhead() - 7_680.0).abs() < 12.0);
+        assert!((engine.playhead() / TICKS_PER_QUARTER as f64 - 8.0).abs() < 0.0125);
     }
 
     #[test]
@@ -554,7 +554,8 @@ mod tests {
             engine.play();
             engine.advance(Duration::from_millis(100));
             // It plays on from there.
-            assert!((engine.playhead() - MAX_TIME as f64).abs() < 1_000.0);
+            let beats = (engine.playhead() - MAX_TIME as f64) / TICKS_PER_QUARTER as f64;
+            assert!(beats.abs() < 1.0);
         }
     }
 

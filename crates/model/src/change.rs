@@ -1,0 +1,327 @@
+//! One gesture of one person, as it is stored and sent.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{ChangeId, Field, ObjectId, PersonId, Value};
+
+/// A gesture: everything that it wrote, and who made it. It is the unit of undo,
+/// of the history and of sharing, and never changes once it is made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    /// Also the time stamp of everything that it wrote.
+    pub id: ChangeId,
+    pub author: Author,
+    pub kind: ChangeKind,
+    /// For the history, in plain words.
+    pub label: String,
+    /// The last change of the shared project, as the server counts them, that
+    /// the author had seen. So it is known what was done at the same time.
+    pub seen: u64,
+    pub(crate) writes: Vec<Write>,
+    /// What a newer version of Moss has appended.
+    rest: Box<[u8]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Author {
+    pub person: PersonId,
+    /// Set if an agent did it on behalf of the person.
+    pub agent: Option<Agent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agent {
+    /// Several changes for one request have the same number.
+    pub task: u64,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangeKind {
+    /// An edit that Cmd-Z undoes.
+    Edit,
+    /// Volume, pan and mute of a track. Cmd-Z leaves these and the next alone
+    /// unless asked.
+    Mixer,
+    Plugin,
+    /// With the changes that it took back.
+    Undo(Vec<ChangeId>),
+    /// With the undo that it took back.
+    Redo(ChangeId),
+    /// The project became again what it was after that change.
+    GoBack(ChangeId),
+    /// Nothing changed; "Revert to" lists these.
+    Save,
+    /// Written by the computer, not by a person: a finished render.
+    Automatic,
+    /// From a newer version.
+    Other(u8, Vec<ChangeId>),
+}
+
+/// One value of one object.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Write {
+    pub object: ObjectId,
+    pub field: Field,
+    pub value: Value,
+    /// The change that first wrote this value, if it was another one. Undo puts
+    /// an older value back, and it must still count as that older change's.
+    pub origin: Option<ChangeId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeError {
+    /// The format has changed so much that this version cannot read it.
+    TooNew,
+    Damaged,
+}
+
+impl fmt::Display for ChangeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::TooNew => {
+                "this project was edited with a newer version of Moss; update Moss to open it"
+            }
+            Self::Damaged => "a change of the project is damaged",
+        })
+    }
+}
+
+impl std::error::Error for ChangeError {}
+
+const FORMAT: u8 = 1;
+
+/// Later times are refused: the clock must be able to go on counting from them.
+const LATEST: u64 = 1 << 62;
+
+#[derive(Serialize, Deserialize)]
+struct Wire<'a> {
+    id: ChangeId,
+    person: PersonId,
+    agent: Option<Agent>,
+    kind: u8,
+    about: Vec<ChangeId>,
+    label: &'a str,
+    seen: u64,
+    #[serde(borrow)]
+    writes: Vec<WireWrite<'a>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireWrite<'a> {
+    object: ObjectId,
+    field: Field,
+    /// With its length, so that an unknown one can be skipped and kept.
+    value: &'a [u8],
+    origin: Option<ChangeId>,
+}
+
+impl ChangeKind {
+    fn to_wire(&self) -> (u8, Vec<ChangeId>) {
+        match self {
+            Self::Edit => (0, Vec::new()),
+            Self::Mixer => (1, Vec::new()),
+            Self::Plugin => (2, Vec::new()),
+            Self::Undo(changes) => (3, changes.clone()),
+            Self::Redo(change) => (4, vec![*change]),
+            Self::GoBack(change) => (5, vec![*change]),
+            Self::Save => (6, Vec::new()),
+            Self::Automatic => (7, Vec::new()),
+            Self::Other(kind, about) => (*kind, about.clone()),
+        }
+    }
+
+    fn from_wire(kind: u8, about: Vec<ChangeId>) -> Self {
+        match (kind, about.as_slice()) {
+            (0, []) => Self::Edit,
+            (1, []) => Self::Mixer,
+            (2, []) => Self::Plugin,
+            (3, _) => Self::Undo(about),
+            (4, [change]) => Self::Redo(*change),
+            (5, [change]) => Self::GoBack(*change),
+            (6, []) => Self::Save,
+            (7, []) => Self::Automatic,
+            _ => Self::Other(kind, about),
+        }
+    }
+}
+
+impl Change {
+    pub(crate) fn new(id: ChangeId, author: Author, kind: ChangeKind, label: &str) -> Self {
+        Self {
+            id,
+            author,
+            kind,
+            label: label.to_owned(),
+            seen: 0,
+            writes: Vec::new(),
+            rest: Box::default(),
+        }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let values: Vec<_> = self.writes.iter().map(|w| w.value.to_bytes()).collect();
+        let (kind, about) = self.kind.to_wire();
+        let wire = Wire {
+            id: self.id,
+            person: self.author.person,
+            agent: self.author.agent.clone(),
+            kind,
+            about,
+            label: &self.label,
+            seen: self.seen,
+            writes: (self.writes.iter().zip(&values))
+                .map(|(write, value)| WireWrite {
+                    object: write.object,
+                    field: write.field,
+                    value,
+                    origin: write.origin,
+                })
+                .collect(),
+        };
+        let mut bytes = postcard::to_extend(&wire, vec![FORMAT])
+            .expect("changes have no types that postcard lacks");
+        bytes.extend_from_slice(&self.rest);
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChangeError> {
+        let (&format, bytes) = bytes.split_first().ok_or(ChangeError::Damaged)?;
+        if format != FORMAT {
+            return Err(ChangeError::TooNew);
+        }
+        let (wire, rest) =
+            postcard::take_from_bytes::<Wire>(bytes).map_err(|_| ChangeError::Damaged)?;
+        let mut ids = [wire.id]
+            .into_iter()
+            .chain(wire.writes.iter().filter_map(|write| write.origin));
+        if ids.any(|id| id.time > LATEST) {
+            return Err(ChangeError::Damaged);
+        }
+        Ok(Self {
+            id: wire.id,
+            author: Author {
+                person: wire.person,
+                agent: wire.agent,
+            },
+            kind: ChangeKind::from_wire(wire.kind, wire.about),
+            label: wire.label.to_owned(),
+            seen: wire.seen,
+            writes: (wire.writes.into_iter())
+                .map(|write| Write {
+                    object: write.object,
+                    field: write.field,
+                    value: Value::from_bytes(write.value),
+                    origin: write.origin,
+                })
+                .collect(),
+            rest: rest.into(),
+        })
+    }
+
+    /// How many values it wrote.
+    pub fn len(&self) -> usize {
+        self.writes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.writes.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change() -> Change {
+        let id = |time: u64| ChangeId {
+            time: time << 16,
+            session: 9,
+        };
+        let author = Author {
+            person: PersonId::from_raw(4),
+            agent: Some(Agent {
+                task: 3,
+                name: "Claude".into(),
+            }),
+        };
+        let kind = ChangeKind::Undo(vec![id(1), id(2)]);
+        Change {
+            seen: 12,
+            writes: vec![
+                Write {
+                    object: ObjectId::from_raw(77 << 64 | 1),
+                    field: Field::NAME,
+                    value: "副歌".into(),
+                    origin: Some(id(1)),
+                },
+                Write {
+                    object: ObjectId::PROJECT,
+                    field: Field::BPM,
+                    value: 93.5.into(),
+                    origin: None,
+                },
+            ],
+            ..Change::new(id(3), author, kind, "Undo Rename Region")
+        }
+    }
+
+    #[test]
+    fn a_change_survives_a_round_trip() {
+        let change = change();
+        assert_eq!(Change::from_bytes(&change.to_bytes()), Ok(change));
+    }
+
+    /// The bytes of a change that this version wrote on the day the format was
+    /// made. If this fails, projects of users can no longer be read.
+    #[test]
+    fn a_change_from_the_first_day_can_be_read() {
+        let bytes: Vec<u8> = (0..FIRST_DAY.len() / 2)
+            .map(|i| u8::from_str_radix(&FIRST_DAY[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        assert_eq!(Change::from_bytes(&bytes), Ok(change()));
+        assert_eq!(change().to_bytes(), bytes, "the format has changed");
+    }
+
+    const FIRST_DAY: &str = "\
+        0180800c090004010306436c617564650302808004098080080912556e646f2052656e61\
+        6d6520526567696f6e0c024d0102080406e589afe6ad8c018080040900000a0903000000\
+        000060574000\
+        ";
+
+    #[test]
+    fn what_a_newer_version_added_is_passed_on() {
+        let mut newer = change();
+        newer.kind = ChangeKind::Other(99, vec![newer.id]);
+        newer.writes[0].field = Field(40_000);
+        newer.writes[1].value = Value::Raw(vec![250, 1, 2].into());
+        let mut bytes = newer.to_bytes();
+        bytes.extend([7, 7, 7]);
+
+        let read = Change::from_bytes(&bytes).unwrap();
+        assert_eq!(read.kind, newer.kind);
+        assert_eq!(read.writes, newer.writes);
+        assert_eq!(read.to_bytes(), bytes);
+    }
+
+    #[test]
+    fn damaged_bytes_are_an_error() {
+        let good = change().to_bytes();
+        for length in 0..good.len() {
+            assert!(Change::from_bytes(&good[..length]).is_err(), "{length}");
+        }
+        let mut newer = good.clone();
+        newer[0] = 2;
+        assert_eq!(Change::from_bytes(&newer), Err(ChangeError::TooNew));
+
+        // A clock at the end of time would stop all others.
+        let mut late = change();
+        late.id.time = u64::MAX;
+        assert_eq!(
+            Change::from_bytes(&late.to_bytes()),
+            Err(ChangeError::Damaged)
+        );
+    }
+}

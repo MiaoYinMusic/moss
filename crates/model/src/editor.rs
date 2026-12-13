@@ -1,0 +1,599 @@
+//! The only way to change a project.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::io;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::change::Write;
+use crate::folder::{FolderError, Logged, ProjectFolder};
+use crate::history::{History, Step};
+use crate::id::random_session;
+use crate::table::Entry;
+use crate::value::Birth;
+use crate::{
+    Agent, Author, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field, ObjectId, Person,
+    PersonId, Project, SlotId, SourceId, TrackId, Value,
+};
+
+/// An open project: what it contains, its history, and all the edits.
+///
+/// Every edit is one gesture, and one [`Change`]. When the function returns, the
+/// change is on disk, if the project has a folder, and [`Editor::project`] shows
+/// it. If it fails, nothing has changed. An edit that sets what is there already
+/// leaves no trace.
+pub struct Editor {
+    pub(crate) me: PersonId,
+    agent: Option<Agent>,
+    session: u64,
+    next_number: u64,
+    clock: Clock,
+    pub(crate) document: Document,
+    pub(crate) project: Project,
+    pub(crate) history: History,
+    folder: Option<ProjectFolder>,
+    /// The change that is being made.
+    draft: Option<Draft>,
+    dirty: Dirty,
+    outgoing: Vec<Change>,
+    seen: u64,
+}
+
+struct Draft {
+    change: Change,
+    /// What each write replaced.
+    before: Vec<Option<Entry>>,
+    /// Objects that the project does not show yet as they are.
+    stale: Vec<ObjectId>,
+    dirty: Dirty,
+}
+
+/// Gives times for changes that are never smaller than one that was seen.
+///
+/// So a change always wins over what its author knew, even if the clock of
+/// somebody else is wrong.
+#[derive(Clone, Debug)]
+pub struct Clock {
+    last: u64,
+    /// Server time minus the time of this computer.
+    correction_ms: i64,
+    /// For tests and synthetic projects.
+    fixed_ms: Option<u64>,
+}
+
+impl Clock {
+    pub fn system() -> Self {
+        Self {
+            last: 0,
+            correction_ms: 0,
+            fixed_ms: None,
+        }
+    }
+
+    /// A clock that stands still, for tests. Changes still get different times.
+    pub fn fixed(unix_ms: u64) -> Self {
+        Self {
+            fixed_ms: Some(unix_ms),
+            ..Self::system()
+        }
+    }
+
+    fn next(&mut self) -> u64 {
+        let since_1970 = || SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = self.fixed_ms.unwrap_or_else(|| {
+            // A computer whose clock is before 1970 counts from what it has seen.
+            since_1970().map_or(0, |time| time.as_millis() as u64)
+        });
+        let now = now.saturating_add_signed(self.correction_ms);
+        // The lower 16 bits count changes within a millisecond. They may overflow
+        // into the milliseconds, which does no harm.
+        self.last = (now.min(1 << 45) << 16).max(self.last + 1);
+        self.last
+    }
+
+    fn see(&mut self, time: u64) {
+        self.last = self.last.max(time);
+    }
+}
+
+#[derive(Debug)]
+pub enum EditError {
+    NoSuchTrack(TrackId),
+    NoSuchClip(ClipId),
+    NoSuchSlot(SlotId),
+    NoSuchSource(SourceId),
+    /// Only its owner may change it.
+    Locked {
+        owner: PersonId,
+        owner_name: String,
+        /// What belongs to them.
+        what: String,
+        /// What one can do instead.
+        advice: &'static str,
+    },
+    /// Notes on an audio track, an instrument on it, or audio on an instrument
+    /// track.
+    WrongKind(&'static str),
+    /// A position or length that a project cannot have.
+    OutOfRange(&'static str),
+    /// It cannot be done, with the reason and what to do instead.
+    Impossible(&'static str),
+    NothingToUndo,
+    NothingToRedo,
+    /// Somebody else has built on what would be undone or done again.
+    UndoBlocked {
+        /// Such as "Undo Move Region".
+        label: String,
+        who: String,
+        what: String,
+    },
+    /// The change could not be saved, and was not made.
+    Disk(io::Error),
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSuchTrack(_) => f.write_str("this track has been deleted"),
+            Self::NoSuchClip(_) => f.write_str("this region has been deleted"),
+            Self::NoSuchSlot(_) => f.write_str("this plug-in has been removed"),
+            Self::NoSuchSource(_) => f.write_str("the contents of this region are missing"),
+            Self::Locked {
+                owner_name,
+                what,
+                advice,
+                ..
+            } => write!(f, "{what} belongs to {owner_name}; {advice}"),
+            Self::WrongKind(text) | Self::OutOfRange(text) | Self::Impossible(text) => {
+                f.write_str(text)
+            }
+            Self::NothingToUndo => f.write_str("there is nothing to undo"),
+            Self::NothingToRedo => f.write_str("there is nothing to redo"),
+            Self::UndoBlocked { label, who, what } => {
+                write!(f, "“{label}” is not possible: {who} {what}")
+            }
+            Self::Disk(error) => write!(
+                f,
+                "the change could not be saved and was not made: {error}. \
+                 Check that the disk is connected and has free space"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EditError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Disk(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl Editor {
+    /// A new project that is not saved anywhere. `me` is who edits.
+    pub fn in_memory(me: Person) -> Self {
+        Self::with_session(me, random_session(), Clock::system())
+    }
+
+    /// Like [`Self::in_memory`], but the same calls give the same ids and times.
+    /// For tests and synthetic projects. Two editors of one project must have
+    /// different sessions.
+    pub fn with_session(me: Person, session: u64, clock: Clock) -> Self {
+        let mut editor = Self::empty(me.id, session, clock);
+        editor
+            .introduce(&me)
+            .expect("only a folder can make an edit of a name fail");
+        editor
+    }
+
+    fn empty(me: PersonId, session: u64, clock: Clock) -> Self {
+        Self {
+            me,
+            agent: None,
+            session,
+            next_number: 0,
+            clock,
+            document: Document::default(),
+            project: Project::default(),
+            history: History::default(),
+            folder: None,
+            draft: None,
+            dirty: Dirty::default(),
+            outgoing: Vec::new(),
+            seen: 0,
+        }
+    }
+
+    /// A new project in a new folder; `path` should end in `.moss`.
+    pub fn create(path: &Path, me: Person) -> Result<Self, FolderError> {
+        let folder = ProjectFolder::create(path, me.id)?;
+        let mut editor = Self::empty(me.id, random_session(), Clock::system());
+        editor.folder = Some(folder);
+        editor.introduce(&me).map_err(FolderError::from_edit)?;
+        Ok(editor)
+    }
+
+    /// Opens a project, and locks it until the editor is dropped.
+    ///
+    /// `me` is used if the folder does not say who works here, as when it came
+    /// from another computer. Ask [`Self::me`] afterwards. The second value says
+    /// what had to be repaired.
+    pub fn open(path: &Path, me: Person) -> Result<(Self, Option<String>), FolderError> {
+        let (folder, opened) = ProjectFolder::open(path, me.id)?;
+        let person = folder.local().person;
+        let mut editor = Self::empty(person, random_session(), Clock::system());
+        for logged in opened.log {
+            match logged {
+                Logged::Change(change) => editor.load(change),
+                Logged::Number(id, number) => editor.number(id, number),
+            }
+        }
+        editor.project = Project::of(&editor.document);
+        editor.folder = Some(folder);
+        if editor.project.person(person).is_none() {
+            let me = Person { id: person, ..me };
+            editor.introduce(&me).map_err(FolderError::from_edit)?;
+        }
+        Ok((editor, opened.repaired))
+    }
+
+    /// Adds a change from the log. The project does not show it yet.
+    fn load(&mut self, change: Change) {
+        if !self.history.contains(change.id) {
+            self.merge(change, &mut Vec::new());
+        }
+    }
+
+    /// The project as it is now. Take it again after an edit; the reference does
+    /// not live that long.
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    pub fn me(&self) -> PersonId {
+        self.me
+    }
+
+    pub fn folder(&self) -> Option<&ProjectFolder> {
+        self.folder.as_ref()
+    }
+
+    pub fn folder_mut(&mut self) -> Option<&mut ProjectFolder> {
+        self.folder.as_mut()
+    }
+
+    /// What may have changed since the last call, by any edit, undo or
+    /// [`Self::receive`].
+    pub fn take_dirty(&mut self) -> Dirty {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// Server time minus the time of this computer. Changes are dated with it.
+    pub fn set_clock_correction(&mut self, milliseconds: i64) {
+        self.clock.correction_ms = milliseconds;
+    }
+
+    /// Makes the following edits on behalf of `agent`, until it is called with
+    /// `None`. Cmd-Z of the person leaves them alone.
+    pub fn set_agent(&mut self, agent: Option<Agent>) {
+        self.agent = agent;
+    }
+
+    /// Tells the others the name and the colour of somebody who works here.
+    pub fn introduce(&mut self, person: &Person) -> Result<(), EditError> {
+        self.edit(ChangeKind::Automatic, "Introduce", |editor| {
+            editor.put(person.id, Field::BIRTH, Birth::Person);
+            editor.put(person.id, Field::NAME, person.name.as_str());
+            editor.put(person.id, Field::COLOUR, person.colour.map(i64::from));
+            Ok(())
+        })
+    }
+
+    /// Several edits as one gesture: one step in the history, all or nothing.
+    /// Inside, every edit sees the ones before it.
+    pub fn group<R>(
+        &mut self,
+        label: &str,
+        edits: impl FnOnce(&mut Self) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        self.edit(ChangeKind::Edit, label, edits)
+    }
+
+    /// Marks the state in the history, as Cmd-S does. Everything is on disk
+    /// already; this also waits until the disk has really written it.
+    pub fn save(&mut self) -> Result<(), EditError> {
+        self.edit(ChangeKind::Save, "Save", |_| Ok(()))?;
+        match &mut self.folder {
+            Some(folder) => folder.flush().map_err(EditError::Disk),
+            None => Ok(()),
+        }
+    }
+
+    /// Goes on in a new folder, with the whole history and all files. The old
+    /// one stays as it is. The copy is not shared with anybody.
+    pub fn save_as(&mut self, path: &Path) -> Result<(), FolderError> {
+        let changes = self.history.steps.iter().map(|step| &step.change);
+        let folder = match &self.folder {
+            Some(folder) => folder.copy_to(path, changes)?,
+            None => ProjectFolder::create(path, self.me)?.with_changes(changes)?,
+        };
+        self.folder = Some(folder);
+        self.outgoing.clear();
+        for step in &mut self.history.steps {
+            step.number = None;
+        }
+        self.seen = 0;
+        Ok(())
+    }
+
+    // ---- sharing ---------------------------------------------------------
+
+    /// Changes that were made here since the last call, to be sent.
+    pub fn take_outgoing(&mut self) -> Vec<Change> {
+        std::mem::take(&mut self.outgoing)
+    }
+
+    /// Changes without a number from the server, in the order in which they were
+    /// made. Send these when a connection is there for the first time; they
+    /// include those of [`Self::take_outgoing`].
+    pub fn unsent(&self) -> impl Iterator<Item = &Change> {
+        let unsent = self.history.steps.iter().filter(|s| s.number.is_none());
+        unsent.map(|step| &step.change)
+    }
+
+    /// The number of the last change that the server has sent or acknowledged.
+    pub fn seen(&self) -> u64 {
+        self.seen
+    }
+
+    /// Adds changes of others, with the numbers that the server gave them. Those
+    /// that are known already, such as one's own, only get their number.
+    ///
+    /// After an error, what came before it in the list has been added. Connect
+    /// again with [`Self::seen`] to get the rest once more.
+    pub fn receive(
+        &mut self,
+        changes: impl IntoIterator<Item = (u64, Change)>,
+    ) -> Result<(), EditError> {
+        assert!(self.draft.is_none(), "received a change within an edit");
+        let mut touched = Vec::new();
+        let mut result = Ok(());
+        for (number, change) in changes {
+            let id = change.id;
+            let is_new = !self.history.contains(id);
+            if let Some(folder) = &mut self.folder {
+                let written = match is_new {
+                    true => folder.append(&change),
+                    false => Ok(()),
+                };
+                if let Err(error) = written.and_then(|()| folder.append_number(id, number)) {
+                    result = Err(EditError::Disk(error));
+                    break;
+                }
+            }
+            if is_new {
+                self.merge(change, &mut touched);
+            }
+            self.number(id, number);
+        }
+        if !touched.is_empty() {
+            let dirty = self.project.refresh(&self.document, touched);
+            self.dirty.add(dirty);
+        }
+        result
+    }
+
+    /// The server has stored a change that was made here.
+    pub fn acknowledged(&mut self, id: ChangeId, number: u64) -> Result<(), EditError> {
+        if let Some(folder) = &mut self.folder {
+            folder.append_number(id, number).map_err(EditError::Disk)?;
+        }
+        self.number(id, number);
+        Ok(())
+    }
+
+    fn number(&mut self, id: ChangeId, number: u64) {
+        self.history.set_number(id, number);
+        self.seen = self.seen.max(number);
+    }
+
+    /// Adds a change that exists already, without showing it yet.
+    fn merge(&mut self, change: Change, touched: &mut Vec<ObjectId>) {
+        self.clock.see(change.id.time);
+        let is_mine = change.author.person == self.me;
+        let mut before = Vec::new();
+        for write in &change.writes {
+            if is_mine {
+                let entry = self.document.entry(write.object, write.field);
+                before.push(entry.cloned());
+            }
+            let entry = Entry {
+                value: write.value.clone(),
+                stamp: change.id,
+                origin: write.origin.unwrap_or(change.id),
+            };
+            if self.document.write(write.object, write.field, entry) {
+                touched.push(write.object);
+            }
+        }
+        self.history.push(Step::new(change, before), self.me);
+    }
+
+    // ---- making a change -------------------------------------------------
+
+    pub(crate) fn edit<R>(
+        &mut self,
+        kind: ChangeKind,
+        label: &str,
+        edit: impl FnOnce(&mut Self) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        let is_whole = self.draft.is_none();
+        if is_whole {
+            let id = ChangeId {
+                time: self.clock.next(),
+                session: self.session,
+            };
+            let author = Author {
+                person: self.me,
+                agent: self.agent.clone(),
+            };
+            self.draft = Some(Draft {
+                change: Change::new(id, author, kind, label),
+                before: Vec::new(),
+                stale: Vec::new(),
+                dirty: Dirty::default(),
+            });
+        }
+        let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
+        let result = edit(self);
+        if result.is_err() {
+            self.withdraw(start);
+            if is_whole {
+                self.draft = None;
+            }
+            return result;
+        }
+        self.settle();
+        if is_whole {
+            self.finish()?;
+        }
+        result
+    }
+
+    /// Writes a value as part of the edit that is being made.
+    pub(crate) fn put(
+        &mut self,
+        object: impl Into<ObjectId>,
+        field: Field,
+        value: impl Into<Value>,
+    ) {
+        let (object, value) = (object.into(), value.into());
+        if *self.document.value(object, field) != value {
+            self.put_from(object, field, value, None);
+        }
+    }
+
+    /// Writes a value that `origin` wrote first.
+    pub(crate) fn put_from(
+        &mut self,
+        object: ObjectId,
+        field: Field,
+        value: Value,
+        origin: Option<ChangeId>,
+    ) {
+        let draft = self.draft.as_mut().expect("only edits write");
+        let before = self.document.entry(object, field).cloned();
+        let entry = Entry {
+            value: value.clone(),
+            stamp: draft.change.id,
+            origin: origin.unwrap_or(draft.change.id),
+        };
+        let won = self.document.write(object, field, entry);
+        debug_assert!(won, "the clock is never behind what was seen");
+        draft.before.push(before);
+        draft.stale.push(object);
+        draft.change.writes.push(Write {
+            object,
+            field,
+            value,
+            origin,
+        });
+    }
+
+    pub(crate) fn label_of_draft(&self) -> &str {
+        let draft = self.draft.as_ref();
+        draft.map_or("", |draft| &draft.change.label)
+    }
+
+    pub(crate) fn new_id(&mut self) -> ObjectId {
+        self.next_number += 1;
+        ObjectId {
+            session: self.session,
+            number: self.next_number,
+        }
+    }
+
+    /// Lets the project show what has been written so far.
+    pub(crate) fn settle(&mut self) {
+        let Some(draft) = &mut self.draft else { return };
+        if !draft.stale.is_empty() {
+            let stale = std::mem::take(&mut draft.stale);
+            draft.dirty.add(self.project.refresh(&self.document, stale));
+        }
+    }
+
+    /// Takes back what was written after the first `start` writes.
+    fn withdraw(&mut self, start: usize) {
+        let Some(draft) = &mut self.draft else { return };
+        if draft.before.len() == start {
+            return;
+        }
+        let writes = draft.change.writes.drain(start..);
+        let undone: Vec<_> = writes.zip(draft.before.drain(start..)).collect();
+        for (write, before) in undone.into_iter().rev() {
+            self.document.restore(write.object, write.field, before);
+        }
+        draft.stale.clear();
+        // Objects may be gone without a trace, which nothing else ever does. It
+        // is rare, so the project is simply computed again.
+        self.project = Project::of(&self.document);
+    }
+
+    fn finish(&mut self) -> Result<(), EditError> {
+        let Some(mut draft) = self.draft.take() else {
+            return Ok(());
+        };
+        // One write per value, with what was there before all of them.
+        let mut places: HashMap<(ObjectId, Field), usize> = HashMap::new();
+        let mut writes: Vec<(Write, Option<Entry>)> = Vec::new();
+        for (write, before) in draft.change.writes.drain(..).zip(draft.before) {
+            match places.get(&(write.object, write.field)) {
+                Some(&place) => writes[place].0 = write,
+                None => {
+                    places.insert((write.object, write.field), writes.len());
+                    writes.push((write, before));
+                }
+            }
+        }
+        writes.retain(|(write, before)| {
+            let is_new = match before {
+                Some(before) => {
+                    let origin = write.origin.unwrap_or(before.origin);
+                    (&before.value, before.origin) != (&write.value, origin)
+                }
+                None => write.value != Value::Unset,
+            };
+            if !is_new {
+                (self.document).restore(write.object, write.field, before.clone());
+            }
+            is_new
+        });
+        if writes.is_empty() && draft.change.kind != ChangeKind::Save {
+            return Ok(());
+        }
+        let (writes, before): (Vec<_>, Vec<_>) = writes.into_iter().unzip();
+        let mut change = draft.change;
+        change.writes = writes;
+        change.seen = self.seen;
+
+        if let Some(folder) = &mut self.folder
+            && let Err(error) = folder.append(&change)
+        {
+            for (write, before) in change.writes.iter().zip(before) {
+                self.document.restore(write.object, write.field, before);
+            }
+            self.project = Project::of(&self.document);
+            return Err(EditError::Disk(error));
+        }
+        self.dirty.add(draft.dirty);
+        self.outgoing.push(change.clone());
+        self.history.push(Step::new(change, before), self.me);
+        Ok(())
+    }
+}

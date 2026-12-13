@@ -568,7 +568,9 @@ mod tests {
 
     const RATE: f64 = 48_000.0;
     const BEAT: Ticks = TICKS_PER_QUARTER;
-    /// At 125 bpm, so every tick is a whole number of frames.
+    /// A bar of 7/8.
+    const BAR: Ticks = 7 * BEAT / 2;
+    /// At 125 bpm, so every second tick is a whole number of frames.
     const FRAMES_PER_BEAT: usize = 23_040;
 
     /// Records the absolute frame of every event it receives.
@@ -727,12 +729,13 @@ mod tests {
     #[test]
     fn loop_repeats_without_losing_or_doubling_notes() {
         // The loop ends between callback boundaries.
-        let loop_end = BEAT + 7;
+        let loop_end = BEAT + 112;
         let mut rig = Rig::new(&[(0, 100, 60), (BEAT, 2 * BEAT, 62)]);
         rig.send(Message::Loop(Some((0, loop_end))));
         rig.send(Message::Play);
         let laps = 10;
-        let frames = (laps as f64 * loop_end as f64 * 24.0) as usize - 500;
+        let lap_frames = loop_end * FRAMES_PER_BEAT as i64 / BEAT;
+        let frames = laps * lap_frames as usize - 500;
         rig.run(frames, 333);
 
         let log = rig.take_log();
@@ -743,7 +746,6 @@ mod tests {
             .iter()
             .filter_map(|&(frame, key, on)| (key == 62 && !on).then_some(frame))
             .collect();
-        let lap_frames = loop_end * FRAMES_PER_BEAT as i64 / BEAT;
         assert_eq!(
             releases,
             (1..laps as i64)
@@ -904,8 +906,8 @@ mod tests {
         ] {
             let mut rig = metronome_rig(rate, bpm, (7, 8));
             // Bars 2 and 3.
-            rig.send(Message::Loop(Some((3_360, 3 * 3_360))));
-            rig.send(Message::Seek(3_360));
+            rig.send(Message::Loop(Some((BAR, 3 * BAR))));
+            rig.send(Message::Seek(BAR));
             let frames = (600.0 * rate) as usize;
             let heard = clicks(&rig.run(frames, callback));
             // An eighth is half a quarter note. A click belongs to the frame
@@ -983,7 +985,7 @@ mod tests {
             rig.send(Message::Schedule(project));
             rig.run(1, 1);
             let _ = rig.garbage.pop();
-            rig.send(Message::Loop(Some((start, start + 2 * 3_360))));
+            rig.send(Message::Loop(Some((start, start + 2 * BAR))));
             rig.send(Message::Seek(start));
             rig.send(Message::Insert(
                 Slot::Effect,
@@ -1028,7 +1030,7 @@ mod tests {
 
     #[test]
     fn overlapping_strikes_release_the_key_before_retriggering_it() {
-        let mut rig = Rig::new(&[(0, 30, 64), (10, 40, 64)]);
+        let mut rig = Rig::new(&[(0, 480, 64), (160, 640, 64)]);
         rig.send(Message::Play);
         rig.run(1_024, 512);
         assert_eq!(

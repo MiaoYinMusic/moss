@@ -15,7 +15,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollEvent,
     SharedString, Style, TextAlign, TextRun, Window, fill, font, point, px, relative, size,
 };
-use moss_model::{Clip, ClipContent, Note, Ticks, TrackKind};
+use moss_model::{Clip, Note, Project, Ticks, TrackKind};
 
 use crate::grid::{Line, bars_between};
 use crate::peaks::PeakPyramid;
@@ -296,20 +296,17 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     for clip in project.clips().filter(|clip| Some(clip.id) != dragged) {
         if let Some(row) = row_of(clip) {
             let selected = timeline.selected == Some(clip.id);
-            paint_clip(timeline, clip, row, selected, painter);
+            paint_clip(timeline, project, clip, row, selected, painter);
         }
     }
     // The dragged clip is drawn last, on top, where it would land.
     if let Some(drag) = drag
         && let Some(clip) = project.clip(drag.clip)
     {
-        let moved = Clip {
-            track: drag.track,
-            start: drag.start,
-            ..clip.clone()
-        };
+        let mut moved = clip.clone();
+        (moved.track, moved.start) = (drag.track, drag.start);
         if let Some(row) = row_of(&moved) {
-            paint_clip(timeline, &moved, row, true, painter);
+            paint_clip(timeline, project, &moved, row, true, painter);
         }
     }
 
@@ -340,7 +337,14 @@ fn lane_bounds(row: usize, viewport: &Viewport, lanes: Bounds<Pixels>) -> Bounds
     )
 }
 
-fn paint_clip(timeline: &Timeline, clip: &Clip, row: usize, selected: bool, painter: &mut Painter) {
+fn paint_clip(
+    timeline: &Timeline,
+    project: &Project,
+    clip: &Clip,
+    row: usize,
+    selected: bool,
+    painter: &mut Painter,
+) {
     let (viewport, lanes) = (&timeline.viewport, timeline.areas.lanes);
     let lane = lane_bounds(row, viewport, lanes);
     let bounds = Bounds::from_corners(
@@ -371,14 +375,22 @@ fn paint_clip(timeline: &Timeline, clip: &Clip, row: usize, selected: bool, pain
     };
     painter.rect(title.intersect(&lanes), title_color);
 
-    match &clip.content {
-        ClipContent::Tone { .. } => {
+    match clip.kind {
+        TrackKind::Audio => {
             if let Some(peaks) = timeline.peaks.get(&clip.id) {
                 paint_waveform(peaks, clip, body, viewport, lanes, colors, painter);
             }
         }
-        ClipContent::Notes(notes) => {
-            paint_notes(notes, clip, body, viewport, lanes, colors, painter);
+        TrackKind::Instrument => {
+            paint_notes(
+                &project.notes(clip.source),
+                clip,
+                body,
+                viewport,
+                lanes,
+                colors,
+                painter,
+            );
         }
     }
 
@@ -391,9 +403,9 @@ fn paint_clip(timeline: &Timeline, clip: &Clip, row: usize, selected: bool, pain
     );
     if visible.size.width > px(MIN_LABEL_WIDTH) {
         let left = visible.left() + px(4.0);
-        let name = match clip.content {
-            ClipContent::Notes(_) => "MIDI",
-            ClipContent::Tone { .. } => "Audio",
+        let name = match clip.kind {
+            TrackKind::Instrument => "MIDI",
+            TrackKind::Audio => "Audio",
         };
         painter.label(
             format!("{name} {}", clip.id.raw() & 0xfff),
@@ -468,9 +480,15 @@ fn paint_notes(
     let rows = f32::from(highest - lowest + 1);
     let row_height = (body.size.height - px(6.0)) / rows;
     for note in notes {
-        let start = (clip.start + note.start) as f64;
-        let left = lanes.left() + px(viewport.x_of(start));
-        let right = lanes.left() + px(viewport.x_of(start + note.length as f64));
+        // What lies outside the clip is not played.
+        let start = note.start.max(clip.source_start);
+        let end = note.end().min(clip.source_end);
+        if start >= end {
+            continue;
+        }
+        let x_of = |tick| px(viewport.x_of(clip.to_timeline(tick) as f64));
+        let left = lanes.left() + x_of(start);
+        let right = lanes.left() + x_of(end);
         let top = body.top() + px(3.0) + row_height * f32::from(highest - note.key);
         let bounds = Bounds::from_corners(
             point(left, top),

@@ -1,8 +1,6 @@
 //! The audio thread's read-only view of a project.
 
-use std::collections::HashMap;
-
-use moss_model::{Bars, Bpm, ClipContent, Project, Ticks, TrackKind};
+use moss_model::{Bars, Bpm, Project, Ticks, TrackKind};
 
 /// An immutable snapshot, compiled on the main thread after every edit and
 /// swapped in whole, so the audio thread never sees a half-applied change.
@@ -40,42 +38,26 @@ const TONE_HZ: [f64; 8] = [110.0, 130.81, 146.83, 164.81, 196.0, 220.0, 261.63, 
 impl Schedule {
     pub fn compile(project: &Project) -> Self {
         let mut tones = Vec::new();
-        let mut tone_index = HashMap::new();
+        let mut notes = Vec::new();
         for track in project.tracks_in_order() {
             if track.kind == TrackKind::Audio {
-                tone_index.insert(track.id, tones.len());
+                let spans = project.audio_spans(track.id);
                 tones.push(ToneTrack {
                     hz: TONE_HZ[tones.len() % TONE_HZ.len()],
-                    clips: Vec::new(),
+                    clips: spans.iter().map(|span| (span.start, span.end)).collect(),
                 });
+                continue;
             }
-        }
-
-        let mut notes = Vec::new();
-        for clip in project.clips() {
-            match &clip.content {
-                ClipContent::Notes(clip_notes) => {
-                    notes.extend(clip_notes.iter().filter_map(|note| {
-                        // Notes are cut at the clip's edges.
-                        let start = clip.start + note.start.max(0);
-                        let end = (clip.start + note.start + note.length).min(clip.end());
-                        (start < end && note.key < 128).then_some(ScheduledNote {
-                            start,
-                            end,
-                            key: note.key,
-                            velocity: f32::from(note.velocity.min(127)) / 127.0,
-                        })
-                    }));
-                }
-                ClipContent::Tone { .. } => {
-                    if let Some(&i) = tone_index.get(&clip.track) {
-                        tones[i].clips.push((clip.start, clip.end()));
-                    }
-                }
-            }
+            let performance = project.performance(track.id);
+            notes.extend(performance.notes.iter().map(|note| ScheduledNote {
+                start: note.start,
+                end: note.end,
+                key: note.key,
+                velocity: f32::from(note.velocity) / 127.0,
+            }));
         }
         notes.sort_by_key(|n| (n.start, n.key));
-        // A key can only be struck once at a time. Overlapping clips may ask for
+        // A key can only be struck once at a time. Several tracks may ask for
         // more, and the extra note-on would never be released.
         notes.dedup_by(|next, kept| {
             let same = (next.start, next.key) == (kept.start, kept.key);
@@ -85,9 +67,6 @@ impl Schedule {
             }
             same
         });
-        for track in &mut tones {
-            track.clips.sort_unstable();
-        }
         Self {
             bpm: project.bpm(),
             bars: project.bars().clone(),
@@ -99,39 +78,34 @@ impl Schedule {
 
 #[cfg(test)]
 mod tests {
-    use moss_model::{Clip, ClipId, Command, Note, Track, TrackId};
+    use moss_model::{Editor, NewNote, Person, PersonId};
 
     use super::*;
 
-    const TRACK: TrackId = TrackId::from_raw(1);
-
-    /// Schedules clips that all span 1000..1500, with notes given as
-    /// `(start, length, velocity)`.
+    /// Schedules one track for each list of notes, with a clip that spans
+    /// 1000..1500 and notes given as `(start, length, velocity)`.
     fn compile_notes(clips: &[&[(Ticks, Ticks, u8)]]) -> Vec<ScheduledNote> {
-        let mut project = Project::default();
-        let mut commands = vec![Command::AddTrack(Track {
-            id: TRACK,
-            name: "synth".into(),
-            kind: TrackKind::Instrument,
-            order: 0,
-        })];
-        commands.extend(clips.iter().zip(2..).map(|(notes, id)| {
-            let notes = notes.iter().map(|&(start, length, velocity)| Note {
-                start,
-                length,
-                key: 60,
-                velocity,
-            });
-            Command::AddClip(Clip {
-                id: ClipId::from_raw(id),
-                track: TRACK,
-                start: 1_000,
-                length: 500,
-                content: ClipContent::Notes(notes.collect()),
-            })
-        }));
-        project.apply(Command::Batch(commands)).unwrap();
-        Schedule::compile(&project).notes
+        let mut editor = Editor::in_memory(Person {
+            id: PersonId::from_raw(1),
+            name: "Anna".into(),
+            colour: None,
+        });
+        for notes in clips {
+            let track = editor.add_track(TrackKind::Instrument, "", None).unwrap();
+            let clip = editor.add_midi_clip(track, 1_000, 500, "").unwrap();
+            let clip = editor.project().clip(clip).unwrap().clone();
+            let notes: Vec<_> = (notes.iter())
+                .map(|&(start, length, velocity)| NewNote {
+                    start: clip.source_start + start,
+                    length,
+                    key: 60,
+                    velocity,
+                })
+                .collect();
+            editor.add_notes(clip.source, &notes).unwrap();
+            editor.trim_right(&[(clip.id, 1_500)]).unwrap();
+        }
+        Schedule::compile(editor.project()).notes
     }
 
     fn spans(notes: &[ScheduledNote]) -> Vec<(Ticks, Ticks)> {
@@ -158,7 +132,7 @@ mod tests {
         ]);
         assert_eq!(
             spans(&notes),
-            [(1_000, 1_300), (1_200, 1_250), (1_210, 1_260)]
+            [(1_000, 1_210), (1_200, 1_250), (1_210, 1_260)]
         );
         assert_eq!(notes[0].velocity, 1.0);
     }

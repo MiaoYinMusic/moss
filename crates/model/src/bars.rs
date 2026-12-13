@@ -54,6 +54,12 @@ impl Bars {
         self.sections.iter().map(|s| (s.start, s.signature))
     }
 
+    /// The signature that starts exactly at `start`.
+    pub fn signature_at(&self, start: Ticks) -> Option<TimeSignature> {
+        let found = self.sections.binary_search_by_key(&start, |s| s.start);
+        found.ok().map(|i| self.sections[i].signature)
+    }
+
     /// The bar around `tick`, which also begins there if `tick` is a bar line.
     /// Times before zero belong to the first bar.
     pub fn at(&self, tick: Ticks) -> Bar {
@@ -107,7 +113,7 @@ impl Bars {
     /// Adds, changes or removes the signature that starts at `start`. Returns
     /// what was there before.
     ///
-    /// To change a project, use [`Command::SetSignature`](crate::Command).
+    /// To change a project, use [`Editor::set_signature`](crate::Editor::set_signature).
     ///
     /// # Panics
     ///
@@ -143,8 +149,11 @@ impl Bars {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE};
 
-    const BAR: Ticks = 3_840;
+    const BAR: Ticks = TICKS_PER_WHOLE;
+    /// As long as the ticks that people see.
+    const T: Ticks = TICKS_PER_SHOWN_TICK;
 
     fn signature(beats: u8, unit: u8) -> TimeSignature {
         TimeSignature::new(beats, unit).unwrap()
@@ -168,16 +177,16 @@ mod tests {
 
     #[test]
     fn a_signature_changes_the_bars_after_it() {
-        let bars = bars(&[(2 * BAR, 7, 8), (2 * BAR + 2 * 3_360, 3, 4)]);
+        let bars = bars(&[(2 * BAR, 7, 8), (2 * BAR + 2 * 3_360 * T, 3, 4)]);
         assert_eq!(
             layout(&bars, 6),
             [
                 (0, BAR),
                 (BAR, BAR),
-                (2 * BAR, 3_360),
-                (2 * BAR + 3_360, 3_360),
-                (2 * BAR + 6_720, 2_880),
-                (2 * BAR + 6_720 + 2_880, 2_880),
+                (2 * BAR, 3_360 * T),
+                (2 * BAR + 3_360 * T, 3_360 * T),
+                (2 * BAR + 6_720 * T, 2_880 * T),
+                (2 * BAR + 6_720 * T + 2_880 * T, 2_880 * T),
             ]
         );
     }
@@ -189,9 +198,9 @@ mod tests {
         assert_eq!(
             layout(&bars, 4),
             [
-                (0, 3_360),
-                (3_360, 3_360),
-                (6_720, 2 * BAR - 6_720),
+                (0, 3_360 * T),
+                (3_360 * T, 3_360 * T),
+                (6_720 * T, 2 * BAR - 6_720 * T),
                 (2 * BAR, BAR),
             ]
         );
@@ -200,7 +209,7 @@ mod tests {
     #[test]
     fn looking_up_by_time_and_by_index_agree() {
         let bars = bars(&[(0, 7, 8), (2 * BAR, 4, 4), (5 * BAR, 5, 16)]);
-        for tick in (0..8 * BAR).step_by(60) {
+        for tick in (0..8 * BAR).step_by(960) {
             let bar = bars.at(tick);
             assert!(bar.start <= tick && tick < bar.end, "{tick}: {bar:?}");
             assert_eq!(bars.get(bar.index), bar);
@@ -211,7 +220,7 @@ mod tests {
 
     #[test]
     fn beats_follow_the_unit_and_start_again_at_every_bar() {
-        let bars = bars(&[(0, 3, 8), (1_800, 2, 4)]);
+        let bars = bars(&[(0, 3, 8), (1_800 * T, 2, 4)]);
         let mut beats = Vec::new();
         let mut from = 0.0;
         while beats.len() < 8 {
@@ -223,17 +232,17 @@ mod tests {
             beats,
             [
                 (0, true),
-                (480, false),
-                (960, false),
-                (1_440, true),
-                (1_800, true),
-                (2_760, false),
-                (3_720, true),
-                (4_680, false),
+                (480 * T, false),
+                (960 * T, false),
+                (1_440 * T, true),
+                (1_800 * T, true),
+                (2_760 * T, false),
+                (3_720 * T, true),
+                (4_680 * T, false),
             ]
         );
-        assert_eq!(bars.next_beat(480.0).start, 480);
-        assert_eq!(bars.next_beat(480.001).start, 960);
+        assert_eq!(bars.next_beat((480 * T) as f64).start, 480 * T);
+        assert_eq!(bars.next_beat((480 * T) as f64 + 0.001).start, 960 * T);
     }
 
     #[test]

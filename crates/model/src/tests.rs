@@ -1,0 +1,152 @@
+//! What people do with projects, alone and together.
+
+mod editing;
+mod folder;
+mod playing;
+mod random;
+mod together;
+mod undo;
+mod versions;
+
+use crate::{
+    Change, ClipId, Clock, Device, Editor, FileHash, NewNote, NewRecording, Person, PersonId,
+    Plugin, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind,
+};
+
+const BAR: Ticks = TICKS_PER_WHOLE;
+const BEAT: Ticks = TICKS_PER_QUARTER;
+const NAMES: [&str; 4] = ["Anna", "Ben", "Carla", "Dan"];
+
+fn person(index: usize) -> Person {
+    Person {
+        id: PersonId::from_raw(0xA0 + index as u128),
+        name: NAMES[index].to_owned(),
+        colour: Some(index as u32),
+    }
+}
+
+fn editor(index: usize) -> Editor {
+    Editor::with_session(person(index), 100 + index as u64, Clock::fixed(1_000_000))
+}
+
+fn plugin(name: &str, is_instrument: bool) -> Device {
+    let mut class_id = [0; 16];
+    class_id[..name.len()].copy_from_slice(name.as_bytes());
+    Device::Vst3(Plugin {
+        class_id,
+        name: name.to_owned(),
+        vendor: "Vendor".to_owned(),
+        version: "1.0".to_owned(),
+        is_instrument,
+    })
+}
+
+fn note(start: Ticks, length: Ticks, key: u8) -> NewNote {
+    NewNote {
+        start,
+        length,
+        key,
+        velocity: 100,
+    }
+}
+
+fn hash(n: u8) -> FileHash {
+    FileHash([n; 32])
+}
+
+/// Two bars, recorded at the tempo of the project.
+fn two_bars(file: u8) -> NewRecording {
+    NewRecording {
+        file: hash(file),
+        frames: 192_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    }
+}
+
+impl Editor {
+    /// An instrument track with a plug-in that belongs to whoever adds it.
+    fn synth_track(&mut self, plugin_name: &str) -> TrackId {
+        let track = self.add_track(TrackKind::Instrument, "", None).unwrap();
+        self.add_slot(track, plugin(plugin_name, true), None, None)
+            .unwrap();
+        track
+    }
+
+    fn audio_track(&mut self) -> TrackId {
+        self.add_track(TrackKind::Audio, "", None).unwrap()
+    }
+
+    /// A region with some notes in it.
+    fn chords(&mut self, track: TrackId, start: Ticks, length: Ticks) -> ClipId {
+        let clip = self.add_midi_clip(track, start, length, "Chords").unwrap();
+        let notes: Vec<_> = (0..length / BEAT)
+            .map(|i| note(i * BEAT, BEAT, 60 + (i % 12) as u8))
+            .collect();
+        let source = self.project().clip(clip).unwrap().source;
+        self.add_notes(source, &notes).unwrap();
+        clip
+    }
+
+    fn span(&self, clip: ClipId) -> (Ticks, Ticks) {
+        let clip = self.project().clip(clip).expect("the clip is there");
+        (clip.start, clip.end())
+    }
+}
+
+/// People who work on one project, and the server between them.
+struct Band {
+    editors: Vec<Editor>,
+    server: Vec<Change>,
+}
+
+impl Band {
+    fn new(size: usize) -> Self {
+        Self {
+            editors: (0..size).map(editor).collect(),
+            server: Vec::new(),
+        }
+    }
+
+    /// Connects one of them: sends what they did and gets what they missed.
+    fn sync(&mut self, index: usize) {
+        let editor = &mut self.editors[index];
+        for change in editor.take_outgoing() {
+            // As it goes over the wire.
+            let bytes = change.to_bytes();
+            self.server.push(Change::from_bytes(&bytes).unwrap());
+        }
+        let seen = editor.seen();
+        let missed = (1..).zip(self.server.iter().cloned());
+        editor.receive(missed.skip(seen as usize)).unwrap();
+    }
+
+    fn sync_all(&mut self) {
+        for _ in 0..2 {
+            (0..self.editors.len()).for_each(|index| self.sync(index));
+        }
+        for editor in &self.editors {
+            check(editor);
+            assert_eq!(editor.document(), self.editors[0].document());
+            assert_eq!(editor.project(), self.editors[0].project());
+        }
+    }
+}
+
+/// What must be true of every project at any time.
+fn check(editor: &Editor) {
+    let project = editor.project();
+    assert_eq!(
+        *project,
+        Project::of(editor.document()),
+        "computed in steps and at once"
+    );
+    for clip in project.clips() {
+        assert!(project.track(clip.track).is_some());
+        assert!(project.source(clip.source).is_some());
+        assert!(clip.start >= 0 && clip.length > 0 && clip.end() <= crate::MAX_TIME);
+        assert!(clip.source_start < clip.source_end);
+        assert!(clip.repeats_until >= clip.end());
+    }
+}

@@ -7,8 +7,9 @@ use gpui::{
     Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window, div,
     prelude::*, px, relative,
 };
-use moss_model::{Bars, Bpm, Command, MAX_TIME, Ticks, TimeSignature};
+use moss_model::{Bars, Bpm, MAX_TIME, Ticks, TimeSignature};
 
+use crate::document::Command;
 use crate::entry::Subject;
 use crate::menus::Popup;
 use crate::musical_time::{Position, seconds_per_tick, time_text};

@@ -1,7 +1,7 @@
 //! The grid: which lines are drawn, and what things snap to.
 
 use gpui::Modifiers;
-use moss_model::{Bars, MAX_TIME, TICKS_PER_WHOLE, Ticks, TimeSignature};
+use moss_model::{Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks, TimeSignature};
 
 /// Lines never get closer than this, in logical pixels.
 const MIN_LINE_PX: f64 = 10.0;
@@ -67,7 +67,7 @@ impl Grid {
     /// The point to which `tick` snaps, at this zoom.
     ///
     /// While dragging, Control gives divisions, or parts of them as far as they
-    /// can be told apart on screen, and Control-Shift gives single ticks.
+    /// can be told apart on screen, and Control-Shift gives single ticks, as they are shown.
     pub fn snap(&self, tick: f64, bars: &Bars, ticks_per_px: f64, modifiers: Modifiers) -> Ticks {
         let tick = tick.clamp(0.0, MAX_TIME as f64);
         let bar = bars.at(tick as Ticks);
@@ -83,15 +83,15 @@ impl Grid {
             }
         };
         match (modifiers.control, modifiers.shift) {
-            (true, true) => return nearest(1),
+            (true, true) => return nearest(TICKS_PER_SHOWN_TICK),
             (true, false) => {
                 let mut step = self.division_length();
-                while step % 2 == 0 && is_visible(step / 2, ticks_per_px) {
+                while step % (2 * TICKS_PER_SHOWN_TICK) == 0 && is_visible(step / 2, ticks_per_px) {
                     step /= 2;
                 }
                 return nearest(step);
             }
-            _ if !self.is_on => return nearest(1),
+            _ if !self.is_on => return nearest(TICKS_PER_SHOWN_TICK),
             _ => {}
         }
         let (beat, division) = (bar.signature.beat_length(), self.division_length());
@@ -173,6 +173,9 @@ mod tests {
     use super::*;
 
     const BAR: Ticks = TICKS_PER_WHOLE;
+    const T: Ticks = TICKS_PER_SHOWN_TICK;
+    /// A bar of 7/8.
+    const SHORT_BAR: Ticks = 3_360 * T;
     const NONE: Modifiers = Modifiers {
         control: false,
         alt: false,
@@ -193,7 +196,10 @@ mod tests {
     fn bars() -> Bars {
         let mut bars = Bars::default();
         bars.set(2 * BAR, TimeSignature::new(7, 8));
-        bars.set(2 * BAR + 3_360 + 1_680, TimeSignature::new(3, 4));
+        bars.set(
+            2 * BAR + SHORT_BAR + SHORT_BAR / 2,
+            TimeSignature::new(3, 4),
+        );
         bars
     }
 
@@ -206,47 +212,57 @@ mod tests {
 
     #[test]
     fn snaps_to_the_chosen_unit_counted_from_the_bar_line() {
-        let at = |snap, tick: Ticks| grid(snap).snap(tick as f64, &bars(), 32.0, NONE);
-        assert_eq!(at(Snap::Bar, BAR + 1_900), BAR);
-        assert_eq!(at(Snap::Bar, BAR + 1_950), 2 * BAR);
-        assert_eq!(at(Snap::Bar, 2 * BAR + 3_000), 2 * BAR + 3_360);
+        let at = |snap, tick: Ticks| grid(snap).snap(tick as f64, &bars(), 32.0 * T as f64, NONE);
+        assert_eq!(at(Snap::Bar, BAR + 1_900 * T), BAR);
+        assert_eq!(at(Snap::Bar, BAR + 1_950 * T), 2 * BAR);
+        assert_eq!(at(Snap::Bar, 2 * BAR + 3_000 * T), 2 * BAR + SHORT_BAR);
         // The beat of 7/8 is an eighth note.
-        assert_eq!(at(Snap::Beat, 2 * BAR + 500), 2 * BAR + 480);
-        assert_eq!(at(Snap::Beat, 500), 960);
-        assert_eq!(at(Snap::Division, 500), 480);
+        assert_eq!(at(Snap::Beat, 2 * BAR + 500 * T), 2 * BAR + 480 * T);
+        assert_eq!(at(Snap::Beat, 500 * T), 960 * T);
+        assert_eq!(at(Snap::Division, 500 * T), 480 * T);
         // The bar that is cut short ends where the next one starts.
-        assert_eq!(at(Snap::Beat, 2 * BAR + 3_360 + 1_600), 2 * BAR + 5_040);
+        assert_eq!(
+            at(Snap::Beat, 2 * BAR + SHORT_BAR + 1_600 * T),
+            2 * BAR + SHORT_BAR + SHORT_BAR / 2
+        );
         assert_eq!(at(Snap::Bar, -100), 0);
     }
 
     #[test]
     fn smart_snapping_follows_the_zoom() {
-        let at = |ticks_per_px| grid(Snap::Smart).snap(1_300.0, &bars(), ticks_per_px, NONE);
-        assert_eq!(at(4.0), 1_200);
-        assert_eq!(at(50.0), 960);
+        let at = |ticks_per_px| {
+            let scale = T as f64;
+            grid(Snap::Smart).snap(1_300.0 * scale, &bars(), ticks_per_px * scale, NONE)
+        };
+        assert_eq!(at(4.0), 1_200 * T);
+        assert_eq!(at(50.0), 960 * T);
         assert_eq!(at(300.0), 0);
     }
 
     #[test]
     fn control_gives_finer_steps() {
+        let at = |grid: Grid, tick, ticks_per_px, modifiers| {
+            let scale = T as f64;
+            grid.snap(tick * scale, &bars(), ticks_per_px * scale, modifiers)
+        };
         let bar = grid(Snap::Bar);
-        assert_eq!(bar.snap(1_290.0, &bars(), 100.0, CONTROL), 1_200);
+        assert_eq!(at(bar, 1_290.0, 100.0, CONTROL), 1_200 * T);
         // 15 ticks are the finest part of a sixteenth that is halves only.
-        assert_eq!(bar.snap(1_290.0, &bars(), 3.0, CONTROL), 1_290);
-        assert_eq!(bar.snap(1_287.0, &bars(), 1.0, CONTROL), 1_290);
-        assert_eq!(bar.snap(1_287.2, &bars(), 100.0, CONTROL_SHIFT), 1_287);
+        assert_eq!(at(bar, 1_290.0, 3.0, CONTROL), 1_290 * T);
+        assert_eq!(at(bar, 1_287.0, 1.0, CONTROL), 1_290 * T);
+        assert_eq!(at(bar, 1_287.2, 100.0, CONTROL_SHIFT), 1_287 * T);
         let off = Grid {
             is_on: false,
             ..bar
         };
-        assert_eq!(off.snap(1_287.2, &bars(), 100.0, NONE), 1_287);
+        assert_eq!(at(off, 1_287.2, 100.0, NONE), 1_287 * T);
     }
 
     #[test]
     fn lines_never_crowd_and_are_what_smart_snapping_uses() {
         let bars = Bars::default();
-        let mut ticks_per_px = 1.0;
-        while ticks_per_px < 4_000.0 {
+        let mut ticks_per_px = T as f64;
+        while ticks_per_px < 4_000.0 * T as f64 {
             for division in DIVISIONS {
                 let grid = Grid {
                     division,
@@ -278,9 +294,15 @@ mod tests {
     fn zoomed_out_every_few_bars_get_a_line() {
         let mut seen = Vec::new();
         // A bar is four pixels wide.
-        grid(Snap::Smart).lines(&Bars::default(), 960.0, 5 * BAR, 14 * BAR, |_, line| {
-            seen.push(line);
-        });
+        grid(Snap::Smart).lines(
+            &Bars::default(),
+            BAR as f64 / 4.0,
+            5 * BAR,
+            14 * BAR,
+            |_, line| {
+                seen.push(line);
+            },
+        );
         assert_eq!(seen, [Line::Bar(8), Line::Bar(12)]);
     }
 }

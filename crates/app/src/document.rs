@@ -1,56 +1,73 @@
 use gpui::Context;
-use moss_model::{Command, Project};
+use moss_model::{
+    Bpm, ClipId, ClipTarget, EditError, Editor, Project, Ticks, TimeSignature, TrackId, UndoScope,
+};
 
 /// The open project and its edit history.
 pub struct Document {
-    project: Project,
-    undo: Vec<Command>,
-    redo: Vec<Command>,
+    editor: Editor,
+}
+
+/// The edits that the UI can make so far.
+#[derive(Clone, Debug)]
+pub enum Command {
+    SetTempo(Bpm),
+    SetSignature {
+        start: Ticks,
+        signature: Option<TimeSignature>,
+    },
+    MoveSignature {
+        from: Ticks,
+        to: Ticks,
+    },
+    MoveClip {
+        clip: ClipId,
+        track: TrackId,
+        start: Ticks,
+    },
+    RemoveClip(ClipId),
 }
 
 impl Document {
-    pub fn new(project: Project) -> Self {
-        Self {
-            project,
-            undo: Vec::new(),
-            redo: Vec::new(),
-        }
+    pub fn new(editor: Editor) -> Self {
+        Self { editor }
     }
 
     pub fn project(&self) -> &Project {
-        &self.project
+        self.editor.project()
     }
 
     /// The only way the UI edits the project. Observers are notified.
     pub fn perform(&mut self, command: Command, cx: &mut Context<Self>) {
-        match self.project.apply(command.clone()) {
-            // It sets what is there already. That must not cost the redo steps.
-            Ok(inverse) if inverse == command => {}
-            Ok(inverse) => {
-                self.undo.push(inverse);
-                self.redo.clear();
-                cx.notify();
+        self.edit(cx, |editor| match command {
+            Command::SetTempo(bpm) => editor.set_bpm(bpm),
+            Command::SetSignature { start, signature } => editor.set_signature(start, signature),
+            Command::MoveSignature { from, to } => editor.move_signature(from, to),
+            Command::MoveClip { clip, track, start } => {
+                editor.move_clips(&[ClipTarget { clip, track, start }])
             }
-            Err(error) => eprintln!("edit rejected: {error}"),
-        }
+            Command::RemoveClip(clip) => editor.delete_clips(&[clip]),
+        });
     }
 
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        step(&mut self.project, &mut self.undo, &mut self.redo);
-        cx.notify();
+        self.edit(cx, |editor| editor.undo(UndoScope::Edits).map(drop));
     }
 
     pub fn redo(&mut self, cx: &mut Context<Self>) {
-        step(&mut self.project, &mut self.redo, &mut self.undo);
-        cx.notify();
+        self.edit(cx, |editor| editor.redo(UndoScope::Edits).map(drop));
     }
-}
 
-/// Applies the newest command in `from` and files its inverse in `to`.
-fn step(project: &mut Project, from: &mut Vec<Command>, to: &mut Vec<Command>) {
-    let Some(command) = from.pop() else { return };
-    match project.apply(command) {
-        Ok(inverse) => to.push(inverse),
-        Err(error) => eprintln!("history step rejected: {error}"),
+    pub fn edit(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Editor) -> Result<(), EditError>,
+    ) {
+        match edit(&mut self.editor) {
+            Ok(()) if self.editor.take_dirty().is_empty() => {}
+            Ok(()) => cx.notify(),
+            Err(EditError::NothingToUndo | EditError::NothingToRedo) => {}
+            Err(error) => eprintln!("edit rejected: {error}"),
+        }
     }
 }
