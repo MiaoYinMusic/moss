@@ -2,6 +2,7 @@
 
 mod args;
 mod bench;
+pub mod bridge;
 mod catalog;
 pub mod channel_strip;
 mod commands;

@@ -27,6 +27,7 @@ moss-engine.workspace = true
 moss-host.workspace = true
 moss-media.workspace = true
 moss-midi.workspace = true
+moss-session.workspace = true
 moss-sync.workspace = true
 serde.workspace = true
 postcard.workspace = true
