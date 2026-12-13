@@ -1,7 +1,7 @@
 //! One canvas for all rows, notes and velocity stems.
 use super::*;
 use crate::commands::{
-    DeleteSelection, ToggleSnap, ZoomIn, ZoomOut, ZoomVerticalIn, ZoomVerticalOut,
+    self, DeleteSelection, ToggleSnap, ZoomIn, ZoomOut, ZoomVerticalIn, ZoomVerticalOut,
 };
 use crate::grid::{Line, Snap, bars_between};
 use crate::musical_time::Position;
@@ -21,6 +21,17 @@ pub(super) fn name(key: u8) -> String {
 fn color(velocity: u8) -> Hsla {
     let level = f32::from(velocity.min(127)) / 127.0;
     hsla((274.0 * (1.0 - level)) / 360.0, 0.77, 0.64, 1.0)
+}
+
+/// A menu action should edit the same notes as its keyboard shortcut.
+fn note_action<A: gpui::Action + Default>(
+    cx: &Context<PianoRoll>,
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(|roll, _: &A, _, cx| {
+        if let Some(key) = commands::Command::of::<A>().keystroke() {
+            roll.command(&key.key, key.modifiers, cx);
+        }
+    })
 }
 
 impl Render for PianoRoll {
@@ -81,10 +92,6 @@ impl Render for PianoRoll {
             },
         )
         .size_full();
-        let cmd = Modifiers {
-            platform: true,
-            ..Default::default()
-        };
         div()
             .size_full()
             .flex()
@@ -98,25 +105,23 @@ impl Render for PianoRoll {
             .border_color(theme::border())
             .focus(|s| s.border_color(theme::accent()))
             .on_key_down(cx.listener(Self::key_down))
+            .on_action(note_action::<commands::SelectAll>(cx))
+            .on_action(note_action::<commands::PreviousRegion>(cx))
+            .on_action(note_action::<commands::NextRegion>(cx))
+            .when(self.editable() && !self.selected.is_empty(), |view| {
+                view.on_action(note_action::<commands::NudgeLeft>(cx))
+                    .on_action(note_action::<commands::NudgeRight>(cx))
+                    .on_action(note_action::<commands::Quantize>(cx))
+                    .on_action(note_action::<commands::TransposeUp>(cx))
+                    .on_action(note_action::<commands::TransposeDown>(cx))
+                    .on_action(note_action::<DeleteSelection>(cx))
+            })
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
-            .on_action(cx.listener(|r, _: &DeleteSelection, _, cx| {
-                r.command("backspace", Modifiers::default(), cx);
-            }))
-            .on_action(cx.listener(move |r, _: &ToggleSnap, _, cx| {
-                r.command("g", cmd, cx);
-            }))
-            .on_action(cx.listener(move |r, _: &ZoomIn, _, cx| {
-                r.command("right", cmd, cx);
-            }))
-            .on_action(cx.listener(move |r, _: &ZoomOut, _, cx| {
-                r.command("left", cmd, cx);
-            }))
-            .on_action(cx.listener(move |r, _: &ZoomVerticalIn, _, cx| {
-                r.command("down", cmd, cx);
-            }))
-            .on_action(cx.listener(move |r, _: &ZoomVerticalOut, _, cx| {
-                r.command("up", cmd, cx);
-            }))
+            .on_action(note_action::<ToggleSnap>(cx))
+            .on_action(note_action::<ZoomIn>(cx))
+            .on_action(note_action::<ZoomOut>(cx))
+            .on_action(note_action::<ZoomVerticalIn>(cx))
+            .on_action(note_action::<ZoomVerticalOut>(cx))
             .child(self.toolbar(cx))
             .child(
                 div()

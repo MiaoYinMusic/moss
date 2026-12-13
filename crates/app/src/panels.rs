@@ -43,7 +43,12 @@ pub fn open(wanted: Wanted, cx: &App) -> Task<Result<Vec<PathBuf>, String>> {
 pub fn save(folder: &Path, name: &str, cx: &App) -> Task<Result<Option<PathBuf>, String>> {
     #[cfg(feature = "drive")]
     if let Some(answer) = crate::drive::panel_answer(cx) {
-        return cx.spawn(async move |_| Ok(Some(answer.await.into())));
+        // Like the macOS panel, give Bounce a path with a parent folder.
+        return cx.spawn(async move |_| {
+            std::path::absolute(answer.await)
+                .map(Some)
+                .map_err(|error| format!("Choose a full path for the new file. {error}"))
+        });
     }
     let path = cx.prompt_for_new_path(folder, Some(name));
     cx.spawn(async move |_| match path.await {

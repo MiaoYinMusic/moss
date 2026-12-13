@@ -229,6 +229,7 @@ impl Timeline {
             return;
         }
         self.clipboard = Clipboard::copy(w);
+        cx.notify();
         if cut {
             self.delete_selected(cx);
         }
@@ -431,6 +432,12 @@ impl Timeline {
         event: &MouseMoveEvent,
         cx: &Context<Self>,
     ) -> RegionDrag {
+        // Option on a lower corner means stretch. Until we can do that,
+        // don't silently trim, even if Option was pressed during the drag.
+        if event.modifiers.alt && matches!(drag.part, Part::Left | Part::Right) {
+            self.preview.clear();
+            return drag;
+        }
         if self.preview.is_empty() && !passed_threshold(drag.pressed, event.position) {
             return drag;
         }

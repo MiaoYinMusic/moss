@@ -50,6 +50,8 @@ pub struct Workspace {
     /// all notes of a region.
     sounds: RefCell<HashMap<ClipId, Option<RegionSound>>>,
     take: Option<Take>,
+    // The preview can start on a bar line or wrap around the cycle.
+    before_recording: Ticks,
     /// The recordings of the demo are not on any disk.
     demo_peaks: HashMap<FileHash, Arc<Peaks>>,
     /// For pictures and tests without a microphone.
@@ -130,6 +132,7 @@ impl Workspace {
             aliases: HashSet::new(),
             sounds: RefCell::default(),
             take: None,
+            before_recording: 0,
             demo_peaks: HashMap::new(),
             #[cfg(any(test, feature = "capture"))]
             example_recording: None,
@@ -347,6 +350,9 @@ impl Workspace {
 
     /// The record button and the key R.
     pub fn record(&mut self, cx: &mut Context<Self>) {
+        if !self.session().transport().recording {
+            self.before_recording = self.playhead() as Ticks;
+        }
         // As in Logic, an audio track need not be armed if it is selected.
         let selected = self.selection.track;
         let is_audio = selected
@@ -360,6 +366,17 @@ impl Workspace {
             this.session_mut().arm_track(selected);
             this.change(cx, Session::record);
         });
+    }
+
+    pub fn discard_recording(&mut self, cx: &mut Context<Self>) {
+        // Once stopped, the last file may still be finishing. Keep it.
+        if self.session().transport().recording {
+            let at = self.before_recording;
+            self.with_session(cx, |session| {
+                session.cancel_recording();
+                session.seek(at);
+            });
+        }
     }
 
     /// Opening the input is not enough: macOS then records silence until the user
@@ -576,6 +593,18 @@ impl Workspace {
 
     pub fn is_alias(&self, id: ClipId) -> bool {
         self.aliases.contains(&id)
+    }
+
+    pub fn can_split(&self) -> bool {
+        let at = self.playhead() as Ticks;
+        // Without a selection, Split works across all tracks.
+        self.lanes.keys().any(|&track| {
+            self.between(track, at, at + 1).any(|clip| {
+                clip.start < at
+                    && at < clip.end()
+                    && (self.selected.is_empty() || self.is_selected(clip.id))
+            })
+        })
     }
 
     pub fn between(

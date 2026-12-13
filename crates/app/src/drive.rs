@@ -81,6 +81,9 @@ impl Global for Script {}
 struct Answers(Rc<RefCell<VecDeque<String>>>);
 impl Global for Answers {}
 
+pub struct Hidden;
+impl Global for Hidden {}
+
 /// Waits for the next answer of the script. `None` if a person sits here.
 pub fn panel_answer(cx: &App) -> Option<Task<String>> {
     let answers = cx.try_global::<Answers>()?.clone();
@@ -238,6 +241,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
 }
 
 fn open(script: Script, args: Args, parts: Parts, notice: Option<String>, cx: &mut App) {
+    if script.options.hidden {
+        cx.set_global(Hidden);
+    }
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
@@ -289,6 +295,7 @@ enum Action<'a> {
     Mouse(&'a str, Target<'a>, Modifiers),
     Drag(Target<'a>, Target<'a>, Modifiers, Duration),
     Scroll(Target<'a>, Position, Modifiers),
+    Pinch(Target<'a>, f32),
     Wait(Duration),
     Until(&'a str, bool, Duration),
     Idle,
@@ -423,6 +430,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
                 Action::Mouse(verb, from, mods)
             }
         }
+        "pinch" => Action::Pinch(target(&mut line)?, number(word(&mut line)?)?.into()),
         "size" => Action::Size(pair(word(&mut line)?)?),
         "microphone" => Action::Microphone(word(&mut line)?.parse()?),
         "wait" => Action::Wait(seconds(word(&mut line)?)?),
@@ -677,6 +685,21 @@ impl Driver {
             Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx)?,
             Action::Drag(from, to, mods, duration) => {
                 self.drag(from, to, mods, duration, cx).await?
+            }
+            Action::Pinch(target, delta) => {
+                let position = target.resolve(&self.frame(cx)?)?;
+                let modifiers = Modifiers::default();
+                self.move_to(position, modifiers, cx)?;
+                self.event(
+                    gpui::PinchEvent {
+                        position,
+                        delta,
+                        modifiers,
+                        phase: TouchPhase::Started,
+                    },
+                    modifiers,
+                    cx,
+                )?;
             }
             Action::Scroll(target, delta, modifiers) => {
                 let position = target.resolve(&self.frame(cx)?)?;
@@ -1029,6 +1052,20 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    async fn a_bounce_filename_uses_the_script_working_directory(cx: &mut gpui::TestAppContext) {
+        let path = cx.update(|cx| {
+            let answers = Answers::default();
+            answers.0.borrow_mut().push_back("Mix.wav".into());
+            cx.set_global(answers);
+            crate::panels::save(std::path::Path::new("Music"), "Song.wav", cx)
+        });
+        assert_eq!(
+            path.await.unwrap(),
+            Some(std::env::current_dir().unwrap().join("Mix.wav"))
+        );
+    }
+
     #[test]
     fn reads_targets_modifiers_and_unicode() {
         let Action::Drag(Target::Id(id, a), Target::Text(text, b), mods, duration) =
@@ -1066,6 +1103,7 @@ mod tests {
             "click 1,inf",
             "move \"bad",
             "up #play+1",
+            "pinch 1,2 NaN",
             "drag 2,3",
             "drag 2,3 4,5 abc 6",
             "click 2,4 bad",
@@ -1149,12 +1187,16 @@ mod tests {
             append,
             r#"{dir}/clock
 key space
+key cmd-m
 state {dir}/before
 drag 521,250 581,418 0
 state {dir}/moved
 shot {dir}/main.png
 key cmd-z
 state {dir}/after
+pinch 500,250 0.25
+click 587,115
+clock {dir}/zoom
 key cmd-,
 wait-idle
 window settings
@@ -1179,6 +1221,8 @@ quit"#
         assert_eq!(outcome.get(), Some(ExitCode::SUCCESS));
         let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
         assert!(read("clock").contains("playing true"));
+        // The second bar line moves from x=557 to x=571.25 about x=500.
+        assert!(read("zoom").contains("playhead 61440 "));
         assert!(!is_playing(&mut cx));
         assert!(read("before").contains("note 0+"));
         assert_ne!(read("before"), read("moved"));
