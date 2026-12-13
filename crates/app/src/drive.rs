@@ -71,7 +71,7 @@ pub fn options(
 pub struct Script {
     lines: BufReader<File>,
     options: Options,
-    outcome: Rc<Cell<Option<ExitCode>>>,
+    outcome: Outcome,
 }
 
 impl Global for Script {}
@@ -162,6 +162,18 @@ fn settings_folder() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join(format!("moss-drive-{}", std::process::id())))
 }
 
+type Outcome = Rc<Cell<Option<ExitCode>>>;
+
+struct Ending(Outcome);
+impl Global for Ending {}
+
+/// The user has chosen Quit.
+pub fn end(cx: &App) {
+    if let Some(ending) = cx.try_global::<Ending>() {
+        ending.0.set(Some(ExitCode::SUCCESS));
+    }
+}
+
 pub fn run(options: Options, args: Args) -> ExitCode {
     #[cfg(feature = "offscreen")]
     if args.bench_offscreen {
@@ -238,6 +250,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
 }
 
 fn open(script: Script, args: Args, parts: Parts, notice: Option<String>, cx: &mut App) {
+    cx.set_global(Ending(script.outcome.clone()));
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());

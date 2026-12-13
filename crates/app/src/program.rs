@@ -343,7 +343,7 @@ pub fn perform(event: StartEvent, cx: &mut App) {
         StartEvent::Close => {
             let program = cx.global::<Program>();
             if program.project.is_none() && !program.is_busy {
-                return cx.quit();
+                return end(cx);
             }
             close_start(cx);
         }
@@ -704,10 +704,10 @@ pub fn quit(cx: &mut App) {
 
 pub fn quit_now(cx: &mut App) {
     let Err(problem) = close_session(cx) else {
-        return cx.quit();
+        return end(cx);
     };
     let Some((window, _)) = cx.global::<Program>().project.clone() else {
-        return cx.quit();
+        return end(cx);
     };
     let answer = window.update(cx, |_, window, cx| {
         panels::ask(&problem, None, &["Quit"], window, cx)
@@ -717,9 +717,16 @@ pub fn quit_now(cx: &mut App) {
             // Whatever the answer is, there is nothing left to save.
             let _ = answer.await;
         }
-        cx.update(|cx| cx.quit());
+        cx.update(end);
     })
     .detach();
+}
+
+fn end(cx: &mut App) {
+    // For a hidden script there is no macOS that ends anything.
+    #[cfg(feature = "drive")]
+    crate::drive::end(cx);
+    cx.quit();
 }
 
 /// For when Moss cannot even start. Returns after the window was closed.
