@@ -12,6 +12,7 @@ use gpui::{
 };
 use moss_midi::{InputId, InputInfo, MidiInput};
 
+use crate::plugins_tab::PluginsTab;
 use crate::settings::{AudioSettings, BUFFER_SIZES, COLORS, DELAYS, Settings};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::{theme, ui};
@@ -226,6 +227,7 @@ enum Tab {
     General,
     Audio,
     Midi,
+    Plugins,
 }
 
 impl Tab {
@@ -234,6 +236,7 @@ impl Tab {
             Self::General => 256.0,
             Self::Audio => 436.0,
             Self::Midi => 328.0,
+            Self::Plugins => 504.0,
         }
     }
 }
@@ -246,6 +249,7 @@ struct SettingsWindow {
     popup: Option<&'static str>,
     name: Entity<TextField>,
     delay: Entity<TextField>,
+    plugins: Entity<PluginsTab>,
     message: Option<String>,
     outputs: Vec<DeviceInfo>,
     inputs: Vec<DeviceInfo>,
@@ -308,6 +312,7 @@ impl SettingsWindow {
             current,
             name,
             delay,
+            plugins: cx.new(PluginsTab::new),
             tab: Tab::General,
             popup: None,
             message: None,
@@ -419,7 +424,7 @@ impl SettingsWindow {
 
     fn refresh(&mut self, slow: bool, cx: &mut Context<Self>) {
         match self.tab {
-            Tab::General => {}
+            Tab::General | Tab::Plugins => {}
             Tab::Midi => self.refresh_midi(cx),
             Tab::Audio => {
                 if slow {
@@ -810,6 +815,7 @@ impl Render for SettingsWindow {
                 (Tab::General, "General"),
                 (Tab::Audio, "Audio"),
                 (Tab::Midi, "MIDI"),
+                (Tab::Plugins, "Plug-ins"),
             ],
             self.tab,
             cx.listener(|this, tab, window, cx| this.select(*tab, window, cx)),
@@ -818,6 +824,7 @@ impl Render for SettingsWindow {
             Tab::General => self.general(cx),
             Tab::Audio => self.audio(cx),
             Tab::Midi => self.midi(cx),
+            Tab::Plugins => div().child(self.plugins.clone()),
         };
         let notice = cx
             .global::<Preferences>()
@@ -966,7 +973,14 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
     let devices = Rc::new(fixtures::Fake::default());
     devices.inputs.borrow_mut().push(fixtures::keyboard());
     devices.denied.set(tab == "denied");
+    let empty = tab == "library-empty";
+    let width = if tab == "library-narrow" {
+        520.0
+    } else {
+        WIDTH
+    };
     let tab = match tab {
+        "library" | "library-empty" | "library-narrow" => Tab::Plugins,
         "general" => Tab::General,
         "midi" => Tab::Midi,
         _ => Tab::Audio,
@@ -976,8 +990,14 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
         std::sync::Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
+    if tab == Tab::Plugins
+        && let Err(e) = cx.update(|cx| crate::plugins_tab::preview::install(empty, cx))
+    {
+        eprintln!("Cannot prepare the plug-in preview. {e}");
+        return ExitCode::FAILURE;
+    }
     let result = cx
-        .open_window(size(px(WIDTH), px(tab.height())), |window, cx| {
+        .open_window(size(px(width), px(tab.height())), |window, cx| {
             let current = cx.new(|_| {
                 let mut settings = Settings::default();
                 settings.name = "Sam".into();
@@ -1078,6 +1098,52 @@ mod tests {
         fn saved(&self) -> Settings {
             Settings::load(&self.folder).unwrap().0
         }
+    }
+
+    #[gpui::test]
+    fn opens_and_searches_plugins(cx: &mut TestAppContext) {
+        let (devices, folder) = setup(cx);
+        let library = crate::plugins_tab::preview::fixture(&folder, false).unwrap();
+        cx.update(|cx| crate::plugins_tab::share(library, cx));
+        let (view, cx) = cx.add_window_view(SettingsWindow::new);
+        cx.simulate_resize(size(px(WIDTH), px(Tab::Plugins.height())));
+        let mut rig = Rig {
+            view,
+            devices,
+            folder,
+            cx,
+        };
+        rig.click("Plug-ins");
+        assert!(rig.cx.debug_bounds("plugin-16").is_none());
+        rig.click("text-field");
+        rig.cx.simulate_input("nothing here");
+        assert!(rig.cx.debug_bounds("empty-plugins").is_some());
+        rig.cx.simulate_keystrokes("cmd-a");
+        rig.cx.simulate_input("sundial chorus");
+        rig.click("use-0");
+        let library = rig.cx.read(|cx| crate::plugins_tab::library(cx).unwrap());
+        let chorus = 2_u128.to_be_bytes();
+        assert!(rig.cx.read(|cx| library.read(cx).find(chorus).is_none()));
+        rig.click("use-0");
+        assert!(rig.cx.read(|cx| library.read(cx).find(chorus).is_some()));
+        rig.click("plugin-0");
+        rig.click("scan-again");
+        assert_eq!(rig.cx.read(|cx| library.read(cx).progress().scanning), 1);
+        let settle = |rig: &mut Rig<'_>| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while rig.cx.read(|cx| library.read(cx).progress().scanning) != 0 {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+                rig.tick();
+            }
+        };
+        settle(&mut rig);
+        rig.click("continue-scan");
+        assert!(!rig.cx.read(|cx| library.read(cx).progress().paused));
+        settle(&mut rig);
+        rig.click("scan-failed");
+        assert_eq!(rig.cx.read(|cx| library.read(cx).progress().scanning), 3);
+        settle(&mut rig);
     }
 
     #[gpui::test]

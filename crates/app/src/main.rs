@@ -23,6 +23,7 @@ pub mod people_panel;
 pub mod piano_roll;
 pub mod plugin_menu;
 mod plugin_panel;
+mod plugins_tab;
 mod rack;
 mod ruler;
 mod settings;
@@ -79,6 +80,12 @@ fn main() -> ExitCode {
     }
     #[cfg(feature = "capture")]
     if let Some(show) = args.show.clone() {
+        if matches!(
+            show.as_str(),
+            "library" | "library-empty" | "library-narrow"
+        ) {
+            return settings_window::capture(&args, &show);
+        }
         if !["mixer", "inspector", "plugins", "narrow", "empty"].contains(&show.as_str()) {
             return start_window::preview::capture(&show, &args);
         }
@@ -116,6 +123,7 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(commands::app_menus());
 
+    plugins_tab::install(&args, cx);
     let rack = Rack::new(engine);
     cx.on_app_quit({
         let rack = rack.clone();
@@ -153,7 +161,7 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
         let bench = args.bench.then(|| Bench::new(None));
         let timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), bench, cx));
         let plugins = cx.new(|cx| {
-            let paths = moss_host::find_bundles(moss_host::default_plugin_dir());
+            let paths = plugins_tab::browser_paths(cx);
             PluginPanel::new(rack.clone(), paths, cx)
         });
         if let Some(path) = args.plugin.clone() {
