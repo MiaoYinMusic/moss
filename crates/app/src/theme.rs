@@ -54,8 +54,15 @@ pub struct TrackColors {
     pub wave: Hsla,
 }
 
+/// 0xRRGGBB of a colour for people.
+pub fn person(index: usize) -> u32 {
+    u32::from(track(index).wave.to_rgb()) >> 8
+}
+
+pub const TRACK_COLOURS: usize = 8;
+
 pub fn track(index: usize) -> TrackColors {
-    const HUES: [f32; 8] = [212.0, 152.0, 32.0, 268.0, 190.0, 340.0, 92.0, 10.0];
+    const HUES: [f32; TRACK_COLOURS] = [212.0, 152.0, 32.0, 268.0, 190.0, 340.0, 92.0, 10.0];
     let hue = HUES[index % HUES.len()] / 360.0;
     TrackColors {
         body: hsla(hue, 0.35, 0.22, 1.0),

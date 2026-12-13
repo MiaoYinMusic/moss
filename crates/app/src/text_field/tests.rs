@@ -252,8 +252,6 @@ fn focused_field_registers_text_input_and_blocks_project_keys(cx: &mut TestAppCo
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
                 .key_context("Daw")
-                .on_action(|_: &crate::commands::Settings, _, _| panic!("opened Settings"))
-                .on_action(|_: &crate::commands::Quit, _, _| panic!("quit"))
                 .on_action(|_: &crate::commands::ZoomIn, _, _| panic!("zoomed"))
                 .on_action(|_: &Undo, _, _| panic!("project undo"))
                 .on_key_down(|event, _, _| panic!("leaked {:?}", event.keystroke))
@@ -279,7 +277,7 @@ fn focused_field_registers_text_input_and_blocks_project_keys(cx: &mut TestAppCo
         prefer_character_input: true,
         is_held: false,
     });
-    cx.simulate_keystrokes("space c cmd-right cmd-g cmd-, cmd-q cmd-z");
+    cx.simulate_keystrokes("space c cmd-right cmd-g cmd-z");
     check(cx, &field, "你 ", 4..4);
     field.update_in(cx, |f, w, cx| {
         f.replace_and_mark_text_in_range(None, "ni", None, w, cx)

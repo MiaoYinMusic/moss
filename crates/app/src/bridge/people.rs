@@ -191,7 +191,8 @@ impl People {
                     self.tasks.insert(entry.id, vec![entry.id]);
                 }
             }
-            let colour = colour(id, session.project().person(id).and_then(|p| p.colour));
+            let chosen = session.project().person(id).and_then(|p| p.colour);
+            let colour = colour(session.project(), id, chosen);
             let saved = entry.kind == ChangeKind::Save;
             lines.push(HistoryLine {
                 id: entry.id.to_bytes(),
@@ -219,8 +220,26 @@ impl People {
     }
 }
 
-fn colour(id: PersonId, colour: Option<u32>) -> Hsla {
-    colour.map_or_else(|| theme::track(id.raw() as usize).wave, |c| rgb(c).into())
+/// The colour a person has chosen, or else one that nobody else has. It is the
+/// same on every computer.
+fn colour(project: &Project, id: PersonId, chosen: Option<u32>) -> Hsla {
+    if let Some(colour) = chosen {
+        return rgb(colour).into();
+    }
+    const COLOURS: usize = theme::TRACK_COLOURS;
+    let wish = |id: PersonId| id.raw() as usize % COLOURS;
+    let is_chosen = |i| project.people().any(|p| p.colour == Some(theme::person(i)));
+    let mut taken: [bool; COLOURS] = std::array::from_fn(is_chosen);
+    for person in project.people().filter(|p| p.colour.is_none()) {
+        let wish = wish(person.id);
+        let free = (wish..wish + COLOURS).find(|i| !taken[i % COLOURS]);
+        let index = free.unwrap_or(wish) % COLOURS;
+        if person.id == id {
+            return theme::track(index).wave;
+        }
+        taken[index] = true;
+    }
+    theme::track(wish(id)).wave
 }
 
 fn person(project: &Project, state: PersonState) -> PersonData {
@@ -249,7 +268,7 @@ fn person(project: &Project, state: PersonState) -> PersonData {
     PersonData {
         id: state.id.to_bytes(),
         name: state.name,
-        colour: colour(state.id, state.colour),
+        colour: colour(project, state.id, state.colour),
         you: state.is_me,
         status,
         online: state.is_online,
@@ -380,6 +399,28 @@ mod tests {
         let changed = rig.tick();
         cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
         assert!(cx.read(|cx| view.read(cx).lines()[0].saved));
+    }
+
+    #[test]
+    fn people_without_a_colour_get_different_ones() {
+        let mut rig = Rig::new("Lee");
+        for number in 1..theme::TRACK_COLOURS {
+            let person = Person {
+                id: PersonId::generate(),
+                name: "Anna".into(),
+                colour: (number == 1).then(|| theme::person(3)),
+            };
+            rig.edit(|e| e.introduce(&person)).unwrap();
+        }
+        let project = rig.project();
+        assert_eq!(project.people().len(), theme::TRACK_COLOURS);
+        let colours: Vec<_> = (project.people())
+            .map(|p| colour(project, p.id, p.colour).to_rgb())
+            .map(|c| u32::from(c) >> 8)
+            .collect();
+        for (i, colour) in colours.iter().enumerate() {
+            assert!(!colours[..i].contains(colour), "{colours:?}");
+        }
     }
 
     #[gpui::test]

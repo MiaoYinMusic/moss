@@ -331,8 +331,20 @@ impl Shell {
             "CPU {}% · {} dropouts",
             self.status.cpu_percent, self.meters.underruns
         );
+        // Whoever presses play now starts all of them.
+        let session = self.document.read(cx).session();
+        let follow = session.follow_state();
+        let leader = follow.leader.and_then(|id| session.project().person(id));
+        let first = match (follow.is_following, leader) {
+            (false, _) => output.device.clone(),
+            (true, None) => "Playing together".to_owned(),
+            (true, Some(person)) if person.id == session.editor().me() => {
+                "Playing together, led by you".to_owned()
+            }
+            (true, Some(person)) => format!("Playing together, led by {}", person.name),
+        };
         small
-            .child(line(output.device.clone()))
+            .child(line(first))
             .child(line(format!(
                 "{:.1} kHz · {} frames · {:.0} ms",
                 output.sample_rate / 1e3,

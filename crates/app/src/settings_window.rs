@@ -528,6 +528,7 @@ fn row(label: &'static str) -> Div {
 
 fn hint(label: impl Into<gpui::SharedString>) -> Div {
     div()
+        .min_w_0()
         .text_xs()
         .text_color(theme::text_dim())
         .child(label.into())
@@ -545,14 +546,14 @@ impl SettingsWindow {
                 .size(px(28.0))
                 .rounded_full()
                 .border_2()
-                .border_color(if i == selected {
+                .border_color(if selected == Some(i) {
                     theme::text()
                 } else {
                     theme::panel()
                 })
                 .p(px(3.0))
                 .child(div().size_full().rounded_full().bg(theme::track(i).wave))
-                .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.color = i)))
+                .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.color = Some(i))))
         });
         section("My Info")
             .child(
@@ -562,7 +563,8 @@ impl SettingsWindow {
             )
             .child(row("Color").child(div().flex().gap_2().children(colors)))
             .child(row("").child(hint(
-                "Only people you share a project with see your name and color.",
+                "Only people you share a project with see your name and color. \
+                 If you choose none, you get one that nobody else has.",
             )))
     }
 
@@ -1202,7 +1204,7 @@ mod tests {
         rig.cx.simulate_input("lex");
         rig.click("color-6");
         assert_eq!(rig.saved().name, "Alex");
-        assert_eq!(rig.saved().color, 6);
+        assert_eq!(rig.saved().color, Some(6));
         rig.click("Audio");
         rig.click("metronome");
         rig.click("count-in");
@@ -1281,6 +1283,8 @@ mod tests {
             rig.tick();
         }
         rig.click("test-input");
+        rig.click("General");
+        rig.click("text-field");
         rig.cx.simulate_keystrokes("cmd-w");
         assert!(rig.cx.windows().is_empty());
         assert_eq!(*rig.devices.tests.borrow(), [true, false, true, false]);
