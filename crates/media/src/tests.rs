@@ -1,0 +1,457 @@
+use super::*;
+use std::f64::consts::TAU;
+use std::process::Command;
+use std::time::Instant;
+
+const RATE: f64 = 48_000.0;
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("moss-media-{}-{id}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn sine(i: usize, rate: f64) -> f32 {
+    (0.625 * (TAU * 440.0 * i as f64 / rate).sin()) as f32
+}
+
+fn stereo(frames: usize) -> Vec<f32> {
+    (0..frames)
+        .flat_map(|i| [sine(i, RATE), -sine(i, RATE) * 2.0])
+        .collect()
+}
+
+fn load(path: &Path) -> Sound {
+    Sound::load(path, RATE, |_| true).unwrap()
+}
+
+#[test]
+fn shared_types() {
+    fn check<T: Send + Sync>() {}
+    check::<Sound>();
+    check::<Peaks>();
+    check::<Store>();
+    check::<Hash>();
+    check::<Recorder>();
+    check::<MediaError>();
+}
+
+#[test]
+fn float_wav_preserves_samples_and_progress_can_cancel() {
+    let tmp = Temp::new();
+    let path = tmp.path("take 音.wav");
+    let samples = stereo(50_003);
+    assert_eq!(
+        write_wav(&path, &samples, RATE, 2, Format::Float32).unwrap(),
+        0
+    );
+    let mut progress = Vec::new();
+    let sound = Sound::load(&path, RATE, |fraction| {
+        progress.push(fraction);
+        true
+    })
+    .unwrap();
+    assert_eq!(sound.sample_rate, RATE);
+    assert_eq!(sound.samples.len(), samples.len());
+    assert_eq!(&*sound.samples, &samples);
+    assert_eq!(sound.peaks.frames(), 50_003);
+    assert!(progress.len() >= 4);
+    assert_eq!(progress[0], 0.0);
+    assert_eq!(progress.last(), Some(&1.0));
+    assert!(progress.is_sorted());
+    assert!(matches!(
+        Sound::load(&path, RATE, |f| f == 0.0),
+        Err(MediaError::Cancelled)
+    ));
+    let mut read = 0;
+    let result = read_chunks(&path, RATE, |chunk, _| {
+        assert_eq!(&samples[..chunk.len()], chunk);
+        read += chunk.len();
+        false
+    });
+    assert!(matches!(result, Err(MediaError::Cancelled)));
+    assert!(read > 0 && read < samples.len());
+}
+
+#[test]
+fn recording_is_complete_before_and_after_finish() {
+    let tmp = Temp::new();
+    let path = tmp.path("take.caf");
+    let mut recorder = Recorder::create(&path, RATE, 2).unwrap();
+    let samples = stereo(29_173);
+    for chunk in samples.chunks(24_000) {
+        recorder.append(chunk).unwrap();
+    }
+    assert_eq!(&fs::read(&path).unwrap()[56..64], &(-1_i64).to_be_bytes());
+    let recovery = load(&path);
+    assert_eq!(recovery.samples.len(), samples.len());
+    assert_eq!(recovery.samples.as_ref(), samples);
+    assert_eq!(recorder.peaks(), recovery.peaks.as_ref());
+    let peaks = recorder.finish().unwrap();
+    assert_eq!(
+        &fs::read(&path).unwrap()[56..64],
+        &(4 + samples.len() as i64 * 4).to_be_bytes()
+    );
+    let finished = load(&path);
+    assert_eq!(finished.samples.as_ref(), samples);
+    assert_eq!(peaks, *finished.peaks);
+    assert!(Recorder::create(&path, RATE, 2).is_err());
+}
+
+#[test]
+fn mono_resampling_keeps_duration_frequency_and_level() {
+    let tmp = Temp::new();
+    let path = tmp.path("mono.wav");
+    let mono: Vec<_> = (0..44_100).map(|i| sine(i, 44_100.0)).collect();
+    write_wav(&path, &mono, 44_100.0, 1, Format::Float32).unwrap();
+    let sound = load(&path);
+    assert_eq!(sound.samples.len(), 96_000);
+    for (i, frame) in sound.samples.as_chunks::<2>().0.iter().enumerate() {
+        assert_eq!(frame[0], frame[1]);
+        if (100..47_900).contains(&i) {
+            assert!(
+                (frame[0] - sine(i, RATE)).abs() < 0.001,
+                "frame {i}: {} vs {}",
+                frame[0],
+                sine(i, RATE)
+            );
+        }
+    }
+}
+
+#[test]
+fn surround_uses_only_first_pair() {
+    let tmp = Temp::new();
+    let path = tmp.path("surround.wav");
+    let samples = [0.1, -0.2, 1.0, -0.9, 0.5, 0.3, -0.7, 0.8];
+    write_wav(&path, &samples, RATE, 4, Format::Float32).unwrap();
+    assert_eq!(&*load(&path).samples, &[0.1, -0.2, 0.5, 0.3]);
+    let caf = tmp.path("surround.caf");
+    let mut recorder = Recorder::create(&caf, RATE, 4).unwrap();
+    assert!(recorder.append(&samples[..3]).is_err());
+    assert!(recorder.append(&[f32::NAN; 4]).is_err());
+    recorder.append(&samples).unwrap();
+    let peaks = recorder.finish().unwrap();
+    assert_eq!(peaks, *load(&caf).peaks);
+    assert_eq!(peaks, *load(&path).peaks);
+}
+
+#[test]
+fn pcm24_full_scale_clipping_rounding_and_odd_padding() {
+    let tmp = Temp::new();
+    let path = tmp.path("mono.wav");
+    let step = 1.0 / 8_388_608.0;
+    let mono = [
+        -1.2,
+        -1.0,
+        -1.5 * step,
+        -0.49 * step,
+        0.5 * step,
+        1.51 * step,
+        0.5,
+        1.0,
+        1.2,
+    ];
+    assert_eq!(write_wav(&path, &mono, RATE, 1, Format::Pcm24).unwrap(), 2);
+    let data = fs::read(&path).unwrap();
+    assert_eq!(data.len(), 44 + 27 + 1);
+    assert_eq!(&data[40..44], &27_u32.to_le_bytes());
+    let expected = [
+        -1.,
+        -1.,
+        -2. * step,
+        0.,
+        step,
+        2. * step,
+        0.5,
+        1. - step,
+        1. - step,
+    ];
+    let stereo: Vec<_> = expected.into_iter().flat_map(|x| [x, x]).collect();
+    assert_eq!(&*load(&path).samples, stereo);
+}
+
+#[test]
+fn invalid_writes_keep_the_previous_file() {
+    let tmp = Temp::new();
+    let path = tmp.path("export.wav");
+    fs::write(&path, b"previous").unwrap();
+    for (rate, channels, sample) in [
+        (0., 1, 0.),
+        (RATE, 0, 0.),
+        (RATE, 2, 0.),
+        (RATE, 1, f32::NAN),
+        (f64::NAN, 1, 0.),
+    ] {
+        assert!(write_wav(&path, &[sample], rate, channels, Format::Float32).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"previous");
+    }
+    assert!(write_wav(&tmp.0, &[0.], RATE, 1, Format::Float32).is_err());
+    assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
+    let old = File::open(&path).unwrap();
+    write_wav(&path, &[0.], RATE, 1, Format::Float32).unwrap();
+    assert_eq!(old.metadata().unwrap().len(), 8);
+}
+
+#[test]
+fn damaged_and_missing_audio_returns_errors() {
+    let tmp = Temp::new();
+    let path = tmp.path("broken.wav");
+    assert!(Sound::load(&path, RATE, |_| true).is_err());
+    let noise: Vec<_> = (0_u32..1024)
+        .map(|i| i.wrapping_mul(2654435761).to_be_bytes()[0])
+        .collect();
+    for data in [&[][..], &noise[..], b"RIFF\x08\0\0\0WAVEfmt "] {
+        fs::write(&path, data).unwrap();
+        let err = Sound::load(&path, RATE, |_| true).unwrap_err();
+        assert!(err.to_string().split_whitespace().count() > 3);
+    }
+    write_wav(&path, &stereo(4000), RATE, 2, Format::Float32).unwrap();
+    let caf = tmp.path("short.caf");
+    let mut rec = Recorder::create(&caf, RATE, 2).unwrap();
+    rec.append(&stereo(4000)).unwrap();
+    rec.finish().unwrap();
+    for path in [path, caf] {
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(4000)
+            .unwrap();
+        assert!(Sound::load(&path, RATE, |_| true).is_err());
+    }
+}
+
+#[test]
+fn recording_survives_process_exit_without_destructors() {
+    const CHILD: &str = "MOSS_TEST_ABANDON_CAF";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let mut recorder = Recorder::create(path, RATE, 1).unwrap();
+        recorder.append(&[0.5; 12_000]).unwrap();
+        recorder.append(&[-0.25; 137]).unwrap();
+        std::process::exit(23);
+    }
+    let tmp = Temp::new();
+    let path = tmp.path("crash.caf");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::recording_survives_process_exit_without_destructors",
+        ])
+        .env(CHILD, &path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(23));
+    let sound = load(&path);
+    assert_eq!(&sound.samples[..24_000], &[0.5; 24_000]);
+    assert_eq!(&sound.samples[24_000..], &[-0.25; 274]);
+    // An interrupted write can also leave a fraction of a frame at EOF.
+    let file = File::options().write(true).open(&path).unwrap();
+    file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+    assert_eq!(&*load(&path).samples, &sound.samples[..24_272]);
+}
+
+fn convert(source: &Path, target: &Path, container: &str, codec: &str) {
+    let output = Command::new("/usr/bin/afconvert")
+        .args(["-f", container, "-d", codec])
+        .arg(source)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{codec}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn has_compressed_codecs() -> bool {
+    // Some macOS sandboxes expose the file formats but no AudioCodecs.
+    let output = Command::new("/usr/bin/afconvert")
+        .arg("-hf")
+        .output()
+        .unwrap();
+    let listing = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(listing.contains("BEI24"));
+    listing.contains("alac") || listing.contains("'aac ")
+}
+
+#[test]
+fn afconvert_round_trips() {
+    let tmp = Temp::new();
+    let path = tmp.path("in.wav");
+    let samples: Vec<_> = (0..48_000)
+        .flat_map(|i| [sine(i, RATE), sine(i, RATE) * 0.5])
+        .collect();
+    write_wav(&path, &samples, RATE, 2, Format::Pcm24).unwrap();
+    let mut formats = vec![("AIFF", "BEI24", "test.aiff"), ("m4af", "LEI16", "pcm.m4a")];
+    if has_compressed_codecs() {
+        formats.extend([
+            ("m4af", "aac", "aac.m4a"),
+            ("m4af", "alac", "lossless.m4a"),
+            ("flac", "flac", "test.flac"),
+        ]);
+    } else {
+        eprintln!(
+            "Skipping compressed round trips: afconvert lists no Apple Lossless or AAC codec"
+        );
+    }
+    for (container, codec, name) in formats {
+        let target = tmp.path(name);
+        convert(&path, &target, container, codec);
+        let decoded = load(&target);
+        if codec == "aac" {
+            assert!(decoded.samples.len().abs_diff(samples.len()) <= 4096);
+            let rms = (decoded.samples.iter().map(|x| x * x).sum::<f32>()
+                / decoded.samples.len() as f32)
+                .sqrt();
+            assert!((rms - 0.349).abs() < 0.03);
+        } else {
+            assert_eq!(decoded.samples.len(), samples.len(), "{codec}");
+            assert!(
+                decoded
+                    .samples
+                    .iter()
+                    .zip(&samples)
+                    .all(|(a, b)| (a - b).abs() < 0.0001),
+                "{codec}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "five-minute release benchmark"]
+fn five_minutes() {
+    let tmp = Temp::new();
+    let path = tmp.path("five.wav");
+    let one_second: Vec<_> = (0..48_000)
+        .flat_map(|i| [sine(i, RATE), sine(i, RATE) * 0.5])
+        .collect();
+    write_wav(&path, &one_second.repeat(300), RATE, 2, Format::Float32).unwrap();
+    let measure = |path: &Path, format: &str| {
+        let start = Instant::now();
+        let sound = load(path);
+        eprintln!(
+            "{format} Sound::load with peaks: {:?}, {} frames",
+            start.elapsed(),
+            sound.peaks.frames()
+        );
+        assert!(sound.peaks.frames().abs_diff(14_400_000) <= 2048);
+    };
+    measure(&path, "Float32 WAV");
+    let target = tmp.path("five.m4a");
+    let codec = if has_compressed_codecs() {
+        "aac"
+    } else {
+        "LEI16"
+    };
+    convert(&path, &target, "m4af", codec);
+    measure(&target, &format!("{codec} M4A"));
+}
+
+#[test]
+fn store_hashes_exact_bytes_deduplicates_and_detects_corruption() {
+    let tmp = Temp::new();
+    let folder = tmp.path("media");
+    let store = Store::open(&folder).unwrap();
+    let other = Store::open(&folder).unwrap();
+    let source = tmp.path("source.WAV");
+    fs::write(&source, b"abc").unwrap();
+    let hash = store.put_file(&source).unwrap();
+    let hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(hash.to_string(), hex);
+    assert_eq!(hash, hex.to_ascii_uppercase().parse().unwrap());
+    for invalid in [
+        "",
+        &hex[..63],
+        &"a".repeat(65),
+        &"é".repeat(32),
+        &"x".repeat(64),
+    ] {
+        assert!(invalid.parse::<Hash>().is_err());
+    }
+    let path = folder.join(format!("{hex}.wav"));
+    assert_eq!(other.path(&hash), Some(path.clone()));
+    assert_eq!(other.put_bytes(b"abc", "caf").unwrap(), hash);
+    assert_eq!(other.put_file(&source).unwrap(), hash);
+    assert!(other.verify(&hash).unwrap());
+    fs::write(&source, b"xyz").unwrap();
+    let second = store.put_file(&source).unwrap();
+    assert_ne!(hash, second);
+    assert_eq!(store.list().unwrap().len(), 2);
+    assert!(store.verify(&second).unwrap());
+    assert_eq!(fs::read(&path).unwrap(), b"abc");
+    fs::write(&path, b"abc!").unwrap();
+    assert!(!store.verify(&hash).unwrap());
+    for ext in ["", ".", "/bad", "aac/../../escape", ".wav"] {
+        assert!(store.put_bytes(b"abc", ext).is_err());
+    }
+    assert!(store.put_file(&folder).is_err());
+    assert!(!store.contains(&Hash([0; 32])));
+    assert!(!store.verify(&Hash([0; 32])).unwrap());
+}
+
+#[test]
+fn concurrent_publication_ignores_interrupted_copies() {
+    const CHILD: &str = "MOSS_TEST_SHARED_FOLDER";
+    let bytes = vec![37; 512 * 1024 + 3];
+    if let Some(folder) = std::env::var_os(CHILD) {
+        let store = Store::open(folder).unwrap();
+        store.put_bytes(&bytes, "caf").unwrap();
+        return;
+    }
+    let tmp = Temp::new();
+    let folder = tmp.path("shared");
+    let store = Store::open(&folder).unwrap();
+    fs::write(folder.join(".moss-123-0.tmp"), b"partial").unwrap();
+    assert!(store.list().unwrap().is_empty());
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::concurrent_publication_ignores_interrupted_copies",
+        ])
+        .env(CHILD, &folder)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let source = tmp.path("source.wav");
+    fs::write(&source, &bytes).unwrap();
+    let hash = store.put_file(source).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(store.list().unwrap(), [hash]);
+    assert!(store.verify(&hash).unwrap());
+    assert_eq!(
+        fs::read_dir(&folder)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
+            .count(),
+        1
+    );
+}

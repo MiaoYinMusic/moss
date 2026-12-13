@@ -1,0 +1,179 @@
+use std::fs::File;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
+use std::path::Path;
+
+use crate::{MediaError, Peaks, Pending, check_rate};
+
+fn validate(samples: &[f32], channels: usize) -> Result<(), MediaError> {
+    if channels == 0 || !samples.len().is_multiple_of(channels) {
+        return Err(MediaError::Invalid(
+            "Choose at least one channel and supply complete audio frames.",
+        ));
+    }
+    if samples.iter().any(|v| !v.is_finite()) {
+        return Err(MediaError::Invalid(
+            "Audio contains non-finite samples. Check the input or plug-in.",
+        ));
+    }
+    Ok(())
+}
+
+fn float_bytes(samples: &[f32]) -> &[u8] {
+    // SAFETY: f32 has no padding, u8 has alignment one, and the returned
+    // slice borrows the input. Apple silicon stores floats little-endian.
+    unsafe { std::slice::from_raw_parts(samples.as_ptr().cast(), size_of_val(samples)) }
+}
+
+/// A CAF writer for the recording worker. Use a fresh path for every take.
+/// Every append goes directly to the OS, so call it at least every 250 ms.
+pub struct Recorder {
+    file: File,
+    channels: usize,
+    data_size: i64,
+    peaks: Peaks,
+}
+
+impl Recorder {
+    pub fn create(
+        path: impl AsRef<Path>,
+        sample_rate: f64,
+        channels: usize,
+    ) -> Result<Self, MediaError> {
+        check_rate(sample_rate)?;
+        if channels == 0 || channels > (u32::MAX / 4) as usize {
+            return Err(MediaError::Invalid(
+                "Choose a valid channel count for recording.",
+            ));
+        }
+        let mut file = File::create_new(path)?;
+        file.write_all(b"caff\0\x01\0\0desc")?;
+        file.write_all(&32_i64.to_be_bytes())?;
+        file.write_all(&sample_rate.to_be_bytes())?;
+        file.write_all(b"lpcm")?;
+        file.write_all(&3_u32.to_be_bytes())?; // CAF float + little-endian
+        file.write_all(&(channels as u32 * 4).to_be_bytes())?;
+        file.write_all(&1_u32.to_be_bytes())?;
+        file.write_all(&(channels as u32).to_be_bytes())?;
+        file.write_all(&32_u32.to_be_bytes())?;
+        file.write_all(b"data")?;
+        file.write_all(&(-1_i64).to_be_bytes())?;
+        file.write_all(&0_u32.to_be_bytes())?; // edit count is part of the data chunk
+        Ok(Self {
+            file,
+            channels,
+            data_size: 4,
+            peaks: Peaks::new(),
+        })
+    }
+
+    /// Interleaved frames. Stop recording on a disk error and recover the
+    /// complete frames from the unfinished file.
+    pub fn append(&mut self, samples: &[f32]) -> Result<(), MediaError> {
+        validate(samples, self.channels)?;
+        let bytes = float_bytes(samples);
+        let size = self
+            .data_size
+            .checked_add(bytes.len() as i64)
+            .ok_or(MediaError::Invalid(
+                "Recording too large. Start another take.",
+            ))?;
+        self.file.write_all(bytes)?;
+        self.file.flush()?;
+        self.data_size = size;
+        self.peaks.append_channels(samples, self.channels)
+    }
+
+    pub fn peaks(&self) -> &Peaks {
+        &self.peaks
+    }
+
+    pub fn finish(mut self) -> Result<Peaks, MediaError> {
+        self.file.seek(SeekFrom::Start(56))?;
+        self.file.write_all(&self.data_size.to_be_bytes())?;
+        self.file.sync_all()?;
+        Ok(self.peaks)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Format {
+    Float32,
+    Pcm24,
+}
+
+/// Replace the destination atomically. Returns the number of individual
+/// samples outside [-1, 1] for PCM24, or zero for unclipped float output.
+/// Both full-scale endpoints are accepted. Half steps round away from zero.
+pub fn write_wav(
+    path: impl AsRef<Path>,
+    samples: &[f32],
+    sample_rate: f64,
+    channels: usize,
+    format: Format,
+) -> Result<usize, MediaError> {
+    check_rate(sample_rate)?;
+    validate(samples, channels)?;
+    let (tag, width, extra) = match format {
+        Format::Float32 => (3_u16, 4_u16, 14),
+        Format::Pcm24 => (1, 3, 0),
+    };
+    let bad_format = MediaError::Invalid("Choose a whole sample rate and fewer channels for WAV.");
+    if sample_rate.fract() != 0.0
+        || sample_rate > u32::MAX as f64
+        || channels > (u16::MAX / width) as usize
+    {
+        return Err(bad_format);
+    }
+    let rate = sample_rate as u32;
+    let align = channels as u16 * width;
+    let byte_rate = rate.checked_mul(align.into()).ok_or(bad_format)?;
+    let data_size = samples.len() as u64 * u64::from(width);
+    let pad = data_size % 2;
+    let riff_size = u32::try_from(36 + extra + data_size + pad)
+        .map_err(|_| MediaError::Invalid("WAV exceeds 4 GB. Export a shorter selection."))?;
+
+    let path = path.as_ref();
+    let temp = Pending::new(path.parent().unwrap_or(Path::new(".")))?;
+    let mut out = BufWriter::with_capacity(64 * 1024, &temp.file);
+    out.write_all(b"RIFF")?;
+    out.write_all(&riff_size.to_le_bytes())?;
+    out.write_all(b"WAVEfmt ")?;
+    let fmt_size = if format == Format::Float32 {
+        18_u32
+    } else {
+        16
+    };
+    out.write_all(&fmt_size.to_le_bytes())?;
+    out.write_all(&tag.to_le_bytes())?;
+    out.write_all(&(channels as u16).to_le_bytes())?;
+    out.write_all(&rate.to_le_bytes())?;
+    out.write_all(&byte_rate.to_le_bytes())?;
+    out.write_all(&align.to_le_bytes())?;
+    out.write_all(&(width * 8).to_le_bytes())?;
+    if format == Format::Float32 {
+        out.write_all(b"\0\0fact")?;
+        out.write_all(&4_u32.to_le_bytes())?;
+        out.write_all(&((samples.len() / channels) as u32).to_le_bytes())?;
+    }
+    out.write_all(b"data")?;
+    out.write_all(&(data_size as u32).to_le_bytes())?;
+    let mut clipped = 0;
+    match format {
+        Format::Float32 => out.write_all(float_bytes(samples))?,
+        Format::Pcm24 => {
+            for &sample in samples {
+                clipped += usize::from(sample.abs() > 1.0);
+                let pcm = (sample * 8_388_608.0).round() as i32;
+                out.write_all(&pcm.clamp(-8_388_608, 8_388_607).to_le_bytes()[..3])?;
+            }
+        }
+    }
+    if pad != 0 {
+        out.write_all(&[0])?;
+    }
+    out.flush()?;
+    drop(out);
+    temp.file.sync_all()?;
+    temp.publish(path)?;
+    Ok(clipped)
+}

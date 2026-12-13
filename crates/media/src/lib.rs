@@ -1,1 +1,98 @@
-//! Audio files: decoding, writing, waveform overviews, and a store by content hash.
+//! Audio files and waveform overviews. Decode, record and export on worker
+//! threads. The audio callback can read the shared samples in a loaded Sound.
+
+mod decode;
+mod peaks;
+mod store;
+mod write;
+
+pub use decode::{Sound, read_chunks};
+pub use peaks::Peaks;
+pub use store::{Hash, Store};
+pub use write::{Format, Recorder, write_wav};
+
+use std::fmt;
+use std::fs::{self, File};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Debug)]
+pub enum MediaError {
+    Cancelled,
+    Io(io::Error),
+    Invalid(&'static str),
+    Decode { reason: &'static str, status: i32 },
+}
+
+impl fmt::Display for MediaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("Audio import cancelled."),
+            Self::Io(error) => write!(f, "Media file error: {error}"),
+            Self::Invalid(reason) => f.write_str(reason),
+            Self::Decode { reason, status } => write!(f, "{reason} (AudioToolbox {status})"),
+        }
+    }
+}
+
+impl std::error::Error for MediaError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for MediaError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+fn check_rate(rate: f64) -> Result<(), MediaError> {
+    if !rate.is_finite() || rate < 1.0 {
+        return Err(MediaError::Invalid("Choose a positive sample rate in Hz."));
+    }
+    Ok(())
+}
+
+// Write beside the destination so publication never crosses a filesystem.
+// A crashed writer can leave a hidden file. Never reuse or unlink its name.
+struct Pending {
+    path: PathBuf,
+    file: File,
+}
+
+impl Pending {
+    fn new(dir: &Path) -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!(".moss-{}-{id}.tmp", std::process::id()));
+            match File::create_new(&path) {
+                Ok(file) => return Ok(Self { path, file }),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    fn publish(mut self, path: &Path) -> io::Result<()> {
+        fs::rename(&self.path, path)?;
+        self.path.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
