@@ -28,6 +28,11 @@ fn together() -> (Rig, Rig) {
     let mut a = Rig::new("Anna");
     let mut b = Rig::without_project("Ben");
     a.share().unwrap();
+    // The Share dialog only lets Anna copy the invitation once the server
+    // has opened the project and received its initial changes.
+    a.until("Anna can copy the invitation", |a| {
+        is_connected(a) && a.sharing().unsent == 0
+    });
     b.join(&invite(&a));
     agree(&mut a, &mut b);
     (a, b)

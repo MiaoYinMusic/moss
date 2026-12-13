@@ -17,6 +17,10 @@ impl PluginHost for WithoutWindows {
         self.0.is_installed(plugin)
     }
 
+    fn has_same_version(&self, plugin: &Plugin) -> bool {
+        self.0.has_same_version(plugin)
+    }
+
     fn load(
         &self,
         plugin: &Plugin,
@@ -31,6 +35,28 @@ impl PluginHost for WithoutWindows {
             Ok((plugin, processor))
         })
     }
+}
+
+#[test]
+fn hiding_windows_does_not_make_another_version_a_match() {
+    use moss_session::{PluginInfo, SystemPlugins};
+
+    let info = PluginInfo {
+        class_id: [1; 16],
+        name: "Keys".into(),
+        categories: "Instrument".into(),
+        vendor: "Test".into(),
+        path: "Keys.vst3".into(),
+        version: "2".into(),
+    };
+    let mut saved = SystemPlugins::describe(&info);
+    let installed = Rc::new(SystemPlugins::default());
+    installed.add([info]);
+    let hidden = WithoutWindows(installed);
+    assert!(hidden.has_same_version(&saved));
+    saved.version = "1".into();
+    assert!(hidden.is_installed(&saved));
+    assert!(!hidden.has_same_version(&saved));
 }
 
 struct WithoutWindow {

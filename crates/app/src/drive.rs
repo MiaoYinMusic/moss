@@ -1238,6 +1238,7 @@ quit"#
         assert!(read("zoom").contains("playhead 61440 "));
         assert!(!is_playing(&mut cx));
         assert!(read("before").contains("note 0+"));
+        assert!(read("before").lines().any(|line| line == "dropouts 0"));
         assert_ne!(read("before"), read("moved"));
         assert!(read("moved").contains(&format!("start {} ", 2 * moss_model::TICKS_PER_QUARTER)));
         // What is selected stays as it is, and files go on loading.

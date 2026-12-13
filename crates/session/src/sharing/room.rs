@@ -18,8 +18,10 @@ use crate::state::Core;
 const AHEAD: i64 = 300_000;
 /// Half of the time between two ticks of the session.
 const NOW: i64 = 5_000;
-/// Nobody hears less than this between two rooms, in microseconds.
+/// Allow a slightly late start so nobody misses the first note.
 const LIMIT: f64 = 30_000.0;
+/// Two listeners can drift in opposite directions. Keep each within 10 ms.
+const DRIFT: f64 = 10_000.0;
 /// With more than this, people talk about different places. That cannot wait for a
 /// good moment.
 const FAR: f64 = 250_000.0;
@@ -267,18 +269,31 @@ impl Room {
             }
             return;
         };
+        self.tick_at(
+            core,
+            client.server_time_us(),
+            is_connected.then_some(client),
+        );
+    }
+
+    fn tick_at(&mut self, core: &mut Core, now: i64, connected: Option<&Client>) {
         let Some(command) = self.command.filter(|it| self.is_in_step && it.playing) else {
             return;
         };
-        let now = client.server_time_us();
         let heard = now + lead(core);
         if let Some(start) = self.start {
             if heard < start.at - NOW {
                 return;
             }
             self.start = None;
-            // At a beat, exactly that beat: otherwise its notes would be skipped.
-            let is_late = (heard - start.at) as f64 > LIMIT;
+            // A late correction must catch up, or it can leave a permanent gap.
+            // Keep the longer grace period for the first note of a song.
+            let grace = if start.is_correction {
+                NOW as f64
+            } else {
+                LIMIT
+            };
+            let is_late = (heard - start.at) as f64 > grace;
             let tick = match is_late {
                 true => position(&command, heard).round() as Ticks,
                 false => start.tick,
@@ -288,7 +303,7 @@ impl Room {
         }
         let has_tempo = core.editor.project().bpm().get() == command.bpm;
         let error = ahead(&command, core.engine.playhead(), now).abs();
-        if has_tempo && error <= LIMIT {
+        if has_tempo && error <= DRIFT {
             self.wrong_since = None;
             return;
         }
@@ -298,7 +313,9 @@ impl Room {
             // so, or if there is none any more, anybody.
             let is_mine = self.leader() == Some(core.editor.me());
             let patience = if is_mine { 500 } else { 1_500 };
-            if is_connected && since > Duration::from_millis(patience) {
+            if let Some(client) = connected
+                && since > Duration::from_millis(patience)
+            {
                 self.wrong_since = None;
                 self.go_on(core, client);
             }
@@ -307,7 +324,7 @@ impl Room {
                 core.play_from(position(&command, heard).round() as Ticks);
                 self.wrong_since = None;
             } else {
-                self.start = next_seam(&command, core.editor.project(), now);
+                self.start = Some(next_seam(&command, core.editor.project(), now));
             }
         }
     }
@@ -398,8 +415,11 @@ fn ahead(command: &Command, tick: f64, at: i64) -> f64 {
 
 /// The next place where a correction is heard least: where the cycle jumps anyway, or
 /// else a bar line.
-fn next_seam(command: &Command, project: &Project, now: i64) -> Option<Start> {
-    let here = position(command, now);
+fn next_seam(command: &Command, project: &Project, now: i64) -> Start {
+    // Look past the scheduling margin first. Otherwise a cycle shorter than
+    // the margin would always be too close to its next jump.
+    let earliest = now.saturating_add(100_000);
+    let here = position(command, earliest);
     let (seam, tick) = match cycle_of(command) {
         Some((from, to)) if here < to as f64 => (to, from),
         _ => {
@@ -408,12 +428,11 @@ fn next_seam(command: &Command, project: &Project, now: i64) -> Option<Start> {
         }
     };
     let wait = (seam as f64 - here) * micros_per_tick(command);
-    // Too close to be on time. It will be the one after that.
-    (wait > 100_000.0).then_some(Start {
+    Start {
         tick,
-        at: now + wait as i64,
+        at: earliest.saturating_add(wait.round() as i64),
         is_correction: true,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -487,16 +506,48 @@ mod tests {
         let project = Project::default();
         let at = |second: f64| (second * 1e6) as i64;
         let seam = |command: &Command, second| next_seam(command, &project, at(second));
-        let start = |beat: f64, second| {
-            Some(Start {
-                tick: ticks(beat),
-                at: at(second),
-                is_correction: true,
-            })
+        let start = |beat: f64, second| Start {
+            tick: ticks(beat),
+            at: at(second),
+            is_correction: true,
         };
         assert_eq!(seam(&playing(None), 10.5), start(8.0, 12.0));
         assert_eq!(seam(&playing(Some((3.0, 6.0))), 10.5), start(3.0, 11.0));
-        assert_eq!(seam(&playing(Some((3.0, 6.0))), 10.95), None);
+        assert_eq!(seam(&playing(Some((3.0, 6.0))), 10.95), start(3.0, 12.5));
+    }
+
+    #[test]
+    fn a_late_correction_does_not_leave_a_permanent_gap() {
+        let mut rig = crate::support::Rig::new("Ben");
+        let command = playing(Some((4.0, 5.0)));
+        let mut room = Room {
+            command: Some(command),
+            is_in_step: true,
+            ..Room::default()
+        };
+        let now = command.server_time_us;
+        rig.core.set_cycle(cycle_of(&command), true);
+        rig.core.play_from(ticks(4.05)); // 25 ms ahead.
+        room.wrong_since = Some(Instant::now() - Duration::from_secs(1));
+        room.tick_at(&mut rig.core, now, None);
+        let seam = room.start.unwrap();
+        // A busy main thread misses the scheduled jump by 25 ms.
+        let heard = seam.at + 25_000;
+        let at = heard - lead(&rig.core);
+        room.tick_at(&mut rig.core, at, None);
+        let gap = ahead(&command, rig.playhead(), heard);
+        assert!(gap.abs() < 1_000.0, "{gap} us");
+    }
+
+    #[test]
+    fn even_a_short_cycle_has_a_correction_point() {
+        let project = Project::default();
+        // At 120 bpm this loop takes 80 ms. A listener can be 40 ms out.
+        let command = playing(Some((4.0, 4.16)));
+        let now = command.server_time_us;
+        let start = next_seam(&command, &project, now);
+        assert_eq!(start.tick, ticks(4.0));
+        assert!((100_000..=180_000).contains(&(start.at - now)));
     }
 
     #[test]

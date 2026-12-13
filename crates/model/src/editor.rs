@@ -320,14 +320,22 @@ impl Editor {
     }
 
     /// Goes on in a new folder, with the whole history and all files. The old
-    /// one stays as it is. The copy is not shared with anybody.
+    /// one stays as it is. The copy takes the new name and is not shared.
     pub fn save_as(&mut self, path: &Path) -> Result<(), FolderError> {
         let changes = self.history.steps.iter().map(|step| &step.change);
         let folder = match &self.folder {
             Some(folder) => folder.copy_to(path, changes)?,
             None => ProjectFolder::create(path, self.me)?.with_changes(changes)?,
         };
-        self.folder = Some(folder);
+        let original = self.folder.replace(folder);
+        // The title belongs to the copy. Cmd-Z should still undo the last edit.
+        if let Some(name) = path.file_stem().and_then(|s| s.to_str())
+            && name != self.project.name()
+            && let Err(error) = self.edit(ChangeKind::Save, "Save As", |e| e.rename_project(name))
+        {
+            self.folder = original;
+            return Err(FolderError::Io(path.to_owned(), io::Error::other(error)));
+        }
         self.outgoing.clear();
         for step in &mut self.history.steps {
             step.number = None;
