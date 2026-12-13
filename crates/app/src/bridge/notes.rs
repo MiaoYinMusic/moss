@@ -495,6 +495,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_plain_region_has_the_name_and_colour_of_its_track(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Lee");
+        let id = rig
+            .edit(|e| {
+                e.add_track(TrackKind::Audio, "Voice", None)?;
+                let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+                e.add_midi_clip(track, 0, 4 * Q, "")
+            })
+            .unwrap();
+        rig.edit(|e| e.rename_clips(&[id], "")).unwrap();
+        let mut bridge = Notes::default();
+        let (view, cx) = cx.add_window_view(|_, cx| PianoRoll::new(cx));
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[id], &view, None, cx));
+        let content = cx.read(|cx| view.read(cx).content().unwrap().clone());
+        assert_eq!(content.name, "Keys");
+        assert_eq!(content.color, theme::track(1).wave);
+    }
+
+    #[gpui::test]
     fn remote_notes_and_lock_arrive_together(cx: &mut TestAppContext) {
         let mut rig = Rig::new("Ben");
         let mut remote = Editor::in_memory(Person {

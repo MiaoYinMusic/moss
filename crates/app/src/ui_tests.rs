@@ -1438,6 +1438,33 @@ fn mute_solo_arm_and_header_drags(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_record_button_of_a_strip_arms_and_disarms(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    let (first, second) = (TrackId::from_raw(2), TrackId::from_raw(3));
+    for (track, armed) in [
+        (first, true),
+        (second, true),
+        (first, false),
+        (second, false),
+    ] {
+        let shell = r.shell.clone();
+        let event = crate::channel_strip::StripEvent::SetArmed {
+            track: track.raw(),
+            armed,
+        };
+        r.cx.update(|_, cx| shell.update(cx, |shell, cx| shell.strip_event(&event, cx)));
+        r.cx.run_until_parked();
+        let expected = if track == first && !armed {
+            second
+        } else {
+            track
+        };
+        let is_one_armed = armed || track == first;
+        assert_eq!(r.state(expected).armed, is_one_armed, "{event:?}");
+    }
+}
+
+#[gpui::test]
 fn text_clipboard_actions_do_not_change_the_region_clipboard(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let pos = r.at(BAR / 4, 0);
