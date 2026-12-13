@@ -7,12 +7,14 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::fs::OpenOptions;
 use std::io::Write;
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 use std::{env, process, ptr, thread};
 
-use objc2_app_kit::NSView;
+use objc2::MainThreadOnly;
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSTextView, NSView, NSWindow};
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+use objc2_foundation::{NSPoint, NSString};
 use vst3::Steinberg::Vst::BusInfo_::BusFlags_::kDefaultActive;
 use vst3::Steinberg::Vst::BusTypes_::kMain;
 use vst3::Steinberg::Vst::Event_::EventTypes_::{kNoteOffEvent, kNoteOnEvent};
@@ -145,6 +147,8 @@ impl IPluginFactoryTrait for Factory {
             class,
             setting: AtomicU32::new(0),
             held: AtomicI32::new(0),
+            mode: AtomicI32::new(-1),
+            handler: AtomicPtr::new(ptr::null_mut()),
         });
         let plugin = plugin.to_com_ptr::<IComponent>();
         unsafe { *object = plugin.map_or(ptr::null_mut(), ComPtr::into_raw).cast() };
@@ -156,10 +160,12 @@ struct Plugin {
     class: &'static CStr,
     setting: AtomicU32,
     held: AtomicI32,
+    mode: AtomicI32,
+    handler: AtomicPtr<IComponentHandler>,
 }
 
 impl Class for Plugin {
-    type Interfaces = (IComponent, IAudioProcessor, IEditController);
+    type Interfaces = (IComponent, IAudioProcessor, IEditController, IMidiMapping);
 }
 
 impl IPluginBaseTrait for Plugin {
@@ -236,7 +242,19 @@ impl IComponentTrait for Plugin {
             DIE_IN_SET_STATE => die(),
             FORK_IN_SET_STATE => fork_and_die(),
             ASK_IN_SET_STATE => ask(),
-            setting => self.setting.store(setting.into(), Relaxed),
+            setting => {
+                self.setting.store(setting.into(), Relaxed);
+                // SAFETY: the host withdraws the handler before releasing it.
+                if let Some(handler) = unsafe { ComRef::from_raw(self.handler.load(Relaxed)) } {
+                    // SAFETY: main thread, no pointers.
+                    unsafe {
+                        handler.restartComponent(
+                            RestartFlags_::kLatencyChanged
+                                | RestartFlags_::kMidiCCAssignmentChanged,
+                        )
+                    };
+                }
+            }
         }
         kResultOk
     }
@@ -278,10 +296,12 @@ impl IAudioProcessorTrait for Plugin {
     }
 
     unsafe fn getLatencySamples(&self) -> uint32 {
-        42
+        42 + self.setting.load(Relaxed)
     }
 
-    unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
+    unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
+        // SAFETY: the setup is valid for this call.
+        self.mode.store(unsafe { (*setup).processMode }, Relaxed);
         kResultOk
     }
 
@@ -292,6 +312,9 @@ impl IAudioProcessorTrait for Plugin {
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         unsafe {
             let data = &*data;
+            if data.processMode != self.mode.load(Relaxed) {
+                return kResultFalse;
+            }
             if let Some(events) = ComRef::from_raw(data.inputEvents) {
                 for index in 0..events.getEventCount() {
                     let mut event: Event = std::mem::zeroed();
@@ -319,12 +342,62 @@ impl IAudioProcessorTrait for Plugin {
                 *channel(data.outputs, 0).add(frame) = *channel(data.inputs, 0).add(frame) + notes;
                 *channel(data.outputs, 1).add(frame) = self.setting.load(Relaxed) as f32;
             }
+            // An offline marker and one impulse per mapped point, on the right.
+            let right = channel(data.outputs, 1);
+            if data.processMode == ProcessModes_::kOffline as i32 {
+                *right += 512.0;
+            }
+            if let Some(changes) = ComRef::from_raw(data.inputParameterChanges) {
+                for i in 0..changes.getParameterCount() {
+                    let Some(queue) = ComRef::from_raw(changes.getParameterData(i)) else {
+                        continue;
+                    };
+                    let Some(number) = queue.getParameterId().checked_sub(1000) else {
+                        continue;
+                    };
+                    for j in 0..queue.getPointCount() {
+                        let (mut offset, mut value) = (0, 0.0);
+                        if queue.getPoint(j, &mut offset, &mut value) == kResultOk
+                            && (0..data.numSamples).contains(&offset)
+                        {
+                            *right.add(offset as usize) += number as f32 + value as f32;
+                        }
+                    }
+                }
+            }
         }
         kResultOk
     }
 
     unsafe fn getTailSamples(&self) -> uint32 {
         0
+    }
+}
+
+impl IMidiMappingTrait for Plugin {
+    unsafe fn getMidiControllerAssignment(
+        &self,
+        bus: i32,
+        channel: i16,
+        number: CtrlNumber,
+        id: *mut ParamID,
+    ) -> tresult {
+        if bus != 0 || channel != 0 || objc2::MainThreadMarker::new().is_none() {
+            return kResultFalse;
+        }
+        let wheel = if self.setting.load(Relaxed) == 5 {
+            2
+        } else {
+            1
+        };
+        // SAFETY: the host supplies storage for a parameter id. Even a failed
+        // assignment writes a value, which the host must ignore.
+        unsafe { *id = 1000 + number as u32 };
+        if number == wheel || matches!(number, 64 | 128 | 129) {
+            kResultOk
+        } else {
+            kResultFalse
+        }
     }
 }
 
@@ -384,6 +457,7 @@ impl IEditControllerTrait for Plugin {
     }
 
     unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        self.handler.store(handler, Relaxed);
         // Claims one change, so that the app has something to count.
         if let Some(handler) = unsafe { ComRef::from_raw(handler) } {
             unsafe { handler.performEdit(7, 0.5) };
@@ -395,6 +469,39 @@ impl IEditControllerTrait for Plugin {
         let view = ComWrapper::new(View).to_com_ptr::<IPlugView>();
         view.map_or(ptr::null_mut(), ComPtr::into_raw)
     }
+}
+
+/// Send synthetic keys directly to the hidden editor, never to the application.
+fn try_keys(window: &NSWindow, parent: &NSView) -> bool {
+    for (code, text) in [(36, "\r"), (15, "r"), (8, "c"), (49, " "), (1, "s")] {
+        let modifiers = if code == 1 {
+            NSEventModifierFlags::Command
+        } else {
+            NSEventModifierFlags::empty()
+        };
+        let text = NSString::from_str(text);
+        if let Some(event) = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::ZERO, modifiers, 0.0, window.windowNumber(), None, &text, &text, false, code
+        ) {
+            match code {
+                1 => { window.performKeyEquivalent(&event); }
+                49 => {
+                    window.sendEvent(&event);
+                    // The same key while editing text must stay in the editor.
+                    let field = NSTextView::initWithFrame(NSTextView::alloc(parent.mtm()), parent.bounds());
+                    parent.addSubview(&field);
+                    if !window.makeFirstResponder(Some(&field)) {
+                        return false;
+                    }
+                    window.sendEvent(&event);
+                    window.makeFirstResponder(None);
+                    field.removeFromSuperview();
+                }
+                _ => window.keyDown(&event),
+            }
+        }
+    }
+    true
 }
 
 /// An empty editor.
@@ -412,9 +519,10 @@ impl IPlugViewTrait for View {
     unsafe fn attached(&self, parent: *mut c_void, _type: FIDString) -> tresult {
         // SAFETY: for this platform type, the host passes an `NSView`.
         let parent: &NSView = unsafe { &*parent.cast() };
-        if let Some(window) = parent.window() {
-            // Tests must not disturb whoever is using the computer.
-            window.setAlphaValue(0.0);
+        if let Some(window) = parent.window()
+            && (window.isVisible() || !try_keys(&window, parent))
+        {
+            return kResultFalse;
         }
         kResultOk
     }
@@ -428,8 +536,13 @@ impl IPlugViewTrait for View {
         kResultFalse
     }
 
-    unsafe fn onKeyDown(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
-        kResultFalse
+    unsafe fn onKeyDown(&self, key: char16, _code: int16, _modifiers: int16) -> tresult {
+        // Consume C and Space. Only Space should still reach Moss.
+        if key == u16::from(b'c') || key == u16::from(b' ') {
+            kResultTrue
+        } else {
+            kResultFalse
+        }
     }
 
     unsafe fn onKeyUp(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {

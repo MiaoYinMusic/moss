@@ -26,9 +26,9 @@ impl EventList {
         self.events.borrow_mut().clear();
     }
 
-    /// Returns `false` if the list is full.
+    /// Returns `false` for controllers or if the list is full.
     pub fn push_note(&self, note: &NoteEvent) -> bool {
-        self.push(to_vst3(note))
+        to_vst3(note).is_some_and(|event| self.push(event))
     }
 
     fn push(&self, event: Event) -> bool {
@@ -75,7 +75,7 @@ impl IEventListTrait for EventList {
     }
 }
 
-fn to_vst3(note: &NoteEvent) -> Event {
+fn to_vst3(note: &NoteEvent) -> Option<Event> {
     let pitch = i16::from(note.key);
     // The engine has one voice per key, so the key alone identifies the note.
     let note_id = -1;
@@ -105,15 +105,16 @@ fn to_vst3(note: &NoteEvent) -> Event {
                 },
             },
         ),
+        NoteKind::Control { .. } | NoteKind::Pressure(_) | NoteKind::PitchBend(_) => return None,
     };
-    Event {
+    Some(Event {
         busIndex: 0,
         sampleOffset: note.offset as int32,
         ppqPosition: 0.0,
         flags: 0,
         r#type: kind as u16,
         __field0: data,
-    }
+    })
 }
 
 #[cfg(test)]

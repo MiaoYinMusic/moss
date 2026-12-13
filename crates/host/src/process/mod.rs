@@ -18,6 +18,7 @@
 //! ends when the app closes the socket, or is gone.
 
 mod client;
+mod keys;
 mod program;
 mod protocol;
 mod realtime;
@@ -28,6 +29,8 @@ mod shared;
 use std::time::Duration;
 
 pub use client::{Health, PluginError, PluginProcess, RetiredPlugin, wait_for};
+pub use keys::KeyPress;
+pub(crate) use keys::KeyQueue;
 pub use realtime::make_realtime;
 pub use remote::Timing;
 

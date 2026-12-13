@@ -11,8 +11,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, thread};
 
-use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use moss_engine::{
+    AudioProcessor, AudioThreadGuard, CheckedAllocator, NoteEvent, NoteKind, Transport,
+    allocation_violations,
+};
+
 use moss_host::{AudioConfig, Health, PluginError, PluginInfo, PluginProcess, wait_for};
+
+#[global_allocator]
+static ALLOCATOR: CheckedAllocator = CheckedAllocator;
 
 const CONFIG: AudioConfig = AudioConfig {
     sample_rate: 48_000.0,
@@ -56,7 +63,10 @@ fn main() -> ExitCode {
     let log = folder.join("plugin.log");
     fs::write(&log, "").unwrap();
     // SAFETY: no other thread is running yet.
-    unsafe { env::set_var("MOSS_TEST_LOG", &log) };
+    unsafe {
+        env::set_var("MOSS_TEST_LOG", &log);
+        env::set_var("MOSS_TEST_HIDDEN_EDITOR", "1");
+    }
     let scanned = moss_host::scan_bundle(&bundle, LONG).unwrap();
     assert_eq!(scanned.len(), 4);
     let plugins = Arc::new(Plugins {
@@ -64,7 +74,9 @@ fn main() -> ExitCode {
         log,
     });
 
-    let tests: [Test; 15] = [
+    let tests: [Test; 17] = [
+        ("mapped controllers and reset", controllers_and_reset),
+        ("offline rendering and failure", offline_rendering),
         ("sound and state go through", sound_and_state_go_through),
         ("the editor opens and closes", the_editor_opens_and_closes),
         (
@@ -107,6 +119,7 @@ fn main() -> ExitCode {
         println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
         all_passed &= passed;
     }
+    assert_eq!(allocation_violations(), 0);
     if all_passed {
         ExitCode::SUCCESS
     } else {
@@ -180,6 +193,11 @@ impl Rig {
     }
 
     fn play_until(&mut self, deadline: Instant, notes: &[NoteEvent]) -> (f32, f32) {
+        let (left, right) = self.block(deadline, notes);
+        (left[FRAMES - 1], right[FRAMES - 1])
+    }
+
+    fn block(&mut self, deadline: Instant, notes: &[NoteEvent]) -> ([f32; FRAMES], [f32; FRAMES]) {
         let transport = Transport {
             time_signature: (4, 4),
             bar_start_beats: 0.0,
@@ -191,9 +209,10 @@ impl Rig {
             loop_beats: None,
         };
         let (mut left, mut right) = ([self.input; FRAMES], [self.input; FRAMES]);
+        let _guard = AudioThreadGuard::enter();
         self.processor
             .process(&transport, notes, deadline, &mut left, &mut right);
-        (left[FRAMES - 1], right[FRAMES - 1])
+        (left, right)
     }
 
     /// Plays until a block comes back in time. The threads of this test are not
@@ -243,6 +262,113 @@ fn is_running(id: u32) -> bool {
     unsafe { libc::kill(id as i32, 0) == 0 }
 }
 
+fn control(offset: u32, controller: u8, value: f32) -> NoteEvent {
+    NoteEvent {
+        offset,
+        key: 0,
+        kind: NoteKind::Control { controller, value },
+    }
+}
+
+fn controllers_and_reset(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    let bend = |offset, value| NoteEvent {
+        offset,
+        key: 0,
+        kind: NoteKind::PitchBend(value),
+    };
+    let pressure = NoteEvent {
+        offset: 7,
+        key: 0,
+        kind: NoteKind::Pressure(0.25),
+    };
+    let notes = [
+        note(60, true),
+        control(2, 1, 0.25),
+        control(3, 1, 0.75),
+        control(4, 2, 1.0),
+        bend(5, -1.0),
+        bend(6, 1.0),
+        pressure,
+        control(9, 64, 1.0),
+    ];
+    let (left, right) = rig.block(Instant::now() + LONG, &notes);
+    assert_eq!(left, [0.125; FRAMES]);
+    assert_eq!(
+        &right[..10],
+        &[0.0, 0.0, 1.25, 1.75, 0.0, 129.0, 130.0, 128.25, 0.0, 65.0]
+    );
+
+    rig.play_within(
+        Duration::ZERO,
+        &[note(65, true), control(1, 1, 0.5), pressure],
+    );
+    {
+        let _guard = AudioThreadGuard::enter();
+        rig.processor.reset();
+    }
+    let (left, right) = rig.block(Instant::now() + LONG, &[]);
+    assert_eq!(left, [0.0; FRAMES]);
+    assert_eq!(right[0], 64.0 + 129.5);
+    assert_eq!(right[1..], [0.0; FRAMES - 1]);
+
+    // A preset can change both the controller assignments and the latency.
+    let mut state = wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    let setting = state.len() - 9;
+    state[setting] = 5;
+    wait_for(rig.process.load_state(state), LONG)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rig.process.latency(), 47);
+    let (_, right) = rig.block(
+        Instant::now() + LONG,
+        &[control(0, 1, 0.75), control(1, 2, 0.25)],
+    );
+    assert_eq!(&right[..2], &[5.0, 7.25]);
+}
+
+fn offline_rendering(plugins: &Plugins) {
+    let render = || {
+        let loading = PluginProcess::load_offline(&plugins.infos[OBEDIENT], CONFIG);
+        let (process, processor) = wait_for(loading, LONG).unwrap().unwrap();
+        let mut rig = Rig {
+            process,
+            processor,
+            input: 0.25,
+        };
+        // Even an expired engine deadline must allow the stalled block to finish.
+        let deadline = Instant::now();
+        let first = rig.block(
+            deadline,
+            &[
+                note(STALL_IN_PROCESS, true),
+                note(60, true),
+                control(9, 1, 0.5),
+            ],
+        );
+        let second = rig.block(deadline, &[note(60, false)]);
+        assert_eq!(first.0, [0.375; FRAMES]);
+        assert_eq!((first.1[0], first.1[9]), (512.0, 1.5));
+        assert_eq!(second.0, [0.25; FRAMES]);
+        let timing = rig.process.timing();
+        assert_eq!((timing.blocks, timing.late), (2, 0));
+        (rig, [first, second])
+    };
+    let (rig, first) = render();
+    drop(rig);
+    let (mut rig, second) = render();
+    assert_eq!(first, second);
+
+    let deadline = Instant::now();
+    assert_eq!(
+        rig.play_until(deadline, &[note(DIE_IN_PROCESS, true)]),
+        (0.0, 0.0)
+    );
+    assert_eq!(rig.process.timing().late, 1);
+    assert_eq!(rig.play_until(deadline, &[]), (0.0, 0.0));
+    assert_eq!(rig.process.timing().late, 2);
+}
+
 fn sound_and_state_go_through(plugins: &Plugins) {
     let mut rig = plugins.load(OBEDIENT).unwrap();
     assert_eq!(rig.process.latency(), 42);
@@ -278,6 +404,16 @@ fn the_editor_opens_and_closes(plugins: &Plugins) {
         wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
         assert!(rig.process.is_editor_open());
     }
+    let keys = rig.process.take_keys();
+    let keys: Vec<_> = keys
+        .iter()
+        .map(|k| (k.key_code, k.characters.as_str(), k.modifiers))
+        .collect();
+    assert_eq!(
+        keys,
+        [(36, "\r", 0), (15, "r", 0), (49, " ", 0), (1, "s", 1 << 20)]
+    );
+    assert!(rig.process.take_keys().is_empty());
     wait_for(rig.process.close_editor(), LONG).unwrap().unwrap();
     assert!(!rig.process.is_editor_open());
     assert_ne!(rig.process.changes(), before);

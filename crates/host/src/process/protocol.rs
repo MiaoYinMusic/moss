@@ -17,8 +17,8 @@ const MAX_ERROR: u64 = 64 * 1024;
 
 #[derive(Debug)]
 pub enum Request {
-    /// The first request, and only once. The reply is the latency as a `u32`.
-    Load(PluginInfo, AudioConfig),
+    /// The first request, and only once. The flag selects offline processing.
+    Load(PluginInfo, AudioConfig, bool),
     OpenEditor,
     CloseEditor,
     /// The reply is the state.
@@ -32,7 +32,7 @@ pub type Reply = Result<Vec<u8>, String>;
 impl Request {
     pub fn reply_limit(&self) -> u64 {
         match self {
-            Self::Load(..) => 4,
+            Self::Load(..) => 0,
             Self::SaveState => MAX_STATE,
             Self::OpenEditor | Self::CloseEditor | Self::LoadState(_) => 0,
         }
@@ -40,7 +40,9 @@ impl Request {
 
     pub fn write(&self, to: &mut impl Write) -> io::Result<()> {
         match self {
-            Request::Load(info, config) => write_message(to, 0, &encode_load(info, config)),
+            Request::Load(info, config, offline) => {
+                write_message(to, if *offline { 5 } else { 0 }, &encode_load(info, config))
+            }
             Request::OpenEditor => write_message(to, 1, &[]),
             Request::CloseEditor => write_message(to, 2, &[]),
             Request::SaveState => write_message(to, 3, &[]),
@@ -52,9 +54,9 @@ impl Request {
         let (tag, length) = read_header(from)?;
         let body = read_body(from, length)?;
         Ok(match tag {
-            0 => {
+            0 | 5 => {
                 let (info, config) = decode_load(&body).ok_or_else(damaged)?;
-                Request::Load(info, config)
+                Request::Load(info, config, tag == 5)
             }
             1 => Request::OpenEditor,
             2 => Request::CloseEditor,
@@ -183,14 +185,15 @@ mod tests {
             sample_rate: 44_100.0,
             buffer_frames: 256,
         };
-        let bytes = send(&Request::Load(info(), config));
-        let Request::Load(received, config) = Request::read(&mut &bytes[..]).unwrap() else {
+        let bytes = send(&Request::Load(info(), config, false));
+        let Request::Load(received, config, false) = Request::read(&mut &bytes[..]).unwrap() else {
             panic!("another request");
         };
         assert_eq!(received, info());
         assert_eq!((config.sample_rate, config.buffer_frames), (44_100.0, 256));
 
         for request in [
+            Request::Load(info(), config, true),
             Request::OpenEditor,
             Request::CloseEditor,
             Request::SaveState,
@@ -209,6 +212,7 @@ mod tests {
                 sample_rate: 48_000.0,
                 buffer_frames: 32,
             },
+            false,
         );
         let save = Some(Request::SaveState.reply_limit());
         assert_eq!(save, Some((2u64 << 30) + 44));
@@ -216,7 +220,7 @@ mod tests {
             (save, 0, MAX_STATE + 1),
             (save, 1, 65_537),
             (save, 9, 1),
-            (Some(load.reply_limit()), 0, 5),
+            (Some(load.reply_limit()), 0, 1),
             (Some(Request::CloseEditor.reply_limit()), 0, 1),
             (None, 0, 1),
             (None, 1, 1),
@@ -248,7 +252,7 @@ mod tests {
             sample_rate: 1.0,
             buffer_frames: 1,
         };
-        let bytes = send(&Request::Load(info(), config));
+        let bytes = send(&Request::Load(info(), config, false));
         for end in 0..bytes.len() {
             assert!(Request::read(&mut &bytes[..end]).is_err(), "{end}");
         }

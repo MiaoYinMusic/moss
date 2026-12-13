@@ -8,7 +8,7 @@ use moss_engine::MAX_BLOCK;
 use vst3::Steinberg::Vst::BusDirections_::{kInput, kOutput};
 use vst3::Steinberg::Vst::BusTypes_::kMain;
 use vst3::Steinberg::Vst::MediaTypes_::{kAudio, kEvent};
-use vst3::Steinberg::Vst::ProcessModes_::kRealtime;
+use vst3::Steinberg::Vst::ProcessModes_::{kOffline, kRealtime};
 use vst3::Steinberg::Vst::SymbolicSampleSizes_::kSample32;
 use vst3::Steinberg::Vst::{
     BusDirection, BusInfo, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler,
@@ -22,6 +22,7 @@ use vst3::{ComPtr, ComWrapper, Interface};
 use crate::HostError;
 use crate::com::{ComponentHandler, MemoryStream, interface};
 use crate::factory::Factory;
+use crate::midi::MidiMapping;
 use crate::state::State;
 
 const AUDIO: MediaType = kAudio as MediaType;
@@ -51,6 +52,8 @@ pub struct Instance {
     pub handler: ComWrapper<ComponentHandler>,
     states_loaded: AtomicU32,
     active: bool,
+    pub midi: MidiMapping,
+    pub process_mode: i32,
     _factory: Factory,
 }
 
@@ -81,6 +84,8 @@ impl Instance {
             handler: ComWrapper::new(ComponentHandler::default()),
             states_loaded: AtomicU32::new(0),
             active: false,
+            midi: MidiMapping::default(),
+            process_mode: kRealtime as i32,
             _factory: factory,
         };
         instance.connect();
@@ -104,10 +109,11 @@ impl Instance {
     }
 
     /// Prepares for processing and returns the buses to process. Call once.
-    pub fn activate(&mut self, sample_rate: f64) -> Result<Buses, HostError> {
+    pub fn activate(&mut self, sample_rate: f64, offline: bool) -> Result<Buses, HostError> {
         self.set_up_buses();
+        self.process_mode = if offline { kOffline } else { kRealtime } as i32;
         let mut setup = ProcessSetup {
-            processMode: kRealtime as i32,
+            processMode: self.process_mode,
             symbolicSampleSize: kSample32 as i32,
             maxSamplesPerBlock: MAX_BLOCK as i32,
             sampleRate: sample_rate,
@@ -127,6 +133,7 @@ impl Instance {
         // The buses and the latency are only read from here on, which meets any
         // request that the plugin made so far.
         self.handler.take_restart_flags();
+        self.midi.refresh(self.controller());
         Ok(Buses {
             inputs: self.bus_layout(INPUT),
             outputs: self.bus_layout(OUTPUT),
@@ -447,7 +454,7 @@ mod tests {
     fn runs_the_whole_lifecycle_in_order() {
         let plugin = TestPlugin::new(&[bus(2, true)], &[bus(2, true)]);
         let mut instance = Instance::new(plugin.factory(), &COMPONENT_ID).unwrap();
-        instance.activate(SAMPLE_RATE).unwrap();
+        instance.activate(SAMPLE_RATE, false).unwrap();
         drop(instance);
         assert_eq!(
             plugin.script().calls,
@@ -489,7 +496,7 @@ mod tests {
             let plugin = TestPlugin::new(&[], &[bus(2, true)]);
             plugin.script().failing_call = Some(failing_call);
             let result = Instance::new(plugin.factory(), &COMPONENT_ID)
-                .and_then(|mut instance| instance.activate(SAMPLE_RATE));
+                .and_then(|mut instance| instance.activate(SAMPLE_RATE, false));
             assert!(matches!(result, Err(HostError::Call { .. })));
 
             let calls = &plugin.script().calls;
@@ -508,7 +515,7 @@ mod tests {
     fn finds_the_main_bus_wherever_it_is() {
         let plugin = TestPlugin::new(&[bus(2, false)], &[bus(1, false), bus(6, true)]);
         let mut instance = Instance::new(plugin.factory(), &COMPONENT_ID).unwrap();
-        let buses = instance.activate(SAMPLE_RATE).unwrap();
+        let buses = instance.activate(SAMPLE_RATE, false).unwrap();
         assert_eq!(buses.inputs.main, None);
         assert_eq!(buses.outputs.main, Some(1));
         assert_eq!(buses.outputs.channels, [1, 6]);
@@ -518,7 +525,7 @@ mod tests {
     fn nonsensical_bus_counts_are_limited() {
         let plugin = TestPlugin::new(&[], &[bus(100, true); 1000]);
         let mut instance = Instance::new(plugin.factory(), &COMPONENT_ID).unwrap();
-        let buses = instance.activate(SAMPLE_RATE).unwrap();
+        let buses = instance.activate(SAMPLE_RATE, false).unwrap();
         assert_eq!(
             buses.outputs.channels,
             [MAX_CHANNELS as usize; MAX_BUSES as usize]

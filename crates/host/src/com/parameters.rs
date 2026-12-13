@@ -24,8 +24,12 @@ pub struct ParameterChanges {
 impl ParameterChanges {
     /// A list with room for `capacity` different parameters.
     pub fn new(capacity: usize) -> ComWrapper<Self> {
+        Self::with_points(capacity, MAX_POINTS)
+    }
+
+    pub fn with_points(capacity: usize, points: usize) -> ComWrapper<Self> {
         ComWrapper::new(Self {
-            queues: (0..capacity).map(|_| ParameterQueue::new()).collect(),
+            queues: (0..capacity).map(|_| ParameterQueue::new(points)).collect(),
             used: Cell::new(0),
         })
     }
@@ -37,8 +41,12 @@ impl ParameterChanges {
     /// Sets a parameter for the whole block. An earlier value in the same block
     /// is replaced. Returns `false` if the list is full.
     pub fn set(&self, id: ParamID, value: ParamValue) -> bool {
+        self.set_at(id, 0, value)
+    }
+
+    pub fn set_at(&self, id: ParamID, offset: int32, value: ParamValue) -> bool {
         self.queue_for(id)
-            .is_some_and(|index| self.queues[index].add(0, value).is_some())
+            .is_some_and(|index| self.queues[index].add(offset, value).is_some())
     }
 
     /// The last value of every parameter in the list.
@@ -105,15 +113,15 @@ impl IParameterChangesTrait for ParameterChanges {
 /// The values of one parameter within a block.
 struct ParameterQueue {
     id: Cell<ParamID>,
-    /// Sorted by sample offset, at most [`MAX_POINTS`].
+    /// Sorted by sample offset. Never grows beyond its initial capacity.
     points: RefCell<Vec<(int32, ParamValue)>>,
 }
 
 impl ParameterQueue {
-    fn new() -> ComWrapper<Self> {
+    fn new(capacity: usize) -> ComWrapper<Self> {
         ComWrapper::new(Self {
             id: Cell::new(0),
-            points: RefCell::new(Vec::with_capacity(MAX_POINTS)),
+            points: RefCell::new(Vec::with_capacity(capacity)),
         })
     }
 
@@ -123,7 +131,7 @@ impl ParameterQueue {
         let index = points.partition_point(|(o, _)| *o < offset);
         if points.get(index).is_some_and(|(o, _)| *o == offset) {
             points[index].1 = value;
-        } else if points.len() < MAX_POINTS {
+        } else if points.len() < points.capacity() {
             points.insert(index, (offset, value));
         } else {
             return None;
@@ -213,7 +221,7 @@ mod tests {
 
     #[test]
     fn a_queue_does_not_grow() {
-        let queue = ParameterQueue::new();
+        let queue = ParameterQueue::new(MAX_POINTS);
         for offset in 0..MAX_POINTS as i32 {
             assert!(queue.add(offset, 0.0).is_some());
         }

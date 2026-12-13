@@ -9,7 +9,6 @@ use moss_engine::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
 use rtrb::{Consumer, Producer};
 use vst3::ComWrapper;
 use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_ as flags;
-use vst3::Steinberg::Vst::ProcessModes_::kRealtime;
 use vst3::Steinberg::Vst::SymbolicSampleSizes_::kSample32;
 use vst3::Steinberg::Vst::{
     AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessorTrait, ParamID, ParamValue,
@@ -21,6 +20,7 @@ use crate::com::{EventList, ParameterChanges, interface};
 use crate::edits::Edit;
 use crate::instance::{BusLayout, Buses, Instance};
 use crate::main_thread::MainThreadDrop;
+use crate::midi::{CONTROLLERS, controller};
 
 /// Parameter edits applied per block. The rest waits for the next block, so a
 /// burst cannot make a single block expensive.
@@ -77,7 +77,7 @@ impl Processor {
             outputs: BusBuffers::new(buses.outputs),
             notes: EventList::new(MAX_EVENTS),
             output_events: EventList::new(MAX_EVENTS),
-            parameters: ParameterChanges::new(MAX_EDITS),
+            parameters: ParameterChanges::with_points(MAX_EDITS + CONTROLLERS, MAX_EVENTS + 1),
             output_parameters: ParameterChanges::new(MAX_OUTPUT_PARAMETERS),
             edits,
             output_values,
@@ -114,14 +114,20 @@ impl AudioProcessor for Processor {
         self.receive_edits();
         self.notes.clear();
         for note in notes {
-            self.notes.push_note(note);
+            if let Some((number, value)) = controller(note.kind) {
+                if let Some(id) = self.instance.midi.parameter(number) {
+                    self.parameters.set_at(id, note.offset as i32, value);
+                }
+            } else {
+                self.notes.push_note(note);
+            }
         }
         self.output_events.clear();
         self.output_parameters.clear();
 
         let mut context = process_context(transport, self.sample_rate);
         let mut data = ProcessData {
-            processMode: kRealtime as i32,
+            processMode: self.instance.process_mode,
             symbolicSampleSize: kSample32 as i32,
             numSamples: frames as i32,
             numInputs: self.inputs.count(),
@@ -362,7 +368,7 @@ mod tests {
         fn new(inputs: &[Bus], outputs: &[Bus]) -> Self {
             let plugin = TestPlugin::new(inputs, outputs);
             let mut instance = Instance::new(plugin.factory(), &COMPONENT_ID).unwrap();
-            let buses = instance.activate(48_000.0).unwrap();
+            let buses = instance.activate(48_000.0, false).unwrap();
             let instance = Arc::new(MainThreadDrop::new(instance));
             let (edits, edits_out) = RingBuffer::new(16);
             let (output_values_in, output_values) = RingBuffer::new(2);
@@ -459,6 +465,59 @@ mod tests {
             assert_eq!((output.id, output.value), expected);
         }
         assert!(fixture.output_values.pop().is_err());
+    }
+
+    #[test]
+    fn mapped_controls_share_edit_queues_without_allocating_or_losing_pedal_up() {
+        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
+        fixture.instance.handler.edits.record(64, 0.5);
+        fixture.instance.handler.edits.send(&mut fixture.edits);
+        let mut events = std::array::from_fn::<_, MAX_EVENTS, _>(|i| NoteEvent {
+            key: 0,
+            offset: i as u32 + 1,
+            kind: NoteKind::Control {
+                controller: 64,
+                value: 1.0,
+            },
+        });
+        events[MAX_EVENTS - 1].kind = NoteKind::Control {
+            controller: 64,
+            value: 0.0,
+        };
+        let before = ALLOCATIONS.get();
+        fixture.processor.process(
+            &TRANSPORT,
+            &events,
+            Instant::now(),
+            &mut [0.0; MAX_BLOCK],
+            &mut [0.0; MAX_BLOCK],
+        );
+        assert_eq!(ALLOCATIONS.get(), before);
+        assert_eq!(fixture.plugin.script().seen_notes, 0);
+        assert_eq!(fixture.plugin.script().seen_edits, [(64, 0.0)]);
+
+        let kinds = [
+            NoteKind::Pressure(0.25),
+            NoteKind::PitchBend(-0.5),
+            NoteKind::Control {
+                controller: 12,
+                value: 1.0,
+            },
+            NoteKind::Control {
+                controller: 128,
+                value: 1.0,
+            },
+        ];
+        fixture.process(&kinds.map(|kind| NoteEvent {
+            key: 0,
+            offset: 1,
+            kind,
+        }));
+        assert_eq!(
+            fixture.plugin.script().seen_edits,
+            [(128, 0.25), (129, 0.25)]
+        );
+        assert_eq!(fixture.plugin.script().seen_notes, 0);
     }
 
     #[test]

@@ -22,9 +22,11 @@ use super::program;
 use super::protocol::{self, Reply, Request};
 use super::remote::{RemoteProcessor, Timing, TimingCounters};
 use super::shared::{QUIT, SharedMemory};
-use super::{CLOSING_TIME, VARIABLE};
+use super::{CLOSING_TIME, KeyPress, VARIABLE};
 use crate::state::State;
 use crate::{AudioConfig, PluginInfo};
+
+const OFFLINE_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A plugin counts as hanging after this time without a sign of life.
 const PATIENCE: Duration = Duration::from_secs(3);
@@ -73,7 +75,6 @@ pub enum Health {
 /// Dropping it closes the plugin, as soon as its audio processor is gone too.
 pub struct PluginProcess {
     info: PluginInfo,
-    latency: u32,
     link: Arc<Link>,
     main_thread: Watch,
     audio_thread: Watch,
@@ -89,14 +90,31 @@ impl PluginProcess {
         info: &PluginInfo,
         config: AudioConfig,
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
+        Self::start(info, config, false).await
+    }
+
+    /// Loads a separate instance for a bounce. Use its processor on a render
+    /// thread only. It waits up to 20 seconds per block regardless of the
+    /// callback deadline. Discard the render if `timing().late` is nonzero.
+    pub async fn load_offline(
+        info: &PluginInfo,
+        config: AudioConfig,
+    ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
+        Self::start(info, config, true).await
+    }
+
+    async fn start(
+        info: &PluginInfo,
+        config: AudioConfig,
+        offline: bool,
+    ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
         let link = Link::start().map_err(|error| PluginError::NotStarted(error.to_string()))?;
         let link = Arc::new(link);
-        let reply = link.request(Request::Load(info.clone(), config)).await?;
-        let latency = reply.try_into().map_or(0, u32::from_le_bytes);
-        let processor = RemoteProcessor::new(link.clone());
+        link.request(Request::Load(info.clone(), config, offline))
+            .await?;
+        let processor = RemoteProcessor::new(link.clone(), offline.then_some(OFFLINE_TIMEOUT));
         let this = Self {
             info: info.clone(),
-            latency,
             link,
             main_thread: Watch::default(),
             audio_thread: Watch::default(),
@@ -108,10 +126,10 @@ impl PluginProcess {
         &self.info
     }
 
-    /// The delay that the plugin reported when it was loaded, in frames. Nothing
-    /// compensates for it yet.
+    /// The latest delay reported by the plugin, in frames. Bound it before
+    /// using it to size a buffer, as a broken plugin can report any number.
     pub fn latency(&self) -> u32 {
-        self.latency
+        self.link.process.shared.latency.load(Ordering::Acquire)
     }
 
     /// The process id, for example to look at it with other tools.
@@ -153,8 +171,22 @@ impl PluginProcess {
     /// call.
     pub fn take_quit_request(&self) -> bool {
         let process = &self.link.process;
-        process.shared.quit_requested.swap(0, Ordering::Relaxed) == QUIT
-            && !process.has_ended()
+        process.shared.quit_requested.swap(0, Ordering::Relaxed) == QUIT && self.is_live()
+    }
+
+    /// Drains unused editor shortcuts in order. Call from the app's event loop.
+    pub fn take_keys(&self) -> Vec<KeyPress> {
+        let keys = self.link.process.shared.keys.take();
+        if keys.is_empty() || self.is_live() {
+            keys
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn is_live(&self) -> bool {
+        let process = &self.link.process;
+        !process.has_ended()
             && !process.killed.load(Ordering::Relaxed)
             // The supervisor may still be reading the last reply after a crash.
             && matches!(process.child().try_wait(), Ok(None))
@@ -564,7 +596,6 @@ mod tests {
                 version: String::new(),
                 categories: String::new(),
             },
-            latency: 0,
             link: Arc::new(Link {
                 process: Arc::new(Process::new(SharedMemory::for_test(), child)),
                 socket,
@@ -578,7 +609,7 @@ mod tests {
     #[test]
     fn a_failed_stream_cannot_keep_a_removed_child_alive() {
         let plugin = plugin();
-        let processor = RemoteProcessor::new(plugin.link.clone());
+        let processor = RemoteProcessor::new(plugin.link.clone(), None);
         let process = plugin.link.process.clone();
         let removed = plugin.retirement();
         drop(plugin);
@@ -594,9 +625,37 @@ mod tests {
     }
 
     #[test]
+    fn offline_timeout_and_busy_blocks_each_count_once() {
+        let plugin = plugin();
+        let timeout = Duration::from_millis(5);
+        let mut processor = RemoteProcessor::new(plugin.link.clone(), Some(timeout));
+        let transport = moss_engine::Transport {
+            playing: true,
+            bpm: 120.0,
+            position_beats: 0.0,
+            time_signature: (4, 4),
+            bar_start_beats: 0.0,
+            position_samples: 0,
+            continuous_samples: 0,
+            loop_beats: None,
+        };
+        let start = Instant::now();
+        // The dummy child never acknowledges the first block.
+        for count in 1..=2 {
+            let (mut left, mut right) = ([1.0], [2.0]);
+            processor.process(&transport, &[], start, &mut left, &mut right);
+            assert_eq!((left, right), ([0.0], [0.0]));
+            assert_eq!(plugin.timing().late, count);
+            assert_eq!(plugin.timing().blocks, 0);
+        }
+        assert!(start.elapsed() >= timeout);
+        assert!(!plugin.link.process.shared.is_idle());
+    }
+
+    #[test]
     fn callback_size_reaches_the_plugin_mapping() {
         let plugin = plugin();
-        let mut processor = RemoteProcessor::new(plugin.link.clone());
+        let mut processor = RemoteProcessor::new(plugin.link.clone(), None);
         let frames = &plugin.link.process.shared.buffer_frames;
         for size in [512, 32] {
             processor.begin_callback(size);
