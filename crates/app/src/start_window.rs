@@ -105,10 +105,11 @@ impl StartWindow {
         let name = cx.new(|cx| TextField::with_value(data.suggested_name.clone(), cx));
         let invite = cx.new(|cx| TextField::new("Paste a moss:// invite", cx));
         for field in [&name, &invite] {
-            cx.subscribe(field, |this, _, event, cx| {
-                if matches!(event, TextFieldEvent::Changed) && this.error.take().is_some() {
-                    cx.notify();
-                }
+            cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
+                TextFieldEvent::Confirmed => this.confirm(window, cx),
+                TextFieldEvent::Cancelled if this.project_open => cx.emit(StartEvent::Close),
+                TextFieldEvent::Changed if this.error.take().is_some() => cx.notify(),
+                _ => {}
             })
             .detach();
         }
@@ -190,6 +191,12 @@ impl StartWindow {
                     self.focus_selection(window, cx);
                 }
                 Err(reason) => {
+                    // The next paste replaces the rejected invite.
+                    self.invite.focus_handle(cx).dispatch_action(
+                        &crate::text_field::SelectAll,
+                        window,
+                        cx,
+                    );
                     self.error = Some(reason);
                     cx.notify();
                 }
@@ -221,28 +228,14 @@ impl StartWindow {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
-        if modifiers.platform {
-            if self.selected.is_none()
-                && let Some(field) = self.field()
-            {
-                match key {
-                    "v" => {
-                        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                            field.update(cx, |field, cx| {
-                                field.set_value(text.trim().into(), false, cx)
-                            });
-                        } else {
-                            self.error = Some("Copy the text first, then paste it here.");
-                            cx.notify();
-                        }
-                    }
-                    "a" => field.update(cx, |field, cx| {
-                        field.set_value(field.text().into(), true, cx)
-                    }),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }
+        // Plain up/down browse recents. Editing and confirmation belong
+        // to the focused field, including the input method's candidate list.
+        if modifiers.platform
+            || (self
+                .field()
+                .is_some_and(|field| field.focus_handle(cx).is_focused(window))
+                && (modifiers != Default::default() || !matches!(key, "down" | "up")))
+        {
             return;
         }
         match key {
@@ -575,6 +568,8 @@ pub(crate) mod preview {
             return ExitCode::FAILURE;
         };
         let (width, height) = match name {
+            "field" | "field-selection" => (352., 196.),
+            "field-narrow" => (184., 196.),
             "start" | "join" => (640., 500.),
             "start-empty" | "start-narrow" | "join-error" => (380., 420.),
             "people" | "history" | "history-hover" => (280., 540.),
@@ -653,6 +648,9 @@ pub(crate) mod preview {
         .collect();
         let mut bar = None;
         let view: AnyView = match name {
+            "field" | "field-selection" | "field-narrow" => {
+                crate::text_field::preview(name, window, cx)
+            }
             "start" | "start-empty" | "start-narrow" | "join" | "join-error" => {
                 let mut recents: Vec<_> = [
                     "Pacific Avenue",
