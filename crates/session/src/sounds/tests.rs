@@ -660,3 +660,5 @@ fn a_plugin_that_cannot_save_says_so_once() {
     let jobs = stage.rig.jobs();
     assert!(jobs.iter().all(|job| job.kind != JobKind::Bouncing));
 }
+
+mod tempo;
