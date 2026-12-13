@@ -2,7 +2,10 @@
 //! how a block gets to the plugin and back.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering::{Acquire, Relaxed},
+};
 use std::time::{Duration, Instant};
 
 use moss_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
@@ -15,6 +18,7 @@ pub struct RemoteProcessor {
     link: Arc<Link>,
     missed: MissedNotes,
     offline_timeout: Option<Duration>,
+    pending: Option<Pending>,
     /// The deadline of the last callback in which the plugin was late.
     late_for: Option<Instant>,
 }
@@ -24,6 +28,7 @@ impl RemoteProcessor {
         Self {
             link,
             offline_timeout,
+            pending: None,
             missed: MissedNotes::default(),
             late_for: None,
         }
@@ -51,39 +56,99 @@ impl AudioProcessor for RemoteProcessor {
         left: &mut [f32],
         right: &mut [f32],
     ) {
-        let deadline = if let Some(timeout) = self.offline_timeout {
-            Instant::now() + timeout
-        } else {
-            deadline
-        };
-        if !self.exchange(transport, notes, deadline, left, right) {
-            // Offline each missing block matters, even after a crash.
-            if self.offline_timeout.is_some() {
-                self.link.process.timing.late.fetch_add(1, Relaxed);
-            }
-            left.fill(0.0);
-            right.fill(0.0);
-        }
+        self.begin(transport, notes, deadline, left, right);
+        // Waits until the own deadline when offline, which is later.
+        while !self.finish(deadline.max(self.deadline()), left, right) {}
     }
-}
 
-impl RemoteProcessor {
-    /// Lets the plugin process a block. Returns `false` if there is no result in
-    /// time.
-    fn exchange(
+    /// Sends the block to the plugin. Always `true`: without a plugin that can take
+    /// it, `finish` returns silence at once.
+    fn begin(
         &mut self,
         transport: &Transport,
         notes: &[NoteEvent],
         deadline: Instant,
-        left: &mut [f32],
-        right: &mut [f32],
+        left: &[f32],
+        right: &[f32],
+    ) -> bool {
+        let started = Instant::now();
+        let deadline = match self.offline_timeout {
+            Some(timeout) => started + timeout,
+            None => deadline,
+        };
+        self.pending = self
+            .send(transport, notes, deadline, left, right)
+            .then_some(Pending { started, deadline });
+        true
+    }
+
+    fn finish(&mut self, until: Instant, left: &mut [f32], right: &mut [f32]) -> bool {
+        if let Some(Pending { started, deadline }) = self.pending {
+            let process = &*self.link.process;
+            let has_result = process.shared.receive_result(
+                until.min(deadline),
+                || process.has_ended(),
+                left,
+                right,
+            );
+            let finished = Instant::now();
+            if !has_result && finished < deadline && !process.has_ended() {
+                return false;
+            }
+            self.pending = None;
+            if has_result {
+                let plugin_nanos = process.shared.plugin_nanos.load(Relaxed);
+                process.timing.record(finished - started, plugin_nanos);
+            }
+            if finished >= deadline {
+                // Perhaps just in time, but whatever comes after it has none left.
+                self.count_late(deadline);
+            }
+            if has_result && (self.offline_timeout.is_none() || finished < deadline) {
+                return true;
+            }
+        }
+        // Offline each missing block matters, even after a crash.
+        if self.offline_timeout.is_some() {
+            self.link.process.timing.late.fetch_add(1, Relaxed);
+        }
+        left.fill(0.0);
+        right.fill(0.0);
+        true
+    }
+
+    fn latency(&self) -> u32 {
+        self.link.process.shared.latency.load(Acquire)
+    }
+}
+
+/// A block that the plugin is working on.
+#[derive(Clone, Copy)]
+struct Pending {
+    started: Instant,
+    deadline: Instant,
+}
+
+impl RemoteProcessor {
+    fn deadline(&self) -> Instant {
+        self.pending
+            .map_or_else(Instant::now, |pending| pending.deadline)
+    }
+
+    /// Lets the plugin begin with a block. Returns `false` if it cannot.
+    fn send(
+        &mut self,
+        transport: &Transport,
+        notes: &[NoteEvent],
+        deadline: Instant,
+        left: &[f32],
+        right: &[f32],
     ) -> bool {
         let process = &*self.link.process;
         if process.has_ended() {
             return false;
         }
-        let started = Instant::now();
-        if started >= deadline {
+        if Instant::now() >= deadline {
             // Another plugin has used up the time, or this one did in an earlier
             // block. Nobody could wait for the result, and working on it would
             // make the plugin late in the next callback.
@@ -107,23 +172,6 @@ impl RemoteProcessor {
         }
         // Even if the result is late, these notes reached the plugin.
         self.missed.sent(notes);
-        if !process
-            .shared
-            .receive_result(deadline, || process.has_ended(), left, right)
-        {
-            self.count_late(deadline);
-            return false;
-        }
-        let finished = Instant::now();
-        if self.offline_timeout.is_some() && finished >= deadline {
-            return false;
-        }
-        let plugin_nanos = process.shared.plugin_nanos.load(Relaxed);
-        process.timing.record(finished - started, plugin_nanos);
-        if finished >= deadline {
-            // Just in time, but whatever comes after it has none left.
-            self.count_late(deadline);
-        }
         true
     }
 
