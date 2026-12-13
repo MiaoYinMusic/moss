@@ -153,6 +153,7 @@ pub(crate) mod examples {
                 instrument,
                 state,
                 locked_by: locked.map(String::from),
+                taken_with: None,
                 window_open: i == 2,
                 bypassed: i == 4,
             })

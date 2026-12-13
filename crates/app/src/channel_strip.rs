@@ -57,6 +57,8 @@ pub struct SlotData {
     pub bypassed: bool,
     pub state: SlotState,
     pub locked_by: Option<String>,
+    /// For an effect that changes hands together with this instrument.
+    pub taken_with: Option<String>,
     pub window_open: bool,
 }
 
@@ -132,8 +134,17 @@ pub enum StripEvent {
     RestartPlugin {
         slot: u128,
     },
+    /// Makes a plug-in of somebody else mine.
+    TakeOverPlugin {
+        slot: u128,
+    },
     ResetPeak {
         track: Option<u128>,
+    },
+    /// The right button, on no slot. Also selects the track.
+    OpenMenu {
+        track: u128,
+        at: Point<Pixels>,
     },
 }
 
@@ -817,6 +828,14 @@ impl Controls {
             .text_size(px(11.))
             .line_height(px(18.))
             .cursor_pointer();
+        let menu = target.clone();
+        let open_menu = cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+            if ui::wants_menu(e) {
+                cx.stop_propagation();
+                this.show_menu(menu.clone(), e.position, w, cx);
+            }
+        });
+        row = row.on_any_mouse_down(open_menu);
         let count = self.data.effects().count();
         if !instrument || data.is_none() {
             row = row
@@ -907,8 +926,12 @@ impl Controls {
                     .child(label),
             );
         if !can_bypass {
-            return row.cursor_default();
+            // Take Over is all that can be done with it.
+            return row.on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                this.show_menu(target.clone(), e.position(), w, cx);
+            }));
         }
+        let menu = target.clone();
         let part = |id: &'static str, icon: &'static str| {
             div()
                 .id(id)
@@ -937,11 +960,13 @@ impl Controls {
             } else {
                 slot.name.clone()
             })
-            .on_click(cx.listener(move |_, e: &ClickEvent, _, cx| {
+            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 if e.modifiers().alt {
                     bypass(cx);
                 } else if can_open {
                     cx.emit(StripEvent::OpenPlugin { slot: slot_id });
+                } else if locked {
+                    this.show_menu(menu.clone(), e.position(), w, cx);
                 }
             }));
         if !locked {
@@ -1083,6 +1108,12 @@ impl Render for Controls {
             } else {
                 theme::panel()
             })
+            .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if let Some(track) = this.data.track.filter(|_| ui::wants_menu(event)) {
+                    let at = event.position;
+                    cx.emit(StripEvent::OpenMenu { track, at });
+                }
+            }))
             .child(self.inserts(cx))
             .child(self.pan(cx))
             .child(self.fader(cx))
@@ -1443,8 +1474,15 @@ mod tests {
     fn slot_parts_lock_and_restart(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 0);
         let mut events = cx.events(&view);
+        // Somebody else's, so there is nothing to open.
         click(cx, "slot-2");
         assert!(events.try_recv().is_err());
+        assert!(cx.debug_bounds("menu-Bypass").is_some());
+        click(cx, "menu-Take Over");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::TakeOverPlugin { slot: 2 }
+        );
         click(cx, "slot-3");
         assert_eq!(
             events.try_recv().unwrap(),
@@ -1584,7 +1622,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_full_rack_has_no_empty_slot_and_a_locked_instrument_has_no_commands(
+    fn a_full_rack_has_no_empty_slot_and_a_locked_instrument_can_only_be_taken_over(
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = setup(cx, 0);
@@ -1609,13 +1647,57 @@ mod tests {
                 ..Default::default()
             },
         );
-        cx.simulate_click(at + point(px(40.), px(0.)), Modifiers::default());
-        assert!(cx.debug_bounds("text-field").is_none());
         assert!(events.try_recv().is_err());
+        for row in ["menu-Bypass", "menu-No Plug-in"] {
+            assert!(cx.debug_bounds(row).is_none());
+        }
+        // Typing finds nothing, and does not hide it.
+        cx.simulate_input("eq");
+        assert!(cx.debug_bounds("menu-Take Over").is_some());
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("menu-Take Over").is_none());
+        cx.simulate_click(at + point(px(40.), px(0.)), Modifiers::default());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::TakeOverPlugin { slot: 1 }
+        );
         click(cx, "slot-9");
         assert_eq!(
             events.try_recv().unwrap(),
             StripEvent::OpenPlugin { slot: 9 }
+        );
+    }
+
+    #[gpui::test]
+    fn the_right_button_opens_the_menu_of_a_slot_or_of_the_track(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 0);
+        let mut events = cx.events(&view);
+        let right = |cx: &mut VisualTestContext, at| {
+            let none = Modifiers::default();
+            cx.simulate_mouse_down(at, MouseButton::Right, none);
+            cx.simulate_mouse_up(at, MouseButton::Right, none);
+        };
+        let slot = center(cx, "slot-3");
+        right(cx, slot);
+        assert!(events.try_recv().is_err());
+        click(cx, "menu-No Plug-in");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::RemovePlugin { slot: 3 }
+        );
+        // The same with Control, as on a trackpad without a right button.
+        cx.simulate_click(slot, Modifiers::control());
+        assert!(cx.debug_bounds("menu-No Plug-in").is_some());
+        // Another press just closes it.
+        right(cx, slot);
+        assert!(cx.debug_bounds("menu-No Plug-in").is_none());
+        assert!(events.try_recv().is_err());
+        let at = center(cx, "pan");
+        right(cx, at);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::OpenMenu { track: 0, at }
         );
     }
 

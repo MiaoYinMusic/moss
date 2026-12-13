@@ -818,8 +818,8 @@ fn check_track(core: &Core) -> Result<TrackId, SessionError> {
             owner,
             owner_name: person.map_or("somebody else".into(), |person| person.name.clone()),
             what: format!("“{}” on “{name}”", slot.device.name()),
-            advice: "record on an instrument track of your own, or take over the plug-in if you \
-                     have it",
+            advice: "record on an instrument track of your own, or choose Take Over if you have \
+                     the plug-in",
         }));
     }
     Ok(track.id)

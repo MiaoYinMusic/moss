@@ -14,12 +14,14 @@ use serde::{Deserialize, Serialize};
 use crate::bench::Bench;
 use crate::frame_stats::FrameClock;
 use crate::grid::Grid;
+use crate::menus::{OpenMenu, Popup};
 use crate::region_clipboard::Clipboard;
 use crate::regions::{Band, RegionDrag};
 use crate::ruler::{Cycle, CycleDrag, SignatureDrag};
 use crate::timeline_paint::TimelineElement;
 use crate::track_dialogs::Dialog;
 use crate::track_header::HeaderDrag;
+use crate::ui;
 use crate::viewport::{Extent, Viewport, ZoomLevels};
 use crate::workspace::{Command, Selection, Workspace};
 
@@ -100,6 +102,7 @@ pub struct EditSignature(pub Ticks);
 impl EventEmitter<EditSignature> for Timeline {}
 pub struct OpenPianoRoll(pub ClipId);
 impl EventEmitter<OpenPianoRoll> for Timeline {}
+impl EventEmitter<OpenMenu> for Timeline {}
 
 /// Where the parts of the timeline were last laid out, in window coordinates.
 #[derive(Clone, Copy, Debug, Default)]
@@ -480,7 +483,7 @@ impl Timeline {
     }
 
     pub fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.button != MouseButton::Left {
+        if self.press_for_menu(event, window, cx) || event.button != MouseButton::Left {
             return;
         }
         self.focus.focus(window, cx);
@@ -504,6 +507,50 @@ impl Timeline {
             self.press_tools(position, cx);
         }
         cx.notify();
+    }
+
+    /// Selects what is under the pointer, unless it is part of the selection, and
+    /// asks for its menu. Returns false if there is none, or if this press does not
+    /// ask for one.
+    pub fn press_for_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let at = event.position;
+        if !ui::wants_menu(event) || self.gesture.is_some() || self.dialog.is_some() {
+            return false;
+        }
+        let track = self.track_under(at, cx);
+        let w = self.document.read(cx);
+        let popup = if self.areas.headers.contains(&at) {
+            match track {
+                Some(track) => {
+                    self.selected_signature = None;
+                    self.document.update(cx, |w, cx| w.select_track(track, cx));
+                    Popup::Track
+                }
+                None => Popup::Lane(None),
+            }
+        } else if !self.areas.lanes.contains(&at) {
+            return false;
+        } else if let Some(clip) = self.clip_under(at, cx) {
+            if !w.is_selected(clip.id) {
+                self.select(track, vec![clip.id], cx);
+            }
+            Popup::Region
+        } else {
+            self.select(track.or(w.selection().track), vec![], cx);
+            let start = self.snapped_tick_under(at, Modifiers::default(), cx);
+            Popup::Lane(track.map(|track| (track, start)))
+        };
+        self.focus.focus(window, cx);
+        self.hover = None;
+        self.document.update(cx, Workspace::dismiss_notice);
+        cx.emit(OpenMenu { popup, at });
+        cx.notify();
+        true
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {

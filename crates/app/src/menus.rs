@@ -3,13 +3,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, Context, Div, Focusable, MouseButton, SharedString, Window, anchored, deferred, div,
-    point, prelude::*, px,
+    Action, Context, Div, Focusable, MouseButton, Pixels, Point, SharedString, Window, anchored,
+    deferred, div, point, prelude::*, px,
 };
+use moss_model::{Loop, Ticks, TrackId, TrackKind};
 
 use crate::commands::*;
 use crate::control_bar::Display;
 use crate::grid::{DIVISIONS, Snap};
+use crate::layout::Lower;
 use crate::shell::Shell;
 use crate::viewport::ZoomLevels;
 use crate::{theme, ui};
@@ -27,6 +29,21 @@ pub enum Popup {
     Division,
     /// What the LCD shows.
     Display,
+    // What the right button opens, at the pointer. Each is about what is selected.
+    /// The selected track.
+    Track,
+    /// The selected regions.
+    Region,
+    /// An empty place in the tracks area, with its track and the time there.
+    Lane(Option<(TrackId, Ticks)>),
+    /// The selected notes.
+    Notes,
+}
+
+/// A view asks for the menu of what is under the pointer.
+pub struct OpenMenu {
+    pub popup: Popup,
+    pub at: Point<Pixels>,
 }
 
 impl Popup {
@@ -38,6 +55,10 @@ impl Popup {
             Self::Snap => "menu-snap",
             Self::Division => "menu-division",
             Self::Display => "menu-display",
+            Self::Track => "menu-track",
+            Self::Region => "menu-region",
+            Self::Lane(_) => "menu-lane",
+            Self::Notes => "menu-notes",
         }
     }
 }
@@ -64,10 +85,19 @@ fn command<A: Action + Default>(checked: bool) -> Item {
     }
 }
 
-fn note_command<A: Action + Default>(label: &'static str) -> Item {
+/// The same command by a name that fits better here.
+fn renamed<A: Action + Default>(label: impl Into<SharedString>) -> Item {
     Item {
         label: label.into(),
         ..command::<A>(false)
+    }
+}
+
+/// A command that switches something on or off.
+fn switch<A: Action + Default>(label: &'static str, is_on: bool) -> Item {
+    Item {
+        checked: is_on,
+        ..renamed::<A>(label)
     }
 }
 
@@ -197,14 +227,47 @@ impl Shell {
             })
     }
 
+    /// Opens the menu of what has just been selected. What its commands can do is
+    /// only known once the selection has been drawn.
+    pub fn open_menu(&mut self, menu: &OpenMenu, window: &mut Window, cx: &mut Context<Self>) {
+        let (popup, at) = (menu.popup, menu.at);
+        // This comes before the next frame is drawn, and what it asks for after that.
+        cx.on_next_frame(window, move |_, window, cx| {
+            cx.on_next_frame(window, move |this, _, cx| {
+                this.open_popup = Some(popup);
+                this.popup_at = at;
+                cx.notify();
+            });
+            cx.notify();
+        });
+    }
+
+    /// The menu at the pointer, if one is open.
+    pub fn render_menu(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let popup = self.open_popup?;
+        match popup {
+            Popup::Track | Popup::Region | Popup::Lane(_) | Popup::Notes => {
+                Some(self.render_popup(popup, window, cx))
+            }
+            _ => None,
+        }
+    }
+
     fn render_popup(
         &self,
         popup: Popup,
         window: &Window,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let sections = self.popup_items(popup, window, cx).into_iter().enumerate();
+        let mut sections = self.popup_items(popup, window, cx);
+        sections.retain(|items| !items.is_empty());
+        let sections = sections.into_iter().enumerate();
         let list = div()
+            .debug_selector(|| format!("{}-list", popup.id()))
             .occlude()
             .py_1()
             .flex()
@@ -234,14 +297,28 @@ impl Shell {
                 .occlude()
                 .w(px(10_000.0))
                 .h(px(10_000.0))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.close_popup(cx)),
-                ),
+                .on_any_mouse_down(cx.listener(|this, event, window, cx| {
+                    this.close_popup(cx);
+                    // As everywhere on the Mac, the next menu opens at once.
+                    let is_done = this
+                        .timeline
+                        .update(cx, |t, cx| t.press_for_menu(event, window, cx));
+                    if !is_done && this.layout.lower == Some(Lower::PianoRoll) {
+                        this.roll
+                            .update(cx, |r, cx| r.press_for_menu(event, window, cx));
+                    }
+                })),
         );
+        let list = match popup {
+            Popup::Track | Popup::Region | Popup::Lane(_) | Popup::Notes => anchored()
+                .position(self.popup_at)
+                .snap_to_window()
+                .child(list),
+            _ => anchored().child(list),
+        };
         div()
             .child(deferred(backdrop).priority(1))
-            .child(deferred(anchored().child(list)).priority(2))
+            .child(deferred(list).priority(2))
     }
 
     pub fn close_popup(&mut self, cx: &mut Context<Self>) {
@@ -266,10 +343,10 @@ impl Shell {
                 ],
                 if roll {
                     vec![
-                        note_command::<Split>("Split Notes at Playhead Position"),
-                        note_command::<Join>("Join Notes"),
-                        note_command::<Repeat>("Repeat Notes"),
-                        note_command::<MoveToPlayhead>("Move Notes to Playhead Position"),
+                        renamed::<Split>("Split Notes at Playhead Position"),
+                        renamed::<Join>("Join Notes"),
+                        renamed::<Repeat>("Repeat Notes"),
+                        renamed::<MoveToPlayhead>("Move Notes to Playhead Position"),
                     ]
                 } else {
                     vec![
@@ -285,7 +362,7 @@ impl Shell {
             Popup::Functions => vec![
                 vec![
                     if roll {
-                        note_command::<Quantize>("Quantize Selected Notes")
+                        renamed::<Quantize>("Quantize Selected Notes")
                     } else {
                         command::<Quantize>(false)
                     },
@@ -316,6 +393,32 @@ impl Shell {
                     command::<ZoomOut>(false),
                     command::<ZoomVerticalIn>(false),
                     command::<ZoomVerticalOut>(false),
+                ],
+            ],
+            Popup::Track => self.track_items(cx),
+            Popup::Region => self.region_items(cx),
+            Popup::Lane(place) => self.lane_items(place, cx),
+            Popup::Notes => vec![
+                self.take_over_item(cx),
+                vec![
+                    command::<Cut>(false),
+                    command::<Copy>(false),
+                    command::<Paste>(false),
+                    command::<DeleteSelection>(false),
+                    command::<SelectAll>(false),
+                ],
+                vec![
+                    renamed::<Split>("Split Notes at Playhead Position"),
+                    renamed::<Join>("Join Notes"),
+                    renamed::<Repeat>("Repeat Notes"),
+                    renamed::<MoveToPlayhead>("Move Notes to Playhead Position"),
+                ],
+                vec![
+                    renamed::<Quantize>("Quantize Selected Notes"),
+                    command::<TransposeUp>(false),
+                    command::<TransposeDown>(false),
+                    function::<ForceLegato>("Force Legato"),
+                    function::<RemoveOverlaps>("Remove Overlaps"),
                 ],
             ],
             Popup::Snap => vec![
@@ -359,6 +462,143 @@ impl Shell {
                     .into(),
             ],
         }
+    }
+}
+
+// ---- the menus at the pointer ---------------------------------------------------
+
+impl Shell {
+    /// Only if something here belongs to somebody else.
+    fn take_over_item(&self, cx: &Context<Self>) -> Vec<Item> {
+        let w = self.document.read(cx);
+        let slots = w.instruments_of_others();
+        let label = match &slots[..] {
+            [] => return Vec::new(),
+            [slot] => {
+                let (editor, slot) = (w.session().editor(), w.project().slot(*slot));
+                let Some((slot, owner)) = slot.and_then(|slot| Some((slot, slot.owner?))) else {
+                    return Vec::new();
+                };
+                let owner = editor.name_of(owner);
+                format!("Take Over “{}” from {owner}", slot.device.name())
+            }
+            several => format!("Take Over {} Instruments", several.len()),
+        };
+        vec![renamed::<TakeOver>(label)]
+    }
+
+    fn track_items(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let w = self.document.read(cx);
+        let track = w.selection().track.and_then(|id| w.project().track(id));
+        let Some(track) = track else {
+            return Vec::new();
+        };
+        let state = w.track_state(track.id);
+        let take_over = self.take_over_item(cx);
+        let is_mine = take_over.is_empty();
+        let record = || switch::<ArmTrack>("Record Enable", state.armed);
+        let for_others = || renamed::<RenderTrack>("Render for Others");
+        let has_instrument = w.project().instrument(track.id).is_some();
+        vec![
+            take_over,
+            vec![
+                command::<RenameTrack>(false),
+                command::<DuplicateTrack>(false),
+                command::<DeleteTrack>(false),
+            ],
+            [
+                Some(switch::<MuteTrack>("Mute", track.muted)),
+                Some(switch::<SoloTrack>("Solo", state.soloed)),
+                is_mine.then(record),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            match track.kind {
+                TrackKind::Audio => vec![command::<ImportAudio>(false)],
+                TrackKind::Instrument if is_mine && has_instrument => vec![for_others()],
+                TrackKind::Instrument => Vec::new(),
+            },
+            vec![
+                command::<NewAudio>(false),
+                command::<NewInstrument>(false),
+                command::<NewTracks>(false),
+            ],
+        ]
+    }
+
+    fn region_items(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let w = self.document.read(cx);
+        let is_midi = (w.selected_regions()).any(|clip| clip.kind == TrackKind::Instrument);
+        let is_alias = w.selection().regions.iter().any(|id| w.is_alias(*id));
+        let is_muted = w.selected_regions().all(|clip| clip.muted);
+        let is_looped = (w.selected_regions()).all(|clip| clip.looped != Loop::Off);
+        let mut more = vec![
+            switch::<MuteRegions>("Mute", is_muted),
+            switch::<LoopRegions>("Loop", is_looped),
+        ];
+        if is_alias {
+            more.push(command::<Independent>(false));
+        }
+        let notes = is_midi.then(|| {
+            vec![
+                Item {
+                    run: Rc::new(|shell, window, cx| {
+                        shell.open_lower(Lower::PianoRoll, window, cx);
+                    }),
+                    ..choice("Open in Piano Roll", false, |_, _| {})
+                },
+                command::<Quantize>(false),
+                command::<TransposeUp>(false),
+                command::<TransposeDown>(false),
+            ]
+        });
+        vec![
+            self.take_over_item(cx),
+            vec![
+                command::<Cut>(false),
+                command::<Copy>(false),
+                command::<Paste>(false),
+                command::<DeleteSelection>(false),
+            ],
+            vec![
+                command::<RenameRegions>(false),
+                command::<Split>(false),
+                command::<Join>(false),
+                command::<Repeat>(false),
+                command::<MoveToPlayhead>(false),
+            ],
+            more,
+            notes.unwrap_or_default(),
+        ]
+    }
+
+    fn lane_items(&self, place: Option<(TrackId, Ticks)>, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let w = self.document.read(cx);
+        let take_over = self.take_over_item(cx);
+        let here = place.filter(|(track, _)| {
+            let track = w.project().track(*track);
+            track.is_some_and(|track| track.kind == TrackKind::Instrument) && take_over.is_empty()
+        });
+        let region = here.map(|(track, start)| {
+            choice("Create Empty MIDI Region", false, move |shell, cx| {
+                shell
+                    .timeline
+                    .update(cx, |t, cx| t.add_region(track, start, cx));
+            })
+        });
+        vec![
+            take_over,
+            region.into_iter().collect(),
+            vec![command::<Paste>(false), command::<SelectAll>(false)],
+            vec![
+                command::<ImportAudio>(false),
+                command::<NewAudio>(false),
+                command::<NewInstrument>(false),
+                command::<NewTracks>(false),
+            ],
+            vec![command::<ZoomToFit>(false)],
+        ]
     }
 }
 

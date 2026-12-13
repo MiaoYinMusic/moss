@@ -51,6 +51,13 @@ impl Timeline {
         cx.notify();
     }
 
+    pub fn rename_selected_track(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.document.read(cx).selection().track {
+            self.reveal(id, cx);
+            self.rename_track(id, window, cx);
+        }
+    }
+
     pub fn rename_track(&mut self, id: TrackId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.document.read(cx).project().track(id) else {
             return;

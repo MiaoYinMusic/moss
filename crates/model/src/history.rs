@@ -470,6 +470,11 @@ impl Editor {
         }
     }
 
+    /// Also for somebody whose name is not known yet.
+    pub fn name_of(&self, person: PersonId) -> String {
+        self.person_name(person)
+    }
+
     pub(crate) fn person_name(&self, id: PersonId) -> String {
         let person = self.project.person(id);
         let name = person.map(|p| p.name.as_str()).filter(|n| !n.is_empty());

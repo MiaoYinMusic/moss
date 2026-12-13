@@ -216,6 +216,14 @@ impl Shell {
         }
     }
 
+    /// Makes the instruments mine that keep me from changing the selected regions.
+    fn take_over(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            let slots = w.instruments_of_others();
+            w.change(cx, |session| session.take_over_plugins(&slots));
+        });
+    }
+
     fn with_tracks(&self, root: Div, cx: &Context<Self>) -> Div {
         let root = root
             .on_action(in_timeline::<NewTracks>(cx, |t, cx| t.new_tracks(cx)))
@@ -225,13 +233,21 @@ impl Shell {
             .on_action(in_timeline::<NewAudio>(cx, |t, cx| {
                 t.add_track(TrackKind::Audio, cx);
             }));
-        if self.document.read(cx).selection().track.is_none() {
+        let w = self.document.read(cx);
+        let root = root.when(w.can_take_over(), |root| {
+            root.on_action(in_shell::<TakeOver>(cx, Self::take_over))
+        });
+        if w.selection().track.is_none() {
             return root;
         }
         root.on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
             t.duplicate_track(cx);
         }))
         .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
+        .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
+            this.timeline
+                .update(cx, |t, cx| t.rename_selected_track(window, cx));
+        }))
         .on_action(in_timeline::<RenderTrack>(cx, |t, cx| t.render_track(cx)))
         .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
             t.step_track(-1, cx);

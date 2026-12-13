@@ -57,6 +57,28 @@ impl Project {
         std::iter::once(instrument).chain(effects).collect()
     }
 
+    /// The plug-ins that have to change hands together with this one. Effects
+    /// right behind an instrument of the same person are rendered with it: with
+    /// two owners, the others would not hear them any more. The instrument comes
+    /// first. Any other effect is alone.
+    pub fn taken_with(&self, slot: SlotId) -> Vec<&Slot> {
+        let Some(found) = self.slot(slot) else {
+            return Vec::new();
+        };
+        let mut slots = self.slots(found.track).iter();
+        if let Some(instrument) = slots.next().filter(|slot| slot.device.is_instrument()) {
+            let is_same = |slot: &&Slot| slot.owner == instrument.owner;
+            let effects = slots.take_while(|slot| slot.bypassed || is_same(slot));
+            let together: Vec<_> = std::iter::once(instrument)
+                .chain(effects.filter(is_same))
+                .collect();
+            if together.iter().any(|it| it.id == slot) {
+                return together;
+            }
+        }
+        vec![found]
+    }
+
     /// Everything that decides how the notes of `source` sound through the first
     /// segment of `sound_from`, as a hash. `None` without an instrument.
     ///

@@ -21,6 +21,8 @@ use moss_model::{Bars, MAX_TIME, NewNote, TICKS_PER_SHOWN_TICK, Ticks};
 pub use paint::key_name;
 
 use crate::grid::Grid;
+use crate::menus::{OpenMenu, Popup};
+use crate::ui;
 use crate::viewport::{Extent, Viewport};
 
 type Pt = Point<Pixels>;
@@ -161,6 +163,7 @@ pub enum RollEvent {
 }
 
 impl EventEmitter<RollEvent> for PianoRoll {}
+impl EventEmitter<OpenMenu> for PianoRoll {}
 
 impl Focusable for PianoRoll {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -712,7 +715,45 @@ impl PianoRoll {
         }
     }
 
+    /// In window coordinates.
+    #[cfg(test)]
+    pub fn middle_of(&self, id: u128) -> Option<Pt> {
+        let index = *self.notes.by_id.get(&id)?;
+        Some(self.bounds(self.notes.sorted[index].note).center())
+    }
+
+    /// As in the tracks area.
+    pub fn press_for_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let at = event.position;
+        if !ui::wants_menu(event)
+            || self.gesture.is_some()
+            || self.content.is_none()
+            || !self.areas.lanes.contains(&at)
+        {
+            return false;
+        }
+        self.focus.focus(window, cx);
+        // Beside the notes, the selection stays: they are easy to miss.
+        if let Some((note, _)) = self.hit(at)
+            && !self.selected(note.id)
+        {
+            self.selected = vec![note.id];
+        }
+        let popup = Popup::Notes;
+        cx.emit(OpenMenu { popup, at });
+        cx.notify();
+        true
+    }
+
     fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.press_for_menu(event, window, cx) || event.button != MouseButton::Left {
+            return;
+        }
         self.focus.focus(window, cx);
         self.cancel(cx);
         let Some(c) = &self.content else { return };

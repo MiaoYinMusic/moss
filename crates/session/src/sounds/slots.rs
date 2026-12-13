@@ -411,8 +411,8 @@ impl From<WhyNot> for SessionError {
         Self::Say(match why {
             WhyNot::Removed => "This plug-in has been removed.".to_owned(),
             WhyNot::SomebodyElses { owner, plugin } => format!(
-                "“{plugin}” belongs to {owner} and runs on their computer. Take it over first if \
-                 you have it."
+                "“{plugin}” belongs to {owner} and runs on their computer. Choose Take Over first \
+                 if you have it."
             ),
             WhyNot::NotInstalled { plugin } => {
                 format!("“{plugin}” is not installed on this Mac.")

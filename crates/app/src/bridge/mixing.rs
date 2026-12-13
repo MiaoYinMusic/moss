@@ -201,6 +201,8 @@ impl Mixing {
         let slot_id = SlotId::from_raw;
         match *event {
             Select(track) => session.select_track(track.map(track_id)),
+            // The window opens it.
+            OpenMenu { track, .. } => session.select_track(Some(track_id(track))),
             SetVolume {
                 track: Some(track),
                 db,
@@ -322,6 +324,9 @@ impl Mixing {
             OpenPlugin { slot } => session
                 .open_plugin_window(slot_id(slot))
                 .map_err(sentence)?,
+            TakeOverPlugin { slot } => session
+                .take_over_plugins(&[slot_id(slot)])
+                .map_err(sentence)?,
             RestartPlugin { slot } => session.restart_plugin(slot_id(slot)).map_err(sentence)?,
             ResetPeak { track } => {
                 if let Some(level) = self.levels.iter_mut().find(|l| l.0 == track) {
@@ -416,6 +421,10 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
             agent: None,
         })
     });
+    let project = session.project();
+    let taken_with = (project.taken_with(slot.id).first())
+        .filter(|first| first.id != slot.id)
+        .map(|instrument| instrument.device.name().into());
     let (state, window_open, locked_by) = match state.status {
         SlotStatus::SomebodyElses(name) => (SlotState::Ready, false, Some(name)),
         _ if locked_by.is_some() => (SlotState::Ready, false, locked_by),
@@ -428,6 +437,7 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
         bypassed: slot.bypassed,
         state,
         locked_by,
+        taken_with,
         window_open,
     }
 }

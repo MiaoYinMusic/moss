@@ -38,6 +38,7 @@ pub(crate) struct Target {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Row {
+    TakeOver,
     Remove,
     Bypass,
     Restart,
@@ -49,6 +50,7 @@ enum Row {
 impl Row {
     fn label(&self, catalog: &PluginCatalog) -> String {
         match self {
+            Self::TakeOver => "Take Over".into(),
             Self::Remove => "No Plug-in".into(),
             Self::Bypass => "Bypass".into(),
             Self::Restart => "Restart".into(),
@@ -154,15 +156,19 @@ impl PluginMenu {
     fn items(&self, query: &str) -> Vec<Row> {
         let mut rows = Vec::new();
         if let Some(slot) = &self.target.slot {
+            if slot.locked_by.is_some() {
+                rows.push(Row::TakeOver);
+                // Everybody can skip or remove an effect, but not edit it.
+                if !slot.instrument {
+                    rows.extend([Row::Bypass, Row::Remove]);
+                }
+                return rows;
+            }
             if query.is_empty() && self.folder.is_none() {
-                if matches!(slot.state, SlotState::Crashed(_)) && slot.locked_by.is_none() {
+                if matches!(slot.state, SlotState::Crashed(_)) {
                     rows.push(Row::Restart);
                 }
                 rows.extend([Row::Bypass, Row::Remove]);
-            }
-            // Collaborators can skip or remove a foreign effect, but cannot edit it.
-            if slot.locked_by.is_some() {
-                return rows;
             }
         }
         let choices = self
@@ -268,6 +274,7 @@ impl PluginMenu {
                 };
                 let slot = data.id;
                 match row {
+                    Row::TakeOver => StripEvent::TakeOverPlugin { slot },
                     Row::Remove => StripEvent::RemovePlugin { slot },
                     Row::Restart => StripEvent::RestartPlugin { slot },
                     _ => StripEvent::BypassPlugin {
@@ -283,7 +290,11 @@ impl PluginMenu {
     fn row(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let row = &self.rows[index];
         let name = row.label(&self.catalog);
+        let slot = self.target.slot.as_ref();
+        let with = slot.and_then(|slot| slot.taken_with.as_ref());
+        let with = with.map(|instrument| format!("with {instrument}"));
         let detail = match row {
+            Row::TakeOver => with.as_deref().unwrap_or_default(),
             Row::Plugin(_)
                 if self.folder.is_none() && self.field.read(cx).text().trim().is_empty() =>
             {
@@ -338,15 +349,13 @@ impl Render for PluginMenu {
         )
         .track_scroll(&self.scroll)
         .w_full();
+        let slot = self.target.slot.as_ref();
+        let owner = slot.and_then(|slot| slot.locked_by.as_deref());
         let title = match &self.folder {
             Some(folder) => format!("‹  {}", folder.label(&self.catalog)),
-            None if self
-                .target
-                .slot
-                .as_ref()
-                .is_some_and(|s| s.locked_by.is_some()) =>
-            {
-                "Locked Effect".into()
+            None if owner.is_some() => {
+                let plugin = self.target.slot.as_ref().map_or("", |slot| &slot.name);
+                format!("{plugin} · Locked by {}", owner.unwrap_or_default())
             }
             None if self.target.instrument => "Software Instrument".into(),
             None => "Audio FX".into(),
@@ -385,6 +394,8 @@ impl Render for PluginMenu {
                     .flex()
                     .items_center()
                     .gap_1()
+                    // There is nothing to find, but the keys come through the field.
+                    .when(owner.is_some(), |d| d.h(px(0.)).overflow_hidden())
                     .child(
                         div()
                             .text_xs()

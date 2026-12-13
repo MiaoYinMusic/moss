@@ -34,6 +34,7 @@ use moss_sync::{Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
 pub use api::{FollowState, PersonState, SharingState, SharingStatus};
 
+use crate::ownership::Belongings;
 use crate::state::{Core, media_hash};
 use crate::{FileState, Job, SessionError, Setup};
 use files::Files;
@@ -253,7 +254,9 @@ impl Sharing {
             core.changed.sharing |= self.unsent.remove(&change.id);
         }
         let bpm = core.editor.project().bpm();
+        let mine = Belongings::of_me(core);
         let received = core.editor.receive(readable);
+        mine.tell_what_is_gone(core);
         let new_bpm = core.editor.project().bpm();
         if new_bpm != bpm {
             self.room.others_have_set(new_bpm);

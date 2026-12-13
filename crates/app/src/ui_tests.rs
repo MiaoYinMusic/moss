@@ -147,6 +147,23 @@ impl<'a> Rig<'a> {
         self.click(position);
     }
 
+    /// What is there gets selected, and its menu opens once that is drawn.
+    fn right_click(&mut self, position: Point<Pixels>) {
+        let none = Modifiers::default();
+        self.cx
+            .simulate_mouse_down(position, MouseButton::Right, none);
+        self.cx
+            .simulate_mouse_up(position, MouseButton::Right, none);
+        self.frames();
+    }
+
+    fn frames(&mut self) {
+        for _ in 0..2 {
+            self.cx.update(|window, cx| window.simulate_next_frame(cx));
+            self.cx.run_until_parked();
+        }
+    }
+
     fn double_click(&mut self, position: Point<Pixels>) {
         self.click(position);
         self.cx.simulate_event(MouseDownEvent {
@@ -2121,4 +2138,203 @@ fn closing_a_dialog_returns_delete_to_the_notes(cx: &mut TestAppContext) {
         assert_eq!(r.project(|p| p.notes(source).len()), count - 1);
         r.tick();
     }
+}
+
+#[gpui::test]
+fn the_right_button_opens_the_menu_of_a_track(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, _) = r.clip(DRUMS);
+    let muted = |r: &mut Rig| r.project(|p| p.track(track).unwrap().muted);
+    let count = r.project(|p| p.track_count());
+    assert_ne!(
+        r.cx.read(|cx| r.document.read(cx).selection().track),
+        Some(track)
+    );
+    let header = r.header(1, 60., 29.);
+    r.right_click(header);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Track));
+    assert_eq!(
+        r.cx.read(|cx| r.document.read(cx).selection().track),
+        Some(track)
+    );
+    // Nothing was pressed yet.
+    assert!(r.timeline(|t| t.gesture.is_none()));
+    r.click_widget("Mute");
+    assert!(muted(&mut r));
+    assert_eq!(r.shell(|s| s.open_popup), None);
+
+    // Audio goes on an audio track. Only instruments are rendered for others.
+    r.right_click(header);
+    assert!(r.cx.debug_bounds("Import Audio File…").is_some());
+    assert!(r.cx.debug_bounds("Render for Others").is_none());
+    r.click_widget("Rename Track…");
+    r.cx.simulate_keystrokes("cmd-a");
+    r.enter_text("Kick");
+    assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "Kick");
+    // The key command of Logic for the same.
+    r.cx.simulate_keystrokes("shift-enter cmd-a");
+    r.enter_text("Snare");
+    assert_eq!(r.project(|p| p.track(track).unwrap().name.clone()), "Snare");
+
+    r.right_click(header);
+    r.click_widget("New Track with Duplicate Settings");
+    assert_eq!(r.project(|p| p.track_count()), count + 1);
+}
+
+#[gpui::test]
+fn the_right_button_selects_a_region_unless_it_is_selected(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let start = r.clip(DRUMS).1;
+    let drums = r.at(start + 100 * T, 1);
+    r.right_click(drums);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Region));
+    assert_eq!(r.selected(), [DRUMS]);
+    // It was not selected before, and the menu already knows what can be done now.
+    r.click_widget("Cut");
+    assert!(r.project(|p| p.clip(DRUMS).is_none()));
+    r.cx.simulate_keystrokes("cmd-z cmd-a");
+    let all = r.selected();
+    assert!(all.len() > 1);
+    r.right_click(drums);
+    assert_eq!(r.selected(), all);
+    r.click_widget("Mute");
+    assert!(r.project(|p| p.clips().all(|clip| clip.muted)));
+    assert_eq!(r.clip(DRUMS).1, start, "nothing has moved");
+
+    // Notes have more commands than audio.
+    let midi = r.at(BAR / 4, 0);
+    r.press("escape", false);
+    r.click(drums);
+    r.right_click(drums);
+    assert!(r.cx.debug_bounds("Open in Piano Roll").is_none());
+    r.right_click(midi);
+    assert_eq!(r.selected(), [MIDI]);
+    r.click_widget("Open in Piano Roll");
+    assert!(r.cx.debug_bounds("region-editor").is_some());
+}
+
+#[gpui::test]
+fn an_empty_place_has_a_menu_too(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.simulate_keystrokes("cmd-a backspace");
+    assert_eq!(r.project(|p| p.clips().len()), 0);
+    let track = r.project(|p| p.tracks_in_order()[0].id);
+    // Control does the same as two fingers.
+    let at = r.at(BAR + T, 0);
+    r.cx.simulate_click(at, Modifiers::control());
+    r.frames();
+    assert!(matches!(
+        r.shell(|s| s.open_popup),
+        Some(Popup::Lane(Some((id, _)))) if id == track
+    ));
+    assert!(r.timeline(|t| t.gesture.is_none()));
+    r.click_widget("Create Empty MIDI Region");
+    let clips = r.project(|p| p.clips().map(|c| (c.track, c.start)).collect::<Vec<_>>());
+    assert_eq!(clips, [(track, BAR)]);
+
+    // The next one opens where the pointer is, without a click to close the first.
+    r.right_click(at);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Region));
+    // Beside the menu that is open.
+    let audio = r.at(BAR / 2, 2);
+    r.right_click(audio);
+    assert!(matches!(r.shell(|s| s.open_popup), Some(Popup::Lane(_))));
+    assert!(r.cx.debug_bounds("Create Empty MIDI Region").is_none());
+    r.press("escape", false);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    // There is no menu for the ruler.
+    let ruler = r.in_seek_strip(2 * BAR);
+    r.right_click(ruler);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    assert_eq!(r.playhead(), 0.0);
+}
+
+#[gpui::test]
+fn the_right_button_opens_the_menu_of_the_notes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let notes = r.project(|p| p.notes(source).len());
+    let first = r.project(|p| {
+        let notes = p.notes(source);
+        *notes.iter().min_by_key(|n| (n.start, n.key)).unwrap()
+    });
+    let selected = |r: &mut Rig| {
+        r.cx.read(|cx| r.shell.read(cx).roll.read(cx).selection().to_vec())
+    };
+    let shell = r.shell.clone();
+    let at = r.cx.read(|cx| {
+        let roll = shell.read(cx).roll.read(cx);
+        roll.middle_of(first.id.raw()).unwrap()
+    });
+    r.right_click(at);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Notes));
+    assert_eq!(selected(&mut r), [first.id.raw()]);
+    r.click_widget("Delete");
+    assert_eq!(r.project(|p| p.notes(source).len()), notes - 1);
+    assert!(r.project(|p| p.clip(MIDI).is_some()));
+    r.tick();
+
+    // Where the note was, there is nothing now. Notes are small: to miss one must not
+    // cost the selection.
+    r.right_click(at);
+    assert_eq!(selected(&mut r), [0; 0]);
+    r.click_widget("Select All");
+    r.right_click(at);
+    assert_eq!(selected(&mut r).len(), notes - 1);
+    let keys = |r: &mut Rig| -> u32 {
+        r.project(|p| p.notes(source).iter().map(|n| u32::from(n.key)).sum())
+    };
+    let before = keys(&mut r);
+    r.click_widget("Transpose +1 Semitone");
+    assert_eq!(keys(&mut r), before + notes as u32 - 1);
+}
+
+#[gpui::test]
+fn take_over_is_in_the_menus_and_in_the_piano_roll(cx: &mut TestAppContext) {
+    use moss_model::{Device, Person, PersonId};
+    let mut r = Rig::new(cx);
+    let kim = Person {
+        id: PersonId::from_raw(333),
+        name: "Kim".into(),
+        colour: None,
+    };
+    let (track, _) = r.clip(MIDI);
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.introduce(&kim)?;
+            let organ = Device::Vst3(support::instrument());
+            let slot = e.add_slot(track, organ, None, None)?;
+            e.hand_over_slot(slot, kim.id)
+        })
+        .unwrap();
+    });
+    let lock = |r: &mut Rig| r.cx.read(|cx| r.document.read(cx).notes_locked_by(source));
+    const TAKE_OVER: &str = "Take Over “Fake Organ” from Kim";
+    let (header, region) = (r.header(0, 60., 29.), r.at(BAR / 4, 0));
+    for place in [header, region] {
+        assert_eq!(lock(&mut r), Some(kim.id));
+        r.right_click(place);
+        r.click_widget(TAKE_OVER);
+        assert_eq!(lock(&mut r), None);
+        r.right_click(place);
+        assert!(r.cx.debug_bounds(TAKE_OVER).is_none());
+        r.press("escape", false);
+        r.cx.simulate_keystrokes("cmd-z");
+    }
+    assert_eq!(lock(&mut r), Some(kim.id));
+    r.double_click(region);
+    r.tick();
+    r.click_widget("roll-take-over");
+    assert_eq!(lock(&mut r), None);
+    r.tick();
+    assert!(r.cx.debug_bounds("roll-take-over").is_none());
+
+    // Nothing of that is there without somebody else.
+    let drums = r.header(1, 60., 29.);
+    r.right_click(drums);
+    assert!(r.cx.debug_bounds(TAKE_OVER).is_none());
 }

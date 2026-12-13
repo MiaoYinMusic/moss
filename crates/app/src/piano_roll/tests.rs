@@ -142,7 +142,13 @@ impl<'a> Rig<'a> {
     }
 
     fn drag(&mut self, a: Pt, b: Pt, m: Modifiers) {
-        self.cx.simulate_mouse_down(a, MouseButton::Left, m);
+        // Control is for the grid only once the drag has begun: a click with it opens
+        // a menu.
+        let pressed = Modifiers {
+            control: false,
+            ..m
+        };
+        self.cx.simulate_mouse_down(a, MouseButton::Left, pressed);
         self.cx.simulate_mouse_move(b, MouseButton::Left, m);
         self.cx.simulate_mouse_up(b, MouseButton::Left, m);
     }

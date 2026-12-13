@@ -2,14 +2,14 @@
 //! the views look up in every frame.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
 use moss_media::Peaks;
 use moss_model::{
-    Bpm, Clip, ClipId, EditError, Editor, FileHash, PersonId, Project, SourceId, Ticks,
-    TimeSignature, TrackId, TrackKind, UndoScope,
+    Bpm, Clip, ClipId, EditError, Editor, FileHash, PersonId, Project, Slot, SlotId, SourceId,
+    Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_session::{Changed, RecordingPreview, RegionSound, Session, SessionError};
 
@@ -613,6 +613,35 @@ impl Workspace {
 
     pub fn notes_locked_by(&self, source: SourceId) -> Option<PersonId> {
         self.locked.get(&source).copied()
+    }
+
+    /// Other people's instruments that play the selected regions, or that are on the
+    /// selected track. Take Over makes them mine.
+    pub fn instruments_of_others(&self) -> Vec<SlotId> {
+        let editor = self.session().editor();
+        let sources: BTreeSet<_> = (self.selected_regions())
+            .filter(|clip| self.notes_locked_by(clip.source).is_some())
+            .map(|clip| clip.source)
+            .collect();
+        let sources = sources.into_iter();
+        let mut slots: BTreeSet<_> = sources
+            .flat_map(|source| editor.instruments_locking(source))
+            .collect();
+        slots.extend(self.foreign_instrument().map(|slot| slot.id));
+        slots.into_iter().collect()
+    }
+
+    /// The same question without the answer, for every frame.
+    pub fn can_take_over(&self) -> bool {
+        let is_locked = |clip: &Clip| self.notes_locked_by(clip.source).is_some();
+        self.selected_regions().any(is_locked) || self.foreign_instrument().is_some()
+    }
+
+    /// The instrument of the selected track, if it is somebody else's.
+    fn foreign_instrument(&self) -> Option<&Slot> {
+        let slot = self.project().instrument(self.selection.track?)?;
+        let owner = self.session().editor().slot_locked_by(slot.id);
+        owner.map(|_| slot)
     }
 
     pub fn colour_of(&self, id: PersonId) -> Option<Hsla> {

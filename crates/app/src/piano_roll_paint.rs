@@ -120,6 +120,7 @@ impl Render for PianoRoll {
                     .flex_1()
                     .min_h_0()
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::press))
                     .relative()
                     .child(drawing)
                     .when(self.content.is_none(), |area| {
@@ -261,6 +262,16 @@ impl PianoRoll {
                     .child(caption.clone())
                     .tooltip(move |_, cx| cx.new(|_| ui::Tip(caption.clone())).into()),
             )
+            .when(locked.is_some(), |bar| {
+                bar.child(
+                    ui::button("roll-take-over", "Take Over")
+                        .bg(theme::accent())
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(commands::TakeOver), cx);
+                        }),
+                )
+            })
             .when(!self.selected.is_empty() && locked.is_none(), |bar| {
                 bar.child(
                     div()

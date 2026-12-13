@@ -82,7 +82,7 @@ impl Timeline {
         }
     }
 
-    fn reveal(&mut self, id: TrackId, cx: &Context<Self>) {
+    pub fn reveal(&mut self, id: TrackId, cx: &Context<Self>) {
         if let Some(i) = self.row_of(id, cx) {
             let extent = self.extent(cx);
             let top = self.viewport.y_of_track(i);

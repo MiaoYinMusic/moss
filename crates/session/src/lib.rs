@@ -20,6 +20,7 @@
 //! for another.
 
 mod error;
+mod ownership;
 mod plan;
 mod profile;
 mod recording;

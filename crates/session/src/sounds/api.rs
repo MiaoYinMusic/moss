@@ -116,20 +116,6 @@ impl Session {
         Ok(self.core.editor.move_slot(slot, track, index)?)
     }
 
-    /// Makes another person's plugin mine, if it is installed here.
-    pub fn take_over_plugin(&mut self, slot: SlotId) -> Result<(), SessionError> {
-        if let Some(found) = self.project().slot(slot) {
-            let Device::Vst3(plugin) = &found.device;
-            if !self.core.plugins.is_installed(plugin) {
-                return Err(SessionError::Say(format!(
-                    "{} is not installed on this Mac. Install it, and start Moss again.",
-                    plugin.name
-                )));
-            }
-        }
-        Ok(self.core.editor.take_over_slot(slot)?)
-    }
-
     pub fn slot_state(&self, slot: SlotId) -> SlotState {
         self.sounds.slot_state(&self.core, slot)
     }

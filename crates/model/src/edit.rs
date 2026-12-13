@@ -22,7 +22,16 @@ impl Editor {
     /// Who alone may change the notes of this source: the owner of an instrument
     /// that plays them, if that is not me. Only they can make the new sound.
     pub fn notes_locked_by(&self, source: SourceId) -> Option<PersonId> {
-        self.notes_lock(source)?.owner
+        self.notes_locks(source).next()?.owner
+    }
+
+    /// The instruments of others that play these notes. To change them, take over
+    /// all of these.
+    pub fn instruments_locking(&self, source: SourceId) -> Vec<SlotId> {
+        let mut slots: Vec<_> = self.notes_locks(source).map(|slot| slot.id).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        slots
     }
 
     /// Who alone may change the settings of this plug-in, if that is not me.
@@ -31,11 +40,11 @@ impl Editor {
         owner.filter(|owner| *owner != self.me())
     }
 
-    /// The instrument that keeps me from changing the notes of a source.
-    fn notes_lock(&self, source: SourceId) -> Option<&Slot> {
-        let clips = self.project.clips().filter(|c| c.source == source);
-        let mut instruments = clips.filter_map(|c| self.project.instrument(c.sound_from));
-        instruments.find(|slot| self.is_foreign(slot))
+    /// What keeps me from changing the notes of a source. Once for each region.
+    fn notes_locks(&self, source: SourceId) -> impl Iterator<Item = &Slot> {
+        let clips = self.project.clips().filter(move |c| c.source == source);
+        let instruments = clips.filter_map(|c| self.project.instrument(c.sound_from));
+        instruments.filter(|slot| self.is_foreign(slot))
     }
 
     fn is_foreign(&self, slot: &Slot) -> bool {
@@ -53,7 +62,7 @@ impl Editor {
     }
 
     fn check_notes(&self, source: SourceId) -> Result<(), EditError> {
-        match self.notes_lock(source) {
+        match self.notes_locks(source).next() {
             Some(slot) => Err(self.notes_locked(slot)),
             None => Ok(()),
         }
@@ -63,7 +72,7 @@ impl Editor {
         self.locked(
             slot,
             format!("“{}”, which plays these notes,", slot.device.name()),
-            "use an instrument track of your own, or take over the plug-in if you have it",
+            "use an instrument track of your own, or choose Take Over if you have the plug-in",
         )
     }
 
@@ -73,7 +82,7 @@ impl Editor {
             true => Err(self.locked(
                 slot,
                 format!("“{}”", slot.device.name()),
-                "take over the plug-in first if you have it",
+                "choose Take Over first if you have the plug-in",
             )),
             false => Ok(()),
         }

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, DismissEvent, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Render, SharedString,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_model::{SlotId, Ticks, TrackId, TrackKind};
@@ -28,7 +28,7 @@ use crate::history_panel::{HistoryEvent, HistoryPanel};
 use crate::inspector::{Quantize, RegionEvent};
 use crate::layout::{CONTROL_BAR_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side};
 use crate::macos::Awake;
-use crate::menus::Popup;
+use crate::menus::{OpenMenu, Popup};
 use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::people_panel::{PeopleEvent, PeoplePanel};
 use crate::piano_roll::{PianoRoll, RollEvent};
@@ -77,6 +77,8 @@ pub struct Shell {
     /// Something is being typed in the LCD or a dialog.
     pub entry: Option<Entry>,
     pub open_popup: Option<Popup>,
+    /// Where the pointer was, for a menu that the right button has opened.
+    pub popup_at: Point<Pixels>,
     /// While the edge above the lower part is dragged: where the lower part ends,
     /// as far as the pointer is concerned.
     splitter: Option<Pixels>,
@@ -139,13 +141,25 @@ impl Shell {
             },
         )
         .detach();
-        cx.subscribe(&mixing.mixer, |this, _, event: &StripEvent, cx| {
-            this.strip_event(event, cx);
+        cx.subscribe_in(&timeline, window, |this, _, menu: &OpenMenu, window, cx| {
+            this.open_menu(menu, window, cx);
         })
         .detach();
-        cx.subscribe(&mixing.inspector, |this, _, event: &StripEvent, cx| {
-            this.strip_event(event, cx);
+        cx.subscribe_in(&roll, window, |this, _, menu: &OpenMenu, window, cx| {
+            this.open_menu(menu, window, cx);
         })
+        .detach();
+        cx.subscribe_in(
+            &mixing.mixer,
+            window,
+            |this, _, event: &StripEvent, window, cx| this.strip_asks(event, window, cx),
+        )
+        .detach();
+        cx.subscribe_in(
+            &mixing.inspector,
+            window,
+            |this, _, event: &StripEvent, window, cx| this.strip_asks(event, window, cx),
+        )
         .detach();
         cx.subscribe(&mixing.inspector, |this, _, event: &RegionEvent, cx| {
             this.region_event(event, cx);
@@ -200,6 +214,7 @@ impl Shell {
             number_drag: None,
             entry: None,
             open_popup: None,
+            popup_at: Point::default(),
             splitter: None,
             count_in_bars: w.session().preferences().count_in_bars.clamp(1, 2) as u8,
             hidden_windows: Vec::new(),
@@ -399,7 +414,20 @@ impl Shell {
             .update(cx, |document, cx| document.perform(command, cx));
     }
 
+    fn strip_asks(&mut self, event: &StripEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.strip_event(event, cx);
+        if let StripEvent::OpenMenu { at, .. } = *event {
+            let popup = Popup::Track;
+            self.open_menu(&OpenMenu { popup, at }, window, cx);
+        }
+    }
+
     pub fn strip_event(&mut self, event: &StripEvent, cx: &mut Context<Self>) {
+        let event = match event {
+            // It is about the selected track.
+            StripEvent::OpenMenu { track, .. } => &StripEvent::Select(Some(*track)),
+            event => event,
+        };
         let mixing = &mut self.mixing;
         match *event {
             // As in Logic, this is also the selected track of the tracks area.
@@ -762,7 +790,7 @@ impl Shell {
         self.focus_tracks(window, cx);
     }
 
-    fn open_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
         self.layout.lower = Some(lower);
         if lower == Lower::PianoRoll {
             self.roll.focus_handle(cx).focus(window, cx);
@@ -1103,6 +1131,7 @@ impl Render for Shell {
                 },
             )
             .children(self.render_banner(cx))
+            .children(self.render_menu(window, cx))
             .children(self.render_dialog(cx))
             .children(self.bounce_dialog.clone())
             .children(self.share_dialog.clone())

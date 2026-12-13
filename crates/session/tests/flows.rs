@@ -25,7 +25,7 @@ use moss_model::{
 use moss_session::{
     AudioConfig, BounceRange, FileState, Format, JobKind, LiveEvent, LoadedPlugin, MidiEvent,
     OfflineInput, PersonState, PluginHost, Preferences, RegionSound, Reply, SAMPLE_RATE, Session,
-    SharingStatus, SlotStatus,
+    SessionError, SharingStatus, SlotStatus,
 };
 use moss_sync::Invite;
 use support::{FakePlugins, Rig, TICK, difference, effect, instrument, peak, until};
@@ -914,17 +914,31 @@ fn both_have_the_same_plugins() {
     let notes = [note(5 * BEAT, BEAT, 55)];
     assert!(ben.edit(|e| e.add_notes(source, &notes)).is_err());
 
-    // Ben takes over the instrument and its effect, and goes on with their settings.
+    // Ben takes over the instrument. Its effect comes with it, because it is in the same
+    // files. He goes on with their settings.
     let slots: Vec<_> = (ben.project().slots(track).iter())
         .map(|slot| slot.id)
         .collect();
-    for slot in &slots {
-        ben.take_over_plugin(*slot).unwrap();
-    }
+    assert_eq!(slots.len(), 2);
+    ben.take_over_plugins(&[slots[0]]).unwrap();
+    // There is nothing more to take.
+    ben.take_over_plugins(&[slots[1]]).unwrap();
+    take_over_notes(&mut ben, source).unwrap();
     until([&mut anna, &mut ben], "it runs at Ben's", |[anna, ben]| {
         slots.iter().all(|slot| is_ready(ben, *slot)) && anna.plugins.running().is_empty()
     });
     assert_same_sound(&hear_the_same(&mut anna, &mut ben), &expected, 1e-5);
+    let about_it = |rig: &Rig| -> Vec<_> {
+        let notices = rig.notices().into_iter();
+        notices.filter(|it| it.contains("taken over")).collect()
+    };
+    let notices = about_it(&anna);
+    let [notice] = &notices[..] else {
+        panic!("{notices:?}");
+    };
+    let start = "Ben has taken over “Fake Organ”, “Fake Gain” on “Organ”.";
+    assert!(notice.starts_with(start), "{notice}");
+    assert_eq!(about_it(&ben), [""; 0]);
     ben.edit(|e| e.add_notes(source, &notes)).unwrap();
     let with_note = hear_the_same(&mut anna, &mut ben);
     assert!(keys(&anna, source).contains(&55));
@@ -936,9 +950,8 @@ fn both_have_the_same_plugins() {
     // Ben is gone. Anna wants to go on, and takes it back.
     ben.close();
     anna.until("he is gone", |anna| !person(anna, "Ben").is_online);
-    for slot in &slots {
-        anna.take_over_plugin(*slot).unwrap();
-    }
+    // Also from the effect.
+    anna.take_over_plugins(&[slots[1]]).unwrap();
     anna.until("it runs again", |anna| {
         slots.iter().all(|slot| is_ready(anna, *slot))
     });
@@ -948,6 +961,64 @@ fn both_have_the_same_plugins() {
     ben.open();
     assert_same_sound(&hear_the_same(&mut anna, &mut ben), &with_knob, 1e-5);
     assert!(ben.plugins.running().is_empty());
+}
+
+/// What somebody does who wants to change these notes.
+fn take_over_notes(rig: &mut Rig, source: SourceId) -> Result<(), SessionError> {
+    let slots = rig.editor().instruments_locking(source);
+    rig.take_over_plugins(&slots)
+}
+
+#[test]
+fn only_what_is_installed_and_not_in_use_can_be_taken_over() {
+    let mut anna = Rig::new("Anna");
+    let song = anna_makes_a_song(&mut anna);
+    anna.share().unwrap();
+    let mut ben = Rig::without_project("Ben");
+    ben.plugins.uninstall(&effect());
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    hear_the_same(&mut anna, &mut ben);
+    let Clip { track, source, .. } = clip(&ben, song.chords);
+    let owners = |rig: &Rig| -> Vec<_> {
+        let slots = rig.project().slots(track).iter();
+        slots.map(|slot| slot.owner).collect()
+    };
+    let hers = owners(&ben);
+
+    // He would have the instrument without its effect, and nobody else would hear that.
+    let error = ben
+        .take_over_plugins(&[song.organ])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Fake Gain on the same track"), "{error}");
+    let gain = ben.project().slots(track)[1].id;
+    let error = ben.take_over_plugins(&[gain]).unwrap_err().to_string();
+    assert!(error.contains("not installed on this Mac"), "{error}");
+    assert_eq!(owners(&ben), hers);
+
+    // Without it, he can have the instrument. But not while she plays it.
+    ben.bypass_plugin(gain, true).unwrap();
+    agree(&mut anna, &mut ben);
+    anna.select_track(Some(track));
+    count_silently(&mut anna);
+    anna.record().unwrap();
+    until([&mut anna, &mut ben], "he sees it", |[_, ben]| {
+        person(ben, "Anna").recording == Some(track)
+    });
+    let error = take_over_notes(&mut ben, source).unwrap_err().to_string();
+    assert!(error.contains("Anna is recording"), "{error}");
+    assert_eq!(owners(&ben), hers);
+    anna.cancel_recording();
+    until([&mut anna, &mut ben], "she is done", |[_, ben]| {
+        person(ben, "Anna").recording.is_none()
+    });
+    take_over_notes(&mut ben, source).unwrap();
+    let me = ben.editor().me();
+    assert_eq!(owners(&ben), [Some(me), hers[1]]);
+    assert_eq!(ben.editor().notes_locked_by(source), None);
+    // One step.
+    ben.undo(UndoScope::Edits).unwrap();
+    assert_eq!(owners(&ben), hers);
 }
 
 /// After Ben has turned a knob: waits until that is in the project, and heard by

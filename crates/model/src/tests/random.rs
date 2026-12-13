@@ -152,7 +152,7 @@ impl Session {
                 e.add_slot(track, device, Some(number % 3), None)?;
             }
             (30, _, _, Some(slot), _) => e.remove_slot(slot)?,
-            (31, _, _, Some(slot), _) => e.take_over_slot(slot)?,
+            (31, _, _, Some(slot), _) => e.take_over_slots(&[slot])?,
             (32, _, _, Some(slot), _) => e.set_slot_state(slot, hash(number as u8))?,
             (33, ..) => e.make_independent(&few)?,
             (34, ..) => e.set_follow_tempo(&few, number.is_multiple_of(2))?,

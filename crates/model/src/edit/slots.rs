@@ -147,26 +147,41 @@ impl Editor {
         })
     }
 
-    /// Makes a plug-in mine. Check first that it is installed here.
-    pub fn take_over_slot(&mut self, slot: SlotId) -> Result<(), EditError> {
-        let old = self.find_slot(slot)?;
-        self.change_owner(&old, self.me, "Take Over")
+    /// Makes these plug-ins mine. Check first that they are installed here, and
+    /// see [`Project::taken_with`].
+    ///
+    /// Cmd-Z undoes it, unlike a change of their settings: it decides who can edit
+    /// the notes.
+    pub fn take_over_slots(&mut self, slots: &[SlotId]) -> Result<(), EditError> {
+        let slots = slots.iter().map(|id| self.find_slot(*id));
+        let mut slots = slots.collect::<Result<Vec<_>, _>>()?;
+        slots.retain(|slot| self.is_foreign(slot));
+        let is_instrument = |slot: &&Slot| slot.device.is_instrument();
+        let Some(first) = slots.iter().find(is_instrument).or(slots.first()) else {
+            return Ok(());
+        };
+        let label = match slots.iter().filter(is_instrument).count() {
+            0 | 1 => format!("Take Over {}", first.device.name()),
+            n => format!("Take Over {n} Instruments"),
+        };
+        self.edit(ChangeKind::Edit, &label, |editor| {
+            for slot in &slots {
+                editor.put(slot.id, Field::OWNER, Value::Object(editor.me.0));
+            }
+            Ok(())
+        })
     }
 
     /// Gives a plug-in of mine to somebody who has it, too.
     pub fn hand_over_slot(&mut self, slot: SlotId, to: PersonId) -> Result<(), EditError> {
         let old = self.find_slot(slot)?;
         self.check_slot(&old)?;
-        self.change_owner(&old, to, "Hand Over")
-    }
-
-    fn change_owner(&mut self, slot: &Slot, to: PersonId, verb: &str) -> Result<(), EditError> {
-        if slot.owner.is_none() {
+        if old.owner.is_none() {
             return Ok(());
         }
-        let label = format!("{verb} {}", slot.device.name());
+        let label = format!("Hand Over {}", old.device.name());
         self.edit(ChangeKind::Plugin, &label, |editor| {
-            editor.put(slot.id, Field::OWNER, Value::Object(to.0));
+            editor.put(slot, Field::OWNER, Value::Object(to.0));
             Ok(())
         })
     }

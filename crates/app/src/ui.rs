@@ -420,6 +420,16 @@ impl Editor {
     }
 }
 
+/// Whether a press asks for the menu of what is there: the right button, two
+/// fingers on a trackpad, or a click with Control.
+pub fn wants_menu(event: &MouseDownEvent) -> bool {
+    match event.button {
+        MouseButton::Right => true,
+        MouseButton::Left => event.modifiers == gpui::Modifiers::control(),
+        _ => false,
+    }
+}
+
 /// A menu above scrolling content. An outside press just dismisses it.
 pub fn popup_at(
     at: Point<Pixels>,
@@ -427,12 +437,9 @@ pub fn popup_at(
     dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
     use gpui::{anchored, deferred};
-    let backdrop = anchored().position(point(px(0.), px(0.))).child(
-        div()
-            .occlude()
-            .size(px(10_000.))
-            .on_mouse_down(MouseButton::Left, dismiss),
-    );
+    let backdrop = anchored()
+        .position(point(px(0.), px(0.)))
+        .child(div().occlude().size(px(10_000.)).on_any_mouse_down(dismiss));
     div()
         .absolute()
         .child(deferred(backdrop).priority(1))

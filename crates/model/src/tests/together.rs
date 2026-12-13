@@ -228,13 +228,61 @@ fn an_instrument_belongs_to_whoever_added_it() {
     ben.split_clips(&[clip], BAR).unwrap();
     ben.set_volume(track, -3.0).unwrap();
 
-    ben.take_over_slot(synth).unwrap();
+    ben.take_over_slots(&[synth]).unwrap();
     ben.add_notes(source, &[note(0, 1, 1)]).unwrap();
     band.sync_all();
     assert!(matches!(
         band.editors[0].set_slot_state(synth, hash(1)),
         Err(EditError::Locked { .. })
     ));
+}
+
+#[test]
+fn what_is_rendered_together_changes_hands_together() {
+    let (mut band, track, _) = band();
+    let add = |editor: &mut Editor, name| {
+        let slot = editor.add_slot(track, plugin(name, false), None, None);
+        slot.unwrap()
+    };
+    let eq = add(&mut band.editors[0], "EQ");
+    let off = add(&mut band.editors[0], "Delay");
+    band.editors[0].bypass_slot(off, true).unwrap();
+    let reverb = add(&mut band.editors[0], "Reverb");
+    band.sync_all();
+    let own = add(&mut band.editors[1], "Tape");
+    band.sync_all();
+    let late = add(&mut band.editors[0], "Limiter");
+    band.sync_all();
+
+    let synth = band.editors[0].project().instrument(track).unwrap().id;
+    let with = |project: &Project, slot| -> Vec<_> {
+        let slots = project.taken_with(slot).into_iter();
+        slots.map(|slot| slot.id).collect()
+    };
+    let project = band.editors[1].project();
+    let all = [synth, eq, off, reverb];
+    for slot in all {
+        assert_eq!(with(project, slot), all);
+    }
+    for slot in [own, late] {
+        assert_eq!(with(project, slot), [slot]);
+    }
+    // Nobody hears it, so it does not stand between the others.
+    band.editors[1].take_over_slots(&[off]).unwrap();
+    assert_eq!(with(band.editors[1].project(), reverb), [synth, eq, reverb]);
+
+    let before = band.editors[1].project().clone();
+    band.editors[1].take_over_slots(&all).unwrap();
+    band.sync_all();
+    let label = band.editors[1].undo_label(UndoScope::Edits);
+    assert_eq!(label, Some("Take Over Serum"));
+    let project = band.editors[0].project();
+    assert!(
+        (project.slots(track).iter())
+            .all(|slot| slot.id == late || slot.owner == Some(band.editors[1].me()))
+    );
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    assert_eq!(*band.editors[1].project(), before);
 }
 
 #[test]

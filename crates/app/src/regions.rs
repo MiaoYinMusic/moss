@@ -370,12 +370,7 @@ impl Timeline {
                 .is_some_and(|t| t.kind == TrackKind::Instrument)
         {
             let start = self.snapped_tick_under(p, m, cx);
-            let length = w.project().bars().at(start).signature.bar_length();
-            self.document.update(cx, |w, cx| {
-                if let Some(clip) = w.edit(cx, |e| e.add_midi_clip(id, start, length, "")) {
-                    w.select(Some(id), vec![clip], cx);
-                }
-            });
+            self.add_region(id, start, cx);
         } else {
             if !m.shift {
                 self.select(track, vec![], cx);
@@ -386,6 +381,16 @@ impl Timeline {
                 extend: m.shift,
             }));
         }
+    }
+
+    /// An empty one for notes, one bar long.
+    pub fn add_region(&mut self, track: TrackId, start: Ticks, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            let length = w.project().bars().at(start).signature.bar_length();
+            if let Some(clip) = w.edit(cx, |e| e.add_midi_clip(track, start, length, "")) {
+                w.select(Some(track), vec![clip], cx);
+            }
+        });
     }
 
     pub fn move_band(&mut self, mut band: Band, now: Pt, cx: &mut Context<Self>) -> Band {
