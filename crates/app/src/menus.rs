@@ -7,10 +7,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use crate::commands::{
-    Command, DeleteSelection, Redo, SetLocators, SetRoundedLocators, ToggleCatch,
-    ToggleGlobalTracks, Undo, ZoomIn, ZoomOut, ZoomToFit, ZoomVerticalIn, ZoomVerticalOut,
-};
+use crate::commands::*;
 use crate::control_bar::Display;
 use crate::grid::{DIVISIONS, Snap};
 use crate::shell::Shell;
@@ -230,12 +227,33 @@ impl Shell {
         match popup {
             Popup::Edit => vec![
                 vec![command::<Undo>(false), command::<Redo>(false)],
-                vec![command::<DeleteSelection>(false)],
+                vec![
+                    command::<Cut>(false),
+                    command::<Copy>(false),
+                    command::<Paste>(false),
+                    command::<DeleteSelection>(false),
+                    command::<SelectAll>(false),
+                ],
+                vec![
+                    command::<Split>(false),
+                    command::<Join>(false),
+                    command::<Repeat>(false),
+                    command::<Independent>(false),
+                    command::<RenameRegions>(false),
+                ],
             ],
-            Popup::Functions => vec![vec![
-                command::<SetRoundedLocators>(false),
-                command::<SetLocators>(false),
-            ]],
+            Popup::Functions => vec![
+                vec![
+                    command::<Quantize>(false),
+                    command::<TransposeUp>(false),
+                    command::<TransposeDown>(false),
+                ],
+                vec![command::<MuteRegions>(false), command::<LoopRegions>(false)],
+                vec![
+                    command::<SetRoundedLocators>(false),
+                    command::<SetLocators>(false),
+                ],
+            ],
             Popup::View => vec![
                 vec![
                     command::<ToggleCatch>(timeline.catch),
@@ -281,9 +299,11 @@ impl Shell {
             Popup::Display => vec![
                 Display::ALL
                     .map(|display| {
-                        choice(display.label(), self.display == display, move |shell, _| {
-                            shell.display = display
-                        })
+                        choice(
+                            display.label(),
+                            self.layout.display == display,
+                            move |shell, _| shell.layout.display = display,
+                        )
                     })
                     .into(),
             ],

@@ -1,7 +1,7 @@
 //! The script runs on GPUI's foreground executor. Both platforms use the same
 //! window construction, input dispatch, layout and readback.
-use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
@@ -15,12 +15,15 @@ use gpui::{
     AnyWindowHandle, App, AsyncApp, Global, HeadlessAppContext, InputEvent, KeyDownEvent,
     KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, QuitMode, ScrollDelta,
-    ScrollEvent, Task, TouchPhase, Window, WindowHandle, point, px,
+    ScrollEvent, Task, TouchPhase, Window, point, px,
 };
 
-use crate::{Args, Shell, settings_window, ui, workspace::Workspace};
+use crate::program::{self, OpenRequests, Parts};
+use crate::{Args, drive_state, ui};
 
 const FRAME: Duration = Duration::from_millis(16);
+/// How long a command waits for a window, for example while a project opens.
+const WINDOW_LIMIT: Duration = Duration::from_secs(15);
 type Position = Point<Pixels>;
 
 #[derive(Default)]
@@ -69,54 +72,42 @@ pub struct Script {
 
 impl Global for Script {}
 
-struct State(fn(&App) -> String);
-impl Global for State {}
+/// What a script says in the panels of macOS, which it can neither see nor click.
+#[derive(Clone, Default)]
+struct Answers(Rc<RefCell<VecDeque<String>>>);
+impl Global for Answers {}
 
-pub fn register_state(cx: &mut App, snapshot: fn(&App) -> String) {
-    cx.set_global(State(snapshot));
-}
-
-fn shell(cx: &App) -> Result<&Shell> {
-    let handle = cx
-        .windows()
-        .into_iter()
-        .find_map(|w| w.downcast::<Shell>())
-        .context("Open a project first.")?;
-    handle.read(cx)
-}
-
-pub fn project(cx: &App) -> String {
-    let Ok(shell) = shell(cx) else {
-        return String::new();
-    };
-    let project = shell.document.read(cx).project();
-    let tracks = project.tracks_in_order();
-    let regions: Vec<_> = project.clips().collect();
-    let notes: BTreeMap<_, _> = regions
-        .iter()
-        .filter(|r| r.kind == moss_model::TrackKind::Instrument)
-        .map(|r| (r.source, project.notes(r.source)))
-        .collect();
-    format!("tracks {tracks:#?}\nregions {regions:#?}\nnotes {notes:#?}\n")
+/// Waits for the next answer of the script. `None` if a person sits here.
+pub fn panel_answer(cx: &App) -> Option<Task<String>> {
+    let answers = cx.try_global::<Answers>()?.clone();
+    Some(cx.spawn(async move |cx| {
+        loop {
+            if let Some(answer) = answers.0.borrow_mut().pop_front() {
+                return answer;
+            }
+            cx.background_executor().timer(FRAME).await;
+        }
+    }))
 }
 
 fn clock(cx: &App) -> Result<String> {
     unsafe extern "C" {
         fn clock_gettime_nsec_np(clock: u32) -> u64;
     }
-    let shell = shell(cx)?;
+    let workspace = program::project(cx).context("Open a project first.")?;
+    let session = workspace.read(cx).session();
     // SAFETY: Darwin's CLOCK_UPTIME_RAW (8) takes no pointers. Its origin
     // is shared across processes, unlike elapsed time since app launch.
     let ns = unsafe { clock_gettime_nsec_np(8) };
-    let playhead = shell.rack.engine(|engine| engine.playhead());
     Ok(format!(
-        "ns {ns} playhead {playhead} playing {}\n",
-        shell.playing
+        "ns {ns} playhead {} playing {}\n",
+        session.playhead(),
+        session.transport().playing
     ))
 }
 
-/// Where a driven Moss keeps what it remembers.
-pub fn settings_folder() -> PathBuf {
+/// Where a driven Moss keeps what it remembers, unless `--profile` says it.
+fn settings_folder() -> PathBuf {
     std::env::var_os("MOSS_DRIVE_SETTINGS")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join(format!("moss-drive-{}", std::process::id())))
@@ -139,8 +130,16 @@ pub fn run(options: Options, args: Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let editor = moss_model::demo::editor(args.clips, crate::DEMO_SEED);
-    let engine = crate::start_engine(&args, editor.project());
+    let folder = args.profile.clone().unwrap_or_else(settings_folder);
+    let (mut parts, notice) = match Parts::open(&args, &folder) {
+        Ok(parts) => parts,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Not among the projects of the user.
+    parts.store.projects = folder.join("Projects");
     let hidden = options.hidden;
     let outcome = Rc::new(Cell::new(None));
     let script = Script {
@@ -148,19 +147,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
         options,
         outcome: outcome.clone(),
     };
-    let open = move |cx: &mut App| {
-        let folder = settings_folder();
-        let midi = match moss_midi::MidiInput::open(|_| {}, || {}) {
-            Ok(input) => Some(Rc::new(input)),
-            Err(error) => {
-                eprintln!("{error}");
-                None
-            }
-        };
-        settings_window::install(folder, Rc::new(settings_window::SystemDevices { midi }), cx);
-        cx.set_global(script);
-        crate::open(args, Workspace::demo(editor), Some(engine), cx);
-    };
+    let open = move |cx: &mut App| open(script, args, parts, notice, cx);
     if hidden {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
@@ -193,29 +180,30 @@ pub fn run(options: Options, args: Args) -> ExitCode {
         }
     }
     gpui_platform::application()
-        .with_quit_mode(QuitMode::LastWindowClosed)
+        .with_quit_mode(QuitMode::Explicit)
         .run(open);
     outcome.get().unwrap_or(ExitCode::SUCCESS)
 }
 
-pub fn start(opening: Task<Result<WindowHandle<Shell>>>, cx: &mut App) {
-    let mut script = cx.remove_global::<Script>();
+fn open(script: Script, args: Args, parts: Parts, notice: Option<String>, cx: &mut App) {
+    // While this is there, no plugins are looked for that the script has not named.
+    cx.set_global(script);
+    cx.set_global(Answers::default());
     observe_fields(cx);
+    program::install(args, parts, cx);
+    program::start(OpenRequests::default(), notice, cx);
+    let mut script = cx.remove_global::<Script>();
     if !script.options.hidden {
         cx.activate(true);
     }
     cx.spawn(async move |cx| {
-        let result = match opening.await {
-            Ok(main) => script.play(main.into(), cx).await,
-            Err(error) => Err(error),
-        };
+        let result = script.play(cx).await;
         if let Err(error) = &result {
             eprintln!("Drive stopped. {error:#}");
         }
-        script.outcome.set(Some(if result.is_ok() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
+        script.outcome.set(Some(match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
         }));
         if !script.options.hidden {
             if result.is_err() {
@@ -223,7 +211,7 @@ pub fn start(opening: Task<Result<WindowHandle<Shell>>>, cx: &mut App) {
                 cx.update(|cx| cx.shutdown());
                 std::process::exit(1);
             }
-            cx.update(|cx| cx.quit());
+            cx.update(program::quit);
         }
     })
     .detach();
@@ -249,6 +237,7 @@ enum Action<'a> {
     Until(&'a str, bool, Duration),
     Idle,
     Save(&'a str, &'a str),
+    Choose(&'a str),
     Quit,
 }
 
@@ -340,11 +329,12 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
     let verb = word(&mut line)?;
     let action = match verb {
         "windows" => Action::Windows,
-        "window" | "type" | "shot" | "text" | "state" | "clock" => {
+        "window" | "type" | "choose" | "shot" | "text" | "state" | "clock" => {
             ensure!(!line.is_empty(), "Supply an argument for {verb}.");
             return Ok(match verb {
                 "window" => Action::Window(line),
                 "type" => Action::Type(line),
+                "choose" => Action::Choose(line),
                 _ => Action::Save(verb, line),
             });
         }
@@ -395,8 +385,8 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
 }
 
 impl Script {
-    async fn play(&mut self, main: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
-        let mut driver = Driver::new(main);
+    async fn play(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        let mut driver = Driver::default();
         let mut pending = Vec::new();
         let mut n = 0;
         loop {
@@ -419,7 +409,10 @@ impl Script {
                 .map_err(anyhow::Error::from)
                 .and_then(|_| parse(line))
             {
-                Ok(action) => driver.execute(action, cx).await,
+                Ok(action) => {
+                    driver.follow_windows(cx).await?;
+                    driver.execute(action, cx).await
+                }
                 Err(error) => Err(error),
             };
             let reply = match &result {
@@ -453,7 +446,7 @@ fn windows(cx: &mut AsyncApp) -> Result<Vec<(AnyWindowHandle, String)>> {
         .map(|handle| {
             let title = handle.update(cx, |_, w, _| w.window_title())?;
             let alias = match handle.root_entity_type_name().rsplit("::").next() {
-                Some("Shell") => "main Moss",
+                Some("Shell") => "main",
                 Some("SettingsWindow") => "Settings",
                 Some("StartWindow") => "Start",
                 _ => "",
@@ -523,22 +516,56 @@ fn dump(controls: &[ui::Control]) -> String {
 }
 
 struct Driver {
-    window: AnyWindowHandle,
+    /// `None` before the first one is there.
+    window: Option<AnyWindowHandle>,
     pointer: Position,
     pressed: bool,
 }
 
-impl Driver {
-    fn new(window: AnyWindowHandle) -> Self {
+impl Default for Driver {
+    fn default() -> Self {
         Self {
-            window,
+            window: None,
             pointer: point(px(8.), px(8.)),
             pressed: false,
         }
     }
+}
+
+impl Driver {
+    /// Goes on in another window if this one has been closed, for example the one
+    /// of the project that the start window has opened.
+    async fn follow_windows(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        let start = Instant::now();
+        while !self.find_window(cx)? {
+            ensure!(start.elapsed() < WINDOW_LIMIT, "Moss has no open window.");
+            pause(FRAME, cx).await;
+        }
+        Ok(())
+    }
+
+    fn find_window(&mut self, cx: &mut AsyncApp) -> Result<bool> {
+        let open = windows(cx)?;
+        if !open.iter().any(|(window, _)| Some(*window) == self.window) {
+            let is_main = |(_, name): &&(AnyWindowHandle, String)| name.starts_with("main");
+            let next = open.iter().find(is_main).or(open.first());
+            self.window = next.map(|(window, _)| *window);
+            self.pressed = false;
+        }
+        Ok(self.window.is_some())
+    }
+
+    fn update<R>(
+        &self,
+        cx: &mut AsyncApp,
+        run: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> Result<R> {
+        let window = self.window.context("Moss has no open window.")?;
+        window.update(cx, |_, window, cx| run(window, cx))
+    }
 
     fn frame(&self, cx: &mut AsyncApp) -> Result<Vec<ui::Control>> {
-        self.window.update(cx, |_, w, cx| draw(w, cx))
+        self.update(cx, draw)
     }
 
     async fn execute(&mut self, action: Action<'_>, cx: &mut AsyncApp) -> Result<String> {
@@ -557,10 +584,10 @@ impl Driver {
                 self.wait_for(text, visible, timeout, cx).await?
             }
             Action::Save(kind, path) => match kind {
-                "state" => fs::write(path, cx.update(|cx| (cx.global::<State>().0)(cx)))?,
+                "state" => fs::write(path, cx.update(|cx| drive_state::read(cx)))?,
                 "clock" => fs::write(path, cx.update(|cx| clock(cx))?)?,
                 "text" => fs::write(path, dump(&self.frame(cx)?))?,
-                _ => self.window.update(cx, |_, w, cx| {
+                _ => self.update(cx, |w, cx| {
                     draw(w, cx);
                     let mut image = w.render_to_image()?;
                     arrow(&mut image, self.pointer, w.scale_factor());
@@ -571,8 +598,11 @@ impl Driver {
             Action::Key(verb, stroke) => self.press(verb, stroke, cx).await?,
             Action::Type(text) => {
                 self.frame(cx)?;
-                self.window
-                    .update(cx, |_, w, cx| type_text(w, cx, text))??;
+                self.update(cx, |w, cx| type_text(w, cx, text))??;
+            }
+            Action::Choose(answer) => {
+                let answers = cx.update(|cx| cx.global::<Answers>().clone());
+                answers.0.borrow_mut().push_back(answer.to_owned());
             }
             Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx)?,
             Action::Drag(from, to, mods, duration) => {
@@ -606,12 +636,10 @@ impl Driver {
                 .iter()
                 .find(|(_, title)| title.to_lowercase().contains(&name.to_lowercase())),
         };
-        self.window = entry
-            .with_context(|| format!("No window {name:?}. Try windows."))?
-            .0;
+        let entry = entry.with_context(|| format!("No window {name:?}. Try windows."))?;
+        self.window = Some(entry.0);
         self.pressed = false;
-        self.window.update(cx, |_, w, _| w.activate_window())?;
-        Ok(())
+        self.update(cx, |w, _| w.activate_window())
     }
 
     async fn wait_idle(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -622,9 +650,7 @@ impl Driver {
         while start.elapsed() < Duration::from_secs(5) {
             pause(FRAME, cx).await;
             let controls = self.frame(cx)?;
-            let pending = self
-                .window
-                .update(cx, |_, w, _| w.has_pending_keystrokes())?;
+            let pending = self.update(cx, |w, _| w.has_pending_keystrokes())?;
             let current = (cx.update(|cx| cx.windows()), controls);
             if !pending && previous.as_ref() == Some(&current) {
                 return Ok(());
@@ -635,7 +661,7 @@ impl Driver {
     }
 
     async fn wait_for(
-        &self,
+        &mut self,
         text: &str,
         visible: bool,
         timeout: Duration,
@@ -643,7 +669,12 @@ impl Driver {
     ) -> Result<()> {
         let start = Instant::now();
         loop {
-            let found = self.frame(cx)?.iter().any(|c| c.text.contains(text));
+            // The text may be in the window that comes next.
+            let controls = match self.find_window(cx)? {
+                true => self.frame(cx)?,
+                false => Vec::new(),
+            };
+            let found = controls.iter().any(|c| c.text.contains(text));
             if found == visible {
                 break;
             }
@@ -659,7 +690,7 @@ impl Driver {
 
     async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
         self.frame(cx)?;
-        self.window.update(cx, |_, w, cx| {
+        self.update(cx, |w, cx| {
             change_modifiers(w, cx, stroke.modifiers);
             if verb == "key" {
                 w.dispatch_keystroke(stroke.clone(), cx);
@@ -738,7 +769,7 @@ impl Driver {
     }
 
     fn event(&self, event: impl InputEvent, mods: Modifiers, cx: &mut AsyncApp) -> Result<()> {
-        self.window.update(cx, |_, window, cx| {
+        self.update(cx, |window, cx| {
             change_modifiers(window, cx, mods);
             window.dispatch_event(event.to_platform_input(), cx);
         })
@@ -798,8 +829,7 @@ impl Driver {
                 modifiers,
                 cx,
             )?;
-            self.window
-                .update(cx, |_, w, cx| change_modifiers(w, cx, Modifiers::default()))?;
+            self.update(cx, |w, cx| change_modifiers(w, cx, Modifiers::default()))?;
         }
         Ok(())
     }
@@ -1016,32 +1046,33 @@ mod tests {
             },
             outcome: outcome.clone(),
         };
-        let mut args = Args::parse([OsString::from("--mute")].into_iter()).unwrap();
-        args.plugin = None;
-        let editor = moss_model::demo::editor(40, crate::DEMO_SEED);
-        let engine = moss_engine::Engine::offline(
-            crate::plan::of_project(editor.project()),
-            crate::plan::SAMPLE_RATE,
-        );
-        let settings = cx.update(|cx| {
-            let settings = settings_window::install(
-                folder.clone(),
-                Rc::new(settings_window::SystemDevices { midi: None }),
-                cx,
-            );
-            cx.set_global(script);
-            crate::open(args, Workspace::demo(editor), Some(engine), cx);
-            settings
-        });
-        cx.run_until_parked();
+        let args = ["--mute", "--demo", "--clips", "40"].map(OsString::from);
+        let args = Args::parse(args.into_iter()).unwrap();
+        let (profile, _) = moss_session::Profile::open(&folder).unwrap();
+        let parts = Parts {
+            profile: Rc::new(profile),
+            keyboards: Rc::new(moss_session::Keyboards::none()),
+            plugins: Rc::new(moss_session::SystemPlugins::default()),
+            system: Rc::default(),
+            output: moss_session::Output::Offline,
+            store: crate::bridge::projects::ProjectStore {
+                profile: folder.clone(),
+                projects: folder.join("Projects"),
+            },
+        };
+        cx.update(|cx| open(script, args, parts, None, cx));
+        for _ in 0..5 {
+            cx.advance_clock(FRAME);
+            cx.run_until_parked();
+        }
         assert!(outcome.get().is_none());
-        cx.update(|cx| {
-            let shell = shell(cx).unwrap();
-            assert!(shell.playing);
-            shell
-                .rack
-                .engine(|engine| engine.advance(Duration::from_millis(100)));
-        });
+        let is_playing = |cx: &mut HeadlessAppContext| {
+            cx.update(|cx| {
+                let workspace = program::project(cx).unwrap().read(cx);
+                workspace.session().transport().playing
+            })
+        };
+        assert!(is_playing(&mut cx));
         let dir = folder.display();
         let mut append = File::options().append(true).open(&path).unwrap();
         writeln!(
@@ -1049,7 +1080,7 @@ mod tests {
             r#"{dir}/clock
 key space
 state {dir}/before
-drag 162,250 222,418 0
+drag 521,250 581,418 0
 state {dir}/moved
 shot {dir}/main.png
 key cmd-z
@@ -1078,12 +1109,15 @@ quit"#
         assert_eq!(outcome.get(), Some(ExitCode::SUCCESS));
         let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
         assert!(read("clock").contains("playing true"));
-        assert!(!cx.update(|cx| shell(cx).unwrap().playing));
-        assert!(read("before").contains("Note {"));
+        assert!(!is_playing(&mut cx));
+        assert!(read("before").contains("note 0+"));
         assert_ne!(read("before"), read("moved"));
-        assert!(read("moved").contains(&format!("start: {},", 2 * moss_model::TICKS_PER_QUARTER)));
-        assert_eq!(read("before"), read("after"));
-        assert_eq!(cx.update(|cx| settings.read(cx).name.clone()), "青苔工作室");
+        assert!(read("moved").contains(&format!("start {} ", 2 * moss_model::TICKS_PER_QUARTER)));
+        // What is selected stays as it is.
+        let project = |name: &str| read(name).split("transport").next().unwrap().to_owned();
+        assert_eq!(project("before"), project("after"));
+        let (settings, _) = crate::settings::Settings::load(&folder).unwrap();
+        assert_eq!(settings.name, "青苔工作室");
         for image in ["main.png", "name.png"] {
             assert!(
                 fs::read(folder.join(image))

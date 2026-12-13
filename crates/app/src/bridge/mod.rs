@@ -10,4 +10,4 @@ pub mod projects;
 
 #[cfg(test)]
 #[path = "../../../session/tests/support.rs"]
-mod support;
+pub(crate) mod support;

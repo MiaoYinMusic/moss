@@ -3,11 +3,17 @@
 //! The keys are the default key commands of Logic Pro, see LOGIC.md. A key that
 //! means something there must not do anything else here.
 
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, actions,
+    Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, Modifiers,
+    actions,
 };
+use moss_session::KeyPress;
+
+use crate::program;
+use crate::start_window::StartEvent;
 
 actions!(
     daw,
@@ -23,6 +29,18 @@ actions!(
         SetRoundedLocators,
         SetLocators,
         ToggleMetronome,
+        ToggleCountIn,
+        Record,
+        DiscardRecording,
+        New,
+        Open,
+        CloseProject,
+        Save,
+        SaveAs,
+        Share,
+        ImportAudio,
+        Bounce,
+        Minimize,
         ToggleSnap,
         ToggleCatch,
         ZoomToFit,
@@ -31,7 +49,11 @@ actions!(
         ZoomVerticalIn,
         ZoomVerticalOut,
         ToggleGlobalTracks,
-        ToggleBrowser,
+        ToggleInspector,
+        ToggleMixer,
+        TogglePeople,
+        ToggleMessages,
+        TogglePluginWindows,
         TogglePianoRoll,
         ToggleEditor,
         ToggleUndoHistory,
@@ -47,6 +69,9 @@ actions!(
         LoopRegions,
         Independent,
         MoveToPlayhead,
+        Quantize,
+        TransposeUp,
+        TransposeDown,
         NudgeLeft,
         NudgeRight,
         PreviousRegion,
@@ -70,10 +95,17 @@ actions!(
     ]
 );
 
+/// File > Open Recent.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = daw, no_json)]
+pub struct OpenRecent {
+    pub path: PathBuf,
+}
+
 pub struct Command {
     /// Apple's name for it, so that it is found where a Logic user looks.
     pub label: &'static str,
-    /// As GPUI writes it.
+    /// As GPUI writes it. Empty if Logic has no such command.
     key: &'static str,
     pub action: fn() -> Box<dyn Action>,
 }
@@ -98,6 +130,18 @@ pub const COMMANDS: &[Command] = &[
     command::<SetRoundedLocators>("Set Rounded Locators by Selection and Enable Cycle", "u"),
     command::<SetLocators>("Set Locators by Selection and Enable Cycle", "cmd-u"),
     command::<ToggleMetronome>("Metronome Click", "k"),
+    command::<ToggleCountIn>("Count-in", "shift-k"),
+    command::<Record>("Record", "r"),
+    command::<DiscardRecording>("Discard Recording", "cmd-."),
+    command::<New>("New…", "cmd-n"),
+    command::<Open>("Open…", "cmd-o"),
+    command::<CloseProject>("Close Project", "cmd-w"),
+    command::<Save>("Save", "cmd-s"),
+    command::<SaveAs>("Save As…", "cmd-shift-s"),
+    command::<Share>("Share…", ""),
+    command::<ImportAudio>("Import Audio File…", "cmd-shift-i"),
+    command::<Bounce>("Bounce…", "cmd-b"),
+    command::<Minimize>("Minimize", "cmd-m"),
     command::<ToggleSnap>("Snap to Grid", "cmd-g"),
     command::<ToggleCatch>("Catch Playhead Position", "`"),
     command::<ZoomToFit>("Zoom to Fit Selection or All Contents", "z"),
@@ -108,7 +152,11 @@ pub const COMMANDS: &[Command] = &[
     command::<ToggleGlobalTracks>("Global Tracks", "g"),
     command::<TogglePianoRoll>("Show/Hide Piano Roll", "p"),
     command::<ToggleEditor>("Show/Hide Editor", "e"),
-    command::<ToggleBrowser>("Browser", "b"),
+    command::<ToggleInspector>("Show/Hide Inspector", "i"),
+    command::<ToggleMixer>("Show/Hide Mixer", "x"),
+    command::<TogglePeople>("People", ""),
+    command::<ToggleMessages>("Messages", ""),
+    command::<TogglePluginWindows>("Show/Hide All Plug-in Windows", "v"),
     command::<ToggleUndoHistory>("Undo History", "ctrl-alt-cmd-z"),
     command::<ToggleMusicalTyping>("Show/Hide Play Surface", "cmd-k"),
     command::<Cut>("Cut", "cmd-x"),
@@ -122,6 +170,9 @@ pub const COMMANDS: &[Command] = &[
     command::<LoopRegions>("Loop Regions", "ctrl-l"),
     command::<Independent>("Convert Alias to a Region Copy", "ctrl-a"),
     command::<MoveToPlayhead>("Move Region to Playhead Position", ";"),
+    command::<Quantize>("Quantize Selected Regions", "q"),
+    command::<TransposeUp>("Transpose +1 Semitone", "alt-up"),
+    command::<TransposeDown>("Transpose −1 Semitone", "alt-down"),
     command::<NudgeLeft>("Nudge Region Position Left", "alt-left"),
     command::<NudgeRight>("Nudge Region Position Right", "alt-right"),
     command::<PreviousRegion>("Select Previous Region", "left"),
@@ -172,27 +223,35 @@ impl Command {
                 | "right"
                 | "up"
                 | "down"
+                | "q"
+                | "alt-up"
+                | "alt-down"
                 | "alt-left"
                 | "alt-right"
         )
     }
 
-    fn keystroke(&self) -> Keystroke {
-        Keystroke::parse(self.key).expect("the keys in the list are valid")
+    fn keystroke(&self) -> Option<Keystroke> {
+        (!self.key.is_empty())
+            .then(|| Keystroke::parse(self.key).expect("the keys in the list are valid"))
     }
 
     /// Whether the key types a character, so that it must not be a key binding.
     /// Those also fire when a held key repeats.
     fn is_plain(&self) -> bool {
-        let Keystroke { modifiers, key, .. } = self.keystroke();
+        let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
+            return false;
+        };
         !(modifiers.platform || modifiers.control || modifiers.alt)
             && (key == "space" || key.chars().count() == 1)
     }
 
     /// The key as menus write it, such as ⇧⌘Z.
     pub fn key_hint(&self) -> String {
-        let Keystroke { modifiers, key, .. } = self.keystroke();
         let mut hint = String::new();
+        let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
+            return hint;
+        };
         for (is_down, symbol) in [
             (modifiers.control, '⌃'),
             (modifiers.alt, '⌥'),
@@ -229,9 +288,68 @@ pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
         key => key,
     };
     COMMANDS.iter().find(|command| {
-        let wanted = command.keystroke();
-        command.is_plain() && wanted.key == key && wanted.modifiers == keystroke.modifiers
+        command.is_plain()
+            && (command.keystroke())
+                .is_some_and(|wanted| wanted.key == key && wanted.modifiers == keystroke.modifiers)
     })
+}
+
+/// The command of a key that a plugin did not want. Only those that one needs
+/// while turning knobs: a plugin may well pass on keys that it has used.
+pub fn from_plugin_window(press: &KeyPress) -> Option<&'static Command> {
+    const ALLOWED: [&str; 11] = [
+        "space",
+        "shift-space",
+        "enter",
+        ",",
+        ".",
+        "c",
+        "k",
+        "r",
+        "v",
+        "cmd-s",
+        "cmd-.",
+    ];
+    // The bits of NSEvent.modifierFlags.
+    let is_down = |bit: u32| press.modifiers & (1 << bit) != 0;
+    let modifiers = Modifiers {
+        shift: is_down(17),
+        control: is_down(18),
+        alt: is_down(19),
+        platform: is_down(20),
+        function: false,
+    };
+    let key = match press.characters.as_str() {
+        " " => "space".to_owned(),
+        "\r" | "\u{3}" => "enter".to_owned(),
+        "，" => ",".to_owned(),
+        "。" => ".".to_owned(),
+        other => other.to_lowercase(),
+    };
+    COMMANDS.iter().find(|command| {
+        ALLOWED.contains(&command.key)
+            && (command.keystroke())
+                .is_some_and(|wanted| wanted.key == key && wanted.modifiers == modifiers)
+    })
+}
+
+/// The commands that also work without an open project.
+pub fn listen(cx: &mut App) {
+    cx.on_action(|_: &New, cx| program::show_start(None, cx));
+    cx.on_action(|_: &Open, cx| program::perform(StartEvent::OpenPanel, cx));
+    cx.on_action(|action: &OpenRecent, cx| {
+        let path = action.path.clone();
+        program::perform(StartEvent::Open { path }, cx);
+    });
+    cx.on_action(|_: &CloseProject, cx| program::close_project(cx));
+    cx.on_action(|_: &Settings, cx| crate::settings_window::open(cx));
+    cx.on_action(|_: &Minimize, cx| {
+        if let Some(window) = cx.active_window() {
+            // It may have been closed in this moment.
+            let _ = window.update(cx, |_, window, _| window.minimize_window());
+        }
+    });
+    cx.on_action(|_: &Quit, cx| program::quit(cx));
 }
 
 pub fn bind_keys(cx: &mut App) {
@@ -242,9 +360,10 @@ pub fn bind_keys(cx: &mut App) {
     let in_menus = predicate("MenuHint");
     let bindings: Vec<_> = COMMANDS
         .iter()
+        .filter(|command| !command.key.is_empty())
         .map(|command| {
             let context = match command.key {
-                "cmd-q" | "cmd-," => None,
+                "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" => None,
                 _ if command.is_plain() => Some(in_menus.clone()),
                 _ if command.regions_only() => Some(tracks.clone()),
                 _ => Some(in_window.clone()),
@@ -264,75 +383,127 @@ fn item<A: Action + Default>() -> MenuItem {
     MenuItem::action(Command::of::<A>().label, A::default())
 }
 
-/// The menu bar at the top of the screen.
-pub fn app_menus() -> Vec<Menu> {
+/// The menu bar at the top of the screen, with the same menus as in Logic Pro.
+/// `recent` are the projects of File > Open Recent.
+pub fn app_menus(recent: &[PathBuf]) -> Vec<Menu> {
+    let line = MenuItem::separator;
+    let name = |path: &Path| {
+        let name = path.file_stem().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    let recent = recent.iter().map(|path| {
+        let path = path.clone();
+        MenuItem::action(name(&path), OpenRecent { path })
+    });
     vec![
-        Menu::new("Moss").items([item::<Settings>(), MenuItem::separator(), item::<Quit>()]),
+        Menu::new("Moss").items([item::<Settings>(), line(), item::<Quit>()]),
+        Menu::new("File").items([
+            item::<New>(),
+            item::<Open>(),
+            MenuItem::submenu(Menu::new("Open Recent").items(recent)),
+            item::<CloseProject>(),
+            line(),
+            item::<Save>(),
+            item::<SaveAs>(),
+            line(),
+            item::<Share>(),
+            line(),
+            item::<ImportAudio>(),
+            item::<Bounce>(),
+        ]),
         Menu::new("Edit").items([
             item::<Undo>(),
             item::<Redo>(),
-            MenuItem::separator(),
+            item::<ToggleUndoHistory>(),
+            line(),
             item::<Cut>(),
             item::<Copy>(),
             item::<Paste>(),
             item::<DeleteSelection>(),
             item::<SelectAll>(),
-            MenuItem::separator(),
+            line(),
             item::<Split>(),
             item::<Join>(),
             item::<Repeat>(),
-            item::<MuteRegions>(),
-            item::<LoopRegions>(),
             item::<Independent>(),
+            item::<RenameRegions>(),
+            line(),
             item::<MoveToPlayhead>(),
             item::<NudgeLeft>(),
             item::<NudgeRight>(),
             item::<PreviousRegion>(),
             item::<NextRegion>(),
-            item::<RenameRegions>(),
         ]),
         Menu::new("Track").items([
             item::<NewTracks>(),
             item::<NewInstrument>(),
             item::<NewAudio>(),
             item::<DuplicateTrack>(),
+            line(),
             item::<DeleteTrack>(),
+            line(),
             item::<PreviousTrack>(),
             item::<NextTrack>(),
-            item::<MuteTrack>(),
-            item::<SoloTrack>(),
-            item::<ArmTrack>(),
         ]),
         Menu::new("Navigate").items([
             item::<PlayOrStop>(),
             item::<PlayFromSelection>(),
-            MenuItem::separator(),
+            line(),
             item::<GoToBeginning>(),
             item::<GoToEndOfLastRegion>(),
             item::<GoToPosition>(),
             item::<Rewind>(),
             item::<Forward>(),
-            MenuItem::separator(),
+            line(),
             item::<ToggleCycle>(),
             item::<SetRoundedLocators>(),
             item::<SetLocators>(),
-            MenuItem::separator(),
+        ]),
+        Menu::new("Record").items([
+            item::<Record>(),
+            item::<DiscardRecording>(),
+            line(),
+            item::<ArmTrack>(),
+            line(),
             item::<ToggleMetronome>(),
+            item::<ToggleCountIn>(),
+        ]),
+        Menu::new("Mix").items([
+            item::<MuteTrack>(),
+            item::<SoloTrack>(),
+            line(),
+            item::<ToggleMixer>(),
+        ]),
+        Menu::new("Functions").items([
+            item::<Quantize>(),
+            item::<TransposeUp>(),
+            item::<TransposeDown>(),
+            line(),
+            item::<MuteRegions>(),
+            item::<LoopRegions>(),
         ]),
         Menu::new("View").items([
-            item::<ToggleBrowser>(),
+            item::<ToggleInspector>(),
             item::<TogglePianoRoll>(),
             item::<ToggleEditor>(),
+            item::<TogglePeople>(),
+            item::<ToggleMessages>(),
+            line(),
             item::<ToggleGlobalTracks>(),
-            MenuItem::separator(),
             item::<ToggleCatch>(),
             item::<ToggleSnap>(),
-            MenuItem::separator(),
+            line(),
             item::<ZoomToFit>(),
             item::<ZoomIn>(),
             item::<ZoomOut>(),
             item::<ZoomVerticalIn>(),
             item::<ZoomVerticalOut>(),
+        ]),
+        Menu::new("Window").items([
+            item::<ToggleMusicalTyping>(),
+            item::<TogglePluginWindows>(),
+            line(),
+            item::<Minimize>(),
         ]),
     ]
 }
@@ -347,8 +518,32 @@ mod tests {
     fn no_key_has_two_meanings() {
         let mut keys = HashSet::new();
         for command in COMMANDS {
-            assert!(keys.insert(command.keystroke()), "{}", command.key);
+            if let Some(keystroke) = command.keystroke() {
+                assert!(keys.insert(keystroke), "{}", command.key);
+            }
         }
+    }
+
+    #[test]
+    fn a_plugin_window_reaches_the_transport_but_not_the_tracks() {
+        let label = |characters: &str, modifiers: u32| {
+            let press = KeyPress {
+                key_code: 0,
+                characters: characters.into(),
+                modifiers,
+            };
+            from_plugin_window(&press).map(|command| command.label)
+        };
+        let command = 1 << 20;
+        assert_eq!(label(" ", 0), Some("Play or Stop"));
+        assert_eq!(label(" ", 1 << 17), Some("Play from Selection"));
+        assert_eq!(label("\r", 0), Some("Go to Beginning"));
+        assert_eq!(label("V", 0), Some("Show/Hide All Plug-in Windows"));
+        assert_eq!(label("s", command), Some("Save"));
+        // These would change the project behind the back of the user.
+        assert_eq!(label("s", 0), None);
+        assert_eq!(label("z", command), None);
+        assert_eq!(label("\u{7f}", 0), None);
     }
 
     #[test]

@@ -2,11 +2,12 @@
 
 use gpui::Modifiers;
 use moss_model::{Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks, TimeSignature};
+use serde::{Deserialize, Serialize};
 
 /// Lines never get closer than this, in logical pixels.
 const MIN_LINE_PX: f64 = 10.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Snap {
     /// The finest lines that are drawn.
     Smart,
@@ -32,7 +33,7 @@ impl Snap {
 /// with a factor of three are triplets.
 pub const DIVISIONS: [u8; 12] = [4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grid {
     pub snap: Snap,
     /// Whether to snap at all.

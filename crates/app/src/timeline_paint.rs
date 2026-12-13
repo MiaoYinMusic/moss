@@ -15,7 +15,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollEvent,
     SharedString, Style, TextAlign, TextRun, Window, fill, font, point, px, relative, size,
 };
-use moss_model::{Clip, Loop, Note, TICKS_PER_SHOWN_TICK, Ticks, TrackKind};
+use moss_model::{Clip, Loop, NewNote, Note, TICKS_PER_SHOWN_TICK, Ticks, TrackKind};
 
 use crate::grid::{Line, bars_between};
 use crate::musical_time::Position;
@@ -71,7 +71,7 @@ impl Element for TimelineElement {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let playhead = self.0.update(cx, |timeline, cx| {
-            let playhead = timeline.rack.engine(|engine| engine.playhead());
+            let playhead = timeline.document.read(cx).playhead();
             timeline.prepare_frame(bounds, playhead, cx);
             playhead
         });
@@ -407,7 +407,7 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
                 .unwrap_or(if id == w.me() { 0x80bdee } else { 0xf3b167 })
         })
         .map(|color| gpui::rgb(color).into());
-    let status = w.sound_status(c);
+    let status = w.sound_mark(c).map_or("", |mark| mark.label());
     let left = t.viewport.tick_at(0.) as Ticks;
     let right = t.viewport.tick_at(lane.size.width.into()).ceil() as Ticks;
     // Jump to the first visible pass. At extreme zoom-out, skip repeats
@@ -430,7 +430,7 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
             continue;
         };
         if let Some(notes) = &notes {
-            body.notes(notes, start - c.source_start, p);
+            body.notes(notes.iter().map(BarNote::from), start - c.source_start, p);
         }
         if let (Some(r), Some(peaks)) = (recording, &peaks) {
             let wave = Waveform::recording(peaks, r, c, p.column_ticks(t));
@@ -477,12 +477,45 @@ fn paint_recording(t: &Timeline, w: &Workspace, p: &mut Painter) {
     let Some(body) = region(t, lane, preview.start, preview.end, palette, false, p) else {
         return;
     };
-    body.notes(&preview.notes, 0, p);
+    body.notes(preview.notes.iter().map(BarNote::from), 0, p);
     if let Some(peaks) = &preview.peaks {
-        let wave = Waveform::preview(peaks, preview.end - preview.start, p.column_ticks(t));
+        let wave = Waveform::preview(
+            peaks,
+            preview.first_frame..preview.first_frame + preview.frames,
+            preview.end - preview.start,
+            p.column_ticks(t),
+        );
         body.wave(wave, preview.start, preview.end, p);
     }
     body.title("● Recording".into(), p);
+}
+
+/// What a region shows of a note.
+#[derive(Clone, Copy)]
+struct BarNote {
+    start: Ticks,
+    end: Ticks,
+    key: u8,
+}
+
+impl From<&Note> for BarNote {
+    fn from(note: &Note) -> Self {
+        Self {
+            start: note.start,
+            end: note.end(),
+            key: note.key,
+        }
+    }
+}
+
+impl From<&NewNote> for BarNote {
+    fn from(note: &NewNote) -> Self {
+        Self {
+            start: note.start,
+            end: note.start + note.length,
+            key: note.key,
+        }
+    }
 }
 
 struct Body<'a> {
@@ -575,8 +608,8 @@ impl Body<'_> {
         }
     }
 
-    fn notes(&self, notes: &[Note], offset: Ticks, p: &mut Painter) {
-        let keys = notes.iter().map(|n| n.key);
+    fn notes(&self, notes: impl Iterator<Item = BarNote> + Clone, offset: Ticks, p: &mut Painter) {
+        let keys = notes.clone().map(|n| n.key);
         let (Some(low), Some(high)) = (keys.clone().min(), keys.max()) else {
             return;
         };
@@ -586,7 +619,7 @@ impl Body<'_> {
         let x = |tick| self.lanes.left() + px(self.viewport.x_of((tick + offset) as f64));
         for note in notes {
             let left = x(note.start);
-            let right = x(note.end()).max(left + px(p.device_pixel));
+            let right = x(note.end).max(left + px(p.device_pixel));
             let y = body.top() + px(2.) + row * (f32::from(high - note.key) + 0.5);
             let rect =
                 Bounds::from_corners(point(left, y - height / 2.), point(right, y + height / 2.))
@@ -840,13 +873,9 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
     } else if t.gesture.is_none()
         && let Some((id, at)) = t.hover
         && let Some(c) = project.clip(id)
-        && !w.sound_status(c).is_empty()
+        && let Some(mark) = w.sound_mark(c)
     {
-        (
-            at,
-            "The sound file is missing. Connect to the shared project to download it.".into(),
-            390.,
-        )
+        (at, mark.hint().into(), 400.)
     } else {
         return;
     };

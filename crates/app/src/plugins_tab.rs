@@ -1,7 +1,7 @@
 //! The Plug-ins tab and the shared, per-app library behind it.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
@@ -21,27 +21,8 @@ pub fn library(cx: &App) -> Option<Entity<PluginLibrary>> {
     cx.try_global::<Installed>()?.0.as_ref().ok().cloned()
 }
 
-// The existing browser accepts only paths at construction. Keep its initial
-// list in sync with Settings until it can observe the library directly.
-pub fn browser_paths(cx: &App) -> Vec<PathBuf> {
-    let Some(library) = library(cx) else {
-        return Vec::new();
-    };
-    library
-        .read(cx)
-        .bundles()
-        .iter()
-        .filter(|b| {
-            !matches!(
-                b.state(),
-                BundleState::SwitchedOff | BundleState::NeedsAttention { .. }
-            )
-        })
-        .map(|b| b.path.clone())
-        .collect()
-}
-
-pub fn install(args: &crate::args::Args, cx: &mut App) {
+/// The list is kept in the profile in `folder`.
+pub fn install(args: &crate::args::Args, folder: &Path, cx: &mut App) {
     // Measurements, tests and screenshots must never trigger licence windows.
     if args.bench || cfg!(test) {
         return;
@@ -50,24 +31,15 @@ pub fn install(args: &crate::args::Args, cx: &mut App) {
     if args.capture.is_some() {
         return;
     }
-    let Some(home) = std::env::home_dir() else {
-        cx.set_global(Installed(Err(
-            "Check your home folder and reopen Moss.".into()
-        )));
-        return;
-    };
-    let file = home.join("Library/Application Support/Moss/plugins.cache");
+    let file = folder.join("plugins.cache");
     let folders = moss_host::default_plugin_dirs();
     // A script gets only the plug-ins of the folders that it names.
     #[cfg(feature = "drive")]
-    let (file, folders) = if cx.has_global::<crate::drive::Script>() {
+    let folders = if cx.has_global::<crate::drive::Script>() {
         let folders = std::env::var_os("MOSS_DRIVE_PLUGINS").unwrap_or_default();
-        (
-            crate::drive::settings_folder().join("plugins.cache"),
-            std::env::split_paths(&folders).collect(),
-        )
+        std::env::split_paths(&folders).collect()
     } else {
-        (file, folders)
+        folders
     };
     match PluginLibrary::open(&file, folders) {
         Ok(library) => share(library, cx),

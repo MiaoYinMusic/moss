@@ -63,6 +63,21 @@ impl Quantize {
         Self::ThirtySecondTriplet,
     ];
 
+    /// For a division of a whole note, as the LCD has it. Finer ones than there are
+    /// become the finest.
+    pub fn of_division(division: u8) -> Self {
+        match division {
+            0..=4 => Self::Quarter,
+            5..=6 => Self::QuarterTriplet,
+            7..=8 => Self::Eighth,
+            9..=12 => Self::EighthTriplet,
+            13..=16 => Self::Sixteenth,
+            17..=24 => Self::SixteenthTriplet,
+            25..=32 => Self::ThirtySecond,
+            _ => Self::ThirtySecondTriplet,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",

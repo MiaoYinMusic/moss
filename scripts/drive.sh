@@ -1,24 +1,26 @@
 #!/bin/bash
-# scripts/drive.sh OUTPUT_DIR SCRIPT
+# scripts/drive.sh OUTPUT_DIR SCRIPT [options of Moss]
 set -euo pipefail
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
-if [[ $# != 2 || ! -f "$2" ]]; then
-    echo "Usage: scripts/drive.sh OUTPUT_DIR SCRIPT (create the script first)" >&2
+if [[ $# -lt 2 || ! -f "$2" ]]; then
+    echo "Usage: scripts/drive.sh OUTPUT_DIR SCRIPT [options of Moss] (create the script first)" >&2
     exit 2
 fi
 mkdir -p "$1"
 folder=$(cd "$1" && pwd)
 script=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+shift 2
 cd "$(dirname "$0")/.."
-cargo build --offline --release -p moss --features drive
+if [[ ${MOSS_DRIVE_BUILD:-1} != 0 ]]; then
+    cargo build --offline --release -p moss --features drive
+fi
 binary=${CARGO_TARGET_DIR:-target}/release/moss
 export MOSS_DRIVE_SETTINGS="$folder/settings"
-unset MOSS_PLUGIN
-exec python3 - "$binary" "$folder" "$script" <<'PY'
+exec python3 - "$binary" "$folder" "$script" "$@" <<'PY'
 import os, signal, subprocess, sys
 
-binary, folder, script = sys.argv[1:]
-args = [os.path.abspath(binary), "--mute", "--drive", script]
+binary, folder, script, *options = sys.argv[1:]
+args = [os.path.abspath(binary), "--mute", "--drive", script, *options]
 if os.getenv("MOSS_DRIVE_VISIBLE") != "1":
     args.append("--drive-hidden")
 if os.getenv("MOSS_DRIVE_STRICT", "1") != "0":

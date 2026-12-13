@@ -1,0 +1,184 @@
+//! What a script sees of the open project: the same text for the same project,
+//! whoever has it open.
+
+use std::fmt::Write;
+
+use gpui::App;
+use moss_model::{MIN_VOLUME_DB, Project, Track};
+use moss_session::{Session, SharingStatus};
+
+use crate::program;
+use crate::workspace::Workspace;
+
+pub fn read(cx: &App) -> String {
+    let mut out = String::new();
+    // Writing to a string cannot fail.
+    let _ = match program::project(cx) {
+        Some(workspace) => write_all(&mut out, workspace.read(cx)),
+        None => writeln!(out, "no project is open"),
+    };
+    out
+}
+
+fn write_all(out: &mut String, w: &Workspace) -> std::fmt::Result {
+    let (session, project) = (w.session(), w.project());
+    writeln!(out, "project {:?}", project.name())?;
+    let signatures = project.bars().signatures();
+    let signatures: Vec<_> = signatures
+        .map(|(tick, signature)| format!("{signature}@{tick}"))
+        .collect();
+    writeln!(
+        out,
+        "tempo {} signatures {}",
+        project.bpm().get(),
+        signatures.join(" ")
+    )?;
+    for (row, track) in project.tracks_in_order().into_iter().enumerate() {
+        write_track(out, session, project, row + 1, track)?;
+    }
+    // From here on it is different on every computer.
+    write_transport(out, w)?;
+    write_people(out, session)?;
+    for job in session.jobs() {
+        writeln!(out, "job {:?} {:?} {:?}", job.kind, job.name, job.fraction)?;
+    }
+    for notice in w.notices.newest_first().take(5) {
+        writeln!(out, "notice {:?}", notice.text)?;
+    }
+    Ok(())
+}
+
+fn write_track(
+    out: &mut String,
+    session: &Session,
+    project: &Project,
+    row: usize,
+    track: &Track,
+) -> std::fmt::Result {
+    let volume = match track.volume_db <= MIN_VOLUME_DB {
+        true => "silent".to_owned(),
+        false => format!("{:.1} dB", track.volume_db),
+    };
+    writeln!(
+        out,
+        "track {row} {:?} {:?} {volume} pan {:.2}{}",
+        track.name,
+        track.kind,
+        track.pan,
+        if track.muted { " muted" } else { "" }
+    )?;
+    for slot in project.slots(track.id) {
+        let owner = slot.owner.and_then(|id| project.person(id));
+        let state = session.slot_state(slot.id);
+        writeln!(
+            out,
+            "  slot {:?} of {:?} settings {}{}",
+            slot.device.name(),
+            owner.map_or("everybody", |person| &person.name),
+            if slot.state.is_some() { "kept" } else { "none" },
+            if slot.bypassed { " bypassed" } else { "" },
+        )?;
+        let window = if state.window_is_open {
+            ", window open"
+        } else {
+            ""
+        };
+        writeln!(out, "    here {:?}{window}", state.status)?;
+    }
+    let mut clips: Vec<_> = project.clips_on(track.id).collect();
+    clips.sort_by_key(|clip| (clip.start, clip.id));
+    for clip in clips {
+        let mut extra = String::new();
+        if clip.muted {
+            extra += " muted";
+        }
+        if clip.end() != clip.repeats_until && clip.repeats_until > clip.end() {
+            write!(extra, " loops until {}", clip.repeats_until)?;
+        }
+        writeln!(
+            out,
+            "  region {:?} start {} length {} source {}..{}{extra}",
+            clip.name, clip.start, clip.length, clip.source_start, clip.source_end
+        )?;
+        let notes: Vec<_> = project
+            .notes(clip.source)
+            .iter()
+            .map(|note| {
+                format!(
+                    "{}+{} key {} velocity {}",
+                    note.start, note.length, note.key, note.velocity
+                )
+            })
+            .collect();
+        for note in notes {
+            writeln!(out, "    note {note}")?;
+        }
+        if let Some(recording) = project.recording(clip.source) {
+            let state = session.file_state(recording.file);
+            let [a, b, c, d, ..] = recording.file.0;
+            writeln!(out, "    file {a:02x}{b:02x}{c:02x}{d:02x} here {state:?}")?;
+        } else {
+            writeln!(out, "    sound here {:?}", session.region_sound(clip.id))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
+    let (session, project) = (w.session(), w.project());
+    let transport = session.transport();
+    writeln!(
+        out,
+        "transport playing {} recording {} cycle {:?} on {} metronome {} master {:.1} dB",
+        transport.playing,
+        transport.recording,
+        transport.cycle,
+        transport.cycle_is_on,
+        transport.metronome,
+        session.master_volume(),
+    )?;
+    let name = |id| project.track(id).map(|track: &Track| track.name.as_str());
+    let selected: Vec<_> = w
+        .selected_regions()
+        .map(|clip| clip.name.as_str())
+        .collect();
+    writeln!(
+        out,
+        "selected track {:?} regions {selected:?}",
+        w.selection().track.and_then(name)
+    )?;
+    let output = session.output();
+    writeln!(
+        out,
+        "output {:?} problem {:?}",
+        output.device,
+        session.output_problem()
+    )
+}
+
+fn write_people(out: &mut String, session: &Session) -> std::fmt::Result {
+    let sharing = session.sharing();
+    let status = match &sharing.status {
+        SharingStatus::NotShared => "not shared".to_owned(),
+        status => format!("{status:?} host {}", sharing.is_host),
+    };
+    writeln!(out, "sharing {status} unsent {}", sharing.unsent)?;
+    let follow = session.follow_state();
+    writeln!(
+        out,
+        "listening together {} with a leader {}",
+        follow.is_following,
+        follow.leader.is_some()
+    )?;
+    for person in session.people() {
+        writeln!(
+            out,
+            "person {:?}{}{}{}",
+            person.name,
+            if person.is_me { " me" } else { "" },
+            if person.is_online { " online" } else { "" },
+            if person.is_playing { " playing" } else { "" },
+        )?;
+    }
+    Ok(())
+}

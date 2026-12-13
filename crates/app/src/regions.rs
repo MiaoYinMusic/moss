@@ -4,8 +4,8 @@ use crate::region_clipboard::Clipboard;
 use crate::timeline::{Gesture, OpenPianoRoll, Timeline, passed_threshold};
 use crate::workspace::Workspace;
 use gpui::{
-    Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window,
-    point, px,
+    App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    Window, point, px,
 };
 use moss_model::{
     Clip, ClipId, ClipTarget, EditError, Editor, Loop, MAX_TIME, Project, TICKS_PER_SHOWN_TICK,
@@ -199,12 +199,12 @@ impl Timeline {
 
     pub fn move_to_playhead(&mut self, cx: &mut Context<Self>) {
         if let Some((start, _)) = self.selection_range(cx) {
-            self.shift(self.playhead() - start, false, cx);
+            self.shift(self.playhead(cx) - start, false, cx);
         }
     }
 
-    pub fn playhead(&self) -> Ticks {
-        self.rack.engine(|engine| engine.playhead()).round() as Ticks
+    pub fn playhead(&self, cx: &App) -> Ticks {
+        self.document.read(cx).playhead().round() as Ticks
     }
 
     fn shift(&mut self, delta: Ticks, copy: bool, cx: &mut Context<Self>) {
@@ -235,7 +235,7 @@ impl Timeline {
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let at = self.playhead();
+        let at = self.playhead(cx);
         self.document.update(cx, |w, cx| {
             if let Some(track) = w.selection().track
                 && let Some(ids) = w.edit(cx, |e| self.clipboard.paste(e, track, at))

@@ -1,15 +1,11 @@
 //! Headless checks of the tracks area, with no devices or plug-in discovery.
-use crate::{
-    args::Args,
-    rack::Rack,
-    timeline::Timeline,
-    workspace::{RecordingPreview, Workspace},
-};
+use crate::{args::Args, offline::TempProfile, timeline::Timeline, workspace::Workspace};
 use gpui::{HeadlessAppContext, prelude::*, px, size};
 use moss_model::{
     ClipId, ClipTarget, Device, Editor, Loop, Person, PersonId, Plugin, TICKS_PER_WHOLE as BAR,
     TrackId, demo,
 };
+use moss_session::RecordingPreview;
 
 pub fn capture(show: &str, args: &Args) -> Result<(), String> {
     let Some((path, _)) = args.capture.as_ref().filter(|_| args.mute) else {
@@ -23,14 +19,15 @@ pub fn capture(show: &str, args: &Args) -> Result<(), String> {
         _ => return Err("Choose tracks, tracks-narrow, tracks-small or tracks-empty.".into()),
     };
     let empty = show == "tracks-empty";
+    let profile = TempProfile::new()?;
     let mut w = if empty {
-        Workspace::new(Editor::in_memory(Person {
+        Workspace::new(profile.session(Editor::in_memory(Person {
             id: PersonId::from_raw(1),
             name: "You".into(),
             colour: None,
-        }))
+        }))?)
     } else {
-        Workspace::demo(example().map_err(|e| e.to_string())?)
+        Workspace::demo(profile.session(example().map_err(|e| e.to_string())?)?)
     };
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
@@ -44,25 +41,25 @@ pub fn capture(show: &str, args: &Args) -> Result<(), String> {
                     let track = TrackId::from_raw(7);
                     w.select(Some(track), vec![ClipId::from_raw(0x1001)], cx);
                     w.toggle_arm(track, cx);
-                    w.set_recording(
-                        Some(RecordingPreview {
-                            track,
-                            start: 3 * BAR,
-                            end: 5 * BAR,
-                            notes: vec![],
-                            peaks: w
-                                .project()
-                                .clip(ClipId::from_raw(0x1001))
-                                .and_then(|c| w.project().recording(c.source))
-                                .and_then(|r| w.peaks(r.file)),
-                        }),
-                        cx,
-                    );
+                    w.example_recording = Some(RecordingPreview {
+                        track,
+                        start: 3 * BAR,
+                        end: 5 * BAR,
+                        notes: vec![],
+                        peaks: w
+                            .project()
+                            .clip(ClipId::from_raw(0x1001))
+                            .and_then(|c| w.project().recording(c.source))
+                            .and_then(|r| w.peaks(r.file)),
+                        first_frame: 0,
+                        frames: 4 * 48_000,
+                        pass: 0,
+                    });
                 }
                 w
             });
             cx.new(|cx| {
-                let mut t = Timeline::new(workspace, Rack::new(None), None, cx);
+                let mut t = Timeline::new(workspace, None, cx);
                 if show == "tracks-small" {
                     t.zoom_tracks_by(0.25, cx);
                 }

@@ -11,17 +11,11 @@ use crate::workspace::Command;
 const EDGE_WIDTH: f32 = 6.0;
 
 /// The range that repeats. It is kept while the cycle is off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cycle {
     pub start: Ticks,
     pub end: Ticks,
     pub is_on: bool,
-}
-
-impl Cycle {
-    pub fn active_range(self) -> Option<(Ticks, Ticks)> {
-        self.is_on.then_some((self.start, self.end))
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,8 +68,10 @@ impl Timeline {
 
     pub fn set_cycle(&mut self, cycle: Cycle, cx: &mut Context<Self>) {
         self.cycle = cycle;
-        let range = cycle.active_range();
-        self.rack.engine(|engine| engine.set_loop(range));
+        let range = Some((cycle.start, cycle.end));
+        self.document.update(cx, |w, cx| {
+            w.with_session(cx, |session| session.set_cycle(range, cycle.is_on))
+        });
         cx.notify();
     }
 

@@ -23,7 +23,7 @@ wait 0.5
 clock playing.txt
 key space
 state before.txt
-drag 162,250 222,418 120
+drag 521,250 581,418 120
 state moved.txt
 shot moved.png
 key cmd-z

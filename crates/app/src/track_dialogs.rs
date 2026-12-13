@@ -176,20 +176,6 @@ impl Timeline {
                         ),
                     )
             }
-            None if w.error().is_some() => {
-                return Some(
-                    center.items_start().pt_2().child(
-                        panel
-                            .max_w(px(420.))
-                            .debug_selector(|| "edit-error".into())
-                            .child(w.error()?.to_owned())
-                            .child(
-                                ui::button("dismiss-error", "OK")
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                            ),
-                    ),
-                );
-            }
             None if w.project().track_count() == 0 => {
                 return Some(
                     center.child(

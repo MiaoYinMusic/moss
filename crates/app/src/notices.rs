@@ -1,0 +1,120 @@
+//! What Moss has to say: a line over the tracks that goes away by itself, and a
+//! list of all of them for those who were not looking.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui::SharedString;
+
+/// Long enough to read two sentences.
+const SHOWN_FOR: Duration = Duration::from_secs(9);
+const KEPT: usize = 200;
+
+#[derive(Clone, Debug)]
+pub struct Notice {
+    pub text: SharedString,
+    /// Something went wrong, or was refused.
+    pub is_problem: bool,
+    pub at: SystemTime,
+}
+
+#[derive(Default)]
+pub struct Notices {
+    /// The newest is the last.
+    all: VecDeque<Notice>,
+    /// The banner shows the newest one until then.
+    until: Option<Instant>,
+    /// How many have come since the list was last looked at.
+    unread: usize,
+}
+
+impl Notices {
+    /// Something that happened by itself.
+    pub fn tell(&mut self, text: impl Into<SharedString>) {
+        self.add(text.into(), false);
+    }
+
+    /// Why something did not work, and what to do.
+    pub fn complain(&mut self, text: impl Into<SharedString>) {
+        self.add(text.into(), true);
+    }
+
+    fn add(&mut self, text: SharedString, is_problem: bool) {
+        self.until = Some(Instant::now() + SHOWN_FOR);
+        let notice = Notice {
+            text,
+            is_problem,
+            at: SystemTime::now(),
+        };
+        // Pressing a key again and again must not fill the list.
+        match self.all.back_mut() {
+            Some(last) if last.text == notice.text => *last = notice,
+            _ => {
+                self.all.push_back(notice);
+                self.unread += 1;
+            }
+        }
+        if self.all.len() > KEPT {
+            self.all.pop_front();
+        }
+    }
+
+    pub fn banner(&self) -> Option<&Notice> {
+        self.until.and_then(|_| self.all.back())
+    }
+
+    pub fn dismiss(&mut self) -> bool {
+        self.until.take().is_some()
+    }
+
+    /// Returns whether the banner has had its time just now.
+    pub fn expire(&mut self) -> bool {
+        self.until.is_some_and(|until| Instant::now() >= until) && self.dismiss()
+    }
+
+    pub fn newest_first(&self) -> impl Iterator<Item = &Notice> {
+        self.all.iter().rev()
+    }
+
+    pub fn unread(&self) -> usize {
+        self.unread
+    }
+
+    pub fn read(&mut self) {
+        self.unread = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_banner_goes_away_but_stays_in_the_list() {
+        let mut notices = Notices::default();
+        assert!(notices.banner().is_none());
+        notices.tell("Jo has joined.");
+        notices.complain("Record something first.");
+        notices.complain("Record something first.");
+        assert!(notices.banner().unwrap().is_problem);
+        assert!(!notices.expire());
+        notices.until = Some(Instant::now());
+        assert!(notices.expire() && !notices.expire());
+        assert!(notices.banner().is_none());
+        let texts: Vec<_> = notices.newest_first().map(|n| n.text.as_ref()).collect();
+        assert_eq!(texts, ["Record something first.", "Jo has joined."]);
+        assert_eq!(notices.unread(), 2);
+        notices.read();
+        assert_eq!(notices.unread(), 0);
+    }
+
+    #[test]
+    fn the_list_does_not_grow_for_ever() {
+        let mut notices = Notices::default();
+        for number in 0..KEPT + 5 {
+            notices.tell(number.to_string());
+        }
+        assert_eq!(notices.newest_first().count(), KEPT);
+        assert_eq!(notices.newest_first().last().unwrap().text.as_ref(), "5");
+    }
+}

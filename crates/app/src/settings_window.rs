@@ -39,10 +39,10 @@ pub enum MicrophoneAccess {
 }
 
 pub trait Devices {
-    fn apply_settings(&self, _settings: &Settings) -> Result<(), String> {
+    fn apply_settings(&self, _settings: &Settings, _: &mut App) -> Result<(), String> {
         Ok(())
     }
-    fn output_problem(&self) -> Option<String> {
+    fn output_problem(&self, _: &App) -> Option<String> {
         None
     }
     fn midi_problem(&self) -> Option<&str> {
@@ -50,12 +50,12 @@ pub trait Devices {
     }
     fn outputs(&self) -> Vec<DeviceInfo>;
     fn inputs(&self) -> Vec<DeviceInfo>;
-    fn output_latency_ms(&self) -> Option<f64>;
+    fn output_latency_ms(&self, cx: &App) -> Option<f64>;
     /// Keep the old configuration on error. Selecting an input must not open it.
-    fn apply_audio(&self, audio: &AudioSettings) -> Result<(), String>;
+    fn apply_audio(&self, audio: &AudioSettings, cx: &mut App) -> Result<(), String>;
     /// Only stop the test. A recording track may still need the microphone.
-    fn test_input(&self, on: bool) -> Result<(), String>;
-    fn input_level(&self) -> f32;
+    fn test_input(&self, on: bool, cx: &mut App) -> Result<(), String>;
+    fn input_level(&self, cx: &App) -> f32;
     fn microphone(&self) -> MicrophoneAccess;
     fn midi_inputs(&self) -> Vec<InputInfo>;
     fn set_midi_disabled(&self, ids: &[InputId]);
@@ -75,15 +75,15 @@ impl Devices for SystemDevices {
         Vec::new()
     }
 
-    fn output_latency_ms(&self) -> Option<f64> {
+    fn output_latency_ms(&self, _: &App) -> Option<f64> {
         None
     }
 
-    fn apply_audio(&self, _: &AudioSettings) -> Result<(), String> {
+    fn apply_audio(&self, _: &AudioSettings, _: &mut App) -> Result<(), String> {
         Err("Audio device switching is unavailable in this build.".into())
     }
 
-    fn test_input(&self, on: bool) -> Result<(), String> {
+    fn test_input(&self, on: bool, _: &mut App) -> Result<(), String> {
         if on {
             Err("Input testing is unavailable in this build.".into())
         } else {
@@ -91,7 +91,7 @@ impl Devices for SystemDevices {
         }
     }
 
-    fn input_level(&self) -> f32 {
+    fn input_level(&self, _: &App) -> f32 {
         0.0
     }
 
@@ -165,7 +165,7 @@ pub fn install(folder: PathBuf, devices: Rc<dyn Devices>, cx: &mut App) -> Entit
         ),
     };
     devices.set_midi_disabled(&disabled_ids(&settings));
-    let message = match devices.apply_settings(&settings) {
+    let message = match devices.apply_settings(&settings, cx) {
         Ok(()) => message,
         Err(error) => Some(format!("{} {error}", message.unwrap_or_default())),
     };
@@ -180,6 +180,28 @@ pub fn install(folder: PathBuf, devices: Rc<dyn Devices>, cx: &mut App) -> Entit
     current
 }
 
+/// Applies a change at once and keeps it. Also for commands outside of this window.
+pub fn change_settings(cx: &mut App, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    let prefs = cx.global::<Preferences>();
+    let (devices, current) = (prefs.devices.clone(), prefs.current.clone());
+    let mut next = current.read(cx).clone();
+    change(&mut next);
+    devices.apply_settings(&next, cx)?;
+    current.update(cx, |settings, cx| {
+        *settings = next;
+        cx.notify();
+    });
+    let Some(folder) = &cx.global::<Preferences>().folder else {
+        return Ok(());
+    };
+    current.read(cx).save(folder).map_err(|e| {
+        format!(
+            "Cannot save settings. Check permissions on {}. {e}",
+            folder.display()
+        )
+    })
+}
+
 fn disabled_ids(settings: &Settings) -> Vec<InputId> {
     settings.disabled_midi.keys().copied().collect()
 }
@@ -192,19 +214,6 @@ pub fn open(cx: &mut App) {
     {
         let _ = handle.update(cx, |_, window, _| window.activate_window());
         return;
-    }
-    if !cx.has_global::<Preferences>() {
-        // Standalone until startup supplies the engine's MIDI destination.
-        let midi = MidiInput::open(|_| {}, || {}).map(Rc::new);
-        let error = midi.as_ref().err().map(ToString::to_string);
-        let folder = std::env::home_dir()
-            .unwrap_or_default()
-            .join("Library/Application Support/Moss");
-        install(folder, Rc::new(SystemDevices { midi: midi.ok() }), cx);
-        if let Some(error) = error {
-            let message = &mut cx.global_mut::<Preferences>().message;
-            *message = Some(format!("{} {error}", message.take().unwrap_or_default()));
-        }
     }
     // GPUI creates the window asynchronously. Two commands may arrive first.
     let prefs = cx.global_mut::<Preferences>();
@@ -276,20 +285,19 @@ pub(crate) struct SettingsWindow {
     _poll: Task<()>,
 }
 
-impl Drop for SettingsWindow {
-    fn drop(&mut self) {
-        if self.testing {
-            let _ = self.devices.test_input(false);
-        }
-    }
-}
-
 impl SettingsWindow {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let prefs = cx.global::<Preferences>();
         let devices = prefs.devices.clone();
+        cx.on_release(|this, cx| {
+            if this.testing {
+                let _ = this.devices.test_input(false, cx);
+            }
+        })
+        .detach();
+        let prefs = cx.global::<Preferences>();
         let current = prefs.current.clone();
         let name = current.read(cx).name.clone();
         let delay = current.read(cx).recording_delay.to_string();
@@ -302,7 +310,7 @@ impl SettingsWindow {
                 |this, field, event, window, cx| match event {
                     TextFieldEvent::Changed => this.edit(field, cx),
                     TextFieldEvent::Confirmed => this.focus.focus(window, cx),
-                    TextFieldEvent::Cancelled => this.close(window),
+                    TextFieldEvent::Cancelled => this.close(window, cx),
                 },
             )
             .detach();
@@ -344,26 +352,7 @@ impl SettingsWindow {
     }
 
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
-        let mut next = self.current.read(cx).clone();
-        change(&mut next);
-        if let Err(error) = self.devices.apply_settings(&next) {
-            self.message = Some(error);
-            cx.notify();
-            return;
-        }
-        self.current.update(cx, |settings, cx| {
-            *settings = next;
-            cx.notify();
-        });
-        let prefs = cx.global::<Preferences>();
-        if let Some(folder) = &prefs.folder {
-            self.message = self.current.read(cx).save(folder).err().map(|e| {
-                format!(
-                    "Cannot save settings. Check permissions on {}. {e}",
-                    folder.display()
-                )
-            });
-        }
+        self.message = change_settings(cx, change).err();
         cx.notify();
     }
 
@@ -389,7 +378,7 @@ impl SettingsWindow {
         if audio == self.current.read(cx).audio {
             return;
         }
-        match self.devices.apply_audio(&audio) {
+        match self.devices.clone().apply_audio(&audio, cx) {
             Ok(()) => {
                 self.change(cx, |s| s.audio = audio);
                 self.refresh(true, cx);
@@ -401,11 +390,11 @@ impl SettingsWindow {
         }
     }
 
-    fn test(&mut self, on: bool) {
+    fn test(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.testing == on {
             return;
         }
-        match self.devices.test_input(on) {
+        match self.devices.clone().test_input(on, cx) {
             Ok(()) => {
                 self.testing = on;
                 self.level = 0.0;
@@ -416,12 +405,12 @@ impl SettingsWindow {
         self.access = self.devices.microphone();
         // The permission dialog may have completed during test_input.
         if on && self.access == MicrophoneAccess::Denied && self.testing {
-            self.test(false);
+            self.test(false, cx);
         }
     }
 
-    fn close(&mut self, window: &mut Window) {
-        self.test(false);
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.test(false, cx);
         window.remove_window();
     }
 
@@ -429,7 +418,7 @@ impl SettingsWindow {
         self.focus.focus(window, cx);
         self.popup = None;
         if tab != Tab::Audio {
-            self.test(false);
+            self.test(false, cx);
             if self.testing {
                 // Keep the Stop Test button available if the device refused.
                 cx.notify();
@@ -455,7 +444,7 @@ impl SettingsWindow {
                 if self.testing {
                     let level = self
                         .devices
-                        .input_level()
+                        .input_level(cx)
                         .clamp(0.0, 1.0)
                         .max(self.level * 0.85);
                     let level = if level < 0.001 { 0.0 } else { level };
@@ -471,8 +460,8 @@ impl SettingsWindow {
     fn refresh_devices(&mut self, cx: &mut Context<Self>) {
         let outputs = self.devices.outputs();
         let inputs = self.devices.inputs();
-        let latency = self.devices.output_latency_ms();
-        let problem = self.devices.output_problem();
+        let latency = self.devices.output_latency_ms(cx);
+        let problem = self.devices.output_problem(cx);
         let access = self.devices.microphone();
         if outputs != self.outputs
             || inputs != self.inputs
@@ -486,7 +475,7 @@ impl SettingsWindow {
             self.output_problem = problem;
             self.access = access;
             if access == MicrophoneAccess::Denied {
-                self.test(false);
+                self.test(false, cx);
             }
             cx.notify();
         }
@@ -692,7 +681,7 @@ impl SettingsWindow {
                 ui::toggle("test-input", label, self.testing)
                     .w(px(98.0))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.test(!this.testing);
+                        this.test(!this.testing, cx);
                         cx.notify();
                     })),
             )
@@ -917,7 +906,7 @@ impl Render for SettingsWindow {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if key.key == "escape" || (key.modifiers.platform && key.key == "w") {
-                    this.close(window);
+                    this.close(window, cx);
                     cx.stop_propagation();
                 }
             }))
@@ -998,11 +987,11 @@ mod fixtures {
             vec![device("mic", "MacBook Pro Microphone", true)]
         }
 
-        fn output_latency_ms(&self) -> Option<f64> {
+        fn output_latency_ms(&self, _: &App) -> Option<f64> {
             Some(4.8)
         }
 
-        fn apply_audio(&self, audio: &AudioSettings) -> Result<(), String> {
+        fn apply_audio(&self, audio: &AudioSettings, _: &mut App) -> Result<(), String> {
             if audio.output.as_deref() == Some("two") {
                 return Err("Reconnect the USB interface.".into());
             }
@@ -1010,12 +999,12 @@ mod fixtures {
             Ok(())
         }
 
-        fn test_input(&self, on: bool) -> Result<(), String> {
+        fn test_input(&self, on: bool, _: &mut App) -> Result<(), String> {
             self.tests.borrow_mut().push(on);
             Ok(())
         }
 
-        fn input_level(&self) -> f32 {
+        fn input_level(&self, _: &App) -> f32 {
             0.64
         }
 
@@ -1364,38 +1353,5 @@ mod tests {
         assert_eq!(rig.saved().disabled_midi[&-7], "Keys 2");
         rig.click("midi--7");
         assert_eq!(*rig.devices.disabled.borrow(), [42]);
-    }
-
-    #[gpui::test]
-    fn command_reuses_one_window_during_playback(cx: &mut TestAppContext) {
-        use crate::{
-            document::Document, plugin_panel::PluginPanel, rack::Rack, shell::Shell,
-            timeline::Timeline,
-        };
-        setup(cx);
-        let editor = moss_model::demo::editor(4, 7);
-        let rack = Rack::new(Some(moss_engine::Engine::offline(
-            crate::plan::of_project(editor.project()),
-            48_000.0,
-        )));
-        let document = cx.new(|_| Document::new(editor));
-        let timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), None, cx));
-        let panel = cx.new(|cx| PluginPanel::new(rack.clone(), vec![], cx));
-        let (shell, cx) = cx.add_window_view(|window, cx| {
-            Shell::new(document, rack, timeline, panel, true, window, cx)
-        });
-        cx.simulate_keystrokes("space cmd-, cmd-,");
-        let settings = cx
-            .windows()
-            .into_iter()
-            .find(|h| h.downcast::<SettingsWindow>().is_some())
-            .unwrap();
-        assert_eq!(cx.windows().len(), 2);
-        cx.simulate_keystrokes("cmd-,");
-        cx.cx.simulate_keystrokes(settings, "cmd-,");
-        assert_eq!(cx.windows().len(), 2);
-        cx.cx.simulate_keystrokes(settings, "cmd-w");
-        assert_eq!(cx.windows().len(), 1);
-        assert!(cx.read(|cx| shell.read(cx).playing));
     }
 }

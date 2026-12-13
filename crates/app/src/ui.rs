@@ -54,6 +54,15 @@ fn mark(id: SharedString, text: SharedString) -> Canvas<()> {
     .inset_0()
 }
 
+/// Text that a script can find and wait for.
+pub fn text(id: &'static str, text: impl Into<SharedString>) -> Div {
+    let text = text.into();
+    let root = div().debug_selector(|| id.to_owned());
+    #[cfg(feature = "drive")]
+    let root = root.relative().child(mark(id.into(), text.clone()));
+    root.min_w_0().child(text)
+}
+
 const SLIDER_WIDTH: f32 = 72.0;
 const KNOB_WIDTH: f32 = 8.0;
 
