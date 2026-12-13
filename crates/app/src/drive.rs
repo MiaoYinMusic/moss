@@ -1,0 +1,1096 @@
+//! The script runs on GPUI's foreground executor. Both platforms use the same
+//! window construction, input dispatch, layout and readback.
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context as _, Result, bail, ensure};
+use gpui::{
+    AnyWindowHandle, App, AsyncApp, Global, HeadlessAppContext, InputEvent, KeyDownEvent,
+    KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, Point, QuitMode, ScrollDelta,
+    ScrollEvent, Task, TouchPhase, Window, WindowHandle, point, px,
+};
+
+use crate::{Args, Document, Shell, settings_window, ui};
+
+const FRAME: Duration = Duration::from_millis(16);
+type Position = Point<Pixels>;
+
+#[derive(Default)]
+pub struct Options {
+    path: PathBuf,
+    hidden: bool,
+    strict: bool,
+}
+
+pub fn options(
+    mut args: impl Iterator<Item = OsString>,
+) -> Result<(impl Iterator<Item = OsString>, Option<Options>)> {
+    let mut options = Options::default();
+    let mut rest = Vec::new();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--drive") => {
+                ensure!(
+                    options.path.as_os_str().is_empty(),
+                    "Supply only one --drive script."
+                );
+                options.path = args.next().context("--drive needs a script path.")?.into();
+                ensure!(
+                    !options.path.as_os_str().is_empty(),
+                    "Supply a script path."
+                );
+            }
+            Some("--drive-hidden") => options.hidden = true,
+            Some("--drive-strict") => options.strict = true,
+            _ => rest.push(arg),
+        }
+    }
+    let driving = !options.path.as_os_str().is_empty();
+    ensure!(
+        driving || !(options.hidden || options.strict),
+        "Supply --drive SCRIPT with the drive flags."
+    );
+    Ok((rest.into_iter(), driving.then_some(options)))
+}
+
+pub struct Script {
+    lines: BufReader<File>,
+    options: Options,
+    outcome: Rc<Cell<Option<ExitCode>>>,
+}
+
+impl Global for Script {}
+
+struct State(fn(&App) -> String);
+impl Global for State {}
+
+pub fn register_state(cx: &mut App, snapshot: fn(&App) -> String) {
+    cx.set_global(State(snapshot));
+}
+
+fn shell(cx: &App) -> Result<&Shell> {
+    let handle = cx
+        .windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<Shell>())
+        .context("Open a project first.")?;
+    handle.read(cx)
+}
+
+pub fn project(cx: &App) -> String {
+    let Ok(shell) = shell(cx) else {
+        return String::new();
+    };
+    let project = shell.document.read(cx).project();
+    let tracks = project.tracks_in_order();
+    let regions: Vec<_> = project.clips().collect();
+    let notes: BTreeMap<_, _> = regions
+        .iter()
+        .filter(|r| r.kind == moss_model::TrackKind::Instrument)
+        .map(|r| (r.source, project.notes(r.source)))
+        .collect();
+    format!("tracks {tracks:#?}\nregions {regions:#?}\nnotes {notes:#?}\n")
+}
+
+fn clock(cx: &App) -> Result<String> {
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: u32) -> u64;
+    }
+    let shell = shell(cx)?;
+    // SAFETY: Darwin's CLOCK_UPTIME_RAW (8) takes no pointers. Its origin
+    // is shared across processes, unlike elapsed time since app launch.
+    let ns = unsafe { clock_gettime_nsec_np(8) };
+    let playhead = shell.rack.engine(|engine| engine.playhead());
+    Ok(format!(
+        "ns {ns} playhead {playhead} playing {}\n",
+        shell.playing
+    ))
+}
+
+/// Where a driven Moss keeps what it remembers.
+pub fn settings_folder() -> PathBuf {
+    std::env::var_os("MOSS_DRIVE_SETTINGS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("moss-drive-{}", std::process::id())))
+}
+
+pub fn run(options: Options, args: Args) -> ExitCode {
+    #[cfg(feature = "offscreen")]
+    if args.bench_offscreen {
+        eprintln!("Run --bench-offscreen separately from --drive.");
+        return ExitCode::FAILURE;
+    }
+    if args.bench || args.capture.is_some() || args.show.is_some() {
+        eprintln!("Use shot in the script. Remove benchmark, capture and preview flags.");
+        return ExitCode::FAILURE;
+    }
+    let file = match File::open(&options.path) {
+        Ok(file) => file,
+        Err(error) => {
+            eprintln!("Cannot open {}. {error}", options.path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let editor = moss_model::demo::editor(args.clips, crate::DEMO_SEED);
+    let engine = crate::start_engine(&args, &editor);
+    let hidden = options.hidden;
+    let outcome = Rc::new(Cell::new(None));
+    let script = Script {
+        lines: BufReader::new(file),
+        options,
+        outcome: outcome.clone(),
+    };
+    let open = move |cx: &mut App| {
+        let folder = settings_folder();
+        let midi = match moss_midi::MidiInput::open(|_| {}, || {}) {
+            Ok(input) => Some(Rc::new(input)),
+            Err(error) => {
+                eprintln!("{error}");
+                None
+            }
+        };
+        settings_window::install(folder, Rc::new(settings_window::SystemDevices { midi }), cx);
+        cx.set_global(script);
+        crate::open(args, Document::new(editor), Some(engine), cx);
+    };
+    if hidden {
+        let mut cx = HeadlessAppContext::with_platform(
+            gpui_platform::current_platform(true).text_system(),
+            std::sync::Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        cx.update(open);
+        let mut last = Instant::now();
+        let mut frame = last;
+        loop {
+            cx.run_until_parked();
+            if let Some(code) = outcome.get() {
+                return code;
+            }
+            // TestPlatform has a manual clock and no display link.
+            std::thread::sleep(Duration::from_millis(4));
+            let now = Instant::now();
+            cx.advance_clock(now - last);
+            last = now;
+            if now.duration_since(frame) >= FRAME {
+                frame = now;
+                let handles = cx.update(|cx| cx.windows());
+                for handle in handles {
+                    let _ = cx.update_window(handle, |_, window, cx| {
+                        window.simulate_next_frame(cx);
+                        window.draw(cx).clear(cx);
+                    });
+                }
+            }
+        }
+    }
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(open);
+    outcome.get().unwrap_or(ExitCode::SUCCESS)
+}
+
+pub fn start(opening: Task<Result<WindowHandle<Shell>>>, cx: &mut App) {
+    let mut script = cx.remove_global::<Script>();
+    observe_fields(cx);
+    if !script.options.hidden {
+        cx.activate(true);
+    }
+    cx.spawn(async move |cx| {
+        let result = match opening.await {
+            Ok(main) => script.play(main.into(), cx).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &result {
+            eprintln!("Drive stopped. {error:#}");
+        }
+        script.outcome.set(Some(if result.is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }));
+        if !script.options.hidden {
+            if result.is_err() {
+                // AppKit's terminate: always exits with zero.
+                cx.update(|cx| cx.shutdown());
+                std::process::exit(1);
+            }
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}
+
+#[derive(Debug)]
+enum Target<'a> {
+    Point(Position),
+    Id(&'a str, Position),
+    Text(&'a str, Position),
+}
+
+#[derive(Debug)]
+enum Action<'a> {
+    Windows,
+    Window(&'a str),
+    Key(&'a str, Keystroke),
+    Type(&'a str),
+    Mouse(&'a str, Target<'a>, Modifiers),
+    Drag(Target<'a>, Target<'a>, Modifiers, Duration),
+    Scroll(Target<'a>, Position, Modifiers),
+    Wait(Duration),
+    Until(&'a str, bool, Duration),
+    Idle,
+    Save(&'a str, &'a str),
+    Quit,
+}
+
+fn number(text: &str) -> Result<Pixels> {
+    let n: f32 = text
+        .parse()
+        .with_context(|| format!("Expected a number, got {text:?}"))?;
+    ensure!(n.is_finite(), "Expected a finite coordinate.");
+    Ok(px(n))
+}
+
+fn pair(text: &str) -> Result<Position> {
+    let (x, y) = text.split_once(',').context("Use x,y for coordinates.")?;
+    Ok(point(number(x)?, number(y)?))
+}
+
+fn seconds(text: &str) -> Result<Duration> {
+    let seconds = Duration::try_from_secs_f64(text.parse()?)?;
+    ensure!(
+        Instant::now().checked_add(seconds).is_some(),
+        "Wait is too long."
+    );
+    Ok(seconds)
+}
+
+fn key(text: &str) -> Result<Keystroke> {
+    let key = Keystroke::parse_with_os(text, OperatingSystem::Mac)?;
+    ensure!(!key.key.is_empty(), "Supply a key.");
+    Ok(key)
+}
+
+fn modifiers(text: &str) -> Result<Modifiers> {
+    let stroke = key(&format!("{}-x", text.replace(['+', ','], "-")))?;
+    ensure!(
+        stroke.key == "x" && stroke.modifiers.modified(),
+        "Use cmd, shift, ctrl, alt or fn."
+    );
+    Ok(stroke.modifiers)
+}
+
+fn word<'a>(rest: &mut &'a str) -> Result<&'a str> {
+    let (word, tail) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    ensure!(!word.is_empty(), "Missing argument.");
+    *rest = tail.trim_start();
+    Ok(word)
+}
+
+fn quoted<'a>(rest: &mut &'a str) -> Result<&'a str> {
+    let (text, tail) = rest
+        .strip_prefix('"')
+        .and_then(|s| s.split_once('"'))
+        .context("Enclose visible text in double quotes.")?;
+    ensure!(!text.is_empty(), "Supply visible text.");
+    *rest = tail;
+    Ok(text)
+}
+
+fn target<'a>(rest: &mut &'a str) -> Result<Target<'a>> {
+    if rest.starts_with('"') {
+        let text = quoted(rest)?;
+        let offset = if let Some(tail) = rest.strip_prefix('+') {
+            *rest = tail;
+            pair(word(rest)?)?
+        } else {
+            ensure!(
+                rest.is_empty() || rest.starts_with(char::is_whitespace),
+                "Use +dx,dy after text."
+            );
+            *rest = rest.trim_start();
+            Position::default()
+        };
+        return Ok(Target::Text(text, offset));
+    }
+    let token = word(rest)?;
+    if let Some(id) = token.strip_prefix('#') {
+        let (id, delta) = id
+            .split_once('+')
+            .map_or((id, None), |(id, delta)| (id, Some(delta)));
+        ensure!(!id.is_empty(), "Supply an id after #.");
+        return Ok(Target::Id(
+            id,
+            delta.map(pair).transpose()?.unwrap_or_default(),
+        ));
+    }
+    Ok(Target::Point(pair(token)?))
+}
+
+fn parse(mut line: &str) -> Result<Action<'_>> {
+    let verb = word(&mut line)?;
+    let action = match verb {
+        "windows" => Action::Windows,
+        "window" | "type" | "shot" | "text" | "state" | "clock" => {
+            ensure!(!line.is_empty(), "Supply an argument for {verb}.");
+            return Ok(match verb {
+                "window" => Action::Window(line),
+                "type" => Action::Type(line),
+                _ => Action::Save(verb, line),
+            });
+        }
+        "key" | "keydown" | "keyup" => Action::Key(verb, key(word(&mut line)?)?),
+        "click" | "double" | "right" | "move" | "down" | "up" | "drag" | "scroll" => {
+            let from = target(&mut line)?;
+            let to = (verb == "drag").then(|| target(&mut line)).transpose()?;
+            let delta = if verb == "scroll" {
+                Some(point(number(word(&mut line)?)?, number(word(&mut line)?)?))
+            } else {
+                None
+            };
+            let mods = if !line.is_empty() && !line.starts_with(|c: char| c.is_ascii_digit()) {
+                modifiers(word(&mut line)?)?
+            } else {
+                Modifiers::default()
+            };
+            if let Some(to) = to {
+                let ms = if line.is_empty() {
+                    160
+                } else {
+                    word(&mut line)?.parse::<u32>()?
+                };
+                Action::Drag(from, to, mods, Duration::from_millis(ms.into()))
+            } else if let Some(delta) = delta {
+                Action::Scroll(from, delta, mods)
+            } else {
+                Action::Mouse(verb, from, mods)
+            }
+        }
+        "wait" => Action::Wait(seconds(word(&mut line)?)?),
+        "wait-for" | "wait-gone" => {
+            let text = quoted(&mut line)?;
+            line = line.trim_start();
+            let timeout = if line.is_empty() {
+                Duration::from_secs(5)
+            } else {
+                seconds(word(&mut line)?)?
+            };
+            Action::Until(text, verb == "wait-for", timeout)
+        }
+        "wait-idle" => Action::Idle,
+        "quit" => Action::Quit,
+        _ => bail!("Unknown command {verb:?}."),
+    };
+    ensure!(line.is_empty(), "Unexpected argument {line:?}.");
+    Ok(action)
+}
+
+impl Script {
+    async fn play(&mut self, main: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+        let mut driver = Driver::new(main);
+        let mut pending = Vec::new();
+        let mut n = 0;
+        loop {
+            // A writer may append in the middle of a UTF-8 character.
+            if self.lines.read_until(b'\n', &mut pending)? == 0 {
+                pause(FRAME, cx).await;
+                continue;
+            }
+            if !pending.ends_with(b"\n") {
+                continue;
+            }
+            let bytes = std::mem::take(&mut pending);
+            let input = String::from_utf8_lossy(&bytes);
+            let line = input.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            n += 1;
+            let result = match std::str::from_utf8(&bytes)
+                .map_err(anyhow::Error::from)
+                .and_then(|_| parse(line))
+            {
+                Ok(action) => driver.execute(action, cx).await,
+                Err(error) => Err(error),
+            };
+            let reply = match &result {
+                Ok(extra) => format!("ok {n} {line}{extra}"),
+                Err(error) => format!("failed {n} {line}: {error:#}"),
+            };
+            {
+                let mut out = io::stdout().lock();
+                writeln!(out, "{}", reply.replace(['\r', '\n'], " "))?;
+                out.flush()?;
+            }
+            if self.options.strict {
+                result?;
+            }
+            if line == "quit" {
+                return Ok(());
+            }
+        }
+    }
+}
+
+async fn pause(duration: Duration, cx: &AsyncApp) {
+    cx.background_executor().timer(duration).await;
+}
+
+fn windows(cx: &mut AsyncApp) -> Result<Vec<(AnyWindowHandle, String)>> {
+    let mut handles = cx.update(|cx| cx.windows());
+    handles.sort_by_key(|w| w.window_id().as_u64());
+    handles
+        .into_iter()
+        .map(|handle| {
+            let title = handle.update(cx, |_, w, _| w.window_title())?;
+            let alias = match handle.root_entity_type_name().rsplit("::").next() {
+                Some("Shell") => "main Moss",
+                Some("SettingsWindow") => "Settings",
+                Some("StartWindow") => "Start",
+                _ => "",
+            };
+            Ok((
+                handle,
+                if title.is_empty() || alias.contains(&title) {
+                    alias.to_owned()
+                } else {
+                    format!("{alias} {title}").trim().to_owned()
+                },
+            ))
+        })
+        .collect()
+}
+
+fn draw(window: &mut Window, cx: &mut App) -> Vec<ui::Control> {
+    cx.set_global(ui::Registry::default());
+    window.refresh();
+    window.draw(cx).clear(cx);
+    let mut controls = cx.remove_global::<ui::Registry>().0;
+    // A popup adds the selected label to its otherwise empty button.
+    controls.dedup_by(|a, b| {
+        if a.id == b.id && a.bounds == b.bounds {
+            b.text = a.text.clone();
+            true
+        } else {
+            false
+        }
+    });
+    note_fields(window, cx, &mut controls);
+    controls
+}
+
+impl Target<'_> {
+    fn resolve(&self, controls: &[ui::Control]) -> Result<Position> {
+        let (control, offset) = match self {
+            Self::Point(p) => return Ok(*p),
+            Self::Id(id, offset) => (controls.iter().rev().find(|c| c.id.as_ref() == *id), offset),
+            Self::Text(text, offset) => (
+                controls.iter().rev().find(|c| c.text.as_ref() == *text),
+                offset,
+            ),
+        };
+        let control = control.context("Target not found. Check text output or use x,y.")?;
+        Ok(control.bounds.center() + *offset)
+    }
+}
+
+fn dump(controls: &[ui::Control]) -> String {
+    use std::fmt::Write;
+    let mut output = String::new();
+    for c in controls {
+        let b = c.bounds;
+        let _ = writeln!(
+            output,
+            "#{:<16} {:?} {} {} {} {}",
+            c.id.as_ref(),
+            c.text.as_ref(),
+            f32::from(b.left()),
+            f32::from(b.top()),
+            f32::from(b.size.width),
+            f32::from(b.size.height)
+        );
+    }
+    output
+}
+
+struct Driver {
+    window: AnyWindowHandle,
+    pointer: Position,
+    pressed: bool,
+}
+
+impl Driver {
+    fn new(window: AnyWindowHandle) -> Self {
+        Self {
+            window,
+            pointer: point(px(8.), px(8.)),
+            pressed: false,
+        }
+    }
+
+    fn frame(&self, cx: &mut AsyncApp) -> Result<Vec<ui::Control>> {
+        self.window.update(cx, |_, w, cx| draw(w, cx))
+    }
+
+    async fn execute(&mut self, action: Action<'_>, cx: &mut AsyncApp) -> Result<String> {
+        match action {
+            Action::Windows => {
+                return Ok(windows(cx)?
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, name))| format!(" {}={name:?}", i + 1))
+                    .collect());
+            }
+            Action::Window(name) => self.select_window(name, cx)?,
+            Action::Wait(duration) => pause(duration, cx).await,
+            Action::Idle => self.wait_idle(cx).await?,
+            Action::Until(text, visible, timeout) => {
+                self.wait_for(text, visible, timeout, cx).await?
+            }
+            Action::Save(kind, path) => match kind {
+                "state" => fs::write(path, cx.update(|cx| (cx.global::<State>().0)(cx)))?,
+                "clock" => fs::write(path, cx.update(|cx| clock(cx))?)?,
+                "text" => fs::write(path, dump(&self.frame(cx)?))?,
+                _ => self.window.update(cx, |_, w, cx| {
+                    draw(w, cx);
+                    let mut image = w.render_to_image()?;
+                    arrow(&mut image, self.pointer, w.scale_factor());
+                    image.save(path)?;
+                    Ok::<_, anyhow::Error>(())
+                })??,
+            },
+            Action::Key(verb, stroke) => self.press(verb, stroke, cx).await?,
+            Action::Type(text) => {
+                self.frame(cx)?;
+                self.window
+                    .update(cx, |_, w, cx| type_text(w, cx, text))??;
+            }
+            Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx)?,
+            Action::Drag(from, to, mods, duration) => {
+                self.drag(from, to, mods, duration, cx).await?
+            }
+            Action::Scroll(target, delta, modifiers) => {
+                let position = target.resolve(&self.frame(cx)?)?;
+                self.move_to(position, modifiers, cx)?;
+                self.event(
+                    ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(delta),
+                        modifiers,
+                        touch_phase: TouchPhase::Started,
+                        ..Default::default()
+                    },
+                    modifiers,
+                    cx,
+                )?;
+            }
+            Action::Quit => {}
+        }
+        Ok(String::new())
+    }
+
+    fn select_window(&mut self, name: &str, cx: &mut AsyncApp) -> Result<()> {
+        let list = windows(cx)?;
+        let entry = match name.parse::<usize>() {
+            Ok(index) => index.checked_sub(1).and_then(|i| list.get(i)),
+            Err(_) => list
+                .iter()
+                .find(|(_, title)| title.to_lowercase().contains(&name.to_lowercase())),
+        };
+        self.window = entry
+            .with_context(|| format!("No window {name:?}. Try windows."))?
+            .0;
+        self.pressed = false;
+        self.window.update(cx, |_, w, _| w.activate_window())?;
+        Ok(())
+    }
+
+    async fn wait_idle(&self, cx: &mut AsyncApp) -> Result<()> {
+        // Meters and the playhead keep animating. Wait for input and
+        // the layout of controls to settle, not for all painting to stop.
+        let mut previous = None;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            pause(FRAME, cx).await;
+            let controls = self.frame(cx)?;
+            let pending = self
+                .window
+                .update(cx, |_, w, _| w.has_pending_keystrokes())?;
+            let current = (cx.update(|cx| cx.windows()), controls);
+            if !pending && previous.as_ref() == Some(&current) {
+                return Ok(());
+            }
+            previous = Some(current);
+        }
+        bail!("Controls are still changing. Wait for a specific label instead.")
+    }
+
+    async fn wait_for(
+        &self,
+        text: &str,
+        visible: bool,
+        timeout: Duration,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let start = Instant::now();
+        loop {
+            let found = self.frame(cx)?.iter().any(|c| c.text.contains(text));
+            if found == visible {
+                break;
+            }
+            ensure!(
+                start.elapsed() < timeout,
+                "Timed out waiting for {text:?} to {}.",
+                if visible { "appear" } else { "disappear" }
+            );
+            pause(FRAME.min(timeout.saturating_sub(start.elapsed())), cx).await;
+        }
+        Ok(())
+    }
+
+    async fn press(&self, verb: &str, stroke: Keystroke, cx: &mut AsyncApp) -> Result<()> {
+        self.frame(cx)?;
+        self.window.update(cx, |_, w, cx| {
+            change_modifiers(w, cx, stroke.modifiers);
+            if verb == "key" {
+                w.dispatch_keystroke(stroke.clone(), cx);
+            } else if verb == "keydown" {
+                w.dispatch_event(
+                    KeyDownEvent {
+                        keystroke: stroke.clone().with_simulated_ime(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            }
+            if verb != "keydown" {
+                w.dispatch_event(KeyUpEvent { keystroke: stroke }.to_platform_input(), cx);
+                change_modifiers(w, cx, Modifiers::default());
+            }
+        })?;
+        // Settings and other secondary windows open asynchronously.
+        pause(FRAME, cx).await;
+        Ok(())
+    }
+
+    fn mouse(
+        &mut self,
+        verb: &str,
+        target: Target<'_>,
+        mods: Modifiers,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let pos = target.resolve(&self.frame(cx)?)?;
+        let button = if verb == "right" {
+            MouseButton::Right
+        } else {
+            MouseButton::Left
+        };
+        if verb != "up" {
+            self.move_to(pos, mods, cx)?;
+        }
+        for count in 1..=if verb == "double" { 2 } else { 1 } {
+            if !matches!(verb, "move" | "up") {
+                self.button(pos, button, true, count, mods, cx)?;
+            }
+            if !matches!(verb, "move" | "down") {
+                self.button(pos, button, false, count, mods, cx)?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn drag(
+        &mut self,
+        from: Target<'_>,
+        to: Target<'_>,
+        mods: Modifiers,
+        duration: Duration,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let controls = self.frame(cx)?;
+        let (from, to) = (from.resolve(&controls)?, to.resolve(&controls)?);
+        self.move_to(from, mods, cx)?;
+        self.button(from, MouseButton::Left, true, 1, mods, cx)?;
+        let start = Instant::now();
+        let steps = (duration.as_millis().div_ceil(16) as u32).max(4);
+        for i in 1..=steps {
+            let t = i as f32 / steps as f32;
+            let delay = duration.mul_f32(t).saturating_sub(start.elapsed());
+            if !delay.is_zero() {
+                pause(delay, cx).await;
+            }
+            self.move_to(from + (to - from) * t, mods, cx)?;
+        }
+        self.button(to, MouseButton::Left, false, 1, mods, cx)?;
+        Ok(())
+    }
+
+    fn event(&self, event: impl InputEvent, mods: Modifiers, cx: &mut AsyncApp) -> Result<()> {
+        self.window.update(cx, |_, window, cx| {
+            change_modifiers(window, cx, mods);
+            window.dispatch_event(event.to_platform_input(), cx);
+        })
+    }
+
+    fn move_to(
+        &mut self,
+        position: Position,
+        modifiers: Modifiers,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        self.pointer = position;
+        self.event(
+            MouseMoveEvent {
+                position,
+                modifiers,
+                pressed_button: self.pressed.then_some(MouseButton::Left),
+            },
+            modifiers,
+            cx,
+        )
+    }
+
+    fn button(
+        &mut self,
+        position: Position,
+        button: MouseButton,
+        down: bool,
+        click_count: usize,
+        modifiers: Modifiers,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        self.pointer = position;
+        self.pressed = down;
+        if down {
+            self.event(
+                MouseDownEvent {
+                    position,
+                    button,
+                    modifiers,
+                    click_count,
+                    first_mouse: false,
+                },
+                modifiers,
+                cx,
+            )?;
+            // Drag listeners can be installed by the render following a press.
+            self.frame(cx)?;
+        } else {
+            self.event(
+                MouseUpEvent {
+                    position,
+                    button,
+                    modifiers,
+                    click_count,
+                },
+                modifiers,
+                cx,
+            )?;
+            self.window
+                .update(cx, |_, w, cx| change_modifiers(w, cx, Modifiers::default()))?;
+        }
+        Ok(())
+    }
+}
+
+fn change_modifiers(window: &mut Window, cx: &mut App, modifiers: Modifiers) {
+    if window.modifiers() != modifiers {
+        window.dispatch_event(
+            ModifiersChangedEvent {
+                modifiers,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    }
+}
+
+fn arrow(image: &mut image::RgbaImage, position: Position, scale: f32) {
+    // White rim stays visible over both the dark editor and colored regions.
+    const SHAPE: &[&str] = &[
+        "w",
+        "ww",
+        "wbw",
+        "wbbw",
+        "wbbbw",
+        "wbbbbw",
+        "wbbbbbw",
+        "wbbbbbbw",
+        "wbbbbbbbw",
+        "wbbbbbbbbw",
+        "wbbbbbwwwww",
+        "wbbwwbw",
+        "wbw wbbw",
+        "ww   wbw",
+        "w    wbbw",
+        "      ww",
+    ];
+    for y in 0..(SHAPE.len() as f32 * scale).ceil() as usize {
+        let row = SHAPE[(y as f32 / scale) as usize];
+        for x in 0..(row.len() as f32 * scale).ceil() as usize {
+            let color = match row.as_bytes()[(x as f32 / scale) as usize] {
+                b'w' => 255,
+                b'b' => 0,
+                _ => continue,
+            };
+            let x = (f32::from(position.x) * scale).round() as i64 + x as i64;
+            let y = (f32::from(position.y) * scale).round() as i64 + y as i64;
+            if x >= 0
+                && y >= 0
+                && let Some(pixel) = image.get_pixel_mut_checked(x as u32, y as u32)
+            {
+                *pixel = image::Rgba([color, color, color, 255]);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Fields(Vec<gpui::WeakEntity<crate::text_field::TextField>>);
+impl Global for Fields {}
+
+fn observe_fields(cx: &mut App) {
+    cx.set_global(Fields::default());
+    cx.observe_new::<crate::text_field::TextField>(|_, _, cx| {
+        let field = cx.weak_entity();
+        let fields = &mut cx.global_mut::<Fields>().0;
+        fields.retain(|f| f.upgrade().is_some());
+        fields.push(field);
+    })
+    .detach();
+}
+
+// Fields paint their own text. Match their painted border to the input
+// handler's hit test, without assuming any particular window size or font.
+fn note_fields(window: &mut Window, cx: &mut App, controls: &mut Vec<ui::Control>) {
+    use gpui::{EntityInputHandler, Focusable};
+    let fields = cx.global::<Fields>().0.clone();
+    for field in fields.iter().filter_map(|field| field.upgrade()) {
+        if !field.read(cx).focus_handle(cx).is_rendered(window) {
+            continue;
+        }
+        // GPUI masks a rounded border into strips. Only its full bounds
+        // have a center inside the field.
+        let mut borders: Vec<_> = window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.border_widths.top.0 > 0.)
+            .map(|quad| quad.bounds.map(|p| px(p.0 / window.scale_factor())))
+            .collect();
+        borders.dedup();
+        field.update(cx, |field, cx| {
+            if let Some(bounds) = borders.into_iter().rev().find(|b| {
+                field
+                    .character_index_for_point(b.center(), window, cx)
+                    .is_some()
+            }) {
+                controls.push(ui::Control {
+                    id: "text-field".into(),
+                    text: field.text().to_owned().into(),
+                    bounds,
+                });
+            }
+        });
+    }
+}
+
+fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
+    use gpui::{EntityInputHandler, Focusable};
+    let field = cx
+        .global::<Fields>()
+        .0
+        .iter()
+        .filter_map(|field| field.upgrade())
+        .find(|field| {
+            let focus = field.read(cx).focus_handle(cx);
+            focus.is_rendered(window) && focus.is_focused(window)
+        })
+        .context("Click a text field before typing.")?;
+    field.update(cx, |field, cx| {
+        field.replace_text_in_range(None, text, window, cx)
+    });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_targets_modifiers_and_unicode() {
+        let Action::Drag(Target::Id(id, a), Target::Text(text, b), mods, duration) =
+            parse(r#"drag #play+-1,2 "New Track"+3,-4 cmd-shift 75"#).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((id, text), ("play", "New Track"));
+        assert_eq!(a, point(px(-1.), px(2.)));
+        assert_eq!(b, point(px(3.), px(-4.)));
+        assert!(mods.platform && mods.shift);
+        assert_eq!(duration, Duration::from_millis(75));
+        assert!(matches!(
+            parse("type 夜曲 #1").unwrap(),
+            Action::Type("夜曲 #1")
+        ));
+        assert!(
+            matches!(parse("key cmd-,").unwrap(), Action::Key(_, k) if k.modifiers.platform && k.key == ",")
+        );
+        assert!(
+            matches!(parse("wait 0.5").unwrap(), Action::Wait(t) if t == Duration::from_millis(500))
+        );
+        assert!(
+            matches!(parse("scroll 1,2 -3 4 alt").unwrap(), Action::Scroll(_, d, m) if d.x == px(-3.) && m.alt)
+        );
+    }
+
+    #[test]
+    fn rejects_mistakes_before_dispatch() {
+        for line in [
+            "wait NaN",
+            "wait -1",
+            "click 3",
+            "click #",
+            "click 1,inf",
+            "move \"bad",
+            "up #play+1",
+            "drag 2,3",
+            "drag 2,3 4,5 abc 6",
+            "click 2,4 bad",
+            "key cmd-z more",
+            "type",
+            "window",
+            "wait-gone unquoted",
+            "quit x",
+            "shot",
+            "bogus",
+        ] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+        assert!(options(["--drive-hidden"].into_iter().map(OsString::from)).is_err());
+        assert!(options(["--drive"].into_iter().map(OsString::from)).is_err());
+    }
+
+    #[test]
+    fn arrow_clips_to_the_bitmap_at_retina_scale() {
+        let mut image = image::RgbaImage::new(10, 10);
+        arrow(&mut image, point(px(3.), px(4.)), 2.);
+        assert_eq!(image[(6, 8)].0, [255; 4]);
+        assert_eq!(image[(5, 8)].0, [0; 4]);
+        arrow(&mut image, point(px(-100.), px(-100.)), 1.);
+        assert_eq!(image[(0, 0)].0, [0; 4]);
+    }
+
+    #[test]
+    fn hidden_script_plays_moves_undoes_and_types_in_settings() {
+        use std::sync::Arc;
+        // The real Mac text system must be created on the main thread.
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui::NoopTextSystem::new()),
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        let folder = std::env::temp_dir().join(format!("moss-drive-test-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("commands");
+        fs::write(&path, "# pause at EOF\nclick #play\nclock ").unwrap();
+        let outcome = Rc::new(Cell::new(None));
+        let script = Script {
+            lines: BufReader::new(File::open(&path).unwrap()),
+            options: Options {
+                path: path.clone(),
+                hidden: true,
+                strict: true,
+            },
+            outcome: outcome.clone(),
+        };
+        let mut args = Args::parse([OsString::from("--mute")].into_iter()).unwrap();
+        args.plugin = None;
+        let editor = moss_model::demo::editor(40, crate::DEMO_SEED);
+        let engine = moss_engine::Engine::offline(
+            crate::plan::of_project(editor.project()),
+            crate::plan::SAMPLE_RATE,
+        );
+        let settings = cx.update(|cx| {
+            let settings = settings_window::install(
+                folder.clone(),
+                Rc::new(settings_window::SystemDevices { midi: None }),
+                cx,
+            );
+            cx.set_global(script);
+            crate::open(args, Document::new(editor), Some(engine), cx);
+            settings
+        });
+        cx.run_until_parked();
+        assert!(outcome.get().is_none());
+        cx.update(|cx| {
+            let shell = shell(cx).unwrap();
+            assert!(shell.playing);
+            shell
+                .rack
+                .engine(|engine| engine.advance(Duration::from_millis(100)));
+        });
+        let dir = folder.display();
+        let mut append = File::options().append(true).open(&path).unwrap();
+        writeln!(
+            append,
+            r#"{dir}/clock
+key space
+state {dir}/before
+drag 162,250 222,418 0
+state {dir}/moved
+shot {dir}/main.png
+key cmd-z
+state {dir}/after
+key cmd-,
+wait-idle
+window settings
+wait-for "General" 0
+click #text-field
+key cmd-a
+type 青苔工作室
+wait-for "青苔" 0
+shot {dir}/name.png
+window main
+wait-gone "General" 0
+quit"#
+        )
+        .unwrap();
+        for _ in 0..100 {
+            cx.advance_clock(FRAME);
+            cx.run_until_parked();
+            if outcome.get().is_some() {
+                break;
+            }
+        }
+        assert_eq!(outcome.get(), Some(ExitCode::SUCCESS));
+        let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
+        assert!(read("clock").contains("playing true"));
+        assert!(!cx.update(|cx| shell(cx).unwrap().playing));
+        assert!(read("before").contains("Note {"));
+        assert_ne!(read("before"), read("moved"));
+        assert!(read("moved").contains(&format!("start: {},", 2 * moss_model::TICKS_PER_QUARTER)));
+        assert_eq!(read("before"), read("after"));
+        assert_eq!(cx.update(|cx| settings.read(cx).name.clone()), "青苔工作室");
+        for image in ["main.png", "name.png"] {
+            assert!(
+                fs::read(folder.join(image))
+                    .unwrap()
+                    .starts_with(b"\x89PNG\r\n\x1a\n")
+            );
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

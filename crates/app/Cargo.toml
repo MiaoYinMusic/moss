@@ -7,6 +7,8 @@ description = "The GPUI application."
 default-run = "moss"
 
 [features]
+# Adds the script driver. It reuses the optional image and error crates below.
+drive = ["capture", "dep:anyhow", "dep:image"]
 # Adds `--capture`, which saves a picture of the window for UI checks.
 capture = ["gpui/test-support", "gpui_platform/test-support"]
 # Adds `--bench-offscreen`, which measures rendering while the screen is locked.

@@ -8,6 +8,52 @@ use gpui::{
 
 use crate::theme;
 
+// GPUI only exposes its selector table to VisualTestContext. Collect a
+// fresh list during the requested draw so closed menus leave no targets.
+#[cfg(feature = "drive")]
+#[derive(Default)]
+pub struct Registry(pub Vec<Control>);
+#[cfg(feature = "drive")]
+impl gpui::Global for Registry {}
+
+#[cfg(feature = "drive")]
+#[derive(PartialEq)]
+pub struct Control {
+    pub id: SharedString,
+    pub text: SharedString,
+    pub bounds: Bounds<Pixels>,
+}
+
+#[cfg(feature = "drive")]
+pub fn note(
+    id: SharedString,
+    text: SharedString,
+    bounds: Bounds<Pixels>,
+    window: &Window,
+    cx: &mut App,
+) {
+    if cx.has_global::<Registry>() {
+        let bounds = bounds.intersect(&window.content_mask().bounds);
+        if !bounds.is_empty() {
+            cx.global_mut::<Registry>()
+                .0
+                .push(Control { id, text, bounds });
+        }
+    }
+}
+
+#[cfg(feature = "drive")]
+fn mark(id: SharedString, text: SharedString) -> Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            note(id, text, bounds, window, cx);
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 const SLIDER_WIDTH: f32 = 72.0;
 const KNOB_WIDTH: f32 = 8.0;
 
@@ -51,8 +97,11 @@ pub fn placeholder(id: &'static str, label: impl Into<SharedString>) -> Stateful
 
 pub(crate) fn frame(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
     let id = id.into();
-    div()
-        .id(id.clone())
+    let label = label.into();
+    let root = div();
+    #[cfg(feature = "drive")]
+    let root = root.child(mark(id.clone(), label.clone()));
+    root.id(id.clone())
         .debug_selector(|| id.to_string())
         .flex_none()
         .h(px(24.0))
@@ -61,7 +110,7 @@ pub(crate) fn frame(id: impl Into<SharedString>, label: impl Into<SharedString>)
         .items_center()
         .justify_center()
         .rounded_md()
-        .child(label.into())
+        .child(label)
 }
 
 /// A horizontal slider for a value from 0 to 1. Call while rendering a view.
@@ -79,7 +128,9 @@ pub fn slider(
     };
     let drawing = canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |bounds, hitbox, window, _| {
+        move |bounds, hitbox, window, _cx| {
+            #[cfg(feature = "drive")]
+            note(id.into(), "".into(), bounds, window, _cx);
             let middle = bounds.center().y;
             let groove = Bounds::new(
                 point(bounds.left(), middle - px(1.5)),
@@ -161,8 +212,10 @@ fn follow_pointer(
 /// A check box. The caller can add a label or a whole row of controls.
 pub fn checkbox(id: impl Into<SharedString>, checked: bool) -> Stateful<Div> {
     let id = id.into();
-    div()
-        .id(id.clone())
+    let root = div();
+    #[cfg(feature = "drive")]
+    let root = root.child(mark(id.clone(), "".into()));
+    root.id(id.clone())
         .debug_selector(|| id.to_string())
         .flex()
         .items_center()
@@ -223,7 +276,10 @@ pub fn popup<T: PartialEq + 'static>(
         .iter()
         .find(|(v, _)| v == selected)
         .map_or_else(|| "Unavailable".to_owned(), |(_, label)| label.clone());
-    let button = toggle(id, "", open)
+    let button = toggle(id, "", open);
+    #[cfg(feature = "drive")]
+    let button = button.child(mark(id.into(), label.clone().into()));
+    let button = button
         .w_full()
         .text_size(px(13.0))
         .gap_1()
@@ -266,8 +322,10 @@ pub fn popup<T: PartialEq + 'static>(
                     let checked = &value == selected;
                     let choice = Some(value);
                     let choose = choose.clone();
-                    div()
-                        .id((id, index))
+                    let row = div();
+                    #[cfg(feature = "drive")]
+                    let row = row.child(mark(format!("{id}-{index}").into(), label.clone().into()));
+                    row.id((id, index))
                         .debug_selector(|| format!("{id}-{index}"))
                         .flex_none()
                         .h(px(26.0))
@@ -375,4 +433,69 @@ impl Render for Tip {
             .border_color(theme::border())
             .child(self.0.clone())
     }
+}
+
+/// A narrow panel for checking shared controls without opening an audio device.
+#[cfg(feature = "capture")]
+pub fn capture_controls(args: &crate::args::Args) -> std::process::ExitCode {
+    use crate::text_field::TextField;
+    use std::process::ExitCode;
+    struct Panel(gpui::Entity<TextField>, gpui::Entity<TextField>);
+    impl Render for Panel {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .text_sm()
+                .bg(theme::panel())
+                .text_color(theme::text())
+                .child(self.0.clone())
+                .child(self.1.clone())
+                .child(popup(
+                    "input",
+                    vec![(1, "Studio Keyboard".into())],
+                    &1,
+                    false,
+                    |_, _, _| {},
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(toggle("play", "Play", true))
+                        .child(button("stop", "Stop")),
+                )
+        }
+    }
+    let Some((path, _)) = args.capture.as_ref().filter(|_| args.mute) else {
+        eprintln!("Use --mute --show controls --capture PATH 0.");
+        return ExitCode::FAILURE;
+    };
+    let mut cx = gpui::HeadlessAppContext::with_platform(
+        gpui_platform::current_platform(true).text_system(),
+        std::sync::Arc::new(()),
+        gpui_platform::current_headless_renderer,
+    );
+    let result = cx
+        .open_window(size(px(224.), px(148.)), |_, cx| {
+            let search = cx.new(|cx| TextField::new("Search", cx));
+            let name =
+                cx.new(|cx| TextField::with_value("Studio Piano — 青苔工作室 Take 12".into(), cx));
+            cx.new(|_| Panel(search, name))
+        })
+        .and_then(|window| {
+            cx.update_window(window.into(), |_, w, cx| {
+                w.draw(cx).clear(cx);
+                w.render_to_image()
+            })?
+        })
+        .and_then(|image| Ok(image.save(path)?));
+    if let Err(error) = result {
+        eprintln!("Cannot save controls. {error}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }

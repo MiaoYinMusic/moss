@@ -42,8 +42,8 @@ pub fn browser_paths(cx: &App) -> Vec<PathBuf> {
 }
 
 pub fn install(args: &crate::args::Args, cx: &mut App) {
-    // Measurements and screenshots must never trigger licence windows.
-    if args.bench {
+    // Measurements, tests and screenshots must never trigger licence windows.
+    if args.bench || cfg!(test) {
         return;
     }
     #[cfg(feature = "capture")]
@@ -57,7 +57,19 @@ pub fn install(args: &crate::args::Args, cx: &mut App) {
         return;
     };
     let file = home.join("Library/Application Support/Moss/plugins.cache");
-    match PluginLibrary::open(&file, moss_host::default_plugin_dirs()) {
+    let folders = moss_host::default_plugin_dirs();
+    // A script gets only the plug-ins of the folders that it names.
+    #[cfg(feature = "drive")]
+    let (file, folders) = if cx.has_global::<crate::drive::Script>() {
+        let folders = std::env::var_os("MOSS_DRIVE_PLUGINS").unwrap_or_default();
+        (
+            crate::drive::settings_folder().join("plugins.cache"),
+            std::env::split_paths(&folders).collect(),
+        )
+    } else {
+        (file, folders)
+    };
+    match PluginLibrary::open(&file, folders) {
         Ok(library) => share(library, cx),
         Err(e) => cx.set_global(Installed(Err(format!(
             "Cannot open the plug-in library. Check permissions on {} and reopen Moss. {e}",
