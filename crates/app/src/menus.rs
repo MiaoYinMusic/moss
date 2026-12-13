@@ -46,6 +46,7 @@ struct Item {
     label: SharedString,
     key: String,
     checked: bool,
+    action: Option<fn() -> Box<dyn Action>>,
     run: Rc<Run>,
 }
 
@@ -55,6 +56,7 @@ fn command<A: Action + Default>(checked: bool) -> Item {
     Item {
         label: command.label.into(),
         key: command.key_hint(),
+        action: Some(command.action),
         checked,
         run: Rc::new(|_, window, cx| window.dispatch_action(Box::new(A::default()), cx)),
     }
@@ -69,6 +71,7 @@ fn choice(
     Item {
         label: label.into(),
         key: String::new(),
+        action: None,
         checked,
         run: Rc::new(move |shell, _, cx| run(shell, cx)),
     }
@@ -114,9 +117,9 @@ impl Shell {
             .bg(theme::panel())
             .border_b_1()
             .border_color(theme::border())
-            .child(self.popup_button(Popup::Edit, "Edit", cx))
-            .child(self.popup_button(Popup::Functions, "Functions", cx))
-            .child(self.popup_button(Popup::View, "View", cx))
+            .child(self.popup_button(Popup::Edit, "Edit", window, cx))
+            .child(self.popup_button(Popup::Functions, "Functions", window, cx))
+            .child(self.popup_button(Popup::View, "View", window, cx))
             .child(
                 ui::toggle("catch", "Catch", catch).on_click(cx.listener(|this, _, _, cx| {
                     this.timeline
@@ -130,7 +133,7 @@ impl Shell {
                         .update(cx, |timeline, cx| timeline.toggle_snap(cx));
                 },
             )))
-            .child(self.popup_button(Popup::Snap, grid.snap.label(), cx))
+            .child(self.popup_button(Popup::Snap, grid.snap.label(), window, cx))
             .child(div().w_2())
             .child(label("↕"))
             .child(vertical)
@@ -143,6 +146,7 @@ impl Shell {
         &self,
         popup: Popup,
         label: impl Into<SharedString>,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let label: SharedString = label.into();
@@ -159,6 +163,7 @@ impl Shell {
         let button = ui::toggle(popup.id(), text, self.open_popup == Some(popup))
             .h(px(height))
             .text_size(px(text_size))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_popup = Some(popup);
                 cx.notify();
@@ -169,11 +174,16 @@ impl Shell {
             .flex_col()
             .child(button)
             .when(self.open_popup == Some(popup), |button| {
-                button.child(self.render_popup(popup, cx))
+                button.child(self.render_popup(popup, window, cx))
             })
     }
 
-    fn render_popup(&self, popup: Popup, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn render_popup(
+        &self,
+        popup: Popup,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let sections = self.popup_items(popup, cx).into_iter().enumerate();
         let list = div()
             .occlude()
@@ -197,7 +207,7 @@ impl Shell {
                             .border_t_1()
                             .border_color(theme::border())
                     })
-                    .children(items.into_iter().map(|item| popup_row(item, cx)))
+                    .children(items.into_iter().map(|item| popup_row(item, window, cx)))
             }));
         // Covers the window, so that a click next to the menu only closes it.
         let backdrop = anchored().position(point(px(0.0), px(0.0))).child(
@@ -311,13 +321,15 @@ impl Shell {
     }
 }
 
-fn popup_row(item: Item, cx: &Context<Shell>) -> impl IntoElement + use<> {
+fn popup_row(item: Item, window: &Window, cx: &Context<Shell>) -> impl IntoElement + use<> {
     let Item {
         label,
         key,
         checked,
+        action,
         run,
     } = item;
+    let enabled = action.is_none_or(|make| window.is_action_available(&*make(), cx));
     let row = div()
         .id(label.clone())
         .debug_selector(|| label.to_string())
@@ -328,12 +340,16 @@ fn popup_row(item: Item, cx: &Context<Shell>) -> impl IntoElement + use<> {
         .items_center()
         .gap_2()
         .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(|style| style.bg(theme::accent()))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.close_popup(cx);
-            run(this, window, cx);
-        }));
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .when(!enabled, |row| row.opacity(0.45))
+        .when(enabled, |row| {
+            row.cursor_pointer()
+                .hover(|style| style.bg(theme::accent()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_popup(cx);
+                    run(this, window, cx);
+                }))
+        });
     ui::findable(row, "menu-item", label.clone())
         .child(div().w(px(12.0)).child(if checked { "✓" } else { "" }))
         .child(div().flex_1().child(label))

@@ -1,7 +1,8 @@
 //! Which function of the window carries out which command.
 
+use gpui::prelude::*;
 use gpui::{Action, App, Context, Div, InteractiveElement, Window};
-use moss_model::TrackKind;
+use moss_model::{TrackKind, UndoScope};
 
 use crate::commands::*;
 use crate::entry::Subject;
@@ -13,10 +14,16 @@ use crate::timeline::Timeline;
 const ZOOM_STEP: f64 = 1.25;
 
 impl Shell {
-    pub fn with_actions(&self, root: Div, cx: &Context<Self>) -> Div {
+    pub fn with_actions(&self, root: Div, window: &Window, cx: &Context<Self>) -> Div {
+        if self.timeline.read(cx).dialog.is_some()
+            || self.entry.is_some()
+            || self.bounce_dialog.is_some()
+        {
+            return root;
+        }
         let root = self.with_transport(root, cx);
         let root = self.with_window(root, cx);
-        let root = self.with_regions(root, cx);
+        let root = self.with_regions(root, window, cx);
         self.with_tracks(root, cx)
     }
 
@@ -24,7 +31,10 @@ impl Shell {
         root.on_action(in_shell::<PlayOrStop>(cx, Self::play_or_stop))
             .on_action(in_shell::<PlayFromSelection>(cx, Self::play_from_selection))
             .on_action(in_shell::<Record>(cx, Self::record))
-            .on_action(in_shell::<DiscardRecording>(cx, Self::discard_recording))
+            .when(
+                self.document.read(cx).session().transport().recording,
+                |root| root.on_action(in_shell::<DiscardRecording>(cx, Self::discard_recording)),
+            )
             .on_action(in_shell::<ToggleCountIn>(cx, Self::toggle_count_in))
             .on_action(in_shell::<ToggleMetronome>(cx, Self::toggle_metronome))
             .on_action(in_shell::<GoToEndOfLastRegion>(
@@ -38,17 +48,23 @@ impl Shell {
             .on_action(in_timeline::<Rewind>(cx, Timeline::go_to_previous_bar))
             .on_action(in_timeline::<Forward>(cx, Timeline::go_to_next_bar))
             .on_action(in_timeline::<ToggleCycle>(cx, Timeline::toggle_cycle))
-            .on_action(in_timeline::<SetRoundedLocators>(cx, |t, cx| {
-                t.set_locators(true, cx);
-            }))
-            .on_action(in_timeline::<SetLocators>(cx, |t, cx| {
-                t.set_locators(false, cx);
-            }))
+            .when(
+                !self.document.read(cx).selection().regions.is_empty(),
+                |root| {
+                    root.on_action(in_timeline::<SetRoundedLocators>(cx, |t, cx| {
+                        t.set_locators(true, cx);
+                    }))
+                    .on_action(in_timeline::<SetLocators>(cx, |t, cx| {
+                        t.set_locators(false, cx);
+                    }))
+                },
+            )
     }
 
     /// Files, panels and the view. What works without a project is in `program`.
     fn with_window(&self, root: Div, cx: &Context<Self>) -> Div {
-        root.on_action(in_shell::<Save>(cx, Self::save))
+        root.on_action(|_: &CloseProject, _, cx| cx.defer(crate::program::close_project))
+            .on_action(in_shell::<Save>(cx, Self::save))
             .on_action(in_shell::<SaveAs>(cx, Self::save_as))
             .on_action(in_shell::<ImportAudio>(cx, Self::choose_audio))
             .on_action(in_window::<Bounce>(cx, Self::open_bounce))
@@ -96,72 +112,122 @@ impl Shell {
             }))
     }
 
-    fn with_regions(&self, root: Div, cx: &Context<Self>) -> Div {
-        root.on_action(in_shell::<Undo>(cx, |this, cx| {
-            this.document.update(cx, |document, cx| document.undo(cx));
-        }))
-        .on_action(in_shell::<Redo>(cx, |this, cx| {
-            this.document.update(cx, |document, cx| document.redo(cx));
-        }))
-        .on_action(in_timeline::<Cut>(cx, |t, cx| t.copy(true, cx)))
-        .on_action(in_timeline::<Copy>(cx, |t, cx| t.copy(false, cx)))
-        .on_action(in_timeline::<Paste>(cx, |t, cx| t.paste(cx)))
-        .on_action(in_timeline::<SelectAll>(cx, |t, cx| t.select_all(cx)))
-        .on_action(in_timeline::<DeleteSelection>(
-            cx,
-            Timeline::delete_selected,
-        ))
-        .on_action(in_timeline::<Split>(cx, |t, cx| {
-            t.split(t.playhead(cx), cx)
-        }))
-        .on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
-        .on_action(in_timeline::<Repeat>(cx, |t, cx| t.repeat(cx)))
-        .on_action(in_timeline::<MuteRegions>(cx, |t, cx| t.mute_regions(cx)))
-        .on_action(in_timeline::<LoopRegions>(cx, |t, cx| t.loop_regions(cx)))
-        .on_action(in_timeline::<Independent>(cx, |t, cx| {
-            t.edit_selection(cx, |e, ids| e.make_independent(ids));
-        }))
-        .on_action(in_timeline::<MoveToPlayhead>(cx, |t, cx| {
-            t.move_to_playhead(cx);
-        }))
-        .on_action(in_shell::<Quantize>(cx, Self::quantize))
-        .on_action(in_shell::<TransposeUp>(cx, |this, cx| {
-            this.transpose(1, cx);
-        }))
-        .on_action(in_shell::<TransposeDown>(cx, |this, cx| {
-            this.transpose(-1, cx);
-        }))
-        .on_action(in_timeline::<NudgeLeft>(cx, |t, cx| t.nudge(-1, cx)))
-        .on_action(in_timeline::<NudgeRight>(cx, |t, cx| t.nudge(1, cx)))
-        .on_action(in_timeline::<PreviousRegion>(cx, |t, cx| {
-            t.neighbor(false, cx);
-        }))
-        .on_action(in_timeline::<NextRegion>(cx, |t, cx| t.neighbor(true, cx)))
-        .on_action(in_window::<RenameRegions>(cx, |this, window, cx| {
-            this.timeline
-                .update(cx, |t, cx| t.rename_regions(window, cx));
-        }))
+    fn with_regions(&self, root: Div, window: &Window, cx: &Context<Self>) -> Div {
+        let w = self.document.read(cx);
+        let session = w.session();
+        let editor = session.editor();
+        let can_undo =
+            session.recording().is_some() || editor.undo_label(UndoScope::Edits).is_some();
+        let root = root
+            .when(can_undo, |root| {
+                root.on_action(in_shell::<Undo>(cx, |this, cx| {
+                    this.document.update(cx, |document, cx| document.undo(cx));
+                }))
+            })
+            .when(editor.redo_label(UndoScope::Edits).is_some(), |root| {
+                root.on_action(in_shell::<Redo>(cx, |this, cx| {
+                    this.document.update(cx, |document, cx| document.redo(cx));
+                }))
+            });
+        // Menus dispatch actions directly, without checking key contexts.
+        let t = self.timeline.read(cx);
+        if !self.focus.is_focused(window) && !t.focus.is_focused(window) {
+            return root;
+        }
+        let ids = &w.selection().regions;
+        let can_paste = !t.clipboard.is_empty() && w.selection().track.is_some();
+        let can_delete = !ids.is_empty() || t.selected_signature.is_some_and(|at| at > 0);
+        let root = root
+            .when(can_paste, |root| {
+                root.on_action(in_timeline::<Paste>(cx, |t, cx| t.paste(cx)))
+            })
+            .when(can_delete, |root| {
+                root.on_action(in_timeline::<DeleteSelection>(
+                    cx,
+                    Timeline::delete_selected,
+                ))
+            });
+        if w.project().clips().len() == 0 {
+            return root;
+        }
+        let root = root
+            .on_action(in_timeline::<SelectAll>(cx, |t, cx| t.select_all(cx)))
+            .on_action(in_timeline::<PreviousRegion>(cx, |t, cx| {
+                t.neighbor(false, cx)
+            }))
+            .on_action(in_timeline::<NextRegion>(cx, |t, cx| t.neighbor(true, cx)))
+            .when(w.can_split(), |root| {
+                root.on_action(in_timeline::<Split>(cx, |t, cx| {
+                    t.split(t.playhead(cx), cx)
+                }))
+            });
+        if ids.is_empty() {
+            return root;
+        }
+        let midi = w
+            .selected_regions()
+            .any(|c| c.kind == TrackKind::Instrument);
+        let mut selected = w.selected_regions();
+        let can_join = ids.len() >= 2
+            && selected
+                .next()
+                .is_some_and(|first| selected.all(|c| c.track == first.track));
+        root.on_action(in_timeline::<Cut>(cx, |t, cx| t.copy(true, cx)))
+            .on_action(in_timeline::<Copy>(cx, |t, cx| t.copy(false, cx)))
+            .when(can_join, |root| {
+                root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
+            })
+            .on_action(in_timeline::<Repeat>(cx, |t, cx| t.repeat(cx)))
+            .on_action(in_timeline::<MuteRegions>(cx, |t, cx| t.mute_regions(cx)))
+            .on_action(in_timeline::<LoopRegions>(cx, |t, cx| t.loop_regions(cx)))
+            .when(ids.iter().any(|id| w.is_alias(*id)), |root| {
+                root.on_action(in_timeline::<Independent>(cx, |t, cx| {
+                    t.edit_selection(cx, |e, ids| e.make_independent(ids));
+                }))
+            })
+            .on_action(in_timeline::<MoveToPlayhead>(cx, |t, cx| {
+                t.move_to_playhead(cx);
+            }))
+            .when(midi, |root| {
+                root.on_action(in_shell::<Quantize>(cx, Self::quantize))
+                    .on_action(in_shell::<TransposeUp>(cx, |this, cx| {
+                        this.transpose(1, cx);
+                    }))
+                    .on_action(in_shell::<TransposeDown>(cx, |this, cx| {
+                        this.transpose(-1, cx);
+                    }))
+            })
+            .on_action(in_timeline::<NudgeLeft>(cx, |t, cx| t.nudge(-1, cx)))
+            .on_action(in_timeline::<NudgeRight>(cx, |t, cx| t.nudge(1, cx)))
+            .on_action(in_window::<RenameRegions>(cx, |this, window, cx| {
+                this.timeline
+                    .update(cx, |t, cx| t.rename_regions(window, cx));
+            }))
     }
 
     fn with_tracks(&self, root: Div, cx: &Context<Self>) -> Div {
-        root.on_action(in_timeline::<NewTracks>(cx, |t, cx| t.new_tracks(cx)))
+        let root = root
+            .on_action(in_timeline::<NewTracks>(cx, |t, cx| t.new_tracks(cx)))
             .on_action(in_timeline::<NewInstrument>(cx, |t, cx| {
                 t.add_track(TrackKind::Instrument, cx);
             }))
             .on_action(in_timeline::<NewAudio>(cx, |t, cx| {
                 t.add_track(TrackKind::Audio, cx);
-            }))
-            .on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
-                t.duplicate_track(cx);
-            }))
-            .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
-            .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
-                t.step_track(-1, cx);
-            }))
-            .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
-            .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
-            .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
-            .on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx)))
+            }));
+        if self.document.read(cx).selection().track.is_none() {
+            return root;
+        }
+        root.on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
+            t.duplicate_track(cx);
+        }))
+        .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
+        .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
+            t.step_track(-1, cx);
+        }))
+        .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
+        .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
+        .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
+        .on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx)))
     }
 }
 

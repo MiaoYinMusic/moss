@@ -21,6 +21,10 @@ struct Saved {
 }
 
 impl Clipboard {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn copy(workspace: &Workspace) -> Self {
         let project = workspace.project();
         let tracks = project.tracks_in_order();

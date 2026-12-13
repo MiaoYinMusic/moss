@@ -211,7 +211,7 @@ impl Shell {
                     .child(panels)
                     .child(buttons),
             )
-            .child(self.render_lcd(cx))
+            .child(self.render_lcd(window, cx))
             .child(
                 div()
                     .flex_auto()
@@ -356,7 +356,7 @@ impl Shell {
 
     // ---- LCD -------------------------------------------------------------
 
-    fn render_lcd(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_lcd(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let display = self.layout.display;
         let shows_beats = display != Display::Time;
         let shows_time = matches!(display, Display::Time | Display::BeatsAndTime);
@@ -376,9 +376,9 @@ impl Shell {
             .when(shows_time, |lcd| lcd.child(self.render_time(cx)))
             .when(display == Display::BeatsAndProject, |lcd| {
                 lcd.child(self.render_tempo(cx))
-                    .child(self.render_signature(cx))
+                    .child(self.render_signature(window, cx))
             })
-            .child(self.popup_button(Popup::Display, "", cx))
+            .child(self.popup_button(Popup::Display, "", window, cx))
     }
 
     /// The text field, if this is being typed in the LCD.
@@ -460,7 +460,7 @@ impl Shell {
         )
     }
 
-    fn render_signature(&self, cx: &mut Context<Self>) -> Div {
+    fn render_signature(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let is_signature = |subject| matches!(subject, Subject::Signature { .. });
         if let Some(field) = self.lcd_field(is_signature, 60.0) {
             return field;
@@ -483,7 +483,7 @@ impl Shell {
                     .child("/")
                     .child(part("lcd-unit", signature.unit(), Number::SignatureUnit)),
             )
-            .child(self.popup_button(Popup::Division, format!("/{division}"), cx))
+            .child(self.popup_button(Popup::Division, format!("/{division}"), window, cx))
     }
 
     fn lcd_number(

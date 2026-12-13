@@ -1907,3 +1907,108 @@ fn messages_stay_in_the_list_when_the_banner_is_gone(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("messages").is_some());
     assert_eq!(unread(&mut r), 0);
 }
+
+#[gpui::test]
+fn option_drag_on_a_trim_handle_never_trims(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let end = r.project(|p| p.clip(DRUMS).unwrap().end());
+    let edge = r.at(end - 32 * T, 1) + point(px(0.), px(36.));
+    r.modified_drag(edge, edge - point(px(30.), px(0.)), Modifiers::alt());
+    assert_eq!(r.project(|p| p.clip(DRUMS).unwrap().end()), end);
+}
+
+#[gpui::test]
+fn discard_returns_to_the_position_before_recording(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.selected_track();
+    r.document.update(r.cx, |w, cx| {
+        w.change(cx, |s| s.insert_plugin(track, support::instrument(), None))
+            .unwrap();
+    });
+    r.tick();
+    r.cx.simulate_keystrokes("shift-k .");
+    r.advance(50);
+    let start = r.playhead();
+    r.press("r", false);
+    r.advance(300);
+    assert!(r.transport().recording && r.playhead() > start);
+    r.press("cmd-。", false);
+    r.advance(50);
+    assert!(!r.is_playing() && !r.transport().recording);
+    assert!((r.playhead() - start).abs() < 1.);
+}
+
+#[gpui::test]
+fn the_mixer_keeps_region_edits_out_and_passes_transport_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.at(BAR / 4, 0);
+    r.click(at);
+    r.cx.simulate_keystrokes("x cmd-x backspace");
+    assert_eq!(r.selected(), [MIDI]);
+    r.click(at);
+    r.click_widget("mixer");
+    r.press("backspace", false);
+    assert_eq!(r.selected(), [MIDI]);
+    r.cx.simulate_keystrokes("p x space");
+    assert!(r.is_playing());
+    r.click(at);
+    r.press("backspace", false);
+    assert!(r.project(|p| p.clip(MIDI).is_none()));
+}
+
+#[gpui::test]
+fn menus_in_the_roll_cannot_cut_the_region(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.at(BAR / 4, 0);
+    r.double_click(at);
+    r.tick();
+    r.press("right", false);
+    r.click_widget("menu-functions");
+    r.click_widget("Transpose +1 Semitone");
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    assert_eq!(
+        r.project(|p| p.notes(source).iter().filter(|n| n.key == 58).count()),
+        1
+    );
+    r.click_widget("menu-edit");
+    r.click_widget("Cut");
+    assert_eq!(r.selected(), [MIDI]);
+}
+
+#[gpui::test]
+fn cut_is_unavailable_without_a_region(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let can_cut = |r: &mut Rig| {
+        r.cx.update(|window, cx| window.is_action_available(&crate::commands::Cut, cx))
+    };
+    assert!(!can_cut(&mut r));
+    let can_split = |r: &mut Rig| {
+        r.cx.update(|window, cx| window.is_action_available(&crate::commands::Split, cx))
+    };
+    assert!(!can_split(&mut r));
+    r.press(".", false);
+    assert!(can_split(&mut r));
+    let at = r.at(BAR / 4, 0);
+    r.click(at);
+    assert!(can_cut(&mut r));
+    r.press("p", false);
+    assert!(!can_cut(&mut r));
+}
+
+#[gpui::test]
+fn closing_a_dialog_returns_delete_to_the_notes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let at = r.at(BAR / 4, 0);
+    r.double_click(at);
+    r.tick();
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    for command in ["/", "cmd-b"] {
+        let count = r.project(|p| p.notes(source).len());
+        r.press("right", false);
+        r.press(command, false);
+        r.cx.simulate_keystrokes("escape backspace");
+        assert_eq!(r.selected(), [MIDI]);
+        assert_eq!(r.project(|p| p.notes(source).len()), count - 1);
+        r.tick();
+    }
+}

@@ -208,7 +208,8 @@ impl Command {
     pub fn regions_only(&self) -> bool {
         matches!(
             self.key,
-            ";" | "cmd-x"
+            ";" | "backspace"
+                | "cmd-x"
                 | "cmd-c"
                 | "cmd-v"
                 | "cmd-a"
@@ -231,7 +232,7 @@ impl Command {
         )
     }
 
-    fn keystroke(&self) -> Option<Keystroke> {
+    pub(crate) fn keystroke(&self) -> Option<Keystroke> {
         (!self.key.is_empty())
             .then(|| Keystroke::parse(self.key).expect("the keys in the list are valid"))
     }
@@ -337,6 +338,11 @@ pub fn from_plugin_window(press: &KeyPress) -> Option<&'static Command> {
 pub fn listen(cx: &mut App) {
     cx.on_action(|_: &Settings, cx| crate::settings_window::open(cx));
     cx.on_action(|_: &Minimize, cx| {
+        // GPUI's headless windows have no minimize operation.
+        #[cfg(feature = "drive")]
+        if cx.has_global::<crate::drive::Hidden>() {
+            return;
+        }
         if let Some(window) = cx.active_window() {
             cx.defer(move |cx| {
                 // It may have been closed in this moment.
@@ -351,7 +357,6 @@ pub fn listen(cx: &mut App) {
         let path = action.path.clone();
         cx.defer(|cx| program::perform(StartEvent::Open { path }, cx));
     });
-    cx.on_action(|_: &CloseProject, cx| cx.defer(program::close_project));
     cx.on_action(|_: &Quit, cx| cx.defer(program::quit));
 }
 
@@ -377,7 +382,13 @@ pub fn bind_keys(cx: &mut App) {
         .collect();
     cx.bind_keys(bindings);
     cx.bind_keys([
-        KeyBinding::new("delete", DeleteSelection, Some("Daw && !TextField")),
+        KeyBinding::new("cmd-。", DiscardRecording, Some("Daw && !TextField")),
+        KeyBinding::new("cmd-，", Settings, Some("!TextField")),
+        KeyBinding::new(
+            "delete",
+            DeleteSelection,
+            Some("Daw && !TextField && !PianoRoll"),
+        ),
         KeyBinding::new("cmd-delete", DeleteTrack, Some("Daw && !TextField")),
     ]);
 }

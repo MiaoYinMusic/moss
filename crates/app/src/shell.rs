@@ -48,6 +48,7 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 
 pub struct Shell {
     pub focus: FocusHandle,
+    mixer_focus: FocusHandle,
     pub document: Entity<Workspace>,
     pub timeline: Entity<Timeline>,
     pub layout: Layout,
@@ -177,6 +178,7 @@ impl Shell {
         let w = document.read(cx);
         Self {
             focus,
+            mixer_focus: cx.focus_handle(),
             timeline,
             layout: saved.layout.clone(),
             mixing,
@@ -537,9 +539,7 @@ impl Shell {
     }
 
     pub fn discard_recording(&mut self, cx: &mut Context<Self>) {
-        self.document.update(cx, |w, cx| {
-            w.with_session(cx, |session| session.cancel_recording());
-        });
+        self.document.update(cx, Workspace::discard_recording);
     }
 
     pub fn toggle_metronome(&mut self, cx: &mut Context<Self>) {
@@ -656,11 +656,17 @@ impl Shell {
             return;
         }
         let document = self.document.clone();
+        let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let dialog = cx.new(|cx| BounceDialog::new(document, window, cx));
-        cx.subscribe_in(&dialog, window, |this, _, _: &DismissEvent, window, cx| {
-            this.bounce_dialog = None;
-            this.focus_tracks(window, cx);
-        })
+        cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, _: &DismissEvent, window, cx| {
+                this.bounce_dialog = None;
+                previous.focus(window, cx);
+                cx.notify();
+            },
+        )
         .detach();
         self.bounce_dialog = Some(dialog);
         cx.notify();
@@ -706,6 +712,8 @@ impl Shell {
         self.layout.lower = Some(lower);
         if lower == Lower::PianoRoll {
             self.roll.focus_handle(cx).focus(window, cx);
+        } else {
+            self.mixer_focus.focus(window, cx);
         }
         cx.notify();
     }
@@ -837,7 +845,22 @@ impl Shell {
                 Lower::PianoRoll => part
                     .debug_selector(|| "region-editor".into())
                     .child(self.roll.clone().cached(full)),
-                Lower::Mixer => part.child(self.mixing.mixer.clone().cached(full)),
+                Lower::Mixer => part
+                    .track_focus(&self.mixer_focus)
+                    .focus(|s| s.border_color(theme::accent()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            // A double click may already have focused a text field.
+                            if this.timeline.read(cx).focus.is_focused(window)
+                                || this.focus.is_focused(window)
+                            {
+                                this.mixer_focus.focus(window, cx);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(self.mixing.mixer.clone().cached(full)),
             })
             .child(edge)
     }
@@ -983,7 +1006,7 @@ impl Render for Shell {
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
                 this.typing_key(event, cx);
             }));
-        self.with_actions(root, cx)
+        self.with_actions(root, window, cx)
             .relative()
             .size_full()
             .flex()

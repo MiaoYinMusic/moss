@@ -240,7 +240,7 @@ impl Program {
 /// The open project, if there is one.
 pub fn project(cx: &App) -> Option<&Entity<Workspace>> {
     let (_, workspace) = cx.try_global::<Program>()?.project.as_ref()?;
-    Some(workspace)
+    (!workspace.read(cx).is_closed()).then_some(workspace)
 }
 
 /// The title of the window of `workspace`.
@@ -827,6 +827,15 @@ mod tests {
     /// The names in the list of the start window, if it is open.
     fn start_window(cx: &mut TestAppContext) -> Option<WindowHandle<StartWindow>> {
         cx.update(|cx| cx.global::<Program>().start.as_ref().map(|start| start.0))
+    }
+
+    #[gpui::test]
+    fn quit_no_longer_exposes_the_closed_project(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(quit_now);
+        assert_eq!(open_project_name(cx), None);
     }
 
     #[gpui::test]

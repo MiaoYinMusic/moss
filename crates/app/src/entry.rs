@@ -27,6 +27,7 @@ pub struct Entry {
     /// Otherwise it is in the LCD.
     pub in_dialog: bool,
     pub field: Entity<TextField>,
+    previous: gpui::FocusHandle,
     _subscriptions: [Subscription; 2],
 }
 
@@ -49,6 +50,7 @@ impl Shell {
             Subject::Tempo => project.bpm().get().to_string(),
             Subject::Signature { start } => project.bars().at(start).signature.to_string(),
         };
+        let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let field = cx.new(|cx| TextField::with_value(value, cx));
         let focus = field.focus_handle(cx);
         focus.focus(window, cx);
@@ -66,14 +68,16 @@ impl Shell {
             subject,
             in_dialog,
             field,
+            previous,
             _subscriptions: [events, blur],
         });
         cx.notify();
     }
 
     pub fn close_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.entry = None;
-        self.focus.focus(window, cx);
+        if let Some(entry) = self.entry.take() {
+            entry.previous.focus(window, cx);
+        }
         cx.notify();
     }
 
