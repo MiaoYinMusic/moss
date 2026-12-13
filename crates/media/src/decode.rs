@@ -327,8 +327,12 @@ fn check_container(path: &Path) -> Result<(), MediaError> {
             if declared != u32::MAX && u64::from(declared) + 8 > size {
                 return Err(TRUNCATED);
             }
+            if a == b'R' && declared != u32::MAX {
+                check_wave(&file, size, u64::from(declared) + 8)?;
+            }
         }
         b"caff" => {
+            let mut frame = 0;
             let mut offset = 8;
             while offset < size {
                 let mut chunk = [0; 12];
@@ -343,10 +347,81 @@ fn check_container(path: &Path) -> Result<(), MediaError> {
                 if length < 0 || length as u64 > size.saturating_sub(offset) {
                     return Err(TRUNCATED);
                 }
+                if &chunk[..4] == b"desc" && length >= 32 {
+                    let mut desc = [0; 32];
+                    file.read_exact_at(&mut desc, offset)?;
+                    if &desc[8..12] == b"lpcm" {
+                        frame = u32::from_be_bytes([desc[16], desc[17], desc[18], desc[19]]);
+                        if frame == 0 {
+                            return Err(INVALID);
+                        }
+                    }
+                }
+                // The edit count occupies four bytes before the first frame.
+                if &chunk[..4] == b"data"
+                    && (length < 4 || (frame != 0 && (length - 4) % i64::from(frame) != 0))
+                {
+                    return Err(TRUNCATED);
+                }
                 offset += length as u64;
             }
         }
         _ => {}
     }
     Ok(())
+}
+
+/// Bytes by which totals are wrong in files that are fine otherwise.
+const CARELESS: u64 = 64;
+
+// Refuses sound that is not all there. Many programs write careless headers: a
+// total that is a little too small, a few bytes at the end, half a frame. Other
+// programs open such files, and so does Moss. But macOS reads nothing beyond the
+// total, and does not say so.
+//
+// RIFF lengths exclude the pad byte of odd chunks. The data chunk need
+// not be last, and metadata lengths must never drive an allocation.
+fn check_wave(file: &File, end: u64, total: u64) -> Result<(), MediaError> {
+    let mut kind = [0; 4];
+    file.read_exact_at(&mut kind, 8)?;
+    if &kind != b"WAVE" {
+        return Ok(());
+    }
+    let mut offset = 12;
+    let mut data_fits = true;
+    while offset + 8 <= end {
+        let mut header = [0; 8];
+        file.read_exact_at(&mut header, offset)?;
+        let [_, _, _, _, a, b, c, d] = header;
+        let length = u64::from(u32::from_le_bytes([a, b, c, d]));
+        offset += 8;
+        let fits = length <= end - offset;
+        match &header[..4] {
+            b"fmt " if length >= 16 && fits => {
+                let mut fmt = [0; 16];
+                file.read_exact_at(&mut fmt, offset)?;
+                let field = |i: usize| u64::from(u16::from_le_bytes([fmt[i], fmt[i + 1]]));
+                // WAVE_FORMAT_EXTENSIBLE stores the format in a subtype GUID.
+                let mut tag = field(0);
+                if tag == 0xfffe && length >= 40 {
+                    let mut subtype = [0; 4];
+                    file.read_exact_at(&mut subtype, offset + 24)?;
+                    tag = u64::from(u32::from_le_bytes(subtype));
+                }
+                if matches!(tag, 1 | 3) {
+                    let frame = field(12);
+                    if frame == 0 || frame != field(2) * field(14).div_ceil(8) {
+                        return Err(INVALID);
+                    }
+                }
+            }
+            b"data" => data_fits = fits && offset + length <= total.saturating_add(CARELESS),
+            _ => {}
+        }
+        if !fits {
+            break;
+        }
+        offset += length + length % 2;
+    }
+    if data_fits { Ok(()) } else { Err(TRUNCATED) }
 }

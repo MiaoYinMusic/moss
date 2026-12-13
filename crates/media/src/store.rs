@@ -120,7 +120,7 @@ impl Store {
             ));
         }
         let hash = Hash(Sha256::digest(bytes).into());
-        if self.find(&hash)?.is_none() {
+        if !self.verify(&hash)? {
             let mut temp = Pending::new(&self.folder)?;
             temp.file.write_all(bytes)?;
             self.publish(temp, hash, extension)?;
@@ -143,7 +143,7 @@ impl Store {
         for entry in self.entries()? {
             if fs::metadata(entry?.1)?.len() == meta.len() {
                 let hash = copy_hash(&mut source, io::sink())?;
-                if self.find(&hash)?.is_some() {
+                if self.verify(&hash)? {
                     return Ok(hash);
                 }
                 source.rewind()?;
@@ -168,13 +168,12 @@ impl Store {
         // the advisory lock when the kernel closes this descriptor.
         let lock = File::open(&self.folder)?;
         lock.lock()?;
-        if self.find(&hash)?.is_none() {
-            temp.publish(
-                &self
-                    .folder
-                    .join(format!("{hash}.{}", ext.to_ascii_lowercase())),
-            )?;
-        }
+        // Keep the original extension when replacing damaged contents.
+        let path = self.find(&hash)?.unwrap_or_else(|| {
+            self.folder
+                .join(format!("{hash}.{}", ext.to_ascii_lowercase()))
+        });
+        temp.publish(&path)?;
         Ok(())
     }
 }

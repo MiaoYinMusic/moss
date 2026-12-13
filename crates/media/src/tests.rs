@@ -455,3 +455,232 @@ fn concurrent_publication_ignores_interrupted_copies() {
         1
     );
 }
+
+#[test]
+fn adding_good_bytes_repairs_corrupt_store_entries() {
+    let tmp = Temp::new();
+    let store = Store::open(tmp.path("store")).unwrap();
+    let source = tmp.path("take.caf");
+    fs::write(&source, b"abc").unwrap();
+    let hash = store.put_file(&source).unwrap();
+    let path = store.path(&hash).unwrap();
+    for damaged in [b"bad".as_slice(), b"x"] {
+        for from_file in [false, true] {
+            fs::write(&path, damaged).unwrap();
+            let added = if from_file {
+                store.put_file(&source)
+            } else {
+                store.put_bytes(b"abc", "bin")
+            };
+            assert_eq!(added.unwrap(), hash);
+            assert!(store.verify(&hash).unwrap());
+            assert_eq!(store.path(&hash).unwrap(), path);
+        }
+    }
+}
+
+#[test]
+fn lost_recording_path_is_reported_before_success() {
+    let tmp = Temp::new();
+    let path = tmp.path("take.caf");
+    let mut rec = Recorder::create(&path, RATE, 2).unwrap();
+    rec.append(&stereo(10)).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(rec.append(&stereo(20)).is_err());
+    assert_eq!(rec.peaks().frames(), 10);
+    assert!(rec.finish().is_err());
+}
+
+#[test]
+fn a_replacement_cannot_be_mistaken_for_the_finished_take() {
+    let tmp = Temp::new();
+    let path = tmp.path("take.caf");
+    let mut rec = Recorder::create(&path, RATE, 2).unwrap();
+    rec.append(&stereo(10)).unwrap();
+    fs::rename(&path, tmp.path("moved.caf")).unwrap();
+    fs::write(&path, b"other").unwrap();
+    assert!(rec.finish().is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"other");
+}
+
+#[test]
+fn wav_data_must_be_there_but_the_header_may_be_careless() {
+    let tmp = Temp::new();
+    let path = tmp.path("lying.wav");
+    write_wav(&path, &stereo(100), RATE, 2, Format::Float32).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    for (start, n) in [(54, 808u32), (54, u32::MAX - 1), (4, 60)] {
+        let mut damaged = bytes.clone();
+        damaged[start..start + 4].copy_from_slice(&n.to_le_bytes());
+        fs::write(&path, damaged).unwrap();
+        assert!(Sound::load(&path, RATE, |_| true).is_err(), "{start} {n}");
+    }
+    let mut careless = bytes.clone();
+    careless[54..58].copy_from_slice(&799u32.to_le_bytes());
+    fs::write(&path, &careless).unwrap();
+    assert_eq!(load(&path).samples.len() / 2, 99, "half a frame at the end");
+    let mut careless = bytes.clone();
+    careless.extend_from_slice(b"\0\0\0");
+    fs::write(&path, &careless).unwrap();
+    assert_eq!(load(&path).samples.len() / 2, 100, "bytes after the end");
+}
+
+#[test]
+fn finished_caf_must_have_whole_pcm_frames() {
+    let tmp = Temp::new();
+    let path = tmp.path("short.caf");
+    let mut rec = Recorder::create(&path, RATE, 2).unwrap();
+    rec.append(&stereo(100)).unwrap();
+    rec.finish().unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.pop();
+    bytes[56..64].copy_from_slice(&803_i64.to_be_bytes());
+    fs::write(&path, bytes).unwrap();
+    assert!(Sound::load(&path, RATE, |_| true).is_err());
+}
+
+#[test]
+fn odd_unknown_chunks_and_unsigned_eight_bit_pcm() {
+    let tmp = Temp::new();
+    let path = tmp.path("odd.wav");
+    let mut bytes = b"RIFF____WAVEJUNK\x03\0\0\0abc\0fmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    bytes.extend_from_slice(&48000u32.to_le_bytes().repeat(2));
+    bytes.extend_from_slice(b"\x01\0\x08\0data\x03\0\0\0\0\x80\xff\0JUNK\x01\0\0\0a\0");
+    let len = bytes.len() as u32 - 8;
+    bytes[4..8].copy_from_slice(&len.to_le_bytes());
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(
+        &*load(&path).samples,
+        &[-1., -1., 0., 0., 127. / 128., 127. / 128.]
+    );
+    let path = tmp.path("odd.caf");
+    let mut rec = Recorder::create(&path, RATE, 2).unwrap();
+    rec.append(&stereo(100)).unwrap();
+    rec.finish().unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.splice(52..52, *b"free\0\0\0\0\0\0\0\x03abc");
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(&*load(&path).samples, stereo(100));
+}
+
+#[test]
+fn resampling_preserves_phase_across_blocks() {
+    let tmp = Temp::new();
+    let path = tmp.path("rate.wav");
+    for rate in [8000., 22050., 32000., 44100., 88200., 96000., 192000.] {
+        let n = rate as usize + 17;
+        let input: Vec<_> = (0..n)
+            .flat_map(|i| [sine(i, rate), -sine(i, rate), 0.5])
+            .collect();
+        write_wav(&path, &input, rate, 3, Format::Float32).unwrap();
+        let sound = load(&path);
+        let frames = (n as f64 * RATE / rate).round() as usize;
+        assert!(
+            sound.peaks.frames().abs_diff(frames) <= 1,
+            "{rate} {}",
+            sound.peaks.frames()
+        );
+        for i in 500..frames - 500 {
+            let expected = sine(i, RATE);
+            assert!(
+                (sound.samples[i * 2] - expected).abs() < 0.002
+                    && (sound.samples[i * 2 + 1] + expected).abs() < 0.002,
+                "{rate} {i} {} {expected}",
+                sound.samples[i * 2]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_partial_disk_write_cannot_be_finalized_as_a_good_recording() {
+    use std::io::Write;
+    let tmp = Temp::new();
+    let path = tmp.path("partial.caf");
+    let mut rec = Recorder::create(&path, RATE, 2).unwrap();
+    rec.append(&stereo(20)).unwrap();
+    // Simulate a short write followed by ENOSPC before the counter advanced.
+    File::options()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(&[0; 3])
+        .unwrap();
+    assert!(rec.finish().is_err());
+    assert_eq!(&*load(&path).samples, stereo(20));
+}
+
+#[test]
+fn rejects_inconsistent_pcm_block_alignment() {
+    let tmp = Temp::new();
+    let path = tmp.path("align.wav");
+    write_wav(&path, &stereo(100), RATE, 2, Format::Float32).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[32..34].copy_from_slice(&4u16.to_le_bytes());
+    fs::write(&path, bytes).unwrap();
+    assert!(Sound::load(&path, RATE, |_| true).is_err());
+}
+
+#[test]
+fn growing_peaks_match_the_source_at_every_zoom() {
+    let mut seed = 0x519add19_u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        seed
+    };
+    let mut samples = Vec::new();
+    let mut peaks = Peaks::new();
+    for _ in 0..64 {
+        let start = samples.len();
+        let count = 1 + random() as usize % 703;
+        samples.extend((0..count * 2).map(|_| random() as i32 as f32 / i32::MAX as f32));
+        peaks.append(&samples[start..]).unwrap();
+        for level in 0..peaks.levels() {
+            let width = 256 * 4usize.pow(level as u32);
+            let frame = random() as usize % peaks.frames();
+            let first = frame / width * width;
+            let last = (first + width).min(peaks.frames());
+            let block = &samples[2 * first..2 * last];
+            let min = block.iter().copied().fold(f32::INFINITY, f32::min);
+            let max = block.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let (lo, hi) = peaks.range(level, frame..frame + 1);
+            assert!((min - lo).abs() < 0.00002 && (max - hi).abs() < 0.00002);
+        }
+    }
+}
+
+#[test]
+fn cancelled_before_eof_never_returns_a_partial_sound() {
+    let tmp = Temp::new();
+    let path = tmp.path("stop.wav");
+    write_wav(&path, &stereo(50_000), RATE, 2, Format::Float32).unwrap();
+    for stop in [0., 0.6, 1.] {
+        let mut cancelled = false;
+        let result = Sound::load(&path, RATE, |progress| {
+            assert!(!cancelled);
+            cancelled = progress >= stop;
+            !cancelled
+        });
+        assert!(cancelled && matches!(result, Err(MediaError::Cancelled)));
+    }
+}
+
+#[test]
+fn extensible_wave_drops_an_incomplete_multichannel_frame() {
+    let tmp = Temp::new();
+    let path = tmp.path("extended.wav");
+    let mut bytes = b"RIFF____WAVEfmt \x28\0\0\0\xfe\xff\x04\0".to_vec();
+    bytes.extend_from_slice(&48000u32.to_le_bytes());
+    bytes.extend_from_slice(&(48000u32 * 8).to_le_bytes());
+    bytes.extend_from_slice(b"\x08\0\x10\0\x16\0\x10\0\x33\0\0\0");
+    bytes.extend_from_slice(b"\x01\0\0\0\0\0\x10\0\x80\0\0\xaa\0\x38\x9b\x71");
+    bytes.extend_from_slice(b"data\x10\0\0\0");
+    bytes.extend_from_slice(&b"\0\x40\0\xc0\0\0\0\0".repeat(2));
+    let size = bytes.len() as u32 - 8;
+    bytes[4..8].copy_from_slice(&size.to_le_bytes());
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(&*load(&path).samples, &[0.5, -0.5, 0.5, -0.5]);
+    bytes[64..68].copy_from_slice(&15u32.to_le_bytes());
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(&*load(&path).samples, &[0.5, -0.5]);
+}
