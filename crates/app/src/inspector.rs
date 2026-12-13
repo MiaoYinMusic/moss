@@ -606,24 +606,13 @@ impl Inspector {
         } else {
             "♫"
         };
-        let mut panel = box_frame().child(
-            header("Track")
-                .child(icon)
-                .child(self.editable(
-                    Property::TrackName,
-                    "track-name",
-                    name.clone(),
-                    name.clone(),
-                    cx,
-                ))
-                .child(
-                    ui::button("record", "●")
-                        .text_color(theme::playhead())
-                        .h(px(21.))
-                        .tooltip(|_, cx| cx.new(|_| ui::Tip("Record (R)".into())).into())
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StripEvent::Record))),
-                ),
-        );
+        let mut panel = box_frame().child(header("Track").child(icon).child(self.editable(
+            Property::TrackName,
+            "track-name",
+            name.clone(),
+            name.clone(),
+            cx,
+        )));
         if *kind == StripKind::Audio
             && !self.regions.iter().any(|r| r.follow_tempo.is_some())
             && let Some(follow) = self.follow_tempo

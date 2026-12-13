@@ -272,7 +272,6 @@ impl Mixing {
                     session.arm_track(armed.then_some(id));
                 }
             }
-            Record => session.record().map_err(sentence)?,
             Rename { track, ref name } => session
                 .edit(|e| e.rename_track(track_id(track), name))
                 .map_err(sentence)?,
