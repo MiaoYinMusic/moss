@@ -400,13 +400,7 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
         .or_else(|| project.instrument(c.sound_from)?.owner);
     let stripe = owner
         .filter(|_| project.people().len() > 1)
-        .map(|id| {
-            project
-                .person(id)
-                .and_then(|person| person.colour)
-                .unwrap_or(if id == w.me() { 0x80bdee } else { 0xf3b167 })
-        })
-        .map(|color| gpui::rgb(color).into());
+        .and_then(|id| w.colour_of(id));
     let status = w.sound_mark(c).map_or("", |mark| mark.label());
     let left = t.viewport.tick_at(0.) as Ticks;
     let right = t.viewport.tick_at(lane.size.width.into()).ceil() as Ticks;

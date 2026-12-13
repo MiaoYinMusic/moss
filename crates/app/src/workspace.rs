@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use gpui::{App, Context, EventEmitter, SharedString};
+use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
 use moss_media::Peaks;
 use moss_model::{
     Bpm, Clip, ClipId, EditError, Editor, FileHash, PersonId, Project, SourceId, Ticks,
@@ -15,6 +15,7 @@ use moss_session::{Changed, RecordingPreview, RegionSound, Session, SessionError
 
 use crate::macos::{self, MicrophoneAccess};
 use crate::notices::Notices;
+use crate::theme;
 
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Selection {
@@ -46,6 +47,7 @@ pub struct Workspace {
     lanes: HashMap<TrackId, Vec<Entry>>,
     locked: HashMap<SourceId, PersonId>,
     aliases: HashSet<ClipId>,
+    people: HashMap<PersonId, Hsla>,
     /// How regions sound. Filled while they are painted, because an answer reads
     /// all notes of a region.
     sounds: RefCell<HashMap<ClipId, Option<RegionSound>>>,
@@ -128,6 +130,7 @@ impl Workspace {
             lanes: HashMap::new(),
             locked: HashMap::new(),
             aliases: HashSet::new(),
+            people: HashMap::new(),
             sounds: RefCell::default(),
             take: None,
             demo_peaks: HashMap::new(),
@@ -515,6 +518,9 @@ impl Workspace {
         self.lanes.clear();
         self.locked.clear();
         self.aliases.clear();
+        self.people = (project.people())
+            .map(|p| (p.id, person_colour(project, p.id, p.colour)))
+            .collect();
         let mut sources = HashMap::new();
         for c in project.clips() {
             self.lanes.entry(c.track).or_default().push(Entry {
@@ -529,15 +535,18 @@ impl Workspace {
             {
                 self.locked.insert(c.source, owner);
             }
-            // Split halves share a source too, but show disjoint windows.
-            let windows = sources.entry(c.source).or_insert_with(Vec::new);
-            if windows
-                .iter()
-                .any(|&(a, b)| a < c.source_end && b > c.source_start)
-            {
-                self.aliases.insert(c.id);
+            // Recordings cannot be edited, so it does not matter who else uses them.
+            if c.kind != TrackKind::Instrument {
+                continue;
             }
-            windows.push((c.source_start, c.source_end));
+            // Split halves share a source too, but show disjoint windows.
+            let others = sources.entry(c.source).or_insert_with(Vec::<&Clip>::new);
+            for other in others.iter() {
+                if other.source_start < c.source_end && other.source_end > c.source_start {
+                    self.aliases.extend([c.id, other.id]);
+                }
+            }
+            others.push(c);
         }
         for lane in self.lanes.values_mut() {
             lane.sort_by_key(|entry| entry.start);
@@ -574,6 +583,11 @@ impl Workspace {
         self.locked.get(&source).copied()
     }
 
+    pub fn colour_of(&self, id: PersonId) -> Option<Hsla> {
+        self.people.get(&id).copied()
+    }
+
+    /// Whether a change of its notes changes another region as well.
     pub fn is_alias(&self, id: ClipId) -> bool {
         self.aliases.contains(&id)
     }
@@ -592,4 +606,26 @@ impl Workspace {
             .filter(move |e| e.end > from)
             .filter_map(|e| self.project().clip(e.id))
     }
+}
+
+/// The colour a person has chosen, or else one that nobody else has. It is the
+/// same on every computer.
+pub fn person_colour(project: &Project, id: PersonId, chosen: Option<u32>) -> Hsla {
+    if let Some(colour) = chosen {
+        return rgb(colour).into();
+    }
+    const COLOURS: usize = theme::TRACK_COLOURS;
+    let wish = |id: PersonId| id.raw() as usize % COLOURS;
+    let is_chosen = |i| project.people().any(|p| p.colour == Some(theme::person(i)));
+    let mut taken: [bool; COLOURS] = std::array::from_fn(is_chosen);
+    for person in project.people().filter(|p| p.colour.is_none()) {
+        let wish = wish(person.id);
+        let free = (wish..wish + COLOURS).find(|i| !taken[i % COLOURS]);
+        let index = free.unwrap_or(wish) % COLOURS;
+        if person.id == id {
+            return theme::track(index).wave;
+        }
+        taken[index] = true;
+    }
+    theme::track(wish(id)).wave
 }
