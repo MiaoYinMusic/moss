@@ -1,9 +1,9 @@
 //! Small widgets shared by the parts of the window.
 
 use gpui::{
-    App, Bounds, Canvas, CursorStyle, Div, HitboxBehavior, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful, Window, canvas, div, fill,
-    point, prelude::*, px, size,
+    App, Bounds, Canvas, CursorStyle, Div, Focusable, HitboxBehavior, Hsla, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful, Window,
+    canvas, div, fill, point, prelude::*, px, size,
 };
 
 use crate::theme;
@@ -284,4 +284,95 @@ pub fn popup<T: PartialEq + 'static>(
         );
     root.child(gpui::deferred(backdrop).priority(1))
         .child(gpui::deferred(gpui::anchored().snap_to_window().child(list)).priority(2))
+}
+
+/// Keeps a temporary text field alive until Return, Escape or loss of focus.
+pub struct Editor {
+    pub field: gpui::Entity<crate::text_field::TextField>,
+    _subscriptions: [gpui::Subscription; 2],
+}
+
+impl Editor {
+    pub fn open<T: 'static>(
+        value: String,
+        window: &mut Window,
+        cx: &mut gpui::Context<T>,
+        accept: impl Fn(&mut T, &str, &mut gpui::Context<T>) -> bool + 'static,
+        close: fn(&mut T),
+    ) -> Self {
+        use crate::text_field::{TextField, TextFieldEvent};
+        window.prevent_default();
+        let previous = window.focused(cx);
+        let field = cx.new(|cx| TextField::with_value(value, cx));
+        let focus = field.focus_handle(cx);
+        focus.focus(window, cx);
+        let events = cx.subscribe_in(&field, window, move |this, field, event, window, cx| {
+            match event {
+                TextFieldEvent::Changed => return,
+                TextFieldEvent::Confirmed => {
+                    let value = field.read(cx).text().trim().to_owned();
+                    if !accept(this, &value, cx) {
+                        field.update(cx, |field, cx| {
+                            field.is_wrong = true;
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+                TextFieldEvent::Cancelled => {}
+            }
+            close(this);
+            if let Some(previous) = &previous {
+                previous.focus(window, cx);
+            } else {
+                window.blur(cx);
+            }
+            cx.notify();
+        });
+        let blur = cx.on_blur(&focus, window, move |this, _, cx| {
+            close(this);
+            cx.notify();
+        });
+        cx.notify();
+        Self {
+            field,
+            _subscriptions: [events, blur],
+        }
+    }
+}
+
+/// A menu above scrolling content. An outside press just dismisses it.
+pub fn popup_at(
+    at: Point<Pixels>,
+    menu: impl IntoElement,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    use gpui::{anchored, deferred};
+    let backdrop = anchored().position(point(px(0.), px(0.))).child(
+        div()
+            .occlude()
+            .size(px(10_000.))
+            .on_mouse_down(MouseButton::Left, dismiss),
+    );
+    div()
+        .absolute()
+        .child(deferred(backdrop).priority(1))
+        .child(deferred(anchored().position(at).snap_to_window().child(menu)).priority(2))
+}
+
+pub struct Tip(pub String);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+            .rounded_md()
+            .p_2()
+            .max_w(px(340.))
+            .text_xs()
+            .text_color(theme::text())
+            .bg(theme::lcd())
+            .border_1()
+            .border_color(theme::border())
+            .child(self.0.clone())
+    }
 }
