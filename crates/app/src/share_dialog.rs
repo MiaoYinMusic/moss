@@ -36,10 +36,8 @@ impl ShareData {
             ShareState::NotShared => return "Not shared".into(),
             ShareState::Connecting => "Connecting…".to_owned(),
             ShareState::Connected => "Connected".to_owned(),
-            ShareState::Offline { reason } => format!("Offline. {reason} Moss will try again."),
-            ShareState::Refused { reason } => {
-                format!("Connection refused. {reason} Ask the host for a new invite.")
-            }
+            ShareState::Offline { reason } => format!("Offline. {reason}"),
+            ShareState::Refused { reason } => format!("Not connected. {reason}"),
         };
         match self.unsent {
             0 if self.state == ShareState::Connected => format!("{status} · All changes sent"),
@@ -71,6 +69,8 @@ pub fn share_button(people: &[PersonData]) -> Stateful<Div> {
 pub struct ShareDialog {
     data: ShareData,
     focus: FocusHandle,
+    /// The whole project was sent. Whoever joined earlier would see it fill up.
+    is_complete: bool,
     copied: bool,
     confirming: bool,
 }
@@ -84,6 +84,7 @@ impl ShareDialog {
         Self {
             data: ShareData::default(),
             focus,
+            is_complete: false,
             copied: false,
             confirming: false,
         }
@@ -96,7 +97,10 @@ impl ShareDialog {
         if self.data.invite != data.invite || data.state == ShareState::NotShared {
             self.copied = false;
             self.confirming = false;
+            self.is_complete = false;
         }
+        // Edits that come later do not take the invitation away again.
+        self.is_complete |= data.state == ShareState::Connected && data.unsent == 0;
         self.confirming &= data.is_host;
         self.data = data;
         cx.notify();
@@ -127,36 +131,53 @@ impl ShareDialog {
             .gap_2()
             .min_h_0()
             .child(div().text_color(colour).child(message))
-            .children(self.data.invite.as_ref().map(|invite| {
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
+            .when(!self.is_complete, |shared| {
+                let wait = "The invitation appears here when the whole project is sent.";
+                shared.child(div().text_color(theme::text_dim()).child(wait))
+            })
+            .children(
+                self.data
+                    .invite
+                    .as_ref()
+                    .filter(|_| self.is_complete)
+                    .map(|invite| {
                         div()
-                            .min_w_0()
-                            .flex_1()
-                            .rounded_md()
-                            .bg(theme::lcd())
-                            .px_2()
-                            .py_1()
-                            .text_xs()
-                            .truncate()
-                            .child(invite.clone()),
-                    )
-                    .child(
-                        ui::button("copy-invite", if self.copied { "Copied" } else { "Copy" })
-                            .w(px(68.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(link) = &this.data.invite {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                                    this.copied = true;
-                                    cx.notify();
-                                }
-                            })),
-                    )
-            }))
+                            .flex_none()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .rounded_md()
+                                    .bg(theme::lcd())
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .truncate()
+                                    .child(invite.clone()),
+                            )
+                            .child(
+                                ui::button(
+                                    "copy-invite",
+                                    if self.copied { "Copied" } else { "Copy" },
+                                )
+                                .w(px(68.))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        if let Some(link) = &this.data.invite {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                link.clone(),
+                                            ));
+                                            this.copied = true;
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            )
+                    }),
+            )
             .child(
                 div()
                     .id("shared-people")
@@ -290,6 +311,18 @@ mod tests {
             });
             cx.run_until_parked();
         };
+        let mut data = ShareData {
+            state: ShareState::Connected,
+            unsent: 3,
+            invite: Some(link.clone()),
+            ..ShareData::default()
+        };
+        for (unsent, is_shown) in [(3, false), (0, true), (1, true)] {
+            data.unsent = unsent;
+            dialog.update(cx, |dialog, cx| dialog.set_data(data.clone(), cx));
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("copy-invite").is_some(), is_shown);
+        }
         set(cx, false, &link);
         assert!(cx.debug_bounds("stop-sharing").is_none());
         click(cx, "copy-invite");

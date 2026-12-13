@@ -65,7 +65,7 @@ impl Shell {
     fn with_window(&self, root: Div, cx: &Context<Self>) -> Div {
         root.on_action(|_: &CloseProject, _, cx| cx.defer(crate::program::close_project))
             .on_action(in_shell::<Save>(cx, Self::save))
-            .on_action(in_shell::<SaveAs>(cx, Self::save_as))
+            .on_action(in_window::<SaveAs>(cx, Self::save_as))
             .on_action(in_shell::<ImportAudio>(cx, Self::choose_audio))
             .on_action(in_window::<Bounce>(cx, Self::open_bounce))
             .on_action(in_window::<Share>(cx, Self::open_share))
