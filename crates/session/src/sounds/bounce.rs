@@ -110,11 +110,18 @@ impl Bouncing {
                 Step::Reading(needs)
             }
             Step::Reading(needs) => {
-                if !needs.iter().all(|need| sounds.files.is_settled(need.file)) {
+                if !sounds.files.is_settled(needs)? {
                     return Ok(None);
                 }
                 let project = core.editor.project();
-                let plan = Planner::default().plan(project, sounds, &core.mix, None, false);
+                let mut planner = Planner::default();
+                let plan = planner.plan(project, sounds, &core.mix, None, false);
+                // The tempo or the version may have changed during a long stretch.
+                *needs = planner.needs(start);
+                needs.retain(|need| need.start < end && need.end > start);
+                if !sounds.files.is_settled(needs)? {
+                    return Ok(None);
+                }
                 self.remarks = remarks(core, sounds, (start, end));
                 if end >= project.end() {
                     // A live plug-in dies away after the range. A file stops with it, so

@@ -221,10 +221,8 @@ impl Sounds {
 }
 
 impl Material for Sounds {
-    fn samples(&self, file: FileHash, _speed: f64) -> Option<Samples> {
-        // Moss cannot stretch audio yet, so it plays at its own speed.
-        let data = self.files.samples(file)?;
-        Some(Samples { data, speed: 1.0 })
+    fn samples(&self, file: FileHash, speed: f64) -> Option<Samples> {
+        self.files.samples(file, speed)
     }
 
     fn plays_live(&self, track: TrackId) -> bool {
