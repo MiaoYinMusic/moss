@@ -1,0 +1,101 @@
+# scripts/drive.sh target/roll crates/app/src/piano_roll/notes.drive --demo --clips 8
+window main
+size 1180,780
+wait-idle
+state start.txt
+click 520,170
+key cmd-c
+double 520,170
+wait-idle
+key cmd-v
+state region-disabled.txt
+
+# Select the 32 notes. Legato fills the gaps. One undo restores the phrase.
+key cmd-a
+click #menu-functions
+shot functions.png
+click "Force Legato"
+state legato.txt
+key cmd-z
+wait-idle
+key cmd-a
+key cmd-c
+key cmd-x
+state cut.txt
+key cmd-v
+state paste.txt
+click #menu-edit
+shot edit.png
+key escape
+
+# The first note spans the second sixteenth. Split leaves 33 notes.
+click 315,500
+wait-idle
+clock split-clock.txt
+key cmd-t
+state split.txt
+key cmd-z
+wait-idle
+key cmd-a
+key cmd-j
+state joined.txt
+shot joined.png
+key cmd-z
+wait-idle
+click 310,625
+key ;
+state moved.txt
+key cmd-z
+wait-idle
+drag 310,625 336,625 alt 120
+state option-copy.txt
+key cmd-z
+wait-idle
+state option-undo.txt
+
+# Repeat selects the 32 new notes. Notes supersede the old region clipboard.
+key cmd-a
+key cmd-c
+key cmd-r
+state repeat.txt
+shot repeat.png
+key cmd-z
+wait-idle
+key p
+click 520,170
+key cmd-v
+state notes-disabled.txt
+
+# Paste on a new instrument track, first too early, then at bar 2.
+key alt-cmd-s
+wait-idle
+double 565,250
+wait-idle
+key p
+wait-idle
+key cmd-v
+state early.txt
+key .
+wait-idle
+click #menu-edit
+click "Paste"
+state cross.txt
+shot cross.png
+key cmd-z
+wait-idle
+state cross-undo.txt
+
+# Join by pitch and paste again a bar later, creating overlaps.
+key cmd-v
+key cmd-j
+key cmd-c
+key .
+wait-idle
+key cmd-v
+key cmd-a
+state overlaps.txt
+click #menu-functions
+shot overlap.png
+click "Remove Overlaps"
+state shortened.txt
+quit
