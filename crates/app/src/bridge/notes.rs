@@ -80,10 +80,19 @@ impl Notes {
             .is_some_and(|n| Arc::ptr_eq(n, &notes) || (n.is_empty() && notes.is_empty()));
         let region = (clip.start, clip.end());
         let offset = clip.to_timeline(0);
+        // Both as in the tracks area.
+        let tracks = project.tracks_in_order();
+        let row = tracks.iter().position(|track| track.id == clip.track);
+        let row = row.unwrap_or(0);
+        let track = tracks.get(row);
         let color = clip
             .colour
-            .or_else(|| project.track(clip.track)?.colour)
-            .map_or_else(|| theme::track(1).wave, |c| rgb(c).into());
+            .or_else(|| track?.colour)
+            .map_or_else(|| theme::track(row).wave, |c| rgb(c).into());
+        let name = match (&clip.name, track) {
+            (name, Some(track)) if name.is_empty() => &track.name,
+            (name, _) => name,
+        };
         let locked_by = session.editor().notes_locked_by(clip.source).map(|id| {
             project
                 .person(id)
@@ -95,7 +104,7 @@ impl Notes {
         if same_notes
             && old.is_some_and(|c| {
                 c.id == clip.id.raw()
-                    && c.name == clip.name
+                    && &c.name == name
                     && c.region == region
                     && c.offset == offset
                     && c.locked_by == locked_by
@@ -122,7 +131,7 @@ impl Notes {
         self.source_notes = Some(notes);
         let content = RollContent {
             id: clip.id.raw(),
-            name: clip.name.clone(),
+            name: name.clone(),
             color,
             region,
             offset,

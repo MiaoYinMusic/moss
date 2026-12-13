@@ -30,7 +30,7 @@ use crate::{commands, plugins_tab, settings_window, theme, ui};
 
 pub const DEMO_SEED: u64 = 7;
 const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0));
-const MIN_WINDOW: Size<Pixels> = size(px(1080.0), px(480.0));
+const MIN_WINDOW: Size<Pixels> = size(px(1120.0), px(480.0));
 const START_WINDOW: Size<Pixels> = size(px(600.0), px(470.0));
 /// How often Moss looks for files that the Finder has passed on.
 const REQUESTS_INTERVAL: Duration = Duration::from_millis(200);
@@ -502,13 +502,9 @@ fn show(session: Session, notices: Vec<String>, cx: &mut App) {
     let saved = SavedWindow::read(session.window_state());
     let bounds = saved.as_ref().and_then(|saved| saved.bounds);
     let options = WindowOptions {
-        window_bounds: Some(match bounds {
-            Some([x, y, width, height]) => WindowBounds::Windowed(Bounds::new(
-                point(px(x), px(y)),
-                size(px(width), px(height)),
-            )),
-            None => centered(WINDOW, cx),
-        }),
+        window_bounds: bounds
+            .and_then(|bounds| place(bounds, cx))
+            .or_else(|| Some(centered(WINDOW, cx))),
         titlebar: Some(TitlebarOptions {
             title: Some(title.into()),
             ..Default::default()
@@ -577,6 +573,15 @@ fn activate_project(cx: &mut App) {
     if let Some((window, _)) = cx.global::<Program>().project.clone() {
         let _ = window.update(cx, |_, window, _| window.activate_window());
     }
+}
+
+/// Where the window was, unless that display is gone.
+fn place([x, y, width, height]: [f32; 4], cx: &App) -> Option<WindowBounds> {
+    let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+    let title = point(bounds.center().x, bounds.top() + px(10.0));
+    let displays = cx.displays();
+    let is_visible = displays.iter().any(|d| d.bounds().contains(&title));
+    is_visible.then_some(WindowBounds::Windowed(bounds))
 }
 
 fn centered(size: Size<Pixels>, cx: &App) -> WindowBounds {
@@ -686,7 +691,126 @@ pub fn explain(problem: String) {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+
+    use gpui::TestAppContext;
+
     use super::*;
+    use crate::bridge::support::Rig;
+
+    /// Moss as it is after the start, without a sound card.
+    fn begin(rig: &Rig, arguments: &[&str], cx: &mut TestAppContext) -> OpenRequests {
+        let parts = Parts {
+            profile: rig.profile.clone(),
+            keyboards: rig.keyboards.clone(),
+            plugins: rig.plugins.clone(),
+            system: Rc::default(),
+            output: Output::Offline,
+            store: ProjectStore {
+                profile: rig.profile.folder().to_owned(),
+                projects: rig.folder().to_owned(),
+            },
+        };
+        let args = Args::parse(arguments.iter().map(OsString::from)).unwrap();
+        let requests = OpenRequests::default();
+        cx.update(|cx| {
+            install(args, parts, cx);
+            start(requests.clone(), None, cx);
+        });
+        cx.run_until_parked();
+        requests
+    }
+
+    fn perform_and_wait(event: StartEvent, cx: &mut TestAppContext) {
+        cx.update(|cx| perform(event, cx));
+        cx.run_until_parked();
+    }
+
+    fn new_project(rig: &Rig, name: &str, cx: &mut TestAppContext) {
+        let event = StartEvent::New {
+            folder: rig.folder().to_owned(),
+            name: name.into(),
+        };
+        perform_and_wait(event, cx);
+    }
+
+    fn open_project_name(cx: &mut TestAppContext) -> Option<String> {
+        cx.update(|cx| Some(project(cx)?.read(cx).project().name().to_owned()))
+    }
+
+    /// The names in the list of the start window, if it is open.
+    fn start_window(cx: &mut TestAppContext) -> Option<WindowHandle<StartWindow>> {
+        cx.update(|cx| cx.global::<Program>().start.as_ref().map(|start| start.0))
+    }
+
+    #[gpui::test]
+    fn a_project_is_made_closed_and_opened_again(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let requests = begin(&rig, &[], cx);
+        assert!(start_window(cx).is_some());
+        new_project(&rig, "One", cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+        assert!(start_window(cx).is_none(), "it goes when a project is open");
+
+        cx.update(close_project);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+        assert!(start_window(cx).is_some());
+        assert_eq!(cx.windows().len(), 1);
+
+        // From the Finder.
+        let url = format!("file://{}/One.moss/", rig.folder().display());
+        requests.add(vec![url]);
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+        assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui::test]
+    fn the_next_project_takes_the_place_of_the_open_one(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        new_project(&rig, "Two", cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Two"));
+        assert_eq!(cx.windows().len(), 1);
+        // The first one is free again.
+        let path = rig.folder().join("One.moss");
+        let (session, _) = Session::open(&path, rig.setup()).unwrap();
+        session.close().unwrap();
+    }
+
+    #[gpui::test]
+    fn what_cannot_be_opened_does_not_close_the_open_project(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        for path in ["Nothing.moss", "One"] {
+            let path = rig.folder().join(path);
+            perform_and_wait(StartEvent::Open { path }, cx);
+        }
+        // This name is taken.
+        new_project(&rig, "One", cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+        let problems = cx.update(|cx| {
+            let workspace = project(cx).unwrap().read(cx);
+            workspace.notices.newest_first().count()
+        });
+        assert_eq!(problems, 3);
+        assert!(start_window(cx).is_none());
+    }
+
+    #[gpui::test]
+    fn a_path_that_fails_at_the_start_shows_why(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let path = rig.folder().join("Gone.moss");
+        begin(&rig, &[path.to_str().unwrap()], cx);
+        let window = start_window(cx).unwrap();
+        let shows_error =
+            |view: &StartWindow| view.error().is_some_and(|e| e.contains("Gone.moss"));
+        assert!(cx.update(|cx| shows_error(window.read(cx).unwrap())));
+    }
 
     #[test]
     fn paths_from_the_finder_may_have_spaces_and_other_letters() {

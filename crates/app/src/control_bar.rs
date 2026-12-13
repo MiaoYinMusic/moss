@@ -25,7 +25,10 @@ use crate::{theme, ui};
 const PIXELS_PER_STEP: f32 = 5.0;
 
 /// In a narrower window there is no room for the state of the sound card.
-const STATUS_FROM_WIDTH: f32 = 1260.0;
+const STATUS_FROM_WIDTH: f32 = 1340.0;
+/// Rewind and forward are only shown in windows at least this wide. The keys work
+/// in any case.
+const REWIND_FROM_WIDTH: f32 = 1240.0;
 
 /// What the LCD shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,7 +96,8 @@ impl Shell {
         let counts_in = session.preferences().count_in_bars > 0;
         let has_audio = session.output_problem().is_none();
         // Without audio, the reason takes the place of the levels.
-        let has_room = window.viewport_size().width >= px(STATUS_FROM_WIDTH);
+        let width = window.viewport_size().width;
+        let has_room = width >= px(STATUS_FROM_WIDTH);
         let status =
             (has_room || !has_audio || !self.jobs.is_empty()).then(|| self.render_status(cx));
         let volume = self.render_volume(window, cx);
@@ -117,18 +121,21 @@ impl Shell {
             );
         let cycling = transport.cycle_is_on;
         let buttons = group()
-            .child(
-                button("rewind", "◀◀", false).on_click(cx.listener(|this, _, _, cx| {
-                    this.timeline
-                        .update(cx, |timeline, cx| timeline.go_to_previous_bar(cx));
-                })),
-            )
-            .child(
-                button("forward", "▶▶", false).on_click(cx.listener(|this, _, _, cx| {
-                    this.timeline
-                        .update(cx, |timeline, cx| timeline.go_to_next_bar(cx));
-                })),
-            )
+            .when(width >= px(REWIND_FROM_WIDTH), |buttons| {
+                buttons
+                    .child(
+                        button("rewind", "◀◀", false).on_click(cx.listener(|this, _, _, cx| {
+                            this.timeline
+                                .update(cx, |timeline, cx| timeline.go_to_previous_bar(cx));
+                        })),
+                    )
+                    .child(button("forward", "▶▶", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.timeline
+                                .update(cx, |timeline, cx| timeline.go_to_next_bar(cx));
+                        },
+                    )))
+            })
             .child(
                 button("stop", "■", false)
                     .on_click(cx.listener(|this, _, _, cx| this.press_stop(cx))),

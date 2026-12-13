@@ -238,6 +238,7 @@ enum Action<'a> {
     Idle,
     Save(&'a str, &'a str),
     Choose(&'a str),
+    Size(Position),
     Quit,
 }
 
@@ -365,6 +366,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
                 Action::Mouse(verb, from, mods)
             }
         }
+        "size" => Action::Size(pair(word(&mut line)?)?),
         "wait" => Action::Wait(seconds(word(&mut line)?)?),
         "wait-for" | "wait-gone" => {
             let text = quoted(&mut line)?;
@@ -599,6 +601,13 @@ impl Driver {
             Action::Type(text) => {
                 self.frame(cx)?;
                 self.update(cx, |w, cx| type_text(w, cx, text))??;
+            }
+            Action::Size(size) => {
+                self.update(cx, |w, cx| {
+                    w.resize(gpui::size(size.x, size.y));
+                    // Hidden windows do not notice by themselves.
+                    w.bounds_changed(cx);
+                })?;
             }
             Action::Choose(answer) => {
                 let answers = cx.update(|cx| cx.global::<Answers>().clone());

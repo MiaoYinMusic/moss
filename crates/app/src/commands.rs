@@ -335,21 +335,24 @@ pub fn from_plugin_window(press: &KeyPress) -> Option<&'static Command> {
 
 /// The commands that also work without an open project.
 pub fn listen(cx: &mut App) {
-    cx.on_action(|_: &New, cx| program::show_start(None, cx));
-    cx.on_action(|_: &Open, cx| program::perform(StartEvent::OpenPanel, cx));
-    cx.on_action(|action: &OpenRecent, cx| {
-        let path = action.path.clone();
-        program::perform(StartEvent::Open { path }, cx);
-    });
-    cx.on_action(|_: &CloseProject, cx| program::close_project(cx));
     cx.on_action(|_: &Settings, cx| crate::settings_window::open(cx));
     cx.on_action(|_: &Minimize, cx| {
         if let Some(window) = cx.active_window() {
-            // It may have been closed in this moment.
-            let _ = window.update(cx, |_, window, _| window.minimize_window());
+            cx.defer(move |cx| {
+                // It may have been closed in this moment.
+                let _ = window.update(cx, |_, window, _| window.minimize_window());
+            });
         }
     });
-    cx.on_action(|_: &Quit, cx| program::quit(cx));
+    // A key comes through its window, which cannot be closed before it is done.
+    cx.on_action(|_: &New, cx| cx.defer(|cx| program::show_start(None, cx)));
+    cx.on_action(|_: &Open, cx| cx.defer(|cx| program::perform(StartEvent::OpenPanel, cx)));
+    cx.on_action(|action: &OpenRecent, cx| {
+        let path = action.path.clone();
+        cx.defer(|cx| program::perform(StartEvent::Open { path }, cx));
+    });
+    cx.on_action(|_: &CloseProject, cx| cx.defer(program::close_project));
+    cx.on_action(|_: &Quit, cx| cx.defer(program::quit));
 }
 
 pub fn bind_keys(cx: &mut App) {

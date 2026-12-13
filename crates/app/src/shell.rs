@@ -11,7 +11,7 @@ use gpui::{
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_model::{SlotId, Ticks, TrackId, TrackKind};
-use moss_session::{Changed, Job, Meters};
+use moss_session::{Changed, Job, Meters, Session};
 
 use crate::bench::Bench;
 use crate::bounce_dialog::BounceDialog;
@@ -40,6 +40,8 @@ use crate::{panels, program, theme, ui};
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
 /// Meters are read every so many of these intervals, about 30 times a second.
 const METERS_EVERY: u64 = 3;
+/// Below the bars and the ruler.
+const BANNER_TOP: f32 = CONTROL_BAR_HEIGHT + 78.0;
 /// The state of the window is kept at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -555,10 +557,7 @@ impl Shell {
     /// Everything is on disk already. This makes a version to go back to.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            if w.change(cx, |session| session.save()).is_some() {
-                w.notices
-                    .tell("Saved this version. The history can go back to it.");
-            }
+            w.change(cx, Session::save);
         });
         self.people.saved();
     }
@@ -570,8 +569,6 @@ impl Shell {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Some(path)) => this.document.update(cx, |w, cx| {
                     if w.change(cx, |session| session.save_as(&path)).is_some() {
-                        let name = w.project().name().to_owned();
-                        w.notices.tell(format!("This window now shows “{name}”."));
                         program::remember(w.session(), cx);
                     }
                 }),
@@ -837,7 +834,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// Lies over the top of the tracks. Nothing moves for it.
+    /// Lies over the first track. Nothing moves for it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let notice = self.document.read(cx).notices.banner()?;
         let edge = match notice.is_problem {
@@ -871,7 +868,7 @@ impl Shell {
         Some(
             div()
                 .absolute()
-                .top(px(CONTROL_BAR_HEIGHT + 22.0))
+                .top(px(BANNER_TOP))
                 .left_0()
                 .right_0()
                 .px_4()

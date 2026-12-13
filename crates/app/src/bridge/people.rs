@@ -198,10 +198,10 @@ impl People {
                     status: String::new(),
                     online: false,
                 },
-                label: if saved {
-                    "Saved Project".into()
-                } else {
-                    entry.label
+                label: match entry.label.as_str() {
+                    _ if saved => "Saved Project".into(),
+                    "Introduce" => "Set Name and Color".into(),
+                    _ => entry.label,
                 },
                 time: UNIX_EPOCH + Duration::from_millis(entry.unix_ms),
                 undone: entry.is_undone,
@@ -419,7 +419,11 @@ mod tests {
                 .iter()
                 .any(|l| l.person.you && l.label == "Rename Track" && l.conflict)
         );
-        assert!(lines.iter().all(|l| l.label != "Introduce" || !l.conflict));
+        assert!(
+            lines
+                .iter()
+                .all(|l| l.label != "Set Name and Color" || !l.conflict)
+        );
         let error = bridge
             .history_event(&mut rig, &HistoryEvent::Undo { id: agents[0].id })
             .unwrap_err();
