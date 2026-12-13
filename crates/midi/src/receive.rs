@@ -3,8 +3,8 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::{Arc, OnceLock};
 
 use objc2_core_foundation::CFString;
 use objc2_core_midi::*;
@@ -22,10 +22,27 @@ fn now() -> u64 {
     unsafe { libc::mach_absolute_time() }.max(1)
 }
 
+/// A tenth of a second, in units of [`now`].
+#[expect(
+    deprecated,
+    reason = "libc exposes this clock without another dependency"
+)]
+fn tenth_of_a_second() -> u64 {
+    static TICKS: OnceLock<u64> = OnceLock::new();
+    *TICKS.get_or_init(|| {
+        let mut base = libc::mach_timebase_info { numer: 1, denom: 1 };
+        // SAFETY: `base` is valid for writes.
+        unsafe { libc::mach_timebase_info(&mut base) };
+        100_000_000 * u64::from(base.denom) / u64::from(base.numer.max(1))
+    })
+}
+
 struct Channel {
     // Overlapping notes of the same pitch each need a matching release.
     held: [AtomicU32; 128],
     sustain: AtomicBool,
+    sostenuto: AtomicBool,
+    bent: AtomicBool,
 }
 
 impl Channel {
@@ -42,8 +59,17 @@ impl Channel {
                 value,
             } => self.sustain.store(value >= 64, Relaxed),
             Message::Control {
+                controller: 66,
+                value,
+            } => self.sostenuto.store(value >= 64, Relaxed),
+            Message::PitchBend(value) => self.bent.store(value != 0, Relaxed),
+            Message::Control {
                 controller: 121, ..
-            } => self.sustain.store(false, Relaxed),
+            } => {
+                self.sustain.store(false, Relaxed);
+                self.sostenuto.store(false, Relaxed);
+                self.bent.store(false, Relaxed);
+            }
             Message::Control {
                 controller: 120 | 123..=127,
                 ..
@@ -76,6 +102,8 @@ impl Receiver {
             channels: std::array::from_fn(|_| Channel {
                 held: [const { AtomicU32::new(0) }; 128],
                 sustain: AtomicBool::new(false),
+                sostenuto: AtomicBool::new(false),
+                bent: AtomicBool::new(false),
             }),
             in_flight: AtomicUsize::new(0),
         }
@@ -86,8 +114,14 @@ impl Receiver {
             return;
         }
         let arrival = now();
-        self.activity.store(arrival, Relaxed);
-        let host_time = if timestamp == 0 { arrival } else { timestamp };
+        // Sequencers and Bluetooth keyboards send a little ahead of time, and
+        // mean it. Anything later than that is a broken time stamp.
+        let host_time = match timestamp {
+            0 => arrival,
+            ahead if ahead > arrival + tenth_of_a_second() => arrival,
+            time => time,
+        };
+        self.activity.fetch_max(host_time, Relaxed);
         for (channel, message) in messages(words) {
             self.channels[channel as usize].track(message);
             (self.callback)(MidiEvent {
@@ -106,7 +140,8 @@ impl Receiver {
         while self.in_flight.load(Acquire) != CLOSED {
             std::thread::yield_now();
         }
-        let host_time = now();
+        // After the last note, even if that was sent ahead of time.
+        let host_time = now().max(self.activity.load(Relaxed));
         for (index, state) in self.channels.iter().enumerate() {
             let send = |message| {
                 (self.callback)(MidiEvent {
@@ -125,6 +160,15 @@ impl Receiver {
                         velocity: 0,
                     });
                 }
+            }
+            if state.sostenuto.load(Relaxed) {
+                send(Message::Control {
+                    controller: 66,
+                    value: 0,
+                });
+            }
+            if state.bent.load(Relaxed) {
+                send(Message::PitchBend(0));
             }
             if pedal_off {
                 send(Message::Control {
@@ -366,5 +410,111 @@ mod tests {
                 (15, pedal)
             ]
         );
+    }
+
+    fn capture() -> (Receiver, mpsc::Receiver<MidiEvent>) {
+        let (send, events) = mpsc::channel();
+        (
+            Receiver::new(7, Arc::new(move |e| send.send(e).unwrap()), Arc::default()),
+            events,
+        )
+    }
+
+    #[test]
+    fn a_bad_future_timestamp_cannot_put_a_key_after_its_release() {
+        let (receiver, events) = capture();
+        receiver.packet(u64::MAX, &[0x2090_3c40]);
+        receiver.release();
+        let note = events.try_recv().unwrap();
+        let release = events.try_recv().unwrap();
+        assert!(note.host_time > 0 && note.host_time <= release.host_time);
+        assert_eq!(note.host_time, receiver.activity.load(Relaxed));
+    }
+
+    #[test]
+    fn a_note_sent_a_little_early_keeps_its_time() {
+        let (receiver, events) = capture();
+        let soon = now() + tenth_of_a_second() / 2;
+        receiver.packet(soon, &[0x2090_3c40]);
+        receiver.release();
+        assert_eq!(events.try_recv().unwrap().host_time, soon);
+        assert!(events.try_recv().unwrap().host_time >= soon);
+    }
+
+    #[test]
+    fn removing_a_bent_keyboard_returns_the_instrument_to_pitch() {
+        let (receiver, events) = capture();
+        receiver.packet(
+            17,
+            &[
+                0x20e5_7f7f,
+                0x20e6_0000,
+                0x20e6_0040,
+                0x20e7_0000,
+                0x20b7_7900,
+            ],
+        );
+        assert_eq!(events.try_iter().count(), 5);
+        receiver.release();
+        let resets: Vec<_> = events.try_iter().map(|e| (e.channel, e.message)).collect();
+        assert_eq!(resets, [(5, Message::PitchBend(0))]);
+    }
+
+    #[test]
+    fn held_sostenuto_cannot_outlive_the_keyboard() {
+        let (receiver, events) = capture();
+        receiver.packet(
+            17,
+            &[
+                0x2090_3c40,
+                0x20b0_427f,
+                0x2080_3c00,
+                0x20b1_427f,
+                0x20b1_4200,
+            ],
+        );
+        assert_eq!(events.try_iter().count(), 5);
+        receiver.release();
+        let resets: Vec<_> = events.try_iter().map(|e| (e.channel, e.message)).collect();
+        assert_eq!(
+            resets,
+            [(
+                0,
+                Message::Control {
+                    controller: 66,
+                    value: 0
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn interleaved_system_packets_do_not_change_the_note_stream() {
+        let (receiver, events) = capture();
+        let mut seed = 0x0357d135u32;
+        for _ in 0..256 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let key = (seed >> 25) as u8;
+            let k = u32::from(key) << 8;
+            receiver.packet(
+                1,
+                &[
+                    0x2093_0040 | k,
+                    0x10f8_0000,
+                    0x3006_0102,
+                    0x2093_4040,
+                    0x10fe_0000,
+                    0x2093_0000 | k,
+                ],
+            );
+            for message in [
+                Message::NoteOn { key, velocity: 64 },
+                Message::NoteOff { key, velocity: 0 },
+            ] {
+                assert_eq!(events.try_recv().unwrap().message, message);
+            }
+        }
+        receiver.release();
+        assert!(events.try_recv().is_err());
     }
 }

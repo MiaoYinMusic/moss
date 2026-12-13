@@ -183,6 +183,22 @@ fn virtual_keyboard() {
     let note = next();
     assert_ne!(note.host_time, 0);
     assert_eq!(note.channel, 15);
+    let renamed = format!("{}renamed", prefix());
+    // SAFETY: this virtual source belongs to the test and is still live.
+    unsafe {
+        assert_eq!(
+            MIDIObjectSetStringProperty(
+                keyboard.0,
+                kMIDIPropertyName,
+                &CFString::from_str(&renamed)
+            ),
+            0
+        );
+    }
+    wait_for(&input, &changes, |infos| {
+        infos.iter().any(|i| i.id == id && i.name == renamed)
+    });
+    assert!(events.try_recv().is_err());
     input.set_disabled(&[id]);
     assert!(!input.inputs()[0].enabled);
     assert_released(&events, id, 15);

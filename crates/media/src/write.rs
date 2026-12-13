@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 use crate::{MediaError, Peaks, Pending, check_rate};
 
@@ -28,6 +29,7 @@ fn float_bytes(samples: &[f32]) -> &[u8] {
 /// Every append goes directly to the OS, so call it at least every 250 ms.
 pub struct Recorder {
     file: File,
+    path: PathBuf,
     channels: usize,
     data_size: i64,
     peaks: Peaks,
@@ -45,7 +47,8 @@ impl Recorder {
                 "Choose a valid channel count for recording.",
             ));
         }
-        let mut file = File::create_new(path)?;
+        let path = std::path::absolute(path)?;
+        let mut file = File::create_new(&path)?;
         file.write_all(b"caff\0\x01\0\0desc")?;
         file.write_all(&32_i64.to_be_bytes())?;
         file.write_all(&sample_rate.to_be_bytes())?;
@@ -60,10 +63,33 @@ impl Recorder {
         file.write_all(&0_u32.to_be_bytes())?; // edit count is part of the data chunk
         Ok(Self {
             file,
+            path,
             channels,
             data_size: 4,
             peaks: Peaks::new(),
         })
+    }
+
+    // An open file can still accept writes after its folder has gone away.
+    // A short write also leaves the length out of step with the preview.
+    fn check_take(&self) -> Result<(), MediaError> {
+        let open = self.file.metadata()?;
+        let saved = self.path.metadata().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                MediaError::Invalid("The recording file disappeared. Check the project folder before recording again.")
+            } else {
+                MediaError::Io(e)
+            }
+        })?;
+        if open.dev() != saved.dev()
+            || open.ino() != saved.ino()
+            || open.len() != 64 + self.data_size as u64
+        {
+            return Err(MediaError::Invalid(
+                "The recording file changed. Recover the unfinished take before recording again.",
+            ));
+        }
+        Ok(())
     }
 
     /// Interleaved frames. Stop recording on a disk error and recover the
@@ -77,6 +103,7 @@ impl Recorder {
             .ok_or(MediaError::Invalid(
                 "Recording too large. Start another take.",
             ))?;
+        self.check_take()?;
         self.file.write_all(bytes)?;
         self.file.flush()?;
         self.data_size = size;
@@ -88,6 +115,7 @@ impl Recorder {
     }
 
     pub fn finish(mut self) -> Result<Peaks, MediaError> {
+        self.check_take()?;
         self.file.seek(SeekFrom::Start(56))?;
         self.file.write_all(&self.data_size.to_be_bytes())?;
         self.file.sync_all()?;
