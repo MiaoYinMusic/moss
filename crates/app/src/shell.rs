@@ -25,7 +25,7 @@ use crate::plugin_panel::PluginPanel;
 use crate::rack::Rack;
 use crate::text_field::TextFieldEvent;
 use crate::timeline::{EditSignature, Timeline};
-use crate::{theme, ui};
+use crate::{plan, theme, ui};
 
 /// How often the engine and the plugin processes are looked after.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
@@ -77,7 +77,8 @@ impl Shell {
     ) -> Self {
         cx.observe(&document, |this, document, cx| {
             let project = document.read(cx).project();
-            this.rack.engine(|engine| engine.set_project(project));
+            let plan = plan::of_project(project);
+            this.rack.engine(|engine| engine.set_plan(plan));
             cx.notify();
         })
         .detach();

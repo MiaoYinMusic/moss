@@ -1,0 +1,706 @@
+//! Recording audio, and finding out what was heard meanwhile.
+//!
+//! The callback only copies samples into a ring. Whoever has the [`Take`] reads
+//! them there and writes the file. Because the callback knows when each sample was
+//! at the microphone, and the [`Playhead`] knows what was heard at that time, the
+//! recording can be put exactly where the musician played.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::*};
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, StreamTrait};
+use cpal::{BufferSize, ErrorKind, InputCallbackInfo, Stream};
+use rtrb::chunks::ChunkError;
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::clock::{nanos_from_host, now_nanos};
+use crate::devices::{EngineError, allowed_buffer, find, id_of, name_of};
+use crate::latency::{self, Direction};
+use crate::playhead::{Anchor, Playhead, Run};
+use crate::realtime::AudioThreadGuard;
+use crate::track::PeakMeter;
+
+/// How long the writer of a file may be held up.
+const RING_SECONDS: f64 = 10.0;
+/// Takes of one input at the same time.
+const MAX_TAKES: usize = 8;
+/// Jumps of the transport that can wait for the reader.
+const MAX_SEGMENTS: usize = 1024;
+/// Jumps of the transport within one callback that are told apart.
+const MAX_RUNS: usize = 16;
+/// The device has left something out if a buffer comes later than this.
+const GAP: u64 = 5_000_000;
+/// Silence that is written at once to make up for a gap.
+const MOST_SILENCE: usize = 1 << 14;
+/// Shorter recordings are no good for measuring the rate.
+const SHORTEST_MEASUREMENT: u64 = 10_000_000_000;
+/// How long to wait for the last samples of a take.
+const STOP_TIMEOUT: u64 = 1_000_000_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct InputInfo {
+    pub device: String,
+    pub id: String,
+    /// The rate of the recorded samples: that of the device.
+    pub sample_rate: f64,
+    /// 1 or 2.
+    pub channels: u16,
+    /// From the microphone to the computer, as the device reports it. It is taken
+    /// into account.
+    pub latency: Duration,
+}
+
+/// An open audio input. Nobody hears it, only its level is measured, until a
+/// [`Take`] is started. Dropping it closes the device and ends all takes.
+pub struct AudioInput {
+    stream: Option<Stream>,
+    to_callback: Producer<Recording>,
+    finished: Consumer<Recording>,
+    shared: Arc<Shared>,
+    info: InputInfo,
+}
+
+struct Shared {
+    playhead: Arc<Playhead>,
+    level: PeakMeter,
+    failed: AtomicBool,
+    closed: AtomicBool,
+    /// What the user has measured, in nanoseconds.
+    correction: AtomicI64,
+    /// Until when the test has played sound into an input without a device.
+    offline_until: Option<AtomicU64>,
+}
+
+impl Shared {
+    fn now(&self) -> u64 {
+        match &self.offline_until {
+            Some(until) => until.load(Relaxed),
+            None => now_nanos(),
+        }
+    }
+}
+
+impl AudioInput {
+    pub fn info(&self) -> &InputInfo {
+        &self.info
+    }
+
+    /// `false` once the device has been unplugged or has failed. Then open an input
+    /// again.
+    pub fn is_connected(&self) -> bool {
+        !self.shared.failed.load(Relaxed)
+    }
+
+    /// The highest level since the last call, of the left and the right channel.
+    /// They are the same for a mono input.
+    pub fn take_level(&self) -> [f32; 2] {
+        self.shared.level.take()
+    }
+
+    /// Moves recordings to an earlier position, by as much as they are still late
+    /// when a loop of cable from the output to the input is recorded. Negative if
+    /// they are early. Zero at first. Devices do not always tell their latency.
+    pub fn set_correction(&mut self, seconds: f64) {
+        let nanos = (seconds * 1e9) as i64;
+        self.shared.correction.store(nanos, Relaxed);
+    }
+
+    /// Starts to record with the next buffer. Start it before the transport, and
+    /// find out from [`Take::segments`] what belongs to the music.
+    ///
+    /// Up to 8 takes can run at the same time, for example to begin a new one
+    /// before the last one ends. A further one ends at once.
+    pub fn start_take(&mut self) -> Take {
+        while self.finished.pop().is_ok() {}
+        let channels = usize::from(self.info.channels);
+        let frames = (RING_SECONDS * self.info.sample_rate) as usize;
+        let (samples_in, samples) = RingBuffer::new(frames * channels);
+        let (segments_in, new_segments) = RingBuffer::new(MAX_SEGMENTS);
+        let state = Arc::new(TakeState::default());
+        let recording = Recording {
+            samples: samples_in,
+            segments: segments_in,
+            state: state.clone(),
+            channels,
+            frames: 0,
+            owed: 0,
+            started_at: 0,
+            due_at: None,
+            run: None,
+        };
+        if self.to_callback.push(recording).is_err() {
+            state.is_done.store(true, Release);
+        }
+        Take {
+            samples,
+            new_segments,
+            segments: Vec::new(),
+            channels: self.info.channels,
+            sample_rate: self.info.sample_rate,
+            handle: TakeHandle {
+                state,
+                input: self.shared.clone(),
+            },
+        }
+    }
+}
+
+impl Drop for AudioInput {
+    fn drop(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            // As with the output: this returns once the callback has ended.
+            let _ = stream.pause();
+        }
+        self.shared.closed.store(true, Release);
+    }
+}
+
+/// A recording. It belongs to the thread that writes the file.
+pub struct Take {
+    samples: Consumer<f32>,
+    new_segments: Consumer<Segment>,
+    segments: Vec<Segment>,
+    channels: u16,
+    sample_rate: f64,
+    handle: TakeHandle,
+}
+
+/// Stops a [`Take`] that another thread has.
+#[derive(Clone)]
+pub struct TakeHandle {
+    state: Arc<TakeState>,
+    input: Arc<Shared>,
+}
+
+struct TakeState {
+    /// The last sample to record is the one at this time.
+    stop_at: AtomicU64,
+    is_done: AtomicBool,
+    frames: AtomicU64,
+    lost: AtomicU64,
+    /// The bits of an `f64`, or zero while it is not known.
+    rate: AtomicU64,
+}
+
+impl Default for TakeState {
+    fn default() -> Self {
+        Self {
+            stop_at: AtomicU64::new(u64::MAX),
+            is_done: AtomicBool::new(false),
+            frames: AtomicU64::new(0),
+            lost: AtomicU64::new(0),
+            rate: AtomicU64::new(0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakeStatus {
+    Recording,
+    /// It was stopped, or its [`AudioInput`] was dropped.
+    Stopped,
+    /// The device was unplugged or has failed. What was recorded until then is
+    /// there.
+    Disconnected,
+}
+
+/// A part of a [`Take`] during which the music went on without a jump, or stood
+/// still. The next one begins where it ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Segment {
+    /// Its first frame, counted from the start of the take.
+    pub frame: u64,
+    /// The musical position that was heard when that frame was recorded. Below zero
+    /// during a count-in before the first bar. The jump of a cycle falls between two
+    /// frames, so this can be a fraction of a frame before its start.
+    pub tick: f64,
+    /// Zero while playback stood still.
+    pub ticks_per_frame: f64,
+    /// See [`Heard::pass`](crate::Heard::pass).
+    pub pass: u32,
+}
+
+impl Segment {
+    pub fn tick_at(&self, frame: u64) -> f64 {
+        self.tick + (frame as f64 - self.frame as f64) * self.ticks_per_frame
+    }
+
+    /// The frame, with a fraction, at which `tick` was heard, as if the segment had
+    /// no end. `None` while playback stood still.
+    pub fn frame_at(&self, tick: f64) -> Option<f64> {
+        (self.ticks_per_frame > 0.0)
+            .then(|| self.frame as f64 + (tick - self.tick) / self.ticks_per_frame)
+    }
+}
+
+impl TakeHandle {
+    /// Ends the take with what is at the microphone now. That still needs a moment
+    /// to arrive, so go on reading until [`status`](Self::status) has changed.
+    pub fn stop(&self) {
+        self.state.stop_at.fetch_min(self.input.now(), Relaxed);
+    }
+
+    pub fn status(&self) -> TakeStatus {
+        if self.state.is_done.load(Acquire) {
+            return TakeStatus::Stopped;
+        }
+        if self.input.failed.load(Acquire) {
+            return TakeStatus::Disconnected;
+        }
+        let stop_at = self.state.stop_at.load(Relaxed);
+        let overdue = self.input.now() > stop_at.saturating_add(STOP_TIMEOUT);
+        match overdue || self.input.closed.load(Acquire) {
+            true => TakeStatus::Stopped,
+            false => TakeStatus::Recording,
+        }
+    }
+
+    /// The length so far, in frames.
+    pub fn frames(&self) -> u64 {
+        self.state.frames.load(Relaxed)
+    }
+
+    /// Frames that could not be recorded, because the computer was too busy or the
+    /// file was not written fast enough. There is silence in their place.
+    pub fn lost_frames(&self) -> u64 {
+        self.state.lost.load(Relaxed)
+    }
+}
+
+impl Take {
+    pub fn handle(&self) -> TakeHandle {
+        self.handle.clone()
+    }
+
+    /// 1 or 2 samples per frame.
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    /// The rate that the device claims to have. It can differ from that of the
+    /// engine. Then convert the recording, or say it in the file.
+    pub fn sample_rate(&self) -> f64 {
+        self.sample_rate
+    }
+
+    /// The rate by the clock of the computer, some parts in a million off. `None`
+    /// for takes that are shorter than 10 seconds.
+    pub fn measured_rate(&self) -> Option<f64> {
+        let rate = f64::from_bits(self.handle.state.rate.load(Relaxed));
+        (rate > 0.0).then_some(rate)
+    }
+
+    /// Copies new samples, interleaved, to the start of `samples`, and returns how
+    /// many. Always whole frames. Never waits: call it some 10 times a second with
+    /// room for a second, and at least once in 10 seconds.
+    ///
+    /// The take is complete when this returns 0 after the status has changed:
+    ///
+    /// ```ignore
+    /// loop {
+    ///     let is_over = take.handle().status() != TakeStatus::Recording;
+    ///     match take.read(&mut buffer) {
+    ///         0 if is_over => break,
+    ///         0 => std::thread::sleep(Duration::from_millis(50)),
+    ///         n => write(&buffer[..n])?,
+    ///     }
+    /// }
+    /// ```
+    pub fn read(&mut self, samples: &mut [f32]) -> usize {
+        let count = samples.len().min(self.samples.slots());
+        let count = count - count % usize::from(self.channels);
+        let Ok(chunk) = self.samples.read_chunk(count) else {
+            // It asked for no more than there is.
+            return 0;
+        };
+        let (first, second) = chunk.as_slices();
+        samples[..first.len()].copy_from_slice(first);
+        samples[first.len()..count].copy_from_slice(second);
+        chunk.commit_all();
+        count
+    }
+
+    /// What was heard during the take, in order of time, as far as it is known now.
+    /// A count-in and the music after it are one segment, and each pass of the cycle
+    /// is one.
+    ///
+    /// Everything is taken into account already: the latencies of the output, of the
+    /// plugins and of the input.
+    pub fn segments(&mut self) -> &[Segment] {
+        while let Ok(segment) = self.new_segments.pop() {
+            if self
+                .segments
+                .last()
+                .is_some_and(|last| last.frame == segment.frame)
+            {
+                self.segments.pop();
+            }
+            self.segments.push(segment);
+        }
+        &self.segments
+    }
+}
+
+/// The callback's side of a take.
+struct Recording {
+    samples: Producer<f32>,
+    segments: Producer<Segment>,
+    state: Arc<TakeState>,
+    channels: usize,
+    /// The length so far.
+    frames: u64,
+    /// Frames of silence that are still to be written.
+    owed: u64,
+    started_at: u64,
+    /// When the next buffer should begin.
+    due_at: Option<u64>,
+    /// The run of the transport that the last segment is about.
+    run: Option<u64>,
+}
+
+impl Recording {
+    /// Records a buffer whose first frame was at the microphone at `at`. Returns
+    /// whether the take goes on.
+    fn record(&mut self, buffer: &Buffer, at: u64, rate: f64, playhead: &Playhead) -> bool {
+        match self.due_at {
+            None => self.started_at = at,
+            Some(due) if at > due + GAP => {
+                self.lose(((at - due) as f64 * 1e-9 * rate).round() as u64);
+            }
+            Some(_) => {}
+        }
+        let frames = buffer.frames();
+        self.find_segments(at, frames, rate, playhead);
+
+        self.pay();
+        let length = frames * self.channels;
+        match self.samples.write_chunk_uninit(length) {
+            Ok(chunk) if self.owed == 0 => {
+                chunk.fill_from_iter(buffer.samples(self.channels));
+                self.frames += frames as u64;
+            }
+            Ok(_) | Err(ChunkError::TooFewSlots(_)) => self.lose(frames as u64),
+        }
+
+        let end = at + (frames as f64 / rate * 1e9) as u64;
+        self.due_at = Some(end);
+        self.state.frames.store(self.frames, Relaxed);
+        let elapsed = end.saturating_sub(self.started_at);
+        if elapsed > SHORTEST_MEASUREMENT {
+            let measured = self.frames as f64 / (elapsed as f64 * 1e-9);
+            self.state.rate.store(measured.to_bits(), Relaxed);
+        }
+        end < self.state.stop_at.load(Relaxed)
+    }
+
+    /// Goes on as if `frames` frames of silence had been recorded.
+    fn lose(&mut self, frames: u64) {
+        self.owed += frames;
+        self.frames += frames;
+        self.state.lost.fetch_add(frames, Relaxed);
+    }
+
+    /// Writes silence for lost frames as soon as there is room.
+    fn pay(&mut self) {
+        let room = self.samples.slots() / self.channels;
+        let frames = (self.owed).min(room.min(MOST_SILENCE) as u64) as usize;
+        if let Ok(chunk) = self.samples.write_chunk_uninit(frames * self.channels) {
+            chunk.fill_from_iter(std::iter::repeat(0.0));
+            self.owed -= frames as u64;
+        }
+    }
+
+    /// Writes down which positions were heard in the next `frames` frames.
+    ///
+    /// Within a segment, the sound cards are trusted to run equally fast.
+    fn find_segments(&mut self, at: u64, frames: usize, rate: f64, playhead: &Playhead) {
+        let nanos = (frames as f64 / rate * 1e9) as u64;
+        // From the end back to the run that was there before.
+        let mut found = [Run::default(); MAX_RUNS];
+        let mut count = 0;
+        let mut time = at + nanos.saturating_sub(1);
+        while count < MAX_RUNS
+            && let Some(Anchor {
+                host_nanos, run, ..
+            }) = playhead.anchor_at(time)
+            && Some(run.number) != self.run
+        {
+            if count == 0 || found[count - 1].number != run.number {
+                found[count] = run;
+                count += 1;
+            }
+            let start = run.nanos.min(host_nanos);
+            if start <= at {
+                break;
+            }
+            time = start - 1;
+        }
+        for run in found[..count].iter().rev() {
+            // The frame during which the run starts, as when playing.
+            let since = run.nanos as f64 - at as f64;
+            let frame = (since * 1e-9 * rate + 1e-3).floor().max(0.0);
+            if frame as usize >= frames {
+                // Found again with the next buffer.
+                break;
+            }
+            let into_run = frame / rate - since * 1e-9;
+            let now = playhead
+                .anchor_at(at)
+                .filter(|now| now.run.number == run.number);
+            let tick = match now {
+                // It has started long ago, and the clock of the sound card may have
+                // drifted away from that of the computer since.
+                Some(now) if since <= 0.0 => {
+                    let elapsed = (at - now.host_nanos) as f64 * 1e-9;
+                    now.ticks + elapsed * run.ticks_per_second
+                }
+                _ => run.tick + into_run * run.ticks_per_second,
+            };
+            let segment = Segment {
+                frame: self.frames + frame as u64,
+                tick,
+                ticks_per_frame: run.ticks_per_second / rate,
+                pass: run.pass,
+            };
+            // Without room, the reader has been away for a thousand jumps.
+            let _ = self.segments.push(segment);
+            self.run = Some(run.number);
+        }
+    }
+}
+
+/// What the device delivers with one callback.
+struct Buffer<'a> {
+    /// Interleaved, with `channels` samples per frame.
+    samples: &'a [f32],
+    channels: usize,
+    /// The channels to record. The same twice for mono.
+    chosen: [usize; 2],
+}
+
+impl Buffer<'_> {
+    fn frames(&self) -> usize {
+        self.samples.len() / self.channels
+    }
+
+    /// The chosen channels, interleaved.
+    fn samples(&self, channels: usize) -> impl Iterator<Item = f32> {
+        (self.samples.chunks_exact(self.channels)).flat_map(move |frame| {
+            self.chosen[..channels]
+                .iter()
+                .map(|channel| frame[*channel])
+        })
+    }
+
+    fn peaks(&self) -> [f32; 2] {
+        let mut peaks = [0.0f32; 2];
+        for frame in self.samples.chunks_exact(self.channels) {
+            for (peak, channel) in peaks.iter_mut().zip(self.chosen) {
+                *peak = peak.max(frame[channel].abs());
+            }
+        }
+        peaks
+    }
+}
+
+/// What the callback owns.
+struct Capture {
+    inbox: Consumer<Recording>,
+    finished: Producer<Recording>,
+    /// The capacity never changes.
+    recordings: Vec<Recording>,
+    shared: Arc<Shared>,
+    sample_rate: f64,
+    /// From the microphone to the timestamp, in nanoseconds.
+    latency: u64,
+}
+
+impl Capture {
+    /// The audio callback. `captured_at` is when the first frame came out of the
+    /// hardware.
+    fn receive(&mut self, buffer: &Buffer, captured_at: u64) {
+        while self.recordings.len() < MAX_TAKES
+            && let Ok(recording) = self.inbox.pop()
+        {
+            self.recordings.push(recording);
+        }
+        self.shared.level.raise(buffer.peaks());
+        if self.shared.failed.load(Relaxed) {
+            // The takes are over, as their status says.
+            return;
+        }
+        let correction = self.shared.correction.load(Relaxed);
+        let at = captured_at.saturating_sub(self.latency);
+        let at = at.saturating_add_signed(-correction);
+        let mut i = 0;
+        while i < self.recordings.len() {
+            let recording = &mut self.recordings[i];
+            if recording.record(buffer, at, self.sample_rate, &self.shared.playhead) {
+                i += 1;
+                continue;
+            }
+            let recording = self.recordings.swap_remove(i);
+            recording.state.is_done.store(true, Release);
+            // There is room for all that can exist. If not, leaking is better than
+            // freeing memory here.
+            if let Err(rtrb::PushError::Full(recording)) = self.finished.push(recording) {
+                std::mem::forget(recording);
+            }
+        }
+    }
+}
+
+/// Connects the two sides of an input, which is yet to be opened.
+fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (AudioInput, Capture) {
+    let shared = Arc::new(Shared {
+        playhead,
+        level: PeakMeter::default(),
+        failed: AtomicBool::new(false),
+        closed: AtomicBool::new(false),
+        correction: AtomicI64::new(0),
+        offline_until: is_offline.then(AtomicU64::default),
+    });
+    let (to_callback, inbox) = RingBuffer::new(MAX_TAKES);
+    let (finished_in, finished) = RingBuffer::new(4 * MAX_TAKES);
+    let capture = Capture {
+        inbox,
+        finished: finished_in,
+        recordings: Vec::with_capacity(MAX_TAKES),
+        shared: shared.clone(),
+        sample_rate: info.sample_rate,
+        latency: info.latency.as_nanos() as u64,
+    };
+    let input = AudioInput {
+        stream: None,
+        to_callback,
+        finished,
+        shared,
+        info,
+    };
+    (input, capture)
+}
+
+/// `buffer_frames` should be that of the output. If both are the same device, it has
+/// only one buffer size in this process, and the last one to ask for it wins. It has
+/// no influence on where a recording is put.
+pub(crate) fn open(
+    id: Option<&str>,
+    first_channel: u16,
+    stereo: bool,
+    buffer_frames: u32,
+    playhead: Arc<Playhead>,
+) -> Result<AudioInput, EngineError> {
+    let device = find(id, Direction::Input)?;
+    // The device's own rate, as for the output.
+    let supported = device.default_input_config()?;
+    let mut config = supported.config();
+    config.buffer_size = BufferSize::Fixed(allowed_buffer(buffer_frames, *supported.buffer_size()));
+    let chosen = chosen_channels(first_channel, stereo, config.channels)?;
+    let channels = usize::from(config.channels);
+    let sample_rate = f64::from(config.sample_rate);
+
+    let info = InputInfo {
+        device: name_of(&device).unwrap_or_else(|| "Unknown input".to_owned()),
+        id: id_of(&device).unwrap_or_default(),
+        sample_rate,
+        channels: if stereo { 2 } else { 1 },
+        latency: latency::of_device(id, Direction::Input)
+            .map_or(Duration::ZERO, |device| device.beyond_timestamp),
+    };
+    let (mut input, mut capture) = connect(info, playhead, false);
+    let on_error = input.shared.clone();
+    let stream = device.build_input_stream::<f32, _, _>(
+        config,
+        move |samples: &[f32], info: &InputCallbackInfo| {
+            let _guard = AudioThreadGuard::enter();
+            let buffer = Buffer {
+                samples,
+                channels,
+                chosen,
+            };
+            // cpal's `callback` is the time of the first frame. Whatever it is, all
+            // of the buffer was captured before now.
+            let captured_at = info.timestamp().callback.as_nanos() as u64;
+            let length = (buffer.frames() as f64 / sample_rate * 1e9) as u64;
+            let latest = now_nanos().saturating_sub(length);
+            capture.receive(&buffer, captured_at.min(latest));
+        },
+        // Can come from the audio thread, see the output.
+        move |error: cpal::Error| match error.kind() {
+            // The gap shows in the timestamps.
+            ErrorKind::Xrun => {}
+            _ => on_error.failed.store(true, Release),
+        },
+        None,
+    )?;
+    stream.play()?;
+    input.stream = Some(stream);
+    Ok(input)
+}
+
+/// The channels to record, counted from 0.
+fn chosen_channels(first: u16, stereo: bool, available: u16) -> Result<[usize; 2], EngineError> {
+    let last = first.saturating_add(stereo.into());
+    if last >= available {
+        return Err(EngineError::NoSuchChannel {
+            channels: available,
+        });
+    }
+    Ok([first.into(), last.into()])
+}
+
+/// Plays sound into an input without a device, see
+/// [`Engine::open_offline_input`](crate::Engine::open_offline_input).
+pub struct OfflineInput {
+    capture: Capture,
+    channels: usize,
+}
+
+impl OfflineInput {
+    /// Delivers a buffer, interleaved, whose first frame came out of the hardware at
+    /// `host_time`. It was at the microphone earlier, by the latency of the input.
+    pub fn feed(&mut self, samples: &[f32], host_time: u64) {
+        let buffer = Buffer {
+            samples,
+            channels: self.channels,
+            chosen: [0, self.channels - 1],
+        };
+        let captured_at = nanos_from_host(host_time);
+        let length = buffer.frames() as f64 / self.capture.sample_rate * 1e9;
+        {
+            let _guard = AudioThreadGuard::enter();
+            self.capture.receive(&buffer, captured_at);
+        }
+        if let Some(until) = &self.capture.shared.offline_until {
+            until.store(captured_at + length as u64, Relaxed);
+        }
+    }
+
+    /// What happens when the device is unplugged.
+    pub fn disconnect(&mut self) {
+        self.capture.shared.failed.store(true, Release);
+    }
+}
+
+pub(crate) fn open_offline(
+    sample_rate: f64,
+    stereo: bool,
+    latency: Duration,
+    playhead: Arc<Playhead>,
+) -> (AudioInput, OfflineInput) {
+    let channels = if stereo { 2 } else { 1 };
+    let info = InputInfo {
+        device: "Offline".to_owned(),
+        id: String::new(),
+        sample_rate,
+        channels,
+        latency,
+    };
+    let (input, capture) = connect(info, playhead, true);
+    let channels = channels.into();
+    (input, OfflineInput { capture, channels })
+}
+
+#[cfg(test)]
+mod tests;

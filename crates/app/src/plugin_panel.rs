@@ -12,13 +12,12 @@ use gpui::{
     AsyncApp, BackgroundExecutor, ClickEvent, Context, Entity, Render, SharedString, Task,
     WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
-use moss_engine::Slot;
 use moss_host::{
     AudioConfig, Health, PluginError, PluginInfo, PluginKind, PluginProcess, ScanError, scan_bundle,
 };
 
 use crate::catalog::{Catalog, Filter, Row, Target};
-use crate::rack::{LoadedPlugin, Rack, SLOTS};
+use crate::rack::{LoadedPlugin, Rack, SLOTS, Slot};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::{theme, ui};
 

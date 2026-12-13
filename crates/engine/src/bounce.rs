@@ -1,0 +1,436 @@
+//! Renders a part of the project as fast as possible, for a file.
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use moss_model::{MAX_TIME, Ticks};
+use rtrb::RingBuffer;
+
+use crate::live::{LiveQueue, LiveReader};
+use crate::plan::{Compiled, Plan, TrackKey};
+use crate::playhead::Playhead;
+use crate::processor::{AudioProcessor, MAX_BLOCK};
+use crate::realtime::AudioThreadGuard;
+use crate::renderer::{Message, Renderer, Timing};
+use crate::track::Track;
+
+/// How long a processor may take for a block before it counts as dead.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// -90 dB. What stays below it is silence.
+const SILENCE: f32 = 3.162e-5;
+/// How long it has to be silent, because an echo may follow.
+const SILENCE_SECONDS: f64 = 2.0;
+const LONGEST_TAIL_SECONDS: f64 = 30.0;
+/// The end of a tail that would go on for longer.
+const FADE_SECONDS: f64 = 0.5;
+
+/// What [`render_offline`] has made.
+pub struct Rendered {
+    /// Interleaved stereo. Not limited, so a loud mix exceeds 1.0.
+    pub samples: Vec<f32>,
+    pub sample_rate: f64,
+    /// The frame that belongs to the end of the range. After it, only what was
+    /// still sounding then can be heard.
+    pub tail_start: usize,
+    /// The caller decides where they are dropped, or uses them again.
+    pub processors: Vec<Box<dyn AudioProcessor>>,
+    /// The caller has stopped it, so `samples` is not complete.
+    pub is_cancelled: bool,
+}
+
+/// Renders `range` with the code that also plays it, on the calling thread. The
+/// first frame is the start of the range, whatever latency the processors have.
+///
+/// `processors` are those of the tracks, each with its slot as in
+/// [`Engine::set_processor`](crate::Engine::set_processor). They may take as long
+/// as they need. They must be new ones, created for `sample_rate`: those of the
+/// engine are in use there.
+///
+/// After the range, what still sounds is rendered until it is below -90 dB, for
+/// 30 seconds at most. `progress` is called now and then with the share that is
+/// done, and returns whether to go on.
+pub fn render_offline(
+    plan: &Plan,
+    processors: Vec<(TrackKey, usize, Box<dyn AudioProcessor>)>,
+    range: Range<Ticks>,
+    sample_rate: f64,
+    mut progress: impl FnMut(f32) -> bool,
+) -> Rendered {
+    let range = range.start.clamp(0, MAX_TIME)..range.end.clamp(0, MAX_TIME);
+    let plan = Compiled::new(plan.clone());
+    let keys: Vec<_> = plan.keys().collect();
+    let per_tick = plan.plan.bpm.samples_per_tick(sample_rate);
+    let length = (range.end - range.start).max(0) as f64 * per_tick;
+    let length = length.round() as usize;
+
+    // One for each, and three for the transport.
+    let messages = keys.len() + processors.len() + 3;
+    let (mut to_audio, inbox) = RingBuffer::new(messages);
+    let (garbage_in, mut garbage) = RingBuffer::new(messages);
+    let tracks = keys.into_iter().map(|key| {
+        let track = Track::new(key, sample_rate, Arc::default());
+        Message::AddTrack(track)
+    });
+    let inserts = (processors.into_iter())
+        .map(|(track, slot, processor)| Message::Insert(track, slot, Some(processor)));
+    let start = [Message::Seek(range.start), Message::Play];
+    for message in tracks.chain(inserts).chain(start) {
+        // There is room for all of them.
+        let _ = to_audio.push(message);
+    }
+    let live = LiveReader::new(Arc::new(LiveQueue::default()));
+    let mut job = Job {
+        renderer: Renderer::new(sample_rate, plan, inbox, garbage_in, live).without_limiter(),
+        playhead: Playhead::default(),
+        samples: Vec::with_capacity(2 * (length + sample_rate as usize)),
+        sample_rate,
+    };
+
+    // The first block tells the latency. The sound is that much later.
+    let mut is_cancelled = false;
+    let mut rendered = 0;
+    while rendered < length && !is_cancelled {
+        let frames = (length - rendered).min(MAX_BLOCK);
+        job.render(frames);
+        rendered += frames;
+        is_cancelled = !progress(rendered as f32 / length as f32);
+    }
+    let latency = job.renderer.latency();
+    let _ = to_audio.push(Message::Stop);
+    if !is_cancelled {
+        is_cancelled = !job.render_tail(latency + length, &mut progress);
+    }
+    job.samples.drain(..(2 * latency).min(job.samples.len()));
+
+    let mut retired = job.renderer.into_processors();
+    while let Ok(garbage) = garbage.pop() {
+        retired.extend(garbage.into_processors());
+    }
+    Rendered {
+        tail_start: length.min(job.samples.len() / 2),
+        samples: job.samples,
+        sample_rate,
+        processors: retired,
+        is_cancelled,
+    }
+}
+
+struct Job {
+    renderer: Renderer,
+    /// Nobody looks at it.
+    playhead: Playhead,
+    samples: Vec<f32>,
+    sample_rate: f64,
+}
+
+impl Job {
+    /// Appends up to [`MAX_BLOCK`] frames, and returns the last one that is not
+    /// silent.
+    fn render(&mut self, frames: usize) -> Option<usize> {
+        let start = self.samples.len();
+        self.samples.resize(start + 2 * frames, 0.0);
+        let now = (start as f64 / 2.0 / self.sample_rate * 1e9) as u64;
+        let timing = Timing {
+            now,
+            heard_at: now,
+            deadline: Instant::now() + PATIENCE,
+        };
+        let block = &mut self.samples[start..];
+        {
+            let _guard = AudioThreadGuard::enter();
+            self.renderer.render(block, 2, timing, &self.playhead);
+        }
+        let loud = block.iter().rposition(|sample| sample.abs() > SILENCE);
+        loud.map(|sample| (start + sample) / 2)
+    }
+
+    /// Renders up to frame `end` in any case, and then until it is silent. Returns
+    /// `false` if it was stopped.
+    fn render_tail(&mut self, end: usize, progress: &mut impl FnMut(f32) -> bool) -> bool {
+        let frames_of = |seconds: f64| (seconds * self.sample_rate) as usize;
+        let patience = frames_of(SILENCE_SECONDS);
+        let longest = end + frames_of(LONGEST_TAIL_SECONDS);
+        let fade = frames_of(FADE_SECONDS);
+        // The frame after the last loud one.
+        let mut audible = end;
+        while self.samples.len() / 2 < longest {
+            let frames = (longest - self.samples.len() / 2).min(MAX_BLOCK);
+            if let Some(loud) = self.render(frames) {
+                audible = audible.max(loud + 1);
+            }
+            if self.samples.len() / 2 >= audible + patience {
+                self.samples.truncate(2 * audible);
+                return true;
+            }
+            if !progress(1.0) {
+                return false;
+            }
+        }
+        let start = self.samples.len() - 2 * fade;
+        for (i, frame) in self.samples[start..]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let gain = 1.0 - (i + 1) as f32 / fade as f32;
+            frame.iter_mut().for_each(|sample| *sample *= gain);
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moss_model::TICKS_PER_QUARTER as BEAT;
+
+    use super::*;
+    use crate::plan::{PlanClip, PlanNote, PlanTrack};
+    use crate::processor::{NoteEvent, Transport};
+    use crate::test_synth::TestSynth;
+
+    const RATE: f64 = 48_000.0;
+
+    /// An echo after `delay` frames that comes back with `feedback`, and the
+    /// latency of as many frames.
+    struct Echo {
+        latency: usize,
+        feedback: f32,
+        line: Vec<f32>,
+        at: usize,
+    }
+
+    impl Echo {
+        fn boxed(latency: usize, delay: usize, feedback: f32) -> Box<dyn AudioProcessor> {
+            Box::new(Self {
+                latency,
+                feedback,
+                line: vec![0.0; latency + delay],
+                at: 0,
+            })
+        }
+    }
+
+    impl AudioProcessor for Echo {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            right: &mut [f32],
+        ) {
+            let length = self.line.len();
+            for (l, r) in left.iter_mut().zip(right) {
+                let direct = match self.latency {
+                    0 => *l,
+                    latency => self.line[(self.at + length - latency) % length],
+                };
+                let echo = self.line[self.at] * self.feedback;
+                self.line[self.at] = *l + echo;
+                self.at = (self.at + 1) % length;
+                (*l, *r) = (direct + echo, direct + echo);
+            }
+        }
+
+        fn latency(&self) -> u32 {
+            self.latency as u32
+        }
+    }
+
+    fn song() -> Plan {
+        let mut click = vec![0.0; 2_000];
+        (click[0], click[1]) = (1.0, 1.0);
+        let samples: Arc<[f32]> = click.into();
+        let clips = [BEAT, 2 * BEAT, 4 * BEAT].map(|start| PlanClip {
+            start,
+            end: start + BEAT,
+            samples: samples.clone(),
+            first_frame: 0,
+            gain: 1.0,
+            fade_in: 0,
+            fade_out: 0,
+        });
+        let tracks = vec![
+            PlanTrack {
+                key: 1,
+                clips: clips.into(),
+                ..PlanTrack::default()
+            },
+            PlanTrack {
+                key: 2,
+                is_instrument: true,
+                notes: PlanNote::sorted([PlanNote {
+                    start: 2 * BEAT,
+                    end: 9 * BEAT,
+                    key: 60,
+                    velocity: 1.0,
+                }]),
+                ..PlanTrack::default()
+            },
+        ];
+        Plan {
+            tracks,
+            ..Plan::default()
+        }
+    }
+
+    fn go_on(_: f32) -> bool {
+        true
+    }
+
+    /// Frames per beat of [`song`].
+    fn beat(rate: f64) -> f64 {
+        Plan::default().bpm.samples_per_tick(rate) * BEAT as f64
+    }
+
+    #[test]
+    fn the_file_starts_with_the_range_whatever_the_latency() {
+        for rate in [44_100.0, 48_000.0] {
+            for latency in [0, 777] {
+                let processors = vec![(1, 1, Echo::boxed(latency, 1, 0.0))];
+                let range = 2 * BEAT..4 * BEAT;
+                let rendered = render_offline(&song(), processors, range, rate, go_on);
+                let length = (2.0 * beat(rate)).round() as usize;
+                // The click on the first frame is there, and the one at the end
+                // of the range is not.
+                assert_eq!(rendered.samples[..2], [1.0, 1.0]);
+                assert!(rendered.samples[2..].iter().all(|sample| *sample == 0.0));
+                assert_eq!(rendered.samples.len(), 2 * length);
+                assert_eq!(rendered.tail_start, length);
+                assert_eq!(rendered.processors.len(), 1);
+                assert!(!rendered.is_cancelled);
+            }
+        }
+    }
+
+    #[test]
+    fn the_tail_lasts_until_it_is_silent() {
+        // Half as loud every second.
+        let processors = vec![(1, 1, Echo::boxed(100, 48_000, 0.5))];
+        let rendered = render_offline(&song(), processors, 2 * BEAT..3 * BEAT, RATE, go_on);
+        assert_eq!(rendered.tail_start, beat(RATE) as usize);
+        // The last echo above -90 dB is the 14th: 2^-14 is -84 dB.
+        assert_eq!(rendered.samples.len() / 2, 14 * 48_100 + 1);
+
+        // One that never ends is faded out.
+        let processors = vec![(1, 1, Echo::boxed(0, 1_000, 1.0))];
+        let rendered = render_offline(&song(), processors, 2 * BEAT..3 * BEAT, RATE, go_on);
+        let frames = rendered.samples.len() / 2;
+        assert_eq!(frames, rendered.tail_start + 30 * 48_000);
+        assert_eq!(rendered.samples[2 * 48_000], 1.0);
+        assert!(
+            rendered.samples[2 * frames - 2_000..]
+                .iter()
+                .all(|s| s.abs() < 0.05)
+        );
+    }
+
+    #[test]
+    fn it_sounds_like_the_live_engine_and_the_same_each_time() {
+        let render = || {
+            let processors: Vec<(_, _, Box<dyn AudioProcessor>)> = vec![
+                (2, 0, Box::new(TestSynth::new(RATE))),
+                (2, 1, Echo::boxed(0, 1_000, 0.3)),
+            ];
+            render_offline(&song(), processors, 0..4 * BEAT, RATE, go_on)
+        };
+        let rendered = render();
+        assert!(rendered.samples == render().samples);
+
+        let mut engine = crate::Engine::offline(song(), RATE);
+        engine.set_processor(2, 0, Some(Box::new(TestSynth::new(RATE))));
+        engine.set_processor(2, 1, Some(Echo::boxed(0, 1_000, 0.3)));
+        // Effects fade in when they are inserted.
+        engine.advance(Duration::from_millis(100));
+        engine.play();
+        let live = engine.advance(Duration::from_secs_f64(4.0 * beat(RATE) / RATE));
+        let end = 2 * rendered.tail_start;
+        let same = (rendered.samples[..end].iter().zip(&live)).all(|(a, b)| (a - b).abs() < 1e-6);
+        assert!(same);
+    }
+
+    #[test]
+    fn the_first_sample_has_its_full_level_also_above_full_scale() {
+        let mut plan = song();
+        plan.tracks[0].gain = 2.0;
+        struct Louder;
+        impl AudioProcessor for Louder {
+            fn process(
+                &mut self,
+                _: &Transport,
+                _: &[NoteEvent],
+                _: Instant,
+                left: &mut [f32],
+                _: &mut [f32],
+            ) {
+                left.iter_mut().for_each(|sample| *sample *= 1.5);
+            }
+        }
+        let processors: Vec<(_, _, Box<dyn AudioProcessor>)> = vec![(1, 1, Box::new(Louder))];
+        let rendered = render_offline(&plan, processors, 2 * BEAT..3 * BEAT, RATE, go_on);
+        assert_eq!(rendered.samples[..2], [3.0, 2.0]);
+    }
+
+    #[test]
+    fn a_processor_that_takes_its_time_is_waited_for() {
+        /// Is asked three times before it is done.
+        struct Slow(u32);
+        impl AudioProcessor for Slow {
+            fn process(
+                &mut self,
+                _: &Transport,
+                _: &[NoteEvent],
+                _: Instant,
+                _: &mut [f32],
+                _: &mut [f32],
+            ) {
+                unreachable!();
+            }
+            fn begin(
+                &mut self,
+                _: &Transport,
+                _: &[NoteEvent],
+                _: Instant,
+                _: &[f32],
+                _: &[f32],
+            ) -> bool {
+                self.0 = 0;
+                true
+            }
+            fn finish(&mut self, _: Instant, left: &mut [f32], _: &mut [f32]) -> bool {
+                self.0 += 1;
+                left.fill(0.5);
+                self.0 > 3
+            }
+        }
+        let processors: Vec<(_, _, Box<dyn AudioProcessor>)> = vec![(2, 0, Box::new(Slow(0)))];
+        let rendered = render_offline(&song(), processors, 0..BEAT, RATE, go_on);
+        let length = 2 * beat(RATE) as usize;
+        let left = rendered.samples[..length].iter().step_by(2);
+        assert!(left.eq(&vec![0.5; length / 2]));
+    }
+
+    #[test]
+    fn it_can_be_cancelled_and_returns_every_processor() {
+        let mut calls = 0;
+        let mut last = 0.0;
+        let processors: Vec<(_, _, Box<dyn AudioProcessor>)> = vec![
+            (2, 0, Box::new(TestSynth::new(RATE))),
+            (9, 0, Box::new(TestSynth::new(RATE))),
+            (2, 99, Box::new(TestSynth::new(RATE))),
+        ];
+        let rendered = render_offline(&song(), processors, 0..8 * BEAT, RATE, |done| {
+            calls += 1;
+            assert!(done > last);
+            last = done;
+            calls < 5
+        });
+        assert!(rendered.is_cancelled);
+        assert_eq!((calls, rendered.processors.len()), (5, 3));
+        let empty = render_offline(&song(), vec![], BEAT..BEAT, RATE, go_on);
+        assert!(empty.samples.is_empty());
+    }
+}

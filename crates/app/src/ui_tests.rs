@@ -19,6 +19,7 @@ use crate::document::Document;
 use crate::entry::Subject;
 use crate::grid::Snap;
 use crate::menus::Popup;
+use crate::plan;
 use crate::plugin_panel::PluginPanel;
 use crate::rack::Rack;
 use crate::shell::Shell;
@@ -35,7 +36,10 @@ impl<'a> Rig<'a> {
     fn new(cx: &'a mut TestAppContext) -> Self {
         cx.update(bind_keys);
         let project = demo::project(40, 7);
-        let rack = Rack::new(Some(Engine::offline(&project, 48_000.0)));
+        let rack = Rack::new(Some(Engine::offline(
+            plan::of_project(&project),
+            plan::SAMPLE_RATE,
+        )));
         let document = cx.new(|_| Document::new(project));
         let timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), None, cx));
         let panel = cx.new(|cx| PluginPanel::new(rack.clone(), vec!["/Organ.vst3".into()], cx));

@@ -6,11 +6,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use moss_engine::{AudioProcessor, Engine, Slot};
+use moss_engine::{AudioProcessor, Engine, TestSynth};
 use moss_host::{PluginProcess, RetiredPlugin};
 
+use crate::plan;
+
 pub struct Rack {
-    /// `None` without a sound card, and once the app is quitting.
+    /// `None` in measurements of the window, and once the app is quitting.
     engine: RefCell<Option<Engine>>,
     instrument: RefCell<Option<Rc<LoadedPlugin>>>,
     effect: RefCell<Option<Rc<LoadedPlugin>>>,
@@ -28,16 +30,25 @@ pub struct LoadedPlugin {
     pub restart_error: RefCell<Option<String>>,
 }
 
+/// A place in the one chain of plugins that there is until every track has its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Instrument,
+    Effect,
+}
+
 pub const SLOTS: [Slot; 2] = [Slot::Instrument, Slot::Effect];
 
 impl Rack {
     pub fn new(engine: Option<Engine>) -> Rc<Self> {
-        Rc::new(Self {
+        let rack = Rc::new(Self {
             engine: RefCell::new(engine),
             instrument: RefCell::default(),
             effect: RefCell::default(),
             retired: RefCell::default(),
-        })
+        });
+        rack.remove(Slot::Instrument);
+        rack
     }
 
     /// Runs `f` with the engine, or returns the default if there is none.
@@ -61,8 +72,10 @@ impl Rack {
         self.replace(slot, Some(plugin), Some(processor));
     }
 
+    /// Empties the slot. A built-in synth takes the place of an instrument.
     pub fn remove(&self, slot: Slot) {
-        self.replace(slot, None, None);
+        let synth = || Box::new(TestSynth::new(plan::SAMPLE_RATE)) as Box<_>;
+        self.replace(slot, None, (slot == Slot::Instrument).then(synth));
     }
 
     fn replace(
@@ -71,11 +84,7 @@ impl Rack {
         plugin: Option<Rc<LoadedPlugin>>,
         processor: Option<Box<dyn AudioProcessor>>,
     ) {
-        self.engine(|engine| {
-            if !engine.has_failed() {
-                engine.set_plugin(slot, processor);
-            }
-        });
+        self.engine(|engine| engine.set_processor(plan::INSTRUMENTS, slot as usize, processor));
         if let Some(old) = self.cell(slot).replace(plugin) {
             self.retired.borrow_mut().push(old.process.retirement());
         }
@@ -85,15 +94,9 @@ impl Rack {
     pub fn tick(&self) {
         // Closes plugins that were replaced, once the audio thread lets go.
         drop(self.engine(Engine::poll));
-        let mut retired = self.retired.borrow_mut();
-        // The stream can fail between queuing a replacement and applying it.
-        if self.engine(|engine| engine.has_failed()) {
-            for plugin in retired.drain(..) {
-                plugin.close();
-            }
-        } else {
-            retired.retain(RetiredPlugin::still_in_use);
-        }
+        self.retired
+            .borrow_mut()
+            .retain(RetiredPlugin::still_in_use);
     }
 
     /// Whether the user pressed Cmd-Q in a plugin window.
