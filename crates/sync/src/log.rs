@@ -69,13 +69,19 @@ impl Log {
     }
 
     pub fn append(&mut self, change: Change) -> io::Result<u64> {
+        let size = self.file.metadata()?.len();
+        if size < self.end() {
+            return Err(invalid(
+                "Missing project history. Stop the server and restore the backup.",
+            ));
+        }
         if let Some(number) = self.numbers.get(&change.id) {
             return Ok(*number);
         }
         let bytes = wire::encode(&change)?;
         let end = self.end() + 4 + bytes.len() as u64 + 32;
         // An earlier write or sync may have failed, e.g. on a full volume.
-        if self.file.metadata()?.len() != self.end() {
+        if size > self.end() {
             self.file.set_len(self.end())?;
         }
         self.file.write_all(&(bytes.len() as u32).to_be_bytes())?;

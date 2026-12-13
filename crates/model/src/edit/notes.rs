@@ -178,10 +178,13 @@ impl Editor {
         ids: &[NoteId],
         by: Ticks,
     ) -> Result<(), EditError> {
-        let resized = self.changed(source, ids, |note| Note {
-            length: (note.length.saturating_add(by))
-                .clamp(crate::TICKS_PER_SHOWN_TICK, MAX_TIME - note.start),
-            ..*note
+        let resized = self.changed(source, ids, |note| {
+            let longest = MAX_TIME - note.start;
+            let shortest = longest.min(crate::TICKS_PER_SHOWN_TICK);
+            Note {
+                length: note.length.saturating_add(by).clamp(shortest, longest),
+                ..*note
+            }
         });
         let label = title("Resize", resized.len(), "Note");
         self.change_notes(source, &resized, &label)

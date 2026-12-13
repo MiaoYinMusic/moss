@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use moss_engine::OfflineInput;
 use moss_media::Peaks;
-use moss_model::{NewNote, Ticks, TrackId};
+use moss_model::{NewNote, Ticks, TrackId, TrackKind};
 
 use crate::{Session, SessionError};
 
@@ -38,9 +38,10 @@ pub struct RecordingPreview {
     pub end: Ticks,
     /// On the timeline, also those whose key is still down.
     pub notes: Vec<NewNote>,
-    /// Of the file so far, for audio.
+    /// Of the file so far, for audio. It is a moment behind what is heard.
     pub peaks: Option<Arc<Peaks>>,
-    /// The part of the file that lies between `start` and `end`.
+    /// The part of the file that lies between `start` and `end`, counted as `peaks`
+    /// counts. Its end may not be in `peaks` yet. Empty until something is there.
     pub first_frame: u64,
     pub frames: u64,
     /// Counts the passes of the cycle, from 0.
@@ -74,6 +75,8 @@ impl Session {
 
     /// Arms an audio track for recording. Only one at a time; `None` disarms it.
     pub fn arm_track(&mut self, track: Option<TrackId>) {
+        let is_audio = |track: &TrackId| self.core.track_kind(*track) == Some(TrackKind::Audio);
+        let track = track.filter(is_audio);
         if self.core.mix.armed != track {
             self.core.mix.armed = track;
             self.core.changed.tracks = true;

@@ -58,6 +58,8 @@ pub struct Rig {
     /// `None` only while it is closed.
     session: Option<Session>,
     pub plugins: Rc<FakePlugins>,
+    /// Instead of `plugins`, for a test with plugins of its own.
+    pub host: Option<Rc<dyn PluginHost>>,
     pub keyboards: Rc<Keyboards>,
     pub profile: Rc<Profile>,
     /// Everything that [`Session::tick`] has said.
@@ -77,6 +79,14 @@ impl Rig {
         rig
     }
 
+    /// Like [`Self::new`], with plugins that only this test has.
+    pub fn with_plugins(name: &str, host: Rc<dyn PluginHost>) -> Self {
+        let mut rig = Self::without_project(name);
+        rig.host = Some(host);
+        rig.session = Some(Session::create(&rig.song(), rig.setup()).unwrap());
+        rig
+    }
+
     /// For example to join somebody.
     pub fn without_project(name: &str) -> Self {
         let folder = TempFolder::new(name);
@@ -85,6 +95,7 @@ impl Rig {
         Self {
             session: None,
             plugins: Rc::default(),
+            host: None,
             keyboards: Rc::new(Keyboards::none()),
             profile: Rc::new(profile),
             changes: Vec::new(),
@@ -96,7 +107,10 @@ impl Rig {
     pub fn setup(&self) -> Setup {
         Setup {
             profile: self.profile.clone(),
-            plugins: self.plugins.clone(),
+            plugins: match &self.host {
+                Some(host) => host.clone(),
+                None => self.plugins.clone(),
+            },
             keyboards: self.keyboards.clone(),
             preferences: Preferences::default(),
             output: Output::Offline,

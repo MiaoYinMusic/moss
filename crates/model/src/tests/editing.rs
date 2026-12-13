@@ -38,6 +38,10 @@ fn tracks_can_be_put_in_any_order() {
     assert_eq!(names(&e), ["Audio 3", "Lead", "Audio 1", "Audio 2"]);
     e.move_tracks(&[tracks[2]], None).unwrap();
     assert_eq!(names(&e), ["Lead", "Audio 1", "Audio 2", "Audio 3"]);
+    // Dropped where they were.
+    e.move_tracks(&[between], Some(between)).unwrap();
+    e.move_tracks(&tracks[..2], Some(tracks[1])).unwrap();
+    assert_eq!(names(&e), ["Lead", "Audio 1", "Audio 2", "Audio 3"]);
     e.rename_track(between, "主旋律").unwrap();
     e.delete_tracks(&[tracks[0], tracks[1]]).unwrap();
     assert_eq!(names(&e), ["主旋律", "Audio 3"]);
@@ -192,6 +196,45 @@ fn a_recording_can_be_pulled_out_only_as_far_as_it_goes() {
     assert_eq!(e.span(clip), (BAR - BEAT, 3 * BAR - BEAT));
     e.trim_left(&[(clip, 2 * BAR)]).unwrap();
     assert_eq!(e.span(clip), (2 * BAR, 3 * BAR - BEAT));
+}
+
+/// Recorded at the beginning of the song, with a bar of count-in before it.
+#[test]
+fn a_count_in_stays_hidden_wherever_the_region_goes() {
+    for follow_tempo in [false, true] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let take = NewRecording {
+            frames: 3 * 96_000,
+            beat_zero: 96_000,
+            follow_tempo,
+            ..two_bars(1)
+        };
+        let clip = e.add_recording(track, take, 0, 0, "Take").unwrap();
+        assert_eq!(e.span(clip), (0, 2 * BAR));
+        let at = |start| ClipTarget { clip, track, start };
+        e.move_clips(&[at(4 * BAR)]).unwrap();
+        let copy = e.copy_clips(&[at(8 * BAR)], false).unwrap()[0];
+        assert_eq!(e.span(clip), (4 * BAR, 6 * BAR));
+        assert_eq!(e.span(copy), (8 * BAR, 10 * BAR));
+        assert_eq!(e.project().audio_spans(track)[0].first_frame, 96_000);
+        // But it can still be pulled out.
+        e.trim_left(&[(clip, 0)]).unwrap();
+        assert_eq!(e.span(clip), (3 * BAR, 6 * BAR));
+        check(&e);
+    }
+
+    // A slower song has more room before beat zero.
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let take = NewRecording {
+        frames: 4 * 96_000,
+        beat_zero: 2 * 96_000,
+        ..two_bars(1)
+    };
+    e.add_recording(track, take, BAR, 0, "Take").unwrap();
+    e.set_bpm(Bpm::new(60.0).unwrap()).unwrap();
+    assert_eq!(e.project().audio_spans(track)[0].first_frame, 96_000);
 }
 
 #[test]
@@ -390,6 +433,17 @@ fn notes_move_together_and_stop_at_the_limits() {
 }
 
 #[test]
+fn a_note_at_the_end_of_time_can_be_resized() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    let last = e.add_notes(source, &[note(MAX_TIME - 4, 2, 60)]).unwrap();
+    e.resize_notes(source, &last, 100).unwrap();
+    assert_eq!(notes(&e, clip), [(MAX_TIME - 4, 4, 60)]);
+}
+
+#[test]
 fn quantizing_moves_starts_to_the_grid() {
     let mut e = editor(0);
     let track = e.synth_track("Serum");
@@ -581,4 +635,71 @@ fn loops_end_at_the_next_region_or_with_the_song() {
     e.loop_clips(&[clip], Loop::Off).unwrap();
     assert_eq!(until(&e, clip), BAR);
     check(&e);
+}
+
+#[test]
+fn what_is_recorded_before_a_region_keeps_its_time() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.add_midi_clip(track, 4 * BAR, BAR, "").unwrap();
+    let pedal = |tick, amount| NewControl {
+        tick,
+        kind: ControlKind::Controller(64),
+        amount,
+    };
+    let played = [
+        note(2 * BAR + BEAT, BEAT, 60),
+        // Held until after the region begins.
+        note(3 * BAR, 5 * BEAT, 62),
+        // A little early for the region.
+        note(4 * BAR - 100, BEAT, 64),
+        note(5 * BAR, BEAT, 65),
+    ];
+    let pedals = [
+        pedal(2 * BAR + BEAT, 0.5),
+        pedal(3 * BAR, 1.0),
+        pedal(4 * BAR + BEAT, 0.0),
+    ];
+    let into = e.record_midi(track, Some(clip), 2 * BAR, 6 * BAR, &played, &pedals);
+    assert_eq!(into.unwrap(), clip);
+    assert_eq!(e.span(clip), (4 * BAR, 6 * BAR));
+    let performance = e.project().performance(track);
+    let heard: Vec<_> = (performance.notes.iter())
+        .map(|note| (note.start, note.end, note.key))
+        .collect();
+    assert_eq!(
+        heard,
+        [
+            (2 * BAR + BEAT, 2 * BAR + 2 * BEAT, 60),
+            (3 * BAR, 4 * BAR + BEAT, 62),
+            (4 * BAR, 4 * BAR + BEAT - 100, 64),
+            (5 * BAR, 5 * BAR + BEAT, 65),
+        ]
+    );
+    // The pedal stays down where the old region begins, until it was released.
+    let amounts = performance.controls.iter().map(|c| (c.tick, c.amount));
+    assert_eq!(
+        amounts.collect::<Vec<_>>(),
+        [
+            (2 * BAR + BEAT, 0.5),
+            (3 * BAR, 1.0),
+            (4 * BAR, 1.0),
+            (4 * BAR + BEAT, 0.0),
+            // The new region ends here, because of the note that was held.
+            (5 * BAR, 0.0),
+        ]
+    );
+    assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(e.project().clips().len(), 1);
+    check(&e);
+
+    // A region whose beginning was cut off gets it back.
+    let notes = [note(0, BEAT, 60)];
+    let clip = e.record_midi(track, None, 8 * BAR, 10 * BAR, &notes, &[]);
+    let clip = clip.unwrap();
+    e.trim_left(&[(clip, 9 * BAR)]).unwrap();
+    let notes = [note(8 * BAR + BEAT, BEAT, 70)];
+    e.record_midi(track, Some(clip), 8 * BAR, 9 * BAR, &notes, &[])
+        .unwrap();
+    assert_eq!(e.span(clip), (8 * BAR + BEAT, 10 * BAR));
 }

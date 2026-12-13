@@ -1,0 +1,269 @@
+//! What needs the inside of a session: plugins and inputs with latency, inputs
+//! with other sample rates, and what the engine plays during a recording.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use moss_engine::{AudioProcessor, NoteEvent, TestSynth, Transport, host_time_from_nanos};
+use moss_media::{Sound, Store};
+use moss_midi::Message;
+use moss_model::{TICKS_PER_QUARTER as BEAT, Ticks, TrackKind};
+
+use super::*;
+use crate::MidiEvent;
+use crate::support::{Rig, TICK, peak};
+
+const BAR: Ticks = 4 * BEAT;
+/// At 120 bpm.
+const BAR_TIME: Duration = Duration::from_secs(2);
+/// Frames of it.
+const BAR_FRAMES: usize = 96_000;
+
+/// An effect that gives its input back later, as a limiter does.
+struct Limiter(VecDeque<f32>);
+
+impl AudioProcessor for Limiter {
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        for (left, right) in left.iter_mut().zip(right) {
+            self.0.push_back(*left);
+            *left = self.0.pop_front().unwrap_or_default();
+            *right = *left;
+        }
+    }
+
+    fn latency(&self) -> u32 {
+        self.0.len() as u32
+    }
+}
+
+/// Sounds all the time, as if there were a region everywhere.
+struct Hum;
+
+impl AudioProcessor for Hum {
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        left.fill(0.5);
+        right.fill(0.5);
+    }
+}
+
+fn add_limiter(rig: &mut Rig) {
+    let add = rig.edit(|e| e.add_track(TrackKind::Audio, "Drums", None));
+    let limiter = Limiter(vec![0.0; 1_000].into());
+    let track = key_of(add.unwrap());
+    (rig.core.engine).set_processor(track, 1, Some(Box::new(limiter)));
+    rig.play_for(Duration::from_millis(50));
+    assert_eq!(rig.core.engine.plugin_latency(), 1_000);
+}
+
+/// Where the metronome begins to click.
+fn clicks(samples: &[f32]) -> Vec<usize> {
+    let mut quiet_for = 0;
+    let mut clicks = Vec::new();
+    for (i, sample) in samples.iter().enumerate() {
+        if sample.abs() < 0.02 {
+            quiet_for += 1;
+            continue;
+        }
+        if quiet_for > 2_000 {
+            clicks.push(i);
+        }
+        quiet_for = 0;
+    }
+    clicks
+}
+
+/// By how many frames the first of these lies behind a beat.
+fn behind_the_beat(frame: f64) -> i64 {
+    let beat = BAR_FRAMES as f64 / 4.0;
+    (frame - (frame / beat).round() * beat).round() as i64
+}
+
+#[test]
+fn a_key_that_is_pressed_with_the_click_lies_on_the_beat() {
+    for has_limiter in [false, true] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Keys");
+        rig.select_track(Some(track));
+        if has_limiter {
+            add_limiter(&mut rig);
+        }
+        rig.record().unwrap();
+        let heard = rig.play_for(BAR_TIME + BAR_TIME / 2);
+        let heard: Vec<_> = heard.iter().copied().step_by(2).collect();
+        let last = *clicks(&heard).last().unwrap();
+        // The event arrives late, but says when it has happened.
+        let ago = Duration::from_secs_f64((heard.len() - last) as f64 / SAMPLE_RATE);
+        let ago = host_time_from_nanos(ago.as_nanos() as u64);
+        rig.keyboards.inject(MidiEvent {
+            source: 1,
+            host_time: rig.host_time() - ago,
+            channel: 0,
+            message: Message::NoteOn {
+                key: 60,
+                velocity: 1,
+            },
+        });
+        rig.play_for(Duration::from_millis(100));
+        rig.stop();
+        let clip = rig.project().clips_on(track).next().unwrap();
+        let start = clip.to_timeline(rig.project().notes(clip.source)[0].start);
+        // The wave of the click needs some frames to become loud.
+        let late = behind_the_beat(start as f64 * BAR_FRAMES as f64 / BAR as f64);
+        assert!((0..40).contains(&late), "{start} {has_limiter}");
+        assert!((BEAT / 2..BAR).contains(&start));
+    }
+}
+
+/// Records the metronome for two bars with an input like this one, and returns how
+/// far each click lies behind its beat, in frames.
+fn record_clicks(rate: f64, latency: Duration, has_limiter: bool) -> Vec<i64> {
+    let mut rig = Rig::new("Ben");
+    let add = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let track = add.unwrap();
+    if has_limiter {
+        add_limiter(&mut rig);
+    }
+    let (input, mut microphone) = rig.core.engine.open_offline_input(rate, false, latency);
+    let session = &mut *rig;
+    session.recording.use_input(&session.core, input);
+    rig.arm_track(Some(track));
+
+    let start = rig.host_time();
+    let mut heard: Vec<f32> = Vec::new();
+    let mut fed = 0;
+    let mut listen = |rig: &mut Rig, time: Duration| {
+        for _ in 0..time.as_millis() / TICK.as_millis() {
+            rig.tick();
+            heard.extend(rig.let_pass(TICK).iter().step_by(2));
+            let seconds = fed as f64 / rate + latency.as_secs_f64();
+            let mut buffer = Vec::new();
+            loop {
+                let place = fed as f64 / rate * SAMPLE_RATE;
+                let Some(pair) = heard.get(place as usize..place as usize + 2) else {
+                    break;
+                };
+                buffer.push(pair[0] + (pair[1] - pair[0]) * place.fract() as f32);
+                fed += 1;
+            }
+            let at = start + host_time_from_nanos((seconds * 1e9) as u64);
+            microphone.feed(&buffer, at);
+        }
+    };
+    rig.record().unwrap();
+    // Until shortly after the last click.
+    listen(&mut rig, 3 * BAR_TIME + Duration::from_millis(100));
+    rig.stop();
+    listen(&mut rig, latency + Duration::from_millis(50));
+    rig.until("it is there", |session| session.recording().is_none());
+
+    let clip = rig.project().clips_on(track).next().unwrap();
+    assert_eq!(clip.start, 0);
+    let recording = rig.project().recording(clip.source).unwrap();
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let file = store.path(&moss_media::Hash(recording.file.0)).unwrap();
+    let sound = Sound::load(file, SAMPLE_RATE, |_| true).unwrap();
+    let samples: Vec<_> = sound.samples.iter().copied().step_by(2).collect();
+    let start = recording.beat_zero as usize - 2_500;
+    (clicks(&samples[start..]).iter())
+        .map(|click| behind_the_beat(*click as f64 - 2_500.0))
+        .collect()
+}
+
+#[test]
+fn a_voice_is_in_time_whatever_the_devices_are_like() {
+    let expected = record_clicks(SAMPLE_RATE, Duration::ZERO, false);
+    assert_eq!(expected.len(), 9);
+    assert!(expected.iter().all(|late| (0..40).contains(late)));
+    for (rate, latency, has_limiter) in [(44_100.0, 23, false), (96_000.0, 7, true)] {
+        let found = record_clicks(rate, Duration::from_millis(latency), has_limiter);
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for (found, expected) in found.iter().zip(&expected) {
+            // Other rates have no sample at the same place.
+            assert!((found - expected).abs() <= 2, "{rate}: {found} {expected}");
+        }
+    }
+}
+
+#[test]
+fn what_was_played_in_one_pass_is_heard_in_the_next() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Keys");
+    rig.select_track(Some(track));
+    let synth = || Some(Box::new(TestSynth::new(SAMPLE_RATE)) as Box<dyn AudioProcessor>);
+    (rig.core.engine).set_processor(key_of(track), 0, synth());
+    let preferences = Preferences {
+        metronome_while_recording: false,
+        count_in_bars: 0,
+        ..Preferences::default()
+    };
+    rig.set_preferences(preferences).unwrap();
+    rig.set_cycle(Some((0, BAR)), true);
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME / 4);
+    let event = |message| MidiEvent {
+        source: 1,
+        host_time: 0,
+        channel: 0,
+        message,
+    };
+    let now = |rig: &Rig| rig.host_time();
+    let velocity = 127;
+    let on = event(Message::NoteOn { key: 60, velocity });
+    let host_time = now(&rig);
+    rig.keyboards.inject(MidiEvent { host_time, ..on });
+    assert!(
+        peak(&rig.play_for(BAR_TIME / 8)) > 0.01,
+        "it is heard at once"
+    );
+    let off = event(Message::NoteOff { key: 60, velocity });
+    let host_time = now(&rig);
+    rig.keyboards.inject(MidiEvent { host_time, ..off });
+    // To the middle between the jump and the note.
+    let rest = rig.play_for(BAR_TIME * 6 / 8);
+    assert_eq!(rig.recording().unwrap().pass, 1);
+    assert!(peak(&rest[rest.len() - 10_000..]) < 1e-3, "it was released");
+    let again = rig.play_for(BAR_TIME / 4);
+    assert!(peak(&again) > 0.01, "the second pass");
+    // And it goes on like that afterwards.
+    rig.record().unwrap();
+    let rest = rig.play_for(BAR_TIME * 3 / 4);
+    assert!(peak(&rest[rest.len() - 10_000..]) < 1e-3);
+    assert!(peak(&rig.play_for(BAR_TIME / 4)) > 0.01, "the third pass");
+    assert_eq!(rig.project().clips_on(track).count(), 1);
+}
+
+#[test]
+fn the_old_take_is_silent_while_a_new_one_is_recorded() {
+    let mut rig = Rig::new("Ben");
+    let add = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let track = add.unwrap();
+    (rig.core.engine).set_processor(key_of(track), 1, Some(Box::new(Hum)));
+    let preferences = Preferences {
+        metronome_while_recording: false,
+        ..Preferences::default()
+    };
+    rig.set_preferences(preferences).unwrap();
+    let _microphone = rig.use_offline_input(false);
+    rig.arm_track(Some(track));
+    let last = |heard: Vec<f32>| peak(&heard[heard.len() - 2_000..]);
+    rig.play();
+    assert!(last(rig.play_for(BAR_TIME / 4)) > 0.1);
+    rig.record().unwrap();
+    assert_eq!(last(rig.play_for(BAR_TIME / 4)), 0.0);
+    rig.record().unwrap();
+    assert!(last(rig.play_for(BAR_TIME / 4)) > 0.1);
+}

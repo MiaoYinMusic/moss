@@ -9,8 +9,9 @@ mod undo;
 mod versions;
 
 use crate::{
-    Change, ClipId, Clock, Device, Editor, FileHash, NewNote, NewRecording, Person, PersonId,
-    Plugin, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind,
+    Change, ClipId, Clock, Device, Editor, FileHash, NewNote, NewRecording, NewVersion, Person,
+    PersonId, Plugin, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind,
+    VersionId,
 };
 
 const BAR: Ticks = TICKS_PER_WHOLE;
@@ -87,6 +88,26 @@ impl Editor {
         let source = self.project().clip(clip).unwrap().source;
         self.add_notes(source, &notes).unwrap();
         clip
+    }
+
+    /// A version of what the clip sounds like now, if it has an instrument.
+    fn render(&mut self, clip: ClipId) -> Option<VersionId> {
+        let project = self.project();
+        let clip = project.clip(clip)?;
+        let recipe = project.recipe(clip.source, clip.sound_from)?;
+        let slots = project.first_segment(clip.sound_from);
+        let version = NewVersion {
+            source: clip.source,
+            slots: slots.iter().map(|slot| slot.id).collect(),
+            recipe,
+            file: FileHash(recipe.full),
+            gain: 1.0,
+            bpm: project.bpm(),
+            beat_zero: 0,
+            frames: 1_000,
+            length: project.source(clip.source)?.end,
+        };
+        Some(self.publish_version(version).unwrap())
     }
 
     fn span(&self, clip: ClipId) -> (Ticks, Ticks) {

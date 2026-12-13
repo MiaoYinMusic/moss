@@ -23,7 +23,7 @@ impl Field {
 
     // The project.
     pub const BPM: Self = Self(10);
-    /// Of the object that [`ObjectId::signature_at`] gives.
+    /// Of an object whose id is made from the time at which it starts.
     pub const SIGNATURE: Self = Self(11);
 
     // Tracks.

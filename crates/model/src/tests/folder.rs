@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::{FolderError, UndoScope};
+use crate::{EditError, FolderError, UndoScope};
 
 /// A folder of its own for each test, removed at the end.
 struct Scratch(PathBuf);
@@ -216,4 +216,30 @@ fn save_as_makes_a_project_of_its_own() {
     assert_eq!(e.project().name(), "Copy");
     let sound = e.folder().unwrap().files().join("sub/a.caf");
     assert_eq!(fs::read(sound).unwrap(), b"sound");
+}
+
+#[test]
+fn what_cannot_be_written_does_not_happen() {
+    let scratch = Scratch::new("full-disk");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let track = e.audio_track();
+    e.rename_track(track, "A").unwrap();
+    let mut ben = editor(1);
+    ben.rename_project("Ben's").unwrap();
+    let (project, document) = (e.project().clone(), e.document().clone());
+    let count = e.take_outgoing().len();
+    e.folder_mut().unwrap().break_log();
+
+    let renamed = e.rename_track(track, "B");
+    assert!(matches!(renamed, Err(EditError::Disk(_))));
+    assert!(matches!(e.undo(UndoScope::Edits), Err(EditError::Disk(_))));
+    let received = e.receive((1..).zip(ben.take_outgoing()));
+    assert!(matches!(received, Err(EditError::Disk(_))));
+    assert_eq!((e.project(), e.document()), (&project, &document));
+    assert_eq!((e.seen(), e.take_outgoing().len()), (0, 0));
+    assert_eq!(e.unsent().count(), count);
+    assert_eq!(e.undo_label(UndoScope::Edits), Some("Rename Track"));
+    drop(e);
+    assert_eq!(*open(&path).project(), project);
 }

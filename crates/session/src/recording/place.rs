@@ -1,0 +1,406 @@
+//! Where the parts of a recorded file belong in the project, and the note about it
+//! that lies next to the file until it is complete.
+
+use std::fmt::Write;
+
+use moss_engine::Segment;
+use moss_model::{Bars, Bpm, SAMPLE_RATE, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId};
+
+/// Jumps that are shorter than this many seconds do not make a new region.
+const INAUDIBLE: f64 = 0.001;
+
+/// Everything about a take that its samples do not say. It is written next to the
+/// file before the first sample, and again with every segment, so that a crash
+/// loses neither.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Facts {
+    pub track: TrackId,
+    /// The track may be gone when the recording is complete.
+    pub track_name: String,
+    pub from: Ticks,
+    /// The tempo at which it was recorded.
+    pub bpm: Bpm,
+    pub cycle: Option<(Ticks, Ticks)>,
+    /// How the engine counts the pass in which it began.
+    pub first_pass: u32,
+    /// Of the file.
+    pub rate: f64,
+    pub segments: Vec<Segment>,
+    /// The position and the pass that were heard when it was stopped. `None` if it
+    /// ended by itself.
+    pub until: Option<(f64, u32)>,
+}
+
+/// A part of the file that becomes a region.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Stretch {
+    /// On the timeline.
+    pub start: Ticks,
+    pub end: Ticks,
+    /// The frame of the file that is heard at `start`, with a fraction. Below zero
+    /// if the file begins a little later.
+    pub frame: f64,
+    /// Counted from 0.
+    pub pass: u32,
+}
+
+impl Facts {
+    /// One for each pass of the cycle, and more if there were dropouts. `frames` is
+    /// the length of the file. Empty if nothing but the count-in was recorded.
+    pub fn stretches(&self, frames: u64) -> Vec<Stretch> {
+        let mut found: Vec<Stretch> = Vec::new();
+        let Some(first) = self.first_segment() else {
+            return found;
+        };
+        // What the last stretch goes by.
+        let mut guide = self.segments[first];
+        for (i, segment) in self.segments.iter().enumerate().skip(first) {
+            let is_over = self.until.is_some_and(|(_, pass)| segment.pass > pass);
+            if segment.ticks_per_frame <= 0.0 || is_over {
+                break;
+            }
+            let next = self.segments.get(i + 1);
+            let end_frame = next.map_or(frames, |next| next.frame).min(frames);
+            let end = segment.tick_at(end_frame);
+            let end = match self.until {
+                Some((tick, pass)) if pass == segment.pass => end.min(tick),
+                _ => end,
+            };
+            let end = self.snapped(end, segment);
+
+            let pass = segment.pass.saturating_sub(self.first_pass);
+            if let Some(last) = found.last_mut()
+                && last.pass == pass
+            {
+                let shift = segment.tick - guide.tick_at(segment.frame);
+                let seconds = shift.abs() / segment.ticks_per_frame / self.rate;
+                if seconds < INAUDIBLE {
+                    last.end = end;
+                    continue;
+                }
+            }
+            guide = *segment;
+            let start = match found.is_empty() {
+                true => (self.from as f64).max(segment.tick),
+                false => segment.tick,
+            };
+            let start = self.snapped(start, segment);
+            if let Some(frame) = segment.frame_at(start as f64)
+                // A region cannot be shorter.
+                && start + TICKS_PER_SHOWN_TICK <= end
+            {
+                found.push(Stretch {
+                    start,
+                    end,
+                    frame,
+                    pass,
+                });
+            }
+        }
+        found
+    }
+
+    /// The segment in which the recording begins. In front of it can be what was
+    /// heard before the engine began to count in, and dropouts during the count-in.
+    fn first_segment(&self) -> Option<usize> {
+        let is_first = |s: &Segment| s.pass == self.first_pass && s.ticks_per_frame > 0.0;
+        // It may begin a frame late.
+        let is_before = |s: &Segment| s.tick <= self.from as f64 + s.ticks_per_frame;
+        // The first buffer may come after the music has begun, or even after the
+        // cycle has jumped.
+        let soon = (self.from + TICKS_PER_QUARTER) as f64;
+        let is_late = |s: &Segment| match s.pass.checked_sub(self.first_pass) {
+            Some(0) => s.ticks_per_frame > 0.0 && s.tick < soon,
+            Some(1) => s.ticks_per_frame > 0.0,
+            _ => false,
+        };
+        (self
+            .segments
+            .iter()
+            .rposition(|s| is_first(s) && is_before(s)))
+        .or_else(|| self.segments.iter().position(is_late))
+    }
+
+    /// The whole tick. The cycle jumps between two frames, so its edges are only
+    /// nearly there.
+    fn snapped(&self, tick: f64, segment: &Segment) -> Ticks {
+        let is_near = |edge: &Ticks| (tick - *edge as f64).abs() < 1.5 * segment.ticks_per_frame;
+        let cycle = self.cycle.map(|(start, end)| [start, end]);
+        let edge = cycle.into_iter().flatten().find(is_near);
+        edge.unwrap_or(tick.round() as Ticks)
+    }
+
+    /// Leaves out the last pass if it is so short that it was only played until
+    /// somebody pressed stop.
+    pub fn without_remains(&self, mut stretches: Vec<Stretch>, bars: &Bars) -> Vec<Stretch> {
+        let (Some(first), Some(last)) = (stretches.first(), stretches.last()) else {
+            return stretches;
+        };
+        let pass = last.pass;
+        let is_complete = self.cycle.is_some_and(|(_, end)| last.end >= end);
+        if pass == first.pass || is_complete {
+            return stretches;
+        }
+        let start = (stretches.iter().find(|s| s.pass == pass)).map_or(last.start, |s| s.start);
+        let bar = bars.at(start).signature.bar_length();
+        if last.end - start < bar {
+            stretches.retain(|stretch| stretch.pass != pass);
+        }
+        stretches
+    }
+
+    /// The frame of the file that lies on `at`, counted as the model does.
+    pub fn beat_zero(&self, stretch: &Stretch, at: Ticks) -> i64 {
+        let per_tick = self.bpm.samples_per_tick(SAMPLE_RATE);
+        let frame = stretch.frame * SAMPLE_RATE / self.rate;
+        (frame - (stretch.start - at) as f64 * per_tick).round() as i64
+    }
+
+    /// The same for a length.
+    pub fn model_frames(&self, frames: u64) -> u64 {
+        (frames as f64 * SAMPLE_RATE / self.rate).round() as u64
+    }
+
+    // ---- on disk ----------------------------------------------------------
+
+    pub fn encode(&self) -> String {
+        let mut text = format!(
+            "track = {:032x}\nfrom = {}\nbpm = {}\npass = {}\nrate = {}\n",
+            self.track.raw(),
+            self.from,
+            self.bpm.get(),
+            self.first_pass,
+            self.rate,
+        );
+        let name: String = (self.track_name.chars())
+            .filter(|c| !c.is_control())
+            .collect();
+        // Writing to a string cannot fail.
+        let _ = writeln!(text, "name = {name}");
+        if let Some((start, end)) = self.cycle {
+            let _ = writeln!(text, "cycle = {start} {end}");
+        }
+        for segment in &self.segments {
+            let Segment {
+                frame,
+                tick,
+                ticks_per_frame,
+                pass,
+            } = segment;
+            let _ = writeln!(text, "segment = {frame} {tick} {ticks_per_frame} {pass}");
+        }
+        text
+    }
+
+    /// `None` if something is missing or damaged.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut facts = Self::unknown();
+        let mut missing = vec!["track", "from", "bpm", "pass", "rate", "name"];
+        for line in text.lines() {
+            let (key, value) = line.split_once(" = ")?;
+            let mut numbers = value.split(' ');
+            missing.retain(|name| *name != key);
+            match key {
+                "track" => {
+                    facts.track = TrackId::from_raw(u128::from_str_radix(value, 16).ok()?);
+                }
+                "from" => facts.from = value.parse().ok()?,
+                "bpm" => facts.bpm = Bpm::new(value.parse().ok()?)?,
+                "pass" => facts.first_pass = value.parse().ok()?,
+                "rate" => facts.rate = value.parse().ok()?,
+                "name" => facts.track_name = value.into(),
+                "cycle" => {
+                    let mut next = || numbers.next()?.parse().ok();
+                    facts.cycle = Some((next()?, next()?));
+                }
+                "segment" => facts.segments.push(Segment {
+                    frame: numbers.next()?.parse().ok()?,
+                    tick: numbers.next()?.parse().ok()?,
+                    ticks_per_frame: numbers.next()?.parse().ok()?,
+                    pass: numbers.next()?.parse().ok()?,
+                }),
+                // Of a newer version.
+                _ => {}
+            }
+        }
+        let is_usable = missing.is_empty() && facts.rate >= 1.0 && facts.from >= 0;
+        is_usable.then_some(facts)
+    }
+
+    /// For a file without a note: from the start of the project, at its tempo.
+    pub fn of_lost_file(rate: f64, bpm: Bpm) -> Self {
+        Self {
+            rate,
+            bpm,
+            segments: vec![Segment {
+                frame: 0,
+                tick: 0.0,
+                ticks_per_frame: 1.0 / bpm.samples_per_tick(rate),
+                pass: 0,
+            }],
+            ..Self::unknown()
+        }
+    }
+
+    fn unknown() -> Self {
+        Self {
+            track: TrackId::from_raw(0),
+            track_name: "Recovered".into(),
+            from: 0,
+            bpm: Bpm::default(),
+            cycle: None,
+            first_pass: 0,
+            rate: SAMPLE_RATE,
+            segments: Vec::new(),
+            until: None,
+        }
+    }
+}
+
+/// How long some ticks last, in seconds.
+pub(super) fn seconds(ticks: f64, bpm: Bpm) -> f64 {
+    ticks / TICKS_PER_QUARTER as f64 * 60.0 / bpm.get()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BAR: Ticks = 4 * TICKS_PER_QUARTER;
+    /// Frames of a bar at 120 bpm and 48 kHz.
+    const BAR_FRAMES: u64 = 96_000;
+    const PER_FRAME: f64 = BAR as f64 / BAR_FRAMES as f64;
+
+    fn segment(frame: u64, tick: f64, pass: u32) -> Segment {
+        Segment {
+            frame,
+            tick,
+            ticks_per_frame: PER_FRAME,
+            pass,
+        }
+    }
+
+    fn silence(frame: u64, tick: f64) -> Segment {
+        Segment {
+            ticks_per_frame: 0.0,
+            ..segment(frame, tick, 0)
+        }
+    }
+
+    fn facts(segments: &[Segment]) -> Facts {
+        Facts {
+            track: TrackId::from_raw(7),
+            track_name: "Lead = Voice".into(),
+            from: 2 * BAR,
+            segments: segments.to_vec(),
+            ..Facts::unknown()
+        }
+    }
+
+    fn places(facts: &Facts, frames: u64) -> Vec<(Ticks, Ticks, u64, u32)> {
+        let stretches = facts.stretches(frames).into_iter();
+        stretches
+            .map(|s| (s.start, s.end, s.frame.round() as u64, s.pass))
+            .collect()
+    }
+
+    #[test]
+    fn the_count_in_is_left_out() {
+        let bar = BAR as f64;
+        // Silence, then a bar of count-in.
+        let facts = facts(&[silence(0, 0.0), segment(1_000, bar, 0)]);
+        assert_eq!(places(&facts, 50_000), []);
+        assert_eq!(
+            places(&facts, 1_000 + 2 * BAR_FRAMES),
+            [(2 * BAR, 3 * BAR, 97_000, 0)]
+        );
+    }
+
+    #[test]
+    fn a_dropout_in_the_count_in_moves_the_beginning() {
+        let bar = BAR as f64;
+        // In the middle of the count-in, 4 800 frames are not heard.
+        let late = segment(52_800, 1.5 * bar, 0);
+        let facts = facts(&[silence(0, 0.0), segment(0, bar, 0), late]);
+        let found = places(&facts, 3 * BAR_FRAMES);
+        assert_eq!(found[0].2, 52_800 + 48_000);
+        assert_eq!(found.len(), 1);
+    }
+
+    #[test]
+    fn what_was_playing_before_is_not_taken_for_the_beginning() {
+        let bar = BAR as f64;
+        // Somebody stops in the second pass at bar 2 and records at once.
+        let old = segment(0, 2.1 * bar, 1);
+        let old_first = segment(0, 0.5 * bar, 0);
+        for old in [old, old_first] {
+            let facts = facts(&[old, silence(900, bar), segment(1_000, bar, 0)]);
+            assert_eq!(places(&facts, 2 * BAR_FRAMES)[0].2, 97_000);
+        }
+    }
+
+    #[test]
+    fn a_dropout_in_the_music_begins_another_region() {
+        let bar = BAR as f64;
+        // After a bar, 4 800 frames are lost. Later, half a millisecond is.
+        let shifted = segment(BAR_FRAMES + 4_800, 3.0 * bar, 0);
+        let little = segment(
+            BAR_FRAMES + 4_800 + 1_024,
+            3.0 * bar + 1_000.0 * PER_FRAME,
+            0,
+        );
+        let facts = facts(&[segment(0, 2.0 * bar, 0), shifted, little]);
+        let found = places(&facts, 2 * BAR_FRAMES + 4_800);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].0, 2 * BAR);
+        assert_eq!((found[1].0, found[1].2), (3 * BAR, 100_800));
+        assert!((found[1].1 - 4 * BAR).abs() < 20);
+    }
+
+    #[test]
+    fn the_cycle_makes_a_stretch_of_each_pass() {
+        let bar = BAR as f64;
+        // The jump is heard a third of a frame before the frame that begins there.
+        let start = 2.0 * bar - 0.3 * PER_FRAME;
+        let mut facts = facts(&[
+            segment(0, bar, 3),
+            segment(2 * BAR_FRAMES, start, 4),
+            segment(3 * BAR_FRAMES, start, 5),
+        ]);
+        facts.cycle = Some((2 * BAR, 3 * BAR));
+        facts.first_pass = 3;
+        let whole = |pass| (2 * BAR, 3 * BAR, u64::from(pass + 1) * BAR_FRAMES, pass);
+        let found = places(&facts, 3 * BAR_FRAMES + BAR_FRAMES / 2);
+        assert_eq!(found[..2], [whole(0), whole(1)]);
+        assert_eq!((found[2].0, found[2].3), (2 * BAR, 2));
+
+        let bars = Bars::default();
+        let kept = |frames| {
+            let stretches = facts.stretches(frames);
+            facts.without_remains(stretches, &bars).len()
+        };
+        assert_eq!(kept(3 * BAR_FRAMES + BAR_FRAMES / 2), 2);
+        assert_eq!(kept(4 * BAR_FRAMES), 3, "a whole bar");
+        assert_eq!(kept(BAR_FRAMES + BAR_FRAMES / 2), 1, "the first one counts");
+
+        // Stopped shortly before the jump, but the take goes on a little longer.
+        facts.until = Some((2.9 * bar, 4));
+        let found = places(&facts, 4 * BAR_FRAMES);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[1].1, (2.9 * bar).round() as Ticks);
+    }
+
+    #[test]
+    fn a_note_is_read_as_it_was_written() {
+        let mut facts = facts(&[segment(12, -1.25e-7, 0), segment(99, 1.0 / 3.0, 1)]);
+        facts.cycle = Some((BAR, 2 * BAR));
+        facts.rate = 44_100.0;
+        facts.bpm = Bpm::new(123.456).unwrap();
+        let text = facts.encode();
+        assert_eq!(Facts::parse(&text), Some(facts));
+        assert!(Facts::parse(&format!("{text}mood = good\n")).is_some());
+        for damaged in ["", "track", &text[40..], &text.replace("44100", "x")] {
+            assert_eq!(Facts::parse(damaged), None, "{damaged}");
+        }
+    }
+}

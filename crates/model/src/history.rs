@@ -350,6 +350,17 @@ impl Editor {
                 return Err(self.blocked(self.creator(clip.id.0), what));
             }
         }
+        // Their track is deleted, but it may come back.
+        for clip in &self.project.hidden {
+            let Some(record) = self.document.record(clip.0) else {
+                continue;
+            };
+            let source = record.object(Field::SOURCE);
+            if source.is_some_and(|source| born.contains(&source)) {
+                let what = format!("uses its notes in {}", self.describe(clip.0));
+                return Err(self.blocked(self.creator(clip.0), what));
+            }
+        }
         for clip in placed {
             let is_clip = self.birth(clip.0) == Some(&Birth::Clip);
             if is_clip && !is_deleted(clip) && self.project.clip(clip).is_none() {

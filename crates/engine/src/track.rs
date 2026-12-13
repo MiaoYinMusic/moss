@@ -188,7 +188,7 @@ impl Track {
     }
 
     pub fn measure_latency(&self) -> usize {
-        (self.slots.iter())
+        (self.slots.iter().skip(usize::from(!self.is_instrument)))
             .map(|slot| self.latency_of(slot))
             .fold(0, usize::saturating_add)
     }

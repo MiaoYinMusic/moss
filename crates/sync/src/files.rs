@@ -1,7 +1,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
@@ -26,11 +27,14 @@ pub fn read_chunk(file: &mut File, offset: u64, total: u64) -> io::Result<Vec<u8
     Ok(bytes)
 }
 
-pub fn verify(path: &Path, hash: Hash) -> io::Result<bool> {
+pub fn verify(path: &Path, hash: Hash, stop: &AtomicBool) -> io::Result<bool> {
     let mut file = File::open(path)?;
     let mut digest = Sha256::new();
     let mut buffer = [0; 65536];
     loop {
+        if stop.load(Ordering::Acquire) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let n = file.read(&mut buffer)?;
         if n == 0 {
             break;
@@ -42,15 +46,17 @@ pub fn verify(path: &Path, hash: Hash) -> io::Result<bool> {
 
 pub struct Store {
     folder: PathBuf,
+    stop: Arc<AtomicBool>,
     // Uploads of the same hash share the partial file. Downloads only
     // open published names and never take this lock.
     uploads: Mutex<()>,
 }
 
 impl Store {
-    pub fn new(folder: PathBuf) -> Self {
+    pub fn new(folder: PathBuf, stop: Arc<AtomicBool>) -> Self {
         Self {
             folder,
+            stop,
             uploads: Mutex::new(()),
         }
     }
@@ -62,10 +68,14 @@ impl Store {
     pub fn offer(&self, hash: Hash, total: u64) -> io::Result<Reply> {
         chunk_len(0, total)?;
         let _upload = self.uploads.lock().expect("uploads");
-        if self.exists(hash)? {
-            return Ok(Reply::Uploaded(hash));
+        let path = self.folder.join(hex(&hash));
+        if path.try_exists()? {
+            if verify(&path, hash, &self.stop)? {
+                return Ok(Reply::Uploaded(hash));
+            }
+            fs::remove_file(&path)?;
         }
-        let part = self.folder.join(hex(&hash)).with_extension("part");
+        let part = path.with_extension("part");
         let offset = match fs::metadata(&part) {
             Ok(metadata) if metadata.len() <= total => metadata.len(),
             Ok(_) => {
@@ -99,7 +109,7 @@ impl Store {
             return Ok(Reply::Resume(hash, end));
         }
         file.sync_all()?;
-        if !verify(&part, hash)? {
+        if !verify(&part, hash, &self.stop)? {
             fs::remove_file(part)?;
             return Ok(Reply::BadHash(hash));
         }
@@ -114,11 +124,25 @@ impl Store {
             Err(e) => return Err(e),
         };
         let total = file.metadata()?.len();
+        // A restored or damaged file can be shorter than the prefix
+        // the client already has. Reconnecting would retry the same offset.
+        let bytes = match read_chunk(&mut file, offset, total) {
+            Ok(bytes) => bytes,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                return Ok(Reply::BadHash(hash));
+            }
+            Err(e) => return Err(e),
+        };
         Ok(Reply::Chunk {
             hash,
             total,
             offset,
-            bytes: read_chunk(&mut file, offset, total)?,
+            bytes,
         })
     }
 }

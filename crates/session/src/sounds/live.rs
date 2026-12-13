@@ -1,0 +1,443 @@
+//! One plugin that runs here for a slot of the project.
+
+use std::time::{Duration, Instant};
+
+use moss_engine::{AudioProcessor, MAX_LATENCY};
+use moss_host::{Health, PluginError};
+use moss_media::Store;
+use moss_model::{FileHash, Plugin, SlotId, TrackId};
+
+use super::keeper::{Keeper, read_settings};
+use super::plugins::{LoadedPlugin, Reply, answer};
+use super::seat::{Place, Seat};
+use super::task::Task;
+use super::{SlotState, SlotStatus};
+
+/// How long a slot says that its plugin was late.
+const LATE: Duration = Duration::from_secs(3);
+/// How often to look whether missing settings are there now.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+pub(super) struct Live {
+    // What the project wants.
+    pub slot: SlotId,
+    pub plugin: Plugin,
+    pub track: TrackId,
+    pub track_name: String,
+    /// `None` if the track has too many effects.
+    pub place: Option<usize>,
+    pub bypassed: bool,
+    /// An effect that is in the files of the track. See `Project::first_segment`.
+    pub is_in_files: bool,
+    pub settings: Option<FileHash>,
+
+    // What there is.
+    pub phase: Phase,
+    pub seat: Seat,
+}
+
+pub(super) enum Phase {
+    /// For its turn to start.
+    Waiting,
+    Starting(Reply<Loaded>, Instant),
+    Running(Box<Running>),
+    /// Contains a sentence that says why.
+    Failed(String),
+}
+
+pub(super) type Loaded = (Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>);
+
+/// It has no slot any more, but is still in the engine.
+pub(super) type Leaving = (Seat, Box<dyn LoadedPlugin>);
+
+pub(super) struct Running {
+    pub plugin: Box<dyn LoadedPlugin>,
+    /// The settings of the project that it has.
+    settings: Option<FileHash>,
+    restore: Option<Restore>,
+    /// `None` until it has its first settings.
+    keeper: Option<Keeper>,
+    opening: Option<Reply<()>>,
+    late_blocks: u64,
+    late_at: Option<Instant>,
+}
+
+/// Settings from the project are on their way to the plugin.
+struct Restore {
+    settings: FileHash,
+    step: RestoreStep,
+}
+
+enum RestoreStep {
+    Reading(Task<Option<Vec<u8>>>),
+    /// The store does not have them. Contains when to look again.
+    Missing(Instant),
+    Loading(Reply<()>),
+}
+
+/// What comes after a colon.
+pub(super) fn reason(error: PluginError) -> String {
+    let why = match error {
+        PluginError::NotStarted(why) | PluginError::Refused(why) => why,
+        PluginError::Ended(how) => format!("it {how}"),
+    };
+    why.trim_end_matches('.').to_owned()
+}
+
+/// What has to be known elsewhere.
+pub(super) enum Event {
+    /// The user has changed the settings, and this is the file with them.
+    Changed(FileHash),
+    /// The plugin does not run any more.
+    Failed {
+        /// A sentence for the slot.
+        why: String,
+        notice: String,
+    },
+    /// A sentence for the user.
+    Notice(String),
+}
+
+impl Live {
+    /// The caller says where it belongs.
+    pub fn new(slot: SlotId, plugin: &Plugin, track: TrackId) -> Self {
+        Self {
+            slot,
+            plugin: plugin.clone(),
+            track,
+            track_name: String::new(),
+            place: None,
+            bypassed: false,
+            is_in_files: false,
+            settings: None,
+            phase: Phase::Waiting,
+            seat: Seat::Nowhere,
+        }
+    }
+
+    /// Closes the plugin. `next` is what comes instead.
+    pub fn stop(&mut self, next: Phase) -> Option<Leaving> {
+        let seat = std::mem::replace(&mut self.seat, Seat::Nowhere);
+        let phase = std::mem::replace(&mut self.phase, next);
+        match phase {
+            Phase::Running(running) if seat.place().is_some() => Some((seat, running.plugin)),
+            _ => None,
+        }
+    }
+
+    fn running(&self) -> Option<&Running> {
+        match &self.phase {
+            Phase::Running(running) => Some(running),
+            _ => None,
+        }
+    }
+
+    /// Whether it has got its first settings, so that it may be heard.
+    fn is_loaded(&self) -> bool {
+        (self.running()).is_some_and(|running| running.keeper.is_some())
+    }
+
+    /// Whether it is heard, or would be if something played.
+    pub fn is_playing(&self) -> bool {
+        self.seat.is_playing() && self.is_loaded()
+    }
+
+    /// Where its processor belongs now.
+    pub fn wanted_place(&self) -> Option<Place> {
+        let track = self.track;
+        let index = self.place.filter(|_| self.is_loaded())?;
+        Some(Place { track, index })
+    }
+
+    /// Whether nothing is under way here.
+    pub fn is_settled(&self) -> bool {
+        match &self.phase {
+            _ if self.place.is_none() => true,
+            Phase::Waiting | Phase::Starting(..) => false,
+            Phase::Running(running) => self.is_playing() && running.settings == self.settings,
+            Phase::Failed(_) => true,
+        }
+    }
+
+    /// Settings that the project has and the store has not.
+    pub fn missing(&self) -> Option<FileHash> {
+        let restore = self.running()?.restore.as_ref()?;
+        matches!(restore.step, RestoreStep::Missing(_)).then_some(restore.settings)
+    }
+
+    /// Before its first change, a plugin was as it starts. Only a new one is like
+    /// that again.
+    pub fn has_to_start_again(&self) -> bool {
+        let has = self.running().and_then(|running| running.settings);
+        self.settings.is_none() && has.is_some()
+    }
+
+    pub fn state(&self) -> SlotState {
+        let no_room = || {
+            SlotStatus::Crashed(
+                "A track has room for 8 effects. Remove one, or use another track.".to_owned(),
+            )
+        };
+        let status = match &self.phase {
+            _ if self.place.is_none() => no_room(),
+            Phase::Waiting | Phase::Starting(..) => SlotStatus::Loading,
+            Phase::Failed(why) => SlotStatus::Crashed(why.clone()),
+            Phase::Running(running) => match running.plugin.health() {
+                // `Session::restart_plugin` closes it. It may also recover.
+                Health::NotResponding => SlotStatus::Crashed(
+                    "It does not respond. Wait, or start it again with its last settings."
+                        .to_owned(),
+                ),
+                _ if !self.is_loaded() || matches!(self.seat, Seat::Waiting(_)) => {
+                    SlotStatus::Loading
+                }
+                _ if running.late_at.is_some() => SlotStatus::Late,
+                _ => SlotStatus::Ready,
+            },
+        };
+        let running = self.running();
+        SlotState {
+            status,
+            window_is_open: running.is_some_and(|running| running.plugin.is_editor_open()),
+            latency: running.map_or(0, |running| {
+                running.plugin.latency().min(MAX_LATENCY as u32)
+            }),
+        }
+    }
+
+    /// Goes on with loading, with the settings from the project, and with those of
+    /// the user.
+    pub fn tick(
+        &mut self,
+        store: &Store,
+        is_shared: bool,
+        arrived: &[FileHash],
+        now: Instant,
+    ) -> Vec<Event> {
+        if let Phase::Starting(reply, _) = &mut self.phase {
+            match answer(reply) {
+                None => return Vec::new(),
+                Some(Err(error)) => {
+                    let why = reason(error);
+                    return vec![self.failure(format!("It did not start: {why}."))];
+                }
+                Some(Ok((plugin, processor))) => {
+                    self.seat = Seat::Waiting(processor);
+                    self.phase = Phase::Running(Box::new(Running {
+                        plugin,
+                        settings: None,
+                        restore: None,
+                        keeper: None,
+                        opening: None,
+                        late_blocks: 0,
+                        late_at: None,
+                    }));
+                }
+            }
+        }
+        let Phase::Running(running) = &mut self.phase else {
+            return Vec::new();
+        };
+        if let Health::Ended(how) = running.plugin.health() {
+            return vec![Event::Failed {
+                why: format!("It {how}. Start it again; its settings are kept."),
+                notice: format!(
+                    "“{}” on “{}” {how}. Its settings are kept: start it again in its slot.",
+                    self.plugin.name, self.track_name
+                ),
+            }];
+        }
+        let late_blocks = running.plugin.timing().late;
+        if late_blocks != running.late_blocks {
+            running.late_blocks = late_blocks;
+            running.late_at = Some(now);
+        }
+        running.late_at = running.late_at.filter(|at| now < *at + LATE);
+
+        match running.restore(self.settings, store, is_shared, arrived, now) {
+            Ok(()) => {}
+            Err(why) if running.keeper.is_none() => {
+                return vec![self.failure(format!(
+                    "{why}. Try again, or choose the plug-in again to start without them."
+                ))];
+            }
+            Err(why) => {
+                // It goes on with what it has.
+                running.settings = self.settings;
+                return vec![Event::Notice(format!(
+                    "“{}” on “{}” keeps the sound that it had. {why}.",
+                    self.plugin.name, self.track_name
+                ))];
+            }
+        }
+        self.keep(store, now).into_iter().collect()
+    }
+
+    fn failure(&self, why: String) -> Event {
+        let (plugin, track) = (&self.plugin.name, &self.track_name);
+        Event::Failed {
+            notice: format!("“{plugin}” on “{track}” does not run. {why}"),
+            why,
+        }
+    }
+
+    /// Looks whether the user has changed something.
+    pub fn keep(&mut self, store: &Store, now: Instant) -> Option<Event> {
+        let Phase::Running(running) = &mut self.phase else {
+            return None;
+        };
+        let keeper = running.keeper.as_mut()?;
+        match keeper.tick(&*running.plugin, store, now)? {
+            // What has come from the project meanwhile counts.
+            Ok(_) if running.settings != self.settings => None,
+            Ok(settings) => Some(Event::Changed(settings)),
+            Err(why) => Some(Event::Notice(format!(
+                "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
+                 Until then, a bounce sounds as before the last changes.",
+                self.plugin.name, self.track_name
+            ))),
+        }
+    }
+
+    /// These settings of the user are in the project now.
+    pub fn saved(&mut self, settings: FileHash) {
+        self.settings = Some(settings);
+        if let Phase::Running(running) = &mut self.phase {
+            running.settings = Some(settings);
+        }
+    }
+
+    pub fn keeper(&self) -> Option<&Keeper> {
+        self.running()?.keeper.as_ref()
+    }
+
+    /// See [`Keeper::hurry`].
+    pub fn hurry(&mut self, now: Instant) {
+        if let Phase::Running(running) = &mut self.phase
+            && let Some(keeper) = &mut running.keeper
+        {
+            keeper.hurry(&*running.plugin, now);
+        }
+    }
+
+    /// What is being read or written goes on with another store.
+    pub fn store_changed(&mut self) {
+        let Phase::Running(running) = &mut self.phase else {
+            return;
+        };
+        let step = running.restore.as_ref().map(|restore| &restore.step);
+        if let Some(RestoreStep::Reading(_)) = step {
+            running.restore = None;
+        }
+        if let Some(keeper) = &mut running.keeper {
+            keeper.store_changed();
+        }
+    }
+
+    /// Opens the window if it can. Returns whether it was tried.
+    pub fn open_window(&mut self) -> bool {
+        let is_loaded = self.is_loaded();
+        match &mut self.phase {
+            Phase::Running(running) if is_loaded => {
+                running.opening = Some(running.plugin.open_editor());
+                true
+            }
+            Phase::Failed(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Why the window did not open.
+    pub fn window_problem(&mut self) -> Option<String> {
+        let Phase::Running(running) = &mut self.phase else {
+            return None;
+        };
+        let result = answer(running.opening.as_mut()?)?;
+        running.opening = None;
+        let why = reason(result.err()?);
+        Some(format!("“{}” has no window: {why}.", self.plugin.name))
+    }
+
+    pub fn close_window(&mut self) {
+        if let Phase::Running(running) = &mut self.phase {
+            running.opening = None;
+            // The answer does not matter, but the request may begin with the first
+            // question.
+            let _ = answer(&mut running.plugin.close_editor());
+        }
+    }
+}
+
+impl Running {
+    /// Gives the plugin the settings of the project, if it has others. The error is
+    /// the beginning of a sentence.
+    fn restore(
+        &mut self,
+        wanted: Option<FileHash>,
+        store: &Store,
+        is_shared: bool,
+        arrived: &[FileHash],
+        now: Instant,
+    ) -> Result<(), String> {
+        let is_first = self.keeper.is_none();
+        let Some(wanted) = wanted else {
+            if is_first {
+                self.keeper = Some(Keeper::new(&*self.plugin, false, now));
+            }
+            return Ok(());
+        };
+        if self.settings == Some(wanted) {
+            self.restore = None;
+            return Ok(());
+        }
+        let read = || RestoreStep::Reading(read_settings(store, wanted));
+        // Something newer takes the place of what was on its way.
+        let mut step = match self.restore.take() {
+            Some(restore) if restore.settings == wanted => restore.step,
+            _ => read(),
+        };
+        loop {
+            let next = match &mut step {
+                RestoreStep::Reading(task) => match task.poll() {
+                    None => None,
+                    Some(Ok(Some(bytes))) => {
+                        Some(RestoreStep::Loading(self.plugin.load_state(bytes)))
+                    }
+                    Some(Ok(None)) if is_shared => {
+                        step = RestoreStep::Missing(now + LOOK_AGAIN);
+                        None
+                    }
+                    Some(Ok(None)) => {
+                        let why = "Its settings are missing in the folder of the project";
+                        return Err(why.to_owned());
+                    }
+                    Some(Err(error)) => {
+                        return Err(error.to_string().trim_end_matches('.').to_owned());
+                    }
+                },
+                RestoreStep::Missing(at) => (now >= *at || arrived.contains(&wanted)).then(read),
+                RestoreStep::Loading(reply) => match answer(reply) {
+                    None => None,
+                    Some(Ok(())) => {
+                        self.settings = Some(wanted);
+                        self.keeper = Some(Keeper::new(&*self.plugin, true, now));
+                        return Ok(());
+                    }
+                    Some(Err(error)) => {
+                        let why = reason(error);
+                        return Err(format!("It does not take its settings: {why}"));
+                    }
+                },
+            };
+            match next {
+                Some(next) => step = next,
+                None => break,
+            }
+        }
+        self.restore = Some(Restore {
+            settings: wanted,
+            step,
+        });
+        Ok(())
+    }
+}

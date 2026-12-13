@@ -483,6 +483,21 @@ fn overlapping_strikes_release_the_key_before_retriggering_it() {
 }
 
 #[test]
+fn a_note_that_is_over_within_a_frame_is_released() {
+    for callback in [1, 64, 512] {
+        // A tick takes 0.6 frames, so the first note has no frame of its own.
+        let short = [(10, 11, 60), (500, 600, 61)];
+        let tempo = 400.0 * 960.0 / BEAT as f64;
+        let mut rig = Rig::with_rate(plan(tempo, vec![instrument(&short)]), 4_000.0);
+        rig.insert(0, Some(rig.recorder()));
+        rig.send(Message::Play);
+        rig.run(1_000, callback);
+        let log: Vec<_> = (rig.take_log().iter()).map(|e| (e.1, e.2)).collect();
+        assert_eq!(log, [(60, ON), (60, OFF), (61, ON), (61, OFF)]);
+    }
+}
+
+#[test]
 fn controllers_arrive_on_time_and_are_caught_up_with_after_a_jump() {
     let control = |tick, controller, value| PlanControl {
         tick,
@@ -797,6 +812,18 @@ fn tracks_with_different_latencies_line_up_and_the_playhead_knows() {
 }
 
 #[test]
+fn an_instrument_on_an_audio_track_is_not_waited_for() {
+    let click = clip(BEAT, 2 * BEAT, &impulse(100));
+    let mut rig = Rig::new(plan(125.0, vec![audio(TRACK, vec![click])]));
+    // The slot is not used there.
+    rig.insert(0, Some(Box::new(Late::new(500))));
+    rig.send(Message::Play);
+    let out = rig.run_left(FRAMES_PER_BEAT + 1_000, 512);
+    assert_eq!(rig.renderer.latency(), 0);
+    assert_eq!(sounding(&out), [FRAMES_PER_BEAT]);
+}
+
+#[test]
 fn a_latency_that_changes_moves_the_others_without_a_click() {
     struct Changing(Arc<std::sync::atomic::AtomicU32>);
     impl AudioProcessor for Changing {
@@ -1060,6 +1087,8 @@ fn a_dead_processor_does_not_silence_the_others_in_long_callbacks() {
         rig.renderer.render(&mut out, 1, timing, &rig.playhead);
         let blocks: Vec<_> = out.chunks(MAX_BLOCK).map(|block| block[9]).collect();
         assert_eq!(blocks, [0.25; 4]);
+        // Nor do they get their time by taking more of it.
+        assert!(timing.deadline.elapsed() < Duration::from_millis(40));
     }
 }
 
@@ -1142,6 +1171,94 @@ fn live_notes_sound_while_stopped_after_a_steady_delay() {
 }
 
 #[test]
+fn live_events_of_the_same_moment_keep_their_order() {
+    let mut rig = Rig::with_notes(&[]);
+    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.run(512, 256);
+    // A drum pad presses and releases at once, and the pedal goes down just in time
+    // to hold the second key.
+    let played = [
+        (60, HIT),
+        (60, NoteKind::Off),
+        (61, HIT),
+        (0, PEDAL),
+        (61, NoteKind::Off),
+    ];
+    for (key, kind) in played {
+        rig.play_live(kind, key);
+    }
+    rig.run(2_000, 256);
+    let heard: Vec<_> = (rig.take_events().iter()).map(|e| (e.1, e.2)).collect();
+    assert_eq!(heard, played);
+}
+
+const MS: u64 = 1_000_000;
+
+/// A callback at `now`, which is heard `late` later. Both in milliseconds.
+fn render_at(rig: &mut Rig, now: u64, late: u64, frames: usize) {
+    let timing = Timing {
+        now: now * MS,
+        heard_at: (now + late) * MS,
+        deadline: Instant::now() + Duration::from_secs(5),
+    };
+    let mut out = vec![0.0; frames * 2];
+    rig.renderer.render(&mut out, 2, timing, &rig.playhead);
+}
+
+#[test]
+fn keys_that_were_pressed_while_there_was_no_audio_stay_silent() {
+    let mut rig = Rig::with_notes(&[]);
+    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.live.push(0, HIT, 50);
+    for now in [0, 10, 20] {
+        render_at(&mut rig, now, 0, 480);
+    }
+    assert_eq!(rig.take_log().len(), 1);
+    for n in 0..40 {
+        rig.live.push((100 + 10 * n) * MS, HIT, 60 + n as u8);
+        rig.live
+            .push((105 + 10 * n) * MS, NoteKind::Off, 60 + n as u8);
+    }
+    // The one that sounded before has to end all the same.
+    rig.live.push(600 * MS, NoteKind::Off, 50);
+    // This was just now.
+    rig.live.push(8_990 * MS, HIT, 51);
+    for now in [9_000, 9_010, 9_020] {
+        render_at(&mut rig, now, 0, 480);
+    }
+    let log: Vec<_> = (rig.take_log().iter()).map(|e| (e.1, e.2)).collect();
+    assert_eq!(log, [(50, OFF), (51, ON)]);
+}
+
+#[test]
+fn another_output_with_less_latency_shortens_the_live_delay_at_once() {
+    let mut rig = Rig::with_notes(&[]);
+    for n in 0..20 {
+        render_at(&mut rig, n * 20, 30, 960);
+    }
+    assert_eq!(rig.renderer.live_delay_nanos(), 51 * MS);
+    for n in 0..3 {
+        render_at(&mut rig, 600 + n * 2, 5, 96);
+    }
+    assert_eq!(rig.renderer.live_delay_nanos(), 8 * MS);
+}
+
+#[test]
+fn stop_releases_live_keys_also_when_nothing_is_playing() {
+    let mut rig = Rig::with_notes(&[]);
+    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.run(512, 256);
+    rig.play_live(HIT, 60);
+    rig.play_live(PEDAL, 0);
+    rig.run(1_024, 256);
+    rig.take_events();
+    rig.send(Message::Stop);
+    rig.run(256, 256);
+    let heard: Vec<_> = (rig.take_events().iter()).map(|e| (e.1, e.2)).collect();
+    assert_eq!(heard, [(60, NoteKind::Off), (0, PEDAL_UP)]);
+}
+
+#[test]
 fn a_live_key_and_a_key_of_the_plan_share_a_note() {
     // Both hold key 60, and the live player holds it longer.
     let mut rig = Rig::with_notes(&[(10 * T, 100 * T, 60)]);
@@ -1182,7 +1299,7 @@ fn live_keys_outlast_the_cycle_but_not_a_stop_or_another_track() {
         live.map(|(_, key, kind)| (key, kind)).collect()
     };
     // Two laps have passed, and the pedal and the key are still down.
-    assert_eq!(of_live(&rig), [(0, PEDAL), (60, HIT)]);
+    assert_eq!(of_live(&rig), [(60, HIT), (0, PEDAL)]);
 
     rig.send(Message::Stop);
     rig.run(100, 100);
@@ -1196,6 +1313,37 @@ fn live_keys_outlast_the_cycle_but_not_a_stop_or_another_track() {
     rig.play_live(HIT, 62);
     rig.run(1_000, 100);
     assert_eq!(of_live(&rig), []);
+}
+
+#[test]
+fn a_jump_leaves_a_controller_to_the_player_who_holds_it() {
+    let mut track = instrument(&[]);
+    let wheel = |value| NoteKind::Control {
+        controller: 1,
+        value,
+    };
+    track.controls = [PlanControl {
+        tick: 0,
+        kind: wheel(0.5),
+    }]
+    .into();
+    let mut rig = Rig::new(plan(125.0, vec![track]));
+    rig.insert(0, Some(rig.recorder()));
+    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.send(Message::Play);
+    rig.run(200, 100);
+    rig.play_live(wheel(1.0), 0);
+    rig.run(1_000, 100);
+    rig.send(Message::Seek(BEAT));
+    rig.run(1_000, 100);
+    let kinds: Vec<_> = rig.take_events().iter().map(|e| e.2).collect();
+    assert_eq!(kinds, [wheel(0.5), wheel(1.0)]);
+    // After a stop, the song has it again.
+    rig.send(Message::Stop);
+    rig.send(Message::Play);
+    rig.run(200, 100);
+    let kinds: Vec<_> = rig.take_events().iter().map(|e| e.2).collect();
+    assert_eq!(kinds, [wheel(0.5)]);
 }
 
 #[test]
@@ -1231,6 +1379,8 @@ fn processors_are_reset_when_playback_stops_jumps_or_loops() {
     assert_eq!(count(&mut rig, Message::Loop(lap), FRAMES_PER_BEAT), 2);
     assert_eq!(count(&mut rig, Message::Stop, 100), 2);
     assert_eq!(count(&mut rig, Message::Stop, 100), 0);
+    // It will not be told what happens from now on.
+    assert_eq!(count(&mut rig, Message::Bypass(TRACK, 0, true), 1_000), 1);
 }
 
 // ---- metronome and recording ---------------------------------------------------

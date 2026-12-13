@@ -173,6 +173,27 @@ fn a_recording_can_be_put_into_the_plan_exactly_under_the_original() {
 }
 
 #[test]
+fn a_dropout_while_counting_in_does_not_move_the_recording() {
+    let from = 4 * BEAT;
+    let mut studio = Studio::new(&[5 * BEAT], (12.0, 3.0), RATE);
+    let mut take = studio.input.start_take();
+    studio.engine.record(from, 1);
+    studio.run(1_000);
+    // From now on, everything is heard 30 ms later.
+    studio.output_latency += 30_000_000;
+    (studio.engine).set_output_latency(studio.output_latency);
+    studio.run(4_000);
+    let samples = read_all(&mut take);
+    // The count-in has two segments then, and only the second one leads to the music.
+    let mut counting = take.segments().iter().filter(|s| s.ticks_per_frame > 0.0);
+    assert_eq!(counting.clone().count(), 2);
+    let segment = counting.rfind(|s| s.pass == 0 && s.tick <= from as f64);
+    let first = segment.unwrap().frame_at(from as f64).unwrap().round() as usize;
+    let click = samples[first..].iter().position(|sample| *sample > 0.1);
+    assert_eq!(click, Some(FRAMES_PER_BEAT));
+}
+
+#[test]
 fn what_is_heard_tells_the_position_of_live_notes_over_the_cycle_jump() {
     let mut studio = Studio::new(&[], (50.0, 0.0), RATE);
     studio.engine.set_loop(Some((4 * BEAT, 8 * BEAT)));
@@ -315,6 +336,25 @@ fn several_takes_overlap_and_stop_where_they_were_told_to() {
     // Too many at once.
     let takes: Vec<_> = (0..20).map(|_| input.start_take()).collect();
     assert_eq!(takes[19].handle().status(), TakeStatus::Stopped);
+}
+
+#[test]
+fn a_take_that_nobody_has_any_more_makes_room_for_another() {
+    let (mut input, mut feed) = bare_input(false);
+    for n in 0..20 {
+        drop(input.start_take());
+        feed.feed(&[1.0; 100], ms(10 * n));
+    }
+    let mut takes: Vec<_> = (0..8).map(|_| input.start_take()).collect();
+    feed.feed(&[2.0; 100], ms(200));
+    // It says that there are too many, instead of recording nothing.
+    let ninth = input.start_take();
+    feed.feed(&[3.0; 100], ms(210));
+    assert_eq!(ninth.handle().status(), TakeStatus::Stopped);
+    for take in &mut takes {
+        assert_eq!(take.handle().status(), TakeStatus::Recording);
+        assert_eq!(read_all(take).len(), 200);
+    }
 }
 
 #[test]
