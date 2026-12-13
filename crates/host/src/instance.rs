@@ -4,7 +4,7 @@ use std::ops::Deref;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{mem, ptr};
 
-use loindaw_engine::MAX_BLOCK;
+use moss_engine::MAX_BLOCK;
 use vst3::Steinberg::Vst::BusDirections_::{kInput, kOutput};
 use vst3::Steinberg::Vst::BusTypes_::kMain;
 use vst3::Steinberg::Vst::MediaTypes_::{kAudio, kEvent};

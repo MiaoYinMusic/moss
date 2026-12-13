@@ -18,7 +18,7 @@
 
 use std::f64::consts::TAU;
 
-use loindaw_model::{TICKS_PER_BEAT, Ticks};
+use moss_model::{TICKS_PER_BEAT, Ticks};
 use rtrb::{Consumer, Producer};
 
 use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, NoteKind, Transport};
@@ -492,7 +492,7 @@ impl EventList {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use loindaw_model::Bpm;
+    use moss_model::Bpm;
     use rtrb::RingBuffer;
 
     use super::*;

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use loindaw_host::{PluginInfo, PluginKind, ScanError};
+use moss_host::{PluginInfo, PluginKind, ScanError};
 
 /// One installed bundle.
 struct Entry {

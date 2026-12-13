@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use loindaw_model::{Bpm, ClipContent, Project, Ticks, TrackKind};
+use moss_model::{Bpm, ClipContent, Project, Ticks, TrackKind};
 
 /// An immutable snapshot, compiled on the main thread after every edit and
 /// swapped in whole, so the audio thread never sees a half-applied change.
@@ -97,7 +97,7 @@ impl Schedule {
 
 #[cfg(test)]
 mod tests {
-    use loindaw_model::{Clip, ClipId, Command, Note, Track, TrackId};
+    use moss_model::{Clip, ClipId, Command, Note, Track, TrackId};
 
     use super::*;
 

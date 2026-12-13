@@ -7,8 +7,8 @@ use gpui::{
     Context, Entity, FocusHandle, KeyDownEvent, Render, SharedString, Task, Window, div,
     prelude::*, px, relative,
 };
-use loindaw_engine::{Meters, OutputInfo};
-use loindaw_model::{BEATS_PER_BAR, Bpm, Command, TICKS_PER_BEAT, Ticks};
+use moss_engine::{Meters, OutputInfo};
+use moss_model::{BEATS_PER_BAR, Bpm, Command, TICKS_PER_BEAT, Ticks};
 
 use crate::document::Document;
 use crate::plugin_panel::PluginPanel;
@@ -352,7 +352,7 @@ impl Render for Shell {
 
 #[cfg(test)]
 mod tests {
-    use loindaw_model::TICKS_PER_BAR;
+    use moss_model::TICKS_PER_BAR;
 
     use super::*;
 

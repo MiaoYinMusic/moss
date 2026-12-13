@@ -6,7 +6,7 @@
 //! column reads at most a few values, and the cost of drawing a waveform depends
 //! on its width on the screen, not on clip length or zoom.
 
-use loindaw_model::{Ticks, demo::SplitMix64};
+use moss_model::{Ticks, demo::SplitMix64};
 
 const TICKS_PER_PEAK: f64 = 2.0;
 

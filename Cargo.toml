@@ -10,9 +10,9 @@ publish = false
 # Versions below were the current crates.io releases on 2026-12-12; the API of
 # each was read from source before use. See ARCHITECTURE.md for the notes.
 [workspace.dependencies]
-loindaw-model = { path = "crates/model" }
-loindaw-engine = { path = "crates/engine" }
-loindaw-host = { path = "crates/host" }
+moss-model = { path = "crates/model" }
+moss-engine = { path = "crates/engine" }
+moss-host = { path = "crates/host" }
 
 # UI. `runtime_shaders` compiles Metal shaders at startup, so the separate
 # Xcode "Metal Toolchain" download is not needed.

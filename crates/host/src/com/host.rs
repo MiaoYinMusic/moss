@@ -37,7 +37,7 @@ impl IHostApplicationTrait for HostApplication {
             return kInvalidArgument;
         }
         let mut text = [0; 128];
-        for (to, from) in text.iter_mut().zip("LoinDaw".encode_utf16()) {
+        for (to, from) in text.iter_mut().zip("Moss".encode_utf16()) {
             *to = from;
         }
         // SAFETY: the caller provides a valid pointer.

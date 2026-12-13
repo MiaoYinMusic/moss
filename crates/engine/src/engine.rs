@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, Stream};
-use loindaw_model::{Project, Ticks};
+use moss_model::{Project, Ticks};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::latency::{self, DeviceLatency};

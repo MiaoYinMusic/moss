@@ -6,7 +6,7 @@
 //!
 //! * [`Plugin`] is the main-thread half. It is `!Send`, so the compiler keeps
 //!   it there. Parameters, state and the editor window belong to it.
-//! * The [`AudioProcessor`](loindaw_engine::AudioProcessor) returned next to it
+//! * The [`AudioProcessor`](moss_engine::AudioProcessor) returned next to it
 //!   travels to the audio thread and comes back to the main thread to be
 //!   dropped.
 //!

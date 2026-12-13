@@ -2878,49 +2878,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "loindaw"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "gpui",
- "gpui_platform",
- "image",
- "loindaw-engine",
- "loindaw-host",
- "loindaw-model",
-]
-
-[[package]]
-name = "loindaw-engine"
-version = "0.1.0"
-dependencies = [
- "cpal",
- "loindaw-model",
- "objc2-core-audio",
- "rtrb",
-]
-
-[[package]]
-name = "loindaw-host"
-version = "0.1.0"
-dependencies = [
- "loindaw-engine",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-foundation 0.3.2",
- "rtrb",
- "vst3",
-]
-
-[[package]]
-name = "loindaw-model"
-version = "0.1.0"
-dependencies = [
- "ulid",
-]
-
-[[package]]
 name = "loop9"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3059,6 +3016,49 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "moss"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "moss-engine",
+ "moss-host",
+ "moss-model",
+]
+
+[[package]]
+name = "moss-engine"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "moss-model",
+ "objc2-core-audio",
+ "rtrb",
+]
+
+[[package]]
+name = "moss-host"
+version = "0.1.0"
+dependencies = [
+ "moss-engine",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "rtrb",
+ "vst3",
+]
+
+[[package]]
+name = "moss-model"
+version = "0.1.0"
+dependencies = [
+ "ulid",
 ]
 
 [[package]]

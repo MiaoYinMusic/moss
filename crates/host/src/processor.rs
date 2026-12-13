@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::{mem, ptr};
 
-use loindaw_engine::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
+use moss_engine::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
 use rtrb::{Consumer, Producer};
 use vst3::ComWrapper;
 use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_ as flags;
@@ -301,7 +301,7 @@ mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
 
-    use loindaw_engine::NoteKind;
+    use moss_engine::NoteKind;
     use rtrb::RingBuffer;
 
     use super::*;

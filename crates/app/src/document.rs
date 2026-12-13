@@ -1,5 +1,5 @@
 use gpui::Context;
-use loindaw_model::{Command, Project};
+use moss_model::{Command, Project};
 
 /// The open project and its edit history.
 pub struct Document {

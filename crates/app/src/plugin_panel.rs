@@ -10,8 +10,8 @@ use gpui::{
     AsyncApp, ClickEvent, Context, FocusHandle, KeyDownEvent, Render, SharedString, WeakEntity,
     Window, div, prelude::*, px, uniform_list,
 };
-use loindaw_engine::Slot;
-use loindaw_host::{AudioConfig, Plugin, PluginInfo, PluginKind, ScanError, scan_bundle};
+use moss_engine::Slot;
+use moss_host::{AudioConfig, Plugin, PluginInfo, PluginKind, ScanError, scan_bundle};
 
 use crate::catalog::{Catalog, Filter, Row, Target};
 use crate::rack::Rack;
@@ -522,7 +522,7 @@ fn state_path(info: &PluginInfo) -> PathBuf {
     let id = u128::from_be_bytes(info.class_id);
     std::env::home_dir()
         .unwrap_or_default()
-        .join("Library/Application Support/LoinDaw/plugin-state")
+        .join("Library/Application Support/Moss/plugin-state")
         .join(format!("{name}-{id:032x}.vst3state"))
 }
 

@@ -15,7 +15,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollEvent,
     SharedString, Style, TextAlign, TextRun, Window, fill, font, point, px, relative, size,
 };
-use loindaw_model::{Clip, ClipContent, Note, TICKS_PER_BAR, Ticks, TrackKind};
+use moss_model::{Clip, ClipContent, Note, TICKS_PER_BAR, Ticks, TrackKind};
 
 use crate::peaks::PeakPyramid;
 use crate::theme::{self, TrackColors};

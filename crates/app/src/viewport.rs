@@ -1,6 +1,6 @@
 //! Pure geometry of the timeline: which part of the project is on screen.
 
-use loindaw_model::{TICKS_PER_BAR, TICKS_PER_BEAT, Ticks};
+use moss_model::{TICKS_PER_BAR, TICKS_PER_BEAT, Ticks};
 
 pub const TRACK_HEIGHT: f32 = 84.0;
 

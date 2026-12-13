@@ -12,8 +12,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use loindaw_engine::{AudioProcessor, Engine, Slot};
-use loindaw_host::Plugin;
+use moss_engine::{AudioProcessor, Engine, Slot};
+use moss_host::Plugin;
 
 pub struct Rack {
     /// `None` without a sound card, and once the app is quitting.
@@ -93,6 +93,6 @@ impl Rack {
             let plugin = self.cell(slot).take();
             drop(plugin);
         }
-        loindaw_host::shutdown();
+        moss_host::shutdown();
     }
 }

@@ -1,11 +1,11 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use loindaw_model::demo;
+use moss_model::demo;
 
 const USAGE: &str = "\
-usage: loindaw [options]
-  --plugin PATH   load this .vst3 bundle at start (or set LOINDAW_PLUGIN)
+usage: moss [options]
+  --plugin PATH   load this .vst3 bundle at start (or set MOSS_PLUGIN)
   --clips N       number of clips in the demo project (default 200)
   --buffer N      audio buffer size in frames (default 256)
   --play          start playing at once
@@ -30,7 +30,7 @@ pub struct Args {
 impl Args {
     pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self, String> {
         let mut parsed = Self {
-            plugin: std::env::var_os("LOINDAW_PLUGIN").map(PathBuf::from),
+            plugin: std::env::var_os("MOSS_PLUGIN").map(PathBuf::from),
             clips: 200,
             buffer_frames: 256,
             play: false,

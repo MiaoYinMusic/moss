@@ -78,10 +78,7 @@ pub fn shutdown() {
     }
     MODULES.with_borrow(|modules| {
         for path in modules.keys() {
-            eprintln!(
-                "loindaw-host: {} is still in use at shutdown",
-                path.display()
-            );
+            eprintln!("moss-host: {} is still in use at shutdown", path.display());
         }
     });
 }

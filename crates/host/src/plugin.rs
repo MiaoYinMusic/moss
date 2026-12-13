@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use loindaw_engine::AudioProcessor;
+use moss_engine::AudioProcessor;
 use objc2::MainThreadMarker;
 use rtrb::{Consumer, Producer, RingBuffer};
 use vst3::Steinberg::Vst::IEditControllerTrait;
@@ -23,7 +23,7 @@ use crate::{HostError, PluginInfo, module};
 const PARAMETER_RING: usize = 1024;
 
 /// How the audio thread will call the plugin. Blocks are never longer than
-/// [`loindaw_engine::MAX_BLOCK`].
+/// [`moss_engine::MAX_BLOCK`].
 #[derive(Clone, Copy, Debug)]
 pub struct AudioConfig {
     pub sample_rate: f64,
@@ -151,7 +151,7 @@ impl Plugin {
             (kLatencyChanged, "a new latency"),
         ] {
             if flags & flag != 0 {
-                eprintln!("loindaw-host: ignored {what} for {}", self.info.name);
+                eprintln!("moss-host: ignored {what} for {}", self.info.name);
             }
         }
     }

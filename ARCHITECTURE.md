@@ -1,4 +1,4 @@
-# LoinDaw 架构（spike 阶段）
+# Moss 架构（spike 阶段）
 
 这个 spike 只回答两个问题：
 
@@ -86,7 +86,7 @@ app ──► host ──► engine ──► model
 
 插件和 app 在同一个进程里。扫描在子进程中进行，所以加载前能排除一打开就崩溃或卡死的插件。但扫描只读取类信息，不创建插件实例，通过扫描的插件仍可能在正式加载时卡住，或在之后崩溃。正式加载没有超时，插件崩溃会带走整个 app。
 
-插件状态保存在 `~/Library/Application Support/LoinDaw/plugin-state/`，每个插件一个文件，文件名包含类 id。
+插件状态保存在 `~/Library/Application Support/Moss/plugin-state/`，每个插件一个文件，文件名包含类 id。
 
 ## 时间线渲染
 

@@ -1,7 +1,7 @@
 //! The container in which a plugin's state is saved.
 //!
 //! ```text
-//! magic    8 bytes   "LOINVST3"
+//! magic    8 bytes   "MOSSVST3"
 //! version  u32 LE    1
 //! class id 16 bytes
 //! component state    u64 LE length, then the bytes
@@ -10,7 +10,7 @@
 
 use crate::HostError;
 
-const MAGIC: &[u8; 8] = b"LOINVST3";
+const MAGIC: &[u8; 8] = b"MOSSVST3";
 const VERSION: u32 = 1;
 
 /// The two blobs that make up the state of a VST3 plugin.

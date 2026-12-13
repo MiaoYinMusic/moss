@@ -13,8 +13,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{env, io};
 
-use loindaw_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
-use loindaw_host::{AudioConfig, Plugin, PluginKind, child, scan_bundle};
+use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use moss_host::{AudioConfig, Plugin, PluginKind, child, scan_bundle};
 use objc2::MainThreadMarker;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask, NSWindow};
@@ -54,7 +54,7 @@ const COLUMNS: [(&str, usize); 7] = [
 const NAME_WIDTH: usize = 24;
 
 fn main() -> ExitCode {
-    loindaw_host::run_scan_child_if_requested();
+    moss_host::run_scan_child_if_requested();
 
     let (mut is_child, mut with_editor, mut bundles) = (false, false, Vec::new());
     for argument in env::args_os().skip(1) {
@@ -177,7 +177,7 @@ fn probe(bundle: &Path, with_editor: bool) -> Result<(), String> {
     drop(processor);
     // Lets the plugin finish what it queued on the main thread.
     main_loop.run_for(Duration::from_millis(100), None);
-    loindaw_host::shutdown();
+    moss_host::shutdown();
     Ok(())
 }
 
@@ -186,7 +186,7 @@ fn percent_of_real_time(time: Duration) -> String {
 }
 
 /// Saves, loads and saves again. The audio thread keeps running, as in the app.
-fn check_state(plugin: &Plugin, main_loop: &MainLoop) -> Result<String, loindaw_host::HostError> {
+fn check_state(plugin: &Plugin, main_loop: &MainLoop) -> Result<String, moss_host::HostError> {
     let first = plugin.save_state()?;
     plugin.load_state(&first)?;
     main_loop.run_for(Duration::from_millis(300), Some(plugin));

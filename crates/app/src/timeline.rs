@@ -8,7 +8,7 @@ use gpui::{
     Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, PinchEvent, Pixels,
     Point, Render, ScrollEvent, TouchPhase, Window, point, prelude::*, px, size,
 };
-use loindaw_model::{
+use moss_model::{
     Clip, ClipContent, ClipId, Command, TICKS_PER_BAR, TICKS_PER_BEAT, Ticks, TrackId,
 };
 

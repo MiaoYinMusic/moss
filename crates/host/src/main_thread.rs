@@ -30,7 +30,7 @@ impl<T> Drop for MainThreadDrop<T> {
             // SAFETY: `drop` runs once and nothing uses the content afterwards.
             unsafe { ManuallyDrop::drop(&mut self.0) };
         } else {
-            eprintln!("loindaw-host: plugin dropped off the main thread; leaking it");
+            eprintln!("moss-host: plugin dropped off the main thread; leaking it");
         }
     }
 }

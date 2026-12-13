@@ -9,7 +9,7 @@ use crate::child::{self, Outcome};
 use crate::{PluginInfo, module};
 
 /// Set only for scan children. Its value is the bundle to scan.
-const SCAN_VARIABLE: &str = "LOINDAW_SCAN_BUNDLE";
+const SCAN_VARIABLE: &str = "MOSS_SCAN_BUNDLE";
 
 /// Why a bundle is not usable.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn finds_bundles_in_nested_folders() {
-        let dir = TempDir(env::temp_dir().join(format!("loindaw-host-{}", process::id())));
+        let dir = TempDir(env::temp_dir().join(format!("moss-host-{}", process::id())));
         let root = &dir.0;
         for folder in [
             "beta.vst3/Contents/inner.vst3",

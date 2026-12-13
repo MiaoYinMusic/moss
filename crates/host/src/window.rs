@@ -40,7 +40,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[ivars = Cell<bool>]
-    #[name = "LoinDawEditorWindowDelegate"]
+    #[name = "MossEditorWindowDelegate"]
     struct Delegate;
 
     // SAFETY: `NSObjectProtocol` has no safety requirements.

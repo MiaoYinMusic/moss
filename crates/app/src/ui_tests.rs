@@ -5,7 +5,7 @@ use gpui::{
     Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
     ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, point, prelude::*, px, size,
 };
-use loindaw_model::{ClipId, TICKS_PER_BEAT, Ticks, TrackId, demo};
+use moss_model::{ClipId, TICKS_PER_BEAT, Ticks, TrackId, demo};
 
 use crate::bind_keys;
 use crate::document::Document;

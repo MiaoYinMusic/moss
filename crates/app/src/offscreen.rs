@@ -77,7 +77,7 @@ pub fn run(document: Document) -> anyhow::Result<()> {
         let the_timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), bench, cx));
         timeline = Some(the_timeline.clone());
         let plugins = cx.new(|cx| {
-            let paths = loindaw_host::find_bundles(loindaw_host::default_plugin_dir());
+            let paths = moss_host::find_bundles(moss_host::default_plugin_dir());
             PluginPanel::new(rack.clone(), paths, cx)
         });
         cx.new(|cx| Shell::new(document, rack, the_timeline, plugins, true, window, cx))

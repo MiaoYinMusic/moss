@@ -1,4 +1,4 @@
-//! LoinDaw spike: a GPUI timeline, a real-time engine and VST3 plugins.
+//! Moss spike: a GPUI timeline, a real-time engine and VST3 plugins.
 
 mod args;
 mod bench;
@@ -25,7 +25,7 @@ use gpui::{
     App, Bounds, KeyBinding, Menu, MenuItem, QuitMode, TitlebarOptions, WindowBounds,
     WindowOptions, actions, prelude::*, px, size,
 };
-use loindaw_engine::Engine;
+use moss_engine::Engine;
 
 use crate::args::Args;
 use crate::bench::Bench;
@@ -38,7 +38,7 @@ use crate::timeline::Timeline;
 /// Reports allocations made on the audio thread. Debug builds only.
 #[cfg(debug_assertions)]
 #[global_allocator]
-static ALLOCATOR: loindaw_engine::CheckedAllocator = loindaw_engine::CheckedAllocator;
+static ALLOCATOR: moss_engine::CheckedAllocator = moss_engine::CheckedAllocator;
 
 actions!(daw, [Rewind, ToggleLoop, DeleteClip, Undo, Redo, Quit]);
 
@@ -46,7 +46,7 @@ const DEMO_SEED: u64 = 7;
 
 fn main() -> ExitCode {
     // Scanning starts this same executable as a child process.
-    loindaw_host::run_scan_child_if_requested();
+    moss_host::run_scan_child_if_requested();
 
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(args) => args,
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let project = loindaw_model::demo::project(args.clips, DEMO_SEED);
+    let project = moss_model::demo::project(args.clips, DEMO_SEED);
     #[cfg(feature = "offscreen")]
     if args.bench_offscreen {
         return match offscreen::run(Document::new(project)) {
@@ -92,7 +92,7 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
     // Also makes Cmd-Q work while a plugin window is in front.
     cx.set_menus([
-        Menu::new("LoinDaw").items([MenuItem::action("Quit LoinDaw", Quit)]),
+        Menu::new("Moss").items([MenuItem::action("Quit Moss", Quit)]),
         Menu::new("Edit").items([
             MenuItem::action("Undo", Undo),
             MenuItem::action("Redo", Redo),
@@ -110,7 +110,7 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
             #[cfg(debug_assertions)]
             println!(
                 "allocations on the audio thread: {}",
-                loindaw_engine::allocation_violations()
+                moss_engine::allocation_violations()
             );
             async {}
         }
@@ -124,7 +124,7 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some("LoinDaw".into()),
+            title: Some("Moss".into()),
             ..Default::default()
         }),
         window_min_size: Some(size(px(900.0), px(480.0))),
@@ -138,7 +138,7 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
         let bench = args.bench.then(|| Bench::new(None));
         let timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), bench, cx));
         let plugins = cx.new(|cx| {
-            let paths = loindaw_host::find_bundles(loindaw_host::default_plugin_dir());
+            let paths = moss_host::find_bundles(moss_host::default_plugin_dir());
             PluginPanel::new(rack.clone(), paths, cx)
         });
         if let Some(path) = args.plugin.clone() {

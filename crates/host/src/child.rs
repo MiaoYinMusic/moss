@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Starts every line that is a report rather than plugin chatter.
-const MARKER: &str = "@loindaw-child";
+const MARKER: &str = "@moss-child";
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
