@@ -58,6 +58,14 @@ impl TextField {
         &self.text
     }
 
+    pub fn set_value(&mut self, text: String, selected: bool, cx: &mut Context<Self>) {
+        self.text = text;
+        self.all_selected = selected;
+        self.is_wrong = false;
+        cx.emit(TextFieldEvent::Changed);
+        cx.notify();
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         if keystroke.modifiers.platform {

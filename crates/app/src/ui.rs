@@ -49,7 +49,7 @@ pub fn placeholder(id: &'static str, label: impl Into<SharedString>) -> Stateful
         .text_color(theme::text_dim().opacity(0.5))
 }
 
-fn frame(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(crate) fn frame(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
     let id = id.into();
     div()
         .id(id.clone())
