@@ -49,11 +49,20 @@ pub struct Workspace {
     /// How regions sound. Filled while they are painted, because an answer reads
     /// all notes of a region.
     sounds: RefCell<HashMap<ClipId, Option<RegionSound>>>,
+    take: Option<Take>,
     /// The recordings of the demo are not on any disk.
     demo_peaks: HashMap<FileHash, Arc<Peaks>>,
     /// For pictures and tests without a microphone.
     #[cfg(any(test, feature = "capture"))]
     pub example_recording: Option<RecordingPreview>,
+}
+
+/// What is being recorded.
+struct Take {
+    track: TrackId,
+    range: (Ticks, Ticks),
+    /// All that were there when it began.
+    regions: HashSet<ClipId>,
 }
 
 /// Sorted by start. The running end also finds regions that began off screen.
@@ -120,6 +129,7 @@ impl Workspace {
             locked: HashMap::new(),
             aliases: HashSet::new(),
             sounds: RefCell::default(),
+            take: None,
             demo_peaks: HashMap::new(),
             #[cfg(any(test, feature = "capture"))]
             example_recording: None,
@@ -178,6 +188,9 @@ impl Workspace {
         } else if !changed.files.is_empty() || !changed.slots.is_empty() {
             self.sounds.get_mut().clear();
         }
+        if changed.recording {
+            self.follow_recording(cx);
+        }
         if changed.tracks {
             // The mixer selects tracks too.
             self.selection.track = self.session().selected_track();
@@ -196,6 +209,41 @@ impl Workspace {
             cx.notify();
         }
         changed
+    }
+
+    /// As in Logic, a take is selected when it is done, so that it can be quantized
+    /// or opened at once.
+    fn follow_recording(&mut self, cx: &mut Context<Self>) {
+        if let Some(recording) = self.session().recording() {
+            let (track, range) = (recording.track, (recording.start, recording.end));
+            match &mut self.take {
+                Some(take) if take.track == track => take.range = range,
+                _ => {
+                    let regions = self.project().clips().map(|clip| clip.id).collect();
+                    self.take = Some(Take {
+                        track,
+                        range,
+                        regions,
+                    });
+                }
+            }
+            return;
+        }
+        let Some(take) = self.take.take() else {
+            return;
+        };
+        let (start, end) = take.range;
+        let on_track: Vec<_> = (self.project().clips_on(take.track))
+            .filter(|clip| !clip.muted && clip.start < end && clip.end() > start)
+            .map(|clip| clip.id)
+            .collect();
+        let is_new = |id: &ClipId| !take.regions.contains(id);
+        let new: Vec<_> = on_track.iter().copied().filter(is_new).collect();
+        // Notes also go into a region that is there already.
+        let regions = if new.is_empty() { on_track } else { new };
+        if !regions.is_empty() {
+            self.select(Some(take.track), regions, cx);
+        }
     }
 
     pub fn project(&self) -> &Project {
