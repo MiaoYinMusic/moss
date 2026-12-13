@@ -3055,6 +3055,7 @@ dependencies = [
  "moss-sync",
  "postcard",
  "serde",
+ "unicode-segmentation",
 ]
 
 [[package]]
