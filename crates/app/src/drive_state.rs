@@ -17,6 +17,15 @@ pub fn read(cx: &App) -> String {
         Some(workspace) => write_all(&mut out, workspace.read(cx)),
         None => writeln!(out, "no project is open"),
     };
+    // Reading the engine meters again would steal the peaks from the mixer.
+    if let Some(window) = cx
+        .windows()
+        .into_iter()
+        .find_map(|w| w.downcast::<crate::shell::Shell>())
+        && let Ok(shell) = window.read(cx)
+    {
+        let _ = writeln!(out, "dropouts {}", shell.meters.underruns);
+    }
     out
 }
 

@@ -456,9 +456,16 @@ pub fn remember(session: &Session, cx: &App) {
 // ---- the project ---------------------------------------------------------------
 
 fn open_project(event: StartEvent, cx: &mut App) {
-    if let (StartEvent::Open { path }, Some(open)) = (&event, project(cx)) {
-        let open = open.read(cx);
-        let is_same = !open.is_closed() && open.session().path().as_ref() == Some(path);
+    if let Some(open) = project(cx) {
+        let session = open.read(cx).session();
+        // Closing our own project to join it would stop the server we need.
+        let is_same = match &event {
+            StartEvent::Open { path } => session.path().as_ref() == Some(path),
+            StartEvent::Join { invite, .. } => {
+                session.sharing().invite.as_deref() == Some(invite.trim())
+            }
+            _ => false,
+        };
         if is_same {
             close_start(cx);
             return activate_project(cx);
@@ -874,6 +881,30 @@ mod tests {
         let path = rig.folder().join("One.moss");
         let (session, _) = Session::open(&path, rig.setup()).unwrap();
         session.close().unwrap();
+    }
+
+    #[gpui::test]
+    fn joining_the_open_project_keeps_its_server_running(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        let invite = open.update(cx, |w, cx| {
+            w.with_session(cx, |session| {
+                session.share().unwrap();
+                session.sharing().invite.clone().unwrap()
+            })
+        });
+        perform_and_wait(
+            StartEvent::Join {
+                invite: format!("  {invite}\n"),
+                folder: rig.folder().to_owned(),
+                name: "Second copy".into(),
+            },
+            cx,
+        );
+        assert!(cx.update(|cx| project(cx) == Some(&open)));
+        assert!(!rig.folder().join("Second copy.moss").exists());
     }
 
     #[gpui::test]

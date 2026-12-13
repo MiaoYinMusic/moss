@@ -205,8 +205,10 @@ fn save_as_makes_a_project_of_its_own() {
 
     let copy = scratch.0.join("Copy.moss");
     assert!(e.save_as(&path).is_err());
+    let undo = e.undo_label(UndoScope::Edits).map(str::to_owned);
     e.save_as(&copy).unwrap();
-    e.rename_project("Copy").unwrap();
+    assert_eq!(e.project().name(), "Copy");
+    assert_eq!(e.undo_label(UndoScope::Edits), undo.as_deref());
     assert_eq!(e.folder().unwrap().path(), copy);
     assert_eq!(e.folder().unwrap().local().invite, None);
     assert_eq!(e.seen(), 0);
