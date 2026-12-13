@@ -651,8 +651,11 @@ impl Body<'_> {
                 .max(top + px(pixel))
                 .min(visible.bottom());
             let top = top.max(visible.top());
-            if bottom > top {
-                let x = x(column);
+            // The columns stay where they are while a region is trimmed, so the
+            // first and the last can lie partly outside of it.
+            let right = (x(column) + px(pixel)).min(visible.right());
+            let x = x(column).max(visible.left());
+            if bottom > top && right > x {
                 // Near the finest level many adjacent columns have exactly
                 // the same samples. Submit just one rectangle for the run.
                 if let Some(previous) = &mut run
@@ -660,10 +663,10 @@ impl Body<'_> {
                     && previous.bottom() == bottom
                     && previous.right() == x
                 {
-                    previous.size.width += px(pixel);
+                    previous.size.width = right - previous.left();
                     continue;
                 }
-                let rect = Bounds::from_corners(point(x, top), point(x + px(pixel), bottom));
+                let rect = Bounds::from_corners(point(x, top), point(right, bottom));
                 if let Some(previous) = run.replace(rect) {
                     p.rect(previous, self.ink);
                 }
