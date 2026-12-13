@@ -1,0 +1,212 @@
+//! The connection between the renderer and a sound card.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
+use std::time::{Duration, Instant};
+
+use cpal::traits::{DeviceTrait, StreamTrait};
+use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, Stream};
+
+use crate::clock::now_nanos;
+use crate::devices::{EngineError, allowed_buffer, find, id_of, name_of};
+use crate::engine::OutputInfo;
+use crate::latency::{self, Direction};
+use crate::live::LiveQueue;
+use crate::playhead::Playhead;
+use crate::realtime::AudioThreadGuard;
+use crate::renderer::{Renderer, Timing};
+use crate::resample::Converter;
+use crate::track::PeakMeter;
+
+/// The share of the available time after which the callback stops waiting for
+/// plugins. The rest is for mixing, and for waking up late.
+const DEADLINE: f32 = 0.75;
+
+/// How long to wait for a callback to end. It normally does within one block.
+const CLOSING_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// What the audio thread tells everyone else.
+#[derive(Default)]
+pub(crate) struct Shared {
+    pub playhead: Arc<Playhead>,
+    pub live: Arc<LiveQueue>,
+    pub meter: PeakMeter,
+    /// The bits of an `f32`, like the levels in `meter`.
+    pub load: AtomicU32,
+    pub underruns: AtomicU64,
+    /// From the hardware timestamp of a frame until it is heard.
+    pub latency_after_timestamp: AtomicU64,
+    pub plugin_latency: AtomicU32,
+    pub live_delay: AtomicU64,
+    pub device_changed: AtomicBool,
+    pub failed: AtomicBool,
+    pub muted: AtomicBool,
+}
+
+impl Shared {
+    /// The audio callback. `at_hardware` is when the first frame gets there, in
+    /// nanoseconds like `now`. See the real-time rules in [`crate::renderer`].
+    pub fn callback(
+        &self,
+        renderer: &mut Renderer,
+        output: &mut [f32],
+        channels: usize,
+        sample_rate: f64,
+        now: u64,
+        at_hardware: u64,
+    ) {
+        let started = Instant::now();
+        let available = output.len() as f32 / channels as f32 / sample_rate as f32;
+        let timing = Timing {
+            now,
+            heard_at: at_hardware + self.latency_after_timestamp.load(Relaxed),
+            deadline: started + Duration::from_nanos((available * DEADLINE * 1e9) as u64),
+        };
+        renderer.render(output, channels, timing, &self.playhead);
+        self.meter.raise(renderer.take_peaks());
+        self.plugin_latency
+            .store(renderer.latency() as u32, Relaxed);
+        self.live_delay.store(renderer.live_delay_nanos(), Relaxed);
+        if self.muted.load(Relaxed) {
+            output.fill(0.0);
+        }
+        let load = started.elapsed().as_secs_f32() / available;
+        self.load.fetch_max(load.to_bits(), Relaxed);
+    }
+}
+
+/// Holds the renderer while a stream exists. The callback borrows it for as long
+/// as it runs; the main thread can take it away for good, without any callback
+/// having to cooperate. So the plugins survive a stream that has died.
+pub(crate) struct RendererCell(AtomicPtr<Renderer>);
+
+impl RendererCell {
+    pub fn new(renderer: Box<Renderer>) -> Arc<Self> {
+        Arc::new(Self(AtomicPtr::new(Box::into_raw(renderer))))
+    }
+
+    /// Does nothing if the renderer has been taken, or is in use.
+    pub fn borrow(&self, f: impl FnOnce(&mut Renderer)) {
+        let renderer = self.0.swap(std::ptr::null_mut(), Acquire);
+        if renderer.is_null() {
+            return;
+        }
+        // SAFETY: it came from a box, and whoever swaps the pointer out of the
+        // cell is the only one to have it.
+        f(unsafe { &mut *renderer });
+        self.0.store(renderer, Release);
+    }
+
+    fn try_take(&self) -> Option<Box<Renderer>> {
+        let renderer = self.0.swap(std::ptr::null_mut(), Acquire);
+        // SAFETY: as in `borrow`, and the pointer does not go back.
+        (!renderer.is_null()).then(|| unsafe { Box::from_raw(renderer) })
+    }
+
+    /// Waits for a callback that is using it. `None` if that never ends.
+    pub fn take(&self) -> Option<Box<Renderer>> {
+        let deadline = Instant::now() + CLOSING_TIMEOUT;
+        loop {
+            let renderer = self.try_take();
+            if renderer.is_some() || Instant::now() > deadline {
+                return renderer;
+            }
+            std::thread::sleep(Duration::from_micros(500));
+        }
+    }
+}
+
+impl Drop for RendererCell {
+    fn drop(&mut self) {
+        drop(self.try_take());
+    }
+}
+
+/// Opens an output and starts it. It plays what is in `renderer`, at
+/// `sample_rate`, whatever rate the device has.
+pub(crate) fn open(
+    id: Option<&str>,
+    buffer_frames: u32,
+    sample_rate: f64,
+    renderer: &Arc<RendererCell>,
+    shared: &Arc<Shared>,
+) -> Result<(Stream, OutputInfo), EngineError> {
+    let device = find(id, Direction::Output)?;
+    // Keep the device's own sample rate: asking for another one makes cpal switch
+    // the hardware for every application.
+    let supported = device.default_output_config()?;
+    let mut config = supported.config();
+    config.buffer_size = BufferSize::Fixed(allowed_buffer(buffer_frames, *supported.buffer_size()));
+    let device_rate = f64::from(config.sample_rate);
+    let channels = usize::from(config.channels);
+
+    shared.failed.store(false, Relaxed);
+    shared.device_changed.store(false, Relaxed);
+    let (renderer, on_audio, on_error) = (renderer.clone(), shared.clone(), shared.clone());
+    let mut converter =
+        (device_rate != sample_rate).then(|| Converter::new(sample_rate, device_rate));
+    let stream = device.build_output_stream::<f32, _, _>(
+        config,
+        move |output: &mut [f32], info: &OutputCallbackInfo| {
+            let _guard = AudioThreadGuard::enter();
+            // Despite its name, `callback` is when the first frame reaches the
+            // hardware. cpal's `playback` counts the buffer twice.
+            let at_hardware = info.timestamp().callback.as_nanos() as u64;
+            let now = now_nanos();
+            // What is left as it is, is silent.
+            renderer.borrow(|renderer| match &mut converter {
+                None => {
+                    on_audio.callback(renderer, output, channels, sample_rate, now, at_hardware);
+                }
+                Some(converter) => converter.fill(output, channels, |source, early| {
+                    let at_hardware = at_hardware.saturating_add_signed(early);
+                    on_audio.callback(renderer, source, 2, sample_rate, now, at_hardware);
+                }),
+            });
+        },
+        // CoreAudio reports overloads from the audio thread itself, so this must be
+        // as careful as the callback above.
+        move |error: cpal::Error| match error.kind() {
+            ErrorKind::Xrun => {
+                on_error.underruns.fetch_add(1, Relaxed);
+            }
+            ErrorKind::DeviceChanged => on_error.device_changed.store(true, Relaxed),
+            _ => on_error.failed.store(true, Relaxed),
+        },
+        None,
+    )?;
+
+    let mut info = OutputInfo {
+        device: name_of(&device).unwrap_or_else(|| "Unknown output".to_owned()),
+        id: id_of(&device).unwrap_or_default(),
+        sample_rate,
+        device_rate,
+        buffer_frames: stream.buffer_size()?,
+        latency: Duration::ZERO,
+    };
+    measure_latency(id, &mut info, shared);
+    stream.play()?;
+    Ok((stream, info))
+}
+
+fn measure_latency(id: Option<&str>, info: &mut OutputInfo, shared: &Shared) {
+    let Some(device) = latency::of_device(id, Direction::Output) else {
+        return;
+    };
+    (shared.latency_after_timestamp).store(device.beyond_timestamp.as_nanos() as u64, Relaxed);
+    let buffer = f64::from(info.buffer_frames) / device.sample_rate.max(1.0);
+    info.latency = Duration::from_secs_f64(buffer) + device.safety_offset + device.beyond_timestamp;
+}
+
+/// cpal has moved the stream to a new default device. It does not tell when a
+/// device merely changes its sample rate; the latency is then off.
+pub(crate) fn follow_default(stream: &Stream, info: &mut OutputInfo, shared: &Shared) {
+    let device = find(None, Direction::Output).ok();
+    let name = device.as_ref().and_then(name_of);
+    info.device = name.unwrap_or_else(|| "No output device".to_owned());
+    info.id = device.as_ref().and_then(id_of).unwrap_or_default();
+    if let Ok(frames) = stream.buffer_size() {
+        info.buffer_frames = frames;
+    }
+    measure_latency(None, info, shared);
+}

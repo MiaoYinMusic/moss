@@ -1,0 +1,271 @@
+//! What to play. The app builds a [`Plan`] from the project after every edit.
+
+use std::sync::Arc;
+
+use moss_model::{Bars, Bpm, Ticks};
+
+use crate::processor::NoteKind;
+
+/// Names a track for as long as the app runs, and longer: the engine keeps the
+/// processors, the sounding notes and the fader of a track with the same key
+/// when one plan follows another.
+pub type TrackKey = u128;
+
+/// Everything that is played: an immutable snapshot of the project.
+///
+/// Plans are cheap to build again and again, because the long lists in them are
+/// shared. Keep the `Arc` of each track that has not changed.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub bpm: Bpm,
+    pub bars: Bars,
+    /// Of the whole mix, as a factor.
+    pub master_gain: f32,
+    /// At most [`MAX_TRACKS`], each with a key of its own.
+    pub tracks: Vec<PlanTrack>,
+}
+
+/// More tracks than this in one plan are not played.
+pub const MAX_TRACKS: usize = 1024;
+
+impl Default for Plan {
+    fn default() -> Self {
+        Self {
+            bpm: Bpm::default(),
+            bars: Bars::default(),
+            master_gain: 1.0,
+            tracks: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PlanTrack {
+    pub key: TrackKey,
+    /// Whether slot 0 holds an instrument that plays `notes` and `controls`. On
+    /// an audio track, slot 0 is not used.
+    pub is_instrument: bool,
+    /// The volume fader, as a factor.
+    pub gain: f32,
+    /// From -1.0, left, to 1.0, right.
+    pub pan: f32,
+    /// The app decides here what a solo on another track means.
+    pub muted: bool,
+    /// Sorted, see [`PlanNote::sorted`].
+    pub notes: Arc<[PlanNote]>,
+    /// Sorted by tick.
+    pub controls: Arc<[PlanControl]>,
+    /// Sorted by start. Clips that overlap sound together. On an instrument
+    /// track, they go into the effects along with the instrument.
+    pub clips: Arc<[PlanClip]>,
+}
+
+impl Default for PlanTrack {
+    fn default() -> Self {
+        Self {
+            key: 0,
+            is_instrument: false,
+            gain: 1.0,
+            pan: 0.0,
+            muted: false,
+            notes: [].into(),
+            controls: [].into(),
+            clips: [].into(),
+        }
+    }
+}
+
+/// A note in project time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanNote {
+    pub start: Ticks,
+    pub end: Ticks,
+    pub key: u8,
+    /// In `0.0..=1.0`.
+    pub velocity: f32,
+}
+
+impl PlanNote {
+    /// Brings notes into the order that the engine needs.
+    ///
+    /// A key can only be struck once at a time. Overlapping clips may ask for
+    /// more, and these notes become one. Notes without a length or with an
+    /// impossible key are left out.
+    pub fn sorted(notes: impl IntoIterator<Item = Self>) -> Arc<[Self]> {
+        let mut notes: Vec<_> = notes
+            .into_iter()
+            .filter(|note| note.start < note.end && note.key < 128)
+            .collect();
+        notes.sort_by_key(|note| (note.start, note.key));
+        notes.dedup_by(|next, kept| {
+            let same = (next.start, next.key) == (kept.start, kept.key);
+            if same {
+                kept.end = kept.end.max(next.end);
+                kept.velocity = kept.velocity.max(next.velocity);
+            }
+            same
+        });
+        notes.into()
+    }
+}
+
+/// A pedal, a wheel or another controller is moved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlanControl {
+    pub tick: Ticks,
+    /// `On` and `Off` are ignored here.
+    pub kind: NoteKind,
+}
+
+/// A stretch of recorded sound on the timeline.
+///
+/// It begins at the exact sample and then runs at its own speed, whatever the
+/// tempo. It stops at `end`, or earlier if the samples run out.
+///
+/// Where it is cut out of a longer sound, it fades within 2 ms, beyond its end
+/// and from its start, so that there is no click. Two clips that continue each
+/// other without a gap join up seamlessly.
+#[derive(Clone, Debug)]
+pub struct PlanClip {
+    pub start: Ticks,
+    pub end: Ticks,
+    /// Interleaved stereo at the sample rate of the engine.
+    pub samples: Arc<[f32]>,
+    /// What sounds at `start`.
+    pub first_frame: u64,
+    /// As a factor.
+    pub gain: f32,
+    /// In frames. Both are straight lines.
+    pub fade_in: u32,
+    pub fade_out: u32,
+}
+
+impl PlanClip {
+    /// The same sound at the same place.
+    fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.samples, &other.samples)
+            && (self.start, self.end, self.first_frame)
+                == (other.start, other.end, other.first_frame)
+            && (self.gain, self.fade_in, self.fade_out)
+                == (other.gain, other.fade_in, other.fade_out)
+    }
+}
+
+/// Whether two lists of clips sound the same.
+pub(crate) fn same_clips(a: &Arc<[PlanClip]>, b: &Arc<[PlanClip]>) -> bool {
+    Arc::ptr_eq(a, b) || (a.len() == b.len() && a.iter().zip(&**b).all(|(a, b)| a.is_same(b)))
+}
+
+/// Controllers 0 to 127, then channel pressure and the pitch wheel.
+pub(crate) const CONTROLS: usize = 130;
+pub(crate) const PRESSURE: usize = 128;
+pub(crate) const PITCH_BEND: usize = 129;
+
+/// Where to remember the value of a controller. `None` for notes.
+pub(crate) fn control_of(kind: NoteKind) -> Option<(usize, f32)> {
+    match kind {
+        NoteKind::On { .. } | NoteKind::Off => None,
+        NoteKind::Control { controller, value } => Some((usize::from(controller & 127), value)),
+        NoteKind::Pressure(value) => Some((PRESSURE, value)),
+        NoteKind::PitchBend(value) => Some((PITCH_BEND, value)),
+    }
+}
+
+/// The reverse of [`control_of`].
+pub(crate) fn event_of(control: usize, value: f32) -> NoteKind {
+    match control {
+        PRESSURE => NoteKind::Pressure(value),
+        PITCH_BEND => NoteKind::PitchBend(value),
+        controller => NoteKind::Control {
+            controller: controller as u8,
+            value,
+        },
+    }
+}
+
+/// A plan with what the audio thread should not have to work out.
+#[derive(Debug, Default)]
+pub(crate) struct Compiled {
+    pub plan: Plan,
+    /// The keys of the tracks with their places in the plan, sorted.
+    places: Vec<(TrackKey, usize)>,
+    /// For each track.
+    pub facts: Vec<Facts>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Facts {
+    /// How many different controllers the track uses.
+    pub controls_used: usize,
+    /// No clip is longer than this, so most of them can be skipped.
+    pub longest_clip: Ticks,
+}
+
+impl Facts {
+    fn of(track: &PlanTrack) -> Self {
+        let mut used = [false; CONTROLS];
+        for (control, _) in track.controls.iter().filter_map(|c| control_of(c.kind)) {
+            used[control] = true;
+        }
+        let lengths = track.clips.iter().map(|clip| clip.end - clip.start);
+        Self {
+            controls_used: used.iter().filter(|used| **used).count(),
+            longest_clip: lengths.max().unwrap_or(0),
+        }
+    }
+}
+
+impl Compiled {
+    pub fn new(mut plan: Plan) -> Box<Self> {
+        plan.tracks.truncate(MAX_TRACKS);
+        let mut places: Vec<_> = (plan.tracks.iter().enumerate())
+            .map(|(place, track)| (track.key, place))
+            .collect();
+        places.sort_unstable();
+        places.dedup_by_key(|(key, _)| *key);
+        let facts = plan.tracks.iter().map(Facts::of).collect();
+        Box::new(Self {
+            plan,
+            places,
+            facts,
+        })
+    }
+
+    pub fn place_of(&self, key: TrackKey) -> Option<usize> {
+        let found = self.places.binary_search_by_key(&key, |(key, _)| *key).ok();
+        found.map(|i| self.places[i].1)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = TrackKey> {
+        self.places.iter().map(|(key, _)| *key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_struck_twice_at_once_becomes_one_note() {
+        let note = |start, end, key, velocity| PlanNote {
+            start,
+            end,
+            key,
+            velocity,
+        };
+        let notes = PlanNote::sorted([
+            note(200, 250, 60, 0.5),
+            note(0, 100, 60, 1.0),
+            note(0, 300, 60, 0.5),
+            note(0, 10, 59, 1.0),
+            note(5, 5, 60, 1.0),
+            note(5, 9, 128, 1.0),
+        ]);
+        let expected = [
+            note(0, 10, 59, 1.0),
+            note(0, 300, 60, 1.0),
+            note(200, 250, 60, 0.5),
+        ];
+        assert_eq!(*notes, expected);
+    }
+}

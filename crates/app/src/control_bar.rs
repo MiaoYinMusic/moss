@@ -185,11 +185,8 @@ impl Shell {
     fn render_status(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let summary = self.timeline.read(cx).summary;
         let lines = self.rack.engine(|engine| {
-            if engine.has_failed() {
-                return vec![
-                    "Audio output lost.".to_owned(),
-                    "Restart the app.".to_owned(),
-                ];
+            if let Some(problem) = engine.problem() {
+                return vec![problem.to_owned()];
             }
             let output = engine.output();
             let mut load = format!(

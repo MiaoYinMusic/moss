@@ -1,0 +1,1668 @@
+use std::sync::{Arc, Mutex};
+
+use moss_model::{Bpm, TimeSignature};
+use rtrb::RingBuffer;
+
+use super::*;
+use crate::live::LiveQueue;
+use crate::plan::{PlanClip, PlanControl, PlanNote};
+use crate::processor::{NoteEvent, NoteKind};
+use crate::test_synth::TestSynth;
+use crate::track::PeakMeter;
+
+const RATE: f64 = 48_000.0;
+const BEAT: Ticks = TICKS_PER_QUARTER;
+/// At 125 bpm, so every tick of 960 to the beat is a whole number of frames.
+const FRAMES_PER_BEAT: usize = 23_040;
+/// One 960th of a beat.
+const T: Ticks = BEAT / 960;
+
+type Log = Arc<Mutex<Vec<(i64, u8, NoteKind)>>>;
+
+/// Records the absolute frame of every event it receives.
+struct Recorder {
+    log: Log,
+    drops: Arc<Mutex<usize>>,
+}
+
+impl AudioProcessor for Recorder {
+    fn process(
+        &mut self,
+        transport: &Transport,
+        notes: &[NoteEvent],
+        _deadline: Instant,
+        left: &mut [f32],
+        _right: &mut [f32],
+    ) {
+        assert!(!left.is_empty() && left.len() <= MAX_BLOCK);
+        assert!(notes.is_sorted_by_key(|n| n.offset));
+        let mut log = self.log.lock().unwrap();
+        for n in notes {
+            assert!((n.offset as usize) < left.len());
+            let frame = transport.continuous_samples + i64::from(n.offset);
+            log.push((frame, n.key, n.kind));
+        }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        *self.drops.lock().unwrap() += 1;
+    }
+}
+
+/// Turns the function into an effect or an instrument without memory.
+struct Effect<F>(F);
+
+impl<F: FnMut(&mut [f32], &mut [f32]) + Send> AudioProcessor for Effect<F> {
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        (self.0)(left, right);
+    }
+}
+
+fn effect(
+    f: impl FnMut(&mut [f32], &mut [f32]) + Send + 'static,
+) -> Option<Box<dyn AudioProcessor>> {
+    Some(Box::new(Effect(f)))
+}
+
+/// Delays the signal, and says so.
+struct Late {
+    delay: DelayLine,
+    frames: usize,
+}
+
+impl Late {
+    fn new(frames: usize) -> Self {
+        let delay = DelayLine::new();
+        Self { delay, frames }
+    }
+}
+
+impl AudioProcessor for Late {
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        self.delay.process(self.frames, left, right);
+    }
+
+    fn latency(&self) -> u32 {
+        self.frames as u32
+    }
+}
+
+const ON: bool = true;
+const OFF: bool = false;
+
+/// The track that most tests use.
+const TRACK: TrackKey = 1;
+
+struct Rig {
+    renderer: Renderer,
+    to_audio: Producer<Message>,
+    garbage: Consumer<Garbage>,
+    live: Arc<LiveQueue>,
+    playhead: Playhead,
+    log: Log,
+    drops: Arc<Mutex<usize>>,
+    /// Frames rendered so far.
+    frames: u64,
+}
+
+impl Rig {
+    fn new(plan: Plan) -> Self {
+        Self::with_rate(plan, RATE)
+    }
+
+    fn with_rate(plan: Plan, rate: f64) -> Self {
+        Self::with_garbage(plan, rate, 64)
+    }
+
+    fn with_garbage(plan: Plan, rate: f64, capacity: usize) -> Self {
+        let (to_audio, inbox) = RingBuffer::new(256);
+        let (garbage_in, garbage) = RingBuffer::new(capacity);
+        let live = Arc::new(LiveQueue::default());
+        let keys: Vec<_> = plan.tracks.iter().map(|track| track.key).collect();
+        let reader = LiveReader::new(live.clone());
+        let renderer = Renderer::new(rate, Compiled::new(plan), inbox, garbage_in, reader);
+        let mut rig = Self {
+            renderer,
+            to_audio,
+            garbage,
+            live,
+            playhead: Playhead::default(),
+            log: Arc::default(),
+            drops: Arc::default(),
+            frames: 0,
+        };
+        for key in keys {
+            let track = Track::new(key, rate, Arc::new(PeakMeter::default()));
+            rig.send(Message::AddTrack(track));
+        }
+        rig.renderer.receive();
+        rig
+    }
+
+    /// A rig with a recorder on the track with these notes.
+    fn with_notes(notes: &[(Ticks, Ticks, u8)]) -> Self {
+        let mut rig = Self::new(notes_plan(notes));
+        rig.insert(0, Some(rig.recorder()));
+        rig
+    }
+
+    fn recorder(&self) -> Box<dyn AudioProcessor> {
+        Box::new(Recorder {
+            log: self.log.clone(),
+            drops: self.drops.clone(),
+        })
+    }
+
+    fn insert(&mut self, slot: usize, processor: Option<Box<dyn AudioProcessor>>) {
+        self.send(Message::Insert(TRACK, slot, processor));
+    }
+
+    fn send(&mut self, message: Message) {
+        self.to_audio.push(message).ok().unwrap();
+    }
+
+    fn set_plan(&mut self, plan: Plan) {
+        self.send(Message::Plan(Compiled::new(plan)));
+        self.renderer.receive();
+        while self.garbage.pop().is_ok() {}
+    }
+
+    fn render(&mut self, output: &mut [f32], channels: usize) {
+        let now = (self.frames as f64 * 1e9 / self.renderer.sample_rate).round() as u64;
+        let timing = Timing {
+            now,
+            heard_at: now,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        self.renderer
+            .render(output, channels, timing, &self.playhead);
+        self.frames += (output.len() / channels) as u64;
+    }
+
+    /// Renders `frames` through callbacks of `callback` frames each.
+    fn run(&mut self, frames: usize, callback: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        for chunk in out.chunks_mut(callback * 2) {
+            self.render(chunk, 2);
+        }
+        out
+    }
+
+    /// The left channel.
+    fn run_left(&mut self, frames: usize, callback: usize) -> Vec<f32> {
+        self.run(frames, callback).into_iter().step_by(2).collect()
+    }
+
+    fn take_events(&self) -> Vec<(i64, u8, NoteKind)> {
+        std::mem::take(&mut *self.log.lock().unwrap())
+    }
+
+    /// The notes only, as frame, key and whether it was pressed.
+    fn take_log(&self) -> Vec<(i64, u8, bool)> {
+        (self.take_events().into_iter())
+            .filter_map(|(frame, key, kind)| match kind {
+                NoteKind::On { .. } => Some((frame, key, ON)),
+                NoteKind::Off => Some((frame, key, OFF)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn play_live(&mut self, kind: NoteKind, key: u8) {
+        let now = (self.frames as f64 * 1e9 / self.renderer.sample_rate).round() as u64;
+        assert!(self.live.push(now, kind, key));
+    }
+}
+
+fn plan(bpm: f64, tracks: Vec<PlanTrack>) -> Plan {
+    Plan {
+        bpm: Bpm::new(bpm).unwrap(),
+        tracks,
+        ..Plan::default()
+    }
+}
+
+fn notes(notes: &[(Ticks, Ticks, u8)]) -> Arc<[PlanNote]> {
+    PlanNote::sorted(notes.iter().map(|&(start, end, key)| PlanNote {
+        start,
+        end,
+        key,
+        velocity: 1.0,
+    }))
+}
+
+fn instrument(list: &[(Ticks, Ticks, u8)]) -> PlanTrack {
+    PlanTrack {
+        key: TRACK,
+        is_instrument: true,
+        notes: notes(list),
+        ..PlanTrack::default()
+    }
+}
+
+fn notes_plan(list: &[(Ticks, Ticks, u8)]) -> Plan {
+    plan(125.0, vec![instrument(list)])
+}
+
+fn clip(start: Ticks, end: Ticks, samples: &Arc<[f32]>) -> PlanClip {
+    PlanClip {
+        start,
+        end,
+        samples: samples.clone(),
+        first_frame: 0,
+        gain: 1.0,
+        fade_in: 0,
+        fade_out: 0,
+    }
+}
+
+fn audio(key: TrackKey, clips: Vec<PlanClip>) -> PlanTrack {
+    PlanTrack {
+        key,
+        clips: clips.into(),
+        ..PlanTrack::default()
+    }
+}
+
+/// A single full sample, and then silence.
+fn impulse(frames: usize) -> Arc<[f32]> {
+    let mut samples = vec![0.0; frames * 2];
+    (samples[0], samples[1]) = (0.5, 0.5);
+    samples.into()
+}
+
+fn sounding(audio: &[f32]) -> Vec<usize> {
+    let loud = |(i, s): (usize, &f32)| (s.abs() > 1e-6).then_some(i);
+    audio.iter().enumerate().filter_map(loud).collect()
+}
+
+/// The largest step from one sample to the next.
+fn steepest(audio: &[f32]) -> f32 {
+    let steps = audio.windows(2).map(|w| (w[0] - w[1]).abs());
+    steps.fold(0.0, f32::max)
+}
+
+// ---- notes ---------------------------------------------------------------
+
+#[test]
+fn processors_see_the_callback_size_even_in_a_short_last_block() {
+    struct Probe(f32);
+
+    impl AudioProcessor for Probe {
+        fn begin_callback(&mut self, frames: usize) {
+            self.0 = frames as f32 / 2048.0;
+        }
+
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            _: &mut [f32],
+        ) {
+            for sample in left {
+                *sample += self.0;
+            }
+        }
+    }
+
+    let mut rig = Rig::new(notes_plan(&[]));
+    rig.insert(0, Some(Box::new(Probe(0.0))));
+    rig.insert(1, Some(Box::new(Probe(0.0))));
+    rig.run(512, 512);
+    for frames in [MAX_BLOCK + 1, 32] {
+        let out = rig.run_left(frames, frames);
+        assert!(out.iter().all(|s| *s == frames as f32 / 1024.0));
+    }
+}
+
+#[test]
+fn notes_are_sample_accurate_for_any_buffer_size() {
+    let beat = FRAMES_PER_BEAT as i64;
+    for callback in [1, 37, 128, 512, 2_048, 5_000] {
+        let mut rig = Rig::with_notes(&[(BEAT, 2 * BEAT, 60), (2 * BEAT, 3 * BEAT, 60)]);
+        rig.send(Message::Play);
+        rig.run(4 * FRAMES_PER_BEAT, callback);
+        assert_eq!(
+            rig.take_log(),
+            [
+                (beat, 60, ON),
+                (2 * beat, 60, OFF),
+                (2 * beat, 60, ON),
+                (3 * beat, 60, OFF),
+            ],
+            "callback size {callback}"
+        );
+    }
+}
+
+#[test]
+fn notes_and_clips_fall_on_the_same_frame_at_any_rate_and_tempo() {
+    for rate in [44_100.0, 48_000.0] {
+        for bpm in [120.0, 97.3, 133.0] {
+            for callback in [1, 64, 333, 2_048] {
+                // An odd place and a minute later, where rounding errors add up.
+                let starts = [7 * BEAT / 3 + 1, 60 * BEAT + 11];
+                let mut track = instrument(&starts.map(|start| (start, start + BEAT, 60)));
+                let samples = impulse(100);
+                track.clips = starts
+                    .map(|start| clip(start, start + BEAT, &samples))
+                    .into();
+                let mut rig = Rig::with_rate(plan(bpm, vec![track]), rate);
+                rig.insert(0, Some(rig.recorder()));
+                rig.send(Message::Play);
+                let per_tick = Bpm::new(bpm).unwrap().samples_per_tick(rate);
+                let frames = (62.0 * BEAT as f64 * per_tick) as usize;
+                // The smallest callbacks only for a part, they take long.
+                let frames = if callback == 1 { 200_000 } else { frames };
+                let out = rig.run_left(frames, callback);
+                let due: Vec<_> = starts
+                    .map(|start| (start as f64 * per_tick + FRAME_EPSILON) as usize)
+                    .into_iter()
+                    .filter(|frame| *frame < frames)
+                    .collect();
+                assert_eq!(sounding(&out), due, "{bpm} bpm, {rate} Hz, {callback}");
+                let ons: Vec<_> = (rig.take_log().iter())
+                    .filter(|event| event.2)
+                    .map(|event| event.0 as usize)
+                    .collect();
+                assert_eq!(ons, due);
+            }
+        }
+    }
+}
+
+#[test]
+fn loop_repeats_without_losing_or_doubling_notes() {
+    // The loop ends between callback boundaries.
+    let loop_end = BEAT + 7 * T;
+    let mut rig = Rig::with_notes(&[(0, 100 * T, 60), (BEAT, 2 * BEAT, 62)]);
+    rig.send(Message::Loop(Some((0, loop_end))));
+    rig.send(Message::Play);
+    let laps = 10;
+    let lap_frames = loop_end * FRAMES_PER_BEAT as i64 / BEAT;
+    rig.run(laps * lap_frames as usize - 100, 333);
+
+    let log = rig.take_log();
+    let count = |key, on| log.iter().filter(|e| (e.1, e.2) == (key, on)).count();
+    assert_eq!((count(60, true), count(60, false)), (laps, laps));
+    // Key 62 outlasts the loop and must be released as each lap ends.
+    let releases: Vec<_> = log
+        .iter()
+        .filter_map(|&(frame, key, on)| (key == 62 && !on).then_some(frame))
+        .collect();
+    let expected: Vec<_> = (1..laps as i64).map(|lap| lap * lap_frames).collect();
+    assert_eq!(releases, expected);
+    assert_eq!(rig.renderer.run.pass, laps as u32 - 1);
+}
+
+#[test]
+fn stop_and_seek_release_held_notes() {
+    let mut rig = Rig::with_notes(&[(0, 100 * BEAT, 60)]);
+    rig.send(Message::Play);
+    rig.run(1_000, 256);
+    rig.send(Message::Stop);
+    rig.run(2_000, 256);
+    let log = rig.take_log();
+    assert_eq!((log[0].2, log[1].2, log.len()), (true, false, 2));
+
+    rig.send(Message::Seek(0));
+    rig.send(Message::Play);
+    rig.run(1_000, 256);
+    rig.send(Message::Seek(50 * BEAT));
+    rig.run(1_000, 256);
+    let log = rig.take_log();
+    assert_eq!((log[0].2, log[1].2, log.len()), (true, false, 2));
+}
+
+#[test]
+fn stop_stays_where_it_was_pressed() {
+    let mut rig = Rig::with_notes(&[]);
+    rig.send(Message::Play);
+    rig.run(1_000, 250);
+    let pressed_at = rig.renderer.position();
+    rig.send(Message::Stop);
+    rig.run(1_000, 250);
+    assert_eq!(rig.renderer.state, State::Stopped);
+    assert_eq!(rig.renderer.position(), pressed_at);
+}
+
+#[test]
+fn stopping_right_before_a_note_does_not_lose_it() {
+    // The note is due on the first frame after the stop.
+    let note = 20 * BEAT;
+    let mut track = instrument(&[(note, note + BEAT, 60)]);
+    track.key = TRACK;
+    let mut rig = Rig::new(plan(120.0, vec![track]));
+    rig.insert(0, Some(rig.recorder()));
+    rig.send(Message::Play);
+    rig.run(1_875 * 256, 256);
+    assert_eq!(rig.take_log(), []);
+    rig.send(Message::Stop);
+    rig.run(1_000, 1);
+    rig.send(Message::Play);
+    rig.run(256, 256);
+    assert_eq!(rig.take_log().len(), 1);
+}
+
+#[test]
+fn a_dense_chord_never_leaves_a_stuck_note() {
+    let all_keys: Vec<_> = (0..128).map(|k| (0, 10 * T, k)).collect();
+    let mut rig = Rig::with_notes(&all_keys);
+    rig.send(Message::Play);
+    rig.run(4_096, 512);
+    let log = rig.take_log();
+    assert_eq!(log.iter().filter(|e| e.2).count(), 128);
+    assert_eq!(log.iter().filter(|e| !e.2).count(), 128);
+}
+
+#[test]
+fn overlapping_strikes_release_the_key_before_retriggering_it() {
+    let mut rig = Rig::with_notes(&[(0, 30 * T, 64), (10 * T, 40 * T, 64)]);
+    rig.send(Message::Play);
+    rig.run(1_024, 512);
+    let expected = [(0, 64, ON), (240, 64, OFF), (240, 64, ON), (960, 64, OFF)];
+    assert_eq!(rig.take_log(), expected);
+}
+
+#[test]
+fn controllers_arrive_on_time_and_are_caught_up_with_after_a_jump() {
+    let control = |tick, controller, value| PlanControl {
+        tick,
+        kind: NoteKind::Control { controller, value },
+    };
+    let mut track = instrument(&[(20 * T, BEAT, 60)]);
+    track.controls = [
+        control(0, 1, 0.5),
+        control(10 * T, 64, 1.0),
+        control(20 * T, 1, 0.75),
+        PlanControl {
+            tick: 30 * T,
+            kind: NoteKind::PitchBend(-0.5),
+        },
+        control(40 * T, 64, 0.0),
+    ]
+    .into();
+    let mut rig = Rig::new(plan(125.0, vec![track]));
+    rig.insert(0, Some(rig.recorder()));
+    rig.send(Message::Play);
+    rig.run(41 * 24, 100);
+    let cc = |controller, value| NoteKind::Control { controller, value };
+    assert_eq!(
+        rig.take_events(),
+        [
+            (0, 0, cc(1, 0.5)),
+            (240, 0, cc(64, 1.0)),
+            // Before the note that it is for.
+            (480, 0, cc(1, 0.75)),
+            (480, 60, NoteKind::On { velocity: 1.0 }),
+            (720, 0, NoteKind::PitchBend(-0.5)),
+            (960, 0, cc(64, 0.0)),
+        ]
+    );
+    // In the middle: the pedal is down there, and the wheel was let go.
+    rig.send(Message::Seek(15 * T));
+    rig.run(64, 64);
+    let start = 41 * 24;
+    assert_eq!(
+        rig.take_events(),
+        [
+            (start, 60, NoteKind::Off),
+            (start, 0, NoteKind::PitchBend(0.0)),
+            (start, 0, cc(64, 1.0)),
+            (start, 0, cc(1, 0.5)),
+        ]
+    );
+    // Stopping lifts the pedal.
+    rig.send(Message::Stop);
+    rig.run(64, 64);
+    assert_eq!(rig.take_events(), [(start + 64, 0, cc(64, 0.0))]);
+}
+
+// ---- changing the plan -----------------------------------------------------
+
+#[test]
+fn a_new_plan_keeps_notes_that_go_on_and_ends_those_that_are_gone() {
+    let mut rig = Rig::with_notes(&[(0, 9 * BEAT, 60), (0, 9 * BEAT, 61), (0, 9 * BEAT, 62)]);
+    rig.send(Message::Play);
+    rig.run(480, 480);
+    // One is shorter, one is gone, one was moved away, and one was added where
+    // playback is already.
+    rig.set_plan(notes_plan(&[
+        (0, BEAT, 60),
+        (2 * BEAT, 3 * BEAT, 62),
+        (10 * T, 9 * BEAT, 63),
+    ]));
+    rig.run(2 * FRAMES_PER_BEAT, 480);
+    let beat = FRAMES_PER_BEAT as i64;
+    assert_eq!(
+        rig.take_log(),
+        [
+            (0, 60, ON),
+            (0, 61, ON),
+            (0, 62, ON),
+            (480, 61, OFF),
+            (480, 62, OFF),
+            (beat, 60, OFF),
+            (2 * beat, 62, ON),
+        ]
+    );
+}
+
+#[test]
+fn a_new_plan_does_not_disturb_a_track_that_stays_the_same() {
+    let sine: Arc<[f32]> = (0..200_000)
+        .map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5)
+        .collect();
+    let song = |other: &[(Ticks, Ticks, u8)]| {
+        let mut track = instrument(other);
+        track.key = 2;
+        let held = instrument(&[(0, 2 * BEAT, 69)]);
+        let clips = audio(3, vec![clip(0, 4 * BEAT, &sine)]);
+        plan(125.0, vec![held, track, clips])
+    };
+    let run = |changes: bool| {
+        let mut rig = Rig::new(song(&[]));
+        rig.insert(0, Some(Box::new(TestSynth::new(RATE))));
+        rig.send(Message::Play);
+        let mut out = Vec::new();
+        for n in 0..100 {
+            if changes {
+                rig.set_plan(song(&[(0, n * T, 50)]));
+            }
+            out.extend(rig.run(480, 480));
+        }
+        out
+    };
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
+fn a_changed_clip_crossfades() {
+    let ones: Arc<[f32]> = [0.5; 100_000].into();
+    let song = |gain: f32, end: Ticks| {
+        let mut clip = clip(0, end, &ones);
+        clip.gain = gain;
+        plan(125.0, vec![audio(1, vec![clip])])
+    };
+    let mut rig = Rig::new(song(1.0, 4 * BEAT));
+    rig.send(Message::Play);
+    let mut out = rig.run_left(1_000, 100);
+    for change in [
+        song(0.2, 4 * BEAT),
+        // Gone, and back again.
+        plan(125.0, vec![audio(1, vec![])]),
+        song(1.0, 4 * BEAT),
+        // Cut right here.
+        song(1.0, 60 * T),
+        // The whole track is gone.
+        plan(125.0, vec![]),
+    ] {
+        rig.set_plan(change);
+        out.extend(rig.run_left(1_000, 100));
+    }
+    assert!(steepest(&out[1..]) < 0.01, "{}", steepest(&out[1..]));
+    assert_eq!(
+        (out[500], out[1_500], out[2_500], out[3_500]),
+        (0.5, 0.1, 0.0, 0.5)
+    );
+}
+
+#[test]
+fn a_new_tempo_keeps_the_position_and_does_not_click() {
+    let ones: Arc<[f32]> = [0.5; 200_000].into();
+    let song = |bpm| plan(bpm, vec![audio(1, vec![clip(0, 9 * BEAT, &ones)])]);
+    let mut rig = Rig::new(song(125.0));
+    rig.send(Message::Play);
+    let mut out = rig.run_left(10_000, 100);
+    let before = rig.renderer.position();
+    rig.set_plan(song(90.0));
+    assert_eq!(rig.renderer.position(), before);
+    out.extend(rig.run_left(10_000, 100));
+    assert!(steepest(&out[1..]) < 0.01);
+    assert!(out[1..].iter().all(|s| (s - 0.5).abs() < 1e-5));
+}
+
+#[test]
+fn a_removed_track_fades_out_and_returns_its_processors() {
+    let mut rig = Rig::new(notes_plan(&[]));
+    rig.insert(
+        0,
+        effect(|l, r| {
+            l.fill(0.5);
+            r.fill(0.5);
+        }),
+    );
+    rig.insert(1, Some(rig.recorder()));
+    let mut out = rig.run_left(1_000, 100);
+    rig.set_plan(plan(125.0, vec![]));
+    rig.send(Message::RemoveTrack(TRACK));
+    // It comes back at once, for example with undo. That is a new one.
+    rig.set_plan(notes_plan(&[]));
+    rig.send(Message::AddTrack(Track::new(TRACK, RATE, Arc::default())));
+    out.extend(rig.run_left(2_000, 100));
+    assert!(steepest(&out[1..]) < 0.01);
+    assert_eq!((out[999], out[2_999]), (0.5, 0.0));
+    let Ok(Garbage::Track(track)) = rig.garbage.pop() else {
+        panic!("the track did not come back");
+    };
+    assert_eq!(track.into_processors().count(), 2);
+    assert_eq!(rig.renderer.tracks.len(), 1);
+}
+
+// ---- clips -----------------------------------------------------------------
+
+#[test]
+fn clips_keep_their_length_and_do_not_click_when_playback_jumps() {
+    let sine: Arc<[f32]> = (0..400_000)
+        .map(|i| ((i / 2) as f32 * 0.02).sin() * 0.9)
+        .collect();
+    for (bpm, callback) in [(125.0, 64), (97.3, 333)] {
+        let mut rig = Rig::new(plan(bpm, vec![audio(1, vec![clip(0, 99 * BEAT, &sine)])]));
+        rig.send(Message::Loop(Some((BEAT, 2 * BEAT))));
+        rig.send(Message::Play);
+        let mut out = rig.run_left(100_000, callback);
+        for message in [
+            Message::Seek(3 * BEAT),
+            Message::Stop,
+            Message::Play,
+            Message::Seek(BEAT / 2),
+        ] {
+            rig.send(message);
+            out.extend(rig.run_left(1_000, callback));
+        }
+        // A sine of this pitch moves by 0.018 at most. A jump adds a bit.
+        assert!(steepest(&out) < 0.03, "{}", steepest(&out));
+    }
+    // Without a jump it is the same samples one to one.
+    let mut rig = Rig::new(plan(97.3, vec![audio(1, vec![clip(0, 99 * BEAT, &sine)])]));
+    rig.send(Message::Play);
+    let out = rig.run_left(250_000, 2_048);
+    assert!((out.iter().zip(sine.chunks(2))).all(|(out, frame)| *out == frame[0]));
+    assert!(out[200_000..].iter().all(|s| *s == 0.0));
+}
+
+#[test]
+fn a_clip_at_the_start_of_the_cycle_keeps_its_attack_in_each_lap() {
+    let click = impulse(48_000);
+    let mut rig = Rig::new(plan(
+        133.0,
+        vec![audio(1, vec![clip(BEAT, 2 * BEAT, &click)])],
+    ));
+    rig.send(Message::Loop(Some((BEAT, 2 * BEAT))));
+    rig.send(Message::Seek(BEAT));
+    rig.send(Message::Play);
+    let out = rig.run_left(200_000, 256);
+    let per_lap = RATE * 60.0 / 133.0;
+    let hits = sounding(&out);
+    assert_eq!(hits.len(), (200_000.0 / per_lap).ceil() as usize);
+    for (lap, hit) in hits.iter().enumerate() {
+        assert_eq!(out[*hit], 0.5);
+        assert!((*hit as f64 - lap as f64 * per_lap).abs() <= 1.0, "{hit}");
+    }
+}
+
+#[test]
+fn a_clip_that_starts_where_playback_jumps_or_stops_is_not_heard() {
+    let click = impulse(1_000);
+    let clips = vec![
+        clip(BEAT, 2 * BEAT, &click),
+        clip(2 * BEAT, 3 * BEAT, &click),
+    ];
+    let mut rig = Rig::new(plan(125.0, vec![audio(1, clips)]));
+    rig.send(Message::Loop(Some((BEAT, 2 * BEAT))));
+    rig.send(Message::Seek(BEAT));
+    rig.send(Message::Play);
+    let out = rig.run_left(3 * FRAMES_PER_BEAT, FRAMES_PER_BEAT);
+    assert_eq!(sounding(&out), [0, 1, 2].map(|lap| lap * FRAMES_PER_BEAT));
+    rig.send(Message::Stop);
+    assert_eq!(sounding(&rig.run_left(1_000, 100)), []);
+}
+
+// ---- several tracks ----------------------------------------------------------
+
+#[test]
+fn tracks_with_different_latencies_line_up_and_the_playhead_knows() {
+    let click = impulse(10);
+    let mut tracks = vec![instrument(&[(BEAT, 2 * BEAT, 60)])];
+    tracks.extend((2..6).map(|key| audio(key, vec![clip(BEAT, 2 * BEAT, &click)])));
+    // The instrument answers with a click of its own, through a late effect. A file
+    // on the same track has to wait for the instrument too.
+    tracks[0].clips = [clip(BEAT, 2 * BEAT, &click)].into();
+    // Each with a level of its own, so that the sum tells which ones are in it.
+    let gains = [0.5, 0.0625, 0.03125, 0.015625, 0.0078125];
+    for (track, gain) in tracks.iter_mut().zip(gains) {
+        track.gain = gain;
+    }
+    struct Clicker(u32);
+    impl AudioProcessor for Clicker {
+        fn process(
+            &mut self,
+            _: &Transport,
+            notes: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            right: &mut [f32],
+        ) {
+            left.fill(0.0);
+            right.fill(0.0);
+            if let Some(on) = notes.iter().find(|n| n.kind != NoteKind::Off) {
+                // Late by the latency. The block is long enough.
+                left[(on.offset + self.0) as usize] = 0.25;
+            }
+        }
+        fn latency(&self) -> u32 {
+            self.0
+        }
+    }
+    let mut rig = Rig::new(plan(125.0, tracks));
+    rig.send(Message::Metronome(true));
+    rig.insert(0, Some(Box::new(Clicker(5))));
+    rig.insert(3, Some(Box::new(Late::new(700))));
+    for (key, latency) in [(2, 0), (3, 1), (4, 64)] {
+        rig.send(Message::Insert(key, 1, Some(Box::new(Late::new(latency)))));
+        rig.send(Message::Insert(key, 2, Some(Box::new(Late::new(latency)))));
+    }
+    rig.run(1_000, 500);
+    rig.send(Message::Play);
+    let out = rig.run_left(2 * FRAMES_PER_BEAT, 480);
+    let at = FRAMES_PER_BEAT + 705;
+    // Everything is exactly there: the clips, the note, and the metronome.
+    let expected = gains.iter().sum::<f32>() * 0.5 + gains[0] * 0.25 + 0.25;
+    assert_eq!(out[at - 1], 0.0);
+    assert!((out[at] - expected).abs() < 1e-6, "{} {expected}", out[at]);
+    assert_eq!(rig.renderer.latency(), 705);
+
+    // When that frame leaves the sound card, the playhead is at the beat.
+    let nanos = ((1_000 + at) as f64 / RATE * 1e9) as u64 + 100;
+    let heard = rig.playhead.at(nanos).unwrap();
+    assert!((heard.tick - BEAT as f64).abs() < 0.01, "{heard:?}");
+}
+
+#[test]
+fn a_latency_that_changes_moves_the_others_without_a_click() {
+    struct Changing(Arc<std::sync::atomic::AtomicU32>);
+    impl AudioProcessor for Changing {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            _: &mut [f32],
+            _: &mut [f32],
+        ) {
+        }
+        fn latency(&self) -> u32 {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+    let ones: Arc<[f32]> = [0.5; 200_000].into();
+    let latency = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let mut rig = Rig::new(plan(
+        125.0,
+        vec![audio(1, vec![]), audio(2, vec![clip(0, 9 * BEAT, &ones)])],
+    ));
+    rig.insert(1, Some(Box::new(Changing(latency.clone()))));
+    rig.send(Message::Play);
+    let mut out = rig.run_left(4_800, 480);
+    for new in [100, 2_000, 50, u32::MAX, 0] {
+        latency.store(new, std::sync::atomic::Ordering::Relaxed);
+        out.extend(rig.run_left(4_800, 480));
+        assert_eq!(rig.renderer.latency(), (new as usize).min(MAX_LATENCY));
+    }
+    assert!(steepest(&out[1..]) < 0.3, "{}", steepest(&out[1..]));
+    assert_eq!(out.last(), Some(&0.5));
+}
+
+#[test]
+fn volume_pan_and_mute_glide_and_the_meters_follow() {
+    let ones: Arc<[f32]> = [0.5; 400_000].into();
+    let song = |gain: f32, pan_to: f32, muted: bool, master: f32| {
+        let mut track = audio(1, vec![clip(0, 99 * BEAT, &ones)]);
+        (track.gain, track.pan, track.muted) = (gain, pan_to, muted);
+        let mut song = plan(125.0, vec![track]);
+        song.master_gain = master;
+        song
+    };
+    let mut rig = Rig::new(song(1.0, 0.0, false, 1.0));
+    let meter = Arc::new(PeakMeter::default());
+    rig.set_plan(plan(125.0, vec![]));
+    rig.send(Message::RemoveTrack(1));
+    rig.run(2_000, 100);
+    rig.set_plan(song(1.0, 0.0, false, 1.0));
+    rig.send(Message::AddTrack(Track::new(1, RATE, meter.clone())));
+    rig.send(Message::Play);
+    let mut out = rig.run(2_000, 100);
+    let mut levels = vec![meter.take()];
+    for plan in [
+        song(0.5, 0.0, false, 1.0),
+        song(0.5, -1.0, false, 1.0),
+        song(0.5, 1.0, true, 1.0),
+        song(1.0, 0.0, false, 0.5),
+    ] {
+        rig.set_plan(plan);
+        out.extend(rig.run(2_000, 100));
+        meter.take();
+        rig.run(100, 100);
+        levels.push(meter.take());
+    }
+    for channel in 0..2 {
+        let channel: Vec<_> = out.iter().skip(channel).step_by(2).copied().collect();
+        // Over 15 ms. The very first sample is the attack of the clip.
+        assert!(
+            steepest(&channel[1..]) < 0.002,
+            "{}",
+            steepest(&channel[1..])
+        );
+    }
+    let half_left = 0.25 * std::f32::consts::SQRT_2;
+    let expected = [
+        [0.5, 0.5],
+        [0.25, 0.25],
+        [half_left, 0.0],
+        [0.0, 0.0],
+        [0.5, 0.5],
+    ];
+    for (level, expected) in levels.iter().zip(expected) {
+        assert!((level[0] - expected[0]).abs() < 1e-5, "{levels:?}");
+        assert!((level[1] - expected[1]).abs() < 1e-5, "{levels:?}");
+    }
+    rig.renderer.take_peaks();
+    rig.run(100, 100);
+    assert_eq!(rig.renderer.take_peaks(), [0.25, 0.25]);
+}
+
+#[test]
+fn a_bypassed_effect_is_passed_by_without_a_click() {
+    let ones: Arc<[f32]> = [0.25; 200_000].into();
+    let mut rig = Rig::new(plan(125.0, vec![audio(1, vec![clip(0, 99 * BEAT, &ones)])]));
+    rig.send(Message::Play);
+    let mut out = rig.run_left(1_000, 100);
+    rig.insert(1, effect(|l, _| l.iter_mut().for_each(|s| *s *= 3.0)));
+    out.extend(rig.run_left(1_000, 100));
+    assert_eq!(out[1_999], 0.75);
+    rig.send(Message::Bypass(1, 1, true));
+    out.extend(rig.run_left(1_000, 100));
+    assert_eq!(out[2_999], 0.25);
+    rig.send(Message::Bypass(1, 1, false));
+    out.extend(rig.run_left(1_000, 100));
+    assert_eq!(out[3_999], 0.75);
+    assert!(steepest(&out[1..]) < 0.01, "{}", steepest(&out[1..]));
+}
+
+/// An instrument in another process: it does its work while the engine looks
+/// elsewhere, and is done a while after `begin`.
+struct Remote {
+    takes: Duration,
+    started: Option<(Instant, Instant)>,
+    level: f32,
+}
+
+impl Remote {
+    fn new(takes: Duration) -> Self {
+        Self {
+            takes,
+            started: None,
+            level: 0.25,
+        }
+    }
+}
+
+impl AudioProcessor for Remote {
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+        unreachable!("the engine uses begin and finish");
+    }
+
+    fn begin(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        end: Instant,
+        l: &[f32],
+        _: &[f32],
+    ) -> bool {
+        assert!(self.started.is_none());
+        self.level += l[0];
+        self.started = Some((Instant::now(), end));
+        true
+    }
+
+    fn finish(&mut self, until: Instant, left: &mut [f32], right: &mut [f32]) -> bool {
+        let (started, deadline) = self.started.expect("begin came first");
+        let ready = started + self.takes;
+        // Sleeping can take several milliseconds too long on a busy machine.
+        while Instant::now() < ready.min(until) {
+            std::thread::yield_now();
+        }
+        let now = Instant::now();
+        if now < ready && now < deadline {
+            return false;
+        }
+        let level = if now < ready { 0.0 } else { self.level };
+        (self.level, self.started) = (0.25, None);
+        left.fill(level);
+        right.fill(level);
+        true
+    }
+}
+
+fn remote(millis: u64) -> Option<Box<dyn AudioProcessor>> {
+    Some(Box::new(Remote::new(Duration::from_millis(millis))))
+}
+
+#[test]
+fn processors_elsewhere_work_at_the_same_time() {
+    let tracks = (1..=8).map(|key| PlanTrack {
+        key,
+        is_instrument: true,
+        gain: 0.125,
+        ..PlanTrack::default()
+    });
+    let mut rig = Rig::new(plan(125.0, tracks.collect()));
+    for key in 1..=8 {
+        rig.send(Message::Insert(key, 0, remote(20)));
+        rig.send(Message::Insert(key, 1, remote(20)));
+    }
+    // The effects fade in.
+    rig.run(480, 480);
+    let started = Instant::now();
+    let out = rig.run_left(64, 64);
+    // One after the other they would take 320 ms.
+    assert!(
+        started.elapsed() < Duration::from_millis(160),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!((out[63] - 0.5).abs() < 1e-6, "{}", out[63]);
+}
+
+#[test]
+fn a_late_processor_silences_only_its_own_track() {
+    let tracks = (1..=3).map(|key| PlanTrack {
+        key,
+        is_instrument: true,
+        ..PlanTrack::default()
+    });
+    let mut rig = Rig::new(plan(125.0, tracks.collect()));
+    // The first one never finishes. The effects of the others have to wait for
+    // their instruments, but not for that one.
+    for key in 1..=3 {
+        rig.send(Message::Insert(
+            key,
+            0,
+            remote(if key == 1 { 60_000 } else { 1 }),
+        ));
+        rig.send(Message::Insert(
+            key,
+            1,
+            effect(|l, _| l.iter_mut().for_each(|s| *s *= 0.5)),
+        ));
+        rig.send(Message::Insert(key, 2, remote(1)));
+    }
+    for _ in 0..10 {
+        let mut out = [0.0; 96];
+        let timing = Timing {
+            now: 0,
+            heard_at: 0,
+            deadline: Instant::now() + Duration::from_millis(50),
+        };
+        rig.renderer.render(&mut out, 2, timing, &rig.playhead);
+        assert!(timing.deadline.elapsed() < Duration::from_millis(50));
+        let levels: Vec<_> = (rig.renderer.tracks.iter())
+            .map(|track| (track.key, track.last_sample()))
+            .collect();
+        let sounds = |key| levels.iter().any(|(k, level)| *k == key && *level > 0.2);
+        assert!(sounds(2) && sounds(3), "{levels:?}");
+    }
+}
+
+#[test]
+fn a_dead_processor_does_not_silence_the_others_in_long_callbacks() {
+    let tracks = (1..=2).map(|key| PlanTrack {
+        key,
+        is_instrument: true,
+        ..PlanTrack::default()
+    });
+    let mut rig = Rig::new(plan(125.0, tracks.collect()));
+    rig.send(Message::Insert(1, 0, remote(60_000)));
+    rig.send(Message::Insert(2, 0, remote(1)));
+    let mut out = [0.0; 4 * MAX_BLOCK];
+    for _ in 0..3 {
+        let timing = Timing {
+            now: 0,
+            heard_at: 0,
+            deadline: Instant::now() + Duration::from_millis(80),
+        };
+        rig.renderer.render(&mut out, 1, timing, &rig.playhead);
+        let blocks: Vec<_> = out.chunks(MAX_BLOCK).map(|block| block[9]).collect();
+        assert_eq!(blocks, [0.25; 4]);
+    }
+}
+
+#[test]
+fn a_gap_in_the_output_keeps_the_position_but_not_the_time() {
+    let mut rig = Rig::new(notes_plan(&[]));
+    rig.send(Message::Play);
+    rig.run(4_800, 480);
+    let run = rig.renderer.run.number;
+    let position = rig.renderer.position();
+    // A hundred milliseconds in which the device was away.
+    rig.frames += 4_800;
+    rig.run(480, 480);
+    assert_eq!(rig.renderer.run.number, run + 1);
+    let heard = rig.playhead.at(200_000_010).unwrap();
+    assert!((heard.tick - position).abs() < 0.01 * BEAT as f64 / 960.0);
+    rig.run(4_800, 480);
+    assert_eq!(rig.renderer.run.number, run + 1);
+}
+
+#[test]
+fn replaced_objects_come_back_instead_of_being_dropped() {
+    let mut rig = Rig::with_garbage(notes_plan(&[]), RATE, 1);
+    let recorder = rig.recorder();
+    rig.insert(0, Some(recorder));
+    rig.run(64, 64);
+    // Two objects to retire, but the garbage ring holds one.
+    rig.insert(0, None);
+    rig.send(Message::Plan(Compiled::new(notes_plan(&[]))));
+    rig.run(64, 64);
+    assert_eq!(*rig.drops.lock().unwrap(), 0);
+    assert!(matches!(rig.garbage.pop(), Ok(Garbage::Processor(_))));
+    assert_eq!(*rig.drops.lock().unwrap(), 1);
+    rig.run(64, 64);
+    assert!(matches!(rig.garbage.pop(), Ok(Garbage::Plan(_))));
+    // So does one for a slot or a track that does not exist.
+    let recorder = rig.recorder();
+    rig.insert(99, Some(recorder));
+    rig.run(64, 64);
+    assert!(matches!(rig.garbage.pop(), Ok(Garbage::Processor(_))));
+    let recorder = rig.recorder();
+    rig.send(Message::Insert(77, 0, Some(recorder)));
+    rig.run(64, 64);
+    assert!(matches!(rig.garbage.pop(), Ok(Garbage::Processor(_))));
+}
+
+// ---- playing live ------------------------------------------------------------
+
+const HIT: NoteKind = NoteKind::On { velocity: 0.5 };
+const PEDAL: NoteKind = NoteKind::Control {
+    controller: 64,
+    value: 1.0,
+};
+const PEDAL_UP: NoteKind = NoteKind::Control {
+    controller: 64,
+    value: 0.0,
+};
+
+#[test]
+fn live_notes_sound_while_stopped_after_a_steady_delay() {
+    let mut rig = Rig::with_notes(&[]);
+    rig.send(Message::LiveTrack(Some(TRACK)));
+    let mut played = Vec::new();
+    for n in 0..20u64 {
+        // At any moment, between two callbacks of 10 ms.
+        rig.run(480, 480);
+        let now = rig.frames * 1_000_000_000 / 48_000;
+        let ago = (n * 37) % 480;
+        rig.live.push(now - ago * 1_000_000_000 / 48_000, HIT, 60);
+        played.push((rig.frames - ago) as i64);
+    }
+    rig.run(2_000, 480);
+    let heard: Vec<_> = (rig.take_log().iter())
+        .filter(|e| e.2)
+        .map(|e| e.0)
+        .collect();
+    let delays: Vec<_> = heard.iter().zip(&played).map(|(h, p)| h - p).collect();
+    // One callback, and the margin of a millisecond.
+    assert_eq!(delays, [480 + 48; 20]);
+}
+
+#[test]
+fn a_live_key_and_a_key_of_the_plan_share_a_note() {
+    // Both hold key 60, and the live player holds it longer.
+    let mut rig = Rig::with_notes(&[(10 * T, 100 * T, 60)]);
+    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.send(Message::Play);
+    rig.play_live(HIT, 60);
+    rig.run(2_400 + 1_200, 100);
+    rig.play_live(NoteKind::Off, 60);
+    rig.run(1_000, 100);
+    let log = rig.take_log();
+    let ons = log.iter().filter(|e| e.2).count();
+    assert_eq!((log.len(), ons), (4, 2), "{log:?}");
+    assert!(!log[3].2 && log[3].0 > 3_600, "{log:?}");
+    // Nothing happens for a key that was not down.
+    rig.play_live(NoteKind::Off, 61);
+    rig.run(1_000, 100);
+    assert_eq!(rig.take_log(), []);
+}
+
+#[test]
+fn live_keys_outlast_the_cycle_but_not_a_stop_or_another_track() {
+    let other = PlanTrack {
+        key: 2,
+        ..instrument(&[])
+    };
+    let mut rig = Rig::new(plan(125.0, vec![instrument(&[(0, BEAT, 50)]), other]));
+    rig.insert(0, Some(rig.recorder()));
+    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.send(Message::Loop(Some((0, BEAT / 2))));
+    rig.send(Message::Play);
+    rig.run(100, 100);
+    rig.play_live(HIT, 60);
+    rig.play_live(PEDAL, 0);
+    rig.run(FRAMES_PER_BEAT, 100);
+    let of_live = |rig: &Rig| -> Vec<_> {
+        let events = rig.take_events();
+        let live = events.into_iter().filter(|e| e.1 != 50);
+        live.map(|(_, key, kind)| (key, kind)).collect()
+    };
+    // Two laps have passed, and the pedal and the key are still down.
+    assert_eq!(of_live(&rig), [(0, PEDAL), (60, HIT)]);
+
+    rig.send(Message::Stop);
+    rig.run(100, 100);
+    assert_eq!(of_live(&rig), [(60, NoteKind::Off), (0, PEDAL_UP)]);
+
+    rig.play_live(HIT, 61);
+    rig.run(1_000, 100);
+    rig.send(Message::LiveTrack(Some(2)));
+    rig.run(100, 100);
+    assert_eq!(of_live(&rig), [(61, HIT), (61, NoteKind::Off)]);
+    rig.play_live(HIT, 62);
+    rig.run(1_000, 100);
+    assert_eq!(of_live(&rig), []);
+}
+
+#[test]
+fn processors_are_reset_when_playback_stops_jumps_or_loops() {
+    struct Resets(Arc<Mutex<usize>>);
+    impl AudioProcessor for Resets {
+        fn reset(&mut self) {
+            *self.0.lock().unwrap() += 1;
+        }
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            _: &mut [f32],
+            _: &mut [f32],
+        ) {
+        }
+    }
+    let resets = Arc::new(Mutex::new(0));
+    let mut rig = Rig::new(notes_plan(&[]));
+    rig.insert(0, Some(Box::new(Resets(resets.clone()))));
+    rig.insert(5, Some(Box::new(Resets(resets.clone()))));
+    rig.run(100, 100);
+    let count = |rig: &mut Rig, message: Message, frames| {
+        rig.send(message);
+        rig.run(frames, 100);
+        std::mem::take(&mut *resets.lock().unwrap())
+    };
+    assert_eq!(count(&mut rig, Message::Play, 100), 0);
+    assert_eq!(count(&mut rig, Message::Seek(BEAT), 100), 2);
+    let lap = Some((BEAT, 2 * BEAT));
+    assert_eq!(count(&mut rig, Message::Loop(lap), FRAMES_PER_BEAT), 2);
+    assert_eq!(count(&mut rig, Message::Stop, 100), 2);
+    assert_eq!(count(&mut rig, Message::Stop, 100), 0);
+}
+
+// ---- metronome and recording ---------------------------------------------------
+
+/// The frames on which the metronome clicks, if nothing else sounds.
+fn clicks(audio: &[f32]) -> Vec<usize> {
+    let is_silent = |frame: &[f32]| frame == [0.0, 0.0];
+    let mut clicks = Vec::new();
+    let mut silent_for = usize::MAX;
+    for (i, frame) in audio.as_chunks::<2>().0.iter().enumerate() {
+        if is_silent(frame) {
+            silent_for = silent_for.saturating_add(1);
+        } else {
+            // The wave of a click crosses zero, but never stays there.
+            if silent_for > 10 {
+                clicks.push(i);
+            }
+            silent_for = 0;
+        }
+    }
+    clicks
+}
+
+fn signature(beats: u8, unit: u8) -> Option<TimeSignature> {
+    TimeSignature::new(beats, unit)
+}
+
+/// A rig that plays with the metronome, with one signature.
+fn metronome_rig(rate: f64, bpm: f64, (beats, unit): (u8, u8)) -> Rig {
+    let mut song = plan(bpm, vec![instrument(&[])]);
+    song.bars.set(0, signature(beats, unit));
+    let mut rig = Rig::with_rate(song, rate);
+    rig.send(Message::Metronome(true));
+    rig.send(Message::Play);
+    rig
+}
+
+#[test]
+fn the_metronome_stays_exact_in_a_ten_minute_cycle_in_seven_eight() {
+    // Beats and laps that are not a whole number of frames, so that any
+    // rounding would add up.
+    let bar = 7 * BEAT / 2;
+    for (rate, bpm, callback) in [
+        (44_100.0, 133.0, 256),
+        (48_000.0, 97.3, 333),
+        (48_000.0, 120.0, 512),
+    ] {
+        let mut rig = metronome_rig(rate, bpm, (7, 8));
+        // Bars 2 and 3.
+        rig.send(Message::Loop(Some((bar, 3 * bar))));
+        rig.send(Message::Seek(bar));
+        let frames = (600.0 * rate) as usize;
+        let heard = clicks(&rig.run(frames, callback));
+        // An eighth is half a quarter note. A click belongs to the frame during
+        // which it is due.
+        let per_beat = rate * 60.0 / bpm / 2.0;
+        let due: Vec<_> = (0..)
+            .map(|n| (f64::from(n) * per_beat + FRAME_EPSILON) as usize)
+            .take_while(|frame| *frame < frames)
+            .collect();
+        assert!(due.len() > 1_900, "{} clicks", due.len());
+        assert_eq!(heard.len(), due.len());
+        let wrong = heard.iter().zip(&due).find(|(heard, due)| heard != due);
+        assert_eq!(wrong, None, "{bpm} bpm at {rate} Hz");
+    }
+}
+
+/// Counts how often the wave of the click at `frame` crosses zero. The one at the
+/// start of a bar has a higher pitch.
+fn crossings(audio: &[f32], frame: usize) -> usize {
+    let click: Vec<_> = audio[frame * 2..][..1_000].iter().step_by(2).collect();
+    (click.windows(2))
+        .filter(|w| (*w[0] > 0.0) != (*w[1] > 0.0))
+        .count()
+}
+
+#[test]
+fn the_metronome_marks_bars_and_follows_a_new_signature() {
+    let mut rig = metronome_rig(RATE, 125.0, (3, 4));
+    let mut song = notes_plan(&[]);
+    song.bars.set(0, signature(3, 4));
+    song.bars.set(3 * BEAT, signature(2, 8));
+    rig.set_plan(song);
+    let audio = rig.run(5 * FRAMES_PER_BEAT, 512);
+    let half = FRAMES_PER_BEAT / 2;
+    assert_eq!(clicks(&audio), [0, 2, 4, 6, 7, 8, 9].map(|n| n * half));
+    let bar = crossings(&audio, 0);
+    assert_eq!([6, 8].map(|n| crossings(&audio, n * half)), [bar, bar]);
+    assert!(
+        [2, 4, 7, 9]
+            .iter()
+            .all(|n| crossings(&audio, n * half) < bar)
+    );
+}
+
+#[test]
+fn the_metronome_is_silent_when_off_or_stopped() {
+    let mut rig = metronome_rig(RATE, 125.0, (4, 4));
+    assert_eq!(clicks(&rig.run(2 * FRAMES_PER_BEAT, 512)).len(), 2);
+    rig.send(Message::Metronome(false));
+    assert_eq!(clicks(&rig.run(2 * FRAMES_PER_BEAT, 512)), []);
+    rig.send(Message::Metronome(true));
+    rig.send(Message::Stop);
+    assert_eq!(clicks(&rig.run(2 * FRAMES_PER_BEAT, 512)), []);
+}
+
+#[test]
+fn a_count_in_clicks_before_the_song_and_then_the_song_plays() {
+    // Two bars of 3/4 before bar 1, and before a place in the middle of bar 3.
+    for (from, first_click) in [(0, 0), (6 * BEAT + BEAT / 2, FRAMES_PER_BEAT / 2)] {
+        let note = (from, from + BEAT, 60);
+        let mut song = notes_plan(&[(0, 99 * BEAT, 40), note]);
+        song.bars.set(0, signature(3, 4));
+        let mut rig = Rig::new(song);
+        rig.insert(0, Some(rig.recorder()));
+        rig.send(Message::Record(from, 2));
+        rig.run(1, 1);
+        let heard = rig.playhead.at(0).unwrap();
+        assert_eq!(
+            (heard.tick, heard.pass, heard.playing),
+            ((from - 6 * BEAT) as f64, 0, true)
+        );
+
+        let audio = rig.run(8 * FRAMES_PER_BEAT - 1, 333);
+        let due: Vec<_> = (0..6).map(|n| n * FRAMES_PER_BEAT + first_click).collect();
+        let heard: Vec<_> = clicks(&audio).iter().map(|click| click + 1).collect();
+        // The very first one was in the frame before.
+        assert_eq!(heard[1..], due[1..]);
+        // The note at the start is played, at the exact frame. Nothing before it.
+        let log = rig.take_log();
+        let start = 6 * FRAMES_PER_BEAT as i64;
+        assert!(log.iter().all(|e| e.0 >= start), "{log:?}");
+        assert!(log.contains(&(start, 60, ON)), "{log:?}");
+        assert_eq!(rig.renderer.state, State::Playing);
+    }
+}
+
+#[test]
+fn stopping_the_count_in_waits_at_the_place_to_record() {
+    let mut rig = Rig::with_notes(&[(2 * BEAT, 3 * BEAT, 60)]);
+    rig.send(Message::Record(2 * BEAT, 1));
+    rig.run(1_000, 100);
+    rig.send(Message::Stop);
+    rig.run(100, 100);
+    assert_eq!(rig.renderer.position(), (2 * BEAT) as f64);
+    assert_eq!(rig.take_log(), []);
+    rig.send(Message::Play);
+    rig.run(100, 100);
+    assert_eq!(rig.take_log().len(), 1);
+}
+
+// ---- what plugins are told -------------------------------------------------------
+
+struct TransportRecorder(Arc<Mutex<Vec<Transport>>>);
+impl AudioProcessor for TransportRecorder {
+    fn process(
+        &mut self,
+        transport: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+        self.0.lock().unwrap().push(*transport);
+    }
+}
+
+#[test]
+fn the_transport_tells_the_bar_and_never_goes_below_zero() {
+    let bar = 7 * BEAT / 2;
+    // The cycle starts with the project, or where 4/4 ends.
+    for start in [0, 4 * BEAT] {
+        let seen = Arc::default();
+        let mut rig = metronome_rig(RATE, 133.0, (4, 4));
+        let mut song = plan(133.0, vec![instrument(&[])]);
+        song.bars.set(start, signature(7, 8));
+        rig.set_plan(song);
+        rig.send(Message::Loop(Some((start, start + 2 * bar))));
+        rig.send(Message::Record(start, 1));
+        rig.insert(1, Some(Box::new(TransportRecorder(Arc::clone(&seen)))));
+        rig.run(20 * FRAMES_PER_BEAT, 256);
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.windows(2)
+                .all(|blocks| blocks[0].continuous_samples < blocks[1].continuous_samples)
+        );
+        let start = start as f64 / BEAT as f64;
+        for t in &*seen {
+            assert!(t.position_beats >= start && t.position_samples >= 0);
+            assert_eq!(t.time_signature, (7, 8), "{t:?}");
+            assert_eq!(t.loop_beats, Some((start, start + 7.0)));
+            let in_bar = t.position_beats - t.bar_start_beats;
+            assert!((0.0..3.5).contains(&in_bar), "{t:?}");
+        }
+        assert!(seen.iter().any(|t| t.bar_start_beats == start + 3.5));
+        // Not playing while counting in.
+        assert!(!seen[0].playing && seen.last().unwrap().playing);
+    }
+}
+
+#[test]
+fn a_plugin_sees_stop_on_the_first_block() {
+    let mut rig = Rig::with_notes(&[]);
+    let seen = Arc::default();
+    rig.insert(1, Some(Box::new(TransportRecorder(Arc::clone(&seen)))));
+    rig.send(Message::Play);
+    rig.run(512, 512);
+    rig.send(Message::Stop);
+    rig.run(64, 64);
+    let blocks = seen.lock().unwrap();
+    assert!(blocks[0].playing && !blocks[1].playing);
+    assert_eq!(blocks[1].continuous_samples, 512);
+}
+
+// ---- safety ------------------------------------------------------------------------
+
+#[test]
+fn effects_receive_no_notes_and_stereo_output_maps_to_device_channels() {
+    let mut rig = Rig::with_notes(&[(0, 30 * T, 64)]);
+    rig.insert(
+        1,
+        effect(|l, r| {
+            l.fill(0.25);
+            r.fill(0.75);
+        }),
+    );
+    let mut log = Rig::with_notes(&[]);
+    std::mem::swap(&mut log.log, &mut rig.log);
+    let recorder = rig.recorder();
+    rig.insert(2, Some(recorder));
+    rig.send(Message::Play);
+    rig.run(480, 480);
+    assert_eq!(rig.take_log(), []);
+    let mut mono = [0.0; 4];
+    rig.render(&mut mono, 1);
+    assert_eq!(mono, [0.5; 4]);
+    let mut surround = [1.0; 4];
+    rig.render(&mut surround, 4);
+    assert_eq!(surround, [0.25, 0.75, 0.0, 0.0]);
+}
+
+/// Produces NaN and runaway levels.
+fn broken() -> Option<Box<dyn AudioProcessor>> {
+    effect(|l, r| {
+        l.fill(f32::NAN);
+        r.fill(1e30);
+        l[0] = f32::MAX;
+        r[0] = f32::MAX;
+    })
+}
+
+#[test]
+fn a_broken_instrument_does_not_reach_the_effect() {
+    let mut rig = Rig::new(notes_plan(&[]));
+    rig.insert(0, broken());
+    rig.insert(
+        1,
+        effect(|l, r| {
+            let is_fine = l.iter().chain(r.iter()).all(|s| s.abs() <= 1_000_000.0);
+            l.fill(if is_fine { 0.5 } else { -0.5 });
+        }),
+    );
+    rig.run(512, 512);
+    let out = rig.run_left(512, 128);
+    assert!(out.iter().all(|s| *s == 0.5));
+}
+
+#[test]
+fn output_is_finite_and_bounded_whatever_a_plugin_does() {
+    let mut rig = Rig::new(notes_plan(&[]));
+    rig.insert(1, broken());
+    rig.insert(2, effect(|l, _| l.fill(900_000.0)));
+    let out = rig.run(512, 128);
+    assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+    assert!(rig.renderer.take_peaks()[0] > 100.0);
+}
+
+#[test]
+fn test_synth_is_audible_while_a_note_is_held() {
+    let mut rig = Rig::new(notes_plan(&[(0, BEAT, 69)]));
+    rig.insert(0, Some(Box::new(TestSynth::new(RATE))));
+    rig.send(Message::Play);
+    let out = rig.run(3 * FRAMES_PER_BEAT, 512);
+    let peak =
+        |range: std::ops::Range<usize>| out[range].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(peak(0..FRAMES_PER_BEAT) > 0.1);
+    assert_eq!(peak(4 * FRAMES_PER_BEAT..out.len()), 0.0);
+}
+
+/// A song with `clips` audio tracks and `synths` instrument tracks, all sounding.
+fn busy_song(clips: usize, synths: usize) -> Rig {
+    let sine: Arc<[f32]> = (0..960_000)
+        .map(|i| ((i / 2) as f32 * 0.05).sin() * 0.02)
+        .collect();
+    let mut tracks: Vec<_> = (0..clips)
+        .map(|n| {
+            let start = n as Ticks * T;
+            audio(
+                1_000 + n as TrackKey,
+                vec![clip(start, start + 9 * BEAT, &sine)],
+            )
+        })
+        .collect();
+    tracks.extend((0..synths).map(|n| {
+        let notes: Vec<_> = (0..400)
+            .map(|i| {
+                (
+                    i * BEAT / 8,
+                    (i + 2) * BEAT / 8,
+                    40 + ((i * 7 + n as i64) % 40) as u8,
+                )
+            })
+            .collect();
+        PlanTrack {
+            key: 1 + n as TrackKey,
+            pan: 0.3,
+            controls: (0..1_000)
+                .map(|i| PlanControl {
+                    tick: i * 10 * T,
+                    kind: NoteKind::PitchBend(i as f32 / 1_000.0),
+                })
+                .collect(),
+            ..instrument(&notes)
+        }
+    }));
+    let mut rig = Rig::new(plan(125.0, tracks));
+    for n in 0..synths {
+        let synth = Box::new(TestSynth::new(RATE));
+        rig.send(Message::Insert(1 + n as TrackKey, 0, Some(synth)));
+        rig.send(Message::Insert(
+            1 + n as TrackKey,
+            1,
+            Some(Box::new(Late::new(n * 10))),
+        ));
+    }
+    rig
+}
+
+#[test]
+fn the_audio_thread_never_allocates() {
+    let mut rig = busy_song(16, 16);
+    rig.send(Message::LiveTrack(Some(1)));
+    rig.send(Message::Loop(Some((0, BEAT))));
+    rig.send(Message::Metronome(true));
+    let mut out = vec![0.0; 480 * 2];
+    let mut plans: Vec<_> = (0..8)
+        .map(|n| {
+            let mut song = rig.renderer.plan.plan.clone();
+            song.tracks[n].clips = [].into();
+            song.tracks[20].notes = [].into();
+            song.bpm = Bpm::new(120.0 + n as f64 / 2.0).unwrap();
+            Compiled::new(song)
+        })
+        .collect();
+    let mut tracks: Vec<_> = (0..4)
+        .map(|n| Track::new(500 + n, RATE, Arc::default()))
+        .collect();
+    let before = crate::realtime::violations_on_this_thread();
+    for n in 0..200 {
+        match n % 20 {
+            0 => rig.send(Message::Play),
+            2 => rig.send(Message::Bypass(3, 1, n % 40 == 2)),
+            4 => rig.send(Message::LiveTrack(Some(1 + n as TrackKey % 3))),
+            6 => plans
+                .pop()
+                .into_iter()
+                .for_each(|plan| rig.send(Message::Plan(plan))),
+            8 => rig.send(Message::Seek(BEAT / 3)),
+            10 => tracks
+                .pop()
+                .into_iter()
+                .for_each(|t| rig.send(Message::AddTrack(t))),
+            12 => rig.send(Message::RemoveTrack(500 + n as TrackKey / 40)),
+            14 => rig.send(Message::Record(BEAT, 1)),
+            16 => rig.send(Message::Stop),
+            _ => {}
+        }
+        rig.play_live(if n % 2 == 0 { HIT } else { NoteKind::Off }, 60);
+        rig.play_live(PEDAL, 0);
+        {
+            let _guard = crate::realtime::AudioThreadGuard::enter();
+            rig.render(&mut out, 2);
+        }
+        drop(rig.garbage.pop());
+    }
+    assert_eq!(crate::realtime::violations_on_this_thread(), before);
+}
+
+#[test]
+fn a_long_clip_goes_on_below_thousands_of_short_ones() {
+    let ones: Arc<[f32]> = [0.5; 400_000].into();
+    let click = impulse(10);
+    let mut clips = vec![clip(0, 8 * BEAT, &ones)];
+    clips.extend((1..5_000).map(|n| clip(n * BEAT, n * BEAT + T, &click)));
+    let mut rig = Rig::new(plan(125.0, vec![audio(1, clips)]));
+    rig.send(Message::Seek(6 * BEAT + BEAT / 2));
+    rig.send(Message::Play);
+    let out = rig.run_left(FRAMES_PER_BEAT, 480);
+    assert!(out[300..].iter().all(|sample| *sample >= 0.5));
+    assert_eq!(out[FRAMES_PER_BEAT / 2], 1.0);
+}
+
+/// How long a block of a busy song takes. Run it with
+/// `cargo test --release -p moss-engine -- --ignored --nocapture speed`.
+#[test]
+#[ignore = "a measurement"]
+fn speed() {
+    for (clips, synths) in [(0, 0), (32, 0), (0, 16), (32, 16), (100_000, 0)] {
+        let mut rig = match clips {
+            100_000 => {
+                let click = impulse(10_000);
+                let clips = |_| (0..12_500).map(|n| clip(n * BEAT, (n + 1) * BEAT, &click));
+                let tracks = (1..9).map(|key| audio(key, clips(key).collect()));
+                let mut rig = Rig::new(plan(125.0, tracks.collect()));
+                rig.send(Message::Seek(12_000 * BEAT));
+                rig
+            }
+            _ => busy_song(clips, synths),
+        };
+        rig.send(Message::Play);
+        rig.run(4_800, 256);
+        let mut out = vec![0.0; 256 * 2];
+        let mut times = Vec::new();
+        for _ in 0..800 {
+            let started = Instant::now();
+            rig.render(&mut out, 2);
+            times.push(started.elapsed());
+        }
+        times.sort_unstable();
+        println!(
+            "{clips} clips, {synths} synths, 256 frames (5.3 ms): median {:.1?}, 99% {:.1?}",
+            times[400], times[792]
+        );
+    }
+}

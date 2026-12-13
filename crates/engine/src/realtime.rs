@@ -10,6 +10,17 @@ thread_local! {
 }
 static VIOLATIONS: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    static OF_THIS_THREAD: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Tests run side by side, and one of them allocates on purpose.
+#[cfg(test)]
+pub(crate) fn violations_on_this_thread() -> u64 {
+    OF_THIS_THREAD.get()
+}
+
 /// How many times the audio thread has allocated or freed memory. Only counted
 /// when [`CheckedAllocator`] is installed.
 pub fn allocation_violations() -> u64 {
@@ -34,6 +45,8 @@ fn check(operation: &str, size: usize) {
     }
     // Building the report allocates, so lift the ban meanwhile.
     FORBIDDEN.set(false);
+    #[cfg(test)]
+    OF_THIS_THREAD.set(OF_THIS_THREAD.get() + 1);
     if VIOLATIONS.fetch_add(1, Relaxed) < 4 {
         let trace = std::backtrace::Backtrace::force_capture();
         eprintln!("audio thread: {operation} of {size} bytes\n{trace}");

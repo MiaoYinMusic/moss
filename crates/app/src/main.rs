@@ -21,6 +21,7 @@ mod offscreen;
 mod peaks;
 pub mod people_panel;
 pub mod piano_roll;
+mod plan;
 pub mod plugin_menu;
 mod plugin_panel;
 mod rack;
@@ -44,7 +45,7 @@ use std::process::ExitCode;
 use gpui::{
     App, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
-use moss_engine::Engine;
+use moss_engine::{Engine, EngineOptions};
 
 use crate::args::Args;
 use crate::bench::Bench;
@@ -101,13 +102,20 @@ fn main() -> ExitCode {
             }
         };
     }
-    let engine = Engine::start(&project, args.buffer_frames, args.mute)
-        .inspect(|engine| println!("audio: {}", engine.output()))
-        .inspect_err(|error| eprintln!("running without audio: {error}"))
-        .ok();
+    let options = EngineOptions {
+        sample_rate: plan::SAMPLE_RATE,
+        buffer_frames: args.buffer_frames,
+        muted: args.mute,
+        ..EngineOptions::default()
+    };
+    let engine = Engine::start(plan::of_project(&project), options);
+    match engine.problem() {
+        Some(problem) => eprintln!("running without audio: {problem}"),
+        None => println!("audio: {}", engine.output()),
+    }
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| open(args, Document::new(project), engine, cx));
+        .run(move |cx| open(args, Document::new(project), Some(engine), cx));
     ExitCode::SUCCESS
 }
 
