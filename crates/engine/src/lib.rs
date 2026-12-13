@@ -2,6 +2,7 @@
 
 mod engine;
 mod latency;
+mod metronome;
 mod playhead;
 mod processor;
 mod realtime;

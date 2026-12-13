@@ -1,10 +1,9 @@
 use std::fmt;
 
-use crate::{Bpm, Clip, ClipContent, ClipId, Note, Project, Ticks, Track, TrackId, TrackKind};
-
-/// Nothing in a project may end later than this, some 39 hours at 120 bpm.
-/// Views and the engine may size buffers by a clip's length.
-const MAX_END: Ticks = 1 << 28;
+use crate::{
+    Bpm, Clip, ClipContent, ClipId, MAX_TIME, Note, Project, Ticks, TimeSignature, Track, TrackId,
+    TrackKind,
+};
 
 /// Every possible edit to a [`Project`].
 ///
@@ -15,6 +14,12 @@ const MAX_END: Ticks = 1 << 28;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     SetTempo(Bpm),
+    /// Makes a time signature start at `start`, replacing the one that started
+    /// there, or removes it. The one at zero can be replaced but not removed.
+    SetSignature {
+        start: Ticks,
+        signature: Option<TimeSignature>,
+    },
     AddTrack(Track),
     /// The track must have no clips left.
     RemoveTrack(TrackId),
@@ -42,6 +47,10 @@ pub enum ModelError {
         start: Ticks,
         length: Ticks,
     },
+    /// A signature at a time outside the project, or none at the start.
+    InvalidSignature {
+        start: Ticks,
+    },
     /// A key, velocity or time outside the range that [`Note`] documents.
     InvalidNote(Note),
     /// Notes on an audio track, or audio on an instrument track.
@@ -58,6 +67,9 @@ impl fmt::Display for ModelError {
             Self::TrackNotEmpty(id) => write!(f, "track still has clips: {id:?}"),
             Self::InvalidRange { start, length } => {
                 write!(f, "invalid clip range: start {start}, length {length}")
+            }
+            Self::InvalidSignature { start } => {
+                write!(f, "no such time signature can start at {start}")
             }
             Self::InvalidNote(note) => write!(f, "invalid note: {note:?}"),
             Self::ContentMismatch(id) => {
@@ -76,6 +88,14 @@ impl Project {
     pub fn apply(&mut self, command: Command) -> Result<Command, ModelError> {
         match command {
             Command::SetTempo(bpm) => Ok(Command::SetTempo(std::mem::replace(&mut self.bpm, bpm))),
+            Command::SetSignature { start, signature } => {
+                let first = i64::from(signature.is_none());
+                if !(first..=MAX_TIME).contains(&start) {
+                    return Err(ModelError::InvalidSignature { start });
+                }
+                let signature = self.bars.set(start, signature);
+                Ok(Command::SetSignature { start, signature })
+            }
             Command::AddTrack(track) => {
                 let id = track.id;
                 if self.tracks.contains_key(&id) {
@@ -161,7 +181,7 @@ impl Project {
 
 fn check_range(start: Ticks, length: Ticks) -> Result<(), ModelError> {
     let end = start.checked_add(length);
-    if start < 0 || length <= 0 || end.is_none_or(|end| end > MAX_END) {
+    if start < 0 || length <= 0 || end.is_none_or(|end| end > MAX_TIME) {
         return Err(ModelError::InvalidRange { start, length });
     }
     Ok(())
@@ -178,7 +198,7 @@ fn check_note(note: &Note) -> Result<(), ModelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TICKS_PER_BAR;
+    use crate::TICKS_PER_WHOLE;
 
     const A: TrackId = TrackId::from_raw(1);
     const B: TrackId = TrackId::from_raw(2);
@@ -199,9 +219,16 @@ mod tests {
             id,
             track,
             start: 0,
-            length: TICKS_PER_BAR,
+            length: TICKS_PER_WHOLE,
             content: ClipContent::Tone { seed: 0 },
         })
+    }
+
+    fn signature(start: Ticks, signature: Option<(u8, u8)>) -> Command {
+        Command::SetSignature {
+            start,
+            signature: signature.map(|(beats, unit)| TimeSignature::new(beats, unit).unwrap()),
+        }
     }
 
     const NOTE: Note = Note {
@@ -216,7 +243,7 @@ mod tests {
             id: ClipId::from_raw(12),
             track: KEYS,
             start: 0,
-            length: TICKS_PER_BAR,
+            length: TICKS_PER_WHOLE,
             content: ClipContent::Notes(vec![NOTE, note]),
         })
     }
@@ -228,6 +255,7 @@ mod tests {
             track(B, TrackKind::Audio),
             track(KEYS, TrackKind::Instrument),
             tone(C1, A),
+            signature(TICKS_PER_WHOLE, Some((5, 4))),
         ]))
         .unwrap();
         p
@@ -237,6 +265,10 @@ mod tests {
     fn every_command_is_undone_by_its_inverse() {
         let commands = [
             Command::SetTempo(Bpm::new(93.0).unwrap()),
+            signature(0, Some((7, 8))),
+            signature(960, Some((3, 4))),
+            signature(TICKS_PER_WHOLE, None),
+            signature(TICKS_PER_WHOLE, Some((6, 8))),
             Command::AddTrack(Track {
                 id: TrackId::from_raw(9),
                 name: "new".into(),
@@ -265,6 +297,16 @@ mod tests {
     }
 
     #[test]
+    fn a_signature_moves_bar_lines_but_not_clips() {
+        let mut p = project();
+        let before: Vec<_> = p.clips().cloned().collect();
+        let second_bar = p.bars().get(1).start;
+        p.apply(signature(0, Some((7, 8)))).unwrap();
+        assert_ne!(p.bars().get(1).start, second_bar);
+        assert!(p.clips().eq(&before));
+    }
+
+    #[test]
     fn move_keeps_identity_across_tracks() {
         let mut p = project();
         p.apply(Command::MoveClip {
@@ -276,6 +318,34 @@ mod tests {
         let clip = p.clip(C1).unwrap();
         assert_eq!((clip.track, clip.start), (B, 960));
         assert_eq!(p.clips().len(), 1);
+    }
+
+    #[test]
+    fn a_clip_can_end_at_the_project_limit() {
+        let mut p = project();
+        p.apply(Command::MoveClip {
+            clip: C1,
+            track: A,
+            start: MAX_TIME - TICKS_PER_WHOLE,
+        })
+        .unwrap();
+        assert_eq!(p.clip(C1).unwrap().end(), MAX_TIME);
+    }
+
+    #[test]
+    fn a_failed_batch_rolls_back_edits_that_depend_on_each_other() {
+        let mut p = project();
+        let before = p.clone();
+        let new_track = TrackId::from_raw(20);
+        let new_clip = ClipId::from_raw(21);
+        let edit = Command::Batch(vec![
+            track(new_track, TrackKind::Audio),
+            tone(new_clip, new_track),
+            tone(new_clip, new_track),
+        ]);
+
+        assert_eq!(p.apply(edit), Err(ModelError::DuplicateClip(new_clip)));
+        assert_eq!(p, before);
     }
 
     #[test]
@@ -308,6 +378,12 @@ mod tests {
                 "endless note",
             ),
             (Command::RemoveTrack(A), "track has clips"),
+            (signature(0, None), "no signature at the start"),
+            (signature(-1, Some((4, 4))), "signature before the start"),
+            (
+                signature(Ticks::MAX, Some((4, 4))),
+                "signature too far away",
+            ),
             (
                 Command::Batch(vec![move_to(B, 960), move_to(A, -1)]),
                 "second half of a batch fails",

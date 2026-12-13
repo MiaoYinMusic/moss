@@ -36,6 +36,12 @@ pub fn control_hover() -> Hsla {
 pub fn accent() -> Hsla {
     rgb(0x3d7eff).into()
 }
+pub fn cycle() -> Hsla {
+    rgb(0xe3b341).into()
+}
+pub fn lcd() -> Hsla {
+    rgb(0x101215).into()
+}
 pub fn playhead() -> Hsla {
     rgb(0xff5a4f).into()
 }

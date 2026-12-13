@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, OutputCallbackInfo, Stream};
-use moss_model::{Project, Ticks};
+use moss_model::{MAX_TIME, Project, Ticks};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::latency::{self, DeviceLatency};
@@ -19,6 +19,9 @@ use crate::schedule::Schedule;
 use crate::test_synth::TestSynth;
 
 const QUEUE_CAPACITY: usize = 64;
+
+/// Frames per block of an engine without a sound card.
+const OFFLINE_FRAMES: usize = 256;
 
 /// How long to wait for the audio thread when closing the stream. It normally
 /// answers within one block.
@@ -37,7 +40,7 @@ const DEADLINE: f32 = 0.75;
 /// them on the calling thread and stops the stream. So drop it on the main
 /// thread.
 pub struct Engine {
-    stream: Stream,
+    driver: Driver,
     to_audio: Producer<Message>,
     /// Requests that did not fit in the ring yet.
     outbox: VecDeque<Message>,
@@ -45,6 +48,19 @@ pub struct Engine {
     shared: Arc<Shared>,
     output: OutputInfo,
     last_playhead: Cell<f64>,
+    /// The number of seeks requested so far, and where the last one goes.
+    seeks: u64,
+    sought: Ticks,
+}
+
+/// What asks for audio.
+enum Driver {
+    Device(Stream),
+    /// [`Engine::advance`] does.
+    Offline {
+        renderer: Box<Renderer>,
+        frames: u64,
+    },
 }
 
 /// What the audio thread tells the main thread.
@@ -152,7 +168,10 @@ impl Engine {
             config,
             move |output: &mut [f32], info: &OutputCallbackInfo| {
                 let _guard = AudioThreadGuard::enter();
-                on_audio.callback(&mut renderer, output, channels, sample_rate, info);
+                // Despite its name, `callback` is when the first frame reaches
+                // the hardware. cpal's `playback` counts the buffer twice.
+                let at_hardware = info.timestamp().callback.as_nanos() as u64;
+                on_audio.callback(&mut renderer, output, channels, sample_rate, at_hardware);
             },
             // CoreAudio reports overloads from the audio thread itself, so
             // this must be as careful as the callback above.
@@ -166,24 +185,77 @@ impl Engine {
             None,
         )?;
 
+        let output = OutputInfo {
+            device: name_of(&device).unwrap_or_else(|| "Unknown output".to_owned()),
+            sample_rate,
+            buffer_frames: stream.buffer_size()?,
+            latency: Duration::ZERO,
+        };
+        let mut engine = Self::new(Driver::Device(stream), output, to_audio, garbage, shared);
+        engine.measure_latency();
+        if let Driver::Device(stream) = &engine.driver {
+            stream.play()?;
+        }
+        Ok(engine)
+    }
+
+    /// An engine without a sound card, for tests of what is built on top. Time
+    /// stands still except in [`advance`](Self::advance).
+    pub fn offline(project: &Project, sample_rate: f64) -> Self {
+        let (to_audio, inbox) = RingBuffer::new(QUEUE_CAPACITY);
+        let (garbage_in, garbage) = RingBuffer::new(QUEUE_CAPACITY);
+        let schedule = Box::new(Schedule::compile(project));
+        let driver = Driver::Offline {
+            renderer: Box::new(Renderer::new(sample_rate, schedule, inbox, garbage_in)),
+            frames: 0,
+        };
+        let output = OutputInfo {
+            device: "Offline".to_owned(),
+            sample_rate,
+            buffer_frames: OFFLINE_FRAMES as u32,
+            latency: Duration::ZERO,
+        };
+        Self::new(driver, output, to_audio, garbage, Arc::default())
+    }
+
+    fn new(
+        driver: Driver,
+        output: OutputInfo,
+        to_audio: Producer<Message>,
+        garbage: Consumer<Garbage>,
+        shared: Arc<Shared>,
+    ) -> Self {
         let mut engine = Self {
-            output: OutputInfo {
-                device: name_of(&device).unwrap_or_else(|| "Unknown output".to_owned()),
-                sample_rate,
-                buffer_frames: stream.buffer_size()?,
-                latency: Duration::ZERO,
-            },
-            stream,
+            driver,
             to_audio,
             outbox: VecDeque::new(),
             garbage,
             shared,
+            output,
             last_playhead: Cell::new(0.0),
+            seeks: 0,
+            sought: 0,
         };
         engine.set_plugin(Slot::Instrument, None);
-        engine.measure_latency();
-        engine.stream.play()?;
-        Ok(engine)
+        engine
+    }
+
+    /// Renders at least this much audio, in stereo, if there is no sound card.
+    /// Otherwise does nothing.
+    pub fn advance(&mut self, time: Duration) -> Vec<f32> {
+        let mut audio = Vec::new();
+        let Driver::Offline { renderer, frames } = &mut self.driver else {
+            return audio;
+        };
+        let rate = self.output.sample_rate;
+        let blocks = (time.as_secs_f64() * rate / OFFLINE_FRAMES as f64).ceil() as usize;
+        audio.resize(blocks * OFFLINE_FRAMES * 2, 0.0);
+        for block in audio.chunks_mut(OFFLINE_FRAMES * 2) {
+            let now = nanos_of(*frames, rate);
+            self.shared.callback(renderer, block, 2, rate, now);
+            *frames += OFFLINE_FRAMES as u64;
+        }
+        audio
     }
 
     fn measure_latency(&mut self) {
@@ -210,7 +282,9 @@ impl Engine {
             .default_output_device()
             .and_then(|device| name_of(&device))
             .unwrap_or_else(|| "No output device".to_owned());
-        if let Ok(frames) = self.stream.buffer_size() {
+        if let Driver::Device(stream) = &self.driver
+            && let Ok(frames) = stream.buffer_size()
+        {
             self.output.buffer_frames = frames;
         }
         self.measure_latency();
@@ -229,12 +303,20 @@ impl Engine {
     }
 
     pub fn seek(&mut self, tick: Ticks) {
-        self.send(Message::Seek(tick));
+        self.sought = tick.clamp(0, MAX_TIME);
+        self.seeks += 1;
+        self.send(Message::Seek(self.sought));
     }
 
     /// Repeats `start..end`, or plays straight through if `None`.
     pub fn set_loop(&mut self, range: Option<(Ticks, Ticks)>) {
-        self.send(Message::Loop(range));
+        let limited = range.map(|(start, end)| (start.max(0), end.min(MAX_TIME)));
+        self.send(Message::Loop(limited.filter(|(start, end)| start < end)));
+    }
+
+    /// Whether to click on every beat during playback.
+    pub fn set_metronome(&mut self, on: bool) {
+        self.send(Message::Metronome(on));
     }
 
     /// Makes the audio thread play the project as it is now.
@@ -307,11 +389,21 @@ impl Engine {
         self.shared.failed.load(Relaxed)
     }
 
-    /// The position being heard right now, in ticks.
+    /// The position being heard right now, in ticks. After a seek it is the
+    /// destination, until that is heard, so that two quick steps add up.
     pub fn playhead(&self) -> f64 {
-        let now = self.stream.now().as_nanos() as u64;
-        if let Some(ticks) = self.shared.playhead.at(now) {
-            self.last_playhead.set(ticks);
+        let now = match &self.driver {
+            Driver::Device(stream) => stream.now().as_nanos() as u64,
+            Driver::Offline { frames, .. } => nanos_of(*frames, self.output.sample_rate),
+        };
+        let heard = self.shared.playhead.at(now);
+        if let Some((ticks, seeks)) = heard
+            && seeks == self.seeks
+        {
+            // Right after a loop it can be a fraction of a frame before zero.
+            self.last_playhead.set(ticks.max(0.0));
+        } else if self.seeks > 0 {
+            self.last_playhead.set(self.sought as f64);
         }
         self.last_playhead.get()
     }
@@ -324,6 +416,10 @@ impl Engine {
             underruns: self.shared.underruns.load(Relaxed),
         }
     }
+}
+
+fn nanos_of(frames: u64, sample_rate: f64) -> u64 {
+    (frames as f64 / sample_rate * 1e9) as u64
 }
 
 /// `None` if there is no such device. Without any output, cpal still returns a
@@ -346,42 +442,46 @@ impl Drop for Engine {
             && !self.has_failed()
             && Instant::now() < deadline
         {
-            std::thread::sleep(Duration::from_millis(1));
+            match self.driver {
+                Driver::Device(_) => std::thread::sleep(Duration::from_millis(1)),
+                Driver::Offline { .. } => drop(self.advance(Duration::from_nanos(1))),
+            }
             drop(self.poll());
         }
         // Returns once the callback has ended, so that nothing is left in it.
         // An error means that the stream is dead already.
-        let _ = self.stream.pause();
+        if let Driver::Device(stream) = &self.driver {
+            let _ = stream.pause();
+        }
         drop(self.poll());
     }
 }
 
 impl Shared {
-    /// The audio callback. See the real-time rules in [`crate::renderer`].
+    /// The audio callback. `at_hardware` is when the first frame gets there, in
+    /// nanoseconds. See the real-time rules in [`crate::renderer`].
     fn callback(
         &self,
         renderer: &mut Renderer,
         output: &mut [f32],
         channels: usize,
         sample_rate: f64,
-        info: &OutputCallbackInfo,
+        at_hardware: u64,
     ) {
         let started = Instant::now();
         let available = output.len() as f32 / channels as f32 / sample_rate as f32;
         let deadline = started + Duration::from_nanos((available * DEADLINE * 1e9) as u64);
-        // Despite its name, `callback` is when the first frame reaches the
-        // hardware. cpal's `playback` counts the buffer twice.
-        let heard_at = info.timestamp().callback.as_nanos() as u64
-            + self.latency_after_timestamp_nanos.load(Relaxed);
+        let heard_at = at_hardware + self.latency_after_timestamp_nanos.load(Relaxed);
         let peaks = renderer.render(
             output,
             channels,
             deadline,
-            |frame, ticks, ticks_per_second| {
+            |frame, ticks, ticks_per_second, seeks| {
                 self.playhead.publish(Anchor {
-                    host_nanos: heard_at + (frame as f64 / sample_rate * 1e9) as u64,
+                    host_nanos: heard_at + nanos_of(frame as u64, sample_rate),
                     ticks,
                     ticks_per_second,
+                    seeks,
                 });
             },
         );
@@ -393,5 +493,79 @@ impl Shared {
         }
         let load = started.elapsed().as_secs_f32() / available;
         self.load.fetch_max(load.to_bits(), Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moss_model::TICKS_PER_QUARTER;
+
+    use super::*;
+
+    const BLOCK: Duration = Duration::from_nanos(1);
+
+    #[test]
+    fn a_seek_shows_at_once_and_adds_up_with_the_next_one() {
+        let mut engine = Engine::offline(&Project::default(), 48_000.0);
+        engine.advance(BLOCK);
+        assert_eq!(engine.playhead(), 0.0);
+        engine.seek(5 * TICKS_PER_QUARTER);
+        assert_eq!(engine.playhead(), 4_800.0);
+        engine.seek(engine.playhead() as Ticks + TICKS_PER_QUARTER);
+        engine.play();
+        assert_eq!(engine.playhead(), 5_760.0);
+        engine.advance(Duration::from_secs(1));
+        // One second is two quarters at 120 bpm. Whole blocks take a bit longer.
+        assert!((engine.playhead() - 7_680.0).abs() < 12.0);
+    }
+
+    #[test]
+    fn seeking_before_the_project_stays_at_zero() {
+        let mut engine = Engine::offline(&Project::default(), 48_000.0);
+        engine.seek(-1);
+        assert_eq!(engine.playhead(), 0.0);
+        engine.advance(BLOCK);
+        assert_eq!(engine.playhead(), 0.0);
+    }
+
+    #[test]
+    fn the_playhead_holds_when_stop_reaches_the_audio() {
+        let mut engine = Engine::offline(&Project::default(), 48_000.0);
+        engine.play();
+        engine.advance(BLOCK);
+        let stopped_at = engine.playhead();
+
+        engine.stop();
+        engine.advance(BLOCK);
+        assert!(
+            (engine.playhead() - stopped_at).abs() < 0.01,
+            "{stopped_at} -> {}",
+            engine.playhead()
+        );
+    }
+
+    #[test]
+    fn seeking_past_the_latest_time_stops_there() {
+        let mut engine = Engine::offline(&Project::default(), 48_000.0);
+        engine.set_metronome(true);
+        engine.set_loop(Some((Ticks::MIN, Ticks::MAX)));
+        for tick in [Ticks::MAX, 19_200_000_000_000_000] {
+            engine.seek(tick);
+            engine.play();
+            engine.advance(Duration::from_millis(100));
+            // It plays on from there.
+            assert!((engine.playhead() - MAX_TIME as f64).abs() < 1_000.0);
+        }
+    }
+
+    #[test]
+    fn closing_returns_the_processors() {
+        let mut engine = Engine::offline(&Project::default(), 48_000.0);
+        engine.set_plugin(Slot::Effect, Some(Box::new(TestSynth::new(48_000.0))));
+        engine.advance(BLOCK);
+        engine.set_plugin(Slot::Effect, None);
+        assert!(engine.poll().is_empty());
+        engine.advance(BLOCK);
+        assert_eq!(engine.poll().len(), 1);
     }
 }

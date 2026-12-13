@@ -3,14 +3,22 @@
 mod args;
 mod bench;
 mod catalog;
+mod commands;
+mod control_bar;
 mod document;
+mod entry;
 mod frame_stats;
+mod grid;
+mod menus;
+mod musical_time;
 #[cfg(feature = "offscreen")]
 mod offscreen;
 mod peaks;
 mod plugin_panel;
 mod rack;
+mod ruler;
 mod shell;
+mod text_field;
 mod theme;
 mod timeline;
 mod timeline_paint;
@@ -22,13 +30,13 @@ mod viewport;
 use std::process::ExitCode;
 
 use gpui::{
-    App, Bounds, KeyBinding, Menu, MenuItem, QuitMode, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, prelude::*, px, size,
+    App, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use moss_engine::Engine;
 
 use crate::args::Args;
 use crate::bench::Bench;
+use crate::commands::Quit;
 use crate::document::Document;
 use crate::plugin_panel::PluginPanel;
 use crate::rack::Rack;
@@ -39,11 +47,6 @@ use crate::timeline::Timeline;
 #[cfg(debug_assertions)]
 #[global_allocator]
 static ALLOCATOR: moss_engine::CheckedAllocator = moss_engine::CheckedAllocator;
-
-actions!(
-    daw,
-    [GoToBeginning, ZoomIn, ZoomOut, DeleteClip, Undo, Redo, Quit]
-);
 
 const DEMO_SEED: u64 = 7;
 
@@ -79,32 +82,10 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// The default key commands of Logic Pro. Plain characters (space, C) are in
-/// `Shell::key_down`.
-fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("enter", GoToBeginning, Some("Daw")),
-        KeyBinding::new("cmd-right", ZoomIn, Some("Daw")),
-        KeyBinding::new("cmd-left", ZoomOut, Some("Daw")),
-        KeyBinding::new("backspace", DeleteClip, Some("Daw")),
-        KeyBinding::new("cmd-z", Undo, Some("Daw")),
-        KeyBinding::new("cmd-shift-z", Redo, Some("Daw")),
-        KeyBinding::new("cmd-q", Quit, None),
-    ]);
-}
-
 fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
-    bind_keys(cx);
+    commands::bind_keys(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.set_menus([
-        Menu::new("Moss").items([MenuItem::action("Quit Moss", Quit)]),
-        Menu::new("Edit").items([
-            MenuItem::action("Undo", Undo),
-            MenuItem::action("Redo", Redo),
-            MenuItem::separator(),
-            MenuItem::action("Delete", DeleteClip),
-        ]),
-    ]);
+    cx.set_menus(commands::app_menus());
 
     let rack = Rack::new(engine);
     cx.on_app_quit({
@@ -132,7 +113,7 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
             title: Some("Moss".into()),
             ..Default::default()
         }),
-        window_min_size: Some(size(px(900.0), px(480.0))),
+        window_min_size: Some(size(px(1140.0), px(480.0))),
         // GPUI otherwise slows a window without focus to 30 fps, and this one
         // loses focus whenever a plugin editor is used.
         inactive_frame_interval: None,
@@ -156,7 +137,7 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
         cx.new(|cx| {
             let mut shell = Shell::new(document, rack, timeline, plugins, args.mute, window, cx);
             if args.play {
-                shell.toggle_play(cx);
+                shell.play_or_stop(cx);
             }
             shell
         })

@@ -11,6 +11,7 @@
 
 use std::cell::UnsafeCell;
 use std::io;
+use std::mem::offset_of;
 use std::ops::Deref;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr::{self, NonNull};
@@ -58,7 +59,8 @@ struct Block {
     right: [f32; MAX_BLOCK],
 }
 
-const LAYOUT: u32 = size_of::<Shared>() as u32;
+// The total size alone can stay the same, because it is rounded up.
+const LAYOUT: u32 = (offset_of!(Block, left) as u32) << 16 ^ size_of::<Shared>() as u32;
 
 /// The plugin process's view of a block.
 pub struct ReceivedBlock<'a> {
@@ -346,6 +348,8 @@ mod tests {
         playing: true,
         bpm: 90.0,
         position_beats: 6.5,
+        time_signature: (7, 8),
+        bar_start_beats: 3.5,
         position_samples: 208_000,
         continuous_samples: 5,
         loop_beats: Some((4.0, 8.0)),

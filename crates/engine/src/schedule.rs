@@ -2,13 +2,14 @@
 
 use std::collections::HashMap;
 
-use moss_model::{Bpm, ClipContent, Project, Ticks, TrackKind};
+use moss_model::{Bars, Bpm, ClipContent, Project, Ticks, TrackKind};
 
 /// An immutable snapshot, compiled on the main thread after every edit and
 /// swapped in whole, so the audio thread never sees a half-applied change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Schedule {
     pub(crate) bpm: Bpm,
+    pub(crate) bars: Bars,
     /// Notes of every instrument track, sorted by start. All of them play
     /// through the one plugin chain this spike has. No two notes have the same
     /// start and key.
@@ -89,6 +90,7 @@ impl Schedule {
         }
         Self {
             bpm: project.bpm(),
+            bars: project.bars().clone(),
             notes,
             tones,
         }
@@ -103,9 +105,9 @@ mod tests {
 
     const TRACK: TrackId = TrackId::from_raw(1);
 
-    /// The `(start, end)` of every scheduled note, given the `(start, length)`
-    /// of the notes in some clips that all span 1000..1500.
-    fn scheduled(clips: &[&[(Ticks, Ticks)]]) -> Vec<(Ticks, Ticks)> {
+    /// Schedules clips that all span 1000..1500, with notes given as
+    /// `(start, length, velocity)`.
+    fn compile_notes(clips: &[&[(Ticks, Ticks, u8)]]) -> Vec<ScheduledNote> {
         let mut project = Project::default();
         let mut commands = vec![Command::AddTrack(Track {
             id: TRACK,
@@ -114,11 +116,11 @@ mod tests {
             order: 0,
         })];
         commands.extend(clips.iter().zip(2..).map(|(notes, id)| {
-            let notes = notes.iter().map(|&(start, length)| Note {
+            let notes = notes.iter().map(|&(start, length, velocity)| Note {
                 start,
                 length,
                 key: 60,
-                velocity: 127,
+                velocity,
             });
             Command::AddClip(Clip {
                 id: ClipId::from_raw(id),
@@ -129,23 +131,35 @@ mod tests {
             })
         }));
         project.apply(Command::Batch(commands)).unwrap();
-        let schedule = Schedule::compile(&project);
-        schedule.notes.iter().map(|n| (n.start, n.end)).collect()
+        Schedule::compile(&project).notes
+    }
+
+    fn spans(notes: &[ScheduledNote]) -> Vec<(Ticks, Ticks)> {
+        notes.iter().map(|n| (n.start, n.end)).collect()
     }
 
     #[test]
     fn notes_are_moved_to_project_time_and_cut_at_the_clip_end() {
         assert_eq!(
-            scheduled(&[&[(400, 300), (0, 100), (500, 10)]]),
+            spans(&compile_notes(&[&[
+                (400, 300, 127),
+                (0, 100, 127),
+                (500, 10, 127)
+            ]])),
             [(1_000, 1_100), (1_400, 1_500)]
         );
     }
 
     #[test]
     fn a_key_struck_twice_at_once_becomes_one_note() {
+        let notes = compile_notes(&[
+            &[(0, 100, 127), (200, 50, 90)],
+            &[(0, 300, 64), (210, 50, 90)],
+        ]);
         assert_eq!(
-            scheduled(&[&[(0, 100), (200, 50)], &[(0, 300), (210, 50)]]),
+            spans(&notes),
             [(1_000, 1_300), (1_200, 1_250), (1_210, 1_260)]
         );
+        assert_eq!(notes[0].velocity, 1.0);
     }
 }

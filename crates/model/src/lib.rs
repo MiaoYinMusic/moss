@@ -1,4 +1,4 @@
-//! The project document: tracks, clips and tempo.
+//! The project document: tracks, clips, tempo and time signatures.
 //!
 //! Two rules keep this ready for a CRDT, undo history and agent editing:
 //!
@@ -10,11 +10,13 @@
 //! Musical time is an integer tick count, so replicas can never disagree
 //! because of floating-point rounding.
 
+mod bars;
 mod command;
 pub mod demo;
 mod project;
 mod time;
 
+pub use bars::{Bar, Bars, Beat};
 pub use command::{Command, ModelError};
 pub use project::{Clip, ClipContent, ClipId, Note, Project, Track, TrackId, TrackKind};
-pub use time::{BEATS_PER_BAR, Bpm, TICKS_PER_BAR, TICKS_PER_BEAT, Ticks};
+pub use time::{Bpm, MAX_TIME, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks, TimeSignature};

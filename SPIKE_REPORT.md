@@ -41,7 +41,14 @@ cargo run --release -- --bench --clips 1000
 cargo run --release --features offscreen -- --bench-offscreen --clips 1000
 ```
 
-操作（键位和 Logic Pro 一样）：空格播放或停止，回车回到开头，C 开关循环，拖动 clip 移动，Backspace 删除 clip，Cmd-Z 撤销，Shift-Cmd-Z 重做，双指滚动，Cmd + 左右箭头、Control-Option + 滚动或捏合缩放。点标尺，或者按住 Shift 点空白处，移动播放头。左侧列表点一下就加载插件。
+操作和 Logic Pro 一样，完整的键位表和鼠标操作在 [LOGIC.md](LOGIC.md) 的“已有”一节。最常用的：
+
+- **播放**：空格播放或停止，Shift + 空格从选中的 clip 开始，回车回到开头，`,` 和 `.` 后退和前进一小节，`/` 输入位置。
+- **循环**：在标尺的上半部拖出范围，C 开关，U 按选中的 clip 设范围。循环打开时，播放从范围的开头开始。
+- **节拍器和拍号**：K 开关节拍器。G 显示拍号轨道，双击一个小节就能换拍号。
+- **编辑**：拖动 clip 移动，Backspace 删除，Cmd-Z 撤销，Shift-Cmd-Z 重做。Cmd-G 开关吸附，拖动时按住 Control 更细。
+- **画面**：双指滚动；Cmd + 方向键、Control-Option + 滚动或捏合缩放；Z 放大到选中的 clip，再按一次回来；`` ` `` 跟随播放头。
+- **插件**：B 显示或隐藏右侧的列表，点一下就加载。
 
 ## Milestone 1：时间线
 
