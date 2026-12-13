@@ -56,9 +56,13 @@ impl Catalog {
             .collect()
     }
 
+    /// Adds bundles from other folders, if they contain plugins.
     pub fn record(&mut self, path: &Path, result: Result<Vec<PluginInfo>, ScanError>) {
         if let Some(entry) = self.entries.iter_mut().find(|entry| entry.path == path) {
             entry.scan = Some(result);
+        } else if result.is_ok() {
+            let (path, scan) = (path.to_owned(), Some(result));
+            self.entries.insert(0, Entry { path, scan });
         }
     }
 
@@ -144,5 +148,15 @@ mod tests {
         assert_eq!(names(Filter::Only(PluginKind::Instrument), ""), ["Organ"]);
         assert_eq!(names(Filter::All, "ACME"), ["Organ", "Echo"]);
         assert_eq!(catalog.unscanned(), [PathBuf::from("/a/New.vst3")]);
+    }
+
+    #[test]
+    fn plugins_from_other_folders_are_added() {
+        let mut catalog = Catalog::new(vec!["/a/New.vst3".into()]);
+        catalog.record(Path::new("/b/Nothing.vst3"), Err(ScanError::TimedOut));
+        catalog.record(Path::new("/b/Organ.vst3"), Ok(vec![info("Organ", "Fx")]));
+        let rows = catalog.rows(Filter::All, "");
+        let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["Organ", "New"]);
     }
 }

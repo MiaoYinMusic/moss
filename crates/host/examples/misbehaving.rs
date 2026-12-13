@@ -1,0 +1,470 @@
+//! A real VST3 plugin that hangs or dies on demand, for `tests/plugin_process.rs`.
+//!
+//! The left output is the input plus 0.125 for each held note. The right output is
+//! the setting, a number that is also the plugin's whole state. Some notes and
+//! states trigger faults, see below.
+
+use std::ffi::{CStr, c_char, c_void};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
+use std::time::Duration;
+use std::{env, process, ptr, thread};
+
+use objc2_app_kit::NSView;
+use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+use vst3::Steinberg::Vst::BusInfo_::BusFlags_::kDefaultActive;
+use vst3::Steinberg::Vst::BusTypes_::kMain;
+use vst3::Steinberg::Vst::Event_::EventTypes_::{kNoteOffEvent, kNoteOnEvent};
+use vst3::Steinberg::Vst::MediaTypes_::kAudio;
+use vst3::Steinberg::Vst::*;
+use vst3::Steinberg::*;
+use vst3::{Class, ComPtr, ComRef, ComWrapper};
+
+// Notes that trigger a fault instead of sounding.
+const DIE_IN_PROCESS: i16 = 0;
+const HANG_IN_PROCESS: i16 = 1;
+/// Takes longer than any block, once.
+const STALL_IN_PROCESS: i16 = 2;
+const STALL: Duration = Duration::from_millis(150);
+
+// States that trigger a fault instead of being loaded.
+const HANG_IN_SET_STATE: u8 = b'h';
+const DIE_IN_SET_STATE: u8 = b'd';
+/// Dies, but leaves a copy of its process behind for a while.
+const FORK_IN_SET_STATE: u8 = b'f';
+const COPY_SECONDS: u32 = 10;
+/// Runs the event loop meanwhile, as for a dialog.
+const ASK_IN_SET_STATE: u8 = b'a';
+const ASKING: f64 = 4.0;
+
+/// The classes in this bundle, in the order of their ids.
+const CLASSES: [&CStr; 4] = [
+    c"Obedient",
+    c"Hangs While Loading",
+    c"Dies While Loading",
+    c"Refuses To Load",
+];
+
+/// `SIGKILL`, because a crash would leave a report and a dialog behind each time.
+fn die() -> ! {
+    // SAFETY: allowed for the own process.
+    unsafe { libc::kill(libc::getpid(), libc::SIGKILL) };
+    hang()
+}
+
+fn fork_and_die() -> ! {
+    // SAFETY: the copy only calls functions that are allowed after a fork.
+    unsafe {
+        if libc::fork() == 0 {
+            libc::sleep(COPY_SECONDS);
+            libc::_exit(0);
+        }
+    }
+    die()
+}
+
+fn hang() -> ! {
+    loop {
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn ask() {
+    // SAFETY: a constant.
+    let mode = unsafe { kCFRunLoopDefaultMode };
+    CFRunLoop::run_in_mode(mode, ASKING, false);
+}
+
+/// Adds a line to the file in `MOSS_TEST_LOG`, if that is set.
+fn log(line: &str) {
+    if let Some(path) = env::var_os("MOSS_TEST_LOG")
+        && let Ok(mut file) = OpenOptions::new().append(true).open(path)
+    {
+        // In one piece, because other plugin processes write to it too.
+        let _ = file.write_all(format!("{} {line}\n", process::id()).as_bytes());
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn bundleEntry(_bundle: *mut c_void) -> bool {
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn bundleExit() -> bool {
+    log("bundleExit");
+    true
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn GetPluginFactory() -> *mut IPluginFactory {
+    let factory = ComWrapper::new(Factory).to_com_ptr::<IPluginFactory>();
+    factory.map_or(ptr::null_mut(), ComPtr::into_raw)
+}
+
+struct Factory;
+
+impl Class for Factory {
+    type Interfaces = (IPluginFactory,);
+}
+
+fn fill<const N: usize>(field: &mut [c_char; N], text: &CStr) {
+    for (to, from) in field.iter_mut().zip(text.to_bytes_with_nul()) {
+        *to = *from as c_char;
+    }
+}
+
+// SAFETY, for all interfaces here: the host passes valid pointers.
+impl IPluginFactoryTrait for Factory {
+    unsafe fn getFactoryInfo(&self, info: *mut PFactoryInfo) -> tresult {
+        fill(unsafe { &mut (*info).vendor }, c"Moss Tests");
+        kResultOk
+    }
+
+    unsafe fn countClasses(&self) -> int32 {
+        CLASSES.len() as int32
+    }
+
+    unsafe fn getClassInfo(&self, index: int32, info: *mut PClassInfo) -> tresult {
+        let info = unsafe { &mut *info };
+        info.cid = [index as i8 + 1; 16];
+        fill(&mut info.category, c"Audio Module Class");
+        fill(&mut info.name, CLASSES[index as usize]);
+        kResultOk
+    }
+
+    unsafe fn createInstance(
+        &self,
+        class_id: FIDString,
+        _interface_id: FIDString,
+        object: *mut *mut c_void,
+    ) -> tresult {
+        let class = CLASSES[unsafe { *class_id } as usize - 1];
+        let plugin = ComWrapper::new(Plugin {
+            class,
+            setting: AtomicU32::new(0),
+            held: AtomicI32::new(0),
+        });
+        let plugin = plugin.to_com_ptr::<IComponent>();
+        unsafe { *object = plugin.map_or(ptr::null_mut(), ComPtr::into_raw).cast() };
+        kResultOk
+    }
+}
+
+struct Plugin {
+    class: &'static CStr,
+    setting: AtomicU32,
+    held: AtomicI32,
+}
+
+impl Class for Plugin {
+    type Interfaces = (IComponent, IAudioProcessor, IEditController);
+}
+
+impl IPluginBaseTrait for Plugin {
+    unsafe fn initialize(&self, _context: *mut FUnknown) -> tresult {
+        match CLASSES.iter().position(|class| *class == self.class) {
+            Some(1) => hang(),
+            Some(2) => die(),
+            Some(3) => kResultFalse,
+            _ => kResultOk,
+        }
+    }
+
+    unsafe fn terminate(&self) -> tresult {
+        log("terminate");
+        kResultOk
+    }
+}
+
+impl IComponentTrait for Plugin {
+    unsafe fn getControllerClassId(&self, _id: *mut TUID) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn setIoMode(&self, _mode: IoMode) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getBusCount(&self, media: MediaType, _direction: BusDirection) -> int32 {
+        (media == kAudio as MediaType).into()
+    }
+
+    unsafe fn getBusInfo(
+        &self,
+        _media: MediaType,
+        _direction: BusDirection,
+        _index: int32,
+        info: *mut BusInfo,
+    ) -> tresult {
+        let info = unsafe { &mut *info };
+        info.channelCount = 2;
+        info.busType = kMain as BusType;
+        info.flags = kDefaultActive as uint32;
+        kResultOk
+    }
+
+    unsafe fn getRoutingInfo(&self, _in: *mut RoutingInfo, _out: *mut RoutingInfo) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn activateBus(
+        &self,
+        _media: MediaType,
+        _direction: BusDirection,
+        _index: int32,
+        _state: TBool,
+    ) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn setActive(&self, _state: TBool) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        let mut setting = [0u8; 1];
+        unsafe {
+            let Some(stream) = ComRef::from_raw(state) else {
+                return kInvalidArgument;
+            };
+            stream.read(setting.as_mut_ptr().cast(), 1, ptr::null_mut());
+        }
+        match setting[0] {
+            HANG_IN_SET_STATE => hang(),
+            DIE_IN_SET_STATE => die(),
+            FORK_IN_SET_STATE => fork_and_die(),
+            ASK_IN_SET_STATE => ask(),
+            setting => self.setting.store(setting.into(), Relaxed),
+        }
+        kResultOk
+    }
+
+    unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        let mut setting = [self.setting.load(Relaxed) as u8];
+        unsafe {
+            let Some(stream) = ComRef::from_raw(state) else {
+                return kInvalidArgument;
+            };
+            stream.write(setting.as_mut_ptr().cast(), 1, ptr::null_mut())
+        }
+    }
+}
+
+impl IAudioProcessorTrait for Plugin {
+    unsafe fn setBusArrangements(
+        &self,
+        _inputs: *mut SpeakerArrangement,
+        _input_count: int32,
+        _outputs: *mut SpeakerArrangement,
+        _output_count: int32,
+    ) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn getBusArrangement(
+        &self,
+        _direction: BusDirection,
+        _index: int32,
+        arrangement: *mut SpeakerArrangement,
+    ) -> tresult {
+        unsafe { *arrangement = SpeakerArr::kStereo };
+        kResultOk
+    }
+
+    unsafe fn canProcessSampleSize(&self, _size: int32) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn getLatencySamples(&self) -> uint32 {
+        42
+    }
+
+    unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn setProcessing(&self, _state: TBool) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        unsafe {
+            let data = &*data;
+            if let Some(events) = ComRef::from_raw(data.inputEvents) {
+                for index in 0..events.getEventCount() {
+                    let mut event: Event = std::mem::zeroed();
+                    events.getEvent(index, &mut event);
+                    if event.r#type == kNoteOnEvent as uint16 {
+                        match event.__field0.noteOn.pitch {
+                            DIE_IN_PROCESS => die(),
+                            HANG_IN_PROCESS => hang(),
+                            STALL_IN_PROCESS => {
+                                log("stalls");
+                                thread::sleep(STALL);
+                            }
+                            _ => _ = self.held.fetch_add(1, Relaxed),
+                        }
+                    } else if event.r#type == kNoteOffEvent as uint16 {
+                        self.held.fetch_sub(1, Relaxed);
+                    }
+                }
+            }
+            let channel = |bus: *mut AudioBusBuffers, index: usize| {
+                *(*bus).__field0.channelBuffers32.add(index)
+            };
+            for frame in 0..data.numSamples as usize {
+                let notes = self.held.load(Relaxed) as f32 * 0.125;
+                *channel(data.outputs, 0).add(frame) = *channel(data.inputs, 0).add(frame) + notes;
+                *channel(data.outputs, 1).add(frame) = self.setting.load(Relaxed) as f32;
+            }
+        }
+        kResultOk
+    }
+
+    unsafe fn getTailSamples(&self) -> uint32 {
+        0
+    }
+}
+
+impl IEditControllerTrait for Plugin {
+    unsafe fn setComponentState(&self, _state: *mut IBStream) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getState(&self, _state: *mut IBStream) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getParameterCount(&self) -> int32 {
+        0
+    }
+
+    unsafe fn getParameterInfo(&self, _index: int32, _info: *mut ParameterInfo) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getParamStringByValue(
+        &self,
+        _id: ParamID,
+        _value: ParamValue,
+        _string: *mut String128,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getParamValueByString(
+        &self,
+        _id: ParamID,
+        _string: *mut TChar,
+        _value: *mut ParamValue,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn normalizedParamToPlain(&self, _id: ParamID, value: ParamValue) -> ParamValue {
+        value
+    }
+
+    unsafe fn plainParamToNormalized(&self, _id: ParamID, value: ParamValue) -> ParamValue {
+        value
+    }
+
+    unsafe fn getParamNormalized(&self, _id: ParamID) -> ParamValue {
+        0.0
+    }
+
+    unsafe fn setParamNormalized(&self, _id: ParamID, _value: ParamValue) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        // Claims one change, so that the app has something to count.
+        if let Some(handler) = unsafe { ComRef::from_raw(handler) } {
+            unsafe { handler.performEdit(7, 0.5) };
+        }
+        kResultOk
+    }
+
+    unsafe fn createView(&self, _name: FIDString) -> *mut IPlugView {
+        let view = ComWrapper::new(View).to_com_ptr::<IPlugView>();
+        view.map_or(ptr::null_mut(), ComPtr::into_raw)
+    }
+}
+
+/// An empty editor.
+struct View;
+
+impl Class for View {
+    type Interfaces = (IPlugView,);
+}
+
+impl IPlugViewTrait for View {
+    unsafe fn isPlatformTypeSupported(&self, _type: FIDString) -> tresult {
+        kResultTrue
+    }
+
+    unsafe fn attached(&self, parent: *mut c_void, _type: FIDString) -> tresult {
+        // SAFETY: for this platform type, the host passes an `NSView`.
+        let parent: &NSView = unsafe { &*parent.cast() };
+        if let Some(window) = parent.window() {
+            // Tests must not disturb whoever is using the computer.
+            window.setAlphaValue(0.0);
+        }
+        kResultOk
+    }
+
+    unsafe fn removed(&self) -> tresult {
+        log("removed");
+        kResultOk
+    }
+
+    unsafe fn onWheel(&self, _distance: f32) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn onKeyDown(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn onKeyUp(&self, _key: char16, _code: int16, _modifiers: int16) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn getSize(&self, size: *mut ViewRect) -> tresult {
+        unsafe {
+            *size = ViewRect {
+                left: 0,
+                top: 0,
+                right: 320,
+                bottom: 200,
+            }
+        };
+        kResultOk
+    }
+
+    unsafe fn onSize(&self, _size: *mut ViewRect) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn onFocus(&self, _state: TBool) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn setFrame(&self, _frame: *mut IPlugFrame) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn canResize(&self) -> tresult {
+        kResultFalse
+    }
+
+    unsafe fn checkSizeConstraint(&self, _rect: *mut ViewRect) -> tresult {
+        kResultOk
+    }
+}

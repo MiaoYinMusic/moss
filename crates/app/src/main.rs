@@ -40,13 +40,16 @@ use crate::timeline::Timeline;
 #[global_allocator]
 static ALLOCATOR: moss_engine::CheckedAllocator = moss_engine::CheckedAllocator;
 
-actions!(daw, [Rewind, ToggleLoop, DeleteClip, Undo, Redo, Quit]);
+actions!(
+    daw,
+    [GoToBeginning, ZoomIn, ZoomOut, DeleteClip, Undo, Redo, Quit]
+);
 
 const DEMO_SEED: u64 = 7;
 
 fn main() -> ExitCode {
-    // Scanning starts this same executable as a child process.
-    moss_host::run_scan_child_if_requested();
+    // Scanning and loading plugins start this same executable as a child process.
+    moss_host::run_child_if_requested();
 
     let args = match Args::parse(std::env::args_os().skip(1)) {
         Ok(args) => args,
@@ -76,10 +79,13 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// The default key commands of Logic Pro. Plain characters (space, C) are in
+/// `Shell::key_down`.
 fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("enter", Rewind, Some("Daw")),
-        KeyBinding::new("cmd-l", ToggleLoop, Some("Daw")),
+        KeyBinding::new("enter", GoToBeginning, Some("Daw")),
+        KeyBinding::new("cmd-right", ZoomIn, Some("Daw")),
+        KeyBinding::new("cmd-left", ZoomOut, Some("Daw")),
         KeyBinding::new("backspace", DeleteClip, Some("Daw")),
         KeyBinding::new("cmd-z", Undo, Some("Daw")),
         KeyBinding::new("cmd-shift-z", Redo, Some("Daw")),
@@ -90,12 +96,13 @@ fn bind_keys(cx: &mut App) {
 fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
     bind_keys(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
-    // Also makes Cmd-Q work while a plugin window is in front.
     cx.set_menus([
         Menu::new("Moss").items([MenuItem::action("Quit Moss", Quit)]),
         Menu::new("Edit").items([
             MenuItem::action("Undo", Undo),
             MenuItem::action("Redo", Redo),
+            MenuItem::separator(),
+            MenuItem::action("Delete", DeleteClip),
         ]),
     ]);
 
@@ -103,9 +110,7 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
     cx.on_app_quit({
         let rack = rack.clone();
         move |_| {
-            // Quitting ends in `exit`, which runs no Rust destructors, and
-            // plugins crash there unless they were closed properly. GPUI offers
-            // no hook without its state borrowed; see `Rack::is_closing`.
+            // Quitting ends in `exit`, which runs no Rust destructors.
             rack.close();
             #[cfg(debug_assertions)]
             println!(

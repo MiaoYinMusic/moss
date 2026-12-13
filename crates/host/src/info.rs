@@ -9,6 +9,15 @@ pub enum PluginKind {
     Effect,
 }
 
+/// How the plugin will be called. Blocks are never longer than
+/// [`moss_engine::MAX_BLOCK`].
+#[derive(Clone, Copy, Debug)]
+pub struct AudioConfig {
+    pub sample_rate: f64,
+    /// How many frames the sound card asks for at a time.
+    pub buffer_frames: u32,
+}
+
 /// One plugin in a bundle, as found by [`scan_bundle`](crate::scan_bundle).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginInfo {

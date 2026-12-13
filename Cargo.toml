@@ -26,6 +26,10 @@ rtrb = "0.4.1"   # wait-free SPSC ring buffers for UI <-> audio
 vst3 = "0.3.0"   # pure-Rust VST3 bindings, no C++ SDK needed
 ulid = "3.0.0"   # stable entity IDs
 
+# Both are in the dependency tree through GPUI already.
+libc = "0.2.191"           # shared memory and real-time threads for plugin processes
+futures-channel = "0.3.34" # replies from plugin processes
+
 # macOS bindings. All of these are already in the dependency tree through GPUI
 # or cpal; they are named here only because we call them directly.
 objc2 = "0.6.5"

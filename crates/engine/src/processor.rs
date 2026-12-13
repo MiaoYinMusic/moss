@@ -1,5 +1,7 @@
 //! The contract between the engine and whatever hosts a plugin.
 
+use std::time::Instant;
+
 /// Longest block ever passed to [`AudioProcessor::process`], in frames.
 pub const MAX_BLOCK: usize = 512;
 
@@ -22,11 +24,14 @@ pub trait AudioProcessor: Send {
     /// zero. They hold the track's signal so far: an effect transforms it, an
     /// instrument overwrites it. `notes` is sorted by offset.
     ///
-    /// Runs on the audio thread: no allocation, locks, syscalls or logging.
+    /// Runs on the audio thread: no allocation, locks or logging. A processor
+    /// that has to wait for something must give up at `deadline`, or audio drops
+    /// out for the whole project.
     fn process(
         &mut self,
         transport: &Transport,
         notes: &[NoteEvent],
+        deadline: Instant,
         left: &mut [f32],
         right: &mut [f32],
     );

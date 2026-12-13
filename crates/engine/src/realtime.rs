@@ -69,7 +69,7 @@ unsafe impl GlobalAlloc for CheckedAllocator {
 /// * [`CheckedAllocator`] reports any use of the heap.
 /// * Subnormal floats are flushed to zero. A decaying reverb tail otherwise
 ///   drifts into them, and arithmetic on them can be many times slower.
-pub(crate) struct AudioThreadGuard {
+pub struct AudioThreadGuard {
     saved_fpcr: u64,
     /// Restoring must happen on the thread that was changed.
     _not_send: PhantomData<*mut ()>,

@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use crate::{AudioProcessor, NoteEvent, NoteKind, Transport};
 
 const VOICES: usize = 16;
@@ -64,6 +66,7 @@ impl AudioProcessor for TestSynth {
         &mut self,
         _transport: &Transport,
         notes: &[NoteEvent],
+        _deadline: Instant,
         left: &mut [f32],
         right: &mut [f32],
     ) {

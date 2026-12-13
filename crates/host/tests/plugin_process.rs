@@ -1,0 +1,525 @@
+//! Loads a real VST3 bundle into real plugin processes and lets it misbehave.
+//!
+//! Not a normal test binary: it starts itself as a plugin process, which must
+//! happen first in `main`. Every test runs on a thread of its own.
+
+use std::io::{BufRead, BufReader};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+use std::{env, fs, thread};
+
+use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use moss_host::{AudioConfig, Health, PluginError, PluginInfo, PluginProcess, wait_for};
+
+const CONFIG: AudioConfig = AudioConfig {
+    sample_rate: 48_000.0,
+    buffer_frames: 256,
+};
+const FRAMES: usize = 256;
+/// What the engine would allow for a block of 256 frames.
+const BLOCK_TIME: Duration = Duration::from_millis(4);
+/// More than any step takes on a busy machine.
+const LONG: Duration = Duration::from_secs(30);
+
+// See `examples/misbehaving.rs`.
+const OBEDIENT: usize = 0;
+const HANGS_WHILE_LOADING: usize = 1;
+const DIES_WHILE_LOADING: usize = 2;
+const REFUSES_TO_LOAD: usize = 3;
+const DIE_IN_PROCESS: u8 = 0;
+const HANG_IN_PROCESS: u8 = 1;
+const STALL_IN_PROCESS: u8 = 2;
+
+const APP_FLAG: &str = "--app-that-gets-killed";
+const UPDATED_APP_FLAG: &str = "--app-that-gets-updated";
+
+/// A name, and what to run.
+type Test = (&'static str, fn(&Plugins));
+
+fn main() -> ExitCode {
+    moss_host::run_child_if_requested();
+    let mut arguments = env::args().skip(1);
+    match arguments.next().as_deref() {
+        Some(APP_FLAG) => be_an_app_that_gets_killed(Path::new(&arguments.next().unwrap())),
+        Some(UPDATED_APP_FLAG) => {
+            be_an_app_that_gets_updated(Path::new(&arguments.next().unwrap()));
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let bundle = create_bundle(folder);
+    let log = folder.join("plugin.log");
+    fs::write(&log, "").unwrap();
+    // SAFETY: no other thread is running yet.
+    unsafe { env::set_var("MOSS_TEST_LOG", &log) };
+    let scanned = moss_host::scan_bundle(&bundle, LONG).unwrap();
+    assert_eq!(scanned.len(), 4);
+    let plugins = Arc::new(Plugins {
+        infos: scanned,
+        log,
+    });
+
+    let tests: [Test; 15] = [
+        ("sound and state go through", sound_and_state_go_through),
+        ("the editor opens and closes", the_editor_opens_and_closes),
+        (
+            "a dying plugin only falls silent",
+            a_dying_plugin_falls_silent,
+        ),
+        (
+            "a hanging audio thread is left",
+            a_hanging_audio_thread_is_left,
+        ),
+        (
+            "a copy of a dead plugin changes nothing",
+            a_copy_of_a_dead_plugin_changes_nothing,
+        ),
+        ("a late plugin catches up", a_late_plugin_catches_up),
+        (
+            "a plugin without time is left alone",
+            a_plugin_without_time_is_left_alone,
+        ),
+        ("a pause is not hanging", a_pause_is_not_hanging),
+        (
+            "a hanging main thread keeps sounding",
+            a_hanging_main_thread,
+        ),
+        ("a dialog is not hanging", a_dialog_is_not_hanging),
+        ("failed loads say why", failed_loads_say_why),
+        ("loading can be cancelled", loading_can_be_cancelled),
+        ("dropping closes the plugin", dropping_closes_the_plugin),
+        ("plugins end with the app", plugins_end_with_the_app),
+        ("an updated app is refused", an_updated_app_is_refused),
+    ];
+    let running = tests.map(|(name, test)| {
+        let plugins = plugins.clone();
+        let run = move || catch_unwind(AssertUnwindSafe(|| test(&plugins))).is_ok();
+        (name, thread::Builder::new().name(name.into()).spawn(run))
+    });
+    let mut all_passed = true;
+    for (name, thread) in running {
+        let passed = thread.unwrap().join().unwrap();
+        println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
+        all_passed &= passed;
+    }
+    if all_passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// Wraps the plugin that cargo built from the example into a VST3 bundle.
+fn create_bundle(folder: &Path) -> PathBuf {
+    // Cargo only tells where binaries are. Examples are next to them.
+    let binary = Path::new(env!("CARGO_BIN_EXE_plugin-probe"));
+    let library = binary.with_file_name("examples/libmisbehaving.dylib");
+    let bundle = folder.join("Misbehaving.vst3");
+    let code = bundle.join("Contents/MacOS");
+    fs::create_dir_all(&code).unwrap();
+    // Replaced as a whole, because macOS remembers the signature of a file.
+    let _ = fs::remove_file(code.join("Misbehaving"));
+    fs::copy(&library, code.join("Misbehaving"))
+        .unwrap_or_else(|e| panic!("{}: {e}; run the whole `cargo test`", library.display()));
+    let info = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Misbehaving</string>
+<key>CFBundleIdentifier</key><string>org.moss.misbehaving</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+</dict></plist>"#;
+    fs::write(bundle.join("Contents/Info.plist"), info).unwrap();
+    bundle
+}
+
+struct Plugins {
+    infos: Vec<PluginInfo>,
+    log: PathBuf,
+}
+
+impl Plugins {
+    fn load(&self, class: usize) -> Result<Rig, PluginError> {
+        let load = PluginProcess::load(&self.infos[class], CONFIG);
+        let (process, processor) = wait_for(load, LONG).expect("loading takes too long")?;
+        Ok(Rig {
+            process,
+            processor,
+            input: 0.0,
+        })
+    }
+
+    /// What the plugin in process `id` has logged about being closed.
+    fn log_of(&self, id: u32) -> Vec<String> {
+        let log = fs::read_to_string(&self.log).unwrap();
+        let prefix = format!("{id} ");
+        let lines = log.lines().filter_map(|line| line.strip_prefix(&prefix));
+        lines.map(String::from).collect()
+    }
+}
+
+/// A loaded plugin, played by this thread instead of an audio thread.
+struct Rig {
+    process: PluginProcess,
+    processor: Box<dyn AudioProcessor>,
+    input: f32,
+}
+
+impl Rig {
+    /// Plays one block and returns a sample of each side, and the time it took.
+    fn play(&mut self, notes: &[NoteEvent]) -> ((f32, f32), Duration) {
+        self.play_within(BLOCK_TIME, notes)
+    }
+
+    fn play_within(&mut self, time: Duration, notes: &[NoteEvent]) -> ((f32, f32), Duration) {
+        let start = Instant::now();
+        (self.play_until(start + time, notes), start.elapsed())
+    }
+
+    fn play_until(&mut self, deadline: Instant, notes: &[NoteEvent]) -> (f32, f32) {
+        let transport = Transport {
+            playing: true,
+            bpm: 120.0,
+            position_beats: 0.0,
+            position_samples: 0,
+            continuous_samples: 0,
+            loop_beats: None,
+        };
+        let (mut left, mut right) = ([self.input; FRAMES], [self.input; FRAMES]);
+        self.processor
+            .process(&transport, notes, deadline, &mut left, &mut right);
+        (left[FRAMES - 1], right[FRAMES - 1])
+    }
+
+    /// Plays until a block comes back in time. The threads of this test are not
+    /// real-time threads, so on a busy machine some blocks are late.
+    fn hear(&mut self, notes: &[NoteEvent]) -> (f32, f32) {
+        let before = self.process.timing().blocks;
+        let (mut sound, _) = self.play(notes);
+        wait_until("a block in time", || {
+            let in_time = self.process.timing().blocks > before;
+            if !in_time {
+                sound = self.play(&[]).0;
+            }
+            in_time
+        });
+        sound
+    }
+
+    fn wait_for_health(&self, wanted: fn(&Health) -> bool) -> Health {
+        wait_until("the health", || wanted(&self.process.health()));
+        self.process.health()
+    }
+}
+
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + LONG;
+    while !condition() {
+        assert!(Instant::now() < deadline, "waited too long for {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn note(key: u8, on: bool) -> NoteEvent {
+    let kind = if on {
+        NoteKind::On { velocity: 1.0 }
+    } else {
+        NoteKind::Off
+    };
+    NoteEvent {
+        offset: 0,
+        key,
+        kind,
+    }
+}
+
+fn is_running(id: u32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(id as i32, 0) == 0 }
+}
+
+fn sound_and_state_go_through(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    assert_eq!(rig.process.latency(), 42);
+    assert_eq!(rig.process.health(), Health::Running);
+    rig.input = 0.5;
+    assert_eq!(rig.hear(&[]), (0.5, 0.0));
+    assert_eq!(rig.hear(&[note(60, true), note(64, true)]), (0.75, 0.0));
+    assert_eq!(rig.hear(&[note(60, false)]), (0.625, 0.0));
+    wait_until("a change", || rig.process.changes() > 0);
+
+    let mut state = wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    // Its one byte is the last but the length of the controller's empty state.
+    let setting = state.len() - 9;
+    assert_eq!(state[setting], 0);
+    state[setting] = 5;
+    wait_for(rig.process.load_state(state.clone()), LONG)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rig.hear(&[]), (0.625, 5.0));
+    let saved = wait_for(rig.process.save_state(), LONG).unwrap();
+    assert_eq!(saved, Ok(state));
+
+    let refused = wait_for(rig.process.load_state(b"nonsense".into()), LONG).unwrap();
+    assert!(matches!(refused, Err(PluginError::Refused(_))));
+    assert_eq!(rig.hear(&[]), (0.625, 5.0));
+}
+
+fn the_editor_opens_and_closes(plugins: &Plugins) {
+    let rig = plugins.load(OBEDIENT).unwrap();
+    assert!(!rig.process.is_editor_open());
+    for _ in 0..2 {
+        wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+        assert!(rig.process.is_editor_open());
+    }
+    wait_for(rig.process.close_editor(), LONG).unwrap().unwrap();
+    assert!(!rig.process.is_editor_open());
+}
+
+fn a_dying_plugin_falls_silent(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    rig.input = 0.5;
+    rig.hear(&[]);
+    let (sound, time) = rig.play(&[note(DIE_IN_PROCESS, true)]);
+    assert_eq!(sound, (0.0, 0.0));
+    assert!(time < 10 * BLOCK_TIME, "{time:?}");
+
+    // Asked for before and after its death is known.
+    let first = wait_for(rig.process.save_state(), LONG).unwrap();
+    assert!(matches!(first, Err(PluginError::Ended(_))), "{first:?}");
+    let health = rig.wait_for_health(|health| matches!(health, Health::Ended(_)));
+    let how = String::from("crashed (signal: 9 (SIGKILL))");
+    assert_eq!(health, Health::Ended(how.clone()));
+    let second = wait_for(rig.process.save_state(), LONG).unwrap();
+    assert_eq!(second, Err(PluginError::Ended(how)));
+
+    let late = rig.process.timing().late;
+    assert_eq!(rig.play(&[]).0, (0.0, 0.0));
+    assert_eq!(rig.process.timing().late, late, "it is dead, not late");
+}
+
+fn a_copy_of_a_dead_plugin_changes_nothing(plugins: &Plugins) {
+    let rig = plugins.load(OBEDIENT).unwrap();
+    let mut state = wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    let setting = state.len() - 9;
+    state[setting] = b'f';
+    let start = Instant::now();
+    let loading = wait_for(rig.process.load_state(state), LONG).unwrap();
+    assert!(matches!(loading, Err(PluginError::Ended(_))), "{loading:?}");
+    assert!(matches!(rig.process.health(), Health::Ended(_)));
+    // The copy lives for 10 seconds.
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+fn a_hanging_audio_thread_is_left(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    rig.input = 0.5;
+    rig.hear(&[]);
+    let (sound, time) = rig.play(&[note(HANG_IN_PROCESS, true)]);
+    assert_eq!(sound, (0.0, 0.0));
+    assert!(time >= BLOCK_TIME, "{time:?}");
+    // From now on nobody waits for it.
+    let fastest = (0..20).map(|_| rig.play(&[]).1).min().unwrap();
+    assert!(fastest < BLOCK_TIME / 4, "{fastest:?}");
+
+    assert_eq!(rig.process.health(), Health::Running);
+    rig.wait_for_health(|health| *health == Health::NotResponding);
+    // Its main thread still works.
+    wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    rig.process.kill();
+    let health = rig.wait_for_health(|health| matches!(health, Health::Ended(_)));
+    assert_eq!(health, Health::Ended("was stopped".into()));
+}
+
+fn a_late_plugin_catches_up(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    assert_eq!(rig.hear(&[note(60, true)]).0, 0.125);
+    let late = rig.process.timing().late;
+    // A callback of several blocks is late once.
+    let deadline = Instant::now() + BLOCK_TIME;
+    rig.play_until(deadline, &[note(STALL_IN_PROCESS, true)]);
+    rig.play_until(deadline, &[]);
+    assert_eq!(rig.process.timing().late, late + 1);
+    // It misses this, and is told later.
+    let missed = [note(60, false), note(64, true), note(67, true)];
+    assert_eq!(rig.play(&missed).0, (0.0, 0.0));
+    assert_eq!(rig.process.timing().late, late + 2);
+    rig.input = 0.5;
+    assert_eq!(rig.hear(&[]).0, 0.75);
+}
+
+fn a_plugin_without_time_is_left_alone(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    rig.hear(&[]);
+    let (id, late) = (rig.process.id(), rig.process.timing().late);
+    // It would be busy with this in the next callback.
+    rig.play_within(Duration::ZERO, &[note(STALL_IN_PROCESS, true)]);
+    thread::sleep(Duration::from_millis(50));
+    assert!(plugins.log_of(id).is_empty());
+    assert_eq!(rig.process.timing().late, late);
+    // Now there is time, and it gets the note.
+    rig.play(&[]);
+    wait_until("the note", || plugins.log_of(id) == ["stalls"]);
+}
+
+fn a_pause_is_not_hanging(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    // Longer than a plugin may hang, and nobody asks for its health.
+    thread::sleep(Duration::from_millis(3_300));
+    rig.play(&[note(STALL_IN_PROCESS, true)]);
+    assert_eq!(rig.process.health(), Health::Running);
+
+    // It is not late if there was no time to begin with, whether it is busy or not.
+    let late = rig.process.timing().late;
+    rig.play_within(Duration::ZERO, &[]);
+    assert_eq!(rig.process.timing().late, late);
+    rig.hear(&[]);
+    let late = rig.process.timing().late;
+    rig.play_within(Duration::ZERO, &[]);
+    assert_eq!(rig.process.timing().late, late);
+}
+
+fn a_hanging_main_thread(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    rig.input = 0.5;
+    let mut state = wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    let setting = state.len() - 9;
+    state[setting] = b'h';
+    let loading = rig.process.load_state(state);
+    assert_eq!(wait_for(loading, Duration::from_millis(100)), None);
+    rig.wait_for_health(|health| *health == Health::NotResponding);
+    assert_eq!(rig.hear(&[]).0, 0.5);
+
+    let id = rig.process.id();
+    let start = Instant::now();
+    drop(rig);
+    wait_until("the end", || !is_running(id));
+    assert!(start.elapsed() < Duration::from_secs(2), "it is killed");
+}
+
+fn a_dialog_is_not_hanging(plugins: &Plugins) {
+    let rig = plugins.load(OBEDIENT).unwrap();
+    let mut state = wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    let setting = state.len() - 9;
+    state[setting] = b'a';
+    let start = Instant::now();
+    let mut loading = Box::pin(rig.process.load_state(state));
+    while wait_for(&mut loading, Duration::from_millis(50)).is_none() {
+        assert_eq!(rig.process.health(), Health::Running);
+    }
+    // Longer than a plugin may hang.
+    assert!(start.elapsed() > Duration::from_secs(3));
+}
+
+fn failed_loads_say_why(plugins: &Plugins) {
+    let error = plugins.load(DIES_WHILE_LOADING).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "the plugin crashed (signal: 9 (SIGKILL))"
+    );
+    let error = plugins.load(REFUSES_TO_LOAD).err().unwrap();
+    assert!(error.to_string().contains("initialize"), "{error}");
+}
+
+fn loading_can_be_cancelled(plugins: &Plugins) {
+    let children = || {
+        let output = Command::new("/usr/bin/pgrep")
+            .args(["-P", &std::process::id().to_string()])
+            .output();
+        let text = String::from_utf8(output.unwrap().stdout).unwrap();
+        let ids: Vec<u32> = text.lines().map(|id| id.parse().unwrap()).collect();
+        ids
+    };
+    let before = children();
+    let load = PluginProcess::load(&plugins.infos[HANGS_WHILE_LOADING], CONFIG);
+    assert!(wait_for(load, Duration::from_secs(1)).is_none());
+    // The other tests start processes too, but all of them end sooner or later.
+    let started: Vec<_> = children()
+        .into_iter()
+        .filter(|id| !before.contains(id))
+        .collect();
+    assert!(!started.is_empty());
+    wait_until("the end", || !started.iter().any(|id| is_running(*id)));
+}
+
+fn dropping_closes_the_plugin(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    rig.hear(&[]);
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    let id = rig.process.id();
+    let save = rig.process.save_state();
+    let Rig {
+        process, processor, ..
+    } = rig;
+    drop(process);
+    wait_until("the window", || plugins.log_of(id) == ["removed"]);
+    thread::sleep(Duration::from_millis(300));
+    assert!(is_running(id), "the engine may still use it");
+    drop(processor);
+    wait_until("the end", || !is_running(id));
+    assert_eq!(plugins.log_of(id), ["removed", "terminate", "bundleExit"]);
+    assert!(wait_for(save, LONG).unwrap().is_ok());
+}
+
+fn plugins_end_with_the_app(plugins: &Plugins) {
+    let mut app = Command::new(env::current_exe().unwrap())
+        .arg(APP_FLAG)
+        .arg(&plugins.infos[OBEDIENT].path)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(app.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let id = line.trim().parse().unwrap();
+    assert!(is_running(id));
+    app.kill().unwrap();
+    app.wait().unwrap();
+    wait_until("the end", || !is_running(id));
+    assert_eq!(plugins.log_of(id), ["terminate", "bundleExit"]);
+}
+
+fn an_updated_app_is_refused(plugins: &Plugins) {
+    let app = plugins.log.with_file_name("updated-app");
+    let _ = fs::remove_file(&app);
+    fs::copy(env::current_exe().unwrap(), &app).unwrap();
+    let output = Command::new(&app)
+        .arg(UPDATED_APP_FLAG)
+        .arg(&plugins.infos[OBEDIENT].path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("was updated"), "{text}");
+}
+
+/// Loads a plugin, updates its own program file, and prints why it cannot load
+/// another one.
+fn be_an_app_that_gets_updated(bundle: &Path) {
+    let info = &moss_host::scan_bundle(bundle, LONG).unwrap()[OBEDIENT];
+    let load = || wait_for(PluginProcess::load(info, CONFIG), LONG).unwrap();
+    assert!(load().is_ok());
+    let program = env::current_exe().unwrap();
+    let update = program.with_extension("new");
+    fs::copy(&program, &update).unwrap();
+    fs::rename(&update, &program).unwrap();
+    // A new file with the same contents, as after a build that changed nothing.
+    assert!(load().is_ok());
+    let file = fs::File::options().write(true).open(&program).unwrap();
+    file.set_modified(SystemTime::now()).unwrap();
+    println!("{}", load().err().unwrap());
+}
+
+/// Loads a plugin, prints its process id, and waits for the end.
+fn be_an_app_that_gets_killed(bundle: &Path) -> ! {
+    let info = &moss_host::scan_bundle(bundle, LONG).unwrap()[OBEDIENT];
+    let load = PluginProcess::load(info, CONFIG);
+    let (process, _processor) = wait_for(load, LONG).unwrap().unwrap();
+    println!("{}", process.id());
+    loop {
+        thread::sleep(LONG);
+    }
+}

@@ -1,0 +1,446 @@
+//! The plugin process: an app without a Dock icon that hosts one plugin.
+
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::parent_id;
+use std::panic::{self, AssertUnwindSafe};
+use std::ptr;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use moss_engine::{AudioProcessor, AudioThreadGuard, MAX_BLOCK};
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::Sel;
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationOptions, NSApplicationActivationPolicy, NSMenu,
+    NSMenuItem, NSRunningApplication, NSWorkspace,
+};
+use objc2_core_foundation::{
+    CFAbsoluteTimeGetCurrent, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext,
+    kCFRunLoopCommonModes,
+};
+use objc2_foundation::{
+    NSActivityOptions, NSObject, NSObjectProtocol, NSProcessInfo, NSString, ns_string,
+};
+
+use super::CLOSING_TIME;
+use super::protocol::{self, Reply, Request};
+use super::realtime::make_realtime;
+use super::shared::SharedMemory;
+use crate::plugin::Plugin;
+use crate::window::EditorWindow;
+use crate::{AudioConfig, module};
+
+/// How often the main thread looks for requests and lets the plugin work.
+const TICK: Duration = Duration::from_millis(10);
+
+/// How soon the audio thread notices that it should stop, at the latest.
+const STOP_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Runs the plugin process until the app closes the connection.
+pub fn run() -> ! {
+    match connect() {
+        Ok((socket, shared)) => Server::run(socket, shared),
+        Err(error) => {
+            eprintln!("moss-host: the plugin process cannot start: {error}");
+            exit_now(1)
+        }
+    }
+}
+
+/// Ends the process without running destructors of static variables. Those of
+/// some plugins crash or hang.
+fn exit_now(status: i32) -> ! {
+    // SAFETY: always allowed.
+    unsafe { libc::_exit(status) }
+}
+
+/// Takes over the descriptors that the app passed as stdin and stdout.
+fn connect() -> io::Result<(UnixStream, SharedMemory)> {
+    // The copies are not inherited by programs that a plugin starts, which could
+    // otherwise keep the connection open.
+    let socket = io::stdin().as_fd().try_clone_to_owned()?;
+    let memory = io::stdout().as_fd().try_clone_to_owned()?;
+    // Plugins print to stdout.
+    let null = File::open("/dev/null")?;
+    // SAFETY: all descriptors are open.
+    unsafe {
+        libc::dup2(null.as_raw_fd(), libc::STDIN_FILENO);
+        libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO);
+    }
+    Ok((socket.into(), SharedMemory::open(&memory)?))
+}
+
+/// What the main thread works with. Lives until the process ends.
+struct Server {
+    shared: &'static SharedMemory,
+    socket: RefCell<UnixStream>,
+    /// `None` once the app has closed the connection.
+    requests: Receiver<Option<Request>>,
+    plugin: RefCell<Option<Rc<Plugin>>>,
+    audio: RefCell<Option<AudioThread>>,
+    app: Retained<NSApplication>,
+    /// [`tick`](Self::tick) is calling the plugin. That may run an event loop of
+    /// its own, for example for a dialog, in which `tick` is called again.
+    busy: Cell<bool>,
+    editor_was_open: Cell<bool>,
+    /// Numbers of the windows that were visible at the last look.
+    windows: RefCell<Vec<isize>>,
+}
+
+impl Server {
+    fn run(socket: UnixStream, shared: SharedMemory) -> ! {
+        let main_thread = MainThreadMarker::new().expect("main() runs on the main thread");
+        let app = NSApplication::sharedApplication(main_thread);
+        // Shows windows, but has no Dock icon.
+        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        let shared: &'static SharedMemory = Box::leak(Box::new(shared));
+        let menu_target = MenuTarget::new(shared, main_thread);
+        app.setMainMenu(Some(&main_menu(&menu_target, main_thread)));
+        // Otherwise macOS slows down an app without visible windows.
+        let activity = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+                | NSActivityOptions::LatencyCritical,
+            ns_string!("processing audio"),
+        );
+
+        let requests = match socket.try_clone() {
+            Ok(socket) => receive_requests(socket),
+            Err(_) => exit_now(1),
+        };
+        let server: &'static Server = Box::leak(Box::new(Server {
+            shared,
+            socket: RefCell::new(socket),
+            requests,
+            plugin: RefCell::default(),
+            audio: RefCell::default(),
+            app: app.clone(),
+            busy: Cell::new(false),
+            editor_was_open: Cell::new(false),
+            windows: RefCell::default(),
+        }));
+        server.schedule_tick();
+        app.run();
+        // `run` only returns if a plugin has stopped the event loop.
+        drop((activity, menu_target));
+        server.shut_down()
+    }
+
+    /// Calls [`tick`](Self::tick) again and again from the main run loop, also
+    /// while the user drags something or a plugin shows a dialog.
+    fn schedule_tick(&'static self) {
+        unsafe extern "C-unwind" fn tick(_timer: *mut CFRunLoopTimer, server: *mut c_void) {
+            // SAFETY: set below to a server that lives forever.
+            let server = unsafe { &*server.cast::<Server>() };
+            // Comes first, and needs a new timer each time, because a timer does
+            // not fire while it is still being handled further up the stack.
+            server.schedule_tick();
+            // An exception would leave the process running, but `busy` for good.
+            // Those of Objective-C and C++ cannot be caught: the attempt ends the
+            // process, which is just as well.
+            let result = panic::catch_unwind(AssertUnwindSafe(|| {
+                autoreleasepool(|_| server.tick());
+            }));
+            if result.is_err() {
+                exit_now(1);
+            }
+        }
+        let mut context = CFRunLoopTimerContext {
+            version: 0,
+            info: ptr::from_ref(self).cast_mut().cast(),
+            retain: None,
+            release: None,
+            copyDescription: None,
+        };
+        // SAFETY: the callback fits the context, which is copied. Timers of the
+        // main run loop fire on the main thread.
+        let timer = unsafe {
+            CFRunLoopTimer::new(
+                None,
+                CFAbsoluteTimeGetCurrent() + TICK.as_secs_f64(),
+                // Fires once.
+                0.0,
+                0,
+                0,
+                Some(tick),
+                &mut context,
+            )
+        };
+        let main_loop = CFRunLoop::main().expect("there is a main run loop");
+        // SAFETY: a constant.
+        main_loop.add_timer(timer.as_deref(), unsafe { kCFRunLoopCommonModes });
+    }
+
+    fn tick(&self) {
+        self.shared.heartbeat.fetch_add(1, Ordering::Relaxed);
+        self.raise_new_windows();
+        // Anything else could close what the plugin is using further up the stack.
+        if self.busy.replace(true) {
+            return;
+        }
+        let plugin = self.plugin.borrow().clone();
+        if let Some(plugin) = plugin {
+            plugin.idle();
+            self.publish(&plugin);
+        }
+        while let Ok(request) = self.requests.try_recv() {
+            let Some(request) = request else {
+                self.shut_down();
+            };
+            let reply = self.handle(request);
+            let sent = protocol::write_reply(&reply, &mut *self.socket.borrow_mut());
+            if sent.is_err() {
+                // The app has closed the connection, which comes next.
+                break;
+            }
+        }
+        self.busy.set(false);
+    }
+
+    /// Plugins open windows of their own, such as a licence dialog while loading.
+    /// macOS puts those behind the windows of the active app, which is Moss then,
+    /// and the user would not find them.
+    ///
+    /// The editor's window is in front already. Raised once more, it would cover a
+    /// dialog that the plugin has opened together with it.
+    fn raise_new_windows(&self) {
+        let windows = self.app.windows();
+        let visible: Vec<_> = windows.iter().filter(|window| window.isVisible()).collect();
+        let numbers = visible.iter().map(|window| window.windowNumber()).collect();
+        let before = self.windows.replace(numbers);
+        for window in visible {
+            let is_new = !before.contains(&window.windowNumber());
+            if is_new && !EditorWindow::owns(&window) && is_app_in_front() {
+                window.orderFrontRegardless();
+            }
+        }
+    }
+
+    /// Tells the app about the plugin.
+    fn publish(&self, plugin: &Plugin) {
+        let open = plugin.is_editor_open();
+        self.shared
+            .editor_open
+            .store(open.into(), Ordering::Relaxed);
+        self.shared
+            .changes
+            .store(plugin.changes(), Ordering::Relaxed);
+        if self.editor_was_open.replace(open) && !open && self.app.isActive() {
+            self.activate_app();
+        }
+    }
+
+    /// Returns the keyboard to the app, now that the plugin's window is closed.
+    fn activate_app(&self) {
+        if let Some(app) =
+            NSRunningApplication::runningApplicationWithProcessIdentifier(parent_id() as i32)
+        {
+            self.app.yieldActivationToApplication(&app);
+            app.activateWithOptions(NSApplicationActivationOptions::empty());
+        }
+    }
+
+    fn handle(&self, request: Request) -> Reply {
+        let done = |result: Result<(), crate::HostError>| {
+            result.map(|()| Vec::new()).map_err(|e| e.to_string())
+        };
+        let request = match request {
+            Request::Load(info, config) => {
+                let (plugin, processor) =
+                    Plugin::load(&info, config).map_err(|error| error.to_string())?;
+                let latency = plugin.latency().to_le_bytes();
+                self.plugin.replace(Some(Rc::new(plugin)));
+                let audio = AudioThread::start(self.shared, processor, config);
+                self.audio.replace(Some(audio));
+                return Ok(latency.into());
+            }
+            request => request,
+        };
+        let plugin = self.plugin.borrow().clone().ok_or("nothing is loaded")?;
+        match request {
+            Request::Load(..) => unreachable!("handled above"),
+            Request::OpenEditor => {
+                let result = plugin.open_editor();
+                self.publish(&plugin);
+                done(result)
+            }
+            Request::CloseEditor => {
+                plugin.close_editor();
+                self.publish(&plugin);
+                Ok(Vec::new())
+            }
+            Request::SaveState => plugin.save_state().map_err(|error| error.to_string()),
+            Request::LoadState(state) => done(plugin.load_state(&state)),
+        }
+    }
+
+    /// Closes the plugin the way it expects. [`receive_requests`] limits the time
+    /// that this may take.
+    fn shut_down(&self) -> ! {
+        self.busy.set(true);
+        let plugin = self.plugin.take();
+        if let Some(plugin) = &plugin {
+            plugin.close_editor();
+        }
+        let audio = self.audio.take();
+        let processor = audio.map(AudioThread::stop);
+        drop(plugin);
+        drop(processor);
+        module::shutdown();
+        exit_now(0)
+    }
+}
+
+fn is_app_in_front() -> bool {
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication();
+    front.is_some_and(|front| front.processIdentifier() == parent_id() as i32)
+}
+
+/// Reads requests on a thread of its own, which works even while the plugin
+/// blocks the main thread. It ends the process soon after the app is gone.
+fn receive_requests(mut socket: UnixStream) -> Receiver<Option<Request>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        while let Ok(request) = Request::read(&mut socket) {
+            let _ = sender.send(Some(request));
+        }
+        let _ = sender.send(None);
+        thread::sleep(CLOSING_TIME);
+        exit_now(1)
+    });
+    receiver
+}
+
+/// Calls the plugin's processor whenever the app sends a block.
+struct AudioThread {
+    thread: JoinHandle<Box<dyn AudioProcessor>>,
+    shared: &'static SharedMemory,
+    stop: Arc<AtomicBool>,
+}
+
+impl AudioThread {
+    fn start(
+        shared: &'static SharedMemory,
+        mut processor: Box<dyn AudioProcessor>,
+        config: AudioConfig,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = thread::spawn({
+            let stop = stop.clone();
+            move || {
+                let frames = config.buffer_frames.clamp(1, MAX_BLOCK as u32);
+                let period = Duration::from_secs_f64(f64::from(frames) / config.sample_rate);
+                if !make_realtime(period) {
+                    eprintln!("moss-host: the audio thread did not become real-time");
+                }
+                while !stop.load(Ordering::Relaxed) {
+                    shared.serve(STOP_INTERVAL, |block| {
+                        let _guard = AudioThreadGuard::enter();
+                        processor.process(
+                            &block.transport,
+                            block.notes,
+                            block.deadline,
+                            block.left,
+                            block.right,
+                        );
+                    });
+                }
+                processor
+            }
+        });
+        Self {
+            thread,
+            shared,
+            stop,
+        }
+    }
+
+    /// Returns the processor, so that it is dropped on the main thread. Waits for
+    /// the block that is being processed.
+    fn stop(self) -> Option<Box<dyn AudioProcessor>> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.shared.wake_plugin();
+        // Fails if the thread has panicked. Then there is nothing left to drop.
+        self.thread.join().ok()
+    }
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and the class does not
+    // implement `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = &'static SharedMemory]
+    #[name = "MossPluginMenuTarget"]
+    struct MenuTarget;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for MenuTarget {}
+
+    impl MenuTarget {
+        /// Quits the app, not just this process. The user sees only one app.
+        #[unsafe(method(quitApp:))]
+        fn quit_app(&self, _sender: *mut NSObject) {
+            let shared = objc2::DefinedClass::ivars(self);
+            shared.quit_requested.store(1, Ordering::Relaxed);
+        }
+    }
+);
+
+impl MenuTarget {
+    fn new(shared: &'static SharedMemory, main_thread: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(main_thread).set_ivars(shared);
+        // SAFETY: the plain initialiser of `NSObject`.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// A menu that is never visible, but gives plugin windows their shortcuts.
+fn main_menu(target: &MenuTarget, main_thread: MainThreadMarker) -> Retained<NSMenu> {
+    let item = |title: &str, action: Option<Sel>, key: &str| {
+        // SAFETY: the actions are standard ones that AppKit sends to the window or
+        // text field in front, except for `quitApp:`, whose target is set below.
+        unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(main_thread),
+                &NSString::from_str(title),
+                action,
+                &NSString::from_str(key),
+            )
+        }
+    };
+    let quit = item("Quit Moss", Some(sel!(quitApp:)), "q");
+    // SAFETY: the target implements the action, and lives as long as the process.
+    unsafe { quit.setTarget(Some(target)) };
+    let menus = [
+        vec![quit, item("Close", Some(sel!(performClose:)), "w")],
+        vec![
+            item("Undo", Some(sel!(undo:)), "z"),
+            item("Redo", Some(sel!(redo:)), "Z"),
+            item("Cut", Some(sel!(cut:)), "x"),
+            item("Copy", Some(sel!(copy:)), "c"),
+            item("Paste", Some(sel!(paste:)), "v"),
+            item("Select All", Some(sel!(selectAll:)), "a"),
+        ],
+    ];
+    let main_menu = NSMenu::new(main_thread);
+    for items in menus {
+        let menu = NSMenu::new(main_thread);
+        for item in items {
+            menu.addItem(&item);
+        }
+        let holder = item("", None, "");
+        holder.setSubmenu(Some(&menu));
+        main_menu.addItem(&holder);
+    }
+    main_menu
+}

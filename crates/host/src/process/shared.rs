@@ -1,0 +1,465 @@
+//! The memory that the app shares with one plugin process.
+//!
+//! One block of audio goes back and forth in it. Two counters say whose turn it
+//! is: the block belongs to the app while `finished == sent`, and to the plugin
+//! process otherwise.
+//!
+//! Both processes run the same program, so they agree on the layout of Rust
+//! types. The plugin process believes what the app writes. The app does not
+//! return the favour, because a broken plugin can write anywhere: it reads only
+//! numbers for which every bit pattern is valid.
+
+use std::cell::UnsafeCell;
+use std::io;
+use std::ops::Deref;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use moss_engine::{MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
+
+/// Keeps the counters of the two sides in different cache lines.
+#[repr(align(128))]
+struct CacheLine<T>(T);
+
+#[repr(C)]
+pub struct Shared {
+    /// Differs between builds with a different layout, at least usually. The app
+    /// has checked already that both are the same build, so this is for the moment
+    /// between the check and the start.
+    layout: AtomicU32,
+
+    /// Number of the newest block that the app has sent.
+    sent: CacheLine<AtomicU32>,
+    /// Number of the newest block that the plugin has finished.
+    finished: CacheLine<AtomicU32>,
+    block: UnsafeCell<Block>,
+
+    // What the plugin process tells about itself.
+    /// How long the plugin took for the newest block.
+    pub plugin_nanos: AtomicU64,
+    /// Counts up while the main thread handles events.
+    pub heartbeat: AtomicU32,
+    pub editor_open: AtomicU32,
+    /// Counts the changes to the plugin's settings.
+    pub changes: AtomicU32,
+    /// Set when the user pressed Cmd-Q in a plugin window.
+    pub quit_requested: AtomicU32,
+}
+
+struct Block {
+    transport: Transport,
+    deadline: Instant,
+    frames: usize,
+    note_count: usize,
+    notes: [NoteEvent; MAX_EVENTS],
+    left: [f32; MAX_BLOCK],
+    right: [f32; MAX_BLOCK],
+}
+
+const LAYOUT: u32 = size_of::<Shared>() as u32;
+
+/// The plugin process's view of a block.
+pub struct ReceivedBlock<'a> {
+    pub transport: Transport,
+    pub deadline: Instant,
+    pub notes: &'a [NoteEvent],
+    pub left: &'a mut [f32],
+    pub right: &'a mut [f32],
+}
+
+impl Shared {
+    // ---- app, audio thread -----------------------------------------------
+
+    /// Whether the plugin has finished everything that was sent.
+    pub fn is_idle(&self) -> bool {
+        self.finished.0.load(Ordering::Acquire) == self.sent.0.load(Ordering::Relaxed)
+    }
+
+    /// Hands a block to the plugin. Returns `false`, and does nothing, if it is
+    /// still busy. Takes at most [`MAX_EVENTS`] notes and [`MAX_BLOCK`] frames.
+    ///
+    /// Only one thread may call this and [`receive_result`](Self::receive_result).
+    pub fn send(
+        &self,
+        transport: &Transport,
+        notes: impl Iterator<Item = NoteEvent>,
+        deadline: Instant,
+        left: &[f32],
+        right: &[f32],
+    ) -> bool {
+        if !self.is_idle() {
+            return false;
+        }
+        let frames = left.len().min(right.len()).min(MAX_BLOCK);
+        let block = self.block.get();
+        // SAFETY: the block is the app's turn, see the module description. A
+        // plugin that breaks the rule can spoil the sound, but not the app:
+        // nothing here is read. All lengths are limited to the arrays.
+        unsafe {
+            (&raw mut (*block).transport).write(*transport);
+            (&raw mut (*block).deadline).write(deadline);
+            (&raw mut (*block).frames).write(frames);
+            let slots = (&raw mut (*block).notes).cast::<NoteEvent>();
+            let mut note_count = 0;
+            for note in notes.take(MAX_EVENTS) {
+                slots.add(note_count).write(note);
+                note_count += 1;
+            }
+            (&raw mut (*block).note_count).write(note_count);
+            ptr::copy_nonoverlapping(left.as_ptr(), (&raw mut (*block).left).cast(), frames);
+            ptr::copy_nonoverlapping(right.as_ptr(), (&raw mut (*block).right).cast(), frames);
+        }
+        let number = self.sent.0.load(Ordering::Relaxed).wrapping_add(1);
+        self.sent.0.store(number, Ordering::Release);
+        wake(&self.sent.0);
+        true
+    }
+
+    /// Waits for the block that was sent and copies it. Returns `false` if the
+    /// plugin is not done by `deadline`, or `has_ended`.
+    pub fn receive_result(
+        &self,
+        deadline: Instant,
+        has_ended: impl Fn() -> bool,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) -> bool {
+        let number = self.sent.0.load(Ordering::Relaxed);
+        loop {
+            let finished = self.finished.0.load(Ordering::Acquire);
+            if finished == number {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || has_ended() {
+                return false;
+            }
+            // macOS ends a wait too late by up to a quarter of its length. So wait
+            // for less, and then again for the rest.
+            wait(&self.finished.0, finished, remaining * 3 / 4);
+        }
+        let block = self.block.get();
+        // SAFETY: as in `send`. Every bit pattern is a valid `f32`.
+        unsafe {
+            let frames = left.len().min(MAX_BLOCK);
+            ptr::copy_nonoverlapping((&raw const (*block).left).cast(), left.as_mut_ptr(), frames);
+            let frames = right.len().min(MAX_BLOCK);
+            ptr::copy_nonoverlapping(
+                (&raw const (*block).right).cast(),
+                right.as_mut_ptr(),
+                frames,
+            );
+        }
+        true
+    }
+
+    /// Ends a wait in [`receive_result`](Self::receive_result) early. Any thread.
+    pub fn wake_app(&self) {
+        wake(&self.finished.0);
+    }
+
+    /// The number of the newest finished block. Any thread.
+    pub fn finished(&self) -> u32 {
+        self.finished.0.load(Ordering::Relaxed)
+    }
+
+    // ---- plugin process, audio thread ------------------------------------
+
+    /// Waits until the app sends a block, or `timeout` has passed. Returns
+    /// whether `process` was called.
+    ///
+    /// Only one thread may call this.
+    pub fn serve(&self, timeout: Duration, process: impl FnOnce(ReceivedBlock)) -> bool {
+        let finished = self.finished.0.load(Ordering::Relaxed);
+        if self.sent.0.load(Ordering::Acquire) == finished {
+            wait(&self.sent.0, finished, timeout);
+        }
+        let sent = self.sent.0.load(Ordering::Acquire);
+        if sent == finished {
+            return false;
+        }
+        // SAFETY: the block is the plugin's turn, and the app, which runs the same
+        // program, has filled it with valid values.
+        let block = unsafe { &mut *self.block.get() };
+        let started = Instant::now();
+        process(ReceivedBlock {
+            transport: block.transport,
+            deadline: block.deadline,
+            notes: &block.notes[..block.note_count],
+            left: &mut block.left[..block.frames],
+            right: &mut block.right[..block.frames],
+        });
+        let nanos = started.elapsed().as_nanos() as u64;
+        self.plugin_nanos.store(nanos, Ordering::Relaxed);
+        self.finished.0.store(sent, Ordering::Release);
+        wake(&self.finished.0);
+        true
+    }
+
+    /// Ends a wait in [`serve`](Self::serve) early, unless it is only about to
+    /// begin. Any thread.
+    pub fn wake_plugin(&self) {
+        wake(&self.sent.0);
+    }
+}
+
+/// Sleeps until another process or thread calls [`wake`], for `timeout` at most.
+/// Returns at once if the counter is not `seen`. May also wake up for no reason.
+fn wait(counter: &AtomicU32, seen: u32, timeout: Duration) {
+    // SAFETY: the address is valid, and the size is that of the counter. Every
+    // failure, including a timeout, is handled by looking at the counter again.
+    unsafe {
+        libc::os_sync_wait_on_address_with_timeout(
+            counter.as_ptr().cast(),
+            seen.into(),
+            size_of::<AtomicU32>(),
+            libc::OS_SYNC_WAIT_ON_ADDRESS_SHARED,
+            libc::OS_CLOCK_MACH_ABSOLUTE_TIME,
+            // Zero is not allowed.
+            (timeout.as_nanos() as u64).max(1),
+        );
+    }
+}
+
+fn wake(counter: &AtomicU32) {
+    // SAFETY: as in `wait`. It fails if nobody waits, which is fine.
+    unsafe {
+        libc::os_sync_wake_by_address_any(
+            counter.as_ptr().cast(),
+            size_of::<AtomicU32>(),
+            libc::OS_SYNC_WAKE_BY_ADDRESS_SHARED,
+        );
+    }
+}
+
+/// A mapping of [`Shared`] into this process.
+pub struct SharedMemory(NonNull<Shared>);
+
+// SAFETY: this only owns the mapping. `Shared` says which of its methods are
+// limited to one thread; its users keep to that, see `remote` and `server`.
+unsafe impl Send for SharedMemory {}
+unsafe impl Sync for SharedMemory {}
+
+impl SharedMemory {
+    /// Creates new memory. The descriptor is for the plugin process. Nothing
+    /// else can open it, and it disappears with the last process that uses it.
+    pub fn create() -> io::Result<(Self, OwnedFd)> {
+        static CREATED: AtomicU32 = AtomicU32::new(0);
+        let number = CREATED.fetch_add(1, Ordering::Relaxed);
+        let name = format!("/moss-{}-{number}\0", std::process::id());
+        let name = name.as_ptr().cast();
+        // SAFETY: the name ends with a zero, and the descriptor is new.
+        let descriptor = unsafe {
+            let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL;
+            let descriptor = libc::shm_open(name, flags, 0o600);
+            if descriptor < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            libc::shm_unlink(name);
+            OwnedFd::from_raw_fd(descriptor)
+        };
+        // SAFETY: the descriptor is open.
+        if unsafe { libc::ftruncate(descriptor.as_raw_fd(), size_of::<Shared>() as i64) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // New memory is zero, which is how all counters start.
+        let this = Self::map(&descriptor)?;
+        this.layout.store(LAYOUT, Ordering::Relaxed);
+        Ok((this, descriptor))
+    }
+
+    /// Opens the memory that the app created.
+    pub fn open(descriptor: &OwnedFd) -> io::Result<Self> {
+        // SAFETY: all-zero is valid for this plain C struct, and the pointer is
+        // to a local. The size has to be known before anything is read.
+        let size = unsafe {
+            let mut status: libc::stat = std::mem::zeroed();
+            if libc::fstat(descriptor.as_raw_fd(), &mut status) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            status.st_size
+        };
+        let other_build = || io::Error::other("the app was rebuilt while it was running");
+        if size < size_of::<Shared>() as i64 {
+            return Err(other_build());
+        }
+        let this = Self::map(descriptor)?;
+        if this.layout.load(Ordering::Relaxed) != LAYOUT {
+            return Err(other_build());
+        }
+        Ok(this)
+    }
+
+    /// The descriptor must refer to at least `size_of::<Shared>()` bytes.
+    fn map(descriptor: &OwnedFd) -> io::Result<Self> {
+        // SAFETY: creates a new mapping and touches no existing memory.
+        let address = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                size_of::<Shared>(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                descriptor.as_raw_fd(),
+                0,
+            )
+        };
+        if address == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the mapping was just created. Keeping it in memory saves the
+        // audio thread a page fault; a refusal is harmless.
+        unsafe { libc::mlock(address, size_of::<Shared>()) };
+        NonNull::new(address.cast())
+            .map(Self)
+            .ok_or_else(|| io::Error::other("mapped at address zero"))
+    }
+}
+
+impl Deref for SharedMemory {
+    type Target = Shared;
+
+    fn deref(&self) -> &Shared {
+        // SAFETY: mapped until `drop`. All fields are atomics or in a cell.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+impl Drop for SharedMemory {
+    fn drop(&mut self) {
+        // SAFETY: nothing borrows the mapping any more.
+        unsafe { libc::munmap(self.0.as_ptr().cast(), size_of::<Shared>()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use moss_engine::NoteKind;
+
+    use super::*;
+    use crate::process::realtime::make_realtime;
+
+    const TRANSPORT: Transport = Transport {
+        playing: true,
+        bpm: 90.0,
+        position_beats: 6.5,
+        position_samples: 208_000,
+        continuous_samples: 5,
+        loop_beats: Some((4.0, 8.0)),
+    };
+    const NOTE: NoteEvent = NoteEvent {
+        offset: 3,
+        key: 60,
+        kind: NoteKind::On { velocity: 0.5 },
+    };
+
+    /// Two mappings of the same memory, as the two processes have them.
+    fn pair() -> (SharedMemory, SharedMemory) {
+        let (app, descriptor) = SharedMemory::create().unwrap();
+        (app, SharedMemory::open(&descriptor).unwrap())
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(5)
+    }
+
+    #[test]
+    fn a_block_goes_there_and_back() {
+        let (app, plugin) = pair();
+        let deadline = soon();
+        let server = thread::spawn(move || {
+            plugin.serve(Duration::from_secs(5), |block| {
+                assert_eq!(block.transport, TRANSPORT);
+                assert_eq!(block.deadline, deadline);
+                assert_eq!(block.notes, [NOTE, NOTE]);
+                assert_eq!(
+                    (&*block.left, &*block.right),
+                    (&[1.0; 7][..], &[2.0; 7][..])
+                );
+                block.left.fill(3.0);
+                block.right.fill(4.0);
+            })
+        });
+        let (mut left, mut right) = ([1.0; 7], [2.0; 7]);
+        let notes = [NOTE, NOTE].into_iter();
+        assert!(app.send(&TRANSPORT, notes, deadline, &left, &right));
+        assert!(app.receive_result(deadline, || false, &mut left, &mut right));
+        assert_eq!((left, right), ([3.0; 7], [4.0; 7]));
+        assert!(app.is_idle());
+        assert!(server.join().unwrap());
+    }
+
+    #[test]
+    fn a_late_block_is_neither_waited_for_nor_overwritten() {
+        let (app, plugin) = pair();
+        let mut sound = [1.0; 4];
+        let mut other = sound;
+        let now = Instant::now();
+        let none = || std::iter::empty();
+        assert!(app.send(&TRANSPORT, none(), now, &sound, &sound));
+        let deadline = now + Duration::from_millis(5);
+        assert!(!app.receive_result(deadline, || false, &mut sound, &mut other));
+        assert!(Instant::now() >= deadline);
+
+        assert!(!app.is_idle());
+        assert!(!app.send(&TRANSPORT, none(), now, &[9.0; 4], &[9.0; 4]));
+        // The plugin gets to it at last, and the next block is welcome again.
+        assert!(plugin.serve(Duration::ZERO, |block| assert_eq!(*block.left, [1.0; 4])));
+        assert!(app.send(&TRANSPORT, none(), now, &sound, &sound));
+    }
+
+    #[test]
+    fn waiting_ends_on_time() {
+        let (app, _plugin) = pair();
+        let mut sound = [1.0; 4];
+        let mut other = sound;
+        assert!(app.send(&TRANSPORT, std::iter::empty(), soon(), &sound, &sound));
+        // The app waits on a thread like this one.
+        assert!(make_realtime(Duration::from_millis(10)));
+        let mut lateness: Vec<_> = (0..21)
+            .map(|_| {
+                let deadline = Instant::now() + Duration::from_millis(8);
+                assert!(!app.receive_result(deadline, || false, &mut sound, &mut other));
+                deadline.elapsed()
+            })
+            .collect();
+        lateness.sort();
+        // A busy machine can delay a few.
+        assert!(
+            lateness[10] < Duration::from_micros(300),
+            "{:?}",
+            lateness[10]
+        );
+    }
+
+    #[test]
+    fn waiting_stops_when_the_process_has_ended() {
+        let (app, _plugin) = pair();
+        let mut sound = [1.0; 4];
+        let mut other = sound;
+        assert!(app.send(&TRANSPORT, std::iter::empty(), soon(), &sound, &sound));
+        let start = Instant::now();
+        assert!(!app.receive_result(soon(), || true, &mut sound, &mut other));
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn too_many_notes_are_cut_off() {
+        let (app, plugin) = pair();
+        let notes = std::iter::repeat_n(NOTE, MAX_EVENTS + 9);
+        assert!(app.send(&TRANSPORT, notes, soon(), &[0.0], &[0.0]));
+        assert!(plugin.serve(Duration::ZERO, |block| {
+            assert_eq!(block.notes.len(), MAX_EVENTS);
+        }));
+    }
+
+    #[test]
+    fn other_layouts_are_refused() {
+        let (app, descriptor) = SharedMemory::create().unwrap();
+        app.layout.store(LAYOUT + 8, Ordering::Relaxed);
+        assert!(SharedMemory::open(&descriptor).is_err());
+    }
+}

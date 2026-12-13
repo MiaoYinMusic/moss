@@ -1,27 +1,33 @@
 //! Owns the engine and the loaded plugins.
 //!
-//! Plugin code may open menus or dialogs that spin the main run loop, and GPUI
-//! draws frames from inside such a nested loop. Two rules follow:
-//!
-//! * Call anything here that reaches a plugin from a spawned task, never from
-//!   inside an entity update or a render, where GPUI's state is borrowed.
-//! * Never hold a borrow of the rack's own cells across a call into a plugin.
-//!
-//! Quitting is the one exception to the first rule, see [`Rack::is_closing`].
+//! Plugins run in processes of their own, so nothing here runs plugin code or
+//! waits for it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use moss_engine::{AudioProcessor, Engine, Slot};
-use moss_host::Plugin;
+use moss_host::PluginProcess;
 
 pub struct Rack {
     /// `None` without a sound card, and once the app is quitting.
     engine: RefCell<Option<Engine>>,
-    instrument: RefCell<Option<Rc<Plugin>>>,
-    effect: RefCell<Option<Rc<Plugin>>>,
-    closing: Cell<bool>,
+    instrument: RefCell<Option<Rc<LoadedPlugin>>>,
+    effect: RefCell<Option<Rc<LoadedPlugin>>>,
 }
+
+/// A plugin in a slot. It stays there after a crash, until the user decides.
+pub struct LoadedPlugin {
+    pub process: PluginProcess,
+    /// The newest known settings, to bring the plugin back after a crash.
+    pub snapshot: RefCell<Option<Vec<u8>>>,
+    /// The settings are being saved to a file, or restored from it.
+    pub is_transferring: Cell<bool>,
+    /// Why the last attempt to restart it has failed.
+    pub restart_error: RefCell<Option<String>>,
+}
+
+pub const SLOTS: [Slot; 2] = [Slot::Instrument, Slot::Effect];
 
 impl Rack {
     pub fn new(engine: Option<Engine>) -> Rc<Self> {
@@ -29,70 +35,69 @@ impl Rack {
             engine: RefCell::new(engine),
             instrument: RefCell::default(),
             effect: RefCell::default(),
-            closing: Cell::new(false),
         })
     }
 
     /// Runs `f` with the engine, or returns the default if there is none.
-    /// Safe to call from anywhere on the main thread, because no engine method
-    /// runs plugin code.
     pub fn engine<R: Default>(&self, f: impl FnOnce(&mut Engine) -> R) -> R {
         self.engine.borrow_mut().as_mut().map(f).unwrap_or_default()
     }
 
-    fn cell(&self, slot: Slot) -> &RefCell<Option<Rc<Plugin>>> {
+    fn cell(&self, slot: Slot) -> &RefCell<Option<Rc<LoadedPlugin>>> {
         match slot {
             Slot::Instrument => &self.instrument,
             Slot::Effect => &self.effect,
         }
     }
 
-    pub fn plugin(&self, slot: Slot) -> Option<Rc<Plugin>> {
+    pub fn plugin(&self, slot: Slot) -> Option<Rc<LoadedPlugin>> {
         self.cell(slot).borrow().clone()
     }
 
-    /// Puts a plugin into `slot`, replacing the current one. Calls plugins.
-    pub fn insert(&self, slot: Slot, plugin: Plugin, processor: Box<dyn AudioProcessor>) {
+    /// Puts a plugin into `slot`, replacing the current one.
+    pub fn insert(&self, slot: Slot, plugin: Rc<LoadedPlugin>, processor: Box<dyn AudioProcessor>) {
         self.engine(|engine| engine.set_plugin(slot, Some(processor)));
-        let old = self.cell(slot).replace(Some(Rc::new(plugin)));
-        drop(old);
+        self.cell(slot).replace(Some(plugin));
     }
 
-    /// Empties `slot`. Calls the plugin.
     pub fn remove(&self, slot: Slot) {
         self.engine(|engine| engine.set_plugin(slot, None));
-        let old = self.cell(slot).take();
-        drop(old);
+        self.cell(slot).take();
     }
 
-    /// Housekeeping, about 100 times a second. Calls plugins.
+    /// Housekeeping, about 100 times a second.
     pub fn tick(&self) {
-        let retired = self.engine(Engine::poll);
-        drop(retired);
-        for slot in [Slot::Instrument, Slot::Effect] {
-            if let Some(plugin) = self.plugin(slot) {
-                plugin.idle();
-            }
-        }
+        // Closes plugins that were replaced, once the audio thread lets go.
+        drop(self.engine(Engine::poll));
     }
 
-    /// True from the moment the app quits. GPUI's state stays borrowed while
-    /// [`close`](Self::close) runs plugin code, and that code may let other
-    /// tasks run. They must not update an entity then, or the app aborts.
-    pub fn is_closing(&self) -> bool {
-        self.closing.get()
+    /// Whether the user pressed Cmd-Q in a plugin window.
+    pub fn take_quit_request(&self) -> bool {
+        SLOTS
+            .into_iter()
+            .filter_map(|slot| self.plugin(slot))
+            .any(|plugin| plugin.process.take_quit_request())
     }
 
-    /// Stops audio, then closes the plugins. The order matters: stopping the
-    /// stream hands the processors back, and only then may a plugin be closed.
+    /// Stops audio and closes the plugins. Their processes end by themselves,
+    /// soon after the app.
     pub fn close(&self) {
-        self.closing.set(true);
-        let engine = self.engine.take();
-        drop(engine);
-        for slot in [Slot::Instrument, Slot::Effect] {
-            let plugin = self.cell(slot).take();
-            drop(plugin);
+        self.engine.take();
+        for slot in SLOTS {
+            let Some(plugin) = self.cell(slot).take() else {
+                continue;
+            };
+            let timing = plugin.process.timing();
+            println!(
+                "{}: {} blocks, {} late, {:.0?} each, plus {:.0?} for the other process \
+                 (at most {:.0?})",
+                plugin.process.info().name,
+                timing.blocks,
+                timing.late,
+                timing.plugin,
+                timing.overhead,
+                timing.worst_overhead,
+            );
         }
-        moss_host::shutdown();
     }
 }

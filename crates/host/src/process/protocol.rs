@@ -1,0 +1,210 @@
+//! The messages on the socket between the app and a plugin process.
+//!
+//! A message is a tag byte, a `u64` length in little-endian order, and that many
+//! bytes. The app sends requests. The plugin process answers each with one reply,
+//! in the same order, so messages need no numbers.
+
+use std::ffi::OsStr;
+use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
+
+use crate::{AudioConfig, PluginInfo};
+
+#[derive(Debug)]
+pub enum Request {
+    /// The first request, and only once. The reply is the latency as a `u32`.
+    Load(PluginInfo, AudioConfig),
+    OpenEditor,
+    CloseEditor,
+    /// The reply is the state.
+    SaveState,
+    LoadState(Vec<u8>),
+}
+
+/// The result, which is empty for most requests, or why it did not work.
+pub type Reply = Result<Vec<u8>, String>;
+
+impl Request {
+    pub fn write(&self, to: &mut impl Write) -> io::Result<()> {
+        match self {
+            Request::Load(info, config) => write_message(to, 0, &encode_load(info, config)),
+            Request::OpenEditor => write_message(to, 1, &[]),
+            Request::CloseEditor => write_message(to, 2, &[]),
+            Request::SaveState => write_message(to, 3, &[]),
+            Request::LoadState(state) => write_message(to, 4, state),
+        }
+    }
+
+    pub fn read(from: &mut impl Read) -> io::Result<Self> {
+        let (tag, body) = read_message(from)?;
+        Ok(match tag {
+            0 => {
+                let (info, config) = decode_load(&body).ok_or_else(damaged)?;
+                Request::Load(info, config)
+            }
+            1 => Request::OpenEditor,
+            2 => Request::CloseEditor,
+            3 => Request::SaveState,
+            4 => Request::LoadState(body),
+            _ => return Err(damaged()),
+        })
+    }
+}
+
+pub fn write_reply(reply: &Reply, to: &mut impl Write) -> io::Result<()> {
+    match reply {
+        Ok(result) => write_message(to, 0, result),
+        Err(why) => write_message(to, 1, why.as_bytes()),
+    }
+}
+
+pub fn read_reply(from: &mut impl Read) -> io::Result<Reply> {
+    let (tag, body) = read_message(from)?;
+    match tag {
+        0 => Ok(Ok(body)),
+        1 => Ok(Err(String::from_utf8_lossy(&body).into_owned())),
+        _ => Err(damaged()),
+    }
+}
+
+fn damaged() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "damaged message")
+}
+
+fn write_message(to: &mut impl Write, tag: u8, body: &[u8]) -> io::Result<()> {
+    let mut head = [0; 9];
+    head[0] = tag;
+    head[1..].copy_from_slice(&(body.len() as u64).to_le_bytes());
+    to.write_all(&head)?;
+    to.write_all(body)
+}
+
+fn read_message(from: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+    let mut head = [0; 9];
+    from.read_exact(&mut head)?;
+    let [tag, length @ ..] = head;
+    let length = u64::from_le_bytes(length);
+    // Memory is only taken for what really arrives, whatever the length says.
+    let mut body = Vec::new();
+    from.take(length).read_to_end(&mut body)?;
+    if body.len() as u64 != length {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok((tag, body))
+}
+
+fn encode_load(info: &PluginInfo, config: &AudioConfig) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&config.sample_rate.to_le_bytes());
+    body.extend_from_slice(&config.buffer_frames.to_le_bytes());
+    body.extend_from_slice(&info.class_id);
+    for field in [
+        info.path.as_os_str().as_bytes(),
+        info.name.as_bytes(),
+        info.vendor.as_bytes(),
+        info.version.as_bytes(),
+        info.categories.as_bytes(),
+    ] {
+        body.extend_from_slice(&(field.len() as u64).to_le_bytes());
+        body.extend_from_slice(field);
+    }
+    body
+}
+
+fn decode_load(mut body: &[u8]) -> Option<(PluginInfo, AudioConfig)> {
+    let config = AudioConfig {
+        sample_rate: f64::from_le_bytes(*body.split_off(..8)?.as_array()?),
+        buffer_frames: u32::from_le_bytes(*body.split_off(..4)?.as_array()?),
+    };
+    let class_id = *body.split_off(..16)?.as_array()?;
+    let mut field = || {
+        let length = u64::from_le_bytes(*body.split_off(..8)?.as_array()?);
+        body.split_off(..usize::try_from(length).ok()?)
+    };
+    let path = OsStr::from_bytes(field()?).into();
+    let mut text = || String::from_utf8(field()?.to_vec()).ok();
+    let info = PluginInfo {
+        path,
+        class_id,
+        name: text()?,
+        vendor: text()?,
+        version: text()?,
+        categories: text()?,
+    };
+    Some((info, config))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info() -> PluginInfo {
+        PluginInfo {
+            path: OsStr::from_bytes(b"/not \xff text.vst3").into(),
+            class_id: [7; 16],
+            name: "Überhall 音源".into(),
+            vendor: String::new(),
+            version: "1.0".into(),
+            categories: "Fx|Delay".into(),
+        }
+    }
+
+    fn send(request: &Request) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        request.write(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn requests_round_trip() {
+        let config = AudioConfig {
+            sample_rate: 44_100.0,
+            buffer_frames: 256,
+        };
+        let bytes = send(&Request::Load(info(), config));
+        let Request::Load(received, config) = Request::read(&mut &bytes[..]).unwrap() else {
+            panic!("another request");
+        };
+        assert_eq!(received, info());
+        assert_eq!((config.sample_rate, config.buffer_frames), (44_100.0, 256));
+
+        for request in [
+            Request::OpenEditor,
+            Request::CloseEditor,
+            Request::SaveState,
+            Request::LoadState(b"state".into()),
+        ] {
+            let received = Request::read(&mut &send(&request)[..]).unwrap();
+            assert_eq!(format!("{received:?}"), format!("{request:?}"));
+        }
+    }
+
+    #[test]
+    fn replies_round_trip() {
+        for reply in [Ok(vec![]), Ok(vec![1, 2]), Err("no editor".to_owned())] {
+            let mut bytes = Vec::new();
+            write_reply(&reply, &mut bytes).unwrap();
+            assert_eq!(read_reply(&mut &bytes[..]).unwrap(), reply);
+        }
+    }
+
+    #[test]
+    fn incomplete_and_damaged_messages_are_errors() {
+        let config = AudioConfig {
+            sample_rate: 1.0,
+            buffer_frames: 1,
+        };
+        let bytes = send(&Request::Load(info(), config));
+        for end in 0..bytes.len() {
+            assert!(Request::read(&mut &bytes[..end]).is_err(), "{end}");
+        }
+        let body = encode_load(&info(), &config);
+        for end in 0..body.len() {
+            assert!(decode_load(&body[..end]).is_none(), "{end}");
+        }
+        assert!(read_reply(&mut &[9, 0, 0, 0, 0, 0, 0, 0, 0][..]).is_err());
+        // An absurd length must not reserve memory.
+        assert!(read_reply(&mut &[0xff; 20][..]).is_err());
+        assert!(read_reply(&mut &[0, 255, 255, 255, 255, 255, 255, 255, 255, 1][..]).is_err());
+    }
+}

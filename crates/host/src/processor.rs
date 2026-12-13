@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::Instant;
 use std::{mem, ptr};
 
 use moss_engine::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
@@ -104,6 +105,7 @@ impl AudioProcessor for Processor {
         &mut self,
         transport: &Transport,
         notes: &[NoteEvent],
+        _deadline: Instant,
         left: &mut [f32],
         right: &mut [f32],
     ) {
@@ -384,7 +386,7 @@ mod tests {
         fn process(&mut self, notes: &[NoteEvent]) -> (f32, f32) {
             let (mut left, mut right) = ([0.5; FRAMES], [1.0; FRAMES]);
             self.processor
-                .process(&TRANSPORT, notes, &mut left, &mut right);
+                .process(&TRANSPORT, notes, Instant::now(), &mut left, &mut right);
             (left[0], right[0])
         }
     }
