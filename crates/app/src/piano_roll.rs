@@ -36,6 +36,7 @@ pub struct RollNote {
 
 #[derive(Clone)]
 pub struct RollContent {
+    pub id: u128,
     pub name: String,
     pub color: Hsla,
     /// Half-open project interval.
@@ -288,6 +289,7 @@ pub struct PianoRoll {
     focus: FocusHandle,
     content: Option<RollContent>,
     notes: Notes,
+    recording: Vec<RollNote>,
     selected: Vec<u128>,
     viewport: Viewport,
     areas: Areas,
@@ -313,6 +315,7 @@ impl PianoRoll {
             focus: cx.focus_handle(),
             content: None,
             notes: Notes::default(),
+            recording: Vec::new(),
             selected: Vec::new(),
             viewport: Viewport::default(),
             areas: Areas::default(),
@@ -335,14 +338,13 @@ impl PianoRoll {
 
     pub fn set_content(&mut self, content: Option<RollContent>, cx: &mut Context<Self>) {
         self.cancel(cx);
-        // There is no region ID in a snapshot. A note edit in the same
-        // window on the source should leave the user's zoom alone.
         let pair = self.content.as_ref().zip(content.as_ref());
-        if !pair
-            .is_some_and(|(a, b)| a.region == b.region && a.offset == b.offset && a.name == b.name)
-        {
-            self.fit_pending = true;
+        if !pair.is_some_and(|(a, b)| a.id == b.id) {
+            self.recording.clear();
             self.selected.clear();
+            self.fit_pending = true;
+        } else if !pair.is_some_and(|(a, b)| a.region.0 == b.region.0 && a.offset == b.offset) {
+            self.fit_pending = true;
         }
         if !pair.is_some_and(|(a, b)| Arc::ptr_eq(&a.notes, &b.notes)) {
             self.notes = content
@@ -353,6 +355,19 @@ impl PianoRoll {
         self.selected.retain(|id| self.notes.by_id.contains_key(id));
         self.content = content;
         cx.notify();
+    }
+
+    pub fn content(&self) -> Option<&RollContent> {
+        self.content.as_ref()
+    }
+
+    // A growing take has no editable IDs. Keep it out of the hit test
+    // index so a held key changing length doesn't cancel a drag.
+    pub fn set_recording(&mut self, notes: Vec<RollNote>, cx: &mut Context<Self>) {
+        if notes != self.recording {
+            self.recording = notes;
+            cx.notify();
+        }
     }
 
     /// The owner drives the redraw together with the transport.
@@ -731,7 +746,7 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn cancel(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(g) = self.gesture.take() {
             self.selected = g.before;
             self.audition(None, 0, cx);

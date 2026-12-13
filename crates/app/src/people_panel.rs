@@ -1,10 +1,10 @@
-//! Presence and transfers. The owner decides who to follow and runs playback.
+//! Presence and transfers. Everyone who follows listens to the same room.
 
 use gpui::{Context, Div, EventEmitter, Hsla, Window, div, prelude::*, px, relative};
 
 use crate::{theme, ui};
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct PersonData {
     pub id: [u8; 16],
     pub name: String,
@@ -14,31 +14,32 @@ pub struct PersonData {
     pub online: bool,
 }
 
+#[derive(PartialEq)]
 pub enum TransferKind {
     Sending,
     Receiving,
     Rendering { current: usize, total: usize },
 }
 
+#[derive(PartialEq)]
 pub struct Transfer {
     pub name: String,
     pub fraction: Option<f32>,
     pub kind: TransferKind,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct PeopleData {
     pub people: Vec<PersonData>,
     pub together: bool,
     pub started_by: Option<String>,
-    pub following: Option<[u8; 16]>,
+    pub connection: String,
     pub transfers: Vec<Transfer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeopleEvent {
     SetTogether(bool),
-    Follow(Option<[u8; 16]>),
 }
 
 #[derive(Default)]
@@ -50,23 +51,14 @@ impl EventEmitter<PeopleEvent> for PeoplePanel {}
 
 impl PeoplePanel {
     pub fn set_data(&mut self, data: PeopleData, cx: &mut Context<Self>) {
-        self.data = data;
-        cx.notify();
+        if data != self.data {
+            self.data = data;
+            cx.notify();
+        }
     }
 
-    fn person(&self, person: &PersonData, cx: &Context<Self>) -> Div {
-        let id = person.id;
-        let active = self.data.following == Some(id);
-        person.row().when(!person.you && person.online, |row| {
-            let label = if active { "Following" } else { "Follow" };
-            row.child(
-                ui::toggle(format!("follow-{}", u128::from_be_bytes(id)), label, active)
-                    .text_xs()
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(PeopleEvent::Follow((!active).then_some(id)));
-                    })),
-            )
-        })
+    pub fn data(&self) -> &PeopleData {
+        &self.data
     }
 }
 
@@ -214,17 +206,20 @@ impl Render for PeoplePanel {
                             .justify_between()
                             .child("People")
                             .child(
-                                ui::toggle("together", "Play Together", data.together).on_click(
+                                ui::toggle("together", "Play together", data.together).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         cx.emit(PeopleEvent::SetTogether(!this.data.together));
                                     }),
                                 ),
                             ),
                     )
+                    .when(!data.connection.is_empty(), |header| {
+                        header.child(dim(data.connection.clone()).mt_1().line_clamp(3))
+                    })
                     .children(
                         data.started_by
                             .as_ref()
-                            .map(|name| dim(format!("Started by {name}")).mt_1().truncate()),
+                            .map(|name| dim(format!("Leading · {name}")).mt_1().truncate()),
                     ),
             )
             .child(
@@ -237,7 +232,7 @@ impl Render for PeoplePanel {
                     .when(data.people.is_empty(), |list| {
                         list.child(dim("No one is here yet."))
                     })
-                    .children(data.people.iter().map(|person| self.person(person, cx)))
+                    .children(data.people.iter().map(PersonData::row))
                     .child(
                         div()
                             .mt_2()
@@ -273,10 +268,10 @@ mod tests {
     use gpui::{TestAppContext, size};
 
     #[gpui::test]
-    fn follows_only_another_online_person_and_switches_playback(cx: &mut TestAppContext) {
+    fn there_is_one_switch_for_the_whole_room(cx: &mut TestAppContext) {
         let (panel, cx) = cx.add_window_view(|_, _| PeoplePanel::default());
         let mut events = cx.events(&panel);
-        let data = |following| PeopleData {
+        let data = |together| PeopleData {
             people: vec![
                 person(0),
                 person(1),
@@ -285,27 +280,21 @@ mod tests {
                     ..person(2)
                 },
             ],
-            following,
+            together,
             ..Default::default()
         };
-        panel.update(cx, |panel, cx| panel.set_data(data(None), cx));
+        panel.update(cx, |panel, cx| panel.set_data(data(false), cx));
         cx.simulate_resize(size(px(212.), px(500.)));
         assert!(cx.debug_bounds("follow-0").is_none());
         assert!(cx.debug_bounds("follow-2").is_none());
-        for selector in ["together", "follow-1"] {
-            let p = cx.debug_bounds(selector).unwrap().center();
-            cx.simulate_click(p, Default::default());
-        }
-        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(true));
-        assert_eq!(
-            events.try_recv().unwrap(),
-            PeopleEvent::Follow(Some(person(1).id))
-        );
-        panel.update(cx, |panel, cx| panel.set_data(data(Some(person(1).id)), cx));
-        cx.run_until_parked();
-        let p = cx.debug_bounds("follow-1").unwrap().center();
+        assert!(cx.debug_bounds("follow-1").is_none());
+        let p = cx.debug_bounds("together").unwrap().center();
         cx.simulate_click(p, Default::default());
-        assert_eq!(events.try_recv().unwrap(), PeopleEvent::Follow(None));
+        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(true));
+        panel.update(cx, |panel, cx| panel.set_data(data(true), cx));
+        cx.run_until_parked();
+        cx.simulate_click(p, Default::default());
+        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(false));
         assert!(events.try_recv().is_err());
     }
 

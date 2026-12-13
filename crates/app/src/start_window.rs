@@ -20,6 +20,7 @@ pub struct Recent {
 
 pub struct StartData {
     pub recents: Vec<Recent>,
+    pub reopen_last: bool,
     pub default_folder: PathBuf,
     pub suggested_name: String,
 }
@@ -38,13 +39,14 @@ impl StartData {
         let mut number = 1;
         let suggested_name = loop {
             let name = format!("Untitled {number}");
-            if !default_folder.join(&name).try_exists()? {
+            if !default_folder.join(format!("{name}.moss")).try_exists()? {
                 break name;
             }
             number += 1;
         };
         Ok(Self {
             recents,
+            reopen_last: false,
             default_folder,
             suggested_name,
         })
@@ -62,6 +64,8 @@ pub enum StartEvent {
         path: PathBuf,
     },
     OpenPanel,
+    ChooseFolder,
+    ReopenLast(bool),
     Join {
         invite: String,
         folder: PathBuf,
@@ -126,6 +130,15 @@ impl StartWindow {
             naming_copy: false,
             error: None,
         }
+    }
+
+    pub fn folder(&self) -> &std::path::Path {
+        &self.data.default_folder
+    }
+
+    pub fn set_reopen_last(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.data.reopen_last = on;
+        cx.notify();
     }
 
     pub fn set_data(&mut self, data: StartData, window: &mut Window, cx: &mut Context<Self>) {
@@ -313,8 +326,8 @@ impl StartWindow {
                     .flex()
                     .flex_col()
                     .items_end()
-                    .child(dim(recent.when.clone()))
-                    .when(!shared.is_empty(), |col| {
+                    .when(!recent.missing, |col| col.child(dim(recent.when.clone())))
+                    .when(!shared.is_empty() && !recent.missing, |col| {
                         col.child(dim(shared).max_w_full())
                     }),
             )
@@ -369,7 +382,20 @@ impl StartWindow {
                             .child(field.clone()),
                     )
             }))
-            .when(self.page != StartPage::Open, |form| form.child(dim(hint)))
+            .when(self.page != StartPage::Open, |form| {
+                form.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(dim(hint).min_w_0().flex_1())
+                        .when(!asking, |row| {
+                            row.child(ui::button("project-folder", "Choose…").text_xs().on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(StartEvent::ChooseFolder)),
+                            ))
+                        }),
+                )
+            })
             .children(
                 self.error
                     .map(|error| div().text_xs().text_color(theme::playhead()).child(error)),
@@ -385,7 +411,7 @@ fn dim(text: String) -> Div {
         .child(text)
 }
 
-fn check_invite(text: &str) -> Result<(), &'static str> {
+pub(crate) fn check_invite(text: &str) -> Result<(), &'static str> {
     if !text.starts_with("moss://") {
         return Err("Paste an invite that starts with moss://.");
     }
@@ -458,7 +484,18 @@ impl Render for StartWindow {
                     .border_t_1()
                     .border_color(theme::border())
                     .text_xs()
-                    .child("Recent Projects"),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .child("Recent Projects")
+                    .child(
+                        ui::toggle("reopen-last", "Reopen Last Project", self.data.reopen_last)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.emit(StartEvent::ReopenLast(!this.data.reopen_last))
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -575,6 +612,8 @@ pub(crate) mod preview {
             "people" | "history" | "history-hover" => (280., 540.),
             "people-empty" | "history-empty" | "people-narrow" | "history-narrow" => (202., 400.),
             "share" | "share-new" | "offline" | "refused" => (466., 480.),
+            "roll" => (920., 340.),
+            "roll-empty" | "roll-narrow" => (470., 300.),
             "typing" => (670., 248.),
             "typing-narrow" => (390., 300.),
             _ => {
@@ -600,7 +639,7 @@ pub(crate) mod preview {
                     if name == "history-hover" {
                         window.dispatch_event(
                             gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                                position: gpui::point(px(55.), px(230.)),
+                                position: gpui::point(px(55.), px(270.)),
                                 pressed_button: None,
                                 modifiers: Default::default(),
                             }),
@@ -662,7 +701,7 @@ pub(crate) mod preview {
                 .map(|(i, title)| Recent {
                     path: PathBuf::from("~/Music/Moss").join(title),
                     name: title.into(),
-                    when: ["Today, 9:47 AM", "Yesterday", "Dec 4, 2026"][i].into(),
+                    when: ["Today, 9:47 AM", "Yesterday", "Dec 4, 2026 · 20:43"][i].into(),
                     shared_with: if i == 0 {
                         vec!["Jamie".into(), "Max".into()]
                     } else {
@@ -676,6 +715,7 @@ pub(crate) mod preview {
                 }
                 let data = StartData {
                     recents,
+                    reopen_last: false,
                     suggested_name: "Untitled 3".into(),
                     default_folder: "~/Music/Moss".into(),
                 };
@@ -700,7 +740,7 @@ pub(crate) mod preview {
                                 people,
                                 together: true,
                                 started_by: Some("Jamie Rivera".into()),
-                                following: None,
+                                connection: "Connected · All changes sent".into(),
                                 transfers: vec![
                                     Transfer {
                                         name: "Piano.wav".into(),
@@ -732,7 +772,7 @@ pub(crate) mod preview {
                                 id: [i as u8; 16],
                                 person: people[i % 3].clone(),
                                 label: [
-                                    "Moved 3 regions",
+                                    "Saved Project",
                                     "Recorded Vocals",
                                     "Changed tempo to 104 BPM",
                                     "Split a region",
@@ -740,12 +780,48 @@ pub(crate) mod preview {
                                     .into(),
                                 time: UNIX_EPOCH
                                     + Duration::from_secs(1797159600 - i as u64 * 18000),
-                                undone: i == 0,
+                                undone: i == 1,
+                                saved: i % 4 == 0,
+                                conflict: i == 2,
+                                can_undo: i % 4 != 0 && i % 3 == 0,
                             })
                             .collect();
                         view.set_data(lines, cx);
                     }
                     view
+                })
+                .into(),
+            "roll" | "roll-empty" | "roll-narrow" => cx
+                .new(|cx| {
+                    use crate::piano_roll::{PianoRoll, RollContent, RollNote};
+                    use moss_model::TICKS_PER_QUARTER as Q;
+                    let mut roll = PianoRoll::new(cx);
+                    if name != "roll-empty" {
+                        roll.set_content(
+                            Some(RollContent {
+                                id: 1,
+                                name: "Electric Piano · Last chorus with a long region name".into(),
+                                color: theme::track(1).wave,
+                                region: (5 * Q, 12 * Q),
+                                offset: 4 * Q,
+                                notes: (0..16)
+                                    .map(|i| RollNote {
+                                        id: i as u128 + 1,
+                                        start: i * Q / 2,
+                                        length: Q / 2,
+                                        key: [60, 64, 67, 71, 62, 65, 69, 72][i as usize % 8],
+                                        velocity: 48 + i as u8 * 5,
+                                    })
+                                    .collect(),
+                                bars: Default::default(),
+                                locked_by: (name == "roll-narrow")
+                                    .then(|| "Maximilian Reyes de la Cruz".into()),
+                            }),
+                            cx,
+                        );
+                        roll.set_playhead(7.5 * Q as f64, true);
+                    }
+                    roll
                 })
                 .into(),
             "typing" | "typing-narrow" => cx.new(|cx| MusicalTyping::new(window, cx)).into(),
@@ -754,7 +830,6 @@ pub(crate) mod preview {
                     "share-new" => ShareState::NotShared,
                     "offline" => ShareState::Offline {
                         reason: "The host disconnected.".into(),
-                        unsent: 4,
                     },
                     "refused" => ShareState::Refused {
                         reason: "The invite has expired.".into(),
@@ -779,6 +854,7 @@ pub(crate) mod preview {
                     dialog.set_data(
                         ShareData {
                             state,
+                            unsent: if name == "offline" { 4 } else { 0 },
                             invite,
                             people,
                             is_host,
@@ -813,6 +889,7 @@ mod tests {
             .collect();
         StartData {
             recents,
+            reopen_last: false,
             default_folder: "Music".into(),
             suggested_name: "Untitled 3".into(),
         }
@@ -828,11 +905,11 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("moss-start-{}", std::process::id()));
         std::fs::create_dir(&folder).unwrap();
         for n in [1, 2, 4] {
-            std::fs::create_dir(folder.join(format!("Untitled {n}"))).unwrap();
+            std::fs::create_dir(folder.join(format!("Untitled {n}.moss"))).unwrap();
         }
         let data = StartData::in_folder(vec![], folder.clone()).unwrap();
         assert_eq!(data.suggested_name, "Untitled 3");
-        assert!(!folder.join("Untitled 3").exists());
+        assert!(!folder.join("Untitled 3.moss").exists());
         std::fs::remove_dir_all(folder).unwrap();
     }
 

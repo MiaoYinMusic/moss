@@ -126,6 +126,7 @@ fn content(w: &Workspace, id: ClipId) -> Option<RollContent> {
         })
         .collect();
     Some(RollContent {
+        id: c.id.raw(),
         name: if c.name.is_empty() {
             t.name.clone()
         } else {
