@@ -9,9 +9,10 @@ use gpui::{
     App, Bounds, Context, Div, Entity, FocusHandle, Focusable, Global, KeyDownEvent, Render, Task,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, relative, size,
 };
-use moss_midi::{InputId, InputInfo, MidiInput};
+use moss_midi::{InputId, InputInfo, Message, MidiInput};
 
 use crate::macos::{self, MicrophoneAccess};
+use crate::piano_roll::key_name;
 use crate::plugins_tab::PluginsTab;
 use crate::settings::{AudioSettings, BUFFER_SIZES, COLORS, DELAYS, Settings};
 use crate::text_field::{TextField, TextFieldEvent};
@@ -506,6 +507,33 @@ impl SettingsWindow {
     }
 }
 
+/// A message of a keyboard, for somebody who looks whether it arrives.
+fn describe(message: Message) -> String {
+    let pedal = |name: &str, value: u8| {
+        let place = if value >= 64 { "down" } else { "up" };
+        format!("{name} {place} ({value})")
+    };
+    match message {
+        Message::NoteOn { key, velocity } => format!("Note {} ({velocity})", key_name(key)),
+        Message::NoteOff { key, .. } => format!("Note {} up", key_name(key)),
+        Message::PolyPressure { key, pressure } => {
+            format!("Pressure on {} ({pressure})", key_name(key))
+        }
+        Message::Control { controller, value } => match controller {
+            1 => format!("Modulation ({value})"),
+            7 => format!("Volume ({value})"),
+            11 => format!("Expression ({value})"),
+            64 => pedal("Sustain pedal", value),
+            66 => pedal("Sostenuto pedal", value),
+            67 => pedal("Soft pedal", value),
+            _ => format!("Controller {controller} ({value})"),
+        },
+        Message::ProgramChange(number) => format!("Program {}", u16::from(number) + 1),
+        Message::ChannelPressure(value) => format!("Pressure ({value})"),
+        Message::PitchBend(value) => format!("Pitch bend ({value:+})"),
+    }
+}
+
 fn section(title: &'static str) -> Div {
     div().flex().flex_col().gap_2().child(
         div()
@@ -812,10 +840,10 @@ impl SettingsWindow {
             let id = input.id;
             let name = input.name.clone();
             let lit = input.online && self.flashes.contains_key(&id);
-            let manufacturer = if input.online {
-                input.manufacturer.clone()
-            } else {
-                "Offline".into()
+            let state = match input.last_message {
+                _ if !input.online => "Offline".into(),
+                Some(message) => describe(message),
+                None => input.manufacturer.clone(),
             };
             let line = ui::checkbox(format!("midi-{id}"), !disabled.contains_key(&id))
                 .flex_none()
@@ -824,7 +852,7 @@ impl SettingsWindow {
                 .rounded_md()
                 .hover(|s| s.bg(theme::lane()))
                 .child(div().flex_1().truncate().child(input.name.clone()))
-                .child(hint(manufacturer).w(px(188.0)).truncate())
+                .child(hint(state).w(px(188.0)).truncate())
                 .child(div().size(px(9.0)).rounded_full().bg(if lit {
                     theme::track(1).wave
                 } else {
@@ -850,7 +878,10 @@ impl SettingsWindow {
                     "Connect a MIDI keyboard and turn it on, or use your computer keyboard (⌘K).",
                 ))
             })
-            .child(hint("New keyboards are used automatically."))
+            .child(hint(
+                "New keyboards are used automatically. Press a key or a pedal to see whether it \
+                 arrives here.",
+            ))
     }
 }
 
@@ -953,6 +984,7 @@ mod fixtures {
             enabled: true,
             online: true,
             last_activity: None,
+            last_message: None,
             error: None,
         }
     }
@@ -1303,6 +1335,19 @@ mod tests {
         assert_eq!(*rig.devices.tests.borrow(), [true, false]);
         assert_eq!(rig.cx.read(|cx| rig.view.read(cx).level), 0.0);
         assert!(rig.cx.debug_bounds("privacy").is_some());
+    }
+
+    #[test]
+    fn messages_of_a_keyboard_have_names() {
+        let pedal = |value| Message::Control {
+            controller: 64,
+            value,
+        };
+        assert_eq!(describe(pedal(127)), "Sustain pedal down (127)");
+        assert_eq!(describe(pedal(0)), "Sustain pedal up (0)");
+        let (key, velocity) = (60, 90);
+        assert_eq!(describe(Message::NoteOn { key, velocity }), "Note C3 (90)");
+        assert_eq!(describe(Message::PitchBend(-8192)), "Pitch bend (-8192)");
     }
 
     #[gpui::test]

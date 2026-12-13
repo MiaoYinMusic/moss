@@ -15,7 +15,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry::{Occupied, Vacant};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use objc2_core_midi::MIDIClientRef;
@@ -38,6 +38,8 @@ pub struct InputInfo {
     pub enabled: bool,
     /// Arrival in mach_absolute_time ticks, or None until the first packet.
     pub last_activity: Option<u64>,
+    /// What came last, except that a key was released. Says whether a pedal arrives.
+    pub last_message: Option<Message>,
     /// A failed connection leaves other inputs working. Call refresh to retry.
     pub error: Option<MidiError>,
 }
@@ -87,14 +89,23 @@ struct State {
 struct Entry {
     source: Source,
     enabled: bool,
-    activity: Arc<AtomicU64>,
+    activity: Arc<Activity>,
     connection: Option<Connection>,
     error: Option<MidiError>,
 }
 
+/// What the settings show of an input. Its receive thread writes it.
+#[derive(Default)]
+struct Activity {
+    at: AtomicU64,
+    /// Zero until there is one, as `message::voice` reads it.
+    word: AtomicU32,
+}
+
 impl Entry {
     fn info(&self) -> InputInfo {
-        let activity = self.activity.load(Ordering::Relaxed);
+        let activity = self.activity.at.load(Ordering::Relaxed);
+        let word = self.activity.word.load(Ordering::Relaxed);
         InputInfo {
             id: self.source.id,
             name: self.source.name.clone(),
@@ -102,6 +113,7 @@ impl Entry {
             online: self.source.online,
             enabled: self.enabled,
             last_activity: (activity != 0).then_some(activity),
+            last_message: message::voice(word).map(|(_, message)| message),
             error: self.error,
         }
     }
@@ -195,7 +207,7 @@ impl State {
     fn update(
         &mut self,
         sources: BTreeMap<InputId, Source>,
-        connect: impl Fn(&Source, Arc<AtomicU64>) -> Result<Connection, i32>,
+        connect: impl Fn(&Source, Arc<Activity>) -> Result<Connection, i32>,
     ) -> bool {
         let mut changed = self.entries.len() != sources.len();
         // Close missing sources before connecting replacements. CoreMIDI can

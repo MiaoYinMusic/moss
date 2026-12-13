@@ -18,6 +18,8 @@ use gpui::{
 };
 use moss_model::{Bars, MAX_TIME, NewNote, TICKS_PER_SHOWN_TICK, Ticks};
 
+pub use paint::key_name;
+
 use crate::grid::Grid;
 use crate::viewport::{Extent, Viewport};
 

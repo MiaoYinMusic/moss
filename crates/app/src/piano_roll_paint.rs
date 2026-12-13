@@ -12,7 +12,8 @@ use gpui::{
     fill, font, hsla, rgb,
 };
 
-pub(super) fn name(key: u8) -> String {
+/// As Logic Pro shows it: the middle C is C3.
+pub fn key_name(key: u8) -> String {
     let pitch = [
         "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
     ][usize::from(key % 12)];
@@ -533,7 +534,7 @@ impl PianoRoll {
                     label(
                         window,
                         cx,
-                        name(key),
+                        key_name(key),
                         a.keys.left() + px(5.0),
                         y,
                         theme::window(),
@@ -652,7 +653,7 @@ impl PianoRoll {
                 label(
                     window,
                     cx,
-                    name(n.key),
+                    key_name(n.key),
                     visible.left() + px(4.0),
                     visible.center().y - px(1.0),
                     theme::lcd(),
@@ -731,7 +732,7 @@ impl PianoRoll {
         let note = |n: RollNote| {
             format!(
                 "{}    {}    Length {} ticks    Vel {}",
-                name(n.key),
+                key_name(n.key),
                 position(n.start + c.offset),
                 n.length / TICKS_PER_SHOWN_TICK,
                 n.velocity

@@ -149,7 +149,7 @@ fn virtual_keyboard() {
     assert!(info.enabled && info.online);
     assert_eq!(info.name, format!("{}A", prefix()));
     assert_eq!(info.error, None);
-    assert_eq!(info.last_activity, None);
+    assert_eq!((info.last_activity, info.last_message), (None, None));
     let id = info.id;
     keyboard.play(12345, &[0x2092_3c60, 0x20b2_407f]);
     let next = || events.recv_timeout(WAIT).unwrap();
@@ -172,7 +172,13 @@ fn virtual_keyboard() {
             value: 127
         }
     );
-    assert!(input.inputs()[0].last_activity.is_some_and(|t| t > 0));
+    let info = &input.inputs()[0];
+    assert!(info.last_activity.is_some_and(|t| t > 0));
+    let pedal = Message::Control {
+        controller: 64,
+        value: 127,
+    };
+    assert_eq!(info.last_message, Some(pedal));
     drop(keyboard);
     wait_for(&input, &changes, |infos| infos.is_empty());
     assert_released(&events, id, 2);

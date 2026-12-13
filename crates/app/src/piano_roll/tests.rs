@@ -190,8 +190,8 @@ fn keyboard_glissando_and_escape_pair_every_preview(cx: &mut TestAppContext) {
             RollEvent::PreviewOff { key: 61 },
         ]
     );
-    assert_eq!(super::paint::name(60), "C3");
-    assert_eq!(super::paint::name(0), "C-2");
+    assert_eq!(super::key_name(60), "C3");
+    assert_eq!(super::key_name(0), "C-2");
 }
 
 #[gpui::test]

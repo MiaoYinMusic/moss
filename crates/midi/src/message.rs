@@ -35,7 +35,8 @@ pub enum Message {
     PitchBend(i16),
 }
 
-fn voice(word: u32) -> Option<(u8, Message)> {
+/// What one of the [`words`] says, and on which channel.
+pub(crate) fn voice(word: u32) -> Option<(u8, Message)> {
     let [_, status, a, b] = word.to_be_bytes();
     if a > 127 || (b > 127 && !matches!(status >> 4, 12 | 13)) {
         return None;
@@ -71,16 +72,16 @@ fn voice(word: u32) -> Option<(u8, Message)> {
 
 /// CoreMIDI delivers native-endian UMP words. Even reserved types have a
 /// defined width. Skipping just one word could play notes from a SysEx payload.
-pub(crate) fn messages(mut words: &[u32]) -> impl Iterator<Item = (u8, Message)> {
+///
+/// Returns those that [`voice`] understands.
+pub(crate) fn voices(mut words: &[u32]) -> impl Iterator<Item = u32> {
     const WIDTH: [usize; 16] = [1, 1, 1, 2, 2, 4, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4];
     std::iter::from_fn(move || {
         while let Some(&word) = words.first() {
             let kind = (word >> 28) as usize;
             words = words.get(WIDTH[kind]..)?;
-            if kind == 2
-                && let Some(event) = voice(word)
-            {
-                return Some(event);
+            if kind == 2 && voice(word).is_some() {
+                return Some(word);
             }
         }
         None
@@ -90,6 +91,10 @@ pub(crate) fn messages(mut words: &[u32]) -> impl Iterator<Item = (u8, Message)>
 #[cfg(test)]
 mod tests {
     use super::{Message::*, *};
+
+    fn messages(words: &[u32]) -> impl Iterator<Item = (u8, Message)> {
+        voices(words).filter_map(voice)
+    }
 
     #[test]
     fn channel_voice_and_zero_velocity() {

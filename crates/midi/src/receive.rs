@@ -3,13 +3,14 @@
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::*};
 use std::sync::{Arc, OnceLock};
 
 use objc2_core_foundation::CFString;
 use objc2_core_midi::*;
 
-use super::{InputId, Message, MidiEvent, message::messages};
+use super::message::{voice, voices};
+use super::{Activity, InputId, Message, MidiEvent};
 
 pub(super) type Callback = Arc<dyn Fn(MidiEvent) + Send + Sync>;
 
@@ -86,7 +87,7 @@ impl Channel {
 struct Receiver {
     id: InputId,
     callback: Callback,
-    activity: Arc<AtomicU64>,
+    activity: Arc<Activity>,
     channels: [Channel; 16],
     in_flight: AtomicUsize,
 }
@@ -94,7 +95,7 @@ struct Receiver {
 const CLOSED: usize = 1 << (usize::BITS - 1);
 
 impl Receiver {
-    fn new(id: InputId, callback: Callback, activity: Arc<AtomicU64>) -> Self {
+    fn new(id: InputId, callback: Callback, activity: Arc<Activity>) -> Self {
         Self {
             id,
             callback,
@@ -121,8 +122,14 @@ impl Receiver {
             ahead if ahead > arrival + tenth_of_a_second() => arrival,
             time => time,
         };
-        self.activity.fetch_max(host_time, Relaxed);
-        for (channel, message) in messages(words) {
+        self.activity.at.fetch_max(host_time, Relaxed);
+        for word in voices(words) {
+            let Some((channel, message)) = voice(word) else {
+                continue;
+            };
+            if !matches!(message, Message::NoteOff { .. }) {
+                self.activity.word.store(word, Relaxed);
+            }
             self.channels[channel as usize].track(message);
             (self.callback)(MidiEvent {
                 source: self.id,
@@ -141,7 +148,7 @@ impl Receiver {
             std::thread::yield_now();
         }
         // After the last note, even if that was sent ahead of time.
-        let host_time = now().max(self.activity.load(Relaxed));
+        let host_time = now().max(self.activity.at.load(Relaxed));
         for (index, state) in self.channels.iter().enumerate() {
             let send = |message| {
                 (self.callback)(MidiEvent {
@@ -192,7 +199,7 @@ impl Connection {
         endpoint: MIDIEndpointRef,
         id: InputId,
         callback: Callback,
-        activity: Arc<AtomicU64>,
+        activity: Arc<Activity>,
     ) -> Result<Self, i32> {
         // One port per source keeps the connection alive through the block,
         // even if CoreMIDI delivers a stale packet after a rapid reconnect.
@@ -382,7 +389,7 @@ mod tests {
         );
         let before = events.try_iter().collect::<Vec<_>>();
         assert_eq!(before.len(), 13);
-        let arrival = receiver.activity.load(Relaxed);
+        let arrival = receiver.activity.at.load(Relaxed);
         assert_ne!(arrival, 0);
         assert!(before.iter().all(|e| e.host_time == arrival));
         receiver.release();
@@ -428,7 +435,7 @@ mod tests {
         let note = events.try_recv().unwrap();
         let release = events.try_recv().unwrap();
         assert!(note.host_time > 0 && note.host_time <= release.host_time);
-        assert_eq!(note.host_time, receiver.activity.load(Relaxed));
+        assert_eq!(note.host_time, receiver.activity.at.load(Relaxed));
     }
 
     #[test]
