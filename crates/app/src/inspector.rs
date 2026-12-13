@@ -24,6 +24,17 @@ pub struct RegionData {
     pub transpose: Option<i8>,
     pub velocity: Option<i8>,
     pub gain_db: Option<f32>,
+    pub colour: Option<u32>,
+    pub fades_ms: Option<(f64, f64)>,
+    pub follow_tempo: Option<bool>,
+    pub version: Option<RegionVersion>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionVersion {
+    pub status: &'static str,
+    pub pinned: Option<u128>,
+    pub choices: Vec<(u128, String)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +104,23 @@ pub enum RegionEvent {
         regions: Vec<u128>,
         offset: i8,
     },
+    SetFade {
+        regions: Vec<u128>,
+        fade_in: bool,
+        ms: f64,
+    },
+    SetColour {
+        regions: Vec<u128>,
+        colour: Option<u32>,
+    },
+    FollowTempo {
+        regions: Vec<u128>,
+        follow: bool,
+    },
+    PinVersion {
+        region: u128,
+        version: Option<u128>,
+    },
     SetGain {
         regions: Vec<u128>,
         db: f32,
@@ -106,6 +134,8 @@ enum Property {
     Transpose,
     Velocity,
     Gain,
+    FadeIn,
+    FadeOut,
 }
 
 struct QuantizeMenu {
@@ -121,6 +151,7 @@ pub struct Inspector {
     track: Option<(u128, String, StripKind)>,
     follow_tempo: Option<bool>,
     menu: Option<QuantizeMenu>,
+    version_open: bool,
     edit: Option<(Property, ui::Editor)>,
 }
 
@@ -138,6 +169,7 @@ impl Inspector {
             track: None,
             follow_tempo: None,
             menu: None,
+            version_open: false,
             edit: None,
         }
     }
@@ -167,6 +199,7 @@ impl Inspector {
             })
         {
             self.menu = None;
+            self.version_open = false;
             self.edit = None;
         }
         self.track = track;
@@ -179,6 +212,11 @@ impl Inspector {
             .collect();
         self.mixer.update(cx, |m, cx| m.set_data(strips, cx));
         cx.notify();
+    }
+
+    /// Mirror a fader or pan gesture from the other panel without an edit.
+    pub fn preview(&self, track: u128, db: f32, pan: f32, cx: &mut App) {
+        self.mixer.update(cx, |m, cx| m.preview(track, db, pan, cx));
     }
 
     pub fn set_catalog(&self, catalog: Rc<PluginCatalog>, cx: &mut App) {
@@ -226,6 +264,19 @@ impl Inspector {
                         regions,
                         offset: value,
                     }
+                }
+            }
+            Property::FadeIn | Property::FadeOut => {
+                let Ok(ms) = text.parse::<f64>() else {
+                    return false;
+                };
+                if !ms.is_finite() || ms < 0. {
+                    return false;
+                }
+                RegionEvent::SetFade {
+                    regions,
+                    fade_in: property == Property::FadeIn,
+                    ms,
                 }
             }
             Property::Gain => {
@@ -341,7 +392,11 @@ impl Inspector {
             );
         if regions.iter().all(|r| r.quantize.is_some()) {
             let q = common(regions, |r| r.quantize).flatten();
-            let name = q.map_or("—", Quantize::label);
+            let name = if q == Some(Quantize::Off) {
+                "Apply…"
+            } else {
+                q.map_or("—", Quantize::label)
+            };
             panel = panel.child(
                 header("Quantize").child(
                     ui::button("quantize", format!("{name}  ▾"))
@@ -370,6 +425,9 @@ impl Inspector {
         }
         let number = |label, property, value: Option<String>| {
             let shown = match &value {
+                Some(text) if matches!(property, Property::FadeIn | Property::FadeOut) => {
+                    format!("{text} ms")
+                }
                 Some(text) if property == Property::Gain => format!("{text} dB"),
                 Some(text) => text.clone(),
                 None => "—".into(),
@@ -407,7 +465,121 @@ impl Inspector {
                     .map(|n| format!("{n:+.1}")),
             ));
         }
-        panel
+        if regions.iter().all(|r| r.fades_ms.is_some()) {
+            for (label, property) in [
+                ("Fade In", Property::FadeIn),
+                ("Fade Out", Property::FadeOut),
+            ] {
+                let value = common(regions, |r| {
+                    r.fades_ms
+                        .map(|(a, b)| if property == Property::FadeIn { a } else { b })
+                });
+                panel = panel.child(number(
+                    label,
+                    property,
+                    value.flatten().map(|ms| format!("{ms:.1}")),
+                ));
+            }
+        }
+        if regions.iter().all(|r| r.follow_tempo.is_some()) {
+            let follow = common(regions, |r| r.follow_tempo).flatten();
+            panel = panel.child(
+                ui::toggle(
+                    "follow",
+                    if follow.is_none() {
+                        "– Follow Tempo"
+                    } else {
+                        "Follow Tempo"
+                    },
+                    follow == Some(true),
+                )
+                .h(px(21.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.emit(RegionEvent::FollowTempo {
+                        regions: this.ids(),
+                        follow: follow != Some(true),
+                    });
+                })),
+            );
+        }
+        if let [region] = regions.as_slice()
+            && let Some(version) = &region.version
+        {
+            let mut row = header("Version");
+            if version.choices.is_empty() && version.pinned.is_none() {
+                row = row.child(version.status);
+            } else {
+                let mut choices = vec![(None, "Automatic".to_owned())];
+                choices.extend(
+                    version
+                        .choices
+                        .iter()
+                        .map(|(id, name)| (Some(*id), name.clone())),
+                );
+                let region = region.id;
+                panel =
+                    panel.child(row.child(div().text_color(theme::text()).child(version.status)));
+                row = div().w_full().child(ui::popup(
+                    "version",
+                    choices,
+                    &version.pinned,
+                    self.version_open,
+                    cx.listener(move |this, version: &Option<Option<u128>>, _, cx| {
+                        this.version_open = !this.version_open;
+                        if let Some(version) = version {
+                            cx.emit(RegionEvent::PinVersion {
+                                region,
+                                version: *version,
+                            });
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+            panel = panel.child(row);
+        }
+        panel.child(self.colours(cx))
+    }
+
+    fn colours(&self, cx: &Context<Self>) -> Div {
+        let selected = common(&self.regions, |r| r.colour);
+        let choices = std::iter::once(None)
+            .chain((0..8).map(|i| Some(u32::from(theme::track(i).wave.to_rgb()) >> 8)));
+        div()
+            .flex()
+            .h(px(24.))
+            .items_center()
+            .justify_between()
+            .children(choices.enumerate().map(|(i, colour)| {
+                let tip = if colour.is_none() {
+                    "Use Track Color"
+                } else {
+                    "Set Region Color"
+                };
+                div()
+                    .id(("region-color", i))
+                    .debug_selector(|| format!("region-color-{i}"))
+                    .size(px(18.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .border_2()
+                    .border_color(if Some(colour) == selected {
+                        theme::text()
+                    } else {
+                        theme::panel()
+                    })
+                    .bg(colour.map_or_else(theme::lcd, |c| gpui::rgb(c).into()))
+                    .line_height(px(14.))
+                    .text_center()
+                    .when(colour.is_none(), |d| d.child("↺"))
+                    .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.into())).into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.emit(RegionEvent::SetColour {
+                            regions: this.ids(),
+                            colour,
+                        })
+                    }))
+            }))
     }
 
     fn track_box(&self, cx: &Context<Self>) -> Div {
@@ -419,14 +591,26 @@ impl Inspector {
         } else {
             "♫"
         };
-        let mut panel = box_frame().child(header("Track").child(icon).child(self.editable(
-            Property::TrackName,
-            "track-name",
-            name.clone(),
-            name.clone(),
-            cx,
-        )));
+        let mut panel = box_frame().child(
+            header("Track")
+                .child(icon)
+                .child(self.editable(
+                    Property::TrackName,
+                    "track-name",
+                    name.clone(),
+                    name.clone(),
+                    cx,
+                ))
+                .child(
+                    ui::button("record", "●")
+                        .text_color(theme::playhead())
+                        .h(px(21.))
+                        .tooltip(|_, cx| cx.new(|_| ui::Tip("Record (R)".into())).into())
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(StripEvent::Record))),
+                ),
+        );
         if *kind == StripKind::Audio
+            && !self.regions.iter().any(|r| r.follow_tempo.is_some())
             && let Some(follow) = self.follow_tempo
         {
             let track = *track;

@@ -3113,6 +3113,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "moss-session"
+version = "0.1.0"
+dependencies = [
+ "moss-engine",
+ "moss-host",
+ "moss-media",
+ "moss-midi",
+ "moss-model",
+ "moss-sync",
+ "postcard",
+ "serde",
+]
+
+[[package]]
 name = "moss-sync"
 version = "0.1.0"
 dependencies = [

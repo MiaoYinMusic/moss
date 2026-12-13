@@ -48,6 +48,13 @@ impl Mixer {
         cx.notify();
     }
 
+    /// Mirror a fader or pan gesture from the other panel without an edit.
+    pub fn preview(&self, track: u128, db: f32, pan: f32, cx: &mut App) {
+        if let Some(strip) = self.strips.get(&Some(track)) {
+            strip.update(cx, |s, cx| s.preview(db, pan, cx));
+        }
+    }
+
     pub fn set_catalog(&mut self, catalog: Rc<PluginCatalog>, cx: &mut App) {
         for strip in self.strips.values() {
             strip.update(cx, |strip, cx| strip.set_catalog(catalog.clone(), cx));
@@ -121,6 +128,14 @@ pub(crate) mod examples {
             transpose: Some(-2),
             velocity: Some(12),
             gain_db: Some(-1.5),
+            colour: None,
+            fades_ms: None,
+            follow_tempo: None,
+            version: Some(crate::inspector::RegionVersion {
+                status: "Pinned",
+                pinned: Some(2),
+                choices: vec![(2, "Piano with room reverb".into()), (1, "Dry".into())],
+            }),
         }
     }
 
@@ -188,7 +203,7 @@ pub(crate) mod examples {
             muted: i == 3,
             soloed: i == 2,
             silenced_by_solo: i == 4,
-            armed: (i != 7).then_some(i == 1),
+            armed: (kind == StripKind::Audio).then_some(i == 1),
             levels: [level, 0.8 * level],
             peak_db,
             selected: i == 0,
@@ -212,7 +227,7 @@ pub(crate) fn capture(
     let (width, height) = match show {
         "mixer" | "plugins" => (896., 440.),
         "narrow" => (296., 385.),
-        "inspector" | "empty" => (224., 708.),
+        "inspector" | "empty" => (224., 770.),
         _ => return Err("Choose --show mixer, narrow, plugins, inspector or empty.".into()),
     };
     let mut cx = HeadlessAppContext::with_platform(
@@ -226,9 +241,25 @@ pub(crate) fn capture(
             cx.new(|cx| {
                 let mut panel = Inspector::new(cx);
                 let selected = show == "inspector";
+                let audio = std::env::var_os("MOSS_CAPTURE_AUDIO_REGION").is_some();
                 panel.set_data(
-                    if selected { vec![region()] } else { vec![] },
-                    selected.then(|| strip(0)),
+                    if !selected {
+                        vec![]
+                    } else if audio {
+                        vec![crate::inspector::RegionData {
+                            name: "Lead vocal with backing harmonies".into(),
+                            fades_ms: Some((12., 820.)),
+                            follow_tempo: Some(true),
+                            quantize: None,
+                            transpose: None,
+                            velocity: None,
+                            version: None,
+                            ..region()
+                        }]
+                    } else {
+                        vec![region()]
+                    },
+                    selected.then(|| strip(usize::from(audio))),
                     strip(7),
                     None,
                     cx,

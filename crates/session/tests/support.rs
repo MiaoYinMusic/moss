@@ -1,0 +1,582 @@
+//! What the tests of sessions share: a session without a sound card, plugins that
+//! are only a few lines, and temporary folders.
+//!
+//! Integration tests say `mod support;`. The unit tests of the crate have it as
+//! `crate::support`.
+#![allow(dead_code)]
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::future;
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use moss_model::{Plugin, SlotId, TrackId, TrackKind};
+use moss_session::{
+    AudioConfig, Changed, Health, KeyPress, Keyboards, LoadedPlugin, Output, PluginError,
+    PluginHost, Preferences, Profile, Reply, SAMPLE_RATE, Session, Setup,
+};
+
+// ---- folders ----------------------------------------------------------------
+
+/// An empty folder that is gone when this is dropped.
+pub struct TempFolder(PathBuf);
+
+impl TempFolder {
+    pub fn new(name: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Relaxed);
+        let name = format!("moss-session-{name}-{}-{number}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// ---- a person with a computer -------------------------------------------------
+
+/// How much time passes between two ticks.
+pub const TICK: Duration = Duration::from_millis(10);
+
+/// One copy of Moss: a profile, plugins, keyboards, and an open project without a
+/// sound card.
+pub struct Rig {
+    /// `None` only while it is closed.
+    session: Option<Session>,
+    pub plugins: Rc<FakePlugins>,
+    pub keyboards: Rc<Keyboards>,
+    pub profile: Rc<Profile>,
+    /// Everything that [`Session::tick`] has said.
+    pub changes: Vec<Changed>,
+    /// Frames that the engine is behind the clock. Negative if it is ahead: it only
+    /// renders whole blocks.
+    behind: f64,
+    // Last, so that it goes when nothing uses it any more.
+    folder: TempFolder,
+}
+
+impl Rig {
+    /// Makes a person, and a project `Song.moss`.
+    pub fn new(name: &str) -> Self {
+        let mut rig = Self::without_project(name);
+        rig.session = Some(Session::create(&rig.song(), rig.setup()).unwrap());
+        rig
+    }
+
+    /// For example to join somebody.
+    pub fn without_project(name: &str) -> Self {
+        let folder = TempFolder::new(name);
+        let (profile, _) = Profile::open(&folder.path().join("profile")).unwrap();
+        profile.set_me(name, Some(0x33_66_99)).unwrap();
+        Self {
+            session: None,
+            plugins: Rc::default(),
+            keyboards: Rc::new(Keyboards::none()),
+            profile: Rc::new(profile),
+            changes: Vec::new(),
+            behind: 0.0,
+            folder,
+        }
+    }
+
+    pub fn setup(&self) -> Setup {
+        Setup {
+            profile: self.profile.clone(),
+            plugins: self.plugins.clone(),
+            keyboards: self.keyboards.clone(),
+            preferences: Preferences::default(),
+            output: Output::Offline,
+        }
+    }
+
+    /// For files of the test, and for the project.
+    pub fn folder(&self) -> &Path {
+        self.folder.path()
+    }
+
+    pub fn song(&self) -> PathBuf {
+        self.folder().join("Song.moss")
+    }
+
+    pub fn close(&mut self) {
+        self.session.take().unwrap().close().unwrap();
+    }
+
+    /// Opens `Song.moss`, after closing it if it is open.
+    pub fn open(&mut self) {
+        if let Some(session) = self.session.take() {
+            session.close().unwrap();
+        }
+        let (session, repaired) = Session::open(&self.song(), self.setup()).unwrap();
+        assert_eq!(repaired, None);
+        self.session = Some(session);
+    }
+
+    pub fn join(&mut self, invite: &str) {
+        self.session = Some(Session::join(invite, &self.song(), self.setup()).unwrap());
+    }
+
+    pub fn tick(&mut self) -> Changed {
+        let changed = self.session.as_mut().unwrap().tick();
+        self.changes.push(changed.clone());
+        changed
+    }
+
+    /// Lets time pass in music, and returns what is heard meanwhile. Ticks on the
+    /// way. Takes far less real time, so threads may lag behind.
+    pub fn play_for(&mut self, time: Duration) -> Vec<f32> {
+        let mut heard = Vec::new();
+        for _ in 0..time.as_millis() / TICK.as_millis() {
+            self.tick();
+            heard.extend(self.let_pass(TICK));
+        }
+        self.tick();
+        heard
+    }
+
+    /// Lets time pass for the engine only. On average exactly this much.
+    pub fn let_pass(&mut self, time: Duration) -> Vec<f32> {
+        self.behind += time.as_secs_f64() * SAMPLE_RATE;
+        if self.behind <= 0.0 {
+            return Vec::new();
+        }
+        let time = Duration::from_secs_f64(self.behind / SAMPLE_RATE);
+        let heard = self.advance(time);
+        self.behind -= (heard.len() / 2) as f64;
+        heard
+    }
+
+    /// Ticks until `done`, in real time. Fails with `what` after `LIMIT`.
+    pub fn until(&mut self, what: &str, mut done: impl FnMut(&Session) -> bool) {
+        until([self], what, |[rig]| done(rig));
+    }
+
+    pub fn notices(&self) -> Vec<String> {
+        let notices = self.changes.iter().flat_map(|changed| &changed.notices);
+        notices.cloned().collect()
+    }
+
+    /// A new instrument track that plays the fake instrument. It may still be
+    /// loading when this returns.
+    pub fn add_instrument(&mut self, name: &str) -> (TrackId, SlotId) {
+        let track = self
+            .edit(|editor| editor.add_track(TrackKind::Instrument, name, None))
+            .unwrap();
+        let slot = self.insert_plugin(track, instrument(), None).unwrap();
+        (track, slot)
+    }
+
+    /// The newest plugin that this session has started and not closed yet.
+    pub fn plugin(&self) -> Rc<FakePlugin> {
+        self.plugins.running().pop().expect("no plugin is running")
+    }
+}
+
+impl std::ops::Deref for Rig {
+    type Target = Session;
+
+    fn deref(&self) -> &Session {
+        self.session.as_ref().expect("the project is closed")
+    }
+}
+
+impl std::ops::DerefMut for Rig {
+    fn deref_mut(&mut self) -> &mut Session {
+        self.session.as_mut().expect("the project is closed")
+    }
+}
+
+/// How long a test waits for something that should come soon.
+pub const LIMIT: Duration = Duration::from_secs(20);
+
+/// Ticks several sessions until `done`. Their engines run in real time, as the
+/// clock of the server does. Fails with `what` after [`LIMIT`].
+pub fn until<const N: usize>(
+    mut rigs: [&mut Rig; N],
+    what: &str,
+    mut done: impl FnMut(&mut [&mut Rig; N]) -> bool,
+) {
+    let start = Instant::now();
+    let mut last = start;
+    loop {
+        for rig in &mut rigs {
+            rig.tick();
+        }
+        if done(&mut rigs) {
+            return;
+        }
+        if start.elapsed() > LIMIT {
+            let notices: Vec<_> = rigs.iter().map(|rig| rig.notices()).collect();
+            panic!("waited for too long: {what}. Notices: {notices:?}");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        let now = Instant::now();
+        for rig in &mut rigs {
+            rig.let_pass(now - last);
+        }
+        last = now;
+    }
+}
+
+// ---- plugins ------------------------------------------------------------------
+
+/// Notes become tones that depend on the key, the velocity and the settings.
+pub fn instrument() -> Plugin {
+    plugin(1, "Fake Organ", true)
+}
+
+/// Turns the volume down, by as much as its settings say.
+pub fn effect() -> Plugin {
+    plugin(2, "Fake Gain", false)
+}
+
+fn plugin(id: u8, name: &str, is_instrument: bool) -> Plugin {
+    Plugin {
+        class_id: [id; 16],
+        name: name.into(),
+        vendor: "Moss".into(),
+        version: "1".into(),
+        is_instrument,
+    }
+}
+
+/// A computer on which the fake plugins are installed, at first.
+#[derive(Default)]
+pub struct FakePlugins {
+    removed: RefCell<BTreeSet<[u8; 16]>>,
+    started: RefCell<Vec<Weak<FakePlugin>>>,
+    /// How many have been started, also offline ones.
+    pub loads: Cell<usize>,
+    /// The next ones do not start.
+    pub is_broken: Cell<bool>,
+}
+
+impl FakePlugins {
+    pub fn uninstall(&self, plugin: &Plugin) {
+        self.removed.borrow_mut().insert(plugin.class_id);
+    }
+
+    /// Those in slots that are still there, also crashed ones. Not those that
+    /// render.
+    pub fn running(&self) -> Vec<Rc<FakePlugin>> {
+        self.started
+            .borrow()
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
+    }
+}
+
+impl PluginHost for FakePlugins {
+    fn is_installed(&self, plugin: &Plugin) -> bool {
+        !self.removed.borrow().contains(&plugin.class_id)
+    }
+
+    fn load(
+        &self,
+        plugin: &Plugin,
+        config: AudioConfig,
+        offline: bool,
+    ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
+        if self.is_broken.get() || !self.is_installed(plugin) {
+            let error = PluginError::NotStarted("it is broken".into());
+            return Box::pin(future::ready(Err(error)));
+        }
+        self.loads.set(self.loads.get() + 1);
+        let settings = Arc::new(Settings::default());
+        let fake = Rc::new(FakePlugin {
+            plugin: plugin.clone(),
+            settings: settings.clone(),
+            editor_is_open: Cell::new(false),
+            keys: RefCell::default(),
+        });
+        if !offline {
+            self.started.borrow_mut().push(Rc::downgrade(&fake));
+        }
+        let processor: Box<dyn AudioProcessor> = match plugin.is_instrument {
+            true => Box::new(FakeOrgan::new(settings, config.sample_rate)),
+            false => Box::new(FakeGain(settings)),
+        };
+        let loaded: Box<dyn LoadedPlugin> = Box::new(Loaded(fake));
+        Box::pin(future::ready(Ok((loaded, processor))))
+    }
+}
+
+/// What the test can do to a plugin that a session has loaded.
+pub struct FakePlugin {
+    pub plugin: Plugin,
+    settings: Arc<Settings>,
+    editor_is_open: Cell<bool>,
+    keys: RefCell<Vec<KeyPress>>,
+}
+
+#[derive(Default)]
+struct Settings {
+    knob: AtomicU8,
+    changes: AtomicU32,
+    has_crashed: AtomicBool,
+}
+
+impl FakePlugin {
+    /// As if the user had turned the only knob, from 0 to 255.
+    pub fn turn_knob(&self, value: u8) {
+        self.settings.knob.store(value, Relaxed);
+        self.settings.changes.fetch_add(1, Relaxed);
+    }
+
+    pub fn knob(&self) -> u8 {
+        self.settings.knob.load(Relaxed)
+    }
+
+    pub fn crash(&self) {
+        self.settings.has_crashed.store(true, Relaxed);
+    }
+
+    /// As if this key had been pressed in its window.
+    pub fn press_key(&self, key: KeyPress) {
+        self.keys.borrow_mut().push(key);
+    }
+
+    /// The only change that the plugin makes by itself.
+    pub fn close_window(&self) {
+        self.editor_is_open.set(false);
+    }
+}
+
+struct Loaded(Rc<FakePlugin>);
+
+impl Loaded {
+    fn reply<T: 'static>(&self, value: Result<T, &str>) -> Reply<T> {
+        let reply = match self.0.settings.has_crashed.load(Relaxed) {
+            true => Err(PluginError::Ended("crashed".into())),
+            false => value.map_err(|why| PluginError::Refused(why.into())),
+        };
+        Box::pin(future::ready(reply))
+    }
+}
+
+impl LoadedPlugin for Loaded {
+    fn health(&self) -> Health {
+        match self.0.settings.has_crashed.load(Relaxed) {
+            true => Health::Ended("crashed".into()),
+            false => Health::Running,
+        }
+    }
+
+    fn changes(&self) -> u32 {
+        self.0.settings.changes.load(Relaxed)
+    }
+
+    /// The knob, between two bytes that say whose settings they are.
+    fn save_state(&self) -> Reply<Vec<u8>> {
+        let id = self.0.plugin.class_id[0];
+        self.reply(Ok(vec![id, self.0.knob(), id]))
+    }
+
+    fn load_state(&self, state: Vec<u8>) -> Reply<()> {
+        let id = self.0.plugin.class_id[0];
+        let [a, knob, b] = state[..] else {
+            return self.reply(Err("the settings are damaged"));
+        };
+        if (a, b) != (id, id) {
+            return self.reply(Err("the settings are of another plugin"));
+        }
+        // Loading is no change that has to be saved.
+        self.0.settings.knob.store(knob, Relaxed);
+        self.reply(Ok(()))
+    }
+
+    fn open_editor(&self) -> Reply<()> {
+        self.0.editor_is_open.set(true);
+        self.reply(Ok(()))
+    }
+
+    fn close_editor(&self) -> Reply<()> {
+        self.0.editor_is_open.set(false);
+        self.reply(Ok(()))
+    }
+
+    fn is_editor_open(&self) -> bool {
+        self.0.editor_is_open.get()
+    }
+
+    fn take_keys(&self) -> Vec<KeyPress> {
+        self.0.keys.take()
+    }
+
+    fn take_quit_request(&self) -> bool {
+        false
+    }
+
+    fn latency(&self) -> u32 {
+        0
+    }
+
+    fn timing(&self) -> moss_host::Timing {
+        moss_host::Timing::default()
+    }
+}
+
+/// A tone per key. The knob is how much of its octave sounds along. Its output
+/// does not depend on how time is cut into blocks.
+struct FakeOrgan {
+    settings: Arc<Settings>,
+    rate: f64,
+    keys: [Tone; 128],
+    sustain: bool,
+    bend: f64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Tone {
+    velocity: f32,
+    /// Quickly follows `velocity` while the key is down, and then 0.
+    level: f32,
+    phase: f64,
+    is_down: bool,
+    is_held: bool,
+}
+
+/// How much closer a tone comes to its level with every frame: some 5 ms.
+const GLIDE: f32 = 0.004;
+
+impl FakeOrgan {
+    fn new(settings: Arc<Settings>, rate: f64) -> Self {
+        Self {
+            settings,
+            rate,
+            keys: [Tone::default(); 128],
+            sustain: false,
+            bend: 0.0,
+        }
+    }
+
+    fn handle(&mut self, event: &NoteEvent) {
+        let tone = &mut self.keys[usize::from(event.key & 127)];
+        match event.kind {
+            NoteKind::On { velocity } => {
+                tone.velocity = velocity;
+                (tone.is_down, tone.is_held) = (true, true);
+                // Every note begins in the same way.
+                tone.phase = 0.0;
+            }
+            NoteKind::Off => {
+                tone.is_down = false;
+                tone.is_held = self.sustain;
+            }
+            NoteKind::Control {
+                controller: 64,
+                value,
+            } => {
+                self.sustain = value >= 0.5;
+                for tone in &mut self.keys {
+                    tone.is_held = tone.is_down || (tone.is_held && self.sustain);
+                }
+            }
+            NoteKind::PitchBend(value) => self.bend = f64::from(value),
+            _ => {}
+        }
+    }
+
+    fn next_frame(&mut self) -> f32 {
+        let octave = f32::from(self.settings.knob.load(Relaxed)) / 255.0;
+        let mut sum = 0.0;
+        for (key, tone) in self.keys.iter_mut().enumerate() {
+            let goal = if tone.is_held { tone.velocity } else { 0.0 };
+            tone.level += (goal - tone.level) * GLIDE;
+            if tone.level < 1e-6 && goal == 0.0 {
+                tone.level = 0.0;
+                continue;
+            }
+            let semitones = key as f64 - 69.0 + 2.0 * self.bend;
+            let step = 440.0 * 2f64.powf(semitones / 12.0) / self.rate;
+            tone.phase = (tone.phase + step).fract();
+            let angle = tone.phase * std::f64::consts::TAU;
+            let wave = angle.sin() as f32 + octave * (2.0 * angle).sin() as f32;
+            sum += 0.1 * tone.level * wave;
+        }
+        sum
+    }
+}
+
+impl AudioProcessor for FakeOrgan {
+    fn reset(&mut self) {
+        for tone in &mut self.keys {
+            (tone.is_down, tone.is_held) = (false, false);
+        }
+        (self.sustain, self.bend) = (false, 0.0);
+    }
+
+    fn process(
+        &mut self,
+        _: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        let is_dead = self.settings.has_crashed.load(Relaxed);
+        let mut notes = notes.iter().peekable();
+        for frame in 0..left.len() {
+            while let Some(note) = notes.next_if(|note| note.offset as usize <= frame) {
+                self.handle(note);
+            }
+            let sample = if is_dead { 0.0 } else { self.next_frame() };
+            (left[frame], right[frame]) = (sample, sample);
+        }
+    }
+}
+
+/// At 0, the sound passes unchanged; at 255, nothing does.
+struct FakeGain(Arc<Settings>);
+
+impl AudioProcessor for FakeGain {
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        let gain = 1.0 - f32::from(self.0.knob.load(Relaxed)) / 255.0;
+        let gain = if self.0.has_crashed.load(Relaxed) {
+            0.0
+        } else {
+            gain
+        };
+        for sample in left.iter_mut().chain(right) {
+            *sample *= gain;
+        }
+    }
+}
+
+// ---- sound ----------------------------------------------------------------------
+
+/// The loudest sample.
+pub fn peak(samples: &[f32]) -> f32 {
+    samples
+        .iter()
+        .fold(0.0, |peak, sample| peak.max(sample.abs()))
+}
+
+/// The largest difference between two sounds. They must have the same length.
+pub fn difference(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len(), "the sounds are not equally long");
+    let pairs = a.iter().zip(b);
+    pairs.fold(0.0, |most, (a, b)| most.max((a - b).abs()))
+}

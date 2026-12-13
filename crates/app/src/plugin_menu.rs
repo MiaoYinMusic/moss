@@ -20,7 +20,7 @@ pub struct PluginChoice {
     pub instrument: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct PluginCatalog {
     pub choices: Vec<PluginChoice>,
     /// Keys, most recent first. Shared by both panels.
@@ -391,15 +391,6 @@ impl Render for PluginMenu {
                     )
                     .child(div().flex_1().min_w_0().child(self.field.clone())),
             )
-            .when_some(self.catalog.scanning, |d, (done, total)| {
-                d.child(
-                    div()
-                        .px_1()
-                        .text_xs()
-                        .text_color(theme::text_dim())
-                        .child(format!("Scanning plug-ins… {done}/{total}")),
-                )
-            })
             .when(self.rows.is_empty(), |d| {
                 d.child(
                     div()
@@ -411,6 +402,15 @@ impl Render for PluginMenu {
             .when(!self.rows.is_empty(), |d| {
                 d.child(
                     list.h(px(24. * self.rows.len().min(12) as f32).min(size.height - px(100.))),
+                )
+            })
+            .when_some(self.catalog.scanning, |d, (done, total)| {
+                d.child(
+                    div()
+                        .px_1()
+                        .text_xs()
+                        .text_color(theme::text_dim())
+                        .child(format!("Scanning {done} of {total}")),
                 )
             })
     }
