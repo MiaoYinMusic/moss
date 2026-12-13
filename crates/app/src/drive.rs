@@ -21,6 +21,7 @@ use gpui::{
 use moss_engine::{host_time, host_time_from_nanos};
 use moss_session::{OfflineInput, Session};
 
+use crate::drive_plugins::WithoutWindows;
 use crate::program::{self, OpenRequests, Parts};
 use crate::{Args, drive_state, ui};
 
@@ -189,6 +190,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
     // Not among the projects of the user.
     parts.store.projects = folder.join("Projects");
     let hidden = options.hidden;
+    if hidden {
+        parts.plugins = Rc::new(WithoutWindows(parts.plugins));
+    }
     let outcome = Rc::new(Cell::new(None));
     let script = Script {
         lines: BufReader::new(file),

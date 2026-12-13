@@ -11,6 +11,8 @@ mod control_bar;
 #[cfg(feature = "drive")]
 mod drive;
 #[cfg(feature = "drive")]
+mod drive_plugins;
+#[cfg(feature = "drive")]
 mod drive_state;
 mod entry;
 mod frame_stats;

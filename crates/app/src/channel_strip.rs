@@ -845,7 +845,7 @@ impl Controls {
                     }
                 }));
         }
-        let label = data.map_or(empty, |slot| &slot.name).to_owned();
+        let label = data.map_or_else(|| empty.to_owned(), SlotData::label);
         row = ui::findable(
             row,
             if instrument {
