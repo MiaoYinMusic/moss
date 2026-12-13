@@ -1,6 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/model", "crates/engine", "crates/host", "crates/app"]
+members = [
+    "crates/model",
+    "crates/engine",
+    "crates/host",
+    "crates/media",
+    "crates/midi",
+    "crates/sync",
+    "crates/app",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +21,9 @@ publish = false
 moss-model = { path = "crates/model" }
 moss-engine = { path = "crates/engine" }
 moss-host = { path = "crates/host" }
+moss-media = { path = "crates/media" }
+moss-midi = { path = "crates/midi" }
+moss-sync = { path = "crates/sync" }
 
 # UI. `runtime_shaders` compiles Metal shaders at startup, so the separate
 # Xcode "Metal Toolchain" download is not needed.
@@ -26,6 +37,11 @@ rtrb = "0.4.1"   # wait-free SPSC ring buffers for UI <-> audio
 vst3 = "0.3.0"   # pure-Rust VST3 bindings, no C++ SDK needed
 ulid = "3.0.0"   # stable entity IDs
 
+# Project files and the messages between two copies of Moss.
+serde = { version = "1.0.230", features = ["derive"] }
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+sha2 = "0.11.3"  # names of audio files; in the dependency tree through GPUI
+
 # Both are in the dependency tree through GPUI already.
 libc = "0.2.191"           # shared memory and real-time threads for plugin processes
 futures-channel = "0.3.34" # replies from plugin processes
@@ -37,6 +53,9 @@ objc2-app-kit = "0.3.2"          # plugin editor windows
 objc2-foundation = "0.3.2"
 objc2-core-foundation = "0.3.2"  # CFBundle, to load VST3 bundles
 objc2-core-audio = "0.3.2"       # output latency; see engine/src/latency.rs
+objc2-core-audio-types = "0.3.2"
+objc2-audio-toolbox = "0.3.2"    # reads audio files of every format macOS knows
+objc2-core-midi = "0.3.2"        # MIDI keyboards
 
 [profile.dev]
 opt-level = 1

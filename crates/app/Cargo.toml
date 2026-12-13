@@ -23,6 +23,11 @@ offscreen = [
 moss-model.workspace = true
 moss-engine.workspace = true
 moss-host.workspace = true
+moss-media.workspace = true
+moss-midi.workspace = true
+moss-sync.workspace = true
+serde.workspace = true
+postcard.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 # Only to implement GPUI's offscreen renderer trait; GPUI uses the same versions.

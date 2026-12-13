@@ -7,3 +7,6 @@ description = "Project data model: tracks, clips, tempo, commands. No UI or audi
 
 [dependencies]
 ulid.workspace = true
+serde.workspace = true
+postcard.workspace = true
+sha2.workspace = true
