@@ -3122,9 +3122,17 @@ dependencies = [
  "moss-media",
  "moss-midi",
  "moss-model",
+ "moss-stretch",
  "moss-sync",
  "postcard",
  "serde",
+]
+
+[[package]]
+name = "moss-stretch"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
