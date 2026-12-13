@@ -1,0 +1,59 @@
+use std::path::PathBuf;
+
+/// What a plugin does with the signal it is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginKind {
+    /// Turns notes into audio.
+    Instrument,
+    /// Transforms audio.
+    Effect,
+}
+
+/// One plugin in a bundle, as found by [`scan_bundle`](crate::scan_bundle).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginInfo {
+    pub path: PathBuf,
+    /// Identifies the plugin across versions and machines. Raw bytes, because
+    /// the textual form of a VST3 id differs between platforms.
+    pub class_id: [u8; 16],
+    pub name: String,
+    pub vendor: String,
+    pub version: String,
+    /// VST3 subcategories, separated by `|`, such as `Instrument|Synth`.
+    pub categories: String,
+}
+
+impl PluginInfo {
+    pub fn kind(&self) -> PluginKind {
+        if self.categories.split('|').any(|c| c == "Instrument") {
+            PluginKind::Instrument
+        } else {
+            PluginKind::Effect
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind_of(categories: &str) -> PluginKind {
+        PluginInfo {
+            path: PathBuf::new(),
+            class_id: [0; 16],
+            name: String::new(),
+            vendor: String::new(),
+            version: String::new(),
+            categories: categories.into(),
+        }
+        .kind()
+    }
+
+    #[test]
+    fn kind_comes_from_the_subcategories() {
+        assert_eq!(kind_of("Instrument|Synth"), PluginKind::Instrument);
+        assert_eq!(kind_of("Synth|Instrument"), PluginKind::Instrument);
+        assert_eq!(kind_of("Fx|Reverb"), PluginKind::Effect);
+        assert_eq!(kind_of(""), PluginKind::Effect);
+    }
+}

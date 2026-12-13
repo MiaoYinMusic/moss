@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/model", "crates/engine", "crates/host", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Versions below were the current crates.io releases on 2026-12-12; the API of
+# each was read from source before use. See ARCHITECTURE.md for the notes.
+[workspace.dependencies]
+loindaw-model = { path = "crates/model" }
+loindaw-engine = { path = "crates/engine" }
+loindaw-host = { path = "crates/host" }
+
+# UI. `runtime_shaders` compiles Metal shaders at startup, so the separate
+# Xcode "Metal Toolchain" download is not needed.
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+# gpui-component 0.13.0 is NOT used: it depends on `gpui-pre`, a republished
+# GPUI whose types are incompatible with the official `gpui` crate.
+
+cpal = "0.18.2"  # CoreAudio output
+rtrb = "0.4.1"   # wait-free SPSC ring buffers for UI <-> audio
+vst3 = "0.3.0"   # pure-Rust VST3 bindings, no C++ SDK needed
+ulid = "3.0.0"   # stable entity IDs
+
+# macOS bindings. All of these are already in the dependency tree through GPUI
+# or cpal; they are named here only because we call them directly.
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"          # plugin editor windows
+objc2-foundation = "0.3.2"
+objc2-core-foundation = "0.3.2"  # CFBundle, to load VST3 bundles
+objc2-core-audio = "0.3.2"       # output latency; see engine/src/latency.rs
+
+[profile.dev]
+opt-level = 1
+
+# Third-party code is hot in the UI and audio paths; optimise it even in dev.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+debug = "line-tables-only"

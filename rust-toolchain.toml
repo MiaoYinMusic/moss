@@ -1,0 +1,5 @@
+# GPUI 0.3.0 has no MSRV guarantee and tracks the latest stable release;
+# it fails to build on Rust 1.91 (needs `slice::as_array`).
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

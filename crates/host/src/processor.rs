@@ -1,0 +1,549 @@
+//! The audio-thread half of a plugin.
+
+use std::ops::Range;
+use std::sync::Arc;
+use std::{mem, ptr};
+
+use loindaw_engine::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
+use rtrb::{Consumer, Producer};
+use vst3::ComWrapper;
+use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_ as flags;
+use vst3::Steinberg::Vst::ProcessModes_::kRealtime;
+use vst3::Steinberg::Vst::SymbolicSampleSizes_::kSample32;
+use vst3::Steinberg::Vst::{
+    AudioBusBuffers, AudioBusBuffers__type0, IAudioProcessorTrait, ParamID, ParamValue,
+    ProcessContext, ProcessData,
+};
+use vst3::Steinberg::kResultOk;
+
+use crate::com::{EventList, ParameterChanges, interface};
+use crate::edits::Edit;
+use crate::instance::{BusLayout, Buses, Instance};
+use crate::main_thread::MainThreadDrop;
+
+/// Parameter edits applied per block. The rest waits for the next block, so a
+/// burst cannot make a single block expensive.
+const MAX_EDITS: usize = 256;
+
+/// Different parameters a plugin can report per block.
+const MAX_OUTPUT_PARAMETERS: usize = 256;
+
+/// The project has no time signatures yet.
+const BEATS_PER_BAR: f64 = 4.0;
+
+/// A parameter value that the plugin reported while processing.
+pub struct OutputValue {
+    pub id: ParamID,
+    pub value: ParamValue,
+    /// [`Instance::states_loaded`] when the block began.
+    pub states_loaded: u32,
+}
+
+/// Implements the engine's [`AudioProcessor`] for an active VST3 plugin.
+pub struct Processor {
+    instance: Arc<MainThreadDrop<Instance>>,
+    sample_rate: f64,
+    inputs: BusBuffers,
+    outputs: BusBuffers,
+    notes: ComWrapper<EventList>,
+    /// Required by the interface, but not routed anywhere.
+    output_events: ComWrapper<EventList>,
+    parameters: ComWrapper<ParameterChanges>,
+    output_parameters: ComWrapper<ParameterChanges>,
+    edits: Consumer<Edit>,
+    output_values: Producer<OutputValue>,
+}
+
+// SAFETY: `BusBuffers` only points into its own heap memory. The event and
+// parameter lists are not `Sync`, but nothing except this processor refers to
+// them, and plugins may use them during `process` only. So everything moves
+// between threads together. `Instance` is `Send` and `Sync` by itself.
+unsafe impl Send for Processor {}
+
+impl Processor {
+    /// Main thread. Tells the plugin that processing begins.
+    pub fn new(
+        instance: Arc<MainThreadDrop<Instance>>,
+        buses: Buses,
+        sample_rate: f64,
+        edits: Consumer<Edit>,
+        output_values: Producer<OutputValue>,
+    ) -> Self {
+        // SAFETY: the plugin is active. The call is optional for plugins, many
+        // answer "not implemented".
+        unsafe { instance.processor.setProcessing(1) };
+        Self {
+            instance,
+            sample_rate,
+            inputs: BusBuffers::new(buses.inputs),
+            outputs: BusBuffers::new(buses.outputs),
+            notes: EventList::new(MAX_EVENTS),
+            output_events: EventList::new(MAX_EVENTS),
+            parameters: ParameterChanges::new(MAX_EDITS),
+            output_parameters: ParameterChanges::new(MAX_OUTPUT_PARAMETERS),
+            edits,
+            output_values,
+        }
+    }
+
+    fn receive_edits(&mut self) {
+        self.parameters.clear();
+        for _ in 0..MAX_EDITS {
+            let Ok(edit) = self.edits.pop() else {
+                return;
+            };
+            if self.instance.handler.edits.is_current(&edit) {
+                self.parameters.set(edit.id, edit.value);
+            }
+        }
+    }
+}
+
+impl AudioProcessor for Processor {
+    fn process(
+        &mut self,
+        transport: &Transport,
+        notes: &[NoteEvent],
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        let states_loaded = self.instance.states_loaded();
+        let frames = left.len();
+        self.inputs.clear(frames);
+        self.inputs.write_main(left, right);
+        self.outputs.clear(frames);
+        self.receive_edits();
+        self.notes.clear();
+        for note in notes {
+            self.notes.push_note(note);
+        }
+        self.output_events.clear();
+        self.output_parameters.clear();
+
+        let mut context = process_context(transport, self.sample_rate);
+        let mut data = ProcessData {
+            processMode: kRealtime as i32,
+            symbolicSampleSize: kSample32 as i32,
+            numSamples: frames as i32,
+            numInputs: self.inputs.count(),
+            numOutputs: self.outputs.count(),
+            inputs: self.inputs.as_vst3(),
+            outputs: self.outputs.as_vst3(),
+            inputParameterChanges: interface(&self.parameters),
+            outputParameterChanges: interface(&self.output_parameters),
+            inputEvents: interface(&self.notes),
+            outputEvents: interface(&self.output_events),
+            processContext: &mut context,
+        };
+        // SAFETY: the plugin is active, and every pointer in `data` is valid
+        // during the call.
+        let result = unsafe { self.instance.processor.process(&mut data) };
+
+        if result == kResultOk {
+            self.outputs.read_main(left, right);
+        } else {
+            left.fill(0.0);
+            right.fill(0.0);
+        }
+        for (id, value) in self.output_parameters.newest_values() {
+            // Only for display: when the main thread is behind, values are lost.
+            let _ = self.output_values.push(OutputValue {
+                id,
+                value,
+                states_loaded,
+            });
+        }
+    }
+}
+
+impl Drop for Processor {
+    /// Tells the plugin that processing ended. Deactivating it is up to the last
+    /// owner of `instance`.
+    fn drop(&mut self) {
+        // SAFETY: allowed on the main and the audio thread, and `process` is not
+        // running, because `self` is borrowed exclusively.
+        unsafe { self.instance.processor.setProcessing(0) };
+    }
+}
+
+fn process_context(transport: &Transport, sample_rate: f64) -> ProcessContext {
+    let mut state = flags::kProjectTimeMusicValid
+        | flags::kBarPositionValid
+        | flags::kTempoValid
+        | flags::kTimeSigValid
+        | flags::kContTimeValid;
+    if transport.playing {
+        state |= flags::kPlaying;
+    }
+    // SAFETY: all-zero is valid for this plain C struct.
+    let mut context: ProcessContext = unsafe { mem::zeroed() };
+    if let Some((start, end)) = transport.loop_beats {
+        state |= flags::kCycleActive | flags::kCycleValid;
+        context.cycleStartMusic = start;
+        context.cycleEndMusic = end;
+    }
+    context.state = state;
+    context.sampleRate = sample_rate;
+    context.projectTimeSamples = transport.position_samples;
+    context.continousTimeSamples = transport.continuous_samples;
+    context.projectTimeMusic = transport.position_beats;
+    context.barPositionMusic = (transport.position_beats / BEATS_PER_BAR).floor() * BEATS_PER_BAR;
+    context.tempo = transport.bpm;
+    context.timeSigNumerator = BEATS_PER_BAR as i32;
+    context.timeSigDenominator = 4;
+    context
+}
+
+/// Memory for every channel of all buses in one direction. Plugins expect it
+/// for inactive buses too.
+struct BusBuffers {
+    /// The channels of all buses, one bus after the other.
+    channels: Box<[[f32; MAX_BLOCK]]>,
+    /// The part of `channels` that belongs to the main bus.
+    main: Range<usize>,
+    channel_counts: Vec<usize>,
+    /// What [`as_vst3`](Self::as_vst3) hands out. Meaningless at other times.
+    pointers: Box<[*mut f32]>,
+    buses: Box<[AudioBusBuffers]>,
+}
+
+impl BusBuffers {
+    fn new(layout: BusLayout) -> Self {
+        let counts = layout.channels;
+        let total = counts.iter().sum();
+        let main = layout.main.map_or(0..0, |main| {
+            let start = counts[..main].iter().sum();
+            start..start + counts[main]
+        });
+        Self {
+            channels: vec![[0.0; MAX_BLOCK]; total].into(),
+            main,
+            pointers: vec![ptr::null_mut(); total].into(),
+            buses: vec![bus_buffers(0, ptr::null_mut()); counts.len()].into(),
+            channel_counts: counts,
+        }
+    }
+
+    fn count(&self) -> i32 {
+        self.buses.len() as i32
+    }
+
+    /// The buffers in the form the plugin wants. Built anew for every block, so
+    /// nothing that a plugin does to the structs or pointers lasts.
+    fn as_vst3(&mut self) -> *mut AudioBusBuffers {
+        if self.buses.is_empty() {
+            return ptr::null_mut();
+        }
+        for (pointer, channel) in self.pointers.iter_mut().zip(&mut self.channels) {
+            *pointer = channel.as_mut_ptr();
+        }
+        let mut pointers = self.pointers.as_mut_ptr();
+        for (bus, count) in self.buses.iter_mut().zip(&self.channel_counts) {
+            *bus = bus_buffers(*count, pointers);
+            // SAFETY: the counts add up to the number of pointers.
+            pointers = unsafe { pointers.add(*count) };
+        }
+        self.buses.as_mut_ptr()
+    }
+
+    /// Silences the first `frames` samples of every channel.
+    fn clear(&mut self, frames: usize) {
+        for channel in &mut self.channels {
+            channel[..frames].fill(0.0);
+        }
+    }
+
+    /// Feeds a stereo signal to the main bus, if there is one. A mono bus gets
+    /// the average, and channels beyond the second stay silent.
+    fn write_main(&mut self, left: &[f32], right: &[f32]) {
+        match &mut self.channels[self.main.clone()] {
+            [] => {}
+            [mono] => {
+                for ((sample, left), right) in mono.iter_mut().zip(left).zip(right) {
+                    *sample = (left + right) * 0.5;
+                }
+            }
+            [first, second, ..] => {
+                first[..left.len()].copy_from_slice(left);
+                second[..right.len()].copy_from_slice(right);
+            }
+        }
+    }
+
+    /// Takes the stereo signal from the main bus. Silence if there is none.
+    fn read_main(&self, left: &mut [f32], right: &mut [f32]) {
+        let (first, second) = match &self.channels[self.main.clone()] {
+            [] => {
+                left.fill(0.0);
+                right.fill(0.0);
+                return;
+            }
+            [mono] => (mono, mono),
+            [first, second, ..] => (first, second),
+        };
+        left.copy_from_slice(&first[..left.len()]);
+        right.copy_from_slice(&second[..right.len()]);
+    }
+}
+
+fn bus_buffers(channel_count: usize, channels: *mut *mut f32) -> AudioBusBuffers {
+    AudioBusBuffers {
+        numChannels: channel_count as i32,
+        silenceFlags: 0,
+        __field0: AudioBusBuffers__type0 {
+            channelBuffers32: channels,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    use loindaw_engine::NoteKind;
+    use rtrb::RingBuffer;
+
+    use super::*;
+    use crate::state::State;
+    use crate::test_plugin::{Bus, COMPONENT_ID, ECHO, TestPlugin};
+
+    const MAIN_STEREO: Bus = bus(2, true);
+    const FRAMES: usize = 8;
+    const TRANSPORT: Transport = Transport {
+        playing: true,
+        bpm: 90.0,
+        position_beats: 6.5,
+        position_samples: 208_000,
+        continuous_samples: 5,
+        loop_beats: Some((4.0, 8.0)),
+    };
+
+    const fn bus(channels: usize, main: bool) -> Bus {
+        Bus { channels, main }
+    }
+
+    /// Counts the allocations of each thread.
+    struct CountingAllocator;
+
+    thread_local! {
+        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    // SAFETY: passes everything on to the system allocator.
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+            // SAFETY: same contract.
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+            ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+            // SAFETY: same contract.
+            unsafe { System.dealloc(pointer, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+    struct Fixture {
+        plugin: TestPlugin,
+        processor: Processor,
+        instance: Arc<MainThreadDrop<Instance>>,
+        edits: Producer<Edit>,
+        output_values: Consumer<OutputValue>,
+    }
+
+    impl Fixture {
+        fn new(inputs: &[Bus], outputs: &[Bus]) -> Self {
+            let plugin = TestPlugin::new(inputs, outputs);
+            let mut instance = Instance::new(plugin.factory(), &COMPONENT_ID).unwrap();
+            let buses = instance.activate(48_000.0).unwrap();
+            let instance = Arc::new(MainThreadDrop::new(instance));
+            let (edits, edits_out) = RingBuffer::new(16);
+            let (output_values_in, output_values) = RingBuffer::new(2);
+            Self {
+                processor: Processor::new(
+                    instance.clone(),
+                    buses,
+                    48_000.0,
+                    edits_out,
+                    output_values_in,
+                ),
+                plugin,
+                instance,
+                edits,
+                output_values,
+            }
+        }
+
+        /// Processes a block of 0.5 on the left and 1.0 on the right, and returns
+        /// the first sample of each side.
+        fn process(&mut self, notes: &[NoteEvent]) -> (f32, f32) {
+            let (mut left, mut right) = ([0.5; FRAMES], [1.0; FRAMES]);
+            self.processor
+                .process(&TRANSPORT, notes, &mut left, &mut right);
+            (left[0], right[0])
+        }
+    }
+
+    #[test]
+    fn only_the_main_input_gets_the_signal() {
+        let mut fixture = Fixture::new(&[bus(2, false), MAIN_STEREO], &[MAIN_STEREO]);
+        assert_eq!(fixture.process(&[]), (1.0, 2.0));
+        assert_eq!(fixture.plugin.script().seen_inputs, [0.0, 0.0, 0.5, 1.0]);
+
+        let mut fixture = Fixture::new(&[bus(2, false)], &[MAIN_STEREO]);
+        fixture.process(&[]);
+        assert_eq!(fixture.plugin.script().seen_inputs, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn converts_other_channel_counts() {
+        let mut fixture = Fixture::new(&[bus(1, true)], &[bus(1, true)]);
+        assert_eq!(fixture.process(&[]), (1.0, 1.0));
+        assert_eq!(fixture.plugin.script().seen_inputs, [0.75]);
+
+        let mut fixture = Fixture::new(&[bus(4, true)], &[bus(1, false), bus(4, true)]);
+        assert_eq!(fixture.process(&[]), (1.0, 2.0));
+        assert_eq!(fixture.plugin.script().seen_inputs, [0.5, 1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn silence_without_usable_output() {
+        let mut fixture = Fixture::new(&[MAIN_STEREO], &[]);
+        assert_eq!(fixture.process(&[]), (0.0, 0.0));
+
+        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
+        fixture.plugin.script().failing_call = Some("process");
+        assert_eq!(fixture.process(&[]), (0.0, 0.0));
+    }
+
+    #[test]
+    fn passes_notes_and_parameters_without_allocating() {
+        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
+        let edits = &fixture.instance.handler.edits;
+        for id in 1..=3 {
+            edits.record(id, f64::from(id) / 10.0);
+        }
+        edits.send(&mut fixture.edits);
+        let note = NoteEvent {
+            offset: 3,
+            key: 60,
+            kind: NoteKind::On { velocity: 1.0 },
+        };
+
+        let before = ALLOCATIONS.get();
+        fixture.process(&[note, note]);
+        assert_eq!(ALLOCATIONS.get(), before);
+
+        let script = fixture.plugin.script();
+        assert_eq!(script.seen_notes, 2);
+        assert_eq!(script.seen_edits, [(1, 0.1), (2, 0.2), (3, 0.3)]);
+        // The third value does not fit into the ring and is lost.
+        for id in 1..=2 {
+            let output = fixture.output_values.pop().unwrap();
+            let expected = (id + ECHO, f64::from(id) / 10.0);
+            assert_eq!((output.id, output.value), expected);
+        }
+        assert!(fixture.output_values.pop().is_err());
+    }
+
+    #[test]
+    fn a_crowded_block_does_not_allocate_either() {
+        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
+        let (mut edits, edits_out) = RingBuffer::new(2 * MAX_EDITS);
+        fixture.processor.edits = edits_out;
+        for id in 0..2 * MAX_EDITS as ParamID {
+            fixture.instance.handler.edits.record(id, 0.5);
+        }
+        fixture.instance.handler.edits.send(&mut edits);
+        let note = NoteEvent {
+            offset: 0,
+            key: 60,
+            kind: NoteKind::Off,
+        };
+
+        let before = ALLOCATIONS.get();
+        for _ in 0..2 {
+            fixture.process(&[note; MAX_EVENTS + 1]);
+        }
+        assert_eq!(ALLOCATIONS.get(), before);
+
+        let script = fixture.plugin.script();
+        assert_eq!(script.seen_notes, MAX_EVENTS as i32);
+        // The second block got the edits that the first had no room for.
+        assert_eq!(script.seen_edits.len(), MAX_EDITS);
+        assert_eq!(script.seen_edits[0], (MAX_EDITS as ParamID, 0.5));
+    }
+
+    #[test]
+    fn values_reported_before_loading_a_state_are_outdated() {
+        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
+        let saved = fixture.instance.save_state(&COMPONENT_ID).unwrap();
+        let state = State::decode(&saved, &COMPONENT_ID).unwrap();
+        for is_outdated in [true, false] {
+            fixture.instance.handler.edits.record(1, 0.1);
+            fixture.instance.handler.edits.send(&mut fixture.edits);
+            fixture.process(&[]);
+            if is_outdated {
+                fixture.instance.load_state(&state).unwrap();
+            }
+            let output = fixture.output_values.pop().unwrap();
+            let current = fixture.instance.states_loaded();
+            assert_eq!(output.states_loaded != current, is_outdated);
+        }
+    }
+
+    #[test]
+    fn edits_apply_to_one_block_and_not_after_loading_a_state() {
+        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
+        fixture.instance.handler.edits.record(1, 0.1);
+        fixture.instance.handler.edits.send(&mut fixture.edits);
+        fixture.process(&[]);
+        assert_eq!(fixture.plugin.script().seen_edits.len(), 1);
+        fixture.process(&[]);
+        assert_eq!(fixture.plugin.script().seen_edits.len(), 0);
+
+        fixture.instance.handler.edits.record(1, 0.2);
+        fixture.instance.handler.edits.send(&mut fixture.edits);
+        fixture.instance.handler.edits.discard();
+        fixture.process(&[]);
+        assert_eq!(fixture.plugin.script().seen_edits.len(), 0);
+    }
+
+    #[test]
+    fn describes_the_transport() {
+        let context = process_context(&TRANSPORT, 48_000.0);
+        assert_ne!(context.state & flags::kPlaying, 0);
+        assert_ne!(context.state & flags::kCycleActive, 0);
+        assert_eq!(context.barPositionMusic, 4.0);
+        assert_eq!((context.cycleStartMusic, context.cycleEndMusic), (4.0, 8.0));
+        assert_eq!(context.projectTimeSamples, 208_000);
+        assert_eq!(context.continousTimeSamples, 5);
+
+        let stopped = Transport {
+            playing: false,
+            loop_beats: None,
+            ..TRANSPORT
+        };
+        let state = process_context(&stopped, 48_000.0).state;
+        assert_eq!(state & (flags::kPlaying | flags::kCycleActive), 0);
+    }
+
+    #[test]
+    fn the_last_half_off_the_main_thread_leaks_the_plugin() {
+        let Fixture {
+            plugin,
+            processor,
+            instance,
+            ..
+        } = Fixture::new(&[], &[MAIN_STEREO]);
+        drop(instance);
+        drop(processor);
+        // Processing ends, but nothing is torn down on this test's thread.
+        assert_eq!(plugin.script().calls.last(), Some(&"stop"));
+    }
+}

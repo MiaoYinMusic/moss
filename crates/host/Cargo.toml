@@ -1,0 +1,15 @@
+[package]
+name = "loindaw-host"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "VST3 plugin scanning, lifecycle, state and editor windows."
+
+[dependencies]
+loindaw-engine.workspace = true
+rtrb.workspace = true
+vst3.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+objc2-core-foundation.workspace = true

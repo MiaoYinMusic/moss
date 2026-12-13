@@ -1,0 +1,65 @@
+//! The contract between the engine and whatever hosts a plugin.
+
+/// Longest block ever passed to [`AudioProcessor::process`], in frames.
+pub const MAX_BLOCK: usize = 512;
+
+/// Most events ever passed with one block.
+pub const MAX_EVENTS: usize = 384;
+
+/// A plugin, seen from the audio thread.
+///
+/// The engine upholds this lifecycle, which plugin formats depend on:
+///
+/// 1. The processor is created and activated on the main thread.
+/// 2. It is sent to the audio thread, which is then the only caller of
+///    [`process`](Self::process).
+/// 3. When replaced, it is sent back and dropped on the main thread. It is
+///    never dropped on the audio thread, so `Drop` may deactivate and free.
+pub trait AudioProcessor: Send {
+    /// Processes one block in place.
+    ///
+    /// `left` and `right` have equal lengths, at most [`MAX_BLOCK`] and never
+    /// zero. They hold the track's signal so far: an effect transforms it, an
+    /// instrument overwrites it. `notes` is sorted by offset.
+    ///
+    /// Runs on the audio thread: no allocation, locks, syscalls or logging.
+    fn process(
+        &mut self,
+        transport: &Transport,
+        notes: &[NoteEvent],
+        left: &mut [f32],
+        right: &mut [f32],
+    );
+}
+
+/// Transport state at the first frame of a block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transport {
+    pub playing: bool,
+    pub bpm: f64,
+    /// Quarter notes since the start of the project.
+    pub position_beats: f64,
+    /// Project position in samples at the current tempo.
+    pub position_samples: i64,
+    /// Samples rendered since the stream started. Never jumps or stops.
+    pub continuous_samples: i64,
+    /// Loop start and end in quarter notes, if looping.
+    pub loop_beats: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoteEvent {
+    /// Frame within the block.
+    pub offset: u32,
+    pub key: u8,
+    pub kind: NoteKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoteKind {
+    /// Velocity in `0.0..=1.0`.
+    On {
+        velocity: f32,
+    },
+    Off,
+}
