@@ -465,6 +465,8 @@ impl Engine {
     }
 
     /// Passes the sound by an effect, or silences an instrument. It stays loaded.
+    /// This belongs to the slot, so a processor that is put there later is bypassed
+    /// too.
     pub fn set_bypass(&mut self, track: TrackKey, slot: usize, bypassed: bool) {
         self.know_track(track);
         self.send(Message::Bypass(track, slot, bypassed));
