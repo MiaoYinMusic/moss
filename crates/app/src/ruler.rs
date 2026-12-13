@@ -3,9 +3,9 @@
 use gpui::{Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Point};
 use moss_model::{Ticks, TimeSignature};
 
-use crate::document::Command;
 use crate::grid::{Grid, Snap};
 use crate::timeline::{EditSignature, Gesture, Timeline, passed_threshold};
+use crate::workspace::Command;
 
 /// How close to an end of the cycle range one can grab it.
 const EDGE_WIDTH: f32 = 6.0;
@@ -93,10 +93,10 @@ impl Timeline {
     /// Cycles over the selected clip, or over the nearest whole bars.
     pub fn set_locators(&mut self, rounded: bool, cx: &mut Context<Self>) {
         let bars = self.document.read(cx).project().bars();
-        let Some(clip) = self.selected_clip(cx) else {
+        let Some((mut start, mut end)) = self.selection_range(cx) else {
             return;
         };
-        let (mut start, mut end) = (clip.start, clip.end());
+
         if rounded {
             [start, end] = [start, end].map(|tick| nearest_bar_line(tick as f64, bars));
             if start == end {
@@ -220,7 +220,7 @@ impl Timeline {
 
     pub fn press_signature(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let found = self.signature_under(event.position, cx);
-        self.selected = None;
+        self.select(self.document.read(cx).selection().track, vec![], cx);
         self.selected_signature = found;
         let tick = self.tick_under(event.position);
         if event.click_count == 2 {

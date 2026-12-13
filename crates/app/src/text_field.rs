@@ -6,16 +6,17 @@ use std::{ops::Range, time::Duration};
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Global, KeyBinding, KeyDownEvent,
-    MenuItem, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Render, ShapedLine,
-    SharedString, Task, TextAlign, TextStyle, UTF16Selection, Window, actions, canvas, div, fill,
-    point, prelude::*, px,
+    Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Render, ShapedLine, SharedString, Task,
+    TextAlign, TextStyle, UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*,
+    px,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::commands::{DeleteSelection, Redo, Undo};
+pub use crate::commands::SelectAll;
+use crate::commands::{Copy, Cut, DeleteSelection, Paste, Redo, Undo};
 use crate::{theme, ui};
 
-actions!(text_field, [Cut, Copy, Paste, SelectAll, ConsumeKey]);
+actions!(text_field, [ConsumeKey]);
 
 struct FieldCommands;
 impl Global for FieldCommands {}
@@ -44,24 +45,6 @@ fn install_commands(cx: &mut App) {
         KeyBinding::new("up", ConsumeKey, composing),
         KeyBinding::new("down", ConsumeKey, composing),
     ]);
-
-    // Moss installs the menu bar before constructing its first field.
-    if cx
-        .get_menus()
-        .is_some_and(|menus| menus.iter().any(|menu| menu.name == "Edit"))
-    {
-        let mut menus = crate::commands::app_menus();
-        if let Some(edit) = menus.iter_mut().find(|menu| menu.name == "Edit") {
-            edit.items.extend([
-                MenuItem::separator(),
-                MenuItem::action("Cut", Cut),
-                MenuItem::action("Copy", Copy),
-                MenuItem::action("Paste", Paste),
-                MenuItem::action("Select All", SelectAll),
-            ]);
-            cx.set_menus(menus);
-        }
-    }
 }
 
 #[derive(Clone, Default)]
