@@ -11,7 +11,7 @@ use gpui::{
 };
 use moss_model::{
     ClipId, ClipTarget, Project, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
-    TimeSignature, TrackId, demo,
+    TimeSignature, TrackId, TrackKind, demo,
 };
 use moss_session::{Session, Transport};
 
@@ -1488,10 +1488,43 @@ fn the_key_r_records_on_the_selected_audio_track(cx: &mut TestAppContext) {
     select(&mut r, first);
     assert!(!r.state(second).armed);
 
-    // What the user has armed stays armed.
-    r.document.update(r.cx, |w, cx| w.toggle_arm(second, cx));
+    // What the user has armed stays armed, also after the key has done it.
+    select(&mut r, second);
+    r.press("r", false);
+    r.press("cmd-.", false);
+    for armed in [false, true] {
+        r.document.update(r.cx, |w, cx| w.toggle_arm(second, cx));
+        assert_eq!(r.state(second).armed, armed);
+    }
     select(&mut r, first);
     assert!(r.state(second).armed);
+}
+
+#[gpui::test]
+fn only_regions_that_share_their_notes_are_aliases(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    for kind in [TrackKind::Instrument, TrackKind::Audio] {
+        let clip = r.project(|p| {
+            let clip = p.clips().find(|c| c.kind == kind).unwrap();
+            (clip.id, clip.track)
+        });
+        let target = ClipTarget {
+            clip: clip.0,
+            track: clip.1,
+            start: r.project(|p| p.end()),
+        };
+        let is_alias = |r: &mut Rig, id| r.document.read_with(r.cx, |w, _| w.is_alias(id));
+        for alias in [false, true] {
+            let edit = |w: &mut Workspace, cx: &mut gpui::Context<Workspace>| {
+                w.edit(cx, |e| e.copy_clips(&[target], alias)).unwrap()[0]
+            };
+            let copy = r.document.update(r.cx, edit);
+            r.tick();
+            let expected = alias && kind == TrackKind::Instrument;
+            assert_eq!(is_alias(&mut r, copy), expected);
+            assert_eq!(is_alias(&mut r, clip.0), expected);
+        }
+    }
 }
 
 #[gpui::test]
