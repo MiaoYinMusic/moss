@@ -12,7 +12,7 @@ use super::offline::{Ensemble, Problem};
 use super::render::silence_nonsense;
 use super::task::Task;
 use crate::plan::{Need, Planner, RegionSound, region_sound};
-use crate::state::Core;
+use crate::state::{Core, Mix};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
 /// How long it waits for plugins that are still loading, such as right after
@@ -98,13 +98,18 @@ impl Bouncing {
 
     fn go_on(&mut self, core: &Core, sounds: &Sounds) -> Result<Option<f32>, SessionError> {
         let (start, end) = self.bounce.range;
+        // The old take is silent only for the person who sings the new one.
+        let mix = Mix {
+            recorded: None,
+            ..core.mix.clone()
+        };
         self.step = match &mut self.step {
             Step::Settling => {
                 if !sounds.slots.is_settled() && self.since.elapsed() < PATIENCE {
                     return Ok(None);
                 }
                 let mut planner = Planner::default();
-                planner.plan(core.editor.project(), sounds, &core.mix, None, false);
+                planner.plan(core.editor.project(), sounds, &mix, None, false);
                 let mut needs = planner.needs(start);
                 needs.retain(|need| need.start < end && need.end > start);
                 Step::Reading(needs)
@@ -114,7 +119,7 @@ impl Bouncing {
                     return Ok(None);
                 }
                 let project = core.editor.project();
-                let plan = Planner::default().plan(project, sounds, &core.mix, None, false);
+                let plan = Planner::default().plan(project, sounds, &mix, None, false);
                 self.remarks = remarks(core, sounds, (start, end));
                 if end >= project.end() {
                     // A live plug-in dies away after the range. A file stops with it, so

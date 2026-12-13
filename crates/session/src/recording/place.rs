@@ -80,7 +80,7 @@ impl Facts {
                 }
             }
             guide = *segment;
-            let start = match found.is_empty() {
+            let start = match found.is_empty() && pass == 0 {
                 true => (self.from as f64).max(segment.tick),
                 false => segment.tick,
             };
@@ -100,25 +100,54 @@ impl Facts {
         found
     }
 
+    /// Whether what was heard at this position, in this pass, belongs to the
+    /// recording and not to the count-in.
+    pub fn has_begun(&self, (tick, pass): (f64, u32)) -> bool {
+        pass > self.first_pass || (pass == self.first_pass && tick > self.from as f64)
+    }
+
     /// The segment in which the recording begins. In front of it can be what was
     /// heard before the engine began to count in, and dropouts during the count-in.
     fn first_segment(&self) -> Option<usize> {
         let is_first = |s: &Segment| s.pass == self.first_pass && s.ticks_per_frame > 0.0;
         // It may begin a frame late.
         let is_before = |s: &Segment| s.tick <= self.from as f64 + s.ticks_per_frame;
-        // The first buffer may come after the music has begun, or even after the
-        // cycle has jumped.
-        let soon = (self.from + TICKS_PER_QUARTER) as f64;
-        let is_late = |s: &Segment| match s.pass.checked_sub(self.first_pass) {
-            Some(0) => s.ticks_per_frame > 0.0 && s.tick < soon,
-            Some(1) => s.ticks_per_frame > 0.0,
-            _ => false,
+        let mut segments = self.segments.iter();
+        let last = segments.rposition(|s| is_first(s) && is_before(s));
+        last.or_else(|| self.late_segment())
+    }
+
+    /// The first buffer may come long after the music has begun, for example from a
+    /// microphone that has to be woken up, or even after the cycle has jumped. What
+    /// was heard before the recording is later in the song, or in a later pass.
+    fn late_segment(&self) -> Option<usize> {
+        let segments = self.segments.iter().enumerate();
+        segments
+            .filter(|(_, s)| s.ticks_per_frame > 0.0 && s.pass >= self.first_pass)
+            .min_by(|(_, a), (_, b)| a.pass.cmp(&b.pass).then(a.tick.total_cmp(&b.tick)))
+            .map(|(i, _)| i)
+    }
+
+    /// The same for a file of which nobody knows what was heard meanwhile, because
+    /// nothing was playing. It begins where the recording should have begun. `None`
+    /// if it is so short that somebody has only changed their mind.
+    pub fn without_place(&self, frames: u64) -> Option<Self> {
+        let has_moved = self.segments.iter().any(|s| s.ticks_per_frame > 0.0);
+        if has_moved || (frames as f64) < self.rate {
+            return None;
+        }
+        let beginning = Segment {
+            frame: 0,
+            tick: self.from as f64,
+            ticks_per_frame: 1.0 / self.bpm.samples_per_tick(self.rate),
+            pass: self.first_pass,
         };
-        (self
-            .segments
-            .iter()
-            .rposition(|s| is_first(s) && is_before(s)))
-        .or_else(|| self.segments.iter().position(is_late))
+        Some(Self {
+            segments: vec![beginning],
+            cycle: None,
+            until: None,
+            ..self.clone()
+        })
     }
 
     /// The whole tick. The cycle jumps between two frames, so its edges are only
@@ -337,6 +366,40 @@ mod tests {
             let facts = facts(&[old, silence(900, bar), segment(1_000, bar, 0)]);
             assert_eq!(places(&facts, 2 * BAR_FRAMES)[0].2, 97_000);
         }
+    }
+
+    #[test]
+    fn a_microphone_that_comes_late_loses_only_what_it_has_missed() {
+        let bar = BAR as f64;
+        for (tick, start) in [(2.6, 13), (9.0, 45)] {
+            let facts = facts(&[segment(0, tick * bar, 0)]);
+            let found = places(&facts, BAR_FRAMES);
+            assert_eq!(found, [(start * BAR / 5, (start + 5) * BAR / 5, 0, 0)]);
+        }
+        // What was heard before the recording, later in the song.
+        let old = segment(0, 20.0 * bar, 0);
+        let late = facts(&[old, silence(900, bar), segment(1_000, 3.0 * bar, 0)]);
+        let found = places(&late, 1_000 + BAR_FRAMES);
+        assert_eq!(found, [(3 * BAR, 4 * BAR, 1_000, 0)]);
+        // Not before the third pass, in the middle of the cycle.
+        let mut late = facts(&[segment(0, 1.5 * bar, 2), segment(BAR_FRAMES / 2, bar, 3)]);
+        late.cycle = Some((BAR, 2 * BAR));
+        let found = places(&late, BAR_FRAMES * 3 / 2);
+        let first = (3 * BAR / 2, 2 * BAR, 0, 2);
+        assert_eq!(found, [first, (BAR, 2 * BAR, BAR_FRAMES / 2, 3)]);
+    }
+
+    #[test]
+    fn a_file_of_a_song_that_stood_still_begins_where_it_should_have() {
+        let facts = facts(&[silence(0, 0.0)]);
+        assert_eq!(places(&facts, BAR_FRAMES), []);
+        assert_eq!(facts.without_place(BAR_FRAMES / 4), None);
+        let placed = facts.without_place(BAR_FRAMES).unwrap();
+        assert_eq!(places(&placed, BAR_FRAMES), [(2 * BAR, 3 * BAR, 0, 0)]);
+        // This one was only the count-in.
+        let mut counted = facts.clone();
+        counted.segments.push(segment(1_000, 0.0, 0));
+        assert_eq!(counted.without_place(BAR_FRAMES), None);
     }
 
     #[test]

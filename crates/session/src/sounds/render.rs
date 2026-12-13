@@ -34,14 +34,22 @@ pub(super) struct Renders {
     /// When tracks were changed.
     touched: BTreeMap<TrackId, Instant>,
     current: Option<Render>,
-    /// Tracks that the user wants to have rendered, and whether that has failed.
-    asked: BTreeMap<TrackId, bool>,
+    /// Tracks that the user wants to have rendered.
+    asked: BTreeMap<TrackId, Asked>,
     /// How often these recipes did not work out.
     failures: HashMap<RecipeHash, u32>,
     /// Settings of others that are needed and not here yet.
     missing: BTreeMap<FileHash, RecipeHash>,
     is_shared: bool,
     online: BTreeSet<PersonId>,
+}
+
+/// How far a wish of the user is.
+#[derive(Default)]
+struct Asked {
+    has_failed: bool,
+    /// What has got a new file since.
+    done: BTreeSet<RecipeHash>,
 }
 
 #[derive(Clone)]
@@ -139,38 +147,62 @@ impl Renders {
     /// Finds out what there is to do. Reads all notes.
     fn look(&mut self, core: &Core) {
         let project = core.editor.project();
-        let can_run = |device: &Device| {
-            let Device::Vst3(plugin) = device;
-            core.plugins.is_installed(plugin)
-        };
-        let is_online = |person| self.online.contains(&person);
-        let jobs = project.render_jobs(core.editor.me(), can_run, is_online);
         let mut regions: BTreeMap<_, (&str, BTreeSet<_>)> = BTreeMap::new();
         for clip in project.clips() {
             let found = regions.entry((clip.source, clip.sound_from));
             let (_, tracks) = found.or_insert_with(|| (&clip.name, [clip.sound_from].into()));
             tracks.insert(clip.track);
         }
-        let waiting = jobs.into_iter().filter_map(|job| {
-            let (name, tracks) = regions.remove(&(job.source, job.sound_from))?;
-            let name = match name {
-                "" => &project.track(job.sound_from)?.name,
-                name => name,
+        let mut queue: Vec<Waiting> = Vec::new();
+        for job in self.jobs_to_do(core) {
+            let Some((name, tracks)) = regions.get(&(job.source, job.sound_from)) else {
+                continue;
             };
-            Some(Waiting {
-                name: name.to_owned(),
-                tracks,
+            let current = self.current.iter_mut().map(|render| &mut render.work);
+            let mut known = current.chain(&mut queue);
+            if let Some(same) = known.find(|work| work.job.recipe == job.recipe) {
+                // Copies sound the same.
+                same.tracks.extend(tracks);
+                continue;
+            }
+            let track = || project.track(job.sound_from).map(|track| &*track.name);
+            let name = Some(*name).filter(|name| !name.is_empty()).or_else(track);
+            queue.push(Waiting {
+                name: name.unwrap_or_default().to_owned(),
+                tracks: tracks.clone(),
                 job,
-            })
-        });
+            });
+        }
         let has_failed = |work: &Waiting| self.failures.get(&work.job.recipe.full) >= Some(&2);
-        let is_needed = |work: &Waiting| self.is_shared || self.is_asked(work);
-        (self.queue) = waiting.filter(|w| is_needed(w) && !has_failed(w)).collect();
+        queue.retain(|work| (self.is_shared || self.is_asked(work)) && !has_failed(work));
+        self.queue = queue;
         // Nobody has to send what is not needed any more.
         let recipes: BTreeSet<_> = (self.queue.iter())
             .map(|work| work.job.recipe.full)
             .collect();
         self.missing.retain(|_, recipe| recipes.contains(recipe));
+    }
+
+    /// What the user has asked for, what the others need of mine, and what they need of
+    /// those who are not there.
+    fn jobs_to_do(&self, core: &Core) -> Vec<RenderJob> {
+        let (project, me) = (core.editor.project(), core.editor.me());
+        let is_installed = |device: &Device| {
+            let Device::Vst3(plugin) = device;
+            core.plugins.is_installed(plugin)
+        };
+        let has_same_version = |device: &Device| {
+            let Device::Vst3(plugin) = device;
+            core.plugins.has_same_version(plugin)
+        };
+        let is_online = |person| self.online.contains(&person);
+        let asked = self.asked.iter();
+        let mut jobs: Vec<_> = asked.flat_map(|(id, it)| again(project, *id, it)).collect();
+        // My own plug-ins have been updated, and I know it. The sound of somebody else
+        // must not change because they are away.
+        jobs.extend(project.render_jobs(me, is_installed, |_| true));
+        jobs.extend(project.render_jobs(me, has_same_version, is_online));
+        jobs
     }
 
     fn is_asked(&self, work: &Waiting) -> bool {
@@ -241,9 +273,22 @@ impl Renders {
             frames: written.frames,
             length: job.length,
         };
-        // If the notes were deleted at this moment, it fails, and nobody needs it.
-        if let Err(error @ EditError::Disk(_)) = core.editor.publish_version(version) {
-            core.notice(SessionError::from(error).to_string());
+        let recipe = version.recipe.full;
+        match core.editor.publish_version(version) {
+            Ok(_) => (self.asked.values_mut()).for_each(|asked| _ = asked.done.insert(recipe)),
+            Err(error @ EditError::Disk(_)) => {
+                core.notice(SessionError::from(error).to_string());
+                self.give_up(&render.work.tracks);
+            }
+            // The notes were deleted at this moment, and nobody needs it.
+            Err(_) => {}
+        }
+    }
+
+    /// What the user has asked for does not come.
+    fn give_up(&mut self, tracks: &BTreeSet<TrackId>) {
+        for (track, asked) in &mut self.asked {
+            asked.has_failed |= tracks.contains(track);
         }
     }
 
@@ -255,9 +300,7 @@ impl Renders {
             self.queue.push(work);
             return;
         }
-        for (track, has_failed) in &mut self.asked {
-            *has_failed |= work.tracks.contains(track);
-        }
+        self.give_up(&work.tracks);
         let name = &work.name;
         core.notice(format!(
             "“{name}” could not be rendered, so others do not hear its newest sound. {why} \
@@ -276,15 +319,20 @@ impl Renders {
         let is_done = |track: &TrackId| !open.contains(track);
         let done: Vec<_> = self.asked.keys().copied().filter(is_done).collect();
         for track in done {
-            let has_failed = self.asked.remove(&track) == Some(true);
+            let asked = self.asked.remove(&track).unwrap_or_default();
             let name = core.editor.project().track(track).map(|t| t.name.clone());
-            if let Some(name) = name.filter(|_| !has_failed) {
-                core.notice(format!("“{name}” is rendered."));
-            }
+            let Some(name) = name.filter(|_| !asked.has_failed) else {
+                continue;
+            };
+            core.notice(match asked.done.is_empty() {
+                true => format!("There are no regions on “{name}” that can be rendered."),
+                false => format!("“{name}” is rendered."),
+            });
         }
     }
 
-    /// Renders a track now, also if nobody else needs it.
+    /// Renders a track now, also if nobody else needs it, or if there is a file
+    /// already: some plugins sound different each time.
     pub fn ask(&mut self, core: &Core, track: TrackId) -> Result<(), SessionError> {
         let project = core.editor.project();
         let Some(found) = project.track(track) else {
@@ -309,7 +357,7 @@ impl Renders {
             let is_away = slot.owner.is_none_or(|owner| !self.online.contains(&owner));
             let Device::Vst3(plugin) = &slot.device;
             // Somebody who is not there leaves it to whoever has the same plug-in.
-            let can_stand_in = is_away && core.plugins.is_installed(plugin);
+            let can_stand_in = is_away && core.plugins.has_same_version(plugin);
             if let Some(why) = why
                 && !(matches!(why, WhyNot::SomebodyElses { .. }) && can_stand_in)
             {
@@ -318,7 +366,7 @@ impl Renders {
         }
         self.failures.clear();
         self.missing.clear();
-        self.asked.insert(track, false);
+        self.asked.insert(track, Asked::default());
         self.look_at = Some(Instant::now());
         Ok(())
     }
@@ -423,6 +471,32 @@ impl Render {
         };
         Ok(None)
     }
+}
+
+/// The regions that a track plays, whether they have a file or not, without those that
+/// have got a new one since the user has asked.
+fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
+    let slots: Vec<_> = (project.first_segment(track).iter())
+        .map(|slot| slot.id)
+        .collect();
+    let mut sources = BTreeSet::new();
+    let clips = project.clips().filter(|clip| {
+        clip.kind == TrackKind::Instrument
+            && clip.sound_from == track
+            && clip.pinned.is_none()
+            && sources.insert(clip.source)
+    });
+    let jobs = clips.filter_map(|clip| {
+        let recipe = project.recipe(clip.source, track)?;
+        (!asked.done.contains(&recipe.full)).then(|| RenderJob {
+            source: clip.source,
+            sound_from: track,
+            slots: slots.clone(),
+            recipe,
+            length: project.source(clip.source).map_or(1, |source| source.end),
+        })
+    });
+    jobs.collect()
 }
 
 fn failed(error: SessionError) -> Problem {

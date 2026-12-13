@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use moss_engine::{NoteKind, Plan, PlanClip, PlanControl, PlanNote, PlanTrack};
 use moss_model::{
-    Bars, Bpm, Clip, ControlKind, Dirty, FileHash, Fit, MIN_VOLUME_DB, Performance, Project, Ticks,
-    TrackId, TrackKind, VersionId,
+    Bars, Bpm, Clip, ControlKind, Dirty, FileHash, Fit, MIN_VOLUME_DB, Performance, Project,
+    SourceId, SourceKind, Ticks, TrackId, TrackKind, Version, VersionId,
 };
 
 use crate::SAMPLE_RATE;
@@ -28,6 +28,9 @@ pub(crate) trait Material {
     fn plays_live(&self, track: TrackId) -> bool;
 
     fn file_state(&self, file: FileHash) -> FileState;
+
+    /// Whether the file is on this computer, though perhaps not in memory.
+    fn is_here(&self, file: FileHash) -> bool;
 }
 
 #[derive(Clone)]
@@ -66,7 +69,8 @@ pub enum RegionSound {
     Pinned,
     /// An older version plays until the new one is there, or one in another tempo.
     Older,
-    /// The right file is on its way; nothing is heard until then.
+    /// The right file is on its way, and there is no older one on this computer.
+    /// Nothing is heard until then.
     Loading,
     /// Nobody has made a file of it yet, and its instrument does not run here.
     NoSound,
@@ -185,10 +189,10 @@ impl Mix {
         let Some(track) = project.track(id) else {
             return (MIN_VOLUME_DB, 0.0, true);
         };
-        let (volume, pan) = self.dragged.get(&id).copied().unwrap_or_default();
+        let dragged = self.dragged.get(&id).copied().unwrap_or_default();
         (
-            volume.unwrap_or(track.volume_db),
-            pan.unwrap_or(track.pan),
+            dragged.volume_db.unwrap_or(track.volume_db),
+            dragged.pan.unwrap_or(track.pan),
             track.muted || self.is_silenced_by_solo(id) || self.recorded == Some(id),
         )
     }
@@ -268,10 +272,20 @@ impl Planned {
         };
         let from_files =
             (project.clips_on(track)).filter(|clip| !clip.muted && !(is_live && plays_here(clip)));
-        let mut windows: Vec<_> = (from_files)
-            .flat_map(|clip| FileWindow::of(project, clip))
-            .collect();
+        let (mut windows, mut needs) = (Vec::new(), Vec::new());
+        for clip in from_files {
+            let Some((right, _)) = project.version_for(clip) else {
+                continue;
+            };
+            let right_ones = FileWindow::of(project, clip, right);
+            needs.extend(right_ones.iter().map(|window| window.need));
+            windows.extend(match stand_in(project, material, clip, right) {
+                Some(older) => FileWindow::of(project, clip, older),
+                None => right_ones,
+            });
+        }
         merge(&mut windows);
+        needs.extend(windows.iter().map(|window| window.need));
         let clips = windows.iter().filter_map(|window| window.clip(material));
         let mut clips: Vec<_> = clips.collect();
         clips.sort_by_key(|clip| clip.start);
@@ -279,7 +293,7 @@ impl Planned {
             notes: plan_notes(&performance),
             controls: plan_controls(&performance),
             clips: clips.into(),
-            needs: windows.iter().map(|window| window.need).collect(),
+            needs,
             borrowed: project.borrowed_instruments(track),
             plays_files_of_notes: project.clips_on(track).any(|c| !is_live || !plays_here(c)),
         }
@@ -289,6 +303,45 @@ impl Planned {
 /// Whether the live instrument of the track it lies on plays it.
 fn plays_here(clip: &Clip) -> bool {
     clip.sound_from == clip.track && clip.pinned.is_none()
+}
+
+/// What is heard until the samples of the `right` version are here: the newest other
+/// one that is. Without it, each edit of somebody else would silence the region until
+/// the new file is here. `None` if the right one is here, or no other.
+fn stand_in<'a>(
+    project: &'a Project,
+    material: &impl Material,
+    clip: &Clip,
+    right: &Version,
+) -> Option<&'a Version> {
+    let is_loaded = |version: &Version| {
+        let speed = speed_of(project, version);
+        material.samples(version.file, speed).is_some()
+    };
+    if is_loaded(right) {
+        return None;
+    }
+    let original = |source: &SourceId| match project.source(*source)?.kind {
+        SourceKind::Midi { copied_from, .. } => copied_from,
+        _ => None,
+    };
+    let others = || {
+        // Each source, and the one that it was copied from, as `version_for` does it.
+        let sources = std::iter::successors(Some(clip.source), original).take(20);
+        let versions = sources.flat_map(|source| project.versions_of(source).rev());
+        versions.filter(|version| version.file != right.file)
+    };
+    others().find(|version| is_loaded(version)).or_else(|| {
+        // Right after opening nothing is loaded yet. If the right one only has to be
+        // read from the disk, that takes no longer than reading another one.
+        let is_coming = material.is_here(right.file);
+        others().find(|version| !is_coming && material.is_here(version.file))
+    })
+}
+
+/// How much faster than its file a version plays.
+fn speed_of(project: &Project, version: &Version) -> f64 {
+    project.bpm().get() / version.bpm.get()
 }
 
 /// A part of the file that stands for some notes, on the timeline.
@@ -308,14 +361,11 @@ struct FileWindow {
 }
 
 impl FileWindow {
-    fn of(project: &Project, clip: &Clip) -> Vec<Self> {
-        let Some((version, _)) = project.version_for(clip) else {
-            return Vec::new();
-        };
+    fn of(project: &Project, clip: &Clip, version: &Version) -> Vec<Self> {
         // Of the file. `samples_per_tick` counts at the rate of the model, as the
         // frames of a version do.
         let per_tick = version.bpm.samples_per_tick(moss_model::SAMPLE_RATE);
-        let speed = project.bpm().get() / version.bpm.get();
+        let speed = speed_of(project, version);
         let length = version.frames as f64 - version.beat_zero as f64;
         let window = |(start, end): (Ticks, Ticks)| {
             let zero = start - clip.source_start;
@@ -390,8 +440,12 @@ pub(crate) fn region_sound(
     }
     match project.version_for(clip) {
         None => RegionSound::NoSound,
-        Some((version, _)) if material.file_state(version.file) != FileState::Ready => {
-            RegionSound::Loading
+        Some((right, _)) if material.file_state(right.file) != FileState::Ready => {
+            let older = stand_in(project, material, clip, right);
+            match older.map(|version| material.file_state(version.file)) {
+                Some(FileState::Ready) => RegionSound::Older,
+                _ => RegionSound::Loading,
+            }
         }
         Some((_, Fit::Exact)) => RegionSound::UpToDate,
         Some((_, Fit::Pinned)) => RegionSound::Pinned,

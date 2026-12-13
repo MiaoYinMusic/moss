@@ -272,6 +272,7 @@ fn plugin(id: u8, name: &str, is_instrument: bool) -> Plugin {
 #[derive(Default)]
 pub struct FakePlugins {
     removed: RefCell<BTreeSet<[u8; 16]>>,
+    updated: RefCell<BTreeSet<[u8; 16]>>,
     started: RefCell<Vec<Weak<FakePlugin>>>,
     /// How many have been started, also offline ones.
     pub loads: Cell<usize>,
@@ -282,6 +283,12 @@ pub struct FakePlugins {
 impl FakePlugins {
     pub fn uninstall(&self, plugin: &Plugin) {
         self.removed.borrow_mut().insert(plugin.class_id);
+    }
+
+    /// Installs another version than the projects name.
+    #[allow(dead_code)]
+    pub fn update(&self, plugin: &Plugin) {
+        self.updated.borrow_mut().insert(plugin.class_id);
     }
 
     /// Those in slots that are still there, also crashed ones. Not those that
@@ -298,6 +305,10 @@ impl FakePlugins {
 impl PluginHost for FakePlugins {
     fn is_installed(&self, plugin: &Plugin) -> bool {
         !self.removed.borrow().contains(&plugin.class_id)
+    }
+
+    fn has_same_version(&self, plugin: &Plugin) -> bool {
+        self.is_installed(plugin) && !self.updated.borrow().contains(&plugin.class_id)
     }
 
     fn load(

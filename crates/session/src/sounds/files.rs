@@ -27,6 +27,9 @@ const MOST_UNUSED_BYTES: usize = 500_000_000;
 #[derive(Default)]
 pub(super) struct Files {
     files: BTreeMap<FileHash, File>,
+    /// What was in the store when the project was opened, and has arrived since. To
+    /// ask the store about one file takes as long as reading its whole folder.
+    here: BTreeSet<FileHash>,
     /// What the plan wants, the next to be heard first.
     wanted: Vec<FileHash>,
     /// Counts the changes of `wanted`.
@@ -51,6 +54,12 @@ enum Content {
 }
 
 impl Files {
+    /// Remembers what the store has.
+    pub fn look_into(&mut self, store: &Store) {
+        let files = store.list().unwrap_or_default();
+        self.here = files.into_iter().map(file_hash).collect();
+    }
+
     /// Loads what is wanted. Returns what is there now.
     pub fn tick(
         &mut self,
@@ -67,6 +76,7 @@ impl Files {
             self.generation += 1;
             self.forget_unwanted();
         }
+        self.here.extend(arrived);
         self.look_for(arrived.iter().copied());
         self.search(&core.store);
         let come = self.collect(core);
@@ -75,7 +85,8 @@ impl Files {
     }
 
     /// What is being read is in another folder now.
-    pub fn store_changed(&mut self) {
+    pub fn store_changed(&mut self, store: &Store) {
+        self.look_into(store);
         self.search = None;
         (self.files).retain(|_, file| !matches!(file.content, Content::Loading(..)));
     }
@@ -219,6 +230,11 @@ impl Files {
             found.is_some_and(|file| matches!(file.content, Content::Missing))
         };
         self.wanted.iter().filter(is_missing).copied()
+    }
+
+    /// Whether it is on this computer.
+    pub fn is_here(&self, hash: FileHash) -> bool {
+        self.here.contains(&hash)
     }
 
     /// Whether loading would not change anything about this file.

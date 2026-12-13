@@ -34,7 +34,7 @@ use moss_sync::{Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
 pub use api::{FollowState, PersonState, SharingState, SharingStatus};
 
-use crate::state::Core;
+use crate::state::{Core, media_hash};
 use crate::{FileState, Job, SessionError, Setup};
 use files::Files;
 use host::Host;
@@ -406,6 +406,18 @@ impl Sharing {
 
     pub fn state(&self) -> &SharingState {
         &self.state
+    }
+
+    /// Files that the project needs and the store does not have, if there is somebody
+    /// who can send them.
+    pub fn count_missing(&self, core: &Core) -> usize {
+        if !self.is_shared() {
+            return 0;
+        }
+        let here: BTreeSet<_> = core.store.list().unwrap_or_default().into_iter().collect();
+        let needed = files::files_of(core.editor.project());
+        let is_missing = |file: &&FileHash| !here.contains(&media_hash(**file));
+        needed.iter().filter(is_missing).count()
     }
 
     pub fn is_shared(&self) -> bool {

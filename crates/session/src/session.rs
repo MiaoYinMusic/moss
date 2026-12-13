@@ -16,7 +16,7 @@ use crate::plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
 use crate::sharing::Sharing;
 use crate::sounds::{News, Sounds, Surroundings};
-use crate::state::{Changed, Core, Mix, Output, Preferences, Setup, TrackState, key_of};
+use crate::state::{Changed, Core, Dragged, Mix, Output, Preferences, Setup, TrackState, key_of};
 use crate::{SAMPLE_RATE, SessionError, Transport};
 
 /// An open project with everything that makes it sound. See the
@@ -127,15 +127,45 @@ impl Session {
             is_closed: false,
         };
         session.recording.open(&mut session.core);
+        session.sounds.open(&mut session.core);
         session.sharing.open(&mut session.core);
         Ok(session)
     }
 
     /// Writes a copy with all files and the history, and goes on with that. The
     /// copy is not shared. Blocks while it copies.
+    ///
+    /// Refuses while files of the others are on their way, because they would never
+    /// come into the copy: see [`files_on_their_way`](Self::files_on_their_way).
     pub fn save_as(&mut self, path: &Path) -> Result<(), SessionError> {
+        let waits_for = match self.files_on_their_way() {
+            0 => return self.save_as_it_is(path),
+            1 => "One file of this project has".to_owned(),
+            count => format!("{count} files of this project have"),
+        };
+        Err(SessionError::Say(format!(
+            "{waits_for} not arrived from the others yet, and would be missing in the copy. \
+             Wait until everything is here, and save the copy then."
+        )))
+    }
+
+    /// How many recordings, renders and settings of a shared project are not on this
+    /// computer yet. Reads the folder: do not ask in every frame.
+    pub fn files_on_their_way(&self) -> usize {
+        self.sharing.count_missing(&self.core)
+    }
+
+    /// Like [`save_as`](Self::save_as), also if files have not arrived: their
+    /// regions stay silent in the copy. For somebody who does not want to wait, or if
+    /// nobody is there who has them.
+    pub fn save_as_it_is(&mut self, path: &Path) -> Result<(), SessionError> {
         if self.core.transport.recording || self.recording.is_finishing() {
             return Err(SessionError::say("Stop recording first."));
+        }
+        if self.recording.is_recovering() {
+            return Err(SessionError::say(
+                "A recording is being recovered. Try again in a moment.",
+            ));
         }
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
@@ -149,6 +179,7 @@ impl Session {
             remove_temporary(&temporary);
         }
         self.core.store = store;
+        self.recording.project_moved(&self.core);
         self.sounds.store_changed(&self.core);
         self.sharing.leave_room(&mut self.core);
         self.sharing.close();
@@ -164,7 +195,8 @@ impl Session {
     }
 
     /// Ends a recording and keeps it, stops the sound, closes the plugins. Can take
-    /// a second or two.
+    /// a second or two. Files that are still being imported go on with that when the
+    /// project is opened again.
     pub fn close(mut self) -> Result<(), SessionError> {
         self.shut_down()
     }
@@ -175,7 +207,8 @@ impl Session {
         }
         self.recording.close(&mut self.core);
         self.core.engine.stop();
-        self.sounds.close(&mut self.core);
+        let mut lost = self.recording.lost();
+        lost.extend(self.sounds.close(&mut self.core));
         let changes = self.core.editor.take_outgoing();
         self.sharing.send(&mut self.core, changes, &[]);
         self.sharing.close();
@@ -186,7 +219,13 @@ impl Session {
             let flushed = folder.flush();
             flushed.map_err(|error| SessionError::Io("The project could not be saved", error))?;
         }
-        Ok(())
+        match lost.is_empty() {
+            true => Ok(()),
+            false => Err(SessionError::Say(format!(
+                "This could not be saved, because the disk refuses it: {}.",
+                lost.join(", ")
+            ))),
+        }
     }
 
     /// The folder of the project. `None` if it is not on disk.
@@ -234,14 +273,20 @@ impl Session {
     /// Returns what was undone. A recording that still runs, or whose file is not
     /// complete, is what goes first.
     pub fn undo(&mut self, scope: UndoScope) -> Result<String, EditError> {
-        if self.core.transport.recording || self.recording.is_finishing() {
+        if self.core.transport.recording {
             self.cancel_recording();
+            return Ok("Record".into());
+        }
+        if self.recording.undo(&mut self.core) {
             return Ok("Record".into());
         }
         self.core.editor.undo(scope)
     }
 
     pub fn redo(&mut self, scope: UndoScope) -> Result<String, EditError> {
+        if self.recording.redo(&mut self.core) {
+            return Ok("Record".into());
+        }
         self.core.editor.redo(scope)
     }
 
@@ -292,11 +337,22 @@ impl Session {
     }
 
     /// While a fader is dragged: is heard, but is in no project. Then write the
-    /// value with [`edit`](Self::edit), or give `None` twice to cancel.
+    /// value with [`edit`](Self::edit), and give `None` twice. Without the edit, that
+    /// cancels the drag.
     pub fn drag_fader(&mut self, track: TrackId, volume_db: Option<f64>, pan: Option<f64>) {
-        match (volume_db, pan) {
-            (None, None) => drop(self.core.mix.dragged.remove(&track)),
-            value => drop(self.core.mix.dragged.insert(track, value)),
+        let found = self.core.editor.project().track(track);
+        let now = found.map_or((0.0, 0.0), |track| (track.volume_db, track.pan));
+        let dragged = &mut self.core.mix.dragged;
+        if (volume_db, pan) == (None, None) {
+            dragged.remove(&track);
+        } else {
+            let before = dragged.get(&track).map_or(now, |dragged| dragged.before);
+            let new = Dragged {
+                volume_db,
+                pan,
+                before,
+            };
+            dragged.insert(track, new);
         }
         self.core.mix.is_new = true;
     }
@@ -382,6 +438,8 @@ impl Session {
         let core = &mut self.core;
         let problem = core.engine.problem().map(str::to_owned);
 
+        // Somebody else may stop the room.
+        self.recording.hear(core);
         self.sharing.receive(core);
         let arrived = self.sharing.take_arrived();
         self.recording.tick(core);
@@ -479,10 +537,16 @@ impl Core {
     fn tidy_up(&mut self, dirty: &Dirty) -> bool {
         let project = self.editor.project();
         let mix = &mut self.mix;
-        for track in &dirty.tracks {
-            mix.dragged.remove(track);
-            mix.is_new = true;
-        }
+        mix.is_new |= !dirty.tracks.is_empty();
+        mix.dragged.retain(|id, dragged| {
+            // Other changes, such as a new region, do not move the fader.
+            project.track(*id).is_some_and(|track| {
+                let (volume_db, pan) = dragged.before;
+                dragged.volume_db.take_if(|_| track.volume_db != volume_db);
+                dragged.pan.take_if(|_| track.pan != pan);
+                (dragged.volume_db, dragged.pan) != (None, None)
+            })
+        });
         let is_there = |track: &TrackId| project.track(*track).is_some();
         let soloed: BTreeSet<_> = mix.soloed.iter().copied().filter(is_there).collect();
         let armed = mix.armed.filter(|track| {

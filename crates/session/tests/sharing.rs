@@ -635,6 +635,57 @@ fn a_file_without_its_sender_comes_later() {
 }
 
 #[test]
+fn a_copy_waits_for_files_that_are_on_their_way() {
+    let (mut a, mut b) = together();
+    assert_eq!(b.files_on_their_way(), 0);
+    let file = record(&mut a, 6, 1_000_000);
+    until([&mut a, &mut b], "Ben has the region", |[_, b]| {
+        b.project().clips().len() == 1
+    });
+    assert_eq!(path_of(&b, file), None);
+    assert_eq!(b.files_on_their_way(), 1);
+    let folder = TempFolder::new("copy");
+    let copy = folder.path().join("Copy.moss");
+    let error = b.save_as(&copy).unwrap_err().to_string();
+    assert!(error.contains("not arrived"), "{error}");
+    assert!(is_connected(&b) && !copy.exists(), "nothing has happened");
+
+    until([&mut a, &mut b], "Ben has the file", |[_, b]| {
+        b.files_on_their_way() == 0
+    });
+    b.save_as(&copy).unwrap();
+    let store = Store::open(copy.join("files")).unwrap();
+    assert!(store.contains(&moss_media::Hash(file.0)));
+}
+
+#[test]
+fn a_copy_does_not_wait_forever() {
+    let (mut a, mut b) = together();
+    // Who has this one is gone.
+    let recording = NewRecording {
+        file: FileHash([7; 32]),
+        frames: 1_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    a.edit(|editor| {
+        let track = editor.add_track(TrackKind::Audio, "Voice", None)?;
+        editor.add_recording(track, recording, 0, 0, "Take")
+    })
+    .unwrap();
+    agree(&mut a, &mut b);
+    let folder = TempFolder::new("copy");
+    let copy = folder.path().join("Copy.moss");
+    assert!(b.save_as(&copy).is_err());
+    b.save_as_it_is(&copy).unwrap();
+    assert_eq!(b.path(), Some(copy));
+    assert_eq!(b.sharing().status, SharingStatus::NotShared);
+    // Nobody can be asked for it any more.
+    assert_eq!(b.files_on_their_way(), 0);
+}
+
+#[test]
 fn a_download_survives_the_end_of_the_server() {
     let (mut a, mut b) = together();
     // 24 MB.

@@ -1,12 +1,12 @@
 //! Copies audio files into the project.
 
 use std::collections::VecDeque;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use moss_media::{Format, Sound, Store, write_wav};
-use moss_model::{FileHash, NewRecording, TrackKind};
+use moss_model::{FileHash, NewRecording, TrackId, TrackKind};
 
 use super::api::Import;
 use super::task::{Signals, Task};
@@ -28,6 +28,45 @@ struct Imported {
 }
 
 impl Imports {
+    /// Goes on with what was not finished when the project was closed.
+    pub fn open(&mut self, core: &mut Core) {
+        let Some(list) = list_of(core) else { return };
+        let Ok(text) = fs::read_to_string(&list) else {
+            return;
+        };
+        // What does not work now will not work the next time, either.
+        let _ = fs::remove_file(list);
+        for import in text.lines().filter_map(parse) {
+            let name = file_name(&import.path);
+            if let Err(error) = self.add(core, import) {
+                core.notice(format!("“{name}” was not imported. {error}"));
+            }
+        }
+    }
+
+    /// The project closes. Writes down what is not finished, so that it goes on the
+    /// next time. Returns the names of what would be lost.
+    pub fn close(self, core: &Core) -> Vec<String> {
+        let current = self.current.map(|(import, _)| import);
+        let imports: Vec<_> = current.into_iter().chain(self.waiting).collect();
+        // A project that is not on disk is gone with all that is in it.
+        let Some(list) = list_of(core).filter(|_| !imports.is_empty()) else {
+            return Vec::new();
+        };
+        let text: String = imports.iter().filter_map(encode).collect();
+        let write = || {
+            let folder = list.parent().unwrap_or(Path::new("."));
+            fs::create_dir_all(folder)?;
+            fs::write(&list, text)
+        };
+        let is_written = write().is_ok();
+        let lost = imports
+            .iter()
+            .filter(|it| !is_written || encode(it).is_none());
+        lost.map(|import| format!("the file “{}”", file_name(&import.path)))
+            .collect()
+    }
+
     pub fn add(&mut self, core: &Core, import: Import) -> Result<(), SessionError> {
         let problem = |error| SessionError::Io("This file cannot be read", error);
         if !import.path.metadata().map_err(problem)?.is_file() {
@@ -96,6 +135,28 @@ impl Imports {
             fraction,
         })
     }
+}
+
+/// Where a project remembers its imports while it is closed.
+fn list_of(core: &Core) -> Option<PathBuf> {
+    Some(core.unfinished_folder()?.join("imports.txt"))
+}
+
+/// `None` for a name that does not fit into a line of text.
+fn encode(import: &Import) -> Option<String> {
+    let path = import.path.to_str().filter(|path| !path.contains('\n'))?;
+    let track = import.track.map_or(0, TrackId::raw);
+    Some(format!("{track:032x} {} {path}\n", import.at))
+}
+
+fn parse(line: &str) -> Option<Import> {
+    let mut parts = line.splitn(3, ' ');
+    let track = u128::from_str_radix(parts.next()?, 16).ok()?;
+    Some(Import {
+        track: (track != 0).then(|| TrackId::from_raw(track)),
+        at: parts.next()?.parse().ok()?,
+        path: parts.next()?.into(),
+    })
 }
 
 fn file_name(path: &Path) -> String {

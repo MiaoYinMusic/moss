@@ -466,6 +466,107 @@ fn what_cannot_be_recorded_is_refused_with_a_reason() {
     assert!(is_locked && error.to_string().contains("Ben"), "{error}");
 }
 
+/// What is in the folder for unfinished recordings, with the discarded ones.
+fn unfinished(rig: &Rig) -> (usize, usize) {
+    let folder = rig.song().join("unfinished");
+    let discarded = folder.join("discarded");
+    let count = |folder: &PathBuf| std::fs::read_dir(folder).map_or(0, Iterator::count);
+    let is_there = usize::from(discarded.exists());
+    (count(&folder) - is_there, count(&discarded))
+}
+
+#[test]
+fn notes_survive_a_crash() {
+    let (mut rig, track) = pianist();
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME + BEAT_TIME);
+    send(&rig, Message::PitchBend(-4_096));
+    let first = tap(&mut rig, 60, BEAT_TIME);
+    rig.play_for(BAR_TIME);
+    let second = tap(&mut rig, 62, BEAT_TIME);
+    let held = press(&rig, 64);
+    rig.play_for(2 * BEAT_TIME);
+    // A crash leaves the files as they are now.
+    let folder = rig.song().join("unfinished");
+    let files = || {
+        std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|file| file.unwrap().path())
+    };
+    let files: Vec<_> = files().filter(|path| path.is_file()).collect();
+    let [file] = &files[..] else {
+        panic!("{files:?}");
+    };
+    // Also in the middle of a line.
+    let mut left = std::fs::read(file).unwrap();
+    left.extend(b"off = 1 14");
+    rig.cancel_recording();
+    assert_eq!(unfinished(&rig), (0, 1), "it is discarded");
+    rig.close();
+    std::fs::write(file, left).unwrap();
+    rig.open();
+
+    let [found] = rig.interrupted_recordings() else {
+        panic!("not found");
+    };
+    let found = found.clone();
+    assert_eq!(found.track, "Keys");
+    // Two bars and a beat, up to a second less.
+    assert!((3.5..=4.5).contains(&found.seconds), "{found:?}");
+    rig.recover_recording(&found.path).unwrap();
+    assert!(rig.interrupted_recordings().is_empty());
+    let mut notes = played(&rig, track);
+    let last = notes.pop().unwrap();
+    assert_eq!((last.0, last.2), (held, 64));
+    assert!(
+        last.1 > held + BEAT / 2 && last.1 <= held + 2 * BEAT,
+        "{last:?}"
+    );
+    assert_eq!(notes, [(first.0, first.1, 60), (second.0, second.1, 62)]);
+    let controls = rig.project().performance(track).controls;
+    let bend = controls.iter().find(|it| it.kind == ControlKind::PitchBend);
+    assert_eq!(bend.map(|bend| bend.amount), Some(-0.5));
+    assert_eq!(unfinished(&rig), (0, 1));
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+}
+
+#[test]
+fn nothing_is_kept_of_a_recording_that_has_landed() {
+    let (mut rig, track) = pianist();
+    for is_played in [true, false] {
+        rig.record().unwrap();
+        rig.play_for(BAR_TIME + BEAT_TIME);
+        if is_played {
+            tap(&mut rig, 60, BEAT_TIME);
+        }
+        assert_eq!(unfinished(&rig).0, 1);
+        rig.stop();
+        assert_eq!(unfinished(&rig), (0, 0));
+        assert_eq!(clips(&rig, track).len(), 1);
+    }
+    // Nor of one that was only tried.
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME);
+    rig.cancel_recording();
+    assert_eq!(unfinished(&rig), (0, 0));
+}
+
+#[test]
+fn a_key_that_is_pressed_right_before_the_stop_is_let_go() {
+    let (mut rig, track) = pianist();
+    rig.play();
+    rig.play_for(BEAT_TIME);
+    // No tick comes between the two.
+    press(&rig, 60);
+    rig.stop();
+    rig.play_for(BEAT_TIME);
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME + BEAT_TIME);
+    rig.stop();
+    assert_eq!(played(&rig, track), []);
+}
+
 // ---- at the microphone ------------------------------------------------------------
 
 /// Somebody with a microphone in front of the speakers, which play the metronome.
@@ -728,27 +829,146 @@ fn punching_in_and_out_while_playing() {
 #[test]
 fn a_take_is_thrown_away_at_any_time() {
     let mut singer = Singer::new();
-    let unfinished = singer.rig.song().join("unfinished");
+    singer.rig.record().unwrap();
+    singer.listen(BAR_TIME + BEAT_TIME);
+    assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert!(singer.rig.recording().is_none());
+    singer.listen(Duration::from_millis(50));
+    let folder = singer.rig.song().join("unfinished");
+    let count = |folder: &PathBuf| std::fs::read_dir(folder).map_or(0, Iterator::count);
+    // Who did not mean it finds it there.
+    let discarded = folder.join("discarded");
+    (singer.rig).until("the file is put away", |_| {
+        count(&discarded) == 2 && count(&folder) == 1
+    });
+    assert!(singer.clips().is_empty());
+
+    // Nothing but the count-in was recorded.
     for is_stopped in [false, true] {
         singer.rig.record().unwrap();
-        singer.listen(BAR_TIME + BEAT_TIME);
-        if is_stopped {
-            singer.rig.stop();
+        singer.listen(BEAT_TIME);
+        match is_stopped {
+            true => singer.rig.stop(),
+            false => singer.rig.cancel_recording(),
         }
-        let undone = singer.rig.undo(UndoScope::Edits).unwrap();
-        assert_eq!(undone, "Record");
-        assert!(singer.rig.recording().is_none());
-        singer.listen(Duration::from_millis(50));
-        singer.rig.until("the file is gone", |_| {
-            std::fs::read_dir(&unfinished).unwrap().count() == 0
-        });
+        singer.wait();
+        (singer.rig).until("the file is gone", |_| count(&folder) == 1);
+        assert_eq!(count(&discarded), 2);
         assert!(singer.clips().is_empty());
     }
-    // Nothing but the count-in was recorded.
+    singer.rig.open();
+    assert!(singer.rig.interrupted_recordings().is_empty());
+}
+
+#[test]
+fn a_take_that_is_undone_at_once_can_be_done_again() {
+    let mut singer = Singer::new();
+    let record = |singer: &mut Singer, voice| {
+        singer.rig.record().unwrap();
+        singer.sing(BAR_TIME + BEAT_TIME, voice);
+        singer.rig.stop();
+    };
+    record(&mut singer, 0.1);
+    // The file is not complete yet.
+    assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert!(singer.rig.recording().is_none());
+    singer.wait();
+    (singer.rig).until("it is there, and undone", |s| {
+        s.editor().redo_label(UndoScope::Edits).is_some()
+    });
+    assert!(singer.clips().is_empty());
+    assert_eq!(singer.rig.redo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(singer.clips().len(), 1);
+    singer.rig.undo(UndoScope::Edits).unwrap();
+
+    // Changed my mind twice.
+    singer.rig.seek(0);
+    record(&mut singer, 0.2);
+    singer.rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(singer.rig.redo(UndoScope::Edits).unwrap(), "Record");
+    assert!(singer.rig.recording().is_some());
+    singer.wait();
+    assert_eq!(singer.clips().len(), 1);
+
+    // The second step back is the one before. It can be done again as well, so the
+    // take does not come into the project any more.
+    singer.rig.seek(0);
+    record(&mut singer, 0.3);
+    let before = singer.rig.history().len();
+    for _ in 0..2 {
+        assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    }
+    assert!(singer.clips().is_empty());
+    singer.wait();
+    let discarded = singer.rig.song().join("unfinished/discarded");
+    (singer.rig).until("it is put away", |_| discarded.exists());
+    assert_eq!(singer.rig.history().len(), before + 1);
+    singer.rig.redo(UndoScope::Edits).unwrap();
+    assert_eq!(singer.clips().len(), 1);
+
+    // Recording does not wait for what is undone.
+    singer.rig.seek(0);
+    record(&mut singer, 0.4);
+    singer.rig.undo(UndoScope::Edits).unwrap();
     singer.rig.record().unwrap();
-    singer.listen(BEAT_TIME);
+}
+
+#[test]
+fn a_microphone_that_starts_late_loses_only_what_it_has_missed() {
+    for late in [100, 600, 1_500, 3_000] {
+        let mut singer = Singer::new();
+        let preferences = Preferences {
+            count_in_bars: 0,
+            ..Preferences::default()
+        };
+        singer.rig.set_preferences(preferences).unwrap();
+        singer.rig.record().unwrap();
+        singer.rig.play_for(Duration::from_millis(late));
+        let from = singer.rig.playhead().round() as Ticks;
+        singer.sing(2 * BEAT_TIME, 0.2);
+        let until = singer.rig.playhead().round() as Ticks;
+        singer.rig.stop();
+        singer.wait();
+        let clips = singer.clips();
+        let [clip] = &clips[..] else {
+            panic!("{late} ms: {clips:?} {:?}", singer.rig.notices());
+        };
+        assert!((clip.start - from).abs() < 400, "{late} ms: {clip:?}");
+        assert!(near(clip.end(), until), "{late} ms: {clip:?}");
+        assert!(singer.sound_at(clip, clip.start)[0] > 0.1);
+    }
+}
+
+#[test]
+fn a_microphone_that_says_nothing_is_noticed_while_recording() {
+    let mut singer = Singer::new();
+    singer.rig.record().unwrap();
+    singer.rig.play_for(BAR_TIME / 2);
+    assert_eq!(singer.rig.notices(), [""; 0], "it may still come");
+    singer.rig.play_for(BAR_TIME);
+    let notices = singer.rig.notices();
+    assert!(notices[0].contains("Nothing comes from the input"));
+    let preview = singer.rig.recording().unwrap();
+    assert_eq!(preview.start, preview.end, "nothing grows");
     singer.rig.stop();
     singer.wait();
+    assert_eq!(singer.rig.notices().len(), 1, "once is enough");
+
+    // So short that there was no time for it.
+    let preferences = Preferences {
+        count_in_bars: 0,
+        ..Preferences::default()
+    };
+    singer.rig.set_preferences(preferences).unwrap();
+    singer.rig.seek(0);
+    singer.rig.record().unwrap();
+    singer.rig.play_for(BEAT_TIME);
+    singer.rig.stop();
+    // Time goes on, also without samples.
+    singer.rig.let_pass(Duration::from_millis(50));
+    singer.microphone.feed(&[], singer.rig.host_time());
+    (singer.rig).until("it is over", |session| session.recording().is_none());
+    assert_eq!(singer.rig.notices().len(), 2);
     assert!(singer.clips().is_empty());
 }
 
@@ -1049,4 +1269,36 @@ fn only_audio_tracks_are_armed() {
     rig.arm_track(None);
     rig.record().unwrap();
     assert_eq!(rig.recording().unwrap().track, track);
+}
+
+#[test]
+fn a_copy_takes_interrupted_recordings_along() {
+    let (mut singer, unfinished, _) = after_a_crash(None);
+    let count = || std::fs::read_dir(&unfinished).unwrap().count();
+    let copy = singer.rig.folder().join("Copy.moss");
+    singer.rig.save_as(&copy).unwrap();
+    assert_eq!(count(), 2, "the old project keeps its own");
+    let [found] = singer.rig.interrupted_recordings() else {
+        panic!("it is gone");
+    };
+    let path = found.path.clone();
+    assert!(path.starts_with(&copy), "{path:?}");
+
+    singer.rig.recover_recording(&path).unwrap();
+    let third = singer.rig.folder().join("Third.moss");
+    // It is on its way into the folder of this project.
+    let error = singer.rig.save_as(&third).unwrap_err().to_string();
+    assert!(error.contains("Try again"), "{error}");
+    let track = singer.track;
+    singer.rig.until("it is recovered", |session| {
+        session.project().clips_on(track).count() == 1
+    });
+    singer.rig.save_as(&third).unwrap();
+    let clip = singer.clips()[0].clone();
+    let file = singer.rig.project().recording(clip.source).unwrap().file;
+    for project in [copy, third] {
+        let store = Store::open(project.join("files")).unwrap();
+        assert!(store.contains(&moss_media::Hash(file.0)), "{project:?}");
+    }
+    assert_eq!(count(), 2);
 }

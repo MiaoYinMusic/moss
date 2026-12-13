@@ -8,7 +8,8 @@
 //!
 //! * `api.rs`: what the window calls.
 //! * `keyboards.rs`: MIDI input, for as long as Moss runs.
-//! * `notes.rs`: keys and controllers, from being pressed to being a region.
+//! * `notes.rs`: keys and controllers, from being pressed to being a region. Its
+//!   `diary.rs` writes them down meanwhile.
 //! * `take.rs`: a file from the microphone, from the first sample to its regions.
 //! * `place.rs`: which part of such a file belongs where.
 //! * `recovery.rs`: files that a crash has left.
@@ -27,9 +28,11 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use moss_engine::{AudioInput, EngineError, Heard, LiveInput, NoteKind, OfflineInput};
+use moss_engine::{
+    AudioInput, EngineError, Heard, LiveInput, NoteKind, OfflineInput, host_time_from_nanos,
+};
 use moss_media::MediaError;
-use moss_model::{EditError, NewControl, NewNote, Ticks, TrackId, TrackKind};
+use moss_model::{EditError, NewControl, NewNote, Ticks, TrackId, TrackKind, UndoScope};
 
 pub use api::{InterruptedRecording, LiveEvent, RecordingPreview};
 pub use keyboards::Keyboards;
@@ -48,6 +51,14 @@ use take::{AudioTake, Written};
 const LAST_SAMPLES: Duration = Duration::from_millis(300);
 const LAST_FILE: Duration = Duration::from_millis(700);
 
+/// How long to wait before notes are put into the project again, if the disk has
+/// refused them.
+const RETRY_NANOS: u64 = 1_000_000_000;
+
+const KEPT: &str = " It is kept as an interrupted recording, so you can try again.";
+const NO_INPUT: &str = "Nothing comes from the input, so nothing is recorded. Check whether the \
+                        microphone is switched on, or choose another input in the settings.";
+
 #[derive(Default)]
 pub(crate) struct Recording {
     live: Option<LiveInput>,
@@ -55,6 +66,7 @@ pub(crate) struct Recording {
     /// The track that the engine plays live.
     live_track: Option<TrackId>,
     hands: Hands,
+    was_playing: bool,
 
     input: Option<AudioInput>,
     /// Why there is none, as the user was told.
@@ -65,6 +77,16 @@ pub(crate) struct Recording {
     take: Option<Running>,
     /// Has been stopped, but its file is not complete.
     finishing: Option<AudioTake>,
+    /// The user has undone that one already.
+    is_undone: bool,
+    /// Thrown away, but their files are still being closed.
+    unwanted: Vec<AudioTake>,
+    /// Notes that the disk has refused, and when to try again, in host time.
+    unsaved: Vec<NoteTake>,
+    retry_at: u64,
+    /// For tests: the disk refuses everything.
+    #[cfg(test)]
+    disk_is_full: bool,
     /// Files of earlier sessions, on their way into the project.
     recovering: Vec<AudioTake>,
     interrupted: Vec<InterruptedRecording>,
@@ -90,7 +112,7 @@ impl Recording {
         self.played = Some(core.keyboards.connect(live.clone()));
         self.live = Some(live);
         if let Some(folder) = core.unfinished_folder() {
-            self.interrupted = recovery::find(&folder, core.editor.project().bpm());
+            self.interrupted = recovery::find(&folder, core.editor.project());
         }
     }
 
@@ -103,6 +125,7 @@ impl Recording {
         {
             self.end_by_itself(core, done);
         }
+        self.listen_for_silence(core);
         if let Some(take) = &mut self.finishing
             && let Some(done) = take.look()
         {
@@ -117,13 +140,20 @@ impl Recording {
             None => true,
         });
         self.recovering = recovering;
+        self.unwanted.retain(|take| !take.is_put_away());
+        self.land_unsaved(core);
         self.look_at_input(core);
         self.update_overlay();
         self.update_preview(core);
     }
 
-    /// Hands what was played since the last time to the recording.
-    fn hear(&mut self, core: &Core) {
+    /// Hands what was played since the last time to the recording. Call it before the
+    /// transport stops: what is down then is let go.
+    pub fn hear(&mut self, core: &Core) {
+        let was_playing = std::mem::replace(&mut self.was_playing, core.transport.playing);
+        if was_playing && !core.transport.playing {
+            self.hands.let_go();
+        }
         if let Some(Running::Notes(take)) = &mut self.take {
             let heard = core.engine.heard_at(core.engine.host_time());
             let cycle = core.transport.active_cycle();
@@ -131,6 +161,9 @@ impl Recording {
         }
         while let Some(played) = self.played.as_ref().and_then(|p| p.try_recv().ok()) {
             self.play(&played);
+        }
+        if let Some(Running::Notes(take)) = &mut self.take {
+            take.write_down(core.engine.host_time());
         }
     }
 
@@ -231,7 +264,11 @@ impl Recording {
                 heard,
                 grid: core.preferences.input_quantize,
             };
-            Running::Notes(NoteTake::new(beginning, bars, &self.hands))
+            let mut take = NoteTake::new(beginning, bars, &self.hands);
+            // Without its file, a crash would take it along. That is no reason not to
+            // record.
+            let _ = take.write_to(&unfinished_folder(core));
+            Running::Notes(take)
         };
         if let Running::Audio(_) = take {
             core.mix.recorded = Some(track);
@@ -266,12 +303,7 @@ impl Recording {
         self.hear(core);
         let heard = core.engine.heard_at(core.engine.host_time());
         match self.take.take() {
-            Some(Running::Notes(take)) => {
-                if let Err(error) = take.land(&mut core.editor) {
-                    let error = SessionError::from(error);
-                    core.notice(format!("The recording could not be kept. {error}"));
-                }
-            }
+            Some(Running::Notes(take)) => self.arrive_with_notes(core, take),
             Some(Running::Audio(mut take)) => {
                 take.stop(heard.filter(|h| h.playing).map(|h| (h.tick, h.pass)));
                 self.finishing = Some(take);
@@ -302,16 +334,56 @@ impl Recording {
     }
 
     /// Ends the recording and throws it away, also one whose file is being
-    /// completed.
+    /// completed. Its file goes to where that of [`discard`](Self::discard) does.
     pub fn cancel(&mut self, core: &mut Core) {
-        let running = match self.take.take() {
-            Some(Running::Audio(take)) => Some(take),
-            _ => None,
-        };
-        for take in [running, self.finishing.take()].into_iter().flatten() {
-            take.throw_away();
+        match self.take.take() {
+            Some(Running::Audio(take)) => self.throw_away(take),
+            Some(Running::Notes(mut take)) => {
+                let is_there = !take.is_empty() && take.save().is_ok();
+                match take.path().filter(|_| is_there) {
+                    Some(path) => drop(recovery::discard(path)),
+                    None => take.remove_file(),
+                }
+            }
+            None => {}
         }
+        if let Some(take) = self.finishing.take() {
+            self.throw_away(take);
+        }
+        self.is_undone = false;
         self.after_end(core);
+    }
+
+    fn throw_away(&mut self, take: AudioTake) {
+        take.throw_away();
+        self.unwanted.push(take);
+    }
+
+    /// Undoes a recording that was stopped, but is not in the project yet: it gets
+    /// there, and is undone then. So it can be done again. `false` if there is none.
+    pub fn undo(&mut self, core: &mut Core) -> bool {
+        // The step before it is meant now. If this one came later, that one could
+        // not be done again.
+        self.forget_undone();
+        self.is_undone = self.is_finishing();
+        self.update_preview(core);
+        self.is_undone
+    }
+
+    /// Takes the last [`undo`](Self::undo) back, as long as that has not happened.
+    pub fn redo(&mut self, core: &mut Core) -> bool {
+        let was_undone = std::mem::take(&mut self.is_undone);
+        self.update_preview(core);
+        was_undone
+    }
+
+    /// Puts a recording away that was undone and is still not in the project.
+    pub fn forget_undone(&mut self) {
+        if std::mem::take(&mut self.is_undone)
+            && let Some(take) = self.finishing.take()
+        {
+            self.throw_away(take);
+        }
     }
 
     /// Audio that was stopped is not in the project yet.
@@ -319,17 +391,101 @@ impl Recording {
         self.finishing.is_some()
     }
 
+    /// Somebody has asked for an interrupted recording, and its file is on the way.
+    pub fn is_recovering(&self) -> bool {
+        !self.recovering.is_empty()
+    }
+
     /// The file of the last recording is in the store.
     fn complete(&mut self, core: &mut Core, done: Result<Written, MediaError>) {
         if let Some(take) = self.finishing.take() {
-            self.arrive(core, &take.path, done);
+            let has_begun = (take.facts.until).is_some_and(|until| take.facts.has_begun(until));
+            let is_silent = done.as_ref().is_ok_and(|written| written.frames == 0);
+            if is_silent && has_begun && !take.is_known_to_be_silent {
+                core.notice(NO_INPUT);
+            }
+            let is_there = self.arrive(core, &take.path, done);
+            if std::mem::take(&mut self.is_undone)
+                && is_there
+                && let Err(error) = core.editor.undo(UndoScope::Edits)
+            {
+                core.notice(SessionError::from(error).to_string());
+            }
         }
         self.update_preview(core);
+        // The input was kept open for this, also if the track is not armed any more.
+        self.track_changed(core);
+    }
+
+    /// Says it if the input delivers nothing. Some need a moment until they do.
+    fn listen_for_silence(&mut self, core: &mut Core) {
+        let now = core.engine.host_time();
+        let heard = core.engine.heard_at(now).filter(|heard| heard.playing);
+        if let Some(Running::Audio(take)) = &mut self.take
+            && take.is_silent(now)
+            && !take.is_known_to_be_silent
+            && heard.is_some_and(|heard| take.facts.has_begun((heard.tick, heard.pass)))
+        {
+            take.is_known_to_be_silent = true;
+            core.notice(NO_INPUT);
+        }
+    }
+
+    /// Puts notes into the project. If that is not possible, they are kept until it
+    /// is.
+    fn arrive_with_notes(&mut self, core: &mut Core, mut take: NoteTake) {
+        let Err(error) = self.land(core, &take) else {
+            return take.remove_file();
+        };
+        let is_disk = matches!(error, EditError::Disk(_));
+        let error = SessionError::from(error);
+        let mut text = format!("The recording could not be put into the project. {error}");
+        // Perhaps there is room for this file, or there was until now.
+        let _ = take.save();
+        let kept = take.path();
+        let kept = kept.and_then(|path| recovery::look_at(path, core.editor.project()));
+        if is_disk {
+            text += " Moss keeps it and tries again, so do not close the project before.";
+            self.unsaved.push(take);
+        } else if let Some(kept) = kept {
+            text += KEPT;
+            self.interrupted.push(kept);
+            core.changed.recording = true;
+        }
+        core.notice(text);
+    }
+
+    fn land(&self, core: &mut Core, take: &NoteTake) -> Result<bool, EditError> {
+        #[cfg(test)]
+        if self.disk_is_full {
+            return Err(EditError::Disk(std::io::ErrorKind::StorageFull.into()));
+        }
+        take.land(&mut core.editor)
+    }
+
+    /// Tries again what the disk has refused, from time to time.
+    fn land_unsaved(&mut self, core: &mut Core) {
+        let now = core.engine.host_time();
+        if self.unsaved.is_empty() || now < self.retry_at {
+            return;
+        }
+        self.retry_at = now + host_time_from_nanos(RETRY_NANOS);
+        let unsaved = std::mem::take(&mut self.unsaved);
+        for take in unsaved {
+            match self.land(core, &take) {
+                Ok(_) => {
+                    take.remove_file();
+                    core.notice("The last recording is in the project now.");
+                }
+                Err(_) => self.unsaved.push(take),
+            }
+        }
     }
 
     /// Puts a file into the project that is in the store, or tells the user why
-    /// not, and how to get it back.
-    fn arrive(&mut self, core: &mut Core, path: &Path, done: Result<Written, MediaError>) {
+    /// not, and how to get it back. Returns whether there is something new in the
+    /// project.
+    fn arrive(&mut self, core: &mut Core, path: &Path, done: Result<Written, MediaError>) -> bool {
         let error = match done {
             Ok(written) => {
                 if written.was_unplugged {
@@ -345,15 +501,35 @@ impl Recording {
                     ));
                 }
                 match take::land(&mut core.editor, &written) {
-                    Ok(_) => return take::remove(path),
+                    Ok(is_there) => {
+                        let place = written.facts.without_place(written.frames);
+                        match place.filter(|_| !is_there) {
+                            Some(facts) => self.keep_without_place(core, path, &facts),
+                            None => take::remove(path),
+                        }
+                        return is_there;
+                    }
                     Err(error) => SessionError::from(error),
                 }
             }
             Err(error) => SessionError::from(error),
         };
-        let mut text = format!("The recording could not be put into the project. {error}");
-        if let Some(kept) = recovery::look_at(path, core.editor.project().bpm()) {
-            text += " It is kept as an interrupted recording, so you can try again.";
+        let text = format!("The recording could not be put into the project. {error}");
+        self.keep(core, path, text);
+        false
+    }
+
+    /// Nothing was playing, so nobody knows where it belongs.
+    fn keep_without_place(&mut self, core: &mut Core, path: &Path, facts: &Facts) {
+        let text = "Nothing was playing while this was recorded. Check the output in the settings.";
+        // If this fails, it is offered from the start of the song on.
+        let _ = take::write_note(path, facts);
+        self.keep(core, path, text.into());
+    }
+
+    fn keep(&mut self, core: &mut Core, path: &Path, mut text: String) {
+        if let Some(kept) = recovery::look_at(path, core.editor.project()) {
+            text += KEPT;
             self.interrupted.push(kept);
             core.changed.recording = true;
         }
@@ -405,8 +581,8 @@ impl Recording {
             (Some(Running::Audio(take)), _) => {
                 Some(preview_of_audio(take, heard.filter(|heard| heard.playing)))
             }
-            (None, Some(take)) => Some(preview_of_audio(take, None)),
-            (None, None) => None,
+            (None, Some(take)) if !self.is_undone => Some(preview_of_audio(take, None)),
+            _ => None,
         };
         // Comparing waveforms would take longer than drawing them.
         core.changed.recording |= new.is_some() || self.preview.is_some();
@@ -512,11 +688,33 @@ impl Recording {
         &self.interrupted
     }
 
+    /// The project is a copy now. What was interrupted goes with it, and the old one
+    /// keeps its own.
+    pub fn project_moved(&mut self, core: &Core) {
+        let Some(folder) = core.unfinished_folder() else {
+            return;
+        };
+        for recording in &mut self.interrupted {
+            // If this fails, the old place is still right.
+            if let Ok(path) = recovery::copy(&recording.path, &folder) {
+                recording.path = path;
+            }
+        }
+    }
+
     /// Puts an interrupted recording into the project where it was recorded, on
     /// its track or on a new one.
     pub fn recover(&mut self, core: &mut Core, path: &Path) -> Result<(), SessionError> {
         let place = self.place_of(path)?;
         let failed = |error| SessionError::Io("The recording could not be recovered", error);
+        if recovery::has_notes(path) {
+            let take = notes::read(path, core.editor.project().bars()).map_err(failed)?;
+            self.land(core, &take)?;
+            // What cannot be removed is offered after the next start.
+            let _ = std::fs::remove_file(path);
+            self.interrupted.remove(place);
+            return Ok(());
+        }
         let bpm = core.editor.project().bpm();
         let Unfinished { facts, frames } = Unfinished::read(path, bpm).map_err(failed)?;
         let take = AudioTake::of_file(path, facts, frames, core.store.clone())?;
@@ -562,8 +760,27 @@ impl Recording {
                 self.arrive(core, &take.path, done);
             }
         }
+        for mut take in std::mem::take(&mut self.unwanted) {
+            if !take.is_put_away() && take.wait(LAST_FILE).is_some() {
+                // See `is_put_away`.
+                let _ = recovery::discard(&take.path);
+            }
+        }
+        self.retry_at = 0;
+        self.land_unsaved(core);
         self.input = None;
         self.played = None;
+    }
+
+    /// What the disk has refused until the end, with the names of the tracks. It is
+    /// offered after the next start if at least its file could be written.
+    pub fn lost(&mut self) -> Vec<String> {
+        let mut unsaved = std::mem::take(&mut self.unsaved);
+        unsaved.retain_mut(|take| take.save().is_err());
+        let names = unsaved.into_iter().map(|take| take.track_name);
+        names
+            .map(|name| format!("the recording on “{name}”"))
+            .collect()
     }
 }
 
@@ -657,6 +874,8 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
     let AudioTake { facts, peaks, .. } = take;
     let frames = peaks.as_ref().map_or(0, |peaks| peaks.frames() as u64);
     let last = facts.stretches(frames).pop();
+    // Without any sound, no region grows.
+    let heard = heard.filter(|_| take.frames() > 0);
     let heard = heard.map(|heard| (heard.tick, heard.pass)).or(facts.until);
     let pass = heard.map_or(0, |(_, pass)| pass.saturating_sub(facts.first_pass));
     let start = match facts.cycle {
