@@ -214,7 +214,7 @@ impl Render for PeoplePanel {
                             ),
                     )
                     .when(!data.connection.is_empty(), |header| {
-                        header.child(dim(data.connection.clone()).mt_1().line_clamp(3))
+                        header.child(dim(data.connection.clone()).mt_1())
                     })
                     .children(
                         data.started_by

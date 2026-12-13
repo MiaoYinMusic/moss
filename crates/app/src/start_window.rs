@@ -303,9 +303,11 @@ impl StartWindow {
         } else {
             format!("Shared with {}", recent.shared_with.join(", "))
         };
-        div()
+        let row = div()
             .id((gpui::SharedString::from(path.display().to_string()), i))
             .debug_selector(move || format!("recent-{i}"))
+            .relative();
+        ui::findable(row, "recent", recent.name.clone())
             .flex()
             .items_center()
             .gap_2()

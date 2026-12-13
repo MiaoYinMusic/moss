@@ -57,6 +57,8 @@ pub(crate) struct Recording {
     hands: Hands,
 
     input: Option<AudioInput>,
+    /// A test feeds it. No microphone may take its place.
+    input_is_fed: bool,
     /// Why there is none, as the user was told.
     input_problem: Option<String>,
     is_testing: bool,
@@ -431,7 +433,7 @@ impl Recording {
                 "Stop recording first, and then choose another input.",
             ));
         }
-        if is_other && self.needs_input(core) && !core.is_offline {
+        if is_other && self.needs_input(core) && !core.is_offline && !self.input_is_fed {
             // If it fails, the old one stays.
             self.input = Some(open_input(core)?);
             self.input_problem = None;
@@ -455,6 +457,9 @@ impl Recording {
     /// Opens the input if somebody needs it, and closes it when nobody does, so
     /// that macOS does not show that the microphone is in use.
     fn fit_input(&mut self, core: &Core) -> Result<(), SessionError> {
+        if self.input_is_fed && !core.is_offline {
+            return Ok(());
+        }
         if !self.needs_input(core) {
             if !core.is_offline {
                 self.input = None;
@@ -498,6 +503,7 @@ impl Recording {
         let (input, feed) =
             (core.engine).open_offline_input(SAMPLE_RATE, stereo, Duration::default());
         self.use_input(core, input);
+        self.input_is_fed = true;
         feed
     }
 

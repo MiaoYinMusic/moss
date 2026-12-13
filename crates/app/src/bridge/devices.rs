@@ -128,7 +128,7 @@ impl Devices for SessionDevices {
     }
 
     fn apply_settings(&self, settings: &Settings, cx: &mut App) -> Result<(), String> {
-        let colour = Some(u32::from(theme::track(settings.color).wave.to_rgb()) >> 8);
+        let colour = settings.color.map(theme::person);
         let identity_changed = {
             let me = self.profile.me();
             me.name != settings.name || me.colour != colour

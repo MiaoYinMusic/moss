@@ -2,8 +2,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, UNIX_EPOCH};
 
-use gpui::{App, Div, Entity, EntityId, Hsla, Stateful, prelude::*, rgb};
-use moss_model::{ChangeId, ChangeKind, PersonId, Project};
+use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*};
+use moss_model::{ChangeId, ChangeKind, Project};
 use moss_session::{
     Changed, FollowState, Job, JobKind, PersonState, Session, SessionError, SharingState,
     SharingStatus,
@@ -14,7 +14,8 @@ use crate::people_panel::{
     PeopleData, PeopleEvent, PeoplePanel, PersonData, Transfer, TransferKind,
 };
 use crate::share_dialog::{self, ShareData, ShareDialog, ShareEvent, ShareState};
-use crate::{theme, ui};
+use crate::ui;
+use crate::workspace::person_colour;
 
 #[derive(Default)]
 pub struct People {
@@ -93,6 +94,11 @@ impl People {
         redraw
     }
 
+    /// How many people the share button has to show.
+    pub fn online(&self) -> usize {
+        self.online.len()
+    }
+
     pub fn share_button(&self) -> Stateful<Div> {
         let tip = self.connection.clone();
         share_dialog::share_button(&self.online)
@@ -108,7 +114,8 @@ impl People {
     /// invitation never has to be stored by the window.
     pub fn share_event(&self, session: &mut Session, event: &ShareEvent) -> Result<(), String> {
         match event {
-            ShareEvent::Share => session.share(),
+            // The others get the sounds of the plugins as they are saved.
+            ShareEvent::Share => session.save().and_then(|()| session.share()),
             ShareEvent::StopSharing => session.stop_sharing(),
             ShareEvent::Close => Ok(()),
         }
@@ -186,7 +193,8 @@ impl People {
                     self.tasks.insert(entry.id, vec![entry.id]);
                 }
             }
-            let colour = colour(id, session.project().person(id).and_then(|p| p.colour));
+            let chosen = session.project().person(id).and_then(|p| p.colour);
+            let colour = person_colour(session.project(), id, chosen);
             let saved = entry.kind == ChangeKind::Save;
             lines.push(HistoryLine {
                 id: entry.id.to_bytes(),
@@ -212,10 +220,6 @@ impl People {
         }
         lines
     }
-}
-
-fn colour(id: PersonId, colour: Option<u32>) -> Hsla {
-    colour.map_or_else(|| theme::track(id.raw() as usize).wave, |c| rgb(c).into())
 }
 
 fn person(project: &Project, state: PersonState) -> PersonData {
@@ -244,7 +248,7 @@ fn person(project: &Project, state: PersonState) -> PersonData {
     PersonData {
         id: state.id.to_bytes(),
         name: state.name,
-        colour: colour(state.id, state.colour),
+        colour: person_colour(project, state.id, state.colour),
         you: state.is_me,
         status,
         online: state.is_online,
@@ -269,13 +273,16 @@ fn presence(
             reason: reason.clone(),
         },
     };
-    let started_by = follow.leader.and_then(|id| {
-        people
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.name.clone())
-            .or_else(|| project.person(id).map(|p| p.name.clone()))
-    });
+    let started_by = follow
+        .leader
+        .filter(|_| follow.is_following)
+        .and_then(|id| {
+            people
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.name.clone())
+                .or_else(|| project.person(id).map(|p| p.name.clone()))
+        });
     let people = people
         .into_iter()
         .map(|p| person(project, p))
@@ -324,8 +331,9 @@ fn presence(
 mod tests {
     use super::*;
     use crate::bridge::support::Rig;
-    use gpui::{TestAppContext, px, size};
-    use moss_model::{Agent, Editor, Person, TrackKind};
+    use crate::theme;
+    use gpui::{Hsla, TestAppContext, px, rgb, size};
+    use moss_model::{Agent, Editor, Person, PersonId, TrackKind};
 
     #[gpui::test]
     fn undo_one_edit_then_restore_a_saved_state(cx: &mut TestAppContext) {
@@ -375,6 +383,28 @@ mod tests {
         let changed = rig.tick();
         cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
         assert!(cx.read(|cx| view.read(cx).lines()[0].saved));
+    }
+
+    #[test]
+    fn people_without_a_colour_get_different_ones() {
+        let mut rig = Rig::new("Lee");
+        for number in 1..theme::TRACK_COLOURS {
+            let person = Person {
+                id: PersonId::generate(),
+                name: "Anna".into(),
+                colour: (number == 1).then(|| theme::person(3)),
+            };
+            rig.edit(|e| e.introduce(&person)).unwrap();
+        }
+        let project = rig.project();
+        assert_eq!(project.people().len(), theme::TRACK_COLOURS);
+        let colours: Vec<_> = (project.people())
+            .map(|p| person_colour(project, p.id, p.colour).to_rgb())
+            .map(|c| u32::from(c) >> 8)
+            .collect();
+        for (i, colour) in colours.iter().enumerate() {
+            assert!(!colours[..i].contains(colour), "{colours:?}");
+        }
     }
 
     #[gpui::test]

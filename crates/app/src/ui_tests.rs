@@ -1643,6 +1643,40 @@ fn confirmation_blocks_region_commands_and_escape_cancels_it(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_take_is_selected_when_it_is_done(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("shift-k", false);
+    let track = r.selected_track();
+    r.document.update(r.cx, |w, cx| {
+        let insert =
+            |session: &mut Session| session.insert_plugin(track, support::instrument(), None);
+        w.change(cx, insert).unwrap();
+    });
+    r.tick();
+    let before: Vec<_> = r.project(|p| p.clips().map(|clip| clip.id).collect());
+    // Behind everything, so that a region of its own is made.
+    let end = r.project(|p| p.end());
+    r.document.update(r.cx, |w, _| w.session_mut().seek(end));
+    r.press("r", false);
+    r.advance(100);
+    let (key, velocity) = (60, 90);
+    for event in [
+        moss_session::LiveEvent::NoteOn { key, velocity },
+        moss_session::LiveEvent::NoteOff { key },
+    ] {
+        r.document
+            .update(r.cx, |w, _| w.session_mut().play_live(event));
+        r.advance(200);
+    }
+    r.press("space", false);
+    r.tick();
+    let selected = r.selected();
+    assert_eq!(selected.len(), 1);
+    assert!(!before.contains(&selected[0]));
+    assert_eq!(r.clip(selected[0]).0, track);
+}
+
+#[gpui::test]
 fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestAppContext) {
     let r = Rig::new(cx);
     r.document.update(r.cx, |w, cx| {
@@ -1777,7 +1811,6 @@ fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppCo
     assert!(saved.cycle_is_on);
 }
 
-#[ignore = "until the sounds of the session are there"]
 #[gpui::test]
 fn a_plugin_window_opens_with_v_and_passes_on_the_transport_keys(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);

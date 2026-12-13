@@ -400,13 +400,7 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
         .or_else(|| project.instrument(c.sound_from)?.owner);
     let stripe = owner
         .filter(|_| project.people().len() > 1)
-        .map(|id| {
-            project
-                .person(id)
-                .and_then(|person| person.colour)
-                .unwrap_or(if id == w.me() { 0x80bdee } else { 0xf3b167 })
-        })
-        .map(|color| gpui::rgb(color).into());
+        .and_then(|id| w.colour_of(id));
     let status = w.sound_mark(c).map_or("", |mark| mark.label());
     let left = t.viewport.tick_at(0.) as Ticks;
     let right = t.viewport.tick_at(lane.size.width.into()).ceil() as Ticks;
@@ -657,8 +651,11 @@ impl Body<'_> {
                 .max(top + px(pixel))
                 .min(visible.bottom());
             let top = top.max(visible.top());
-            if bottom > top {
-                let x = x(column);
+            // The columns stay where they are while a region is trimmed, so the
+            // first and the last can lie partly outside of it.
+            let right = (x(column) + px(pixel)).min(visible.right());
+            let x = x(column).max(visible.left());
+            if bottom > top && right > x {
                 // Near the finest level many adjacent columns have exactly
                 // the same samples. Submit just one rectangle for the run.
                 if let Some(previous) = &mut run
@@ -666,10 +663,10 @@ impl Body<'_> {
                     && previous.bottom() == bottom
                     && previous.right() == x
                 {
-                    previous.size.width += px(pixel);
+                    previous.size.width = right - previous.left();
                     continue;
                 }
-                let rect = Bounds::from_corners(point(x, top), point(x + px(pixel), bottom));
+                let rect = Bounds::from_corners(point(x, top), point(right, bottom));
                 if let Some(previous) = run.replace(rect) {
                     p.rect(previous, self.ink);
                 }

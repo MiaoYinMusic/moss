@@ -18,6 +18,10 @@ use gpui::{
     ScrollEvent, Task, TouchPhase, Window, point, px,
 };
 
+use moss_engine::{host_time, host_time_from_nanos};
+use moss_session::{OfflineInput, Session};
+
+use crate::drive_plugins::WithoutWindows;
 use crate::program::{self, OpenRequests, Parts};
 use crate::{Args, drive_state, ui};
 
@@ -67,7 +71,7 @@ pub fn options(
 pub struct Script {
     lines: BufReader<File>,
     options: Options,
-    outcome: Rc<Cell<Option<ExitCode>>>,
+    outcome: Outcome,
 }
 
 impl Global for Script {}
@@ -88,6 +92,51 @@ pub fn panel_answer(cx: &App) -> Option<Task<String>> {
             cx.background_executor().timer(FRAME).await;
         }
     }))
+}
+
+/// What a script records instead of somebody in the room: a tone, or silence.
+#[derive(Clone, Default)]
+struct Microphone {
+    /// In Hz. 0 is silence.
+    pitch: Rc<Cell<f32>>,
+    /// Goes to the project that was opened last.
+    feed: Rc<RefCell<Option<OfflineInput>>>,
+}
+impl Global for Microphone {}
+
+/// Before a project is shown, so that a script can never open the real one.
+pub fn without_microphone(mut session: Session, cx: &App) -> Session {
+    if let Some(microphone) = cx.try_global::<Microphone>() {
+        let is_stereo = false;
+        *microphone.feed.borrow_mut() = Some(session.use_offline_input(is_stereo));
+    }
+    session
+}
+
+/// Delivers the tone in the small portions of a device, in real time.
+async fn feed(microphone: Microphone, cx: &AsyncApp) {
+    const RATE: f64 = moss_session::SAMPLE_RATE;
+    const FRAMES: usize = 480;
+    let (start, clock) = (Instant::now(), host_time());
+    let (mut delivered, mut phase) = (0, 0.0_f32);
+    loop {
+        pause(Duration::from_millis(5), cx).await;
+        let due = (start.elapsed().as_secs_f64() * RATE) as usize;
+        while delivered + FRAMES <= due {
+            let step = microphone.pitch.get() / RATE as f32;
+            let samples: Vec<f32> = (0..FRAMES)
+                .map(|_| {
+                    phase = (phase + step).fract();
+                    (phase * std::f32::consts::TAU).sin() * if step > 0.0 { 0.25 } else { 0.0 }
+                })
+                .collect();
+            let nanos = (delivered as f64 / RATE * 1e9) as u64;
+            if let Some(input) = &mut *microphone.feed.borrow_mut() {
+                input.feed(&samples, clock + host_time_from_nanos(nanos));
+            }
+            delivered += FRAMES;
+        }
+    }
 }
 
 fn clock(cx: &App) -> Result<String> {
@@ -111,6 +160,18 @@ fn settings_folder() -> PathBuf {
     std::env::var_os("MOSS_DRIVE_SETTINGS")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join(format!("moss-drive-{}", std::process::id())))
+}
+
+type Outcome = Rc<Cell<Option<ExitCode>>>;
+
+struct Ending(Outcome);
+impl Global for Ending {}
+
+/// The user has chosen Quit.
+pub fn end(cx: &App) {
+    if let Some(ending) = cx.try_global::<Ending>() {
+        ending.0.set(Some(ExitCode::SUCCESS));
+    }
 }
 
 pub fn run(options: Options, args: Args) -> ExitCode {
@@ -141,6 +202,9 @@ pub fn run(options: Options, args: Args) -> ExitCode {
     // Not among the projects of the user.
     parts.store.projects = folder.join("Projects");
     let hidden = options.hidden;
+    if hidden {
+        parts.plugins = Rc::new(WithoutWindows(parts.plugins));
+    }
     let outcome = Rc::new(Cell::new(None));
     let script = Script {
         lines: BufReader::new(file),
@@ -186,9 +250,14 @@ pub fn run(options: Options, args: Args) -> ExitCode {
 }
 
 fn open(script: Script, args: Args, parts: Parts, notice: Option<String>, cx: &mut App) {
+    cx.set_global(Ending(script.outcome.clone()));
     // While this is there, no plugins are looked for that the script has not named.
     cx.set_global(script);
     cx.set_global(Answers::default());
+    let microphone = Microphone::default();
+    cx.set_global(microphone.clone());
+    cx.spawn(async move |cx| feed(microphone, cx).await)
+        .detach();
     observe_fields(cx);
     program::install(args, parts, cx);
     program::start(OpenRequests::default(), notice, cx);
@@ -238,6 +307,7 @@ enum Action<'a> {
     Idle,
     Save(&'a str, &'a str),
     Choose(&'a str),
+    Microphone(f32),
     Size(Position),
     Quit,
 }
@@ -367,6 +437,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
             }
         }
         "size" => Action::Size(pair(word(&mut line)?)?),
+        "microphone" => Action::Microphone(word(&mut line)?.parse()?),
         "wait" => Action::Wait(seconds(word(&mut line)?)?),
         "wait-for" | "wait-gone" => {
             let text = quoted(&mut line)?;
@@ -612,6 +683,9 @@ impl Driver {
             Action::Choose(answer) => {
                 let answers = cx.update(|cx| cx.global::<Answers>().clone());
                 answers.0.borrow_mut().push_back(answer.to_owned());
+            }
+            Action::Microphone(pitch) => {
+                cx.update(|cx| cx.global::<Microphone>().pitch.set(pitch));
             }
             Action::Mouse(verb, target, mods) => self.mouse(verb, target, mods, cx)?,
             Action::Drag(from, to, mods, duration) => {
@@ -1122,8 +1196,15 @@ quit"#
         assert!(read("before").contains("note 0+"));
         assert_ne!(read("before"), read("moved"));
         assert!(read("moved").contains(&format!("start {} ", 2 * moss_model::TICKS_PER_QUARTER)));
-        // What is selected stays as it is.
-        let project = |name: &str| read(name).split("transport").next().unwrap().to_owned();
+        // What is selected stays as it is, and files go on loading.
+        let project = |name: &str| -> Vec<String> {
+            let state = read(name);
+            let lines = state.lines().take_while(|l| !l.starts_with("transport"));
+            lines
+                .filter(|l| !l.contains(" here "))
+                .map(str::to_owned)
+                .collect()
+        };
         assert_eq!(project("before"), project("after"));
         let (settings, _) = crate::settings::Settings::load(&folder).unwrap();
         assert_eq!(settings.name, "青苔工作室");

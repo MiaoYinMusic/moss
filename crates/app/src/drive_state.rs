@@ -163,12 +163,15 @@ fn write_people(out: &mut String, session: &Session) -> std::fmt::Result {
         status => format!("{status:?} host {}", sharing.is_host),
     };
     writeln!(out, "sharing {status} unsent {}", sharing.unsent)?;
+    if let Some(invite) = &sharing.invite {
+        writeln!(out, "invite {invite}")?;
+    }
     let follow = session.follow_state();
     writeln!(
         out,
-        "listening together {} with a leader {}",
+        "listening together {} leader {:?}",
         follow.is_following,
-        follow.leader.is_some()
+        (follow.leader).and_then(|id| Some(session.project().person(id)?.name.as_str()))
     )?;
     for person in session.people() {
         writeln!(

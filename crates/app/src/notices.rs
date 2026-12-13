@@ -7,7 +7,9 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui::SharedString;
 
 /// Long enough to read two sentences.
-const SHOWN_FOR: Duration = Duration::from_secs(9);
+const PROBLEM_SHOWN_FOR: Duration = Duration::from_secs(9);
+/// Good news is short, and lies over the tracks.
+const NEWS_SHOWN_FOR: Duration = Duration::from_secs(4);
 const KEPT: usize = 200;
 
 #[derive(Clone, Debug)]
@@ -40,7 +42,11 @@ impl Notices {
     }
 
     fn add(&mut self, text: SharedString, is_problem: bool) {
-        self.until = Some(Instant::now() + SHOWN_FOR);
+        let shown_for = match is_problem {
+            true => PROBLEM_SHOWN_FOR,
+            false => NEWS_SHOWN_FOR,
+        };
+        self.until = Some(Instant::now() + shown_for);
         let notice = Notice {
             text,
             is_problem,

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use moss_midi::InputId;
 
 pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
-pub const COLORS: usize = 8;
+pub const COLORS: usize = crate::theme::TRACK_COLOURS;
 pub const DELAYS: std::ops::RangeInclusive<i32> = -5000..=5000;
 const FILE: &str = "settings.txt";
 
@@ -46,7 +46,8 @@ pub struct Settings {
     pub recording_delay: i32,
     pub disabled_midi: BTreeMap<InputId, String>,
     pub name: String,
-    pub color: usize,
+    /// Without one, everybody in a project gets a different colour.
+    pub color: Option<usize>,
     unknown: Vec<String>,
 }
 
@@ -60,7 +61,7 @@ impl Default for Settings {
             recording_delay: 0,
             disabled_midi: BTreeMap::new(),
             name: first_name(),
-            color: 0,
+            color: None,
             unknown: Vec::new(),
         }
     }
@@ -157,7 +158,7 @@ impl Settings {
                 .input_quantize
                 .is_none_or(|grid| (1..=moss_model::MAX_TIME).contains(&grid))
             && DELAYS.contains(&self.recording_delay)
-            && self.color < COLORS
+            && self.color.is_none_or(|color| color < COLORS)
             && self.audio.output.as_ref().is_none_or(|id| !id.is_empty())
             && self.audio.input.as_ref().is_none_or(|id| !id.is_empty())
     }
@@ -178,8 +179,8 @@ impl Settings {
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
             format!("me.name = {}", quote(&self.name)),
-            format!("me.color = {}", self.color),
         ];
+        lines.extend(self.color.map(|color| format!("me.color = {color}")));
         for (id, name) in &self.disabled_midi {
             lines.push(format!("midi.disabled.{id} = {}", quote(name)));
         }
@@ -220,7 +221,7 @@ impl Settings {
                 "recording.metronome" => settings.metronome_while_recording = value.parse().ok()?,
                 "recording.delay" => settings.recording_delay = value.parse().ok()?,
                 "me.name" => settings.name = unquote(value)?,
-                "me.color" => settings.color = value.parse().ok()?,
+                "me.color" => settings.color = Some(value.parse().ok()?),
                 _ => {
                     if let Some(id) = key.strip_prefix("midi.disabled.") {
                         settings
@@ -293,7 +294,7 @@ mod tests {
         settings.recording_delay = -5000;
         settings.disabled_midi.insert(-31, "Keys = \"A\"".into());
         settings.name = " 冬\\天\r\n ".into();
-        settings.color = 7;
+        settings.color = Some(7);
         settings.save(&dir).unwrap();
         let path = dir.join(FILE);
         let future = "future =  some = value";
