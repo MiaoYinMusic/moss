@@ -25,6 +25,30 @@ enum Source {
     Live,
 }
 
+/// What comes first of the events on the same frame.
+///
+/// For the plan, a key is released before it is struck again, and controllers come
+/// before the notes that they are for. A note that is over within its first frame
+/// ends after it has begun, or it would never end.
+///
+/// What is played live keeps the order in which it was played. A drum pad can press
+/// and release at the same moment, and so does everything that arrives late.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Eq, Ord)]
+enum Rank {
+    Release,
+    ControlOrLive,
+    Strike,
+    EndAtOnce,
+}
+
+/// An event before it is known whether the instrument has to hear it.
+#[derive(Clone, Copy)]
+struct Raw {
+    event: NoteEvent,
+    source: Source,
+    rank: Rank,
+}
+
 /// The state of an instrument's keys and controllers, and its next events.
 pub(crate) struct Performance {
     /// Start and end of the note of the plan that holds each key.
@@ -42,7 +66,7 @@ pub(crate) struct Performance {
     release_live: bool,
     chase: bool,
 
-    raw: EventList<(NoteEvent, Source)>,
+    raw: EventList<Raw>,
     raw_controls: usize,
     events: EventList<NoteEvent>,
 }
@@ -67,7 +91,11 @@ impl Performance {
             release_plan: false,
             release_live: false,
             chase: true,
-            raw: EventList::new((UNUSED, Source::Plan)),
+            raw: EventList::new(Raw {
+                event: UNUSED,
+                source: Source::Plan,
+                rank: Rank::Release,
+            }),
             raw_controls: 0,
             events: EventList::new(UNUSED),
         }
@@ -132,9 +160,9 @@ impl Performance {
             self.collect_notes(track, &window);
         }
         for event in live {
-            self.raw.push((*event, Source::Live));
+            self.push(*event, Source::Live, Rank::ControlOrLive);
         }
-        self.raw.sort_by_key(|(event, _)| order(event));
+        self.raw.sort_by_key(|raw| (raw.event.offset, raw.rank));
         self.resolve();
     }
 
@@ -142,14 +170,22 @@ impl Performance {
         self.events.as_slice()
     }
 
+    fn push(&mut self, event: NoteEvent, source: Source, rank: Rank) {
+        self.raw.push(Raw {
+            event,
+            source,
+            rank,
+        });
+    }
+
     fn let_go(&mut self) {
         let plan = std::mem::take(&mut self.release_plan);
         let live = std::mem::take(&mut self.release_live);
         for key in keys(if plan { self.by_plan } else { 0 }) {
-            self.raw.push((event(0, key, NoteKind::Off), Source::Plan));
+            self.push(event(0, key, NoteKind::Off), Source::Plan, Rank::Release);
         }
         for key in keys(if live { self.by_live } else { 0 }) {
-            self.raw.push((event(0, key, NoteKind::Off), Source::Live));
+            self.push(event(0, key, NoteKind::Off), Source::Live, Rank::Release);
         }
         if plan {
             self.held = [None; 128];
@@ -172,7 +208,7 @@ impl Performance {
     fn push_control(&mut self, offset: u32, kind: NoteKind, source: Source) {
         if self.raw_controls < MAX_CONTROLS {
             self.raw_controls += 1;
-            self.raw.push((event(offset, 0, kind), source));
+            self.push(event(offset, 0, kind), source, Rank::ControlOrLive);
         }
     }
 
@@ -224,20 +260,26 @@ impl Performance {
             // The key may still be down from an overlapping note.
             if let Some((_, previous_end)) = held.replace((note.start, note.end)) {
                 let off = offset_of(previous_end.min(note.start));
-                self.raw
-                    .push((event(off, key, NoteKind::Off), Source::Plan));
+                let off = event(off, key, NoteKind::Off);
+                self.push(off, Source::Plan, Rank::Release);
             }
             let velocity = note.velocity;
             let on = event(offset_of(note.start), key, NoteKind::On { velocity });
-            self.raw.push((on, Source::Plan));
+            self.push(on, Source::Plan, Rank::Strike);
         }
-        for (key, held) in self.held.iter_mut().enumerate() {
-            if let Some((_, end)) = *held
+        for key in 0..128u8 {
+            let held = &mut self.held[usize::from(key)];
+            if let Some((start, end)) = *held
                 && (end as f64) < window.until
             {
-                let off = event(offset_of(end), key as u8, NoteKind::Off);
-                self.raw.push((off, Source::Plan));
                 *held = None;
+                let off = offset_of(end);
+                let is_new = start as f64 >= window.from;
+                let rank = match is_new && offset_of(start) == off {
+                    true => Rank::EndAtOnce,
+                    false => Rank::Release,
+                };
+                self.push(event(off, key, NoteKind::Off), Source::Plan, rank);
             }
         }
     }
@@ -246,7 +288,7 @@ impl Performance {
     /// instrument should hear.
     fn resolve(&mut self) {
         self.events.clear();
-        for (event, source) in self.raw.as_slice() {
+        for Raw { event, source, .. } in self.raw.as_slice() {
             let bit = 1u128 << (event.key & 127);
             let (own, other) = match source {
                 Source::Plan => (&mut self.by_plan, self.by_live),
@@ -291,18 +333,6 @@ const fn event(offset: u32, key: u8, kind: NoteKind) -> NoteEvent {
 
 fn keys(set: u128) -> impl Iterator<Item = u8> {
     (0..128).filter(move |key| set & (1 << key) != 0)
-}
-
-/// Orders by time. At the same frame, note-offs come first, so that a repeated key
-/// is released before it is struck again, and controllers before the notes that
-/// they are for.
-fn order(event: &NoteEvent) -> (u32, u8) {
-    let rank = match event.kind {
-        NoteKind::Off => 0,
-        NoteKind::On { .. } => 2,
-        _ => 1,
-    };
-    (event.offset, rank)
 }
 
 /// A list of fixed capacity.
@@ -355,8 +385,6 @@ mod tests {
     use super::*;
     use crate::plan::{PlanControl, PlanNote};
 
-    const FRAMES: u32 = 100;
-
     /// Small random numbers, the same ones each time.
     struct Dice(u64);
 
@@ -405,6 +433,7 @@ mod tests {
             let mut performance = Performance::new();
             let mut track = random_track(&mut dice);
             let mut down = [false; 128];
+            let mut held_live = [false; 128];
             let mut pedals = [0.0; 128];
             let mut from = 0.0;
             for step in 0..40 {
@@ -420,6 +449,7 @@ mod tests {
                 }
                 if dice.roll(10) == 0 || is_last {
                     performance.release_live();
+                    held_live = [false; 128];
                 }
                 let mut live: Vec<_> = (0..dice.roll(MAX_LIVE as u64 + 1))
                     .map(|_| {
@@ -431,11 +461,12 @@ mod tests {
                                 value: dice.roll(2) as f32,
                             },
                         };
+                        // Few keys and frames, so that some come at once.
                         let key = match kind {
                             NoteKind::Control { .. } => 0,
-                            _ => dice.roll(128) as u8,
+                            _ => dice.roll(20) as u8,
                         };
-                        event(dice.roll(FRAMES.into()) as u32, key, kind)
+                        event(14 * dice.roll(8) as u32, key, kind)
                     })
                     .collect();
                 live.sort_by_key(|event| event.offset);
@@ -448,6 +479,13 @@ mod tests {
                 // Stopped now and then, and at the end.
                 let window = (dice.roll(6) > 0 && !is_last).then_some(window);
                 let live = if is_last { &[][..] } else { &live };
+                for event in live {
+                    match event.kind {
+                        NoteKind::On { .. } => held_live[usize::from(event.key)] = true,
+                        NoteKind::Off => held_live[usize::from(event.key)] = false,
+                        _ => {}
+                    }
+                }
                 performance.prepare(&track, 6, window, live);
                 from = until;
                 let events = performance.events();
@@ -462,6 +500,11 @@ mod tests {
                         }
                         _ => unreachable!(),
                     }
+                }
+                // What sounds is what somebody holds, also after events at once.
+                for (key, down) in down.iter().enumerate() {
+                    let held = performance.held[key].is_some() || held_live[key];
+                    assert_eq!(*down, held, "key {key}");
                 }
             }
             assert_eq!(down, [false; 128]);

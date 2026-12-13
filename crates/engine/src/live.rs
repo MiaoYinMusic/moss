@@ -155,6 +155,9 @@ const MARGIN: u64 = 1_000_000;
 const REVIEW: u64 = 5_000_000_000;
 /// A timestamp can be nonsense, right after the device has changed for example.
 const LONGEST: u64 = 500_000_000;
+/// A key that was pressed longer ago, while there was no audio, is not struck any
+/// more when audio comes back.
+const FORGOTTEN: u64 = 500_000_000;
 
 /// The time from playing a key until it is heard.
 ///
@@ -223,10 +226,18 @@ impl LiveReader {
         while self.pending.len() < CAPACITY
             && let Some((nanos, kind, key)) = self.queue.pop()
         {
+            if matches!(kind, NoteKind::On { .. }) && now.saturating_sub(nanos) > FORGOTTEN {
+                continue;
+            }
             // Nothing can have happened in the future.
             let nanos = nanos.min(now);
             self.pending.push(Pending { nanos, kind, key });
         }
+    }
+
+    /// The output may be another one from now on, so its delay is found out again.
+    pub fn forget_delay(&mut self) {
+        self.delay = SteadyDelay::default();
     }
 
     /// The events for a block of `frames` frames, which begins `from` frames after

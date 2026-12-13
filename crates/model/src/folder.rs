@@ -291,6 +291,12 @@ impl ProjectFolder {
         Ok(())
     }
 
+    /// Makes all writes to the log fail, as on a full disk.
+    #[cfg(test)]
+    pub(crate) fn break_log(&mut self) {
+        self.log = File::open(self.path.join(LOG)).unwrap();
+    }
+
     /// Waits until everything is on the disk itself, so that it would survive a
     /// power cut. Every change survives a crash of Moss without this.
     pub fn flush(&mut self) -> io::Result<()> {

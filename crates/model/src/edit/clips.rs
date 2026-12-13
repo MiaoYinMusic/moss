@@ -5,7 +5,7 @@ use crate::value::{Birth, RecordingBirth};
 use crate::{
     Bpm, ChangeKind, Clip, ClipId, EditError, Editor, Field, FileHash, Loop, MAX_CLIP_GAIN_DB,
     MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId, Placement, SourceId, SourceKind,
-    TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, Value, VersionId,
+    TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind, Value, VersionId,
 };
 
 /// Where a clip should go.
@@ -37,6 +37,9 @@ pub struct NewRecording {
 /// No edit makes a clip shorter. Merging can.
 const SHORTEST: Ticks = TICKS_PER_SHOWN_TICK;
 
+/// Whoever plays a note this much before a region means its beginning.
+const A_LITTLE: Ticks = TICKS_PER_QUARTER / 4;
+
 impl Editor {
     /// Adds an empty region. Its source begins on the bar line at or before
     /// `start`.
@@ -48,13 +51,14 @@ impl Editor {
         name: &str,
     ) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "New MIDI Region", |editor| {
-            editor.new_midi(track, start, length, name)
+            editor.new_midi((track, track), start, length, name)
         })
     }
 
+    /// On the first track, with the sound of the second.
     fn new_midi(
         &mut self,
-        track: TrackId,
+        (track, sound_from): (TrackId, TrackId),
         start: Ticks,
         length: Ticks,
         name: &str,
@@ -62,7 +66,7 @@ impl Editor {
         check_range(start, length)?;
         let found = self.find_track(track)?;
         check_kind(found, TrackKind::Instrument)?;
-        if let Some(slot) = self.project.instrument(track)
+        if let Some(slot) = self.project.instrument(sound_from)
             && self.is_foreign(slot)
         {
             return Err(self.notes_locked(slot));
@@ -82,7 +86,7 @@ impl Editor {
         self.put(source, Field::LENGTH, start + length - bar.start);
         let placement = Placement {
             track,
-            sound_from: track,
+            sound_from,
             source_tick: 0,
             at: bar.start,
             layer: self.layer_at(track, start, &[]),
@@ -108,12 +112,16 @@ impl Editor {
     fn layer_at(&self, track: TrackId, start: Ticks, moving: &[ClipId]) -> i64 {
         let others = (self.project.clips_on(track))
             .filter(|clip| clip.start == start && !moving.contains(&clip.id));
-        others.map(|clip| clip.layer + 1).max().unwrap_or(0)
+        others
+            .map(|clip| clip.layer.saturating_add(1))
+            .max()
+            .unwrap_or(0)
     }
 
     /// Adds what was played between `start` and `end`, in time of the project.
     /// It is merged into the region `into`, which grows if necessary. Without
-    /// one, a new region from bar line to bar line is made.
+    /// one, a new region from bar line to bar line is made. What was played
+    /// before the source of `into` begins gets a new region, too.
     pub fn record_midi(
         &mut self,
         track: TrackId,
@@ -124,56 +132,102 @@ impl Editor {
         controls: &[NewControl],
     ) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
-            let clip = match into {
-                Some(clip) => clip,
-                None => {
-                    let bars = editor.project.bars();
-                    let start = bars.at(start).start;
-                    let last = bars.at((end - 1).max(start));
-                    editor.new_midi(track, start, last.end - start, "")?
-                }
+            let Some(into) = into else {
+                let clip = editor.new_bars((track, track), start, end)?;
+                return editor.fill_clip(clip, end, notes, controls);
             };
-            editor.settle();
-            let mut clip = editor.find_clip(clip)?;
-            check_kind(editor.find_track(clip.track)?, TrackKind::Instrument)?;
-            editor.check_notes(clip.source)?;
-            if end > clip.end() {
-                check_range(clip.start, end - clip.start)?;
-                let end = clip.to_source(end);
-                match clip.is_open_ended {
-                    true => editor.put(clip.source, Field::LENGTH, end),
-                    false => editor.put(clip.id, Field::RIGHT, end),
-                }
+            let clip = editor.find_clip(into)?;
+            let zero = clip.to_timeline(0);
+            let is_early = |note: &NewNote| zero > 0 && note.start < zero - A_LITTLE;
+            let (early, notes): (Vec<_>, Vec<_>) = notes.iter().copied().partition(is_early);
+            if let Some(first) = early.iter().map(|note| note.start).min() {
+                let controls: Vec<_> = (controls.iter().copied())
+                    .filter(|control| control.tick < zero)
+                    .collect();
+                let before = editor.new_bars((clip.track, clip.sound_from), first, zero)?;
+                editor.fill_clip(before, zero, &early, &controls)?;
             }
-            let first = notes.iter().map(|note| note.start);
-            let first = first.chain(controls.iter().map(|control| control.tick));
-            if let Some(first) = first.min()
-                && first < clip.start
-                && first >= 0
-                && clip.to_source(first) >= 0
-            {
-                editor.put(clip.id, Field::LEFT, clip.to_source(first));
-                editor.settle();
-                clip = editor.find_clip(clip.id)?;
-            }
-            for note in notes {
-                // Somebody who plays a little before the beginning means it.
-                let start = clip.to_source(note.start).max(0);
-                let end = clip.to_source(note.start.saturating_add(note.length));
-                let length = (end - start).max(SHORTEST);
-                let note = NewNote {
-                    start,
-                    length,
-                    ..*note
-                };
-                editor.put_note(clip.source, &note)?;
-            }
-            for control in controls {
-                let tick = clip.to_source(control.tick).max(0);
-                editor.put_control(clip.source, &NewControl { tick, ..*control })?;
-            }
-            Ok(clip.id)
+            editor.fill_clip(into, end, &notes, controls)
         })
+    }
+
+    /// A new region over all bars between two times.
+    fn new_bars(
+        &mut self,
+        tracks: (TrackId, TrackId),
+        start: Ticks,
+        end: Ticks,
+    ) -> Result<ClipId, EditError> {
+        let bars = self.project.bars();
+        let start = bars.at(start).start;
+        let last = bars.at((end - 1).max(start));
+        let clip = self.new_midi(tracks, start, last.end - start, "")?;
+        self.settle();
+        Ok(clip)
+    }
+
+    /// Adds notes and controllers with times of the project, up to `end`.
+    fn fill_clip(
+        &mut self,
+        clip: ClipId,
+        end: Ticks,
+        notes: &[NewNote],
+        controls: &[NewControl],
+    ) -> Result<ClipId, EditError> {
+        let mut clip = self.find_clip(clip)?;
+        check_kind(self.find_track(clip.track)?, TrackKind::Instrument)?;
+        self.check_notes(clip.source)?;
+        if end > clip.end() {
+            check_range(clip.start, end - clip.start)?;
+            let end = clip.to_source(end);
+            match clip.is_open_ended {
+                true => self.put(clip.source, Field::LENGTH, end),
+                false => self.put(clip.id, Field::RIGHT, end),
+            }
+        }
+        let first = notes.iter().map(|note| note.start);
+        let first = first.chain(controls.iter().map(|control| control.tick));
+        if let Some(first) = first.min()
+            && first < clip.start
+            && clip.source_start > 0
+        {
+            self.put(clip.id, Field::LEFT, clip.to_source(first).max(0));
+            self.settle();
+            clip = self.find_clip(clip.id)?;
+        }
+        for note in notes {
+            // Somebody who plays a little before the beginning means it.
+            let start = clip.to_source(note.start).max(0);
+            let end = clip.to_source(note.start.saturating_add(note.length));
+            let length = (end - start).max(SHORTEST);
+            let note = NewNote {
+                start,
+                length,
+                ..*note
+            };
+            self.put_note(clip.source, &note)?;
+        }
+        // Of what was set before the beginning, only the last one counts.
+        let (early, controls): (Vec<_>, Vec<_>) = (controls.iter().copied())
+            .map(|control| NewControl {
+                tick: clip.to_source(control.tick),
+                ..control
+            })
+            .partition(|control| control.tick < 0);
+        let mut last = BTreeMap::new();
+        for control in early {
+            let last = last.entry(control.kind).or_insert(control);
+            if control.tick >= last.tick {
+                *last = control;
+            }
+        }
+        for control in last.into_values() {
+            self.put_control(clip.source, &NewControl { tick: 0, ..control })?;
+        }
+        for control in controls {
+            self.put_control(clip.source, &control)?;
+        }
+        Ok(clip.id)
     }
 
     /// Adds a recording, with its beat zero at `at` on the timeline. What lies
@@ -217,14 +271,12 @@ impl Editor {
             editor.put(clip, Field::FOLLOW_TEMPO, recording.follow_tempo);
             editor.settle();
             let shown = editor.find_clip(clip)?;
-            if from > shown.start {
-                if from >= shown.end() {
-                    return Err(EditError::OutOfRange(
-                        "the recording ends before it can be heard",
-                    ));
-                }
-                editor.cut_left(&shown, shown.to_source(from));
+            if from >= shown.end() {
+                return Err(EditError::OutOfRange(
+                    "the recording ends before it can be heard",
+                ));
             }
+            editor.cut_left(&shown, shown.to_source(from.max(shown.start)));
             Ok(clip)
         })
     }
@@ -266,6 +318,10 @@ impl Editor {
             ..clip.placement()
         };
         self.put(to, Field::PLACEMENT, placement);
+        // What lay before the start of the project must not come out now.
+        if self.written_left(clip, to) != clip.source_start {
+            self.put(to, Field::LEFT, clip.source_start);
+        }
         if let Loop::Until(until) = clip.looped {
             let until = until.saturating_add(target.start - clip.start);
             self.put(to, Field::LOOP, Value::Loop(Loop::Until(until)));
@@ -398,7 +454,10 @@ impl Editor {
                     TrackKind::Audio => editor.find_source(clip.source)?.start,
                 };
                 let latest = clip.source_end - SHORTEST;
-                editor.cut_left(&clip, wanted.clamp(first.min(latest), latest));
+                let cut = wanted.clamp(first.min(latest), latest);
+                if cut != clip.source_start {
+                    editor.cut_left(&clip, cut);
+                }
             }
             Ok(())
         })
@@ -406,7 +465,7 @@ impl Editor {
 
     /// Makes the clip begin at this time of its source.
     fn cut_left(&mut self, clip: &Clip, source_tick: Ticks) {
-        if source_tick == clip.source_start {
+        if source_tick == self.written_left(clip, clip.id) {
             return;
         }
         self.put(clip.id, Field::LEFT, source_tick);
@@ -415,6 +474,15 @@ impl Editor {
         if clip.kind == TrackKind::Audio && !clip.follow_tempo {
             self.pin(clip, clip.id, source_tick);
         }
+    }
+
+    /// The left edge of `to`, which looks like `clip`, as it is written. The
+    /// project shows a later one where that lies before its start.
+    fn written_left(&self, clip: &Clip, to: ClipId) -> Ticks {
+        let record = self.document.record(to.0);
+        let written = record.and_then(|record| record.integer(Field::LEFT));
+        let source = || self.project.source(clip.source);
+        written.unwrap_or_else(|| source().map_or(clip.source_start, |source| source.start))
     }
 
     /// Ties the clip `to` to the timeline at `source_tick`, where it is now.
@@ -505,6 +573,7 @@ impl Editor {
             let continues = |pair: &[Clip]| {
                 let next = pair[0].to_source(pair[1].start);
                 pair[0].source == pair[1].source
+                    && pair[0].sound_from == pair[1].sound_from
                     && pair[0].looped == Loop::Off
                     && pair[0].follow_tempo == pair[1].follow_tempo
                     && (pair[0].source_end, pair[0].source_end) == (pair[1].source_start, next)

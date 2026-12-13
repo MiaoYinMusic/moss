@@ -258,13 +258,15 @@ impl Renderer {
         self.begin_callback(frames);
         let nanos_per_frame = 1e9 / self.sample_rate;
         let length = (frames as f64 * nanos_per_frame) as u64;
-        (self.live).receive(timing.now, timing.heard_at, length);
         let due_at = self.due_at.replace(timing.heard_at + length);
         if due_at.is_some_and(|due_at| timing.heard_at.abs_diff(due_at) > GAP) {
             // Nothing was heard in between, so the same position is heard at
             // another time.
             self.start_run();
+            // And perhaps the output has a shorter latency now.
+            self.live.forget_delay();
         }
+        (self.live).receive(timing.now, timing.heard_at, length);
         let deadlines = Deadlines {
             started: Instant::now(),
             last: timing.deadline,
@@ -474,6 +476,10 @@ impl Renderer {
 
     fn stop(&mut self) {
         if self.state == State::Stopped {
+            // A key can be held all the same.
+            for track in &mut self.tracks {
+                track.performance.release_live();
+            }
             return;
         }
         self.leave_place(true);

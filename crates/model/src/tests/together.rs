@@ -58,6 +58,29 @@ fn one_drags_and_one_trims_or_changes_the_gain() {
 }
 
 #[test]
+fn what_lies_before_the_start_of_the_song_stays_hidden_when_dragged() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    let take = NewRecording {
+        follow_tempo: true,
+        ..two_bars(1)
+    };
+    let clip = band.editors[0]
+        .add_recording(track, take, 3 * BAR, 4 * BAR, "Take")
+        .unwrap();
+    band.sync_all();
+    band.editors[0].move_clips(&[to(clip, track, 0)]).unwrap();
+    band.editors[1].trim_left(&[(clip, 3 * BAR)]).unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let shown = anna.span(clip);
+    assert_eq!(shown.0, 0);
+    let target = to(clip, track, 8 * BAR);
+    anna.move_clips(&[target]).unwrap();
+    assert_eq!(anna.span(clip), (8 * BAR, 8 * BAR + shown.1));
+}
+
+#[test]
 fn both_trim_until_nothing_is_left() {
     let (mut band, _, clip) = band();
     band.editors[0].trim_left(&[(clip, 3 * BAR)]).unwrap();
@@ -227,6 +250,13 @@ fn notes_keep_their_instrument_where_the_mover_cannot_play_them() {
     assert!(ben.project().performance(korg).notes.is_empty());
     let borrowed = ben.project().performance_from(korg, track);
     assert_eq!(borrowed.notes.len(), 16);
+    // So his track sounds different when she turns a knob.
+    let serum = ben.project().instrument(track).unwrap().id;
+    band.sync_all();
+    band.editors[1].take_dirty();
+    band.editors[0].set_slot_state(serum, hash(1)).unwrap();
+    band.sync_all();
+    assert!(band.editors[1].take_dirty().tracks.contains(&korg));
 
     // It is still hers when the track is gone, and she can take it back.
     band.sync_all();
@@ -237,6 +267,24 @@ fn notes_keep_their_instrument_where_the_mover_cannot_play_them() {
     let diva = anna.synth_track("Diva");
     anna.move_clips(&[to(clip, diva, 0)]).unwrap();
     assert_eq!(anna.project().clip(clip).unwrap().sound_from, diva);
+}
+
+#[test]
+fn halves_with_different_instruments_are_not_joined() {
+    let (mut band, track, clip) = band();
+    let empty = band.editors[0]
+        .add_track(TrackKind::Instrument, "", None)
+        .unwrap();
+    let right = band.editors[0].split_clips(&[clip], BAR).unwrap()[0];
+    band.sync_all();
+    // Ben cannot play Anna's instrument, so his half goes on using it.
+    band.editors[1].move_clips(&[to(clip, empty, 0)]).unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    anna.move_clips(&[to(right, empty, BAR)]).unwrap();
+    let sounds = |id| anna.project().clip(id).unwrap().sound_from;
+    assert_eq!((sounds(clip), sounds(right)), (track, empty));
+    assert!(anna.join_clips(&[clip, right]).is_err());
 }
 
 #[test]
@@ -288,4 +336,20 @@ fn going_online_again_sends_only_what_is_missing() {
     assert_eq!(band.server.len(), count + 1);
     assert_eq!(band.editors[1].unsent().count(), 0);
     assert_eq!(band.editors[1].seen(), count as u64 + 1);
+}
+
+#[test]
+fn an_early_acknowledgement_does_not_hide_what_is_still_missing() {
+    // Ben's change got to the server first, but Anna hears about hers first.
+    let mut anna = editor(0);
+    let mut ben = editor(1);
+    let annas = anna.take_outgoing().remove(0);
+    let bens = ben.take_outgoing().remove(0);
+    anna.acknowledged(annas.id, 2).unwrap();
+    // If the connection breaks now, she has to ask for his again.
+    assert_eq!(anna.seen(), 0);
+    assert_eq!(anna.unsent().count(), 0);
+    anna.receive([(1, bens)]).unwrap();
+    assert_eq!(anna.seen(), 2);
+    assert_eq!(anna.project().people().len(), 2);
 }

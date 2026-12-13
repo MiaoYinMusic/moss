@@ -110,7 +110,8 @@ impl AudioInput {
     /// find out from [`Take::segments`] what belongs to the music.
     ///
     /// Up to 8 takes can run at the same time, for example to begin a new one
-    /// before the last one ends. A further one ends at once.
+    /// before the last one ends. A further one ends at once. Dropping a take ends it
+    /// too.
     pub fn start_take(&mut self) -> Take {
         while self.finished.pop().is_ok() {}
         let channels = usize::from(self.info.channels);
@@ -327,6 +328,10 @@ impl Take {
     ///
     /// Everything is taken into account already: the latencies of the output, of the
     /// plugins and of the input.
+    ///
+    /// A dropout of the output also begins a new segment, because the music is heard
+    /// later from then on. So to find the frame of a position, use the last segment
+    /// of its pass that begins at or before it.
     pub fn segments(&mut self) -> &[Segment] {
         while let Ok(segment) = self.new_segments.pop() {
             if self
@@ -391,7 +396,8 @@ impl Recording {
             let measured = self.frames as f64 / (elapsed as f64 * 1e-9);
             self.state.rate.store(measured.to_bits(), Relaxed);
         }
-        end < self.state.stop_at.load(Relaxed)
+        // Without the [`Take`], nobody can read it, or stop it any more.
+        end < self.state.stop_at.load(Relaxed) && !self.samples.is_abandoned()
     }
 
     /// Goes on as if `frames` frames of silence had been recorded.
@@ -520,10 +526,12 @@ impl Capture {
     /// The audio callback. `captured_at` is when the first frame came out of the
     /// hardware.
     fn receive(&mut self, buffer: &Buffer, captured_at: u64) {
-        while self.recordings.len() < MAX_TAKES
-            && let Ok(recording) = self.inbox.pop()
-        {
-            self.recordings.push(recording);
+        while let Ok(recording) = self.inbox.pop() {
+            if self.recordings.len() < MAX_TAKES {
+                self.recordings.push(recording);
+            } else {
+                self.finish(recording);
+            }
         }
         self.shared.level.raise(buffer.peaks());
         if self.shared.failed.load(Relaxed) {
@@ -541,12 +549,17 @@ impl Capture {
                 continue;
             }
             let recording = self.recordings.swap_remove(i);
-            recording.state.is_done.store(true, Release);
-            // There is room for all that can exist. If not, leaking is better than
-            // freeing memory here.
-            if let Err(rtrb::PushError::Full(recording)) = self.finished.push(recording) {
-                std::mem::forget(recording);
-            }
+            self.finish(recording);
+        }
+    }
+
+    /// Ends a take and sends it back, to be freed.
+    fn finish(&mut self, recording: Recording) {
+        recording.state.is_done.store(true, Release);
+        // There is room for all that can exist. If not, leaking is better than
+        // freeing memory here.
+        if let Err(rtrb::PushError::Full(recording)) = self.finished.push(recording) {
+            std::mem::forget(recording);
         }
     }
 }

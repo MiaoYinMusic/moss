@@ -104,7 +104,8 @@ impl Project {
                 Some(Birth::Version(birth)) => {
                     let version = version(VersionId(id), birth, record);
                     for clip in self.clips.values() {
-                        if clip.source == version.source {
+                        // Copies and other sources with the same notes use it, too.
+                        if clip.kind == TrackKind::Instrument {
                             dirty.tracks.insert(clip.track);
                         }
                         // It ends where the version ends.

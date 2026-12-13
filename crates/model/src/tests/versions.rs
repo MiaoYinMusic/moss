@@ -185,3 +185,21 @@ fn without_an_instrument_there_is_no_sound() {
     assert_eq!(heard(&e, clip), None);
     assert!(render(&mut e, 2).is_empty());
 }
+
+#[test]
+fn a_new_version_marks_every_track_that_can_play_it() {
+    let mut e = editor(0);
+    let track = e.synth_track("Serum");
+    let clip = e.chords(track, 0, BAR);
+    let twin = e.duplicate_track(track, ANYTHING).unwrap();
+    let target = ClipTarget {
+        clip,
+        track: twin,
+        start: BAR,
+    };
+    let copy = e.copy_clips(&[target], false).unwrap()[0];
+    e.take_dirty();
+    assert_eq!(render(&mut e, 1).len(), 1, "both sound the same");
+    assert_eq!(heard(&e, copy), Some((1, Fit::Exact)));
+    assert_eq!(e.take_dirty().tracks, [track, twin].into());
+}

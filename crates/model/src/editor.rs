@@ -1,6 +1,6 @@
 //! The only way to change a project.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -38,6 +38,8 @@ pub struct Editor {
     dirty: Dirty,
     outgoing: Vec<Change>,
     seen: u64,
+    /// Numbers that came before a smaller one was there.
+    ahead: BTreeSet<u64>,
 }
 
 struct Draft {
@@ -203,6 +205,7 @@ impl Editor {
             dirty: Dirty::default(),
             outgoing: Vec::new(),
             seen: 0,
+            ahead: BTreeSet::new(),
         }
     }
 
@@ -296,7 +299,8 @@ impl Editor {
     }
 
     /// Several edits as one gesture: one step in the history, all or nothing.
-    /// Inside, every edit sees the ones before it.
+    /// Inside, every edit sees the ones before it. Undo, redo, going back and
+    /// saving are steps of their own and fail inside.
     pub fn group<R>(
         &mut self,
         label: &str,
@@ -329,6 +333,7 @@ impl Editor {
             step.number = None;
         }
         self.seen = 0;
+        self.ahead.clear();
         Ok(())
     }
 
@@ -347,7 +352,10 @@ impl Editor {
         unsent.map(|step| &step.change)
     }
 
-    /// The number of the last change that the server has sent or acknowledged.
+    /// All changes up to this number of the server are here. Not simply the
+    /// greatest number: the server may acknowledge a change of mine before it
+    /// sends those that others made earlier, and these must still be asked for
+    /// if the connection breaks in between.
     pub fn seen(&self) -> u64 {
         self.seen
     }
@@ -400,7 +408,12 @@ impl Editor {
 
     fn number(&mut self, id: ChangeId, number: u64) {
         self.history.set_number(id, number);
-        self.seen = self.seen.max(number);
+        if number > self.seen {
+            self.ahead.insert(number);
+        }
+        while self.ahead.remove(&(self.seen + 1)) {
+            self.seen += 1;
+        }
     }
 
     /// Adds a change that exists already, without showing it yet.
@@ -434,6 +447,15 @@ impl Editor {
         edit: impl FnOnce(&mut Self) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
         let is_whole = self.draft.is_none();
+        let is_own_step = matches!(
+            kind,
+            ChangeKind::Undo(_) | ChangeKind::Redo(_) | ChangeKind::GoBack(_) | ChangeKind::Save
+        );
+        if !is_whole && is_own_step {
+            return Err(EditError::Impossible(
+                "undo, going back and saving cannot be a part of another edit",
+            ));
+        }
         if is_whole {
             let id = ChangeId {
                 time: self.clock.next(),
