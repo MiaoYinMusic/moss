@@ -31,6 +31,13 @@ pub trait PluginHost {
     /// plugins goes on.
     fn is_installed(&self, plugin: &Plugin) -> bool;
 
+    /// Whether it is installed in the very version that the project names. Another
+    /// one may sound different, so it must not render in the name of somebody who is
+    /// not there.
+    fn has_same_version(&self, plugin: &Plugin) -> bool {
+        self.is_installed(plugin)
+    }
+
     /// Starts a plugin of its own with its first settings.
     ///
     /// `offline` is for a render: its processor is used on another thread, and it
@@ -137,6 +144,12 @@ impl SystemPlugins {
 impl PluginHost for SystemPlugins {
     fn is_installed(&self, plugin: &Plugin) -> bool {
         self.installed.borrow().contains_key(&plugin.class_id)
+    }
+
+    fn has_same_version(&self, plugin: &Plugin) -> bool {
+        let installed = self.installed.borrow();
+        let found = installed.get(&plugin.class_id);
+        found.is_some_and(|info| info.version == plugin.version)
     }
 
     fn load(

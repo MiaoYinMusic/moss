@@ -88,6 +88,12 @@ pub(crate) struct Sounds {
 const LAST_WORDS: Duration = Duration::from_secs(2);
 
 impl Sounds {
+    /// Once, when the project is there.
+    pub fn open(&mut self, core: &mut Core) {
+        self.files.look_into(&core.store);
+        self.imports.open(core);
+    }
+
     /// Makes plugins and files fit the project, and collects what threads have
     /// done. The engine is told about processors here; `Session::tick` sends the
     /// plan afterwards.
@@ -196,15 +202,16 @@ impl Sounds {
     /// The project goes on in another folder, with copies of all files that were
     /// complete. What is under way has to come into that one.
     pub fn store_changed(&mut self, core: &Core) {
-        self.files.store_changed();
+        self.files.store_changed(&core.store);
         self.slots.store_changed();
         self.renders.store_changed();
         self.imports.store_changed(core);
     }
 
     /// The project closes. Fetches settings that a plugin has not told yet, for a
-    /// second or two at most, and writes them into the project.
-    pub fn close(&mut self, core: &mut Core) {
+    /// second or two at most, and writes them into the project. Returns what could
+    /// not be imported any more, nor be kept for the next time.
+    pub fn close(&mut self, core: &mut Core) -> Vec<String> {
         self.bouncing = None;
         self.renders = Renders::default();
         self.files = Files::default();
@@ -215,8 +222,8 @@ impl Sounds {
             self.imports.tick(core);
             thread::sleep(Duration::from_millis(1));
         }
-        self.imports = Imports::default();
         self.slots = Slots::default();
+        std::mem::take(&mut self.imports).close(core)
     }
 }
 
@@ -231,6 +238,10 @@ impl Material for Sounds {
 
     fn file_state(&self, file: FileHash) -> FileState {
         self.files.state(file)
+    }
+
+    fn is_here(&self, file: FileHash) -> bool {
+        self.files.is_here(file)
     }
 }
 

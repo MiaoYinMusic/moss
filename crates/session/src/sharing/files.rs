@@ -283,7 +283,7 @@ impl Transfer {
 /// What the project needs to be heard and edited here, in the order of the song.
 /// Settings come first. They are small, and a plugin of mine on another computer
 /// does not play without them.
-fn files_of(project: &Project) -> Vec<FileHash> {
+pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
     let mut files: Vec<_> = (project.tracks_in_order().iter())
         .flat_map(|track| project.slots(track.id))
         .filter_map(|slot| slot.state)

@@ -944,9 +944,9 @@ fn torn_record_prefix_recovers_the_same_sequence() {
     let temp = Temp::new();
     let path = temp.0.join("record");
     let mut log = log::Log::open(&path).unwrap();
-    log.append(change(1)).unwrap();
+    log.append(&[change(1)]).unwrap();
     let n = log.offset(1).unwrap() as usize;
-    log.append(change(2)).unwrap();
+    log.append(&[change(2)]).unwrap();
     drop(log);
     let bytes = fs::read(&path).unwrap();
     for end in [
@@ -962,7 +962,7 @@ fn torn_record_prefix_recovers_the_same_sequence() {
         fs::write(&path, &bytes[..end]).unwrap();
         let mut log = log::Log::open(&path).unwrap();
         assert_eq!(log.count(), 1);
-        assert_eq!(log.append(change(2)).unwrap(), 2);
+        assert_eq!(log.append(&[change(2)]).unwrap(), [2]);
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
 }
@@ -1042,10 +1042,10 @@ fn a_shortened_open_log_must_not_acknowledge_a_hole() {
     let temp = Temp::new();
     let path = temp.0.join("record");
     let mut log = log::Log::open(&path).unwrap();
-    log.append(change(1)).unwrap();
+    log.append(&[change(1)]).unwrap();
     fs::write(&path, []).unwrap();
-    assert!(log.append(change(2)).is_err());
-    assert!(log.append(change(1)).is_err());
+    assert!(log.append(&[change(2)]).is_err());
+    assert!(log.append(&[change(1)]).is_err());
     assert_eq!(fs::metadata(path).unwrap().len(), 0);
 }
 
