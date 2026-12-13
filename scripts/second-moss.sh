@@ -16,4 +16,6 @@ mkdir -p "$second"
 if [ -f "$first/plugins.cache" ] && [ ! -f "$second/plugins.cache" ]; then
     /bin/cp "$first/plugins.cache" "$second/plugins.cache"
 fi
+# Otherwise both would have the name of this Mac's user.
+[ -f "$second/settings.txt" ] || echo 'me.name = "Second"' > "$second/settings.txt"
 open -n "$app" --args --profile "$second" "$@"

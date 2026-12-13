@@ -24,9 +24,10 @@ scripts/bundle.sh --open
 scripts/second-moss.sh
 ```
 
-1. 两边都在 Settings 里填上名字。
-2. 第一个 Moss 打开一个工程，点右上角的 Share，复制邀请。
-3. 第二个 Moss 在启动窗口点 Join with Invite，粘贴邀请。
+1. 第一个 Moss 打开一个工程，点右上角的 Share，复制邀请。
+2. 第二个 Moss 在启动窗口点 Join with Invite，粘贴邀请。
+
+第二个 Moss 的名字是 Second，在 Settings 里可以改。
 
 ## 文档
 
