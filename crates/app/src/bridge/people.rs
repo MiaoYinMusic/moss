@@ -406,6 +406,8 @@ mod tests {
         for (i, colour) in colours.iter().enumerate() {
             assert!(!colours[..i].contains(colour), "{colours:?}");
         }
+        let third = person_colour(project, PersonId::from_raw(3), None);
+        assert_ne!(third, theme::track(3).wave);
     }
 
     #[test]

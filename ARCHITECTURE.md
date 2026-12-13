@@ -10,6 +10,7 @@ Moss 是 macOS 上的 DAW，操作方式跟 Logic Pro 一样，多人可以同�
 app ──► session ──► host ──► engine ──► model
            ├──► media（音频文件、波形）    ▲
            ├──► midi（CoreMIDI 输入）      │
+           ├──► stretch（变速不变调）      │
            ├──► sync（服务器和客户端）     │
            └───────────────────────────────┘
 ```
@@ -21,6 +22,7 @@ app ──► session ──► host ──► engine ──► model
 | `host` | 插件进程；VST3 加载、生命周期、状态、编辑器窗口、扫描 | GPUI |
 | `media` | 音频文件的读写和峰值表 | 其他 crate |
 | `midi` | MIDI 键盘 | 其他 crate |
+| `stretch` | 改变音频的长度而不改变音高（Signalsmith Stretch，MIT） | 其他 crate |
 | `sync` | 在 TCP 上分享工程：修改、文件、在线的人、一起播放 | 其他 crate |
 | `session` | 一个打开的工程，不含窗口：把上面几个接起来 | GPUI |
 | `app` | GPUI 界面 | |
