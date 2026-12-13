@@ -181,6 +181,8 @@ impl Rig {
 
     fn play_until(&mut self, deadline: Instant, notes: &[NoteEvent]) -> (f32, f32) {
         let transport = Transport {
+            time_signature: (4, 4),
+            bar_start_beats: 0.0,
             playing: true,
             bpm: 120.0,
             position_beats: 0.0,

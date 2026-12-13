@@ -29,9 +29,6 @@ const MAX_EDITS: usize = 256;
 /// Different parameters a plugin can report per block.
 const MAX_OUTPUT_PARAMETERS: usize = 256;
 
-/// The project has no time signatures yet.
-const BEATS_PER_BAR: f64 = 4.0;
-
 /// A parameter value that the plugin reported while processing.
 pub struct OutputValue {
     pub id: ParamID,
@@ -189,10 +186,11 @@ fn process_context(transport: &Transport, sample_rate: f64) -> ProcessContext {
     context.projectTimeSamples = transport.position_samples;
     context.continousTimeSamples = transport.continuous_samples;
     context.projectTimeMusic = transport.position_beats;
-    context.barPositionMusic = (transport.position_beats / BEATS_PER_BAR).floor() * BEATS_PER_BAR;
+    context.barPositionMusic = transport.bar_start_beats;
     context.tempo = transport.bpm;
-    context.timeSigNumerator = BEATS_PER_BAR as i32;
-    context.timeSigDenominator = 4;
+    let (beats, unit) = transport.time_signature;
+    context.timeSigNumerator = beats.into();
+    context.timeSigDenominator = unit.into();
     context
 }
 
@@ -316,6 +314,8 @@ mod tests {
         playing: true,
         bpm: 90.0,
         position_beats: 6.5,
+        time_signature: (7, 8),
+        bar_start_beats: 3.5,
         position_samples: 208_000,
         continuous_samples: 5,
         loop_beats: Some((4.0, 8.0)),
@@ -529,7 +529,11 @@ mod tests {
         let context = process_context(&TRANSPORT, 48_000.0);
         assert_ne!(context.state & flags::kPlaying, 0);
         assert_ne!(context.state & flags::kCycleActive, 0);
-        assert_eq!(context.barPositionMusic, 4.0);
+        assert_eq!(context.barPositionMusic, 3.5);
+        assert_eq!(
+            (context.timeSigNumerator, context.timeSigDenominator),
+            (7, 8)
+        );
         assert_eq!((context.cycleStartMusic, context.cycleEndMusic), (4.0, 8.0));
         assert_eq!(context.projectTimeSamples, 208_000);
         assert_eq!(context.continousTimeSamples, 5);

@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AsyncApp, BackgroundExecutor, ClickEvent, Context, FocusHandle, KeyDownEvent, Render,
-    SharedString, Task, WeakEntity, Window, div, prelude::*, px, uniform_list,
+    AsyncApp, BackgroundExecutor, ClickEvent, Context, Entity, Render, SharedString, Task,
+    WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 use moss_engine::Slot;
 use moss_host::{
@@ -19,7 +19,8 @@ use moss_host::{
 
 use crate::catalog::{Catalog, Filter, Row, Target};
 use crate::rack::{LoadedPlugin, Rack, SLOTS};
-use crate::{DeleteClip, GoToBeginning, Redo, Undo, theme, ui};
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::{theme, ui};
 
 const WIDTH: f32 = 280.0;
 
@@ -38,9 +39,8 @@ pub struct PluginPanel {
     rack: Rc<Rack>,
     catalog: Catalog,
     filter: Filter,
-    pub query: String,
     rows: Rc<[Row]>,
-    search: FocusHandle,
+    pub search: Entity<TextField>,
     /// The outcome of the last action.
     status: SharedString,
     loading: Vec<Loading>,
@@ -91,13 +91,19 @@ struct SlotStatus {
 
 impl PluginPanel {
     pub fn new(rack: Rc<Rack>, paths: Vec<PathBuf>, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextField::new("Search", cx));
+        cx.subscribe(&search, |this, _, event, cx| {
+            if let TextFieldEvent::Changed = event {
+                this.update_rows(cx);
+            }
+        })
+        .detach();
         let mut this = Self {
             rack,
             catalog: Catalog::new(paths),
             filter: Filter::All,
-            query: String::new(),
             rows: Rc::default(),
-            search: cx.focus_handle(),
+            search,
             status: "Click a plugin to load it. Scan to sort by kind.".into(),
             loading: Vec::new(),
             scanning: None,
@@ -108,7 +114,8 @@ impl PluginPanel {
     }
 
     fn update_rows(&mut self, cx: &mut Context<Self>) {
-        self.rows = self.catalog.rows(self.filter, &self.query).into();
+        let query = self.search.read(cx).text();
+        self.rows = self.catalog.rows(self.filter, query).into();
         cx.notify();
     }
 
@@ -376,53 +383,7 @@ impl PluginPanel {
         .detach();
     }
 
-    // ---- search field ----------------------------------------------------
-
-    fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if let Some(text) = &event.keystroke.key_char
-            && !text.chars().any(char::is_control)
-        {
-            self.query.push_str(text);
-            self.update_rows(cx);
-            // Otherwise the space bar would also start playback.
-            cx.stop_propagation();
-        }
-    }
-
-    fn render_search(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.search.is_focused(window);
-        div()
-            .id("search")
-            .track_focus(&self.search)
-            .h(px(26.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .rounded_md()
-            .bg(theme::window())
-            .border_1()
-            .border_color(if focused {
-                theme::accent()
-            } else {
-                theme::border()
-            })
-            // The window's shortcuts still fire while typing here. Handling
-            // their actions first keeps them away from the project.
-            .on_action(cx.listener(|this, _: &DeleteClip, _, cx| {
-                this.query.pop();
-                this.update_rows(cx);
-            }))
-            .on_action(|_: &GoToBeginning, _, _| {})
-            .on_action(|_: &Undo, _, _| {})
-            .on_action(|_: &Redo, _, _| {})
-            .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
-            .on_click(cx.listener(|this, _, window, cx| this.search.focus(window, cx)))
-            .child(match (self.query.is_empty(), focused) {
-                (true, false) => div().text_color(theme::text_dim()).child("Search"),
-                (_, true) => div().child(format!("{}|", self.query)),
-                (_, false) => div().child(self.query.clone()),
-            })
-    }
+    // ---- view ------------------------------------------------------------
 
     fn render_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let filters = [
@@ -627,7 +588,7 @@ impl PluginPanel {
 }
 
 impl Render for PluginPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = uniform_list(
             "plugins",
             self.rows.len(),
@@ -643,7 +604,7 @@ impl Render for PluginPanel {
             .flex()
             .flex_col()
             .bg(theme::panel())
-            .border_r_1()
+            .border_l_1()
             .border_color(theme::border())
             .child(
                 div()
@@ -651,7 +612,7 @@ impl Render for PluginPanel {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(self.render_search(window, cx))
+                    .child(self.search.clone())
                     .child(self.render_filters(cx))
                     .child(
                         div()

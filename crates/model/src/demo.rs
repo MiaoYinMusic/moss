@@ -1,8 +1,8 @@
 //! Deterministic synthetic projects for rendering and playback tests.
 
 use crate::{
-    Clip, ClipContent, ClipId, Command, Note, Project, TICKS_PER_BAR, TICKS_PER_BEAT, Ticks, Track,
-    TrackId, TrackKind,
+    Clip, ClipContent, ClipId, Command, Note, Project, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
+    Track, TrackId, TrackKind,
 };
 
 pub const TRACK_COUNT: usize = 8;
@@ -54,9 +54,9 @@ pub fn project(clip_count: usize, seed: u64) -> Project {
         // play is audible straight away.
         let gap = match cursors[t] {
             0 => 0,
-            _ => rng.below(5) as Ticks * TICKS_PER_BEAT,
+            _ => rng.below(5) as Ticks * TICKS_PER_QUARTER,
         };
-        let length = (1 + rng.below(8) as Ticks) * TICKS_PER_BEAT * 2;
+        let length = (1 + rng.below(8) as Ticks) * TICKS_PER_QUARTER * 2;
         let start = cursors[t] + gap;
         cursors[t] = start + length;
         let content = match t {
@@ -80,10 +80,10 @@ fn track_id(index: usize) -> TrackId {
 
 /// Eighth notes walking the chord of whichever bar each note falls in.
 fn arpeggio(clip_start: Ticks, length: Ticks) -> Vec<Note> {
-    let step = TICKS_PER_BEAT / 2;
+    let step = TICKS_PER_QUARTER / 2;
     (0..length / step)
         .map(|i| {
-            let bar = (clip_start + i * step) / TICKS_PER_BAR;
+            let bar = (clip_start + i * step) / TICKS_PER_WHOLE;
             let chord = CHORDS[(bar % CHORDS.len() as i64) as usize];
             Note {
                 start: i * step,

@@ -1,20 +1,31 @@
-//! The window's root view: transport bar, plugin panel and timeline.
+//! The window's root view. It arranges the window as Logic Pro does and carries
+//! out the commands.
 
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Context, Entity, FocusHandle, KeyDownEvent, Render, SharedString, Task, Window, div,
-    prelude::*, px, relative,
+    Action, App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Render, Task, Window, div,
+    prelude::*,
 };
 use moss_engine::{Meters, OutputInfo};
-use moss_model::{BEATS_PER_BAR, Bpm, Command, TICKS_PER_BEAT, Ticks};
+use moss_model::Command;
 
+use crate::commands::{
+    DeleteSelection, Forward, GoToBeginning, GoToEndOfLastRegion, GoToPosition, PlayFromSelection,
+    PlayOrStop, Redo, Rewind, SetLocators, SetRoundedLocators, ToggleBrowser, ToggleCatch,
+    ToggleCycle, ToggleGlobalTracks, ToggleMetronome, ToggleSnap, Undo, ZoomIn, ZoomOut, ZoomToFit,
+    ZoomVerticalIn, ZoomVerticalOut, plain_command,
+};
+use crate::control_bar::{Display, NumberDrag};
 use crate::document::Document;
+use crate::entry::{Entry, Subject};
+use crate::menus::Popup;
 use crate::plugin_panel::PluginPanel;
 use crate::rack::Rack;
-use crate::timeline::Timeline;
-use crate::{DeleteClip, GoToBeginning, Redo, Undo, ZoomIn, ZoomOut, theme, ui};
+use crate::text_field::TextFieldEvent;
+use crate::timeline::{EditSignature, Timeline};
+use crate::{theme, ui};
 
 /// How often the engine and the plugin processes are looked after.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
@@ -22,27 +33,36 @@ const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
 const ZOOM_STEP: f64 = 1.25;
 
 pub struct Shell {
-    focus: FocusHandle,
-    document: Entity<Document>,
-    rack: Rc<Rack>,
-    timeline: Entity<Timeline>,
+    pub focus: FocusHandle,
+    pub document: Entity<Document>,
+    pub rack: Rc<Rack>,
+    pub timeline: Entity<Timeline>,
+    /// The browser. So far it only holds plugins.
     plugins: Entity<PluginPanel>,
-    playing: bool,
-    muted: bool,
+    pub shows_browser: bool,
+    pub playing: bool,
+    pub metronome: bool,
+    pub muted: bool,
     /// Levels and load with a slow fall, so short peaks stay readable.
-    meters: Meters,
+    pub meters: Meters,
     /// What else this view shows about the engine, as of the last refresh.
-    status: Status,
+    pub status: Status,
+    pub display: Display,
+    /// A number in the LCD is being dragged.
+    pub number_drag: Option<NumberDrag>,
+    /// Something is being typed in the LCD or a dialog.
+    pub entry: Option<Entry>,
+    pub open_popup: Option<Popup>,
     _housekeeping: Task<()>,
 }
 
 #[derive(Default, PartialEq)]
-struct Status {
+pub struct Status {
     /// The audible position.
-    playhead: f64,
+    pub playhead: f64,
     failed: bool,
     output: Option<OutputInfo>,
-    cpu_percent: u32,
+    pub cpu_percent: u32,
 }
 
 impl Shell {
@@ -59,6 +79,21 @@ impl Shell {
             let project = document.read(cx).project();
             this.rack.engine(|engine| engine.set_project(project));
             cx.notify();
+        })
+        .detach();
+
+        // Everything that the timeline changes by itself also shows in the bars.
+        cx.observe(&timeline, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&timeline, window, |this, _, event, window, cx| {
+            let EditSignature(start) = *event;
+            this.open_entry(Subject::Signature { start }, true, window, cx);
+        })
+        .detach();
+        let search = plugins.read(cx).search.clone();
+        cx.subscribe_in(&search, window, |this, _, event, window, cx| {
+            if !matches!(event, TextFieldEvent::Changed) {
+                this.focus.focus(window, cx);
+            }
         })
         .detach();
 
@@ -84,22 +119,23 @@ impl Shell {
             rack,
             timeline,
             plugins,
+            shows_browser: true,
             playing: false,
+            metronome: false,
             muted,
             meters: Meters::default(),
             status: Status::default(),
+            display: Display::BeatsAndProject,
+            number_drag: None,
+            entry: None,
+            open_popup: None,
             _housekeeping: housekeeping,
         }
     }
 
     #[cfg(test)]
-    pub fn is_playing(&self) -> bool {
-        self.playing
-    }
-
-    #[cfg(test)]
-    pub fn search_query(&self, cx: &gpui::App) -> String {
-        self.plugins.read(cx).query.clone()
+    pub fn search_query(&self, cx: &App) -> String {
+        self.plugins.read(cx).search.read(cx).text().to_owned()
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -145,179 +181,129 @@ impl Shell {
         }
     }
 
-    pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
-        self.playing = !self.playing;
+    pub fn perform(&self, command: Command, cx: &mut Context<Self>) {
+        self.document
+            .update(cx, |document, cx| document.perform(command, cx));
+    }
+
+    // ---- transport -------------------------------------------------------
+
+    /// With the cycle on, playback starts at its beginning.
+    pub fn play_or_stop(&mut self, cx: &mut Context<Self>) {
+        if !self.playing
+            && let Some((start, _)) = self.timeline.read(cx).cycle.active_range()
+        {
+            self.timeline
+                .update(cx, |timeline, cx| timeline.go_to(start, cx));
+        }
+        self.set_playing(!self.playing, cx);
+    }
+
+    fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
+        self.playing = playing;
         self.rack.engine(|engine| {
-            if self.playing {
+            if playing {
                 engine.play();
             } else {
                 engine.stop();
             }
         });
-        let playing = self.playing;
         self.timeline
             .update(cx, |timeline, _| timeline.set_playing(playing));
         cx.notify();
     }
 
-    /// Key commands that are plain characters. Not key bindings, because those
-    /// also fire when a held key repeats and while typing in a text field.
-    fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
-            return;
+    pub fn press_play(&mut self, cx: &mut Context<Self>) {
+        if !self.playing {
+            self.play_or_stop(cx);
         }
-        let command = match event.keystroke.key.as_str() {
-            "space" => Self::toggle_play,
-            "c" => Self::toggle_cycle,
-            _ => return,
-        };
-        if !event.is_held {
-            command(self, cx);
-        }
-        cx.stop_propagation();
     }
 
-    fn toggle_cycle(&mut self, cx: &mut Context<Self>) {
+    /// The first press stops. The next one goes back to the beginning.
+    pub fn press_stop(&mut self, cx: &mut Context<Self>) {
+        if self.playing {
+            return self.set_playing(false, cx);
+        }
+        self.timeline.update(cx, |timeline, cx| {
+            let start = timeline.cycle.active_range().map_or(0, |(start, _)| start);
+            timeline.go_to(start, cx);
+        });
+    }
+
+    fn play_from_selection(&mut self, cx: &mut Context<Self>) {
+        let start = self.timeline.update(cx, |timeline, cx| {
+            let start = timeline.selected_clip(cx)?.start;
+            timeline.go_to(start, cx);
+            Some(start)
+        });
+        match start {
+            Some(_) => self.set_playing(true, cx),
+            None => self.play_or_stop(cx),
+        }
+    }
+
+    fn go_to_end_of_last_region(&mut self, cx: &mut Context<Self>) {
+        let end = self.document.read(cx).project().end();
         self.timeline
-            .update(cx, |timeline, cx| timeline.toggle_cycle(cx));
+            .update(cx, |timeline, cx| timeline.go_to(end, cx));
     }
 
-    fn go_to_beginning(&mut self, cx: &mut Context<Self>) {
-        self.rack.engine(|engine| engine.seek(0));
+    pub fn toggle_metronome(&mut self, cx: &mut Context<Self>) {
+        self.metronome = !self.metronome;
+        self.rack
+            .engine(|engine| engine.set_metronome(self.metronome));
         cx.notify();
     }
 
-    fn change_tempo(&mut self, by: f64, cx: &mut Context<Self>) {
-        self.document.update(cx, |document, cx| {
-            let old = document.project().bpm();
-            if let Some(bpm) = Bpm::new(old.get() + by)
-                && bpm != old
-            {
-                document.perform(Command::SetTempo(bpm), cx);
-            }
-        });
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        self.muted = !self.muted;
+        self.rack.engine(|engine| engine.set_muted(self.muted));
+        cx.notify();
     }
 
-    fn transport_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let playhead = self.rack.engine(|engine| engine.playhead());
-        let bpm = self.document.read(cx).project().bpm().get();
-        let timeline = self.timeline.read(cx);
-        let cycling = timeline.cycle.is_some();
-        let frames = timeline.summary.map(|s| {
-            format!(
-                "{:.0} fps · frame p50 {:.1} p99 {:.1} ms · paint {:.1} ms · {:.1}k quads",
-                s.fps(),
-                s.interval.p50,
-                s.interval.p99,
-                s.paint.p50,
-                s.mean_quads as f64 / 1e3,
-            )
-        });
-        let status = self.rack.engine(|engine| {
-            Some(if engine.has_failed() {
-                "Audio output lost. Restart the app.".to_owned()
-            } else {
-                format!(
-                    "{} · CPU {}% · {} dropouts",
-                    engine.output(),
-                    self.status.cpu_percent,
-                    self.meters.underruns
-                )
-            })
-        });
+    // ---- window ----------------------------------------------------------
 
-        div()
-            .flex_none()
-            .h(px(44.0))
-            .px_3()
-            .flex()
-            .items_center()
-            .gap_2()
-            .bg(theme::panel())
-            .border_b_1()
-            .border_color(theme::border())
-            .child(
-                ui::button("go-to-beginning", "⏮")
-                    .on_click(cx.listener(|this, _, _, cx| this.go_to_beginning(cx))),
-            )
-            .child(
-                ui::toggle(
-                    "play",
-                    if self.playing { "■ Stop" } else { "▶ Play" },
-                    self.playing,
-                )
-                .w(px(70.0))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
-            )
-            .child(
-                ui::toggle("cycle", "Cycle", cycling)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_cycle(cx))),
-            )
-            .child(div().w(px(84.0)).px_2().child(position_text(playhead)))
-            .child(
-                ui::button("slower", "−")
-                    .on_click(cx.listener(|this, _, _, cx| this.change_tempo(-1.0, cx))),
-            )
-            .child(format!("{bpm:.0} BPM"))
-            .child(
-                ui::button("faster", "+")
-                    .on_click(cx.listener(|this, _, _, cx| this.change_tempo(1.0, cx))),
-            )
-            .child(ui::toggle("mute", "Mute", self.muted).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.muted = !this.muted;
-                    let muted = this.muted;
-                    this.rack.engine(|engine| engine.set_muted(muted));
-                    cx.notify();
-                },
-            )))
-            .child(level_meter(self.meters.levels))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .justify_end()
-                    .gap_4()
-                    .text_xs()
-                    .text_color(theme::text_dim())
-                    .child(SharedString::from(frames.unwrap_or_default()))
-                    .child(status.unwrap_or_else(|| "No audio output".to_owned())),
-            )
+    pub fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shows_browser = !self.shows_browser;
+        // A hidden search field would keep the focus, and no key would work.
+        let search = self.plugins.read(cx).search.focus_handle(cx);
+        if !self.shows_browser && search.is_focused(window) {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Key commands that are plain characters. Not key bindings, because those
+    /// also fire when a held key repeats and while typing in a text field.
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_popup.is_some() && event.keystroke.key == "escape" {
+            self.close_popup(cx);
+            return cx.stop_propagation();
+        }
+        let Some(command) = plain_command(&event.keystroke) else {
+            return;
+        };
+        if !event.is_held {
+            window.dispatch_action((command.action)(), cx);
+        }
+        cx.stop_propagation();
     }
 }
 
-/// "bar.beat.sixteenth", counted from one.
-fn position_text(tick: f64) -> String {
-    let sixteenths = tick.max(0.0) as Ticks / (TICKS_PER_BEAT / 4);
-    let beats = sixteenths / 4;
-    format!(
-        "{}.{}.{}",
-        beats / BEATS_PER_BAR + 1,
-        beats % BEATS_PER_BAR + 1,
-        sixteenths % 4 + 1
-    )
+/// A listener that carries out an action with a method of [`Shell`].
+fn in_shell<A: Action>(
+    cx: &Context<Shell>,
+    run: fn(&mut Shell, &mut Context<Shell>),
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |shell, _: &A, _, cx| run(shell, cx))
 }
 
-/// Two bars covering -60 to 0 dBFS.
-fn level_meter(levels: [f32; 2]) -> impl IntoElement {
-    div()
-        .w(px(90.0))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .children(levels.map(|level| {
-            let filled = (1.0 + 20.0 * level.max(1e-6).log10() / 60.0).clamp(0.0, 1.0);
-            div()
-                .h(px(5.0))
-                .bg(theme::control())
-                .child(div().h_full().w(relative(filled)).bg(if level >= 1.0 {
-                    theme::playhead()
-                } else {
-                    theme::accent()
-                }))
-        }))
+/// A listener that carries out an action with a method of [`Timeline`].
+fn in_timeline<A: Action>(
+    cx: &Context<Shell>,
+    run: fn(&mut Timeline, &mut Context<Timeline>),
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |shell, _: &A, _, cx| shell.timeline.update(cx, run))
 }
 
 impl Render for Shell {
@@ -325,58 +311,98 @@ impl Render for Shell {
         if self.playing || self.timeline.read(cx).bench.is_some() {
             window.request_animation_frame();
         }
+        self.status.playhead = self.rack.engine(|engine| engine.playhead());
+        // The inspector will be on the left of the tracks, and the editors and
+        // the mixer below them.
+        let tracks = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(self.render_tracks_bar(window, cx))
+            .child(div().flex_1().min_h_0().child(self.timeline.clone()));
+        let shell = cx.weak_entity();
         div()
             .key_context("Daw")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
-            .on_action(cx.listener(|this, _: &GoToBeginning, _, cx| this.go_to_beginning(cx)))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
-                this.timeline
-                    .update(cx, |timeline, cx| timeline.zoom_by(ZOOM_STEP, cx));
+            .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
+            .on_action(in_shell::<PlayOrStop>(cx, Self::play_or_stop))
+            .on_action(in_shell::<PlayFromSelection>(cx, Self::play_from_selection))
+            .on_action(in_timeline::<GoToBeginning>(cx, |timeline, cx| {
+                timeline.go_to(0, cx);
             }))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
-                this.timeline
-                    .update(cx, |timeline, cx| timeline.zoom_by(1.0 / ZOOM_STEP, cx));
+            .on_action(in_shell::<GoToEndOfLastRegion>(
+                cx,
+                Self::go_to_end_of_last_region,
+            ))
+            .on_action(cx.listener(|this, _: &GoToPosition, window, cx| {
+                this.open_entry(Subject::Position, true, window, cx);
             }))
-            .on_action(cx.listener(|this, _: &DeleteClip, _, cx| {
-                this.timeline
-                    .update(cx, |timeline, cx| timeline.delete_selected(cx));
+            .on_action(in_timeline::<Rewind>(cx, Timeline::go_to_previous_bar))
+            .on_action(in_timeline::<Forward>(cx, Timeline::go_to_next_bar))
+            .on_action(in_timeline::<ToggleCycle>(cx, Timeline::toggle_cycle))
+            .on_action(in_timeline::<SetRoundedLocators>(cx, |timeline, cx| {
+                timeline.set_locators(true, cx);
             }))
-            .on_action(cx.listener(|this, _: &Undo, _, cx| {
+            .on_action(in_timeline::<SetLocators>(cx, |timeline, cx| {
+                timeline.set_locators(false, cx);
+            }))
+            .on_action(in_shell::<ToggleMetronome>(cx, Self::toggle_metronome))
+            .on_action(in_timeline::<ToggleSnap>(cx, Timeline::toggle_snap))
+            .on_action(in_timeline::<ToggleCatch>(cx, Timeline::toggle_catch))
+            .on_action(in_timeline::<ZoomToFit>(cx, Timeline::zoom_to_fit))
+            .on_action(in_timeline::<ZoomIn>(cx, |timeline, cx| {
+                timeline.zoom_by(ZOOM_STEP, cx);
+            }))
+            .on_action(in_timeline::<ZoomOut>(cx, |timeline, cx| {
+                timeline.zoom_by(1.0 / ZOOM_STEP, cx);
+            }))
+            .on_action(in_timeline::<ZoomVerticalIn>(cx, |timeline, cx| {
+                timeline.zoom_tracks_by(ZOOM_STEP as f32, cx);
+            }))
+            .on_action(in_timeline::<ZoomVerticalOut>(cx, |timeline, cx| {
+                timeline.zoom_tracks_by(1.0 / ZOOM_STEP as f32, cx);
+            }))
+            .on_action(in_timeline::<ToggleGlobalTracks>(
+                cx,
+                Timeline::toggle_globals,
+            ))
+            .on_action(cx.listener(|this, _: &ToggleBrowser, window, cx| {
+                this.toggle_browser(window, cx);
+            }))
+            .on_action(in_timeline::<DeleteSelection>(
+                cx,
+                Timeline::delete_selected,
+            ))
+            .on_action(in_shell::<Undo>(cx, |this, cx| {
                 this.document.update(cx, |document, cx| document.undo(cx));
             }))
-            .on_action(cx.listener(|this, _: &Redo, _, cx| {
+            .on_action(in_shell::<Redo>(cx, |this, cx| {
                 this.document.update(cx, |document, cx| document.redo(cx));
             }))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme::window())
             .text_color(theme::text())
             .text_sm()
-            .child(self.transport_bar(cx))
+            .child(self.render_control_bar(window, cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.plugins.clone())
-                    .child(div().flex_1().min_w_0().child(self.timeline.clone())),
+                    .child(tracks)
+                    .when(self.shows_browser, |row| row.child(self.plugins.clone())),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use moss_model::TICKS_PER_BAR;
-
-    use super::*;
-
-    #[test]
-    fn positions_count_from_one() {
-        assert_eq!(position_text(0.0), "1.1.1");
-        assert_eq!(position_text(-5.0), "1.1.1");
-        let tick = 2 * TICKS_PER_BAR + 3 * TICKS_PER_BEAT + TICKS_PER_BEAT / 2;
-        assert_eq!(position_text(tick as f64), "3.4.3");
+            .when(self.number_drag.is_some(), |root| {
+                root.child(ui::pointer_tracker(move |position, _, cx| {
+                    let y = position.map(|position| position.y);
+                    // The window may be closing.
+                    let _ = shell.update(cx, |shell, cx| shell.drag_number(y, cx));
+                }))
+            })
+            .children(self.render_dialog(cx))
     }
 }

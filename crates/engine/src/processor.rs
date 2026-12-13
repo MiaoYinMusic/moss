@@ -47,6 +47,10 @@ pub struct Transport {
     pub bpm: f64,
     /// Quarter notes since the start of the project.
     pub position_beats: f64,
+    /// As in 7/8: the beats in a bar, and the note value of a beat.
+    pub time_signature: (u8, u8),
+    /// Where the current bar starts, in quarter notes.
+    pub bar_start_beats: f64,
     /// Project position in samples at the current tempo.
     pub position_samples: i64,
     /// Samples rendered since the stream started. Never jumps or stops.

@@ -21,9 +21,10 @@
 use std::f64::consts::TAU;
 use std::time::Instant;
 
-use moss_model::{TICKS_PER_BEAT, Ticks};
+use moss_model::{TICKS_PER_QUARTER, Ticks};
 use rtrb::{Consumer, Producer};
 
+use crate::metronome::Metronome;
 use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 use crate::schedule::{Schedule, ScheduledNote};
 
@@ -57,6 +58,7 @@ pub(crate) enum Message {
     Stop,
     Seek(Ticks),
     Loop(Option<(Ticks, Ticks)>),
+    Metronome(bool),
 }
 
 /// Objects the audio thread is done with, on their way to being freed.
@@ -89,12 +91,17 @@ pub(crate) struct Renderer {
     state: State,
     /// Project time of the next frame, in ticks. Fractional, because frames
     /// do not fall on ticks.
+    ///
+    /// Everything that is due during a frame happens on that frame. So the frame
+    /// in which a loop ends is the first one of the next lap, and its position
+    /// can be a fraction of a frame before the loop start.
     position: f64,
     /// Notes starting at or after this tick have not been played yet. Normally
     /// within [`FRAME_EPSILON`] of `position`; just after a loop wraps it is
-    /// exactly the loop start, while `position` may be a fraction of a frame
-    /// past it.
+    /// exactly the loop start.
     notes_from: f64,
+    /// Seeks received so far.
+    seeks: u64,
     looping: Option<(Ticks, Ticks)>,
     continuous_samples: i64,
 
@@ -104,6 +111,8 @@ pub(crate) struct Renderer {
     events: EventList,
 
     tone_level: f32,
+    metronome: Metronome,
+    metronome_on: bool,
 
     left: Box<[f32; MAX_BLOCK]>,
     right: Box<[f32; MAX_BLOCK]>,
@@ -126,12 +135,15 @@ impl Renderer {
             state: State::Stopped,
             position: 0.0,
             notes_from: 0.0,
+            seeks: 0,
             looping: None,
             continuous_samples: 0,
             held: [None; 128],
             release_all: false,
             events: EventList::default(),
             tone_level: 0.0,
+            metronome: Metronome::new(sample_rate),
+            metronome_on: false,
             left: Box::new([0.0; MAX_BLOCK]),
             right: Box::new([0.0; MAX_BLOCK]),
         }
@@ -144,8 +156,9 @@ impl Renderer {
     /// Fills `output`, interleaved, with `channels` samples per frame. Returns
     /// the peak level of the left and right channels.
     ///
-    /// Calls `on_block(frame, ticks, ticks_per_second)` for each stretch of
-    /// continuous playback: from `frame` on, the position is `ticks`.
+    /// Calls `on_block(frame, ticks, ticks_per_second, seeks)` for each stretch
+    /// of continuous playback: from `frame` on, the position is `ticks`, and
+    /// `seeks` seeks have been carried out.
     ///
     /// Nothing waits for a plugin beyond `deadline`.
     pub fn render(
@@ -153,7 +166,7 @@ impl Renderer {
         output: &mut [f32],
         channels: usize,
         deadline: Instant,
-        mut on_block: impl FnMut(usize, f64, f64),
+        mut on_block: impl FnMut(usize, f64, f64, u64),
     ) -> [f32; 2] {
         self.receive();
         let frames = output.len() / channels.max(1);
@@ -167,11 +180,13 @@ impl Renderer {
         let mut rendered = 0;
         let mut rest = output;
         while rest.len() >= channels && channels > 0 {
-            let ticks_per_second = match self.state {
-                State::Stopped => 0.0,
-                _ => self.sample_rate * self.ticks_per_frame(),
+            let (position, ticks_per_second) = match self.state {
+                State::Playing => (self.position, self.sample_rate * self.ticks_per_frame()),
+                // What is heard while fading out is taken back afterwards.
+                State::Stopping { position, .. } => (position, 0.0),
+                State::Stopped => (self.position, 0.0),
             };
-            on_block(rendered, self.position, ticks_per_second);
+            on_block(rendered, position, ticks_per_second, self.seeks);
             let frames = self.render_block((rest.len() / channels).min(MAX_BLOCK), deadline);
             let (block, tail) = rest.split_at_mut(frames * channels);
             rest = tail;
@@ -234,6 +249,7 @@ impl Renderer {
                     }
                 }
                 Message::Seek(tick) => {
+                    self.seeks += 1;
                     self.position = tick.max(0) as f64;
                     self.notes_from = self.position;
                     self.release_all = true;
@@ -245,6 +261,7 @@ impl Renderer {
                     }
                 }
                 Message::Loop(range) => self.looping = range.filter(|(start, end)| start < end),
+                Message::Metronome(on) => self.metronome_on = on,
             }
         }
     }
@@ -284,32 +301,43 @@ impl Renderer {
         };
         let frames = match wrap {
             Some((_, end)) => {
-                let until_end = ((end - self.position) / per_frame).ceil() as usize;
-                until_end.clamp(1, max_frames)
+                let until_end = (end - self.position) / per_frame + FRAME_EPSILON;
+                (until_end as usize).clamp(1, max_frames)
             }
             None => max_frames,
         };
         let next = self.position + frames as f64 * per_frame;
-        let notes_until = next - FRAME_EPSILON * per_frame;
+        // The loop ends within the frame after this block.
+        let wrap = wrap.filter(|(_, end)| *end < next + per_frame * (1.0 - FRAME_EPSILON));
+        let until = match wrap {
+            Some((_, end)) => end,
+            None => next - FRAME_EPSILON * per_frame,
+        };
 
         self.events.clear();
         self.collect_note_offs_for_release();
         if self.state == State::Playing {
-            let until = wrap.map_or(notes_until, |(_, end)| notes_until.min(end));
             self.collect_notes(until, per_frame, frames);
         }
         self.events.sort();
 
+        // The bar that begins within the first frame counts already, as it does
+        // for notes and clicks. After a loop, the position can be that early.
+        let first = self.position + per_frame * (1.0 - FRAME_EPSILON);
+        let bar = self.schedule.bars.at(first as Ticks);
+        let position = self.position.max(bar.start as f64);
         let transport = Transport {
             playing: self.state == State::Playing,
             bpm: self.schedule.bpm.get(),
-            position_beats: self.position / TICKS_PER_BEAT as f64,
-            position_samples: (self.position / per_frame).round() as i64,
+            position_beats: position / TICKS_PER_QUARTER as f64,
+            time_signature: (bar.signature.beats(), bar.signature.unit()),
+            bar_start_beats: bar.start as f64 / TICKS_PER_QUARTER as f64,
+            position_samples: (position / per_frame).round() as i64,
             continuous_samples: self.continuous_samples,
             loop_beats: self.looping.map(|(start, end)| {
                 (
-                    start as f64 / TICKS_PER_BEAT as f64,
-                    end as f64 / TICKS_PER_BEAT as f64,
+                    start as f64 / TICKS_PER_QUARTER as f64,
+                    end as f64 / TICKS_PER_QUARTER as f64,
                 )
             }),
         };
@@ -332,15 +360,14 @@ impl Renderer {
             effect.process(&transport, &[], deadline, left, right);
         }
         self.add_tones(frames, per_frame);
+        self.add_metronome(until, per_frame, frames);
         self.limit(frames);
 
         self.continuous_samples += frames as i64;
         if advancing {
             self.position = next;
-            self.notes_from = notes_until;
-            if let Some((start, end)) = wrap
-                && next >= end
-            {
+            self.notes_from = until;
+            if let Some((start, end)) = wrap {
                 self.position = start + (next - end);
                 self.notes_from = start;
                 self.release_all = true;
@@ -368,10 +395,7 @@ impl Renderer {
     /// `until`.
     fn collect_notes(&mut self, until: f64, per_frame: f64, frames: usize) {
         let position = self.position;
-        let offset_of = |tick: Ticks| {
-            let frame = ((tick as f64 - position) / per_frame + FRAME_EPSILON).max(0.0) as usize;
-            frame.min(frames - 1) as u32
-        };
+        let offset_of = |tick| frame_of(tick, position, per_frame, frames) as u32;
 
         let notes = &self.schedule.notes;
         let first = notes.partition_point(|n| (n.start as f64) < self.notes_from);
@@ -449,6 +473,22 @@ impl Renderer {
         self.tone_level = level_at(frames - 1);
     }
 
+    /// Clicks on every beat in `notes_from..until`.
+    fn add_metronome(&mut self, until: f64, per_frame: f64, frames: usize) {
+        let mut done = 0;
+        if self.metronome_on && self.state == State::Playing {
+            let mut beat = self.schedule.bars.next_beat(self.notes_from);
+            while (beat.start as f64) < until {
+                let frame = frame_of(beat.start, self.position, per_frame, frames);
+                (self.metronome).add_to(&mut self.left[done..frame], &mut self.right[done..frame]);
+                self.metronome.strike(beat.opens_bar);
+                done = frame;
+                beat = self.schedule.bars.next_beat((beat.start + 1) as f64);
+            }
+        }
+        (self.metronome).add_to(&mut self.left[done..frames], &mut self.right[done..frames]);
+    }
+
     /// Protects the speakers from a plugin that produces NaN or runaway levels.
     fn limit(&mut self, frames: usize) {
         for sample in self.left[..frames]
@@ -462,6 +502,13 @@ impl Renderer {
             };
         }
     }
+}
+
+/// The frame during which `tick` is due, in a block of `frames` frames that
+/// starts at `position`.
+fn frame_of(tick: Ticks, position: f64, per_frame: f64, frames: usize) -> usize {
+    let frame = (tick as f64 - position) / per_frame + FRAME_EPSILON;
+    (frame.max(0.0) as usize).min(frames - 1)
 }
 
 /// A fixed-capacity event buffer.
@@ -512,7 +559,7 @@ impl EventList {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use moss_model::Bpm;
+    use moss_model::{Bars, Bpm, TimeSignature};
     use rtrb::RingBuffer;
 
     use super::*;
@@ -520,7 +567,7 @@ mod tests {
     use crate::test_synth::TestSynth;
 
     const RATE: f64 = 48_000.0;
-    const BEAT: Ticks = TICKS_PER_BEAT;
+    const BEAT: Ticks = TICKS_PER_QUARTER;
     /// At 125 bpm, so every tick is a whole number of frames.
     const FRAMES_PER_BEAT: usize = 23_040;
 
@@ -594,7 +641,8 @@ mod tests {
         fn run(&mut self, frames: usize, callback: usize) -> Vec<f32> {
             let mut out = vec![0.0; frames * 2];
             for chunk in out.chunks_mut(callback * 2) {
-                self.renderer.render(chunk, 2, Instant::now(), |_, _, _| {});
+                self.renderer
+                    .render(chunk, 2, Instant::now(), |_, _, _, _| {});
             }
             out
         }
@@ -607,6 +655,7 @@ mod tests {
     fn schedule(notes: &[(Ticks, Ticks, u8)]) -> Box<Schedule> {
         Box::new(Schedule {
             bpm: Bpm::new(125.0).unwrap(),
+            bars: Bars::default(),
             notes: notes
                 .iter()
                 .map(|&(start, end, key)| ScheduledNote {
@@ -677,7 +726,7 @@ mod tests {
 
     #[test]
     fn loop_repeats_without_losing_or_doubling_notes() {
-        // A loop length that is not a whole number of frames or callbacks.
+        // The loop ends between callback boundaries.
         let loop_end = BEAT + 7;
         let mut rig = Rig::new(&[(0, 100, 60), (BEAT, 2 * BEAT, 62)]);
         rig.send(Message::Loop(Some((0, loop_end))));
@@ -689,9 +738,18 @@ mod tests {
         let log = rig.take_log();
         let count = |key, on| log.iter().filter(|e| (e.1, e.2) == (key, on)).count();
         assert_eq!((count(60, true), count(60, false)), (laps, laps));
-        // Key 62 outlasts the loop, so wrapping must release it.
-        assert!(count(62, true) >= laps - 1);
-        assert!(count(62, true) - count(62, false) <= 1);
+        // Key 62 outlasts the loop and must be released as each lap ends.
+        let releases: Vec<_> = log
+            .iter()
+            .filter_map(|&(frame, key, on)| (key == 62 && !on).then_some(frame))
+            .collect();
+        let lap_frames = loop_end * FRAMES_PER_BEAT as i64 / BEAT;
+        assert_eq!(
+            releases,
+            (1..laps as i64)
+                .map(|lap| lap * lap_frames)
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -798,6 +856,222 @@ mod tests {
         assert_eq!(peak(0), 0.0);
         assert!(peak(1) > TONE_GAIN * 0.5);
         assert_eq!(peak(2), 0.0);
+    }
+
+    /// The frames on which the metronome clicks, if nothing else sounds.
+    fn clicks(audio: &[f32]) -> Vec<usize> {
+        let is_silent = |frame: &[f32]| frame == [0.0, 0.0];
+        let mut clicks = Vec::new();
+        let mut silent_for = usize::MAX;
+        for (i, frame) in audio.as_chunks::<2>().0.iter().enumerate() {
+            if is_silent(frame) {
+                silent_for = silent_for.saturating_add(1);
+            } else {
+                // The wave of a click crosses zero, but never stays there.
+                if silent_for > 10 {
+                    clicks.push(i);
+                }
+                silent_for = 0;
+            }
+        }
+        clicks
+    }
+
+    /// A rig that plays with the metronome, after `signature` at the start.
+    fn metronome_rig(rate: f64, bpm: f64, signature: (u8, u8)) -> Rig {
+        let mut rig = Rig::new(&[]);
+        rig.renderer.sample_rate = rate;
+        rig.renderer.metronome = Metronome::new(rate);
+        let mut project = schedule(&[]);
+        project.bpm = Bpm::new(bpm).unwrap();
+        (project.bars).set(0, TimeSignature::new(signature.0, signature.1));
+        rig.send(Message::Schedule(project));
+        rig.run(1, 1);
+        let _ = rig.garbage.pop();
+        rig.send(Message::Metronome(true));
+        rig.send(Message::Play);
+        rig
+    }
+
+    #[test]
+    fn the_metronome_stays_exact_in_a_ten_minute_cycle_in_seven_eight() {
+        // Beats and laps that are not a whole number of frames, so that any
+        // rounding would add up.
+        for (rate, bpm, callback) in [
+            (44_100.0, 133.0, 256),
+            (48_000.0, 97.3, 333),
+            (48_000.0, 120.0, 512),
+        ] {
+            let mut rig = metronome_rig(rate, bpm, (7, 8));
+            // Bars 2 and 3.
+            rig.send(Message::Loop(Some((3_360, 3 * 3_360))));
+            rig.send(Message::Seek(3_360));
+            let frames = (600.0 * rate) as usize;
+            let heard = clicks(&rig.run(frames, callback));
+            // An eighth is half a quarter note. A click belongs to the frame
+            // during which it is due.
+            let per_beat = rate * 60.0 / bpm / 2.0;
+            let due: Vec<_> = (0..)
+                .map(|n| (f64::from(n) * per_beat + FRAME_EPSILON) as usize)
+                .take_while(|frame| *frame < frames)
+                .collect();
+            assert!(due.len() > 1_900, "{} clicks", due.len());
+            assert_eq!(heard.len(), due.len());
+            let wrong = heard.iter().zip(&due).find(|(heard, due)| heard != due);
+            assert_eq!(wrong, None, "{bpm} bpm at {rate} Hz");
+        }
+    }
+
+    #[test]
+    fn the_metronome_marks_bars_and_follows_a_new_signature() {
+        let mut rig = metronome_rig(RATE, 125.0, (3, 4));
+        let mut project = schedule(&[]);
+        project.bars.set(0, TimeSignature::new(3, 4));
+        project.bars.set(3 * BEAT, TimeSignature::new(2, 8));
+        rig.send(Message::Schedule(project));
+        let audio = rig.run(5 * FRAMES_PER_BEAT, 512);
+        let half = FRAMES_PER_BEAT / 2;
+        assert_eq!(clicks(&audio), [0, 2, 4, 6, 7, 8, 9].map(|n| n * half));
+
+        // The click at the start of a bar has a higher pitch.
+        let crossings = |n: usize| {
+            let click = &audio[n * half * 2..][..1_000];
+            let left: Vec<_> = click.iter().step_by(2).collect();
+            (left.windows(2))
+                .filter(|w| (*w[0] > 0.0) != (*w[1] > 0.0))
+                .count()
+        };
+        let bar = crossings(0);
+        assert_eq!([6, 8].map(crossings), [bar, bar]);
+        assert!([2, 4, 7, 9].map(crossings).iter().all(|beat| *beat < bar));
+    }
+
+    #[test]
+    fn the_metronome_is_silent_when_off_or_stopped() {
+        let mut rig = metronome_rig(RATE, 125.0, (4, 4));
+        assert_eq!(clicks(&rig.run(2 * FRAMES_PER_BEAT, 512)).len(), 2);
+        rig.send(Message::Metronome(false));
+        assert_eq!(clicks(&rig.run(2 * FRAMES_PER_BEAT, 512)), []);
+        rig.send(Message::Metronome(true));
+        rig.send(Message::Stop);
+        assert_eq!(clicks(&rig.run(2 * FRAMES_PER_BEAT, 512)), []);
+    }
+
+    struct TransportRecorder(Arc<Mutex<Vec<Transport>>>);
+    impl AudioProcessor for TransportRecorder {
+        fn process(
+            &mut self,
+            transport: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            _: &mut [f32],
+            _: &mut [f32],
+        ) {
+            self.0.lock().unwrap().push(*transport);
+        }
+    }
+
+    #[test]
+    fn the_transport_tells_the_bar_and_never_goes_below_zero() {
+        // The cycle starts with the project, or where 4/4 ends.
+        for start in [0, 4 * BEAT] {
+            let seen = Arc::default();
+            let mut rig = metronome_rig(RATE, 133.0, (4, 4));
+            let mut project = schedule(&[]);
+            project.bpm = Bpm::new(133.0).unwrap();
+            project.bars.set(start, TimeSignature::new(7, 8));
+            rig.send(Message::Schedule(project));
+            rig.run(1, 1);
+            let _ = rig.garbage.pop();
+            rig.send(Message::Loop(Some((start, start + 2 * 3_360))));
+            rig.send(Message::Seek(start));
+            rig.send(Message::Insert(
+                Slot::Effect,
+                Some(Box::new(TransportRecorder(Arc::clone(&seen)))),
+            ));
+            rig.run(20 * FRAMES_PER_BEAT, 256);
+            let seen = seen.lock().unwrap();
+            assert!(
+                seen.windows(2)
+                    .all(|blocks| blocks[0].continuous_samples < blocks[1].continuous_samples)
+            );
+            let start = start as f64 / BEAT as f64;
+            for t in &*seen {
+                assert!(t.position_beats >= start && t.position_samples >= 0);
+                assert_eq!(t.time_signature, (7, 8), "{t:?}");
+                assert_eq!(t.loop_beats, Some((start, start + 7.0)));
+                let in_bar = t.position_beats - t.bar_start_beats;
+                assert!((0.0..3.5).contains(&in_bar), "{t:?}");
+            }
+            assert!(seen.iter().any(|t| t.bar_start_beats == start + 3.5));
+        }
+    }
+
+    #[test]
+    fn a_plugin_sees_stop_on_the_first_fading_block() {
+        let mut rig = Rig::new(&[]);
+        let seen = Arc::default();
+        rig.send(Message::Insert(
+            Slot::Effect,
+            Some(Box::new(TransportRecorder(Arc::clone(&seen)))),
+        ));
+        rig.send(Message::Play);
+        rig.run(512, 512);
+        rig.send(Message::Stop);
+        rig.run(64, 64);
+
+        let blocks = seen.lock().unwrap();
+        assert!(blocks[0].playing);
+        assert!(!blocks[1].playing);
+        assert_eq!(blocks[1].continuous_samples, 512);
+    }
+
+    #[test]
+    fn overlapping_strikes_release_the_key_before_retriggering_it() {
+        let mut rig = Rig::new(&[(0, 30, 64), (10, 40, 64)]);
+        rig.send(Message::Play);
+        rig.run(1_024, 512);
+        assert_eq!(
+            rig.take_log(),
+            [
+                (0, 64, true),
+                (240, 64, false),
+                (240, 64, true),
+                (960, 64, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn effects_receive_no_notes_and_stereo_output_maps_to_device_channels() {
+        struct Effect;
+
+        impl AudioProcessor for Effect {
+            fn process(
+                &mut self,
+                _: &Transport,
+                notes: &[NoteEvent],
+                _: Instant,
+                left: &mut [f32],
+                right: &mut [f32],
+            ) {
+                assert!(notes.is_empty());
+                left.fill(0.25);
+                right.fill(0.75);
+            }
+        }
+
+        let mut rig = Rig::new(&[(0, 30, 64)]);
+        rig.send(Message::Insert(Slot::Effect, Some(Box::new(Effect))));
+        rig.send(Message::Play);
+        let mut mono = [0.0; 4];
+        rig.renderer
+            .render(&mut mono, 1, Instant::now(), |_, _, _, _| {});
+        assert_eq!(mono, [0.5; 4]);
+        let mut surround = [1.0; 4];
+        rig.renderer
+            .render(&mut surround, 4, Instant::now(), |_, _, _, _| {});
+        assert_eq!(surround, [0.25, 0.75, 0.0, 0.0]);
     }
 
     /// Produces NaN and runaway levels.

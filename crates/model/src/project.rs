@@ -3,7 +3,7 @@ use std::fmt;
 
 use ulid::Ulid;
 
-use crate::{Bpm, Ticks};
+use crate::{Bars, Bpm, Ticks};
 
 macro_rules! entity_id {
     ($(#[$doc:meta])* $name:ident) => {
@@ -103,6 +103,7 @@ impl Clip {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Project {
     pub(crate) bpm: Bpm,
+    pub(crate) bars: Bars,
     pub(crate) tracks: BTreeMap<TrackId, Track>,
     pub(crate) clips: BTreeMap<ClipId, Clip>,
 }
@@ -110,6 +111,11 @@ pub struct Project {
 impl Project {
     pub fn bpm(&self) -> Bpm {
         self.bpm
+    }
+
+    /// The time signatures, and where they put the bar lines.
+    pub fn bars(&self) -> &Bars {
+        &self.bars
     }
 
     pub fn track(&self, id: TrackId) -> Option<&Track> {
@@ -139,5 +145,63 @@ impl Project {
     /// Where the last clip ends.
     pub fn end(&self) -> Ticks {
         self.clips.values().map(Clip::end).max().unwrap_or(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Command;
+
+    #[test]
+    fn the_project_ends_when_the_last_sounding_clip_ends() {
+        let mut project = Project::default();
+        let track = TrackId::from_raw(1);
+        project
+            .apply(Command::AddTrack(Track {
+                id: track,
+                name: String::new(),
+                kind: TrackKind::Audio,
+                order: 0,
+            }))
+            .unwrap();
+        let long = ClipId::from_raw(1);
+        for (id, start, length) in [(long, 0, 960), (ClipId::from_raw(2), 480, 240)] {
+            project
+                .apply(Command::AddClip(Clip {
+                    id,
+                    track,
+                    start,
+                    length,
+                    content: ClipContent::Tone { seed: 0 },
+                }))
+                .unwrap();
+        }
+
+        assert_eq!(project.end(), 960);
+        project.apply(Command::RemoveClip(long)).unwrap();
+        assert_eq!(project.end(), 720);
+    }
+
+    #[test]
+    fn tracks_with_equal_display_order_sort_by_id() {
+        let mut project = Project::default();
+        for (id, order) in [(3, 0), (2, -1), (1, 0)] {
+            project
+                .apply(Command::AddTrack(Track {
+                    id: TrackId::from_raw(id),
+                    name: String::new(),
+                    kind: TrackKind::Audio,
+                    order,
+                }))
+                .unwrap();
+        }
+
+        let ids: Vec<_> = project
+            .tracks_in_order()
+            .iter()
+            .map(|track| track.id.raw())
+            .collect();
+        assert_eq!(ids, [2, 1, 3]);
     }
 }

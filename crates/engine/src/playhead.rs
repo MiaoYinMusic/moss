@@ -26,6 +26,8 @@ pub(crate) struct Anchor {
     pub ticks: f64,
     /// Zero while stopped.
     pub ticks_per_second: f64,
+    /// How many jumps the transport had made.
+    pub seeks: u64,
 }
 
 #[derive(Default)]
@@ -35,6 +37,7 @@ struct Slot {
     host_nanos: AtomicU64,
     ticks: AtomicU64,
     ticks_per_second: AtomicU64,
+    seeks: AtomicU64,
 }
 
 pub(crate) struct Playhead {
@@ -62,6 +65,7 @@ impl Playhead {
         slot.ticks.store(anchor.ticks.to_bits(), Relaxed);
         slot.ticks_per_second
             .store(anchor.ticks_per_second.to_bits(), Relaxed);
+        slot.seeks.store(anchor.seeks, Relaxed);
         slot.sequence.store(2 * n + 2, Release);
         self.written.store(n + 1, Release);
     }
@@ -75,21 +79,23 @@ impl Playhead {
             host_nanos: slot.host_nanos.load(Relaxed),
             ticks: f64::from_bits(slot.ticks.load(Relaxed)),
             ticks_per_second: f64::from_bits(slot.ticks_per_second.load(Relaxed)),
+            seeks: slot.seeks.load(Relaxed),
         };
         fence(Acquire);
         (slot.sequence.load(Relaxed) == 2 * n + 2).then_some(anchor)
     }
 
-    /// The position heard at `host_nanos`, in ticks. `None` if nothing
-    /// published is audible yet.
-    pub fn at(&self, host_nanos: u64) -> Option<f64> {
+    /// The position heard at `host_nanos`, in ticks, and the number of jumps
+    /// before it. `None` if nothing published is audible yet.
+    pub fn at(&self, host_nanos: u64) -> Option<(f64, u64)> {
         let written = self.written.load(Acquire);
         for n in (written.saturating_sub(SLOTS as u64)..written).rev() {
             // `None` means the writer lapped us, so older anchors are gone too.
             let anchor = self.read(n)?;
             if anchor.host_nanos <= host_nanos {
                 let elapsed = (host_nanos - anchor.host_nanos).min(MAX_EXTRAPOLATION_NANOS);
-                return Some(anchor.ticks + elapsed as f64 * 1e-9 * anchor.ticks_per_second);
+                let covered = elapsed as f64 * 1e-9 * anchor.ticks_per_second;
+                return Some((anchor.ticks + covered, anchor.seeks));
             }
         }
         None
@@ -118,13 +124,14 @@ mod tests {
                 host_nanos: ms * MS,
                 ticks,
                 ticks_per_second,
+                seeks: 0,
             });
         }
         assert_eq!(playhead.at(99 * MS), None);
-        assert_eq!(playhead.at(105 * MS), Some(5.0));
-        assert_eq!(playhead.at(114 * MS), Some(14.0));
-        assert_eq!(playhead.at(116 * MS), Some(3.0));
-        assert_eq!(playhead.at(900 * MS), Some(7.0));
+        assert_eq!(playhead.at(105 * MS), Some((5.0, 0)));
+        assert_eq!(playhead.at(114 * MS), Some((14.0, 0)));
+        assert_eq!(playhead.at(116 * MS), Some((3.0, 0)));
+        assert_eq!(playhead.at(900 * MS), Some((7.0, 0)));
     }
 
     #[test]
@@ -135,9 +142,10 @@ mod tests {
                 host_nanos: 2_000 * MS + n * MS,
                 ticks: n as f64,
                 ticks_per_second: 1_000.0,
+                seeks: 0,
             });
             if n >= 2_000 {
-                assert_eq!(playhead.at(n * MS), Some((n - 2_000) as f64));
+                assert_eq!(playhead.at(n * MS), Some(((n - 2_000) as f64, 0)));
             }
         }
     }
@@ -149,8 +157,9 @@ mod tests {
             host_nanos: 0,
             ticks: 0.0,
             ticks_per_second: 1_000.0,
+            seeks: 0,
         });
-        assert_eq!(playhead.at(10_000 * MS), Some(50.0));
+        assert_eq!(playhead.at(10_000 * MS), Some((50.0, 0)));
     }
 
     #[test]
@@ -164,6 +173,7 @@ mod tests {
                         host_nanos: n,
                         ticks: n as f64,
                         ticks_per_second: -(n as f64),
+                        seeks: n,
                     });
                 }
                 done.store(true, Relaxed);
@@ -172,7 +182,7 @@ mod tests {
                 let written = playhead.written.load(Acquire);
                 if let Some(a) = written.checked_sub(1).and_then(|n| playhead.read(n)) {
                     assert_eq!(a.ticks, a.host_nanos as f64);
-                    assert_eq!(a.ticks_per_second, -a.ticks);
+                    assert_eq!((a.ticks_per_second, a.seeks), (-a.ticks, a.host_nanos));
                 }
             }
         });

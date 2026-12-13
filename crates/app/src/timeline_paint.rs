@@ -15,16 +15,21 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollEvent,
     SharedString, Style, TextAlign, TextRun, Window, fill, font, point, px, relative, size,
 };
-use moss_model::{Clip, ClipContent, Note, TICKS_PER_BAR, Ticks, TrackKind};
+use moss_model::{Clip, ClipContent, Note, Ticks, TrackKind};
 
+use crate::grid::{Line, bars_between};
 use crate::peaks::PeakPyramid;
+use crate::ruler::marker_width;
 use crate::theme::{self, TrackColors};
-use crate::timeline::{HEADER_WIDTH, Timeline};
-use crate::viewport::{TRACK_HEIGHT, Viewport};
+use crate::timeline::{Gesture, HEADER_WIDTH, Timeline};
+use crate::viewport::Viewport;
 
 const CLIP_TITLE_HEIGHT: f32 = 15.0;
 /// Narrower clips get no name.
 const MIN_LABEL_WIDTH: f32 = 34.0;
+/// Bar numbers are at least this far apart.
+const BAR_NUMBER_SPACING: f64 = 56.0;
+const LABEL_HEIGHT: f32 = 14.0;
 
 pub struct TimelineElement(pub Entity<Timeline>);
 
@@ -89,10 +94,17 @@ impl Element for TimelineElement {
                 .update(cx, |timeline, cx| paint(timeline, *playhead, window, cx))
         });
         self.0.update(cx, |timeline, cx| {
-            if timeline.drag.is_some() {
-                window.set_window_cursor_style(CursorStyle::ClosedHand);
-            } else if timeline.hovered.is_some() {
-                window.set_cursor_style(CursorStyle::OpenHand, hitbox);
+            match timeline.gesture {
+                Some(Gesture::Clip(_) | Gesture::Signature(_)) => {
+                    window.set_window_cursor_style(CursorStyle::ClosedHand);
+                }
+                Some(Gesture::Cycle(drag)) => window.set_window_cursor_style(drag.cursor()),
+                Some(Gesture::Playhead { .. }) => {}
+                None => {
+                    if let Some(cursor) = timeline.cursor {
+                        window.set_cursor_style(cursor, hitbox);
+                    }
+                }
             }
             timeline.finish_frame(started, quads, window.refresh_interval(cx));
         });
@@ -230,7 +242,8 @@ fn paint(
         labels: Vec::new(),
     };
     paint_lanes(timeline, &mut painter, cx);
-    paint_ruler(timeline, &mut painter);
+    paint_ruler(timeline, &mut painter, cx);
+    paint_signatures(timeline, &mut painter, cx);
     paint_headers(timeline, &mut painter, cx);
 
     let Painter {
@@ -262,24 +275,24 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         painter.rect(lane.intersect(&lanes), color);
     }
 
-    let grid = viewport.grid(10.0);
-    let mut tick = viewport.tick_at(0.0) as Ticks / grid.line * grid.line;
-    let right = viewport.tick_at(lanes.size.width.into());
-    while (tick as f64) < right {
-        let color = if tick % TICKS_PER_BAR == 0 {
-            theme::grid_bar()
-        } else {
-            theme::grid_beat()
+    lines_on_screen(timeline, cx, |tick, line| {
+        let color = match line {
+            Line::Bar(_) => theme::grid_bar(),
+            Line::Beat => theme::grid_beat(),
+            Line::Division => theme::grid_beat().opacity(0.55),
         };
         let x = lanes.left() + px(viewport.x_of(tick as f64));
         if x >= lanes.left() {
             painter.vertical_line(x, lanes.top(), lanes.bottom(), color);
         }
-        tick += grid.line;
-    }
+    });
 
     let row_of = |clip: &Clip| tracks.iter().position(|t| t.id == clip.track);
-    let dragged = timeline.drag.map(|drag| drag.clip);
+    let drag = match timeline.gesture {
+        Some(Gesture::Clip(drag)) => Some(drag),
+        _ => None,
+    };
+    let dragged = drag.map(|drag| drag.clip);
     for clip in project.clips().filter(|clip| Some(clip.id) != dragged) {
         if let Some(row) = row_of(clip) {
             let selected = timeline.selected == Some(clip.id);
@@ -287,7 +300,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         }
     }
     // The dragged clip is drawn last, on top, where it would land.
-    if let Some(drag) = timeline.drag
+    if let Some(drag) = drag
         && let Some(clip) = project.clip(drag.clip)
     {
         let moved = Clip {
@@ -308,11 +321,22 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     }
 }
 
+/// Calls `draw` for every grid line that is visible.
+fn lines_on_screen(timeline: &Timeline, cx: &Context<Timeline>, draw: impl FnMut(Ticks, Line)) {
+    let viewport = &timeline.viewport;
+    let bars = timeline.document.read(cx).project().bars();
+    let left = viewport.tick_at(0.0) as Ticks;
+    let right = viewport
+        .tick_at(timeline.areas.lanes.size.width.into())
+        .ceil() as Ticks;
+    (timeline.grid).lines(bars, viewport.ticks_per_px(), left, right, draw);
+}
+
 fn lane_bounds(row: usize, viewport: &Viewport, lanes: Bounds<Pixels>) -> Bounds<Pixels> {
     let top = lanes.top() + px(viewport.y_of_track(row));
     Bounds::new(
         point(lanes.left(), top),
-        size(lanes.size.width, px(TRACK_HEIGHT)),
+        size(lanes.size.width, px(viewport.track_height())),
     )
 }
 
@@ -462,42 +486,108 @@ fn paint_notes(
     }
 }
 
-fn paint_ruler(timeline: &Timeline, painter: &mut Painter) {
-    let (viewport, ruler) = (&timeline.viewport, timeline.areas.ruler);
-    painter.rect(ruler, theme::panel());
-    if let Some((start, end)) = timeline.cycle {
-        let region = Bounds::from_corners(
-            point(
-                ruler.left() + px(viewport.x_of(start as f64)),
-                ruler.bottom() - px(5.0),
-            ),
-            point(ruler.left() + px(viewport.x_of(end as f64)), ruler.bottom()),
-        )
-        .intersect(&ruler);
-        if region.size.width > px(0.0) {
-            painter.rect(region, theme::accent());
-        }
-    }
-    let step = viewport.grid(10.0).label;
-    let mut tick = viewport.tick_at(0.0) as Ticks / step * step;
-    let right = viewport.tick_at(ruler.size.width.into());
-    while (tick as f64) < right {
-        let x = ruler.left() + px(viewport.x_of(tick as f64));
-        if x >= ruler.left() {
-            painter.vertical_line(x, ruler.top(), ruler.bottom(), theme::grid_bar());
-        }
-        painter.label(
-            (tick / TICKS_PER_BAR + 1).to_string(),
-            point(x + px(4.0), ruler.top() + px(4.0)),
-            ruler,
-            theme::text_dim(),
+fn paint_ruler(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline>) {
+    let viewport = &timeline.viewport;
+    let (cycle_area, seek_area) = (timeline.areas.cycle, timeline.areas.seek);
+    painter.rect(cycle_area, theme::lane());
+    painter.rect(seek_area, theme::panel());
+
+    let cycle = match timeline.gesture {
+        Some(Gesture::Cycle(drag)) => drag.shown,
+        _ => timeline.cycle,
+    };
+    let x_of = |tick: Ticks| cycle_area.left() + px(viewport.x_of(tick as f64));
+    let range = Bounds::from_corners(
+        point(x_of(cycle.start), cycle_area.top() + px(1.0)),
+        point(x_of(cycle.end), cycle_area.bottom() - px(1.0)),
+    )
+    .intersect(&cycle_area);
+    if range.size.width > px(0.0) {
+        painter.rect(
+            range,
+            if cycle.is_on {
+                theme::cycle()
+            } else {
+                theme::control_hover()
+            },
         );
-        tick += step;
+    }
+
+    let bars = timeline.document.read(cx).project().bars();
+    lines_on_screen(timeline, cx, |tick, line| {
+        let x = x_of(tick);
+        let height = match line {
+            Line::Bar(_) => seek_area.size.height,
+            Line::Beat => px(6.0),
+            Line::Division => px(3.0),
+        };
+        if x >= seek_area.left() {
+            let top = seek_area.bottom() - height;
+            painter.vertical_line(x, top, seek_area.bottom(), theme::text_dim().opacity(0.4));
+        }
+        if let Line::Bar(index) = line {
+            let signature = bars.get(index).signature;
+            let every = bars_between(signature, BAR_NUMBER_SPACING, viewport.ticks_per_px());
+            if index % every == 0 {
+                painter.label(
+                    (index + 1).to_string(),
+                    point(x + px(4.0), seek_area.top() + px(2.0)),
+                    seek_area,
+                    theme::text_dim(),
+                );
+            }
+        }
+    });
+    for area in [cycle_area, seek_area] {
+        painter.horizontal_line(
+            area.bottom() - px(painter.device_pixel),
+            area.left(),
+            area.right(),
+            theme::border(),
+        );
+    }
+}
+
+fn paint_signatures(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline>) {
+    let area = timeline.areas.globals;
+    if area.size.height <= px(0.0) {
+        return;
+    }
+    painter.rect(area, theme::lane());
+    let drag = match timeline.gesture {
+        Some(Gesture::Signature(drag)) => Some(drag),
+        _ => None,
+    };
+    for (start, signature) in timeline.document.read(cx).project().bars().signatures() {
+        let dragged = drag.filter(|drag| drag.start == start);
+        let shown = dragged.map_or(start, |drag| drag.shown);
+        let left = area.left() + px(timeline.viewport.x_of(shown as f64));
+        let marker = Bounds::new(
+            point(left, area.top() + px(3.0)),
+            size(px(marker_width(signature)), area.size.height - px(7.0)),
+        );
+        let visible = marker.intersect(&area);
+        if visible.size.width <= px(0.0) {
+            continue;
+        }
+        let color = if timeline.selected_signature == Some(start) {
+            theme::accent()
+        } else {
+            theme::control_hover()
+        };
+        painter.cover_labels(visible);
+        painter.rect(visible, color);
+        painter.label(
+            signature.to_string(),
+            marker.origin + point(px(6.0), px(0.5)),
+            visible,
+            theme::text(),
+        );
     }
     painter.horizontal_line(
-        ruler.bottom() - px(painter.device_pixel),
-        ruler.left(),
-        ruler.right(),
+        area.bottom() - px(painter.device_pixel),
+        area.left(),
+        area.right(),
         theme::border(),
     );
 }
@@ -505,10 +595,26 @@ fn paint_ruler(timeline: &Timeline, painter: &mut Painter) {
 fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline>) {
     let headers = timeline.areas.headers;
     let corner = Bounds::from_corners(
-        point(headers.left(), timeline.areas.ruler.top()),
+        point(headers.left(), timeline.areas.cycle.top()),
         headers.bottom_right(),
     );
     painter.rect(corner, theme::panel());
+    let globals = timeline.areas.globals;
+    if globals.size.height > px(0.0) {
+        let row = Bounds::from_corners(
+            point(headers.left(), globals.top()),
+            point(headers.right(), globals.bottom()),
+        );
+        let origin = row.origin + point(px(14.0), px(3.0));
+        painter.label("Signature", origin, row, theme::text_dim());
+    }
+    for y in [globals.top(), globals.bottom()] {
+        let y = y - px(painter.device_pixel);
+        painter.horizontal_line(y, headers.left(), headers.right(), theme::border());
+    }
+    let track_height = timeline.viewport.track_height();
+    // In the middle of a low track, near the top of a high one.
+    let name_top = ((track_height - LABEL_HEIGHT) / 2.0).min(12.0);
     for (index, track) in timeline
         .document
         .read(cx)
@@ -520,7 +626,7 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
         let top = headers.top() + px(timeline.viewport.y_of_track(index));
         let row = Bounds::new(
             point(headers.left(), top),
-            size(px(HEADER_WIDTH), px(TRACK_HEIGHT)),
+            size(px(HEADER_WIDTH), px(track_height)),
         );
         let visible = row.intersect(&headers);
         if visible.size.height <= px(0.0) {
@@ -530,7 +636,7 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
         painter.rect(stripe.intersect(&headers), theme::track(index).wave);
         painter.label(
             track.name.clone(),
-            row.origin + point(px(14.0), px(12.0)),
+            row.origin + point(px(14.0), px(name_top)),
             visible,
             theme::text(),
         );
@@ -538,12 +644,14 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
             TrackKind::Instrument => "instrument",
             TrackKind::Audio => "test tone",
         };
-        painter.label(
-            kind,
-            row.origin + point(px(14.0), px(30.0)),
-            visible,
-            theme::text_dim(),
-        );
+        if track_height >= name_top + 2.0 * LABEL_HEIGHT + 4.0 {
+            painter.label(
+                kind,
+                row.origin + point(px(14.0), px(name_top + 18.0)),
+                visible,
+                theme::text_dim(),
+            );
+        }
         if row.bottom() < headers.bottom() {
             painter.horizontal_line(
                 row.bottom(),
@@ -562,14 +670,17 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
 }
 
 fn paint_playhead(timeline: &Timeline, playhead: f64, window: &mut Window) -> usize {
-    let (ruler, lanes) = (timeline.areas.ruler, timeline.areas.lanes);
+    let (seek_area, lanes) = (timeline.areas.seek, timeline.areas.lanes);
     let x = window.pixel_snap(lanes.left() + px(timeline.viewport.x_of(playhead)));
     if x < lanes.left() || x >= lanes.right() {
         return 0;
     }
-    let line = Bounds::from_corners(point(x, ruler.top()), point(x + px(1.0), lanes.bottom()));
+    let line = Bounds::from_corners(
+        point(x, seek_area.top()),
+        point(x + px(1.0), lanes.bottom()),
+    );
     let head = Bounds::new(
-        point(x - px(3.0), ruler.bottom() - px(7.0)),
+        point(x - px(3.0), seek_area.bottom() - px(7.0)),
         size(px(7.0), px(7.0)),
     );
     window.paint_quad(fill(line, theme::playhead()));
@@ -592,7 +703,14 @@ fn paint_label(label: Label, window: &mut Window, cx: &mut App) {
     let mask = ContentMask { bounds: label.clip };
     window.with_content_mask(Some(mask), |window| {
         // Fails only if a glyph cannot be rasterised; the label is then missing.
-        line.paint(label.origin, px(14.0), TextAlign::Left, None, window, cx)
-            .ok();
+        line.paint(
+            label.origin,
+            px(LABEL_HEIGHT),
+            TextAlign::Left,
+            None,
+            window,
+            cx,
+        )
+        .ok();
     });
 }

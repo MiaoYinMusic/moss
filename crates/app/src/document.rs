@@ -23,7 +23,9 @@ impl Document {
 
     /// The only way the UI edits the project. Observers are notified.
     pub fn perform(&mut self, command: Command, cx: &mut Context<Self>) {
-        match self.project.apply(command) {
+        match self.project.apply(command.clone()) {
+            // It sets what is there already. That must not cost the redo steps.
+            Ok(inverse) if inverse == command => {}
             Ok(inverse) => {
                 self.undo.push(inverse);
                 self.redo.clear();
