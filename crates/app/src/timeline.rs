@@ -1,7 +1,6 @@
 //! The timeline view: state and input. Drawing is in [`crate::timeline_paint`].
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -10,11 +9,11 @@ use gpui::{
     prelude::*, px, size,
 };
 use moss_model::{Clip, ClipId, Ticks, TrackId};
+use serde::{Deserialize, Serialize};
 
 use crate::bench::Bench;
 use crate::frame_stats::{FrameStats, Summary};
 use crate::grid::Grid;
-use crate::rack::Rack;
 use crate::region_clipboard::Clipboard;
 use crate::regions::{Band, RegionDrag};
 use crate::ruler::{Cycle, CycleDrag, SignatureDrag};
@@ -32,9 +31,6 @@ const SEEK_HEIGHT: f32 = 22.0;
 /// The time signatures. The other global tracks of Logic Pro are still missing.
 const GLOBALS_HEIGHT: f32 = 22.0;
 
-/// The length of the cycle range before anybody has changed it.
-const CYCLE_BARS: i64 = 4;
-
 /// Things stay put until the pointer has moved this far, so that a click with
 /// an unsteady hand moves nothing.
 const DRAG_THRESHOLD: f32 = 3.0;
@@ -44,7 +40,6 @@ const SUMMARY_INTERVAL: Duration = Duration::from_millis(250);
 
 pub struct Timeline {
     pub document: Entity<Workspace>,
-    pub rack: Rc<Rack>,
     pub viewport: Viewport,
     pub areas: Areas,
     pub levels: HashMap<TrackId, f32>,
@@ -61,6 +56,7 @@ pub struct Timeline {
 
     /// The start of the selected time signature. Nothing else is selected then.
     pub selected_signature: Option<Ticks>,
+    /// As in the session, see [`Workspace::session`].
     pub cycle: Cycle,
     pub grid: Grid,
     /// Whether the view follows the playhead.
@@ -81,6 +77,26 @@ pub struct Timeline {
     summary_at: Option<Instant>,
     scrolled_at: Option<Instant>,
     scroll_zooms: bool,
+}
+
+/// How the timeline is looked at. Comes back when the project is opened again.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    viewport: Viewport,
+    grid: Grid,
+    catch: bool,
+    shows_globals: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            viewport: Viewport::default(),
+            grid: Grid::default(),
+            catch: true,
+            shows_globals: false,
+        }
+    }
 }
 
 /// The user wants to edit the time signature at this bar line, or add one.
@@ -140,25 +156,14 @@ pub enum Gesture {
 }
 
 impl Timeline {
-    pub fn new(
-        document: Entity<Workspace>,
-        rack: Rc<Rack>,
-        bench: Option<Bench>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(document: Entity<Workspace>, bench: Option<Bench>, cx: &mut Context<Self>) -> Self {
         cx.observe(&document, |this, _, cx| {
             this.sync_with_document(cx);
             cx.notify();
         })
         .detach();
-        let cycle = Cycle {
-            start: 0,
-            end: document.read(cx).project().bars().get(CYCLE_BARS).start,
-            is_on: false,
-        };
         let mut this = Self {
             document,
-            rack,
             viewport: Viewport::default(),
             areas: Areas::default(),
             levels: HashMap::new(),
@@ -172,7 +177,7 @@ impl Timeline {
             gesture: None,
             cursor: None,
             selected_signature: None,
-            cycle,
+            cycle: Cycle::default(),
             grid: Grid::default(),
             catch: true,
             shows_globals: false,
@@ -191,8 +196,36 @@ impl Timeline {
         this
     }
 
+    pub fn view(&self) -> View {
+        View {
+            viewport: self.viewport,
+            grid: self.grid,
+            catch: self.catch,
+            shows_globals: self.shows_globals,
+        }
+    }
+
+    pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.viewport = view.viewport;
+        self.grid = view.grid;
+        self.catch = view.catch;
+        self.shows_globals = view.shows_globals;
+        cx.notify();
+    }
+
     fn sync_with_document(&mut self, cx: &Context<Self>) {
-        let project = self.document.read(cx).project();
+        let document = self.document.read(cx);
+        if document.is_closed() {
+            return;
+        }
+        let transport = document.session().transport();
+        if let Some((start, end)) = transport.cycle {
+            let is_on = transport.cycle_is_on;
+            self.cycle = Cycle { start, end, is_on };
+        }
+        self.catch |= transport.playing && !self.playing;
+        self.playing = transport.playing;
+        let project = document.project();
         self.levels.retain(|id, _| project.track(*id).is_some());
         if matches!(self.dialog,Some(Dialog::Delete(id)) if project.track(id).is_none()) {
             self.dialog = None;
@@ -213,11 +246,6 @@ impl Timeline {
         });
     }
 
-    pub fn set_playing(&mut self, playing: bool) {
-        self.playing = playing;
-        self.catch |= playing;
-    }
-
     pub fn selected_clip<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Clip> {
         self.document
             .read(cx)
@@ -229,18 +257,26 @@ impl Timeline {
 
     /// Moves the playhead, and brings it into view.
     pub fn go_to(&mut self, tick: Ticks, cx: &mut Context<Self>) {
-        self.has_jumped = true;
         self.seek(tick, cx);
+        self.show_playhead(cx);
+    }
+
+    /// Brings it into view, after a command has moved it.
+    pub fn show_playhead(&mut self, cx: &mut Context<Self>) {
+        self.has_jumped = true;
+        self.catch = true;
+        cx.notify();
     }
 
     pub fn seek(&mut self, tick: Ticks, cx: &mut Context<Self>) {
         self.catch = true;
-        self.rack.engine(|engine| engine.seek(tick));
+        self.document
+            .update(cx, |w, cx| w.with_session(cx, |session| session.seek(tick)));
         cx.notify();
     }
 
     pub fn go_to_previous_bar(&mut self, cx: &mut Context<Self>) {
-        let playhead = self.rack.engine(|engine| engine.playhead()) as Ticks;
+        let playhead = self.document.read(cx).playhead() as Ticks;
         let bars = self.document.read(cx).project().bars();
         let bar = bars.at(playhead);
         // During playback the playhead has left the bar line before one can
@@ -254,7 +290,7 @@ impl Timeline {
     }
 
     pub fn go_to_next_bar(&mut self, cx: &mut Context<Self>) {
-        let playhead = self.rack.engine(|engine| engine.playhead()) as Ticks;
+        let playhead = self.document.read(cx).playhead() as Ticks;
         let end = self.document.read(cx).project().bars().at(playhead).end;
         self.go_to(end, cx);
     }
@@ -384,7 +420,7 @@ impl Timeline {
     /// selected clip, or else the playhead, or else the middle of the view.
     pub fn zoom_by(&mut self, factor: f64, cx: &mut Context<Self>) {
         let width = f32::from(self.areas.lanes.size.width);
-        let playhead = self.rack.engine(|engine| engine.playhead());
+        let playhead = self.document.read(cx).playhead();
         let selected = self.selected_clip(cx);
         let x = [
             selected.map_or(playhead, |clip| clip.start as f64),
@@ -451,7 +487,7 @@ impl Timeline {
         self.viewport.fit(time, rows, extent);
         self.fitted = Some((before, self.viewport));
         // Otherwise the view would go back to the playhead at once.
-        let playhead = self.rack.engine(|engine| engine.playhead());
+        let playhead = self.document.read(cx).playhead();
         let x = self.viewport.x_of(playhead);
         if self.playing && !(0.0..extent.width).contains(&x) {
             self.catch = false;
@@ -465,7 +501,7 @@ impl Timeline {
         }
         self.focus.focus(window, cx);
         self.hover = None;
-        self.document.update(cx, Workspace::dismiss_error);
+        self.document.update(cx, Workspace::dismiss_notice);
         let position = event.position;
         let tick = self.tick_under(position);
         if self.areas.cycle.contains(&position) {
@@ -497,7 +533,7 @@ impl Timeline {
         self.dialog = None;
         self.scissors = false;
         self.preview.clear();
-        self.document.update(cx, Workspace::dismiss_error);
+        self.document.update(cx, Workspace::dismiss_notice);
         cx.notify();
     }
 

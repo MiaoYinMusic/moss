@@ -1,6 +1,8 @@
 //! File frames for each device pixel. A recording's beat zero can be before
 //! or after its first frame, and the cache may be at a different sample rate.
 
+use std::ops::Range;
+
 use moss_media::Peaks;
 use moss_model::{
     Clip, FileHash, Recording, SAMPLE_RATE, TICKS_PER_QUARTER, Ticks, demo::SplitMix64,
@@ -24,13 +26,15 @@ impl<'a> Waveform<'a> {
         Self::new(peaks, offset, scale, ticks_per_column)
     }
 
-    pub fn preview(peaks: &'a Peaks, length: Ticks, ticks_per_column: f64) -> Self {
-        Self::new(
-            peaks,
-            0.,
-            peaks.frames() as f64 / length.max(1) as f64,
-            ticks_per_column,
-        )
+    /// The part of a growing file that lies under a region of this length.
+    pub fn preview(
+        peaks: &'a Peaks,
+        frames: Range<u64>,
+        length: Ticks,
+        ticks_per_column: f64,
+    ) -> Self {
+        let scale = (frames.end - frames.start) as f64 / length.max(1) as f64;
+        Self::new(peaks, frames.start as f64, scale, ticks_per_column)
     }
 
     fn new(peaks: &'a Peaks, offset: f64, scale: f64, ticks_per_column: f64) -> Self {

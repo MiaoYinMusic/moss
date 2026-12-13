@@ -1,60 +1,92 @@
-//! The window's root view. It arranges the window as Logic Pro does and carries
-//! out the commands.
+//! The window of a project. It arranges the window as Logic Pro does, carries out
+//! the commands, and brings the views and the session together: every view gets
+//! its news here, and what a view wants goes from here to the session.
 
-use std::rc::Rc;
-use std::time::Duration;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    Action, App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Render, Task, Window, div,
-    prelude::*,
+    App, Bounds, Context, DismissEvent, Div, Entity, ExternalPaths, FocusHandle, Focusable,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Render, SharedString,
+    StyleRefinement, Task, Window, div, prelude::*, px,
 };
-use moss_engine::{Meters, OutputInfo};
+use moss_model::{SlotId, Ticks, TrackId, TrackKind};
+use moss_session::{Changed, Job, Meters, Session, SharingStatus};
 
-use crate::commands;
-use crate::commands::{
-    DeleteSelection, Forward, GoToBeginning, GoToEndOfLastRegion, GoToPosition, PlayFromSelection,
-    PlayOrStop, Redo, Rewind, SetLocators, SetRoundedLocators, ToggleBrowser, ToggleCatch,
-    ToggleCycle, ToggleGlobalTracks, ToggleMetronome, ToggleSnap, Undo, ZoomIn, ZoomOut, ZoomToFit,
-    ZoomVerticalIn, ZoomVerticalOut, plain_command,
-};
-use crate::control_bar::{Display, NumberDrag};
+use crate::bench::Bench;
+use crate::bounce_dialog::BounceDialog;
+use crate::bridge::library::Library;
+use crate::bridge::mixing::Mixing;
+use crate::bridge::notes::Notes;
+use crate::bridge::people::People;
+use crate::bridge::projects;
+use crate::channel_strip::StripEvent;
+use crate::commands::{self, plain_command};
+use crate::control_bar::NumberDrag;
 use crate::entry::{Entry, Subject};
+use crate::history_panel::{HistoryEvent, HistoryPanel};
+use crate::inspector::{Quantize, RegionEvent};
+use crate::layout::{CONTROL_BAR_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side};
+use crate::macos::Awake;
 use crate::menus::Popup;
-use crate::plugin_panel::PluginPanel;
-use crate::rack::Rack;
-use crate::text_field::TextFieldEvent;
-use crate::timeline::{EditSignature, Timeline};
-use crate::workspace::{Command, ProjectChanged, Workspace};
-use crate::{plan, theme, ui};
-use moss_model::TrackKind;
+use crate::musical_typing::{MusicalTyping, TypingEvent};
+use crate::people_panel::{PeopleEvent, PeoplePanel};
+use crate::piano_roll::{PianoRoll, RollEvent};
+use crate::share_dialog::{ShareDialog, ShareEvent};
+use crate::timeline::{EditSignature, OpenPianoRoll, Timeline};
+use crate::workspace::{Command, Workspace};
+use crate::{panels, program, theme, ui};
 
-/// How often the engine and the plugin processes are looked after.
+/// How often the session is looked after.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
-/// One press of a zoom key.
-const ZOOM_STEP: f64 = 1.25;
+/// Meters are read every so many of these intervals, about 30 times a second.
+const METERS_EVERY: u64 = 3;
+/// Below the bars and the ruler.
+const BANNER_TOP: f32 = CONTROL_BAR_HEIGHT + 78.0;
+/// The state of the window is kept at most this often.
+const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 
 pub struct Shell {
     pub focus: FocusHandle,
     pub document: Entity<Workspace>,
-    pub rack: Rc<Rack>,
     pub timeline: Entity<Timeline>,
-    pub roll: Option<crate::region_editor::RegionEditor>,
-    /// The browser. So far it only holds plugins.
-    plugins: Entity<PluginPanel>,
-    pub shows_browser: bool,
-    pub playing: bool,
-    pub metronome: bool,
-    pub muted: bool,
+    pub layout: Layout,
+
+    pub mixing: Mixing,
+    notes: Notes,
+    pub people: People,
+    pub roll: Entity<PianoRoll>,
+    /// Made when it is first wanted.
+    typing: Option<Entity<MusicalTyping>>,
+    pub people_panel: Entity<PeoplePanel>,
+    pub history: Entity<HistoryPanel>,
+    share_dialog: Option<Entity<ShareDialog>>,
+    pub bounce_dialog: Option<Entity<BounceDialog>>,
+
     /// Levels and load with a slow fall, so short peaks stay readable.
     pub meters: Meters,
-    /// What else this view shows about the engine, as of the last refresh.
+    /// What else the control bar shows about the engine.
     pub status: Status,
-    pub display: Display,
+    /// What takes time now.
+    pub jobs: Vec<Job>,
     /// A number in the LCD is being dragged.
     pub number_drag: Option<NumberDrag>,
     /// Something is being typed in the LCD or a dialog.
     pub entry: Option<Entry>,
     pub open_popup: Option<Popup>,
+    /// While the edge above the lower part is dragged: where the lower part ends,
+    /// as far as the pointer is concerned.
+    splitter: Option<Pixels>,
+    /// The length of the count-in, for when it is switched on again.
+    count_in_bars: u8,
+    /// The plugin windows that the key V has closed.
+    hidden_windows: Vec<SlotId>,
+
+    saved: SavedWindow,
+    saved_at: Instant,
+    title: String,
+    intervals: u64,
+    awake: Option<Awake>,
     _housekeeping: Task<()>,
 }
 
@@ -62,30 +94,31 @@ pub struct Shell {
 pub struct Status {
     /// The audible position.
     pub playhead: f64,
-    failed: bool,
-    output: Option<OutputInfo>,
     pub cpu_percent: u32,
 }
 
 impl Shell {
     pub fn new(
         document: Entity<Workspace>,
-        rack: Rc<Rack>,
-        timeline: Entity<Timeline>,
-        plugins: Entity<PluginPanel>,
-        muted: bool,
+        library: &Library,
+        saved: Option<SavedWindow>,
+        bench: Option<Bench>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.subscribe(&document, |this, document, _: &ProjectChanged, cx| {
-            let project = document.read(cx).project();
-            let plan = plan::of_project(project);
-            this.rack.engine(|engine| engine.set_plan(plan));
-            this.refresh_roll(cx);
-            cx.notify();
-        })
-        .detach();
+        let saved = saved.unwrap_or_default();
+        document.update(cx, |w, cx| restore(w, &saved, cx));
+        let timeline = cx.new(|cx| {
+            let mut timeline = Timeline::new(document.clone(), bench, cx);
+            timeline.set_view(saved.view, cx);
+            timeline
+        });
+        let mixing = Mixing::new(library, cx);
+        let roll = cx.new(PianoRoll::new);
+        let people_panel = cx.new(|_| PeoplePanel::default());
+        let history = cx.new(|_| HistoryPanel::default());
 
+        cx.observe(&document, |_, _, cx| cx.notify()).detach();
         // Everything that the timeline changes by itself also shows in the bars.
         cx.observe(&timeline, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&timeline, window, |this, _, event, window, cx| {
@@ -93,67 +126,179 @@ impl Shell {
             this.open_entry(Subject::Signature { start }, true, window, cx);
         })
         .detach();
-        let search = plugins.read(cx).search.clone();
-        cx.subscribe_in(&search, window, |this, _, event, window, cx| {
-            if !matches!(event, TextFieldEvent::Changed) {
-                this.focus.focus(window, cx);
-            }
+        cx.subscribe_in(
+            &timeline,
+            window,
+            |this, _, _: &OpenPianoRoll, window, cx| {
+                this.open_lower(Lower::PianoRoll, window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe(&mixing.mixer, |this, _, event: &StripEvent, cx| {
+            this.strip_event(event, cx);
+        })
+        .detach();
+        cx.subscribe(&mixing.inspector, |this, _, event: &StripEvent, cx| {
+            this.strip_event(event, cx);
+        })
+        .detach();
+        cx.subscribe(&mixing.inspector, |this, _, event: &RegionEvent, cx| {
+            this.region_event(event, cx);
+        })
+        .detach();
+        cx.subscribe_in(&roll, window, |this, _, event: &RollEvent, window, cx| {
+            this.roll_event(event, window, cx);
+        })
+        .detach();
+        cx.subscribe(&people_panel, |this, _, event: &PeopleEvent, cx| {
+            this.document.update(cx, |w, cx| {
+                w.with_session(cx, |session| this.people.people_event(session, event));
+            });
+        })
+        .detach();
+        cx.subscribe(&history, |this, _, event: &HistoryEvent, cx| {
+            this.document.update(cx, |w, cx| {
+                w.bridge(cx, |session, _| this.people.history_event(session, event));
+            });
         })
         .detach();
 
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-
-        let housekeeping = cx.spawn({
-            let rack = rack.clone();
-            async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(HOUSEKEEPING_INTERVAL).await;
-                    rack.tick();
-                    if this.update(cx, Self::refresh).is_err() {
-                        break;
-                    }
+        offer_recordings(&document, window, cx);
+        let housekeeping = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(HOUSEKEEPING_INTERVAL).await;
+                if this.update_in(cx, Self::tick).is_err() {
+                    break;
                 }
             }
         });
-
-        let this = Self {
+        let w = document.read(cx);
+        Self {
             focus,
-            roll: None,
-            document,
-            rack,
             timeline,
-            plugins,
-            shows_browser: true,
-            playing: false,
-            metronome: false,
-            muted,
+            layout: saved.layout.clone(),
+            mixing,
+            notes: Notes::default(),
+            people: People::default(),
+            roll,
+            typing: None,
+            people_panel,
+            history,
+            share_dialog: None,
+            bounce_dialog: None,
             meters: Meters::default(),
             status: Status::default(),
-            display: Display::BeatsAndProject,
+            jobs: w.session().jobs(),
             number_drag: None,
             entry: None,
             open_popup: None,
+            splitter: None,
+            count_in_bars: w.session().preferences().count_in_bars.clamp(1, 2) as u8,
+            hidden_windows: Vec::new(),
+            saved,
+            saved_at: Instant::now(),
+            title: program::title(w, cx),
+            intervals: 0,
+            awake: None,
+            document,
             _housekeeping: housekeeping,
+        }
+    }
+
+    pub fn is_playing(&self, cx: &App) -> bool {
+        self.document.read(cx).session().transport().playing
+    }
+
+    // ---- every 10 ms -----------------------------------------------------
+
+    pub fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.read(cx).is_closed() {
+            return;
+        }
+        let changed = self.document.update(cx, Workspace::tick);
+        self.tell_views(&changed, cx);
+        for key in &changed.keys {
+            if let Some(command) = commands::from_plugin_window(key) {
+                self.focus.dispatch_action(&*(command.action)(), window, cx);
+            }
+        }
+        if changed.wants_to_quit {
+            cx.defer(program::quit);
+        }
+        if changed.jobs {
+            self.jobs = self.document.read(cx).session().jobs();
+            cx.notify();
+        }
+        self.intervals += 1;
+        let playing = self.is_playing(cx);
+        if self.intervals.is_multiple_of(METERS_EVERY) {
+            self.read_meters(cx);
+            let sharing = self.document.read(cx).session().sharing();
+            let is_busy =
+                playing || !self.jobs.is_empty() || sharing.status != SharingStatus::NotShared;
+            if is_busy != self.awake.is_some() {
+                self.awake = is_busy.then(Awake::new);
+            }
+        }
+        let status = Status {
+            playhead: self.document.read(cx).playhead(),
+            cpu_percent: (self.meters.load * 100.0).round() as u32,
         };
-        this.bind_roll(window, cx);
-        this
-    }
-
-    #[cfg(test)]
-    pub fn search_query(&self, cx: &App) -> String {
-        self.plugins.read(cx).search.read(cx).text().to_owned()
-    }
-
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.rack.take_quit_request() {
+        // While playing, every frame is drawn anyway.
+        if self.status != status && !playing {
+            cx.notify();
+        }
+        self.status = status;
+        if !changed.project.is_empty() {
+            self.refresh_title(window, cx);
+        }
+        // The view moves with the playhead. Where it stops is what counts.
+        if self.saved_at.elapsed() >= SAVE_INTERVAL && !playing {
+            self.save_window(window, cx);
+        }
+        if let Some(bench) = self.timeline.read(cx).bench.as_ref()
+            && bench.is_finished()
+        {
+            print!("{}", bench.report());
             cx.quit();
         }
-        self.plugins.update(cx, PluginPanel::refresh);
-        let new = self.rack.engine(|engine| engine.take_meters());
+    }
+
+    fn tell_views(&mut self, changed: &Changed, cx: &mut Context<Self>) {
+        let side = self.layout.side;
+        let selected = self.document.read(cx).selection().regions.clone();
+        let (problem, redraw) = self.document.update(cx, |w, cx| {
+            let session = w.session_mut();
+            let problem = self.mixing.changed(session, changed, &selected, cx).err();
+            let typing = self.typing.as_ref();
+            (self.notes).changed(session, changed, &selected, &self.roll, typing, cx);
+            let redraw = self.people.changed(
+                session,
+                changed,
+                (side == Some(Side::People)).then_some(&self.people_panel),
+                (side == Some(Side::History)).then_some(&self.history),
+                self.share_dialog.as_ref(),
+                cx,
+            );
+            (problem, redraw)
+        });
+        if let Some(problem) = problem {
+            self.complain(problem, cx);
+        }
+        if redraw || changed.devices {
+            cx.notify();
+        }
+    }
+
+    fn read_meters(&mut self, cx: &mut Context<Self>) {
+        let new = (self.document).update(cx, |w, cx| self.mixing.frame(w.session(), cx));
+        self.timeline
+            .update(cx, |t, cx| t.set_levels(self.mixing.levels(), cx));
         let old = self.meters;
         let fall = |old: f32, new: f32| {
-            let value = new.max(old * 0.94);
+            let value = new.max(old * 0.83);
             if value < 0.001 { 0.0 } else { value }
         };
         self.meters = Meters {
@@ -164,28 +309,78 @@ impl Shell {
             load: fall(old.load, new.load),
             underruns: new.underruns,
         };
-        // All of this can change by itself. Even a seek is only heard, and
-        // shown, some time after it was requested.
-        let cpu_percent = (self.meters.load * 100.0).round() as u32;
-        let status = self.rack.engine(|engine| Status {
-            cpu_percent,
-            playhead: engine.playhead(),
-            failed: engine.has_failed(),
-            output: Some(engine.output().clone()),
-        });
-        let changed = self.status != status
-            || (self.meters.levels, self.meters.underruns) != (old.levels, old.underruns);
-        self.status = status;
-        // While playing, every frame is redrawn anyway.
-        if changed && !self.playing {
+        if (self.meters.levels, self.meters.underruns) != (old.levels, old.underruns) {
             cx.notify();
         }
-        if let Some(bench) = self.timeline.read(cx).bench.as_ref()
-            && bench.is_finished()
-        {
-            print!("{}", bench.report());
-            cx.quit();
+    }
+
+    /// Before each frame in which the playhead moves.
+    fn next_frame(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.document.read(cx).is_closed() {
+            return;
         }
+        if self.layout.lower == Some(Lower::PianoRoll) {
+            self.document.update(cx, |w, cx| {
+                self.notes.frame(w.session(), &self.roll, cx);
+            });
+        }
+        self.status.playhead = self.document.read(cx).playhead();
+        cx.notify();
+    }
+
+    fn refresh_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = program::title(self.document.read(cx), cx);
+        if self.title != title {
+            window.set_window_title(&title);
+            self.title = title;
+        }
+    }
+
+    // ---- what comes back with the project ----------------------------------
+
+    fn save_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.saved_at = Instant::now();
+        let w = self.document.read(cx);
+        let transport = w.session().transport();
+        let Bounds { origin, size } = window.window_bounds().get_bounds();
+        let state = SavedWindow {
+            layout: self.layout.clone(),
+            view: self.timeline.read(cx).view(),
+            cycle: transport.cycle,
+            cycle_is_on: transport.cycle_is_on,
+            metronome: transport.metronome,
+            master_db: w.session().master_volume(),
+            track: w.selection().track.map(TrackId::raw),
+            bounds: Some([origin.x, origin.y, size.width, size.height].map(f32::from)),
+        };
+        if state == self.saved {
+            return;
+        }
+        let bytes = state.write();
+        self.saved = state;
+        self.document.update(cx, |w, cx| {
+            if let Err(error) = w.session_mut().set_window_state(bytes) {
+                w.complain(error.to_string(), cx);
+            }
+        });
+    }
+
+    /// Just before the project is closed.
+    pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.read(cx).is_closed() {
+            return;
+        }
+        self.save_window(window, cx);
+        self.document.update(cx, |w, cx| {
+            let typing = self.typing.as_ref();
+            (self.notes).release_all(w.session_mut(), &self.roll, typing, cx);
+        });
+    }
+
+    // ---- what the views want -----------------------------------------------
+
+    pub fn complain(&self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| w.complain(problem, cx));
     }
 
     pub fn perform(&self, command: Command, cx: &mut Context<Self>) {
@@ -193,96 +388,388 @@ impl Shell {
             .update(cx, |document, cx| document.perform(command, cx));
     }
 
+    pub fn strip_event(&mut self, event: &StripEvent, cx: &mut Context<Self>) {
+        let mixing = &mut self.mixing;
+        match *event {
+            // As in Logic, this is also the selected track of the tracks area.
+            StripEvent::Select(track) => {
+                let track = track.map(TrackId::from_raw);
+                self.document.update(cx, |w, cx| {
+                    let typing = self.typing.as_ref();
+                    (self.notes).select_track(w.session_mut(), track, &self.roll, typing, cx);
+                    let regions = w.selection().regions.clone();
+                    w.select(track, regions, cx);
+                });
+            }
+            StripEvent::Record => self.document.update(cx, Workspace::record),
+            StripEvent::SetArmed { track, armed } => self.document.update(cx, |w, cx| {
+                let track = TrackId::from_raw(track);
+                if w.session().track_state(track).armed != armed {
+                    w.toggle_arm(track, cx);
+                }
+            }),
+            // Nothing in the project changes before the button is released.
+            StripEvent::SetVolume {
+                finished: false, ..
+            }
+            | StripEvent::SetPan {
+                finished: false, ..
+            }
+            | StripEvent::ResetPeak { .. } => self.document.update(cx, |w, cx| {
+                if let Err(problem) = mixing.strip_event(w.session_mut(), event, cx) {
+                    w.complain(problem, cx);
+                }
+            }),
+            _ => self.document.update(cx, |w, cx| {
+                w.bridge(cx, |session, cx| mixing.strip_event(session, event, cx));
+            }),
+        }
+    }
+
+    pub fn region_event(&mut self, event: &RegionEvent, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            w.bridge(cx, |session, _| self.mixing.region_event(session, event));
+        });
+    }
+
+    /// Moves the notes of the selected regions to the grid of the LCD.
+    pub fn quantize(&mut self, cx: &mut Context<Self>) {
+        let quantize = Quantize::of_division(self.timeline.read(cx).grid.division);
+        let regions = self.selected_midi(cx);
+        self.region_event(&RegionEvent::SetQuantize { regions, quantize }, cx);
+    }
+
+    pub fn transpose(&mut self, semitones: i8, cx: &mut Context<Self>) {
+        let regions = self.selected_midi(cx);
+        self.region_event(&RegionEvent::SetTranspose { regions, semitones }, cx);
+    }
+
+    fn selected_midi(&self, cx: &App) -> Vec<u128> {
+        let selected = self.document.read(cx).selected_regions();
+        selected
+            .filter(|clip| clip.kind == TrackKind::Instrument)
+            .map(|clip| clip.id.raw())
+            .collect()
+    }
+
+    fn roll_event(&mut self, event: &RollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (notes, roll) = (&mut self.notes, &self.roll);
+        self.document.update(cx, |w, cx| match event {
+            // These are no edits.
+            RollEvent::GoTo(_)
+            | RollEvent::PreviewOn { .. }
+            | RollEvent::PreviewOff { .. }
+            | RollEvent::Close => {
+                if let Err(problem) = notes.roll_event(w.session_mut(), event, roll, cx) {
+                    w.complain(problem, cx);
+                }
+            }
+            _ => {
+                w.bridge(cx, |session, cx| notes.roll_event(session, event, roll, cx));
+            }
+        });
+        if matches!(event, RollEvent::Close) && self.layout.lower == Some(Lower::PianoRoll) {
+            self.layout.lower = None;
+            self.focus_tracks(window, cx);
+        }
+    }
+
+    fn share_event(&mut self, event: &ShareEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if *event == ShareEvent::Close {
+            self.share_dialog = None;
+            return self.focus_tracks(window, cx);
+        }
+        self.document.update(cx, |w, cx| {
+            w.bridge(cx, |session, _| self.people.share_event(session, event));
+        });
+    }
+
     // ---- transport -------------------------------------------------------
 
     /// With the cycle on, playback starts at its beginning.
     pub fn play_or_stop(&mut self, cx: &mut Context<Self>) {
-        if !self.playing
-            && let Some((start, _)) = self.timeline.read(cx).cycle.active_range()
-        {
-            self.timeline
-                .update(cx, |timeline, cx| timeline.go_to(start, cx));
-        }
-        self.set_playing(!self.playing, cx);
-    }
-
-    fn set_playing(&mut self, playing: bool, cx: &mut Context<Self>) {
-        self.playing = playing;
-        self.rack.engine(|engine| {
-            if playing {
-                engine.play();
-            } else {
-                engine.stop();
-            }
+        let was_playing = self.is_playing(cx);
+        self.document.update(cx, |w, cx| {
+            w.with_session(cx, |session| session.play_or_stop());
         });
-        self.timeline
-            .update(cx, |timeline, _| timeline.set_playing(playing));
-        cx.notify();
+        if !was_playing {
+            self.timeline.update(cx, Timeline::show_playhead);
+        }
     }
 
     pub fn press_play(&mut self, cx: &mut Context<Self>) {
-        if !self.playing {
+        if !self.is_playing(cx) {
             self.play_or_stop(cx);
         }
     }
 
     /// The first press stops. The next one goes back to the beginning.
     pub fn press_stop(&mut self, cx: &mut Context<Self>) {
-        if self.playing {
-            return self.set_playing(false, cx);
-        }
-        self.timeline.update(cx, |timeline, cx| {
-            let start = timeline.cycle.active_range().map_or(0, |(start, _)| start);
-            timeline.go_to(start, cx);
+        self.document.update(cx, |w, cx| {
+            w.with_session(cx, |session| session.stop());
         });
+        self.timeline.update(cx, Timeline::show_playhead);
     }
 
-    fn play_from_selection(&mut self, cx: &mut Context<Self>) {
-        let start = self.timeline.update(cx, |timeline, cx| {
-            let start = timeline.selection_range(cx)?.0;
-            timeline.go_to(start, cx);
-            Some(start)
+    pub fn play_from_selection(&mut self, cx: &mut Context<Self>) {
+        let range = self.timeline.update(cx, |t, cx| t.selection_range(cx));
+        let Some((start, _)) = range else {
+            return self.play_or_stop(cx);
+        };
+        self.document.update(cx, |w, cx| {
+            w.with_session(cx, |session| session.play_from(start));
         });
-        match start {
-            Some(_) => self.set_playing(true, cx),
-            None => self.play_or_stop(cx),
-        }
+        self.timeline.update(cx, Timeline::show_playhead);
     }
 
-    fn go_to_end_of_last_region(&mut self, cx: &mut Context<Self>) {
+    pub fn go_to_end_of_last_region(&mut self, cx: &mut Context<Self>) {
         let end = self.document.read(cx).project().end();
         self.timeline
             .update(cx, |timeline, cx| timeline.go_to(end, cx));
     }
 
+    pub fn record(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, Workspace::record);
+    }
+
+    pub fn discard_recording(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            w.with_session(cx, |session| session.cancel_recording());
+        });
+    }
+
     pub fn toggle_metronome(&mut self, cx: &mut Context<Self>) {
-        self.metronome = !self.metronome;
-        self.rack
-            .engine(|engine| engine.set_metronome(self.metronome));
+        self.document.update(cx, |w, cx| {
+            w.with_session(cx, |session| {
+                session.set_metronome(!session.transport().metronome);
+            });
+        });
+    }
+
+    pub fn toggle_count_in(&mut self, cx: &mut Context<Self>) {
+        let bars = self
+            .document
+            .read(cx)
+            .session()
+            .preferences()
+            .count_in_bars
+            .min(2) as u8;
+        let bars = if bars == 0 {
+            self.count_in_bars
+        } else {
+            self.count_in_bars = bars;
+            0
+        };
+        let result = crate::settings_window::change_settings(cx, |s| s.count_in_bars = bars);
+        if let Err(problem) = result {
+            self.complain(problem, cx);
+        }
         cx.notify();
     }
 
-    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
-        self.muted = !self.muted;
-        self.rack.engine(|engine| engine.set_muted(self.muted));
+    // ---- files -----------------------------------------------------------
+
+    /// Everything is on disk already. This makes a version to go back to.
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            w.change(cx, Session::save);
+        });
+        self.people.saved();
+    }
+
+    pub fn save_as(&mut self, cx: &mut Context<Self>) {
+        let panel = projects::save_as_panel(self.document.read(cx).session(), cx);
+        cx.spawn(async move |this, cx| {
+            let result = panel.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(path)) => this.document.update(cx, |w, cx| {
+                    if w.change(cx, |session| session.save_as(&path)).is_some() {
+                        program::remember(w.session(), cx);
+                    }
+                }),
+                Ok(None) => {}
+                Err(problem) => this.complain(problem, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Onto the selected audio track, or else a new one.
+    pub fn choose_audio(&mut self, cx: &mut Context<Self>) {
+        let files = panels::open(panels::Wanted::Audio, cx);
+        cx.spawn(async move |this, cx| {
+            let result = files.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(paths) => {
+                    let w = this.document.read(cx);
+                    let at = w.playhead().max(0.0) as Ticks;
+                    let track = w.selection().track.filter(|id| {
+                        let track = w.project().track(*id);
+                        track.is_some_and(|track| track.kind == TrackKind::Audio)
+                    });
+                    this.import(&paths, track, at, cx);
+                }
+                Err(problem) => this.complain(problem, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn import(
+        &mut self,
+        paths: &[PathBuf],
+        track: Option<TrackId>,
+        at: Ticks,
+        cx: &mut Context<Self>,
+    ) {
+        for (index, path) in paths.iter().enumerate() {
+            // Several files are to be heard together, so each gets its own track.
+            let track = track.filter(|_| index == 0);
+            self.document.update(cx, |w, cx| {
+                w.change(cx, |session| session.import_audio(path, track, at));
+            });
+        }
+    }
+
+    /// Files from the Finder land where they are dropped.
+    fn dropped(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        let position = window.mouse_position();
+        let (track, at) = self.timeline.update(cx, |timeline, cx| {
+            let at = timeline.snapped_tick_under(position, window.modifiers(), cx);
+            let y = position.y - timeline.areas.lanes.top();
+            let tracks = timeline.document.read(cx).project().tracks_in_order();
+            let track = (timeline.viewport.track_at(y.into()))
+                .and_then(|row| tracks.get(row))
+                .filter(|track| track.kind == TrackKind::Audio)
+                .map(|track| track.id);
+            (track, at.max(0))
+        });
+        self.import(files.paths(), track, at, cx);
+    }
+
+    pub fn open_bounce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bounce_dialog.is_some() {
+            return;
+        }
+        let document = self.document.clone();
+        let dialog = cx.new(|cx| BounceDialog::new(document, window, cx));
+        cx.subscribe_in(&dialog, window, |this, _, _: &DismissEvent, window, cx| {
+            this.bounce_dialog = None;
+            this.focus_tracks(window, cx);
+        })
+        .detach();
+        self.bounce_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    pub fn open_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.share_dialog.is_some() {
+            return;
+        }
+        let dialog = cx.new(|cx| ShareDialog::new(window, cx));
+        cx.subscribe_in(&dialog, window, |this, _, event, window, cx| {
+            this.share_event(event, window, cx);
+        })
+        .detach();
+        self.share_dialog = Some(dialog);
         cx.notify();
     }
 
     // ---- window ----------------------------------------------------------
 
-    pub fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.shows_browser = !self.shows_browser;
-        // A hidden search field would keep the focus, and no key would work.
-        let search = self.plugins.read(cx).search.focus_handle(cx);
-        if !self.shows_browser && search.is_focused(window) {
-            self.focus.focus(window, cx);
+    pub fn focus_tracks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.timeline.read(cx).focus.clone();
+        focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
+        self.layout.inspector = !self.layout.inspector;
+        cx.notify();
+    }
+
+    pub fn toggle_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.lower != Some(lower) {
+            return self.open_lower(lower, window, cx);
+        }
+        // Also ends what is heard of a note that is being held.
+        self.roll_event(&RollEvent::Close, window, cx);
+        self.layout.lower = None;
+        self.focus_tracks(window, cx);
+    }
+
+    fn open_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout.lower = Some(lower);
+        if lower == Lower::PianoRoll {
+            self.roll.focus_handle(cx).focus(window, cx);
         }
         cx.notify();
+    }
+
+    /// Opens this panel on the right, or closes it if it is open.
+    pub fn toggle_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        match self.layout.side == Some(side) {
+            true => self.layout.toggle_side(),
+            false => self.layout.show_side(side),
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(typing) = &self.typing {
+            return typing.update(cx, |typing, cx| {
+                typing.set_visible(!typing.is_visible(), window, cx);
+            });
+        }
+        let typing = cx.new(|cx| MusicalTyping::new(window, cx));
+        cx.subscribe(&typing, |this, _, event: &TypingEvent, cx| {
+            this.document.update(cx, |w, _| {
+                // The last releases may come while the project is closing.
+                if !w.is_closed() {
+                    this.notes.typing_event(w.session_mut(), event);
+                }
+            });
+        })
+        .detach();
+        cx.observe(&typing, |_, _, cx| cx.notify()).detach();
+        self.typing = Some(typing);
+        cx.notify();
+    }
+
+    /// Closes all windows of plugins, or brings back those that were open. If there
+    /// are none, it opens those of the selected track.
+    pub fn toggle_plugin_windows(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            let project = w.project();
+            let slots_of = |track: TrackId| project.slots(track).iter().map(|slot| slot.id);
+            let tracks = project.tracks_in_order().into_iter();
+            let all: Vec<_> = tracks.flat_map(|track| slots_of(track.id)).collect();
+            let is_open = |id: &SlotId| w.session().slot_state(*id).window_is_open;
+            let open: Vec<_> = all.iter().copied().filter(is_open).collect();
+            if !open.is_empty() {
+                for slot in &open {
+                    w.session_mut().close_plugin_window(*slot);
+                }
+                self.hidden_windows = open;
+                return;
+            }
+            let mut wanted = std::mem::take(&mut self.hidden_windows);
+            wanted.retain(|slot| all.contains(slot));
+            if wanted.is_empty() {
+                wanted.extend(w.selection().track.into_iter().flat_map(slots_of));
+            }
+            for slot in wanted {
+                w.change(cx, |session| session.open_plugin_window(slot));
+            }
+        });
     }
 
     /// Key commands that are plain characters. Not key bindings, because those
     /// also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.typing_key(event, cx) {
+            return;
+        }
         if self.open_popup.is_some() && event.keystroke.key == "escape" {
             self.close_popup(cx);
             return cx.stop_propagation();
@@ -297,12 +784,7 @@ impl Shell {
         let Some(command) = plain_command(&event.keystroke) else {
             return;
         };
-        if self
-            .roll
-            .as_ref()
-            .is_some_and(|r| r.view.focus_handle(cx).is_focused(window))
-            && command.regions_only()
-        {
+        if self.roll.focus_handle(cx).is_focused(window) && command.regions_only() {
             return;
         }
         if !event.is_held {
@@ -310,193 +792,194 @@ impl Shell {
         }
         cx.stop_propagation();
     }
+
+    /// Musical typing comes before the key commands, as in Logic.
+    fn typing_key(&mut self, event: &impl gpui::KeyEvent, cx: &mut Context<Self>) -> bool {
+        let Some(typing) = &self.typing else {
+            return false;
+        };
+        typing.update(cx, |typing, cx| typing.key(event, cx))
+    }
+
+    // ---- drawing -----------------------------------------------------------
+
+    fn render_lower(&mut self, lower: Lower, room: Pixels, cx: &mut Context<Self>) -> Div {
+        let height = self.layout.lower_height(lower, room);
+        let edge = div()
+            .id("splitter")
+            .debug_selector(|| "splitter".into())
+            .absolute()
+            .top(px(-3.0))
+            .left_0()
+            .right_0()
+            .h(px(7.0))
+            .cursor_row_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.splitter = Some(event.position.y + height);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+        let full = StyleRefinement::default().size_full();
+        div()
+            .relative()
+            .flex_none()
+            .h(height)
+            .border_t_1()
+            .border_color(theme::border())
+            .map(|part| match lower {
+                Lower::PianoRoll => part
+                    .debug_selector(|| "region-editor".into())
+                    .child(self.roll.clone().cached(full)),
+                Lower::Mixer => part.child(self.mixing.mixer.clone().cached(full)),
+            })
+            .child(edge)
+    }
+
+    fn drag_splitter(&mut self, y: Option<Pixels>, room: Pixels, cx: &mut Context<Self>) {
+        let (Some(from), Some(lower)) = (self.splitter, self.layout.lower) else {
+            return;
+        };
+        match y {
+            Some(y) => self.layout.set_lower_height(lower, from - y, room),
+            None => self.splitter = None,
+        }
+        cx.notify();
+    }
+
+    /// Lies over the first track. Nothing moves for it.
+    fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let notice = self.document.read(cx).notices.banner()?;
+        let edge = match notice.is_problem {
+            true => theme::playhead(),
+            false => theme::border(),
+        };
+        let banner = div()
+            .debug_selector(|| "notice".into())
+            .occlude()
+            .max_w(px(620.0))
+            .flex()
+            .items_start()
+            .gap_2()
+            .pl_3()
+            .pr_1()
+            .py_1()
+            .rounded_md()
+            .shadow_lg()
+            .bg(theme::panel())
+            .border_1()
+            .border_color(edge)
+            .child(ui::text("notice-text", notice.text.clone()).py(px(2.0)))
+            .child(
+                ui::button("dismiss-notice", "×")
+                    .flex_none()
+                    .size(px(22.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.document.update(cx, Workspace::dismiss_notice);
+                    })),
+            );
+        Some(
+            div()
+                .absolute()
+                .top(px(BANNER_TOP))
+                .left_0()
+                .right_0()
+                .px_4()
+                .flex()
+                .justify_center()
+                .child(banner),
+        )
+    }
 }
 
-/// A listener that carries out an action with a method of [`Shell`].
-fn in_shell<A: Action>(
-    cx: &Context<Shell>,
-    run: fn(&mut Shell, &mut Context<Shell>),
-) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, _, cx| run(shell, cx))
+/// Puts back what the window had when the project was closed.
+fn restore(w: &mut Workspace, saved: &SavedWindow, cx: &mut Context<Workspace>) {
+    let session = w.session_mut();
+    if saved.cycle.is_some() {
+        session.set_cycle(saved.cycle, saved.cycle_is_on);
+    }
+    session.set_metronome(saved.metronome);
+    session.set_master_volume(saved.master_db);
+    if let Some(track) = saved.track {
+        w.select(Some(TrackId::from_raw(track)), Vec::new(), cx);
+    }
 }
 
-/// A listener that carries out an action with a method of [`Timeline`].
-fn in_timeline<A: Action>(
-    cx: &Context<Shell>,
-    run: fn(&mut Timeline, &mut Context<Timeline>),
-) -> impl Fn(&A, &mut Window, &mut App) + 'static {
-    cx.listener(move |shell, _: &A, _, cx| shell.timeline.update(cx, run))
+/// Asks about recordings that a crash has interrupted.
+fn offer_recordings(document: &Entity<Workspace>, window: &Window, cx: &mut Context<Shell>) {
+    let session = document.read(cx).session();
+    if session.interrupted_recordings().is_empty() {
+        return;
+    }
+    let answers = projects::offer_recordings(session, window, cx);
+    let document = document.downgrade();
+    cx.spawn(async move |_, cx| {
+        for answer in answers.await {
+            let _ = document.update(cx, |w, cx| {
+                if !w.is_closed() {
+                    w.bridge(cx, |session, _| answer.apply(session));
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.playing || self.timeline.read(cx).bench.is_some() {
-            window.request_animation_frame();
+        if self.document.read(cx).is_closed() {
+            return div().size_full().bg(theme::window());
         }
-        self.status.playhead = self.rack.engine(|engine| engine.playhead());
-        // The inspector will be on the left of the tracks, and the editors and
-        // the mixer below them.
+        if self.is_playing(cx) || self.timeline.read(cx).bench.is_some() {
+            cx.on_next_frame(window, Self::next_frame);
+        }
+        let room = window.viewport_size().height - px(CONTROL_BAR_HEIGHT);
+        let full = StyleRefinement::default().size_full();
         let tracks = div()
+            .id("tracks")
+            .flex_1()
+            .min_h_0()
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.dropped(files, window, cx);
+            }))
+            .child(self.timeline.clone());
+        let middle = div()
             .flex_1()
             .min_w_0()
+            .h_full()
             .flex()
             .flex_col()
             .child(self.render_tracks_bar(window, cx))
-            .child(div().flex_1().min_h_0().child(self.timeline.clone()))
-            .when_some(self.roll.as_ref(), |tracks, editor| {
-                editor.view.update(cx, |roll, _| {
-                    roll.set_playhead(self.status.playhead, self.playing)
-                });
-                tracks.child(
-                    div()
-                        .debug_selector(|| "region-editor".into())
-                        .h(gpui::relative(0.45))
-                        .child(editor.view.clone()),
-                )
+            .child(tracks)
+            .when_some(self.layout.lower, |middle, lower| {
+                middle.child(self.render_lower(lower, room, cx))
             });
+        let inspector = self.layout.inspector.then(|| {
+            div()
+                .flex_none()
+                .w(px(INSPECTOR_WIDTH + 1.0))
+                .h_full()
+                .border_r_1()
+                .border_color(theme::border())
+                .child(self.mixing.inspector.clone().cached(full))
+        });
+        let side = (self.layout.side).map(|side| self.render_side(side, cx));
+        let typing = (self.typing.clone()).filter(|typing| typing.read(cx).is_visible());
+        let is_typing_text = self.timeline.read(cx).dialog.is_some();
         let shell = cx.weak_entity();
-        div()
-            .key_context(if self.timeline.read(cx).dialog.is_some() {
-                "Daw TextField"
-            } else {
-                "Daw"
+        let root = div()
+            .key_context(match is_typing_text {
+                true => "Daw TextField",
+                false => "Daw",
             })
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
-            .on_action(|_: &crate::commands::Settings, _, cx| crate::settings_window::open(cx))
-            .on_action(in_shell::<PlayOrStop>(cx, Self::play_or_stop))
-            .on_action(in_shell::<PlayFromSelection>(cx, Self::play_from_selection))
-            .on_action(in_timeline::<GoToBeginning>(cx, |timeline, cx| {
-                timeline.go_to(0, cx);
-            }))
-            .on_action(in_shell::<GoToEndOfLastRegion>(
-                cx,
-                Self::go_to_end_of_last_region,
-            ))
-            .on_action(cx.listener(|this, _: &GoToPosition, window, cx| {
-                this.open_entry(Subject::Position, true, window, cx);
-            }))
-            .on_action(in_timeline::<Rewind>(cx, Timeline::go_to_previous_bar))
-            .on_action(in_timeline::<Forward>(cx, Timeline::go_to_next_bar))
-            .on_action(in_timeline::<ToggleCycle>(cx, Timeline::toggle_cycle))
-            .on_action(in_timeline::<SetRoundedLocators>(cx, |timeline, cx| {
-                timeline.set_locators(true, cx);
-            }))
-            .on_action(in_timeline::<SetLocators>(cx, |timeline, cx| {
-                timeline.set_locators(false, cx);
-            }))
-            .on_action(in_shell::<ToggleMetronome>(cx, Self::toggle_metronome))
-            .on_action(in_timeline::<ToggleSnap>(cx, Timeline::toggle_snap))
-            .on_action(in_timeline::<ToggleCatch>(cx, Timeline::toggle_catch))
-            .on_action(in_timeline::<ZoomToFit>(cx, Timeline::zoom_to_fit))
-            .on_action(in_timeline::<ZoomIn>(cx, |timeline, cx| {
-                timeline.zoom_by(ZOOM_STEP, cx);
-            }))
-            .on_action(in_timeline::<ZoomOut>(cx, |timeline, cx| {
-                timeline.zoom_by(1.0 / ZOOM_STEP, cx);
-            }))
-            .on_action(in_timeline::<ZoomVerticalIn>(cx, |timeline, cx| {
-                timeline.zoom_tracks_by(ZOOM_STEP as f32, cx);
-            }))
-            .on_action(in_timeline::<ZoomVerticalOut>(cx, |timeline, cx| {
-                timeline.zoom_tracks_by(1.0 / ZOOM_STEP as f32, cx);
-            }))
-            .on_action(in_timeline::<ToggleGlobalTracks>(
-                cx,
-                Timeline::toggle_globals,
-            ))
-            .on_action(cx.listener(|this, _: &ToggleBrowser, window, cx| {
-                this.toggle_browser(window, cx);
-            }))
-            .on_action(
-                cx.listener(|this, _: &commands::TogglePianoRoll, window, cx| {
-                    this.toggle_roll(window, cx)
-                }),
-            )
-            .on_action(cx.listener(|this, _: &commands::ToggleEditor, window, cx| {
-                this.toggle_roll(window, cx)
-            }))
-            .on_action(in_timeline::<commands::Cut>(cx, |t, cx| t.copy(true, cx)))
-            .on_action(in_timeline::<commands::Copy>(cx, |t, cx| t.copy(false, cx)))
-            .on_action(in_timeline::<commands::Paste>(cx, |t, cx| t.paste(cx)))
-            .on_action(in_timeline::<commands::SelectAll>(cx, |t, cx| {
-                t.select_all(cx)
-            }))
-            .on_action(in_timeline::<commands::Split>(cx, |t, cx| {
-                t.split(t.playhead(), cx)
-            }))
-            .on_action(in_timeline::<commands::Join>(cx, |t, cx| t.join(cx)))
-            .on_action(in_timeline::<commands::Repeat>(cx, |t, cx| t.repeat(cx)))
-            .on_action(in_timeline::<commands::MuteRegions>(cx, |t, cx| {
-                t.mute_regions(cx)
-            }))
-            .on_action(in_timeline::<commands::LoopRegions>(cx, |t, cx| {
-                t.loop_regions(cx)
-            }))
-            .on_action(in_timeline::<commands::Independent>(cx, |t, cx| {
-                t.edit_selection(cx, |e, ids| e.make_independent(ids))
-            }))
-            .on_action(in_timeline::<commands::MoveToPlayhead>(cx, |t, cx| {
-                t.move_to_playhead(cx)
-            }))
-            .on_action(in_timeline::<commands::NudgeLeft>(cx, |t, cx| {
-                t.nudge(-1, cx)
-            }))
-            .on_action(in_timeline::<commands::NudgeRight>(cx, |t, cx| {
-                t.nudge(1, cx)
-            }))
-            .on_action(in_timeline::<commands::PreviousRegion>(cx, |t, cx| {
-                t.neighbor(false, cx)
-            }))
-            .on_action(in_timeline::<commands::NextRegion>(cx, |t, cx| {
-                t.neighbor(true, cx)
-            }))
-            .on_action(in_timeline::<commands::NewTracks>(cx, |t, cx| {
-                t.new_tracks(cx)
-            }))
-            .on_action(in_timeline::<commands::NewInstrument>(cx, |t, cx| {
-                t.add_track(TrackKind::Instrument, cx)
-            }))
-            .on_action(in_timeline::<commands::NewAudio>(cx, |t, cx| {
-                t.add_track(TrackKind::Audio, cx)
-            }))
-            .on_action(in_timeline::<commands::DuplicateTrack>(cx, |t, cx| {
-                t.duplicate_track(cx)
-            }))
-            .on_action(in_timeline::<commands::DeleteTrack>(cx, |t, cx| {
-                t.ask_delete(cx)
-            }))
-            .on_action(in_timeline::<commands::PreviousTrack>(cx, |t, cx| {
-                t.step_track(-1, cx)
-            }))
-            .on_action(in_timeline::<commands::NextTrack>(cx, |t, cx| {
-                t.step_track(1, cx)
-            }))
-            .on_action(in_timeline::<commands::MuteTrack>(cx, |t, cx| {
-                t.mute_track(cx)
-            }))
-            .on_action(in_timeline::<commands::SoloTrack>(cx, |t, cx| {
-                t.solo_track(cx)
-            }))
-            .on_action(in_timeline::<commands::ArmTrack>(cx, |t, cx| {
-                t.arm_track(cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &commands::RenameRegions, window, cx| {
-                    this.timeline
-                        .update(cx, |t, cx| t.rename_regions(window, cx));
-                }),
-            )
-            .on_action(in_timeline::<DeleteSelection>(
-                cx,
-                Timeline::delete_selected,
-            ))
-            .on_action(in_shell::<Undo>(cx, |this, cx| {
-                this.document.update(cx, |document, cx| document.undo(cx));
-            }))
-            .on_action(in_shell::<Redo>(cx, |this, cx| {
-                this.document.update(cx, |document, cx| document.redo(cx));
-            }))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                this.typing_key(event, cx);
+            }));
+        self.with_actions(root, cx)
             .relative()
             .size_full()
             .flex()
@@ -510,16 +993,37 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(tracks)
-                    .when(self.shows_browser, |row| row.child(self.plugins.clone())),
+                    .children(inspector)
+                    .child(middle)
+                    .children(side),
             )
-            .when(self.number_drag.is_some(), |root| {
-                root.child(ui::pointer_tracker(move |position, _, cx| {
-                    let y = position.map(|position| position.y);
-                    // The window may be closing.
-                    let _ = shell.update(cx, |shell, cx| shell.drag_number(y, cx));
-                }))
-            })
+            .children(typing.map(|typing| {
+                div()
+                    .absolute()
+                    .bottom(px(16.0))
+                    .left_0()
+                    .right_0()
+                    .px_4()
+                    .flex()
+                    .justify_center()
+                    .child(typing)
+            }))
+            .when(
+                self.number_drag.is_some() || self.splitter.is_some(),
+                |root| {
+                    root.child(ui::pointer_tracker(move |position, _, cx| {
+                        let y = position.map(|position| position.y);
+                        // The window may be closing.
+                        let _ = shell.update(cx, |shell, cx| {
+                            shell.drag_number(y, cx);
+                            shell.drag_splitter(y, room, cx);
+                        });
+                    }))
+                },
+            )
+            .children(self.render_banner(cx))
             .children(self.render_dialog(cx))
+            .children(self.bounce_dialog.clone())
+            .children(self.share_dialog.clone())
     }
 }

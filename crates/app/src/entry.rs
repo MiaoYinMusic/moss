@@ -3,10 +3,10 @@
 use gpui::{Context, Entity, Focusable, MouseButton, Subscription, Window, div, prelude::*, px};
 use moss_model::Ticks;
 
-use crate::document::Command;
 use crate::musical_time::{Position, parse_position, parse_signature, parse_tempo, time_text};
 use crate::shell::Shell;
 use crate::text_field::{TextField, TextFieldEvent};
+use crate::workspace::Command;
 use crate::{theme, ui};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,7 +38,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let playhead = self.rack.engine(|engine| engine.playhead());
+        let playhead = self.document.read(cx).playhead();
         let project = self.document.read(cx).project();
         let value = match subject {
             Subject::Position => {

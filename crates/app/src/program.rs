@@ -1,0 +1,934 @@
+//! What lives as long as Moss runs, and the one project that is open in it.
+//!
+//! Projects are opened and closed here and nowhere else: the old one lets go of
+//! the keyboards, the sound card and its folder before the next one takes them.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use gpui::{
+    App, Bounds, Entity, Global, Pixels, Size, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, div, point, prelude::*, px, size,
+};
+use moss_model::demo;
+use moss_session::{
+    Keyboards, Output, PersonState, PluginHost, Profile, Session, Setup, SystemPlugins,
+};
+
+use crate::args::Args;
+use crate::bench::Bench;
+use crate::bridge::devices::SessionDevices;
+use crate::bridge::library::Library;
+use crate::bridge::projects::{self, Outcome, ProjectStore};
+use crate::layout::SavedWindow;
+use crate::panels::{self, Wanted};
+use crate::settings::Settings;
+use crate::shell::Shell;
+use crate::start_window::{StartData, StartEvent, StartWindow};
+use crate::workspace::Workspace;
+use crate::{commands, plugins_tab, settings_window, theme, ui};
+
+pub const DEMO_SEED: u64 = 7;
+const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0));
+const MIN_WINDOW: Size<Pixels> = size(px(1120.0), px(480.0));
+const START_WINDOW: Size<Pixels> = size(px(600.0), px(470.0));
+/// How often Moss looks for files that the Finder has passed on.
+const REQUESTS_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Set once, before the first window.
+pub struct Program {
+    args: Args,
+    profile: Rc<Profile>,
+    plugins: Rc<dyn PluginHost>,
+    keyboards: Rc<Keyboards>,
+    output: Output,
+    devices: Rc<SessionDevices>,
+    settings: Entity<Settings>,
+    library: Rc<Library>,
+    store: ProjectStore,
+    project: Option<(WindowHandle<Shell>, Entity<Workspace>)>,
+    start: Option<(WindowHandle<StartWindow>, Entity<StartWindow>)>,
+    /// A window is being opened, or a project. Nothing else may be meanwhile.
+    is_busy: bool,
+    /// The question whether to leave the others is on the screen.
+    is_asking: bool,
+}
+
+impl Global for Program {}
+
+/// What the Finder wants to have opened. GPUI passes it on outside of the app's
+/// event loop.
+#[derive(Clone, Default)]
+pub struct OpenRequests(Arc<Mutex<Vec<String>>>);
+
+impl OpenRequests {
+    pub fn add(&self, urls: Vec<String>) {
+        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.extend(urls);
+    }
+
+    /// The last one, because only one project is open at a time.
+    fn take(&self) -> Option<PathBuf> {
+        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let urls = std::mem::take(&mut *waiting);
+        urls.iter().rev().find_map(|url| path_of(url))
+    }
+}
+
+/// The path in `file:///Users/jo/My%20Song.moss/`.
+fn path_of(url: &str) -> Option<PathBuf> {
+    let mut bytes = url.strip_prefix("file://")?.bytes();
+    let mut path = Vec::new();
+    while let Some(byte) = bytes.next() {
+        path.push(match byte {
+            b'%' => {
+                let digits = [bytes.next()?, bytes.next()?];
+                u8::from_str_radix(std::str::from_utf8(&digits).ok()?, 16).ok()?
+            }
+            byte => byte,
+        });
+    }
+    let path = String::from_utf8(path).ok()?;
+    // Without the slash at the end that folders have.
+    Some(Path::new(&path).components().collect())
+}
+
+/// What Moss is made of. Tests bring their own.
+pub struct Parts {
+    pub profile: Rc<Profile>,
+    pub keyboards: Rc<Keyboards>,
+    pub plugins: Rc<dyn PluginHost>,
+    /// The same as `plugins`, if they are the real ones. Gets what is installed.
+    pub system: Rc<SystemPlugins>,
+    pub output: Output,
+    /// Where the profile is, and new projects.
+    pub store: ProjectStore,
+}
+
+impl Parts {
+    /// The real ones, with the profile in `folder`. The string says what was
+    /// repaired there.
+    pub fn open(args: &Args, folder: &Path) -> Result<(Self, Option<String>), String> {
+        let (profile, repaired) = Profile::open(folder).map_err(|error| error.to_string())?;
+        // Before any plugin: the first in a process to use CoreMIDI decides who
+        // hears of new devices.
+        let keyboards = Rc::new(Keyboards::open());
+        let system = Rc::new(SystemPlugins::default());
+        let parts = Self {
+            store: ProjectStore::in_music(folder.to_owned()),
+            output: Output::Device { muted: args.mute },
+            plugins: system.clone(),
+            profile: Rc::new(profile),
+            keyboards,
+            system,
+        };
+        Ok((parts, repaired))
+    }
+}
+
+pub fn install(args: Args, parts: Parts, cx: &mut App) {
+    let Parts {
+        profile,
+        keyboards,
+        plugins,
+        system,
+        output,
+        store,
+    } = parts;
+    commands::bind_keys(cx);
+    commands::listen(cx);
+    cx.set_menus(commands::app_menus(&[]));
+
+    let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
+    let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
+    plugins_tab::install(&args, &store.profile, cx);
+    let library = Rc::new(Library::new(system, cx));
+    cx.set_global(Program {
+        args,
+        profile,
+        plugins,
+        keyboards,
+        output,
+        devices,
+        settings,
+        library,
+        store,
+        project: None,
+        start: None,
+        is_busy: false,
+        is_asking: false,
+    });
+    // Quitting ends in `exit`, which runs no Rust destructors.
+    cx.on_app_quit(|cx| {
+        if let Err(error) = close_session(cx) {
+            eprintln!("{error}");
+        }
+        #[cfg(debug_assertions)]
+        eprintln!(
+            "allocations on the audio thread: {}",
+            moss_engine::allocation_violations()
+        );
+        async {}
+    })
+    .detach();
+}
+
+/// Opens what was asked for on the command line or in the Finder, or else the
+/// last project or the start window. `notice` is about the profile.
+pub fn start(requests: OpenRequests, notice: Option<String>, cx: &mut App) {
+    let program = cx.global::<Program>();
+    let (store, setup) = (program.store.clone(), program.setup(cx));
+    let path = requests.take().or(program.args.project.clone());
+    if program.args.demo || program.args.bench {
+        show_demo(cx);
+    } else if let Some(path) = path {
+        perform(StartEvent::Open { path }, cx);
+    } else {
+        let outcome = projects::startup(&store, setup, cx);
+        cx.global_mut::<Program>().is_busy = true;
+        cx.spawn(async move |cx| {
+            let outcome = outcome.await;
+            cx.update(|cx| {
+                cx.global_mut::<Program>().is_busy = false;
+                match outcome {
+                    Ok(Outcome::Opened { session, notices }) => {
+                        show(*session, notices.into_iter().chain(notice).collect(), cx);
+                    }
+                    Ok(_) => show_start(notice, cx),
+                    Err(problem) => show_start(Some(problem), cx),
+                }
+            });
+        })
+        .detach();
+    }
+    refresh_recent(cx);
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(REQUESTS_INTERVAL).await;
+            if let Some(path) = requests.take() {
+                cx.update(|cx| perform(StartEvent::Open { path }, cx));
+            }
+        }
+    })
+    .detach();
+}
+
+impl Program {
+    fn setup(&self, cx: &App) -> Setup {
+        let mut preferences = self.settings.read(cx).preferences();
+        if let Some(frames) = self.args.buffer_frames {
+            preferences.buffer_frames = frames;
+        }
+        Setup {
+            profile: self.profile.clone(),
+            plugins: self.plugins.clone(),
+            keyboards: self.keyboards.clone(),
+            preferences,
+            output: self.output,
+        }
+    }
+
+    /// The name of a second Moss on this Mac, for the titles of its windows.
+    fn name(&self) -> Option<String> {
+        let folder = self.args.profile.as_ref()?;
+        Some(folder.file_name()?.to_string_lossy().into_owned())
+    }
+}
+
+/// The open project, if there is one.
+pub fn project(cx: &App) -> Option<&Entity<Workspace>> {
+    let (_, workspace) = cx.try_global::<Program>()?.project.as_ref()?;
+    Some(workspace)
+}
+
+/// The title of the window of `workspace`.
+pub fn title(workspace: &Workspace, cx: &App) -> String {
+    let name = cx.try_global::<Program>().and_then(Program::name);
+    title_with(name, workspace.project().name())
+}
+
+fn title_with(name: Option<String>, title: &str) -> String {
+    match name {
+        Some(name) => format!("{title} — {name}"),
+        None => title.to_owned(),
+    }
+}
+
+// ---- the start window ----------------------------------------------------------
+
+/// `problem` says why the last wish could not be fulfilled.
+pub fn show_start(problem: Option<String>, cx: &mut App) {
+    if let Some((window, view)) = cx.global::<Program>().start.clone() {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+        if let Some(problem) = problem {
+            view.update(cx, |view, cx| view.set_error(problem, cx));
+        }
+        return;
+    }
+    let program = cx.global_mut::<Program>();
+    if std::mem::replace(&mut program.is_busy, true) {
+        return;
+    }
+    let store = program.store.clone();
+    let folder = store.projects.clone();
+    let data = cx.background_spawn(async move { store.start_data(None) });
+    cx.spawn(async move |cx| {
+        let (data, problem) = match data.await {
+            Ok(data) => (data, problem),
+            // Without the list one can still make a project, or choose one.
+            Err(error) => (StartData::without_recents(folder), Some(error)),
+        };
+        let opening = cx.update(|cx| open_start(data, problem, cx));
+        let opened = opening.await;
+        cx.update(|cx| {
+            let view = opened.and_then(|window| Ok((window, window.entity(cx)?)));
+            let program = cx.global_mut::<Program>();
+            program.is_busy = false;
+            match view {
+                Ok(start) => program.start = Some(start),
+                Err(error) => eprintln!("Moss could not open its window. {error}"),
+            }
+        });
+    })
+    .detach();
+}
+
+fn open_start(
+    data: StartData,
+    problem: Option<String>,
+    cx: &mut App,
+) -> gpui::Task<gpui::Result<WindowHandle<StartWindow>>> {
+    let program = cx.global::<Program>();
+    let has_project = program.project.is_some();
+    let options = WindowOptions {
+        window_bounds: Some(centered(START_WINDOW, cx)),
+        window_min_size: Some(START_WINDOW),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title_with(program.name(), "Moss").into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    cx.open_window(options, move |window, cx| {
+        let start = cx.new(|cx| StartWindow::new(data, has_project, window, cx));
+        cx.subscribe(&start, |_, event: &StartEvent, cx| {
+            let event = event.clone();
+            // Opening a project may close the window that has just said this.
+            cx.defer(|cx| perform(event, cx));
+        })
+        .detach();
+        window.on_window_should_close(cx, |_, cx| {
+            cx.defer(|cx| perform(StartEvent::Close, cx));
+            false
+        });
+        if let Some(problem) = problem {
+            start.update(cx, |start, cx| start.set_error(problem, cx));
+        }
+        start
+    })
+}
+
+fn close_start(cx: &mut App) {
+    if let Some((window, _)) = cx.global_mut::<Program>().start.take() {
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+/// Carries out what was chosen in the start window, in the File menu or in the
+/// Finder.
+pub fn perform(event: StartEvent, cx: &mut App) {
+    match event {
+        StartEvent::Close => {
+            let program = cx.global::<Program>();
+            if program.project.is_none() && !program.is_busy {
+                return cx.quit();
+            }
+            close_start(cx);
+        }
+        StartEvent::OpenPanel => {
+            let paths = panels::open(Wanted::Project, cx);
+            cx.spawn(async move |cx| {
+                let paths = paths.await;
+                cx.update(|cx| match paths {
+                    Ok(mut paths) => {
+                        if let Some(path) = paths.pop() {
+                            perform(StartEvent::Open { path }, cx);
+                        }
+                    }
+                    Err(problem) => tell(problem, cx),
+                });
+            })
+            .detach();
+        }
+        StartEvent::New { .. } | StartEvent::Open { .. } | StartEvent::Join { .. } => {
+            if let Err(problem) = check(&event) {
+                return tell(problem, cx);
+            }
+            open_project(event, cx);
+        }
+        StartEvent::ChooseFolder | StartEvent::Forget { .. } | StartEvent::ReopenLast(_) => {
+            change_start(event, cx);
+        }
+    }
+}
+
+/// Shows a problem where the user is: in the start window, or else in the project.
+fn tell(problem: String, cx: &mut App) {
+    let program = cx.global::<Program>();
+    match (&program.start, &program.project) {
+        (None, Some((_, workspace))) => {
+            let workspace = workspace.clone();
+            workspace.update(cx, |w, cx| w.complain(problem, cx));
+        }
+        _ => show_start(Some(problem), cx),
+    }
+}
+
+/// Finds the usual mistakes before the open project is closed for nothing.
+fn check(event: &StartEvent) -> Result<(), String> {
+    match event {
+        StartEvent::New { folder, name } | StartEvent::Join { folder, name, .. } => {
+            ProjectStore::destination(folder, name).map(drop)
+        }
+        StartEvent::Open { path } if !path.join("changes.log").is_file() => Err(format!(
+            "{} is not a Moss project. Choose a folder that ends in .moss.",
+            path.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// For the lists and choices inside the start window.
+fn change_start(event: StartEvent, cx: &mut App) {
+    let program = cx.global::<Program>();
+    let Some((window, view)) = program.start.clone() else {
+        return;
+    };
+    let folder = view.read(cx).folder().to_owned();
+    let setup = program.setup(cx);
+    let outcome = projects::start_event(&program.store, &event, Some(folder), setup, cx);
+    cx.spawn(async move |cx| {
+        let outcome = outcome.await;
+        cx.update(|cx| {
+            // The window may have been closed meanwhile.
+            let _ = window.update(cx, |_, window, cx| match outcome {
+                Ok(outcome) => {
+                    outcome.apply(&view, window, cx);
+                }
+                Err(problem) => view.update(cx, |view, cx| view.set_error(problem, cx)),
+            });
+            refresh_recent(cx);
+        });
+    })
+    .detach();
+}
+
+/// File > Open Recent.
+fn refresh_recent(cx: &mut App) {
+    let store = cx.global::<Program>().store.clone();
+    let data = cx.background_spawn(async move { store.start_data(None) });
+    cx.spawn(async move |cx| {
+        // The start window says what is wrong with the list.
+        let Ok(data) = data.await else { return };
+        let there = data.recents.into_iter().filter(|recent| !recent.missing);
+        let paths: Vec<_> = there.map(|recent| recent.path).collect();
+        cx.update(|cx| cx.set_menus(commands::app_menus(&paths)));
+    })
+    .detach();
+}
+
+/// Puts the project at the top of the recent ones.
+pub fn remember(session: &Session, cx: &App) {
+    let Some(program) = cx.try_global::<Program>() else {
+        return;
+    };
+    let remembered = projects::remember(&program.store, session, cx);
+    cx.spawn(async move |cx| {
+        // Only the list would be out of date. The project itself is safe.
+        let _ = remembered.await;
+        cx.update(refresh_recent);
+    })
+    .detach();
+}
+
+// ---- the project ---------------------------------------------------------------
+
+fn open_project(event: StartEvent, cx: &mut App) {
+    if let (StartEvent::Open { path }, Some(open)) = (&event, project(cx)) {
+        let open = open.read(cx);
+        let is_same = !open.is_closed() && open.session().path().as_ref() == Some(path);
+        if is_same {
+            close_start(cx);
+            return activate_project(cx);
+        }
+    }
+    ask_to_leave(&["Close", "Cancel"], cx, |cx| replace_project(event, cx));
+}
+
+fn replace_project(event: StartEvent, cx: &mut App) {
+    if std::mem::replace(&mut cx.global_mut::<Program>().is_busy, true) {
+        return;
+    }
+    if let Err(problem) = close_window(cx) {
+        cx.global_mut::<Program>().is_busy = false;
+        return show_start(Some(problem), cx);
+    }
+    let program = cx.global::<Program>();
+    let setup = program.setup(cx);
+    let outcome = projects::start_event(&program.store, &event, None, setup, cx);
+    cx.spawn(async move |cx| {
+        let outcome = outcome.await;
+        cx.update(|cx| {
+            cx.global_mut::<Program>().is_busy = false;
+            match outcome {
+                Ok(Outcome::Opened { session, notices }) => show(*session, notices, cx),
+                Ok(_) => {}
+                Err(problem) => show_start(Some(problem), cx),
+            }
+        });
+    })
+    .detach();
+}
+
+fn show_demo(cx: &mut App) {
+    let program = cx.global::<Program>();
+    let editor = demo::editor(program.args.clips, DEMO_SEED);
+    match Session::with_editor(editor, program.setup(cx)) {
+        Ok(session) => show(session, Vec::new(), cx),
+        Err(error) => show_start(Some(error.to_string()), cx),
+    }
+}
+
+/// Opens the window of a project. The start window goes away.
+fn show(session: Session, notices: Vec<String>, cx: &mut App) {
+    let program = cx.global_mut::<Program>();
+    program.is_busy = true;
+    let args = program.args.clone();
+    let (library, devices) = (program.library.clone(), program.devices.clone());
+    let title = title_with(program.name(), session.project().name());
+    let saved = SavedWindow::read(session.window_state());
+    let bounds = saved.as_ref().and_then(|saved| saved.bounds);
+    let options = WindowOptions {
+        window_bounds: bounds
+            .and_then(|bounds| place(bounds, cx))
+            .or_else(|| Some(centered(WINDOW, cx))),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        window_min_size: Some(MIN_WINDOW),
+        // GPUI otherwise slows a window without focus to 30 fps, and this one
+        // loses focus whenever a plugin editor is used.
+        inactive_frame_interval: None,
+        ..Default::default()
+    };
+    let opening = cx.open_window(options, move |window, cx| {
+        let is_demo = session.path().is_none();
+        let document = cx.new(|_| {
+            let mut workspace = match is_demo {
+                true => Workspace::demo(session),
+                false => Workspace::new(session),
+            };
+            for notice in notices {
+                workspace.notices.tell(notice);
+            }
+            workspace
+        });
+        devices.attach(&document);
+        window.on_window_should_close(cx, |_, cx| {
+            cx.defer(close_project);
+            false
+        });
+        #[cfg(feature = "capture")]
+        if let Some((path, after)) = args.capture.clone() {
+            crate::capture(path, after, window, cx);
+        }
+        let bench = args.bench.then(|| Bench::new(None));
+        cx.new(|cx| {
+            let mut shell = Shell::new(document, &library, saved, bench, window, cx);
+            if args.play {
+                shell.play_or_stop(cx);
+            }
+            shell
+        })
+    });
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| {
+            let opened = opened.and_then(|window| {
+                let document = window.read(cx)?.document.clone();
+                Ok((window, document))
+            });
+            let program = cx.global_mut::<Program>();
+            program.is_busy = false;
+            match opened {
+                Ok(project) => program.project = Some(project),
+                Err(error) => {
+                    let problem = format!("macOS could not open the window. {error}");
+                    return show_start(Some(problem), cx);
+                }
+            }
+            close_start(cx);
+            refresh_recent(cx);
+            activate_project(cx);
+        });
+    })
+    .detach();
+}
+
+fn activate_project(cx: &mut App) {
+    if let Some((window, _)) = cx.global::<Program>().project.clone() {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+/// Where the window was, unless that display is gone.
+fn place([x, y, width, height]: [f32; 4], cx: &App) -> Option<WindowBounds> {
+    let bounds = Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+    let title = point(bounds.center().x, bounds.top() + px(10.0));
+    let displays = cx.displays();
+    let is_visible = displays.iter().any(|d| d.bounds().contains(&title));
+    is_visible.then_some(WindowBounds::Windowed(bounds))
+}
+
+fn centered(size: Size<Pixels>, cx: &App) -> WindowBounds {
+    WindowBounds::Windowed(Bounds::centered(None, size, cx))
+}
+
+/// File > Close, and the red button. Shows the start window instead.
+pub fn close_project(cx: &mut App) {
+    ask_to_leave(&["Close", "Cancel"], cx, |cx| {
+        let program = cx.global::<Program>();
+        if program.project.is_some() && !program.is_busy {
+            let problem = close_window(cx).err();
+            show_start(problem, cx);
+        }
+    });
+}
+
+/// Carries on, but asks first if others are connected through this copy of Moss.
+/// The first button is the one that does it.
+fn ask_to_leave(
+    buttons: &'static [&'static str],
+    cx: &mut App,
+    then: impl FnOnce(&mut App) + 'static,
+) {
+    if cx.global::<Program>().is_asking {
+        return;
+    }
+    let question = project(cx).and_then(|workspace| {
+        let workspace = workspace.read(cx);
+        if workspace.is_closed() || !workspace.session().sharing().is_host {
+            return None;
+        }
+        who_is_left(&workspace.session().people())
+    });
+    let window = cx.global::<Program>().project.as_ref().map(|open| open.0);
+    let (Some(question), Some(window)) = (question, window) else {
+        return then(cx);
+    };
+    let answer = window.update(cx, |_, window, cx| {
+        let detail = "Moss connects them from this Mac. Until you open the project again, \
+            everybody works on a copy of their own. Then all changes come together.";
+        panels::ask(&question, Some(detail), buttons, window, cx)
+    });
+    let Ok(answer) = answer else {
+        return then(cx);
+    };
+    cx.global_mut::<Program>().is_asking = true;
+    cx.spawn(async move |cx| {
+        let answer = answer.await;
+        cx.update(|cx| {
+            cx.global_mut::<Program>().is_asking = false;
+            if answer == Some(0) {
+                then(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn who_is_left(people: &[PersonState]) -> Option<String> {
+    let names: Vec<_> = people
+        .iter()
+        .filter(|person| person.is_online && !person.is_me)
+        .map(|person| match person.name.as_str() {
+            "" => "Somebody",
+            name => name,
+        })
+        .collect();
+    Some(match names[..] {
+        [] => return None,
+        [one] => format!("{one} is still working on this project."),
+        [one, two] => format!("{one} and {two} are still working on this project."),
+        [one, two, ..] => {
+            let more = names.len() - 2;
+            format!("{one}, {two} and {more} more are still working on this project.")
+        }
+    })
+}
+
+/// Closes the project, and then its window. The error says what could not be
+/// saved.
+fn close_window(cx: &mut App) -> Result<(), String> {
+    let result = close_session(cx);
+    if let Some((window, _)) = cx.global_mut::<Program>().project.take() {
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
+    result
+}
+
+fn close_session(cx: &mut App) -> Result<(), String> {
+    let Some((window, workspace)) = cx.global::<Program>().project.clone() else {
+        return Ok(());
+    };
+    if workspace.read(cx).is_closed() {
+        return Ok(());
+    }
+    // Fails if the window is gone already, and then there is nothing to keep.
+    let _ = window.update(cx, |shell, window, cx| shell.put_away(window, cx));
+    // The list also shows who works on it, and that is known best now.
+    remember(workspace.read(cx).session(), cx);
+    let result = workspace.update(cx, |workspace, _| workspace.close());
+    result.map_err(|error| error.to_string())
+}
+
+/// Moss > Quit, also from a plugin window.
+pub fn quit(cx: &mut App) {
+    ask_to_leave(&["Quit", "Cancel"], cx, quit_now);
+}
+
+pub fn quit_now(cx: &mut App) {
+    let Err(problem) = close_session(cx) else {
+        return cx.quit();
+    };
+    let Some((window, _)) = cx.global::<Program>().project.clone() else {
+        return cx.quit();
+    };
+    let answer = window.update(cx, |_, window, cx| {
+        panels::ask(&problem, None, &["Quit"], window, cx)
+    });
+    cx.spawn(async move |cx| {
+        if let Ok(answer) = answer {
+            // Whatever the answer is, there is nothing left to save.
+            let _ = answer.await;
+        }
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// For when Moss cannot even start. Returns after the window was closed.
+pub fn explain(problem: String) {
+    struct Explanation(String);
+    impl gpui::Render for Explanation {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+                .size_full()
+                .p_4()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .bg(theme::panel())
+                .text_color(theme::text())
+                .text_sm()
+                .child(self.0.clone())
+                .child(
+                    div().flex().justify_end().child(
+                        ui::button("explanation-quit", "Quit")
+                            .px_4()
+                            .on_click(|_, _, cx| cx.quit()),
+                    ),
+                )
+        }
+    }
+    gpui_platform::application()
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
+        .run(|cx| {
+            let options = WindowOptions {
+                window_bounds: Some(centered(size(px(480.0), px(150.0)), cx)),
+                is_resizable: false,
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Moss".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            cx.open_window(options, |_, cx| cx.new(|_| Explanation(problem)))
+                .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsString;
+
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::bridge::support::Rig;
+
+    /// Moss as it is after the start, without a sound card.
+    fn begin(rig: &Rig, arguments: &[&str], cx: &mut TestAppContext) -> OpenRequests {
+        let parts = Parts {
+            profile: rig.profile.clone(),
+            keyboards: rig.keyboards.clone(),
+            plugins: rig.plugins.clone(),
+            system: Rc::default(),
+            output: Output::Offline,
+            store: ProjectStore {
+                profile: rig.profile.folder().to_owned(),
+                projects: rig.folder().to_owned(),
+            },
+        };
+        let args = Args::parse(arguments.iter().map(OsString::from)).unwrap();
+        let requests = OpenRequests::default();
+        cx.update(|cx| {
+            install(args, parts, cx);
+            start(requests.clone(), None, cx);
+        });
+        cx.run_until_parked();
+        requests
+    }
+
+    fn perform_and_wait(event: StartEvent, cx: &mut TestAppContext) {
+        cx.update(|cx| perform(event, cx));
+        cx.run_until_parked();
+    }
+
+    fn new_project(rig: &Rig, name: &str, cx: &mut TestAppContext) {
+        let event = StartEvent::New {
+            folder: rig.folder().to_owned(),
+            name: name.into(),
+        };
+        perform_and_wait(event, cx);
+    }
+
+    fn open_project_name(cx: &mut TestAppContext) -> Option<String> {
+        cx.update(|cx| Some(project(cx)?.read(cx).project().name().to_owned()))
+    }
+
+    /// The names in the list of the start window, if it is open.
+    fn start_window(cx: &mut TestAppContext) -> Option<WindowHandle<StartWindow>> {
+        cx.update(|cx| cx.global::<Program>().start.as_ref().map(|start| start.0))
+    }
+
+    #[gpui::test]
+    fn a_project_is_made_closed_and_opened_again(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let requests = begin(&rig, &[], cx);
+        assert!(start_window(cx).is_some());
+        new_project(&rig, "One", cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+        assert!(start_window(cx).is_none(), "it goes when a project is open");
+
+        cx.update(close_project);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None);
+        assert!(start_window(cx).is_some());
+        assert_eq!(cx.windows().len(), 1);
+
+        // From the Finder.
+        let url = format!("file://{}/One.moss/", rig.folder().display());
+        requests.add(vec![url]);
+        cx.executor().advance_clock(REQUESTS_INTERVAL);
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+        assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui::test]
+    fn the_next_project_takes_the_place_of_the_open_one(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        new_project(&rig, "Two", cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Two"));
+        assert_eq!(cx.windows().len(), 1);
+        // The first one is free again.
+        let path = rig.folder().join("One.moss");
+        let (session, _) = Session::open(&path, rig.setup()).unwrap();
+        session.close().unwrap();
+    }
+
+    #[gpui::test]
+    fn what_cannot_be_opened_does_not_close_the_open_project(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        new_project(&rig, "One", cx);
+        for path in ["Nothing.moss", "One"] {
+            let path = rig.folder().join(path);
+            perform_and_wait(StartEvent::Open { path }, cx);
+        }
+        // This name is taken.
+        new_project(&rig, "One", cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("One"));
+        let problems = cx.update(|cx| {
+            let workspace = project(cx).unwrap().read(cx);
+            workspace.notices.newest_first().count()
+        });
+        assert_eq!(problems, 3);
+        assert!(start_window(cx).is_none());
+    }
+
+    #[gpui::test]
+    fn a_path_that_fails_at_the_start_shows_why(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let path = rig.folder().join("Gone.moss");
+        begin(&rig, &[path.to_str().unwrap()], cx);
+        let window = start_window(cx).unwrap();
+        let shows_error =
+            |view: &StartWindow| view.error().is_some_and(|e| e.contains("Gone.moss"));
+        assert!(cx.update(|cx| shows_error(window.read(cx).unwrap())));
+    }
+
+    #[test]
+    fn paths_from_the_finder_may_have_spaces_and_other_letters() {
+        let path = |url| path_of(url).map(|path| path.to_string_lossy().into_owned());
+        assert_eq!(
+            path("file:///Users/jo/My%20Song.moss/").as_deref(),
+            Some("/Users/jo/My Song.moss")
+        );
+        assert_eq!(
+            path("file:///%E9%9D%92%E8%8B%94.moss").as_deref(),
+            Some("/青苔.moss")
+        );
+        assert_eq!(path("moss://invite"), None);
+        assert_eq!(path("file:///a%2"), None);
+        let requests = OpenRequests::default();
+        requests.add(vec!["file:///a.moss".into(), "moss://x".into()]);
+        assert_eq!(requests.take(), Some("/a.moss".into()));
+        assert_eq!(requests.take(), None);
+    }
+
+    #[test]
+    fn the_question_names_who_is_left() {
+        let person = |id, name: &str, is_online, is_me| PersonState {
+            id: moss_model::PersonId::from_raw(id),
+            name: name.into(),
+            colour: None,
+            is_me,
+            is_online,
+            selected_track: None,
+            recording: None,
+            is_playing: false,
+            playhead: None,
+        };
+        let mut people = vec![person(1, "Me", true, true), person(2, "Gone", false, false)];
+        assert_eq!(who_is_left(&people), None);
+        let mut ask = |name| {
+            people.push(person(3, name, true, false));
+            who_is_left(&people).unwrap()
+        };
+        assert!(ask("Ann").starts_with("Ann is"));
+        assert!(ask("").starts_with("Ann and Somebody are"));
+        assert!(ask("Cy").starts_with("Ann, Somebody and 1 more are"));
+    }
+}

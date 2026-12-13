@@ -1,13 +1,16 @@
 //! Settings stay open when a project closes. Never keep a project alive for them.
 
 use std::cell::RefCell;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
-use moss_session::{InputId, InputInfo, Keyboards, Preferences, Profile, Session};
+use gpui::{App, Entity, WeakEntity};
+use moss_session::{InputId, InputInfo, Keyboards, Preferences, Profile};
 
+use crate::macos::MicrophoneAccess;
 pub use crate::settings::{AudioSettings, Settings};
-use crate::settings_window::{DeviceInfo, Devices, MicrophoneAccess, SystemDevices};
+use crate::settings_window::{DeviceInfo, Devices, SystemDevices};
 use crate::theme;
+use crate::workspace::Workspace;
 
 impl Settings {
     pub fn preferences(&self) -> Preferences {
@@ -51,7 +54,7 @@ impl AudioSettings {
 pub struct SessionDevices {
     profile: Rc<Profile>,
     keyboards: Rc<Keyboards>,
-    session: RefCell<Weak<RefCell<Session>>>,
+    project: RefCell<Option<WeakEntity<Workspace>>>,
 }
 
 impl SessionDevices {
@@ -59,18 +62,18 @@ impl SessionDevices {
         Self {
             profile,
             keyboards,
-            session: RefCell::default(),
+            project: RefCell::default(),
         }
     }
 
-    /// Pass the same session the window ticks. Dropping it also detaches it.
-    pub fn attach(&self, session: Option<&Rc<RefCell<Session>>>) {
-        self.session
-            .replace(session.map(Rc::downgrade).unwrap_or_default());
+    /// The project that the settings apply to, as long as it is open.
+    pub fn attach(&self, project: &Entity<Workspace>) {
+        self.project.replace(Some(project.downgrade()));
     }
 
-    fn project(&self) -> Option<Rc<RefCell<Session>>> {
-        self.session.borrow().upgrade()
+    fn project(&self, cx: &App) -> Option<Entity<Workspace>> {
+        let project = self.project.borrow().as_ref()?.upgrade()?;
+        (!project.read(cx).is_closed()).then_some(project)
     }
 }
 
@@ -99,45 +102,52 @@ impl Devices for SessionDevices {
             .collect()
     }
 
-    fn output_latency_ms(&self) -> Option<f64> {
-        Some(self.project()?.borrow().output().latency.as_secs_f64() * 1000.)
+    fn output_latency_ms(&self, cx: &App) -> Option<f64> {
+        let project = self.project(cx)?;
+        let latency = project.read(cx).session().output().latency;
+        Some(latency.as_secs_f64() * 1000.)
     }
 
-    fn output_problem(&self) -> Option<String> {
-        self.project()?.borrow().output_problem().map(str::to_owned)
+    fn output_problem(&self, cx: &App) -> Option<String> {
+        let project = self.project(cx)?;
+        let problem = project.read(cx).session().output_problem();
+        problem.map(str::to_owned)
     }
 
-    fn apply_audio(&self, audio: &AudioSettings) -> Result<(), String> {
-        if let Some(session) = self.project() {
-            let mut session = session.borrow_mut();
-            let mut preferences = session.preferences().clone();
-            audio.apply_to(&mut preferences);
-            session
-                .set_preferences(preferences)
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
+    fn apply_audio(&self, audio: &AudioSettings, cx: &mut App) -> Result<(), String> {
+        let Some(project) = self.project(cx) else {
+            return Ok(());
+        };
+        project
+            .update(cx, |w, cx| {
+                let mut preferences = w.session().preferences().clone();
+                audio.apply_to(&mut preferences);
+                w.with_session(cx, |session| session.set_preferences(preferences))
+            })
+            .map_err(|e| e.to_string())
     }
 
-    fn apply_settings(&self, settings: &Settings) -> Result<(), String> {
+    fn apply_settings(&self, settings: &Settings, cx: &mut App) -> Result<(), String> {
         let colour = Some(u32::from(theme::track(settings.color).wave.to_rgb()) >> 8);
         let identity_changed = {
             let me = self.profile.me();
             me.name != settings.name || me.colour != colour
         };
-        if let Some(session) = self.project() {
-            let mut session = session.borrow_mut();
-            if identity_changed {
-                session
-                    .set_me(&settings.name, colour)
-                    .map_err(|e| e.to_string())?;
-            }
-            let preferences = settings.preferences();
-            if session.preferences() != &preferences {
-                session
-                    .set_preferences(preferences)
-                    .map_err(|e| e.to_string())?;
-            }
+        if let Some(project) = self.project(cx) {
+            project
+                .update(cx, |w, cx| {
+                    w.with_session(cx, |session| {
+                        if identity_changed {
+                            session.set_me(&settings.name, colour)?;
+                        }
+                        let preferences = settings.preferences();
+                        if session.preferences() != &preferences {
+                            session.set_preferences(preferences)?;
+                        }
+                        Ok::<_, moss_session::SessionError>(())
+                    })
+                })
+                .map_err(|e| e.to_string())?;
         } else if identity_changed {
             self.profile
                 .set_me(&settings.name, colour)
@@ -146,20 +156,19 @@ impl Devices for SessionDevices {
         Ok(())
     }
 
-    fn test_input(&self, on: bool) -> Result<(), String> {
-        match self.project() {
-            Some(session) => session
-                .borrow_mut()
-                .test_input(on)
+    fn test_input(&self, on: bool, cx: &mut App) -> Result<(), String> {
+        match self.project(cx) {
+            Some(project) => project
+                .update(cx, |w, _| w.session_mut().test_input(on))
                 .map_err(|e| e.to_string()),
             None if on => Err("Open a project to test the microphone.".into()),
             None => Ok(()),
         }
     }
 
-    fn input_level(&self) -> f32 {
-        self.project().map_or(0., |s| {
-            let [left, right] = s.borrow().input_level();
+    fn input_level(&self, cx: &App) -> f32 {
+        self.project(cx).map_or(0., |project| {
+            let [left, right] = project.read(cx).session().input_level();
             left.max(right)
         })
     }
@@ -186,7 +195,8 @@ mod tests {
     use super::*;
     use crate::bridge::support::Rig;
     use crate::settings_window;
-    use gpui::{Modifiers, TestAppContext, px, size};
+    use gpui::{Modifiers, TestAppContext, prelude::*, px, size};
+    use moss_session::Session;
 
     #[test]
     fn recording_preferences_survive_a_round_trip_without_losing_midi_exclusions() {
@@ -212,34 +222,42 @@ mod tests {
         assert_eq!(loaded.preferences(), preferences);
     }
 
-    #[test]
-    fn closing_the_session_keeps_settings_and_releases_the_project() {
+    fn project(rig: &Rig, cx: &mut App) -> Entity<Workspace> {
+        let session = Session::create(&rig.song(), rig.setup()).unwrap();
+        cx.new(|_| Workspace::new(session))
+    }
+
+    #[gpui::test]
+    fn closing_the_session_keeps_settings_and_releases_the_project(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Sam");
         let devices = SessionDevices::new(rig.profile.clone(), rig.keyboards.clone());
         let mut settings = Settings::default();
         settings.name = "Mira".into();
-        devices.apply_settings(&settings).unwrap();
-        assert_eq!(rig.profile.me().name, "Mira");
-        let session = Rc::new(RefCell::new(
-            Session::create(&rig.song(), rig.setup()).unwrap(),
-        ));
-        devices.attach(Some(&session));
-        settings.recording_delay = 75;
-        devices.apply_settings(&settings).unwrap();
-        settings.audio.buffer_frames = 32;
-        devices.apply_audio(&settings.audio).unwrap();
-        assert_eq!(*session.borrow().preferences(), settings.preferences());
-        assert!(devices.output_latency_ms().is_some());
-        drop(session);
-        assert_eq!(devices.output_latency_ms(), None);
-        assert_eq!(devices.input_level(), 0.);
-        assert!(
-            devices
-                .test_input(true)
-                .unwrap_err()
-                .contains("Open a project")
-        );
-        devices.test_input(false).unwrap();
+        cx.update(|cx| {
+            devices.apply_settings(&settings, cx).unwrap();
+            assert_eq!(rig.profile.me().name, "Mira");
+            let project = project(&rig, cx);
+            devices.attach(&project);
+            settings.recording_delay = 75;
+            devices.apply_settings(&settings, cx).unwrap();
+            settings.audio.buffer_frames = 32;
+            devices.apply_audio(&settings.audio, cx).unwrap();
+            assert_eq!(
+                *project.read(cx).session().preferences(),
+                settings.preferences()
+            );
+            assert!(devices.output_latency_ms(cx).is_some());
+            project.update(cx, |w, _| w.close()).unwrap();
+            assert_eq!(devices.output_latency_ms(cx), None);
+            assert_eq!(devices.input_level(cx), 0.);
+            assert!(
+                devices
+                    .test_input(true, cx)
+                    .unwrap_err()
+                    .contains("Open a project")
+            );
+            devices.test_input(false, cx).unwrap();
+        });
     }
 
     #[gpui::test]
@@ -252,14 +270,12 @@ mod tests {
         let mut settings = Settings::default();
         settings.name = "A".into();
         settings.save(rig.folder()).unwrap();
-        cx.update(|cx| {
+        let project = cx.update(|cx| {
             crate::commands::bind_keys(cx);
             settings_window::install(rig.folder().to_owned(), devices.clone(), cx);
+            project(&rig, cx)
         });
-        let session = Rc::new(RefCell::new(
-            Session::create(&rig.song(), rig.setup()).unwrap(),
-        ));
-        devices.attach(Some(&session));
+        devices.attach(&project);
         let (_, cx) = cx.add_window_view(settings_window::SettingsWindow::new);
         cx.simulate_resize(size(px(640.), px(256.)));
         let field = cx.debug_bounds("text-field").unwrap().center();
@@ -273,6 +289,7 @@ mod tests {
             me.colour,
             Some(u32::from(theme::track(6).wave.to_rgb()) >> 8)
         );
-        assert_eq!(session.borrow().project().person(me.id), Some(&*me));
+        let known = cx.read(|cx| project.read(cx).project().person(me.id).cloned());
+        assert_eq!(known.as_ref(), Some(&*me));
     }
 }

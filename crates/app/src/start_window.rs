@@ -3,9 +3,9 @@
 
 use gpui::{
     ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, ScrollHandle, Window, div, prelude::*, px,
+    MouseButton, ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::{theme, ui};
@@ -26,13 +26,14 @@ pub struct StartData {
 }
 
 impl StartData {
-    /// Call off the UI thread. A recent list alone cannot tell us which
-    /// project names have already been used.
-    pub fn in_music(recents: Vec<Recent>) -> std::io::Result<Self> {
-        let home = std::env::home_dir().ok_or_else(|| {
-            std::io::Error::other("Choose a project folder. Moss couldn't find your home folder.")
-        })?;
-        Self::in_folder(recents, home.join("Music/Moss"))
+    /// When even the list of recent projects cannot be read.
+    pub fn without_recents(default_folder: PathBuf) -> Self {
+        Self {
+            recents: Vec::new(),
+            reopen_last: false,
+            default_folder,
+            suggested_name: "Untitled".into(),
+        }
     }
 
     pub fn in_folder(recents: Vec<Recent>, default_folder: PathBuf) -> std::io::Result<Self> {
@@ -94,7 +95,7 @@ pub struct StartWindow {
     name: Entity<TextField>,
     invite: Entity<TextField>,
     naming_copy: bool,
-    error: Option<&'static str>,
+    error: Option<SharedString>,
 }
 
 impl EventEmitter<StartEvent> for StartWindow {}
@@ -134,6 +135,17 @@ impl StartWindow {
 
     pub fn folder(&self) -> &std::path::Path {
         &self.data.default_folder
+    }
+
+    /// Why the last wish could not be fulfilled, and what to do.
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn set_error(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.error = Some(error.into());
+        cx.notify();
     }
 
     pub fn set_reopen_last(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -210,7 +222,7 @@ impl StartWindow {
                         window,
                         cx,
                     );
-                    self.error = Some(reason);
+                    self.error = Some(reason.into());
                     cx.notify();
                 }
             }
@@ -221,7 +233,7 @@ impl StartWindow {
             || name.contains(['/', ':'])
             || name.chars().any(char::is_control)
         {
-            self.error = Some("Enter a folder name without a slash or colon.");
+            self.error = Some("Enter a folder name without a slash or colon.".into());
             cx.notify();
             return;
         }
@@ -243,6 +255,10 @@ impl StartWindow {
         let modifiers = event.keystroke.modifiers;
         // Plain up/down browse recents. Editing and confirmation belong
         // to the focused field, including the input method's candidate list.
+        if modifiers == gpui::Modifiers::command() && key == "w" {
+            cx.emit(StartEvent::Close);
+            return cx.stop_propagation();
+        }
         if modifiers.platform
             || (self
                 .field()
@@ -281,10 +297,7 @@ impl StartWindow {
     fn recent(&self, i: usize, recent: &Recent, cx: &Context<Self>) -> impl IntoElement + use<> {
         let selected = self.selected == Some(i);
         let path = recent.path.clone();
-        let folder = path
-            .parent()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
+        let folder = path.parent().map(shown).unwrap_or_default();
         let shared = if recent.shared_with.is_empty() {
             String::new()
         } else {
@@ -355,7 +368,7 @@ impl StartWindow {
         let hint = if asking {
             "For now only Moss windows on this Mac can join.".into()
         } else {
-            format!("Location  {}", self.data.default_folder.display())
+            format!("Location  {}", shown(&self.data.default_folder))
         };
         div()
             .flex_none()
@@ -398,6 +411,7 @@ impl StartWindow {
             })
             .children(
                 self.error
+                    .clone()
                     .map(|error| div().text_xs().text_color(theme::playhead()).child(error)),
             )
     }
@@ -409,6 +423,15 @@ fn dim(text: String) -> Div {
         .text_color(theme::text_dim())
         .truncate()
         .child(text)
+}
+
+/// As one says it: without the way to the home folder.
+fn shown(folder: &Path) -> String {
+    let home = std::env::home_dir().unwrap_or_default();
+    match folder.strip_prefix(&home) {
+        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        _ => folder.display().to_string(),
+    }
 }
 
 pub(crate) fn check_invite(text: &str) -> Result<(), &'static str> {
@@ -448,20 +471,12 @@ impl Render for StartWindow {
         };
         let missing = self.selected.is_some_and(|i| self.data.recents[i].missing);
         let chooser = div()
-            .occlude()
-            .w(px(580.))
-            .max_w_full()
-            .h(px(448.))
-            .max_h_full()
+            .size_full()
             .flex()
             .flex_col()
             .gap_3()
             .p_4()
-            .rounded_lg()
-            .shadow_lg()
             .bg(theme::panel())
-            .border_1()
-            .border_color(theme::border())
             .key_context("TextField")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
@@ -547,13 +562,7 @@ impl Render for StartWindow {
                     }),
             );
         div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_2()
+            .size_full()
             .text_sm()
             .text_color(theme::text())
             .child(chooser)

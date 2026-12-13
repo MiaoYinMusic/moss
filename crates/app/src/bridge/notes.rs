@@ -80,10 +80,19 @@ impl Notes {
             .is_some_and(|n| Arc::ptr_eq(n, &notes) || (n.is_empty() && notes.is_empty()));
         let region = (clip.start, clip.end());
         let offset = clip.to_timeline(0);
+        // Both as in the tracks area.
+        let tracks = project.tracks_in_order();
+        let row = tracks.iter().position(|track| track.id == clip.track);
+        let row = row.unwrap_or(0);
+        let track = tracks.get(row);
         let color = clip
             .colour
-            .or_else(|| project.track(clip.track)?.colour)
-            .map_or_else(|| theme::track(1).wave, |c| rgb(c).into());
+            .or_else(|| track?.colour)
+            .map_or_else(|| theme::track(row).wave, |c| rgb(c).into());
+        let name = match (&clip.name, track) {
+            (name, Some(track)) if name.is_empty() => &track.name,
+            (name, _) => name,
+        };
         let locked_by = session.editor().notes_locked_by(clip.source).map(|id| {
             project
                 .person(id)
@@ -95,7 +104,7 @@ impl Notes {
         if same_notes
             && old.is_some_and(|c| {
                 c.id == clip.id.raw()
-                    && c.name == clip.name
+                    && &c.name == name
                     && c.region == region
                     && c.offset == offset
                     && c.locked_by == locked_by
@@ -122,7 +131,7 @@ impl Notes {
         self.source_notes = Some(notes);
         let content = RollContent {
             id: clip.id.raw(),
-            name: clip.name.clone(),
+            name: name.clone(),
             color,
             region,
             offset,
@@ -483,6 +492,26 @@ mod tests {
         );
         cx.update(|_, cx| bridge.changed(&mut rig, &Changed::default(), &[], &view, None, cx));
         assert!(cx.read(|cx| view.read(cx).content().is_none()));
+    }
+
+    #[gpui::test]
+    fn a_plain_region_has_the_name_and_colour_of_its_track(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Lee");
+        let id = rig
+            .edit(|e| {
+                e.add_track(TrackKind::Audio, "Voice", None)?;
+                let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+                e.add_midi_clip(track, 0, 4 * Q, "")
+            })
+            .unwrap();
+        rig.edit(|e| e.rename_clips(&[id], "")).unwrap();
+        let mut bridge = Notes::default();
+        let (view, cx) = cx.add_window_view(|_, cx| PianoRoll::new(cx));
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[id], &view, None, cx));
+        let content = cx.read(|cx| view.read(cx).content().unwrap().clone());
+        assert_eq!(content.name, "Keys");
+        assert_eq!(content.color, theme::track(1).wave);
     }
 
     #[gpui::test]

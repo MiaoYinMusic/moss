@@ -10,11 +10,14 @@ use moss_session::{InterruptedRecording, Session, SessionError, Setup};
 use serde::{Deserialize, Serialize};
 
 use crate::history_panel::local_time;
+use crate::panels::{self, Wanted};
 use crate::start_window::{Recent, StartData, StartEvent, StartWindow, check_invite};
 
 #[derive(Clone)]
 pub struct ProjectStore {
     pub profile: PathBuf,
+    /// Where new projects go unless the user chooses another folder.
+    pub projects: PathBuf,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -76,6 +79,14 @@ impl Entry {
 
 /// These methods do disk I/O. Call on a worker.
 impl ProjectStore {
+    pub fn in_music(profile: PathBuf) -> Self {
+        let home = std::env::home_dir().unwrap_or_default();
+        Self {
+            profile,
+            projects: home.join("Music/Moss"),
+        }
+    }
+
     fn list(&self) -> Result<List, String> {
         let path = self.profile.join("recent-v1");
         let bytes = match fs::read(&path) {
@@ -141,7 +152,7 @@ impl ProjectStore {
         let recents = list.entries.into_iter().map(Entry::recent).collect();
         let mut data = match folder {
             Some(folder) => StartData::in_folder(recents, folder),
-            None => StartData::in_music(recents),
+            None => StartData::in_folder(recents, self.projects.clone()),
         }
         .map_err(|e| format!("Choose another project folder. {e}"))?;
         data.reopen_last = list.reopen_last;
@@ -200,7 +211,7 @@ fn sentence(e: impl Into<SessionError>) -> String {
     e.into().to_string()
 }
 
-use gpui::{App, Entity, PathPromptOptions, PromptLevel, Task, Window, prelude::*};
+use gpui::{App, Entity, Task, Window, prelude::*};
 
 /// The caller owns the opened session. Show notices even on a successful open.
 pub enum Outcome {
@@ -277,31 +288,16 @@ fn dispatch(
 ) -> Task<Result<Outcome, String>> {
     let store = store.clone();
     let event = event.clone();
-    let prompt = matches!(event, StartEvent::OpenPanel | StartEvent::ChooseFolder).then(|| {
-        cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(
-                if event == StartEvent::OpenPanel {
-                    "Open .moss Project"
-                } else {
-                    "Choose Folder"
-                }
-                .into(),
-            ),
-        })
-    });
+    let prompt = match event {
+        StartEvent::OpenPanel => Some(panels::open(Wanted::Project, cx)),
+        StartEvent::ChooseFolder => Some(panels::open(Wanted::Folder, cx)),
+        _ => None,
+    };
     cx.spawn(async move |cx| {
         let me = setup.profile.me().clone();
         let mut notices = Vec::new();
         let event = if let Some(prompt) = prompt {
-            let Some(path) = prompt
-                .await
-                .map_err(|_| "Try opening the folder panel again.")?
-                .map_err(|e| format!("Choose a folder again. {e}"))?
-                .and_then(|mut p| p.pop())
-            else {
+            let Some(path) = prompt.await?.pop() else {
                 return Ok(Outcome::Cancelled);
             };
             if event == StartEvent::ChooseFolder {
@@ -379,15 +375,10 @@ pub fn save_as_panel(session: &Session, cx: &App) -> Task<Result<Option<PathBuf>
         .and_then(|p| p.parent().map(Path::to_owned))
         .or_else(|| std::env::home_dir().map(|p| p.join("Music/Moss")))
         .unwrap_or_default();
-    let prompt = cx.prompt_for_new_path(
-        &dir,
-        Some(&format!("{} Copy.moss", session.project().name())),
-    );
+    let name = format!("{} Copy.moss", session.project().name());
+    let path = panels::save(&dir, &name, cx);
     cx.background_spawn(async move {
-        let path = prompt
-            .await
-            .map_err(|_| "Try Save As again.")?
-            .map_err(|e| format!("Choose another folder. {e}"))?;
+        let path = path.await?;
         path.map(|p| {
             let name = p
                 .file_name()
@@ -397,18 +388,6 @@ pub fn save_as_panel(session: &Session, cx: &App) -> Task<Result<Option<PathBuf>
         })
         .transpose()
     })
-}
-
-/// Only for a destination returned by save_as_panel. Session::save_as itself
-/// is synchronous and must run on the session's main thread.
-pub fn save_as(
-    store: &ProjectStore,
-    session: &mut Session,
-    path: &Path,
-    cx: &App,
-) -> Result<Task<Result<(), String>>, String> {
-    session.save_as(path).map_err(sentence)?;
-    Ok(remember(store, session, cx))
 }
 
 /// Also useful on close, when the list of collaborators is known.
@@ -463,17 +442,12 @@ fn offer_recording(
         "{day} at {time} · {:.1} seconds. Recover this recording where it started?",
         take.seconds
     );
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        &message,
-        Some(&detail),
-        &["Recover", "Later", "Discard"],
-        cx,
-    );
+    let buttons = &["Recover", "Later", "Discard"];
+    let answer = panels::ask(&message, Some(&detail), buttons, window, cx);
     let path = take.path.clone();
     cx.spawn(async move |_| match answer.await {
-        Ok(0) => Recovery::Recover(path),
-        Ok(2) => Recovery::Discard(path),
+        Some(0) => Recovery::Recover(path),
+        Some(2) => Recovery::Discard(path),
         _ => Recovery::Later,
     })
 }
@@ -487,6 +461,7 @@ mod tests {
     fn store(rig: &Rig) -> ProjectStore {
         ProjectStore {
             profile: rig.profile.folder().to_owned(),
+            projects: rig.folder().to_owned(),
         }
     }
 
@@ -571,10 +546,8 @@ mod tests {
         cx.simulate_new_path_selection(|directory| Some(directory.join("Second Take")));
         let path = task.await.unwrap().unwrap();
         assert_eq!(path, rig.folder().join("Second Take.moss"));
-        cx.update(|cx| save_as(&store, &mut rig, &path, cx))
-            .unwrap()
-            .await
-            .unwrap();
+        rig.save_as(&path).unwrap();
+        cx.update(|cx| remember(&store, &rig, cx)).await.unwrap();
         assert_eq!(rig.path(), Some(path));
         assert!(rig.song().is_dir());
         fs::rename(rig.song(), rig.folder().join("Moved.moss")).unwrap();

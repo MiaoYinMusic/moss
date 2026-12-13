@@ -9,7 +9,7 @@ use gpui::{
 
 use crate::channel_strip::{SlotData, SlotState, StripEvent};
 use crate::text_field::{TextField, TextFieldEvent};
-use crate::theme;
+use crate::{theme, ui};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginChoice {
@@ -300,9 +300,10 @@ impl PluginMenu {
             _ => name.clone(),
         };
         let selected = index == self.selected;
-        div()
+        let row = div()
             .id((gpui::SharedString::from(id), index))
             .debug_selector(|| format!("menu-{name}"))
+            .relative()
             .w_full()
             .flex()
             .items_center()
@@ -312,7 +313,8 @@ impl PluginMenu {
             .cursor_pointer()
             .when(selected, |d| d.bg(theme::accent()))
             .hover(|d| d.bg(theme::control_hover()))
-            .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)));
+        ui::findable(row, "plugin-choice", name.clone())
             .child(div().flex_1().min_w_0().truncate().child(name))
             .child(
                 div()

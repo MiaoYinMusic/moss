@@ -4,19 +4,23 @@ use std::path::PathBuf;
 use moss_model::demo;
 
 const USAGE: &str = "\
-usage: moss [options]
-  --plugin PATH   load this .vst3 bundle at start (or set MOSS_PLUGIN)
-  --clips N       number of clips in the demo project (default 200)
-  --buffer N      audio buffer size in frames (default 256)
+usage: moss [options] [PROJECT.moss]
+  --profile DIR   settings, recent projects and shared data in this folder, for a
+                  second Moss next to the first
+  --demo          open an invented project that is not kept
+  --clips N       number of regions in the demo project (default 200)
+  --buffer N      audio buffer size in frames (default: as in the settings)
   --play          start playing at once
   --mute          process audio but keep the speakers silent
   --bench         measure scrolling and zooming, print the result, quit";
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Args {
-    pub plugin: Option<PathBuf>,
+    pub project: Option<PathBuf>,
+    pub profile: Option<PathBuf>,
+    pub demo: bool,
     pub clips: usize,
-    pub buffer_frames: u32,
+    pub buffer_frames: Option<u32>,
     pub play: bool,
     pub mute: bool,
     pub bench: bool,
@@ -32,9 +36,11 @@ pub struct Args {
 impl Args {
     pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self, String> {
         let mut parsed = Self {
-            plugin: std::env::var_os("MOSS_PLUGIN").map(PathBuf::from),
+            project: None,
+            profile: None,
+            demo: false,
             clips: 200,
-            buffer_frames: 256,
+            buffer_frames: None,
             play: false,
             mute: false,
             bench: false,
@@ -52,14 +58,15 @@ impl Args {
                     .ok_or_else(|| format!("{name} needs a value\n\n{USAGE}"))
             };
             match name.as_str() {
-                "--plugin" => parsed.plugin = Some(value()?.into()),
+                "--profile" => parsed.profile = Some(absolute(value()?)?),
+                "--demo" => parsed.demo = true,
                 "--clips" => {
                     parsed.clips = number(&name, value()?)?;
                     if parsed.clips > demo::MAX_CLIPS {
                         return Err(format!("{name}: at most {}", demo::MAX_CLIPS));
                     }
                 }
-                "--buffer" => parsed.buffer_frames = number(&name, value()?)?,
+                "--buffer" => parsed.buffer_frames = Some(number(&name, value()?)?),
                 "--play" => parsed.play = true,
                 "--mute" => parsed.mute = true,
                 "--bench" => parsed.bench = true,
@@ -73,11 +80,31 @@ impl Args {
                     let seconds = number(&name, value()?)?;
                     parsed.capture = Some((path, std::time::Duration::from_secs(seconds)));
                 }
-                _ => return Err(USAGE.to_owned()),
+                _ if name.starts_with('-') || parsed.project.is_some() => {
+                    return Err(USAGE.to_owned());
+                }
+                _ => parsed.project = Some(absolute(arg)?),
             }
         }
         Ok(parsed)
     }
+
+    /// Where Moss keeps what belongs to its user, and not to a project.
+    pub fn profile_folder(&self) -> Result<PathBuf, String> {
+        if let Some(folder) = &self.profile {
+            return Ok(folder.clone());
+        }
+        let home = std::env::home_dir()
+            .ok_or("Moss cannot find your home folder. Start it with --profile and a folder.")?;
+        Ok(home.join("Library/Application Support/Moss"))
+    }
+}
+
+/// Also the name of the project comes from its path, and "." has none.
+fn absolute(path: OsString) -> Result<PathBuf, String> {
+    let path = PathBuf::from(path);
+    std::path::absolute(&path)
+        .map_err(|error| format!("{} is not a folder. {error}", path.display()))
 }
 
 fn number<T: std::str::FromStr>(name: &str, value: OsString) -> Result<T, String> {
@@ -96,9 +123,14 @@ mod tests {
 
     #[test]
     fn reads_options_and_rejects_mistakes() {
-        let args = parse(&["--clips", "1000", "--mute", "--plugin", "/a b.vst3"]).unwrap();
+        let args = parse(&["--clips", "1000", "--mute", "--profile", "/a b"]).unwrap();
         assert_eq!((args.clips, args.mute, args.play), (1000, true, false));
-        assert_eq!(args.plugin, Some("/a b.vst3".into()));
+        assert_eq!(args.profile_folder(), Ok("/a b".into()));
+        assert_eq!(args.project, None);
+        assert_eq!(args.buffer_frames, None);
+        let args = parse(&["--mute", "/a/My Song.moss/"]).unwrap();
+        assert_eq!(args.project.unwrap().file_stem().unwrap(), "My Song");
+        assert!(parse(&["/a.moss", "/b.moss"]).is_err());
         assert!(parse(&["--clips"]).is_err());
         assert!(parse(&["--clips", "many"]).is_err());
         assert!(parse(&["--clips", "100000"]).is_ok());

@@ -285,7 +285,7 @@ impl Render for ChannelStrip {
 
 // The lower third covers silence to -20. The upper part gives small changes
 // near unity enough travel, with 0 dB at 83% of the way up.
-fn fraction(db: f32) -> f32 {
+pub(crate) fn fraction(db: f32) -> f32 {
     if db <= -20. {
         0.3 * 10f32.powf((db + 20.) / 40.)
     } else {
@@ -293,7 +293,7 @@ fn fraction(db: f32) -> f32 {
     }
 }
 
-fn decibels(fraction: f32) -> f32 {
+pub(crate) fn decibels(fraction: f32) -> f32 {
     let x = fraction.clamp(0., 1.);
     if x <= 0.3 {
         40. * (x / 0.3).log10() - 20.
@@ -302,7 +302,7 @@ fn decibels(fraction: f32) -> f32 {
     }
 }
 
-fn db_text(db: f32) -> String {
+pub(crate) fn db_text(db: f32) -> String {
     if !db.is_finite() {
         "−∞".into()
     } else if db > 0. {
@@ -845,6 +845,16 @@ impl Controls {
                     }
                 }));
         }
+        let label = data.map_or(empty, |slot| &slot.name).to_owned();
+        row = ui::findable(
+            row,
+            if instrument {
+                "instrument-slot"
+            } else {
+                "effect-slot"
+            },
+            label,
+        );
         let Some(slot) = data else {
             return row
                 .bg(theme::lcd())

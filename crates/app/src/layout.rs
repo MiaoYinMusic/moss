@@ -1,0 +1,185 @@
+//! What is open in the window and how large it is. Kept with the project, only on
+//! this Mac.
+
+use gpui::{Pixels, px};
+use moss_model::Ticks;
+use serde::{Deserialize, Serialize};
+
+use crate::control_bar::Display;
+use crate::timeline::View;
+
+/// The first byte of the saved state. Anything else is from another version of
+/// Moss, and the window opens as if the project were new.
+const VERSION: u8 = 1;
+
+pub const INSPECTOR_WIDTH: f32 = 224.0;
+pub const SIDE_WIDTH: f32 = 280.0;
+pub const CONTROL_BAR_HEIGHT: f32 = 56.0;
+/// The tracks stay at least this high.
+const MIN_TRACKS_HEIGHT: f32 = 160.0;
+const MIN_LOWER_HEIGHT: f32 = 180.0;
+
+/// What lies below the tracks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Lower {
+    PianoRoll,
+    Mixer,
+}
+
+/// What lies to the right of everything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    People,
+    History,
+    Messages,
+}
+
+impl Side {
+    pub const ALL: [Self; 3] = [Self::People, Self::History, Self::Messages];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::People => "People",
+            Self::History => "History",
+            Self::Messages => "Messages",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Layout {
+    pub inspector: bool,
+    pub lower: Option<Lower>,
+    /// The same control brings back what was there before.
+    pub side: Option<Side>,
+    pub last_side: Side,
+    roll_height: f32,
+    mixer_height: f32,
+    pub display: Display,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            inspector: true,
+            lower: None,
+            side: None,
+            last_side: Side::People,
+            roll_height: 340.0,
+            mixer_height: 420.0,
+            display: Display::BeatsAndProject,
+        }
+    }
+}
+
+impl Layout {
+    pub fn toggle_side(&mut self) {
+        self.side = match self.side {
+            Some(_) => None,
+            None => Some(self.last_side),
+        };
+    }
+
+    pub fn show_side(&mut self, side: Side) {
+        self.side = Some(side);
+        self.last_side = side;
+    }
+
+    /// `room` is what the tracks and the part below them share.
+    pub fn lower_height(&self, lower: Lower, room: Pixels) -> Pixels {
+        let wanted = match lower {
+            Lower::PianoRoll => self.roll_height,
+            Lower::Mixer => self.mixer_height,
+        };
+        let most = (f32::from(room) - MIN_TRACKS_HEIGHT).max(MIN_LOWER_HEIGHT);
+        px(wanted.clamp(MIN_LOWER_HEIGHT, most))
+    }
+
+    pub fn set_lower_height(&mut self, lower: Lower, height: Pixels, room: Pixels) {
+        let wanted = match lower {
+            Lower::PianoRoll => &mut self.roll_height,
+            Lower::Mixer => &mut self.mixer_height,
+        };
+        *wanted = height.into();
+        let height = self.lower_height(lower, room).into();
+        match lower {
+            Lower::PianoRoll => self.roll_height = height,
+            Lower::Mixer => self.mixer_height = height,
+        }
+    }
+}
+
+/// Everything that comes back when the project is opened again.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    pub layout: Layout,
+    pub view: View,
+    pub cycle: Option<(Ticks, Ticks)>,
+    pub cycle_is_on: bool,
+    pub metronome: bool,
+    pub master_db: f64,
+    pub track: Option<u128>,
+    /// Left, top, width and height on the screen.
+    pub bounds: Option<[f32; 4]>,
+}
+
+impl SavedWindow {
+    pub fn read(bytes: &[u8]) -> Option<Self> {
+        let (&version, rest) = bytes.split_first()?;
+        (version == VERSION)
+            .then(|| postcard::from_bytes(rest).ok())
+            .flatten()
+    }
+
+    pub fn write(&self) -> Vec<u8> {
+        postcard::to_extend(self, vec![VERSION]).expect("plain values in memory")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_comes_back_as_it_was_and_damage_does_no_harm() {
+        let mut saved = SavedWindow {
+            cycle: Some((0, 100)),
+            metronome: true,
+            bounds: Some([1.0, 2.0, 3.0, 4.0]),
+            ..SavedWindow::default()
+        };
+        saved.layout.lower = Some(Lower::Mixer);
+        saved.layout.show_side(Side::History);
+        let bytes = saved.write();
+        assert_eq!(SavedWindow::read(&bytes), Some(saved));
+        assert_eq!(SavedWindow::read(&[]), None);
+        assert_eq!(SavedWindow::read(&bytes[..4]), None);
+        assert_eq!(SavedWindow::read(&[VERSION + 1, 1, 2]), None);
+    }
+
+    #[test]
+    fn the_lower_part_never_covers_the_tracks() {
+        let mut layout = Layout::default();
+        layout.set_lower_height(Lower::PianoRoll, px(5_000.0), px(700.0));
+        assert_eq!(layout.lower_height(Lower::PianoRoll, px(700.0)), px(540.0));
+        // A larger window does not make it larger again.
+        assert_eq!(layout.lower_height(Lower::PianoRoll, px(900.0)), px(540.0));
+        assert_eq!(layout.lower_height(Lower::PianoRoll, px(500.0)), px(340.0));
+        layout.set_lower_height(Lower::PianoRoll, px(0.0), px(700.0));
+        assert_eq!(
+            layout.lower_height(Lower::PianoRoll, px(700.0)),
+            px(MIN_LOWER_HEIGHT)
+        );
+        assert_eq!(layout.lower_height(Lower::Mixer, px(900.0)), px(420.0));
+    }
+
+    #[test]
+    fn the_side_panel_comes_back_with_what_it_showed() {
+        let mut layout = Layout::default();
+        layout.show_side(Side::History);
+        layout.toggle_side();
+        assert_eq!(layout.side, None);
+        layout.toggle_side();
+        assert_eq!(layout.side, Some(Side::History));
+    }
+}

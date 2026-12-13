@@ -1,6 +1,7 @@
-//! Drives the real window with synthetic input. There is no audio device and
-//! no plugin involved.
+//! Drives the real window with synthetic input. There is no audio device and no
+//! real plugin involved.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
@@ -8,19 +9,20 @@ use gpui::{
     Point, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, point,
     prelude::*, px, size,
 };
-use moss_engine::Engine;
 use moss_model::{
     ClipId, ClipTarget, Project, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
     TimeSignature, TrackId, demo,
 };
+use moss_session::{Session, Transport};
 
-use crate::commands::{ToggleBrowser, bind_keys};
+use crate::bridge::devices::SessionDevices;
+use crate::bridge::library::Library;
+use crate::bridge::support;
+use crate::commands::{TogglePianoRoll, bind_keys, listen};
 use crate::entry::Subject;
 use crate::grid::Snap;
 use crate::menus::Popup;
-use crate::plan;
-use crate::plugin_panel::PluginPanel;
-use crate::rack::Rack;
+use crate::settings_window::{self, SettingsWindow};
 use crate::shell::Shell;
 use crate::timeline::Timeline;
 use crate::workspace::{Command, Workspace};
@@ -30,37 +32,51 @@ struct Rig<'a> {
     timeline: Entity<Timeline>,
     shell: Entity<Shell>,
     cx: &'a mut VisualTestContext,
+    /// The profile, the keyboards and the fake plugins.
+    parts: support::Rig,
 }
 
 impl<'a> Rig<'a> {
     fn new(cx: &'a mut TestAppContext) -> Self {
-        cx.update(bind_keys);
-        let editor = demo::editor(40, 7);
-        let rack = Rack::new(Some(Engine::offline(
-            plan::of_project(editor.project()),
-            plan::SAMPLE_RATE,
-        )));
-        let document = cx.new(|_| Workspace::demo(editor));
-        let timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), None, cx));
-        let panel = cx.new(|cx| PluginPanel::new(rack.clone(), vec!["/Organ.vst3".into()], cx));
+        let parts = support::Rig::without_project("window");
+        let session = Session::with_editor(demo::editor(40, 7), parts.setup()).unwrap();
+        Self::with(session, parts, cx)
+    }
+
+    fn with(session: Session, parts: support::Rig, cx: &'a mut TestAppContext) -> Self {
+        let document = cx.new(|_| Workspace::demo(session));
+        let library = cx.update(|cx| {
+            bind_keys(cx);
+            listen(cx);
+            let devices = SessionDevices::new(parts.profile.clone(), parts.keyboards.clone());
+            devices.attach(&document);
+            settings_window::install(parts.folder().into(), Rc::new(devices), cx);
+            Library::new(Rc::default(), cx)
+        });
         let (shell, cx) = cx.add_window_view(|window, cx| {
-            Shell::new(
-                document.clone(),
-                rack,
-                timeline.clone(),
-                panel,
-                true,
-                window,
-                cx,
-            )
+            Shell::new(document.clone(), &library, None, None, window, cx)
         });
         cx.simulate_resize(size(px(1440.0), px(800.0)));
         Self {
             document,
-            timeline,
+            timeline: cx.read(|cx| shell.read(cx).timeline.clone()),
             shell,
             cx,
+            parts,
         }
+    }
+
+    /// What the window does every 10 ms.
+    fn tick(&mut self) {
+        let shell = self.shell.clone();
+        self.cx
+            .update(|window, cx| shell.update(cx, |shell, cx| shell.tick(window, cx)));
+        self.cx.run_until_parked();
+    }
+
+    fn transport(&self) -> Transport {
+        self.cx
+            .read(|cx| self.document.read(cx).session().transport().clone())
     }
 
     fn selected(&self) -> Vec<ClipId> {
@@ -171,11 +187,12 @@ impl<'a> Rig<'a> {
     }
 
     fn advance(&mut self, millis: u64) -> Vec<f32> {
-        self.shell(|shell| {
-            shell
-                .rack
-                .engine(|engine| engine.advance(Duration::from_millis(millis)))
-        })
+        let time = Duration::from_millis(millis);
+        let heard = self
+            .document
+            .update(self.cx, |document, _| document.session_mut().advance(time));
+        self.tick();
+        heard
     }
 
     fn scroll(&mut self, position: Point<Pixels>, delta: Point<Pixels>, modifiers: Modifiers) {
@@ -197,23 +214,22 @@ impl<'a> Rig<'a> {
     }
 
     fn is_playing(&mut self) -> bool {
-        self.cx.read(|cx| self.shell.read(cx).playing)
+        self.transport().playing
     }
 
     fn is_cycling(&mut self) -> bool {
-        self.cx.read(|cx| self.timeline.read(cx).cycle.is_on)
+        self.transport().cycle_is_on
     }
 
     fn playhead(&mut self) -> f64 {
         self.cx
-            .read(|cx| self.shell.read(cx).rack.engine(|engine| engine.playhead()))
+            .read(|cx| self.document.read(cx).session().playhead())
     }
 
     fn cycle(&mut self) -> (Ticks, Ticks, bool) {
-        self.cx.read(|cx| {
-            let cycle = self.timeline.read(cx).cycle;
-            (cycle.start, cycle.end, cycle.is_on)
-        })
+        let transport = self.transport();
+        let (start, end) = transport.cycle.unwrap();
+        (start, end, transport.cycle_is_on)
     }
 
     /// Window position of a time in the upper half of the ruler.
@@ -225,8 +241,18 @@ impl<'a> Rig<'a> {
         point(x, y)
     }
 
-    fn search_query(&mut self) -> String {
-        self.cx.read(|cx| self.shell.read(cx).search_query(cx))
+    /// Starts typing in a text field: the tempo in the LCD.
+    fn edit_tempo(&mut self) {
+        let tempo = self.center("lcd-tempo");
+        self.double_click(tempo);
+        self.cx.simulate_keystrokes("cmd-a");
+    }
+
+    fn typed(&mut self) -> String {
+        self.cx.read(|cx| {
+            let entry = self.shell.read(cx).entry.as_ref().unwrap();
+            entry.field.read(cx).text().to_owned()
+        })
     }
 
     fn tick_at(&mut self, position: Point<Pixels>) -> f64 {
@@ -340,19 +366,18 @@ fn control_option_scroll_zooms_around_the_pointer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn shortcuts_type_into_the_search_field_instead(cx: &mut TestAppContext) {
+fn shortcuts_type_into_a_text_field_instead(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let before = rig.clip(DRUMS);
     let from = rig.at(before.1 + 100 * T, 1);
     rig.drag(from, from + point(px(200.0), px(0.0)));
     let moved = rig.clip(DRUMS);
 
-    let search = rig.cx.debug_bounds("text-field").unwrap().center();
-    rig.cx.simulate_click(search, Modifiers::default());
+    rig.edit_tempo();
     rig.cx.simulate_input("o c");
     assert!(!rig.is_playing() && !rig.is_cycling());
     rig.cx.simulate_keystrokes("backspace backspace");
-    assert_eq!(rig.search_query(), "o");
+    assert_eq!(rig.typed(), "o");
     // Undo must not reach the project from here.
     rig.cx.simulate_keystrokes("cmd-z");
     assert_eq!(rig.clip(DRUMS), moved);
@@ -497,8 +522,8 @@ fn view_keys_toggle_and_do_not_fire_while_typing(cx: &mut TestAppContext) {
         rig.cx.read(|cx| {
             let (shell, timeline) = (rig.shell.read(cx), rig.timeline.read(cx));
             [
-                shell.metronome,
-                shell.shows_browser,
+                rig.document.read(cx).session().transport().metronome,
+                shell.layout.inspector,
                 timeline.shows_globals,
                 timeline.catch,
                 timeline.grid.is_on,
@@ -506,13 +531,12 @@ fn view_keys_toggle_and_do_not_fire_while_typing(cx: &mut TestAppContext) {
         })
     };
     let before = state(&mut rig);
-    let search = rig.cx.debug_bounds("text-field").unwrap().center();
-    rig.cx.simulate_click(search, Modifiers::default());
-    rig.cx.simulate_input("kbg`");
+    rig.edit_tempo();
+    rig.cx.simulate_input("kig`");
     rig.cx.simulate_keystrokes("cmd-g");
     assert_eq!(state(&mut rig), before);
     rig.cx.simulate_keystrokes("escape");
-    for key in ["k", "b", "g", "`"] {
+    for key in ["k", "i", "g", "`"] {
         rig.press(key, false);
     }
     rig.cx.simulate_keystrokes("cmd-g");
@@ -899,7 +923,6 @@ fn the_metronome_is_audible_in_an_otherwise_silent_project(cx: &mut TestAppConte
         });
     });
     assert_eq!(rig.project(|project| project.clips().len()), 0);
-    rig.click_widget("mute");
     rig.press("space", false);
     assert!(rig.is_playing());
     let silent = rig.advance(600);
@@ -935,12 +958,12 @@ fn stop_holds_the_playhead_then_returns_to_the_cycle_start_or_zero(cx: &mut Test
 }
 
 #[gpui::test]
-fn hiding_the_browser_while_typing_in_it_gives_the_keys_back(cx: &mut TestAppContext) {
+fn closing_the_piano_roll_while_it_has_the_focus_gives_the_keys_back(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    rig.click_widget("text-field");
+    rig.press("p", false);
     // As the menu bar does it.
-    rig.cx.dispatch_action(ToggleBrowser);
-    assert!(!rig.shell(|shell| shell.shows_browser));
+    rig.cx.dispatch_action(TogglePianoRoll);
+    assert_eq!(rig.shell(|shell| shell.layout.lower), None);
     rig.press("space", false);
     assert!(rig.is_playing());
 }
@@ -1415,15 +1438,43 @@ fn mute_solo_arm_and_header_drags(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_record_button_of_a_strip_arms_and_disarms(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    let (first, second) = (TrackId::from_raw(2), TrackId::from_raw(3));
+    for (track, armed) in [
+        (first, true),
+        (second, true),
+        (first, false),
+        (second, false),
+    ] {
+        let shell = r.shell.clone();
+        let event = crate::channel_strip::StripEvent::SetArmed {
+            track: track.raw(),
+            armed,
+        };
+        r.cx.update(|_, cx| shell.update(cx, |shell, cx| shell.strip_event(&event, cx)));
+        r.cx.run_until_parked();
+        let expected = if track == first && !armed {
+            second
+        } else {
+            track
+        };
+        let is_one_armed = armed || track == first;
+        assert_eq!(r.state(expected).armed, is_one_armed, "{event:?}");
+    }
+}
+
+#[gpui::test]
 fn text_clipboard_actions_do_not_change_the_region_clipboard(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let pos = r.at(BAR / 4, 0);
     r.click(pos);
     r.press("cmd-c", false);
-    r.click_widget("text-field");
-    r.cx.simulate_input("piano");
+    r.edit_tempo();
+    r.cx.simulate_input("99");
     r.cx.simulate_keystrokes("cmd-a cmd-x cmd-v");
-    assert_eq!(r.search_query(), "piano");
+    assert_eq!(r.typed(), "99");
+    r.press("escape", false);
     assert_eq!(r.selected(), [MIDI]);
     r.click(pos);
     r.press(".", false);
@@ -1441,9 +1492,9 @@ fn wrong_kind_paste_shows_the_model_error_and_leaves_the_project_alone(cx: &mut 
     r.click(pos);
     r.cx.simulate_keystrokes("cmd-c down cmd-v");
     assert_eq!(r.project(|p| p.clips().len()), 40);
-    assert!(r.cx.debug_bounds("edit-error").is_some());
-    r.click_widget("dismiss-error");
-    assert!(r.cx.debug_bounds("edit-error").is_none());
+    assert!(r.cx.debug_bounds("notice").is_some());
+    r.click_widget("dismiss-notice");
+    assert!(r.cx.debug_bounds("notice").is_none());
 }
 
 #[gpui::test]
@@ -1510,8 +1561,10 @@ fn an_instrument_owner_locks_notes_but_the_region_can_still_move(cx: &mut TestAp
     let blank = r.at(3 * BAR, 1);
     r.double_click(blank);
     assert_eq!(r.project(|p| p.clips_on(track).count()), 1);
-    assert!(r.cx.read(|cx| r.document.read(cx).error().unwrap().contains("Kim")));
-    assert!(r.cx.debug_bounds("edit-error").is_some());
+    let notice =
+        r.cx.read(|cx| r.document.read(cx).notices.banner().cloned());
+    assert!(notice.unwrap().text.contains("Kim"));
+    assert!(r.cx.debug_bounds("notice").is_some());
 }
 
 #[gpui::test]
@@ -1520,6 +1573,8 @@ fn piano_roll_edits_notes_without_deleting_the_region(cx: &mut TestAppContext) {
     let body = r.at(BAR / 4, 0);
     r.double_click(body);
     assert!(r.cx.debug_bounds("region-editor").is_some());
+    // The piano roll gets its notes.
+    r.tick();
     let source = r.project(|p| p.clip(MIDI).unwrap().source);
     let count = r.project(|p| p.notes(source).len());
     r.cx.simulate_keystrokes("cmd-a backspace");
@@ -1599,27 +1654,26 @@ fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestApp
             .unwrap()
             .file;
         let peaks = w.peaks(file).unwrap();
-        w.set_recording(
-            Some(crate::workspace::RecordingPreview {
-                track,
-                start: 0,
-                end: end + BAR,
-                notes: vec![],
-                peaks: Some(peaks),
-            }),
-            cx,
-        );
+        w.example_recording = Some(moss_session::RecordingPreview {
+            track,
+            start: 0,
+            end: end + BAR,
+            notes: vec![],
+            peaks: Some(peaks),
+            first_frame: 0,
+            frames: 48_000,
+            pass: 0,
+        });
+        cx.notify();
         assert_eq!(w.project().end(), end);
     });
     r.timeline.update(r.cx, |t, cx| {
         assert_eq!(t.extent(cx).end, t.document.read(cx).project().end() + BAR);
     });
-    r.document.update(r.cx, |w, cx| w.set_recording(None, cx));
-    assert!(r.cx.read(|cx| r.document.read(cx).recording().is_none()));
 }
 
 #[gpui::test]
-fn a_missing_recording_gets_its_waveform_when_the_file_arrives(cx: &mut TestAppContext) {
+fn a_region_whose_file_is_not_here_says_so(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let track = r.clip(DRUMS).0;
     let file = moss_model::FileHash([42; 32]);
@@ -1641,14 +1695,9 @@ fn a_missing_recording_gets_its_waveform_when_the_file_arrives(cx: &mut TestAppC
                 )
             })
             .unwrap();
-        assert!(
-            w.sound_status(w.project().clip(id).unwrap())
-                .contains("Waiting for sound")
-        );
-        let peaks = std::sync::Arc::new(crate::peaks::synthetic(file, BAR));
-        w.set_peaks(file, peaks.clone(), cx);
-        assert!(std::sync::Arc::ptr_eq(&peaks, &w.peaks(file).unwrap()));
-        assert!(w.sound_status(w.project().clip(id).unwrap()).is_empty());
+        let mark = w.sound_mark(w.project().clip(id).unwrap());
+        assert_eq!(mark, Some(crate::workspace::SoundMark::Waiting));
+        assert!(w.peaks(file).is_none());
     });
 }
 
@@ -1672,4 +1721,156 @@ fn cut_audio_keeps_the_file_window_and_fades_when_pasted(cx: &mut TestAppContext
     assert_eq!((c.start, c.source_start, c.source_end), (0, BAR / 4, BAR));
     assert_eq!((c.fade_in_ms, c.fade_out_ms), (25., 50.));
     assert_eq!(r.selected_track(), c.track);
+}
+
+#[gpui::test]
+fn the_settings_open_once_and_playback_goes_on(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.simulate_keystrokes("space cmd-, cmd-,");
+    let settings =
+        r.cx.windows()
+            .into_iter()
+            .find(|window| window.downcast::<SettingsWindow>().is_some())
+            .unwrap();
+    assert_eq!(r.cx.windows().len(), 2);
+    r.cx.simulate_keystrokes("cmd-,");
+    r.cx.cx.simulate_keystrokes(settings, "cmd-,");
+    assert_eq!(r.cx.windows().len(), 2);
+    r.cx.cx.simulate_keystrokes(settings, "cmd-w");
+    assert_eq!(r.cx.windows().len(), 1);
+    assert!(r.is_playing());
+}
+
+// ---- how the window is put together ----------------------------------------------
+
+#[gpui::test]
+fn panels_open_with_their_keys_and_come_back_with_the_project(cx: &mut TestAppContext) {
+    let parts = support::Rig::without_project("window");
+    let session = Session::create(&parts.song(), parts.setup()).unwrap();
+    let mut r = Rig::with(session, parts, cx);
+    r.press("x", false);
+    assert_eq!(
+        r.shell(|shell| shell.layout.lower),
+        Some(crate::layout::Lower::Mixer)
+    );
+    r.press("i", false);
+    r.press("alt-cmd-ctrl-z", false);
+    r.press("c", false);
+    assert!(r.cx.debug_bounds("side").is_some());
+    let edge = r.center("splitter");
+    r.drag(edge, edge - point(px(0.), px(60.)));
+    let shell = r.shell.clone();
+    r.cx.update(|window, cx| shell.update(cx, |shell, cx| shell.put_away(window, cx)));
+    let layout = r.shell(|shell| shell.layout.clone());
+    assert!(!layout.inspector);
+    assert_eq!(layout.side, Some(crate::layout::Side::History));
+    let saved = r.cx.read(|cx| {
+        let session = r.document.read(cx).session();
+        crate::layout::SavedWindow::read(session.window_state()).unwrap()
+    });
+    assert_eq!(saved.layout, layout);
+    assert_ne!(
+        saved.layout,
+        crate::layout::Layout::default(),
+        "dragging the edge changes the height"
+    );
+    assert!(saved.cycle_is_on);
+}
+
+#[ignore = "until the sounds of the session are there"]
+#[gpui::test]
+fn a_plugin_window_opens_with_v_and_passes_on_the_transport_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("alt-cmd-s", false);
+    let track = r.selected_track();
+    let slot = r.document.update(r.cx, |w, cx| {
+        w.change(cx, |session| {
+            session.insert_plugin(track, support::instrument(), None)
+        })
+        .unwrap()
+    });
+    r.tick();
+    r.press("v", false);
+    r.tick();
+    let is_open = |r: &mut Rig| {
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            session.slot_state(slot).window_is_open
+        })
+    };
+    assert!(is_open(&mut r));
+    let plugin = r.parts.plugins.running().pop().unwrap();
+    for characters in [" ", "s"] {
+        plugin.press_key(moss_session::KeyPress {
+            key_code: 0,
+            characters: characters.into(),
+            modifiers: 0,
+        });
+    }
+    r.tick();
+    assert!(r.is_playing());
+    assert!(!r.state(track).soloed, "only what is needed there");
+    r.press("v", false);
+    r.tick();
+    assert!(!is_open(&mut r));
+}
+
+#[gpui::test]
+fn the_count_in_button_changes_the_settings(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let bars = |r: &mut Rig| {
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            session.preferences().count_in_bars
+        })
+    };
+    assert_eq!(bars(&mut r), 1);
+    r.press("shift-k", false);
+    assert_eq!(bars(&mut r), 0);
+    r.click_widget("count-in");
+    assert_eq!(bars(&mut r), 1);
+}
+
+#[gpui::test]
+fn bounce_asks_for_a_range_and_gives_the_keys_back(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("cmd-b", false);
+    assert!(r.cx.debug_bounds("bounce").is_some());
+    // The end comes before the start.
+    r.cx.simulate_keystrokes("cmd-a");
+    r.cx.simulate_input("900");
+    r.press("enter", false);
+    assert!(!r.cx.did_prompt_for_new_path());
+    assert!(!r.is_playing());
+    r.press("escape", false);
+    assert!(r.cx.debug_bounds("bounce").is_none());
+    r.press("space", false);
+    assert!(r.is_playing());
+}
+
+#[gpui::test]
+fn musical_typing_takes_its_keys_from_the_commands(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.selected_track();
+    r.press("cmd-k", false);
+    r.press("s", false);
+    assert!(!r.state(track).soloed);
+    r.press("cmd-k", false);
+    r.press("s", false);
+    assert!(r.state(track).soloed);
+}
+
+#[gpui::test]
+fn messages_stay_in_the_list_when_the_banner_is_gone(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.complain("The disk is full.", cx);
+    });
+    r.cx.run_until_parked();
+    r.click_widget("dismiss-notice");
+    let unread = |r: &mut Rig| r.cx.read(|cx| r.document.read(cx).notices.unread());
+    assert_eq!(unread(&mut r), 1);
+    r.cx.dispatch_action(crate::commands::ToggleMessages);
+    assert!(r.cx.debug_bounds("messages").is_some());
+    assert_eq!(unread(&mut r), 0);
 }
