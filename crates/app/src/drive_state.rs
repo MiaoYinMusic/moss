@@ -185,11 +185,12 @@ fn write_people(out: &mut String, session: &Session) -> std::fmt::Result {
     for person in session.people() {
         writeln!(
             out,
-            "person {:?}{}{}{}",
+            "person {:?}{}{}{}{}",
             person.name,
             if person.is_me { " me" } else { "" },
             if person.is_online { " online" } else { "" },
             if person.is_playing { " playing" } else { "" },
+            if person.is_following { " together" } else { "" },
         )?;
     }
     Ok(())

@@ -47,6 +47,8 @@ pub struct PersonState {
     /// The track they are recording on.
     pub recording: Option<TrackId>,
     pub is_playing: bool,
+    /// Plays together with the others who do.
+    pub is_following: bool,
     /// In ticks, some times a second.
     pub playhead: Option<f64>,
 }
@@ -98,7 +100,11 @@ impl Session {
     }
 
     /// Plays what the others play, and lets them hear what I play. Whoever presses
-    /// play leads. Recording ends it.
+    /// play leads.
+    ///
+    /// Switching it on brings the others in, except for those who play or record
+    /// something alone at the moment. Each of them can leave again. A recording is
+    /// for oneself, and after it, this goes on.
     pub fn follow(&mut self, on: bool) {
         self.sharing.follow(&mut self.core, on);
     }

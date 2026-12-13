@@ -12,6 +12,8 @@ pub struct PersonData {
     pub you: bool,
     pub status: String,
     pub online: bool,
+    /// Has switched on Play together.
+    pub together: bool,
 }
 
 #[derive(PartialEq)]
@@ -259,6 +261,7 @@ pub(crate) fn person(id: u8) -> PersonData {
         you: id == 0,
         status: String::new(),
         online: true,
+        together: false,
     }
 }
 

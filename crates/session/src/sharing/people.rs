@@ -1,7 +1,7 @@
 //! Who is there, and what they are doing. Nothing of this is in the project.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use moss_model::{PersonId, Project, TICKS_PER_QUARTER, TrackId};
 use moss_sync::Client;
@@ -23,6 +23,10 @@ pub(super) struct People {
     told: Option<(Instant, Status)>,
     /// The track on which I am recording.
     recording: Option<TrackId>,
+    /// When I switched on Play together. 0 if somebody else has brought me in.
+    called_at: i64,
+    /// The same of the others, as far as I have reacted to it.
+    answered: BTreeMap<PersonId, i64>,
 }
 
 struct Other {
@@ -40,6 +44,8 @@ struct Status {
     is_playing: bool,
     is_following: bool,
     playhead: f64,
+    /// In microseconds, to tell one call from the next. 0 is none.
+    called_at: i64,
 }
 
 impl Status {
@@ -84,6 +90,29 @@ impl People {
         others.any(|other| other.status.is_following && other.status.is_playing)
     }
 
+    /// I have switched Play together on or off.
+    pub fn call(&mut self, on: bool) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        self.called_at = now
+            .ok()
+            .filter(|_| on)
+            .map_or(0, |now| now.as_micros() as i64);
+    }
+
+    /// Somebody has switched on Play together since the last call of this. Only who
+    /// pressed the button counts. Otherwise two people could bring each other back
+    /// for ever.
+    pub fn is_called(&mut self) -> bool {
+        let mut is_called = false;
+        for (id, Other { status, .. }) in &self.others {
+            if status.is_following && status.called_at != 0 {
+                let last = self.answered.insert(*id, status.called_at);
+                is_called |= last != Some(status.called_at);
+            }
+        }
+        is_called
+    }
+
     /// In every tick: which track a recording belongs to is known when it begins.
     /// Another one can be selected while it goes on.
     pub fn look_at_me(&mut self, core: &Core) {
@@ -125,17 +154,18 @@ impl People {
             is_playing: core.transport.playing,
             is_following,
             playhead: core.engine.playhead(),
+            called_at: self.called_at,
         }
     }
 
     /// Me first, then those who are there.
-    pub fn list(&self, core: &Core, is_connected: bool) -> Vec<PersonState> {
+    pub fn list(&self, core: &Core, is_connected: bool, is_following: bool) -> Vec<PersonState> {
         let (project, me) = (core.editor.project(), core.editor.me());
         let mut people: Vec<_> = (self.everybody(project).into_iter())
             .map(|(id, name, colour)| {
                 let is_me = id == me;
                 let status = match self.others.get(&id) {
-                    _ if is_me => Some(self.my_status(core, false)),
+                    _ if is_me => Some(self.my_status(core, is_following)),
                     other => other.map(|other| other.status),
                 };
                 let is_online = match is_me {
@@ -151,6 +181,7 @@ impl People {
                     selected_track: status.and_then(|status| status.selected),
                     recording: status.and_then(|status| status.recording),
                     is_playing: status.is_some_and(|status| status.is_playing),
+                    is_following: status.is_some_and(|status| status.is_following),
                     playhead: status.map(|status| status.playhead),
                 }
             })

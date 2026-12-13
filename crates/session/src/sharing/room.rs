@@ -34,9 +34,10 @@ type Cycle = Option<(Ticks, Ticks)>;
 #[derive(Default)]
 pub(super) struct Room {
     is_following: bool,
-    /// The last one, also if nobody follows it here. And since when.
+    /// When the recording ends.
+    pub comes_back: bool,
+    /// The last one, also if nobody follows it here.
     pub command: Option<Command>,
-    received: Option<Instant>,
     /// This computer does what the command says.
     is_in_step: bool,
     start: Option<Start>,
@@ -91,12 +92,23 @@ impl Room {
         let Some(client) = client else { return };
         // The command stays on the server when everybody who played is gone. Whether
         // somebody plays is only known a moment after it.
-        let is_new = (self.received).is_some_and(|at| at.elapsed() < Duration::from_secs(1));
-        if self.command.is_some_and(|it| it.playing) && (others || is_new) {
-            self.obey(core, client.server_time_us());
+        // The server also repeats it to who has just connected, so the time when it was
+        // given counts.
+        let now = client.server_time_us();
+        let plays = |it: Command| {
+            it.playing && (others || now.saturating_sub(it.server_time_us) < 1_000_000)
+        };
+        if self.command.is_some_and(plays) {
+            self.obey(core, now);
         } else if core.transport.playing {
             self.go_on(core, client);
         }
+    }
+
+    /// Enters the room, but does nothing until somebody gives the next command.
+    pub fn wait(&mut self, core: &mut Core) {
+        self.is_following = true;
+        core.changed.sharing = true;
     }
 
     /// Plays on alone. The cycle stays as it is on the screen, because a recording
@@ -113,7 +125,6 @@ impl Room {
         }
         *self = Self {
             command: self.command,
-            received: self.received,
             unanswered: self.unanswered,
             tempo_of_others: self.tempo_of_others,
             ..Self::default()
@@ -140,6 +151,11 @@ impl Room {
 
     pub fn seek(&mut self, core: &mut Core, client: Option<&Client>, tick: Ticks) -> bool {
         let playing = core.transport.playing;
+        // The others play, and I have not begun yet. They do not have to stop.
+        let others_play = self.command.is_some_and(|it| it.playing) && !self.is_in_step;
+        if !playing && others_play {
+            return false;
+        }
         let is_told = self.tell(core, client, playing, tick);
         if is_told && !playing {
             core.engine.seek(tick);
@@ -212,7 +228,7 @@ impl Room {
             return;
         }
         let is_mine = PersonId::from_bytes(command.controller) == core.editor.me();
-        (self.command, self.received) = (Some(command), Some(Instant::now()));
+        self.command = Some(command);
         core.changed.sharing = true;
         if is_mine {
             self.unanswered = self.unanswered.saturating_sub(1);

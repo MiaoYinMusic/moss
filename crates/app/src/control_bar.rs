@@ -12,6 +12,7 @@ use moss_model::{Bars, Bpm, MAX_TIME, Ticks, TimeSignature};
 use moss_session::JobKind;
 use serde::{Deserialize, Serialize};
 
+use crate::bridge::people::TOGETHER;
 use crate::channel_strip::{StripEvent, db_text, decibels, fraction};
 use crate::entry::Subject;
 use crate::layout::{CONTROL_BAR_HEIGHT, Lower};
@@ -33,8 +34,9 @@ const STATUS: f32 = 170.0;
 
 /// Whether the state of the sound card fits into the window, and whether rewind and
 /// forward do. The state goes first, as the buttons are used more.
-fn what_fits(width: f32, faces: usize) -> (bool, bool) {
-    let room = width - FULL_WIDTH - FACE * faces.min(3) as f32;
+fn what_fits(width: f32, faces: usize, is_shared: bool) -> (bool, bool) {
+    let together = if is_shared { TOGETHER } else { 0.0 };
+    let room = width - FULL_WIDTH - FACE * faces.min(3) as f32 - together;
     (room >= 0.0, room + STATUS >= 0.0)
 }
 
@@ -105,7 +107,9 @@ impl Shell {
         let has_audio = session.output_problem().is_none();
         // Without audio, the reason takes the place of the levels.
         let width = window.viewport_size().width.as_f32();
-        let (fits_status, fits_rewind) = what_fits(width, self.people.online());
+        let is_together = session.follow_state().is_following;
+        let together = self.people.together_button(session);
+        let (fits_status, fits_rewind) = what_fits(width, self.people.online(), together.is_some());
         // These must be seen in every window: why there is no sound, and the only
         // job that was asked for and can be cancelled. They take the place of the
         // two buttons beside them, which have keys.
@@ -186,6 +190,13 @@ impl Shell {
             .people
             .share_button()
             .on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx)));
+        let together = together.map(|button| {
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                this.document.update(cx, |w, cx| {
+                    w.with_session(cx, |session| session.follow(!is_together));
+                });
+            }))
+        });
         let side = ui::toggle("side-toggle", "Panels", self.layout.side.is_some()).on_click(
             cx.listener(|this, _, _, cx| {
                 this.layout.toggle_side();
@@ -228,7 +239,14 @@ impl Shell {
                             .children(status),
                     )
                     .when(has_audio, |right| right.child(volume))
-                    .child(group().flex_none().ml_auto().child(share).child(side)),
+                    .child(
+                        group()
+                            .flex_none()
+                            .ml_auto()
+                            .children(together)
+                            .child(share)
+                            .child(side),
+                    ),
             )
     }
 
@@ -723,9 +741,10 @@ mod tests {
 
     #[test]
     fn a_narrow_window_hides_the_sound_card_before_rewind() {
-        assert_eq!(what_fits(1440.0, 0), (true, true));
-        assert_eq!(what_fits(1440.0, 9), (true, true));
-        assert_eq!(what_fits(1300.0, 0), (false, true));
-        assert_eq!(what_fits(1120.0, 0), (false, false));
+        assert_eq!(what_fits(1440.0, 0, false), (true, true));
+        assert_eq!(what_fits(1440.0, 9, false), (true, true));
+        assert_eq!(what_fits(1440.0, 2, true), (false, true));
+        assert_eq!(what_fits(1300.0, 0, false), (false, true));
+        assert_eq!(what_fits(1120.0, 0, false), (false, false));
     }
 }

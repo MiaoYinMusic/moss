@@ -1838,6 +1838,28 @@ fn the_settings_open_once_and_playback_goes_on(cx: &mut TestAppContext) {
     assert!(r.is_playing());
 }
 
+/// It is there as soon as the project is shared, without opening a panel.
+#[gpui::test]
+fn play_together_is_beside_share(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    assert!(rig.cx.debug_bounds("play-together").is_none());
+    let document = rig.document.clone();
+    let path = rig.parts.folder().join("Song.moss");
+    document.update(rig.cx, |w, cx| {
+        w.with_session(cx, |session| {
+            session.save_as(&path).unwrap();
+            session.share().unwrap();
+        });
+    });
+    rig.tick();
+    let is_following =
+        |rig: &mut Rig| document.read_with(rig.cx, |w, _| w.session().follow_state().is_following);
+    rig.click_widget("play-together");
+    assert!(is_following(&mut rig));
+    rig.click_widget("play-together");
+    assert!(!is_following(&mut rig));
+}
+
 // ---- how the window is put together ----------------------------------------------
 
 #[gpui::test]

@@ -968,6 +968,7 @@ mod tests {
             selected_track: None,
             recording: None,
             is_playing: false,
+            is_following: false,
             playhead: None,
         };
         let mut people = vec![person(1, "Me", true, true), person(2, "Gone", false, false)];

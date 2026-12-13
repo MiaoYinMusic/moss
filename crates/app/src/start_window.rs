@@ -693,6 +693,7 @@ pub(crate) mod preview {
             colour: theme::track(i).wave,
             you: i == 0,
             online: i != 2,
+            together: false,
             status: status.into(),
         })
         .collect();

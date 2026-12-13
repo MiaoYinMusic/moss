@@ -181,7 +181,7 @@ impl Session {
         self.core.store = store;
         self.recording.project_moved(&self.core);
         self.sounds.store_changed(&self.core);
-        self.sharing.leave_room(&mut self.core);
+        self.sharing.follow(&mut self.core, false);
         self.sharing.close();
         self.core.changed.sharing = true;
         self.unseen.other = true;

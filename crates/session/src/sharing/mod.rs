@@ -193,6 +193,9 @@ impl Sharing {
             core.editor.set_clock_correction(correction);
         }
         self.files.collect(core);
+        if !core.transport.recording {
+            self.come_back(core);
+        }
         let is_connected = self.is_connected();
         self.room.tick(core, self.client.as_ref(), is_connected);
     }
@@ -220,6 +223,9 @@ impl Sharing {
             Event::People(people) => {
                 self.people.set(people, core.editor.me());
                 core.changed.sharing = true;
+                if self.people.is_called() {
+                    self.answer_call(core);
+                }
             }
             Event::Room(command) => {
                 if let Some(client) = &self.client {
@@ -430,7 +436,7 @@ impl Sharing {
     }
 
     pub(super) fn people(&self, core: &Core) -> Vec<PersonState> {
-        self.people.list(core, self.is_connected())
+        (self.people).list(core, self.is_connected(), self.room.is_following())
     }
 
     /// A file that is on its way.
@@ -449,7 +455,28 @@ impl Sharing {
 
     // ---- the room -----------------------------------------------------------
 
+    /// I have pressed the button.
     pub fn follow(&mut self, core: &mut Core, on: bool) {
+        if core.transport.recording {
+            self.room.comes_back = on;
+            return;
+        }
+        if on != self.room.is_following() {
+            self.people.call(on);
+        }
+        self.enter_room(core, on);
+    }
+
+    /// Somebody else has pressed it. Whoever plays or records alone is not disturbed.
+    fn answer_call(&mut self, core: &mut Core) {
+        if core.transport.recording {
+            self.room.comes_back = true;
+        } else if !core.transport.playing {
+            self.enter_room(core, true);
+        }
+    }
+
+    fn enter_room(&mut self, core: &mut Core, on: bool) {
         let client = connected(&self.client, &self.state);
         let somebody_plays = self.people.somebody_follows();
         self.room.follow(core, client, somebody_plays, on);
@@ -486,9 +513,22 @@ impl Sharing {
         self.room.song_changed(core, client);
     }
 
-    /// A recording begins. What the others do does not matter from now on.
-    pub fn leave_room(&mut self, core: &mut Core) {
+    /// A recording begins. What the others do does not matter until it ends.
+    pub fn leave_for_recording(&mut self, core: &mut Core) {
+        let was_following = self.room.is_following();
         self.room.leave(core);
+        self.room.comes_back = was_following;
+    }
+
+    /// The recording has ended, or did not begin.
+    pub fn come_back(&mut self, core: &mut Core) {
+        if std::mem::take(&mut self.room.comes_back) {
+            match core.transport.playing {
+                true => self.enter_room(core, true),
+                // Who has just pressed stop does not want to hear something else now.
+                false => self.room.wait(core),
+            }
+        }
     }
 }
 

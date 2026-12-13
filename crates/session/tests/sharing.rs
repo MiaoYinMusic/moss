@@ -783,6 +783,104 @@ fn whoever_presses_play_leads() {
     });
 }
 
+/// Nobody looks for a switch on the other computer when they press play here.
+#[test]
+fn one_switch_is_enough_for_both() {
+    let (mut a, mut b) = together();
+    a.follow(true);
+    until([&mut a, &mut b], "Ben is there too", |[a, b]| {
+        b.follow_state().is_following && person(a, "Ben").is_following
+    });
+    a.play_from(BAR);
+    play_together(&mut a, &mut b, BAR, 2 * BAR);
+    b.play_from(8 * BAR);
+    play_together(&mut a, &mut b, 8 * BAR, 9 * BAR);
+
+    // Ben leaves. Anna goes on, and nothing brings him back.
+    b.follow(false);
+    b.stop();
+    a.stop();
+    a.play_from(0);
+    let start = Instant::now();
+    until([&mut a, &mut b], "some time passes", |_| {
+        start.elapsed() > Duration::from_millis(400)
+    });
+    assert!(!b.follow_state().is_following && !b.transport().playing);
+    assert!(!person(&b, "Ben").is_following && person(&b, "Anna").is_following);
+
+    // She asks again, and he comes into the middle of it.
+    a.follow(false);
+    a.follow(true);
+    until([&mut a, &mut b], "Ben is back", |[_, b]| {
+        b.follow_state().is_following
+    });
+    play_together(&mut a, &mut b, 0, 4 * BAR);
+
+    // Who was brought in does not bring the others in again.
+    a.follow(false);
+    a.stop();
+    let start = Instant::now();
+    until([&mut a, &mut b], "some time passes", |_| {
+        start.elapsed() > Duration::from_millis(400)
+    });
+    assert!(!a.follow_state().is_following && b.follow_state().is_following);
+}
+
+#[test]
+fn who_opens_the_project_later_is_brought_in() {
+    let (mut a, mut b) = together();
+    b.close();
+    a.follow(true);
+    a.play_from(0);
+    b.open();
+    until([&mut a, &mut b], "Ben is there", |[_, b]| {
+        b.follow_state().is_following
+    });
+    play_together(&mut a, &mut b, 0, 16 * BAR);
+}
+
+/// The server keeps the last command also when the one who gave it is gone.
+#[test]
+fn an_old_command_does_not_start_anything() {
+    let (mut a, mut b) = together();
+    b.follow(true);
+    until([&mut a, &mut b], "Anna is there too", |[a, _]| {
+        a.follow_state().is_following
+    });
+    a.follow(false);
+    b.play_from(BAR);
+    until([&mut a, &mut b], "Ben plays", |[a, b]| {
+        b.playhead() > 1.1 * BAR as f64 && a.follow_state().leader.is_some()
+    });
+    b.close();
+    a.until("Ben is gone", |a| !person(a, "Ben").is_online);
+    std::thread::sleep(Duration::from_millis(1_100));
+    a.follow(true);
+    b.open();
+    until([&mut a, &mut b], "Ben is there", |[_, b]| {
+        b.follow_state().is_following
+    });
+    let start = Instant::now();
+    until([&mut a, &mut b], "some time passes", |rigs| {
+        assert!(rigs.iter().all(|rig| !rig.transport().playing));
+        start.elapsed() > Duration::from_millis(500)
+    });
+}
+
+#[test]
+fn nobody_is_torn_out_of_what_they_play_alone() {
+    let (mut a, mut b) = together();
+    b.play_from(4 * BAR);
+    a.follow(true);
+    a.play_from(0);
+    until([&mut a, &mut b], "Ben sees it", |[_, b]| {
+        person(b, "Anna").is_following && b.playhead() > 4.5 * BAR as f64
+    });
+    assert!(b.transport().playing && !b.follow_state().is_following);
+    b.follow(true);
+    play_together(&mut a, &mut b, 0, 4 * BAR);
+}
+
 /// An instrument does not play notes that have begun before the playhead, so a start
 /// that is a little late has to be at the beat all the same.
 #[test]
@@ -850,8 +948,6 @@ fn who_comes_later_starts_in_the_middle() {
     until([&mut a, &mut b], "the room knows it", |[_, b]| {
         b.follow_state().leader.is_some()
     });
-    assert!(!b.transport().playing);
-    b.follow(true);
     play_together(&mut a, &mut b, 0, 4 * BAR);
 
     // Ben goes on alone, and hears no one any more.
@@ -916,6 +1012,10 @@ fn another_tempo_does_not_separate_them() {
 fn a_tempo_from_outside_the_room_counts_too() {
     let (mut a, mut b) = together();
     b.follow(true);
+    until([&mut a, &mut b], "Anna is there too", |[a, _]| {
+        a.follow_state().is_following
+    });
+    a.follow(false);
     b.play_from(0);
     b.until("Ben plays", |b| b.playhead() > 100.0);
     // Anna does not listen to what Ben plays, but works on the same project.
@@ -988,8 +1088,50 @@ fn a_recording_leaves_the_room() {
     assert!(a.transport().recording && a.playhead() < BAR as f64);
     a.cancel_recording();
     until([&mut a, &mut b], "Ben sees the end", |[_, b]| {
-        person(b, "Anna").recording.is_none()
+        let anna = person(b, "Anna");
+        anna.recording.is_none() && anna.is_following
     });
+    // She has pressed stop, so what Ben plays does not begin here now. Going to the
+    // beginning does not stop him either.
+    assert!(!a.transport().playing && a.follow_state().is_following);
+    a.stop();
+    let start = Instant::now();
+    until([&mut a, &mut b], "some time passes", |_| {
+        start.elapsed() > Duration::from_millis(400)
+    });
+    assert!(!a.transport().playing && b.transport().playing);
+    b.play_from(30 * BAR);
+    play_together(&mut a, &mut b, 30 * BAR, 31 * BAR);
+
+    // Anna records, and plays it to both.
+    a.seek(0);
+    a.record().unwrap();
+    until([&mut a, &mut b], "Anna records", |[a, _]| {
+        a.playhead() > 0.1 * BAR as f64
+    });
+    a.stop();
+    a.tick();
+    a.play_from(BAR);
+    play_together(&mut a, &mut b, BAR, 2 * BAR);
+}
+
+/// Play together was switched on by somebody else while she recorded.
+#[test]
+fn after_a_recording_it_is_not_too_late() {
+    let (mut a, mut b) = together();
+    let (track, _) = a.add_instrument("Keys");
+    agree(&mut a, &mut b);
+    a.select_track(Some(track));
+    a.record().unwrap();
+    b.follow(true);
+    until([&mut a, &mut b], "Anna sees it", |[a, _]| {
+        person(a, "Ben").is_following
+    });
+    assert!(a.transport().recording && !a.follow_state().is_following);
+    a.cancel_recording();
+    a.until("Anna is there too", |a| a.follow_state().is_following);
+    b.play_from(BAR);
+    play_together(&mut a, &mut b, BAR, 2 * BAR);
 }
 
 #[test]

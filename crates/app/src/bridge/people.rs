@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, UNIX_EPOCH};
 
-use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*};
+use gpui::{App, Div, Entity, EntityId, Stateful, prelude::*, px};
 use moss_model::{ChangeId, ChangeKind, Project};
 use moss_session::{
     Changed, FollowState, Job, JobKind, PersonState, Session, SessionError, SharingState,
@@ -14,8 +14,11 @@ use crate::people_panel::{
     PeopleData, PeopleEvent, PeoplePanel, PersonData, Transfer, TransferKind,
 };
 use crate::share_dialog::{self, ShareData, ShareDialog, ShareEvent, ShareState};
-use crate::ui;
 use crate::workspace::person_colour;
+use crate::{theme, ui};
+
+/// The button that switches Play together on takes no more than this.
+pub const TOGETHER: f32 = 124.0;
 
 #[derive(Default)]
 pub struct People {
@@ -92,6 +95,45 @@ impl People {
             dialog.update(cx, |d, cx| d.set_data(share, cx));
         }
         redraw
+    }
+
+    /// Beside the share button, if the project is shared. Those who play together
+    /// are invited to be joined by name.
+    pub fn together_button(&self, session: &Session) -> Option<Stateful<Div>> {
+        if session.sharing().status == SharingStatus::NotShared {
+            return None;
+        }
+        let is_on = session.follow_state().is_following;
+        let mut others = self.online.iter().filter(|p| p.together && !p.you);
+        let (label, tip) = match (others.next(), is_on) {
+            (Some(other), false) => (
+                format!("Join {}", short(&other.name)),
+                format!("Play what {} plays", other.name),
+            ),
+            (Some(_), true) => (
+                "Play together".to_owned(),
+                "Whoever presses Play or Stop does it for everybody. Click to play alone"
+                    .to_owned(),
+            ),
+            (None, true) => (
+                "Play together".to_owned(),
+                "Nobody else plays together with you at the moment".to_owned(),
+            ),
+            (None, false) => (
+                "Play together".to_owned(),
+                "Everybody in this project hears what any of you plays".to_owned(),
+            ),
+        };
+        let is_invited = label.starts_with("Join");
+        let button = ui::toggle("play-together", label, is_on)
+            .max_w(px(TOGETHER))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .when(is_invited, |button| {
+                button.border_1().border_color(theme::accent())
+            })
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into());
+        Some(button)
     }
 
     /// How many people the share button has to show.
@@ -205,6 +247,7 @@ impl People {
                     you,
                     status: String::new(),
                     online: false,
+                    together: false,
                 },
                 label: match entry.label.as_str() {
                     _ if saved => "Saved Project".into(),
@@ -222,6 +265,15 @@ impl People {
     }
 }
 
+/// The first name, for a button.
+fn short(name: &str) -> String {
+    let first = name.split_whitespace().next().unwrap_or("");
+    match first.char_indices().nth(11) {
+        Some((end, _)) => format!("{}…", &first[..end]),
+        None => first.to_owned(),
+    }
+}
+
 fn person(project: &Project, state: PersonState) -> PersonData {
     let name = |id| {
         project
@@ -229,12 +281,12 @@ fn person(project: &Project, state: PersonState) -> PersonData {
             .map(|t| t.name.as_str())
             .unwrap_or("a track")
     };
-    let mut status = if let Some(track) = state.recording {
-        format!("Recording on {}", name(track))
-    } else if state.is_playing {
-        "Playing".to_owned()
-    } else {
-        String::new()
+    let mut status = match (state.recording, state.is_playing, state.is_following) {
+        (Some(track), ..) => format!("Recording on {}", name(track)),
+        (_, true, true) => "Playing together".to_owned(),
+        (_, true, false) => "Playing alone".to_owned(),
+        (_, false, true) => "Play together is on".to_owned(),
+        (_, false, false) => String::new(),
     };
     if let Some(track) = state.selected_track
         && state.recording != Some(track)
@@ -252,6 +304,7 @@ fn person(project: &Project, state: PersonState) -> PersonData {
         you: state.is_me,
         status,
         online: state.is_online,
+        together: state.is_following,
     }
 }
 
@@ -334,6 +387,15 @@ mod tests {
     use crate::theme;
     use gpui::{Hsla, TestAppContext, px, rgb, size};
     use moss_model::{Agent, Editor, Person, PersonId, TrackKind};
+
+    #[test]
+    fn a_long_name_still_fits_into_the_button() {
+        assert_eq!(short("Xufei G."), "Xufei");
+        assert_eq!(short("妙音"), "妙音");
+        assert_eq!(short("Bartholomew"), "Bartholomew");
+        assert_eq!(short("Bartholomews"), "Bartholomew…");
+        assert_eq!(short(""), "");
+    }
 
     #[gpui::test]
     fn undo_one_edit_then_restore_a_saved_state(cx: &mut TestAppContext) {
@@ -528,6 +590,7 @@ mod tests {
             selected_track: Some(keys),
             recording: Some(vocals),
             is_playing: true,
+            is_following: false,
             playhead: Some(20.),
         };
         let (data, share) = presence(

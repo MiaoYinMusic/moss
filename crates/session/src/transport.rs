@@ -157,8 +157,7 @@ impl Session {
         }
         // Recording is for oneself: what others do with the transport must not
         // touch it.
-        let is_following = self.sharing.follow_state().is_following;
-        self.sharing.leave_room(&mut self.core);
+        self.sharing.leave_for_recording(&mut self.core);
         let start = self.core.transport.active_cycle().map(|(start, _)| start);
         let here = self.core.engine.playhead().max(0.0) as Ticks;
         let from = match self.core.transport.playing {
@@ -167,7 +166,7 @@ impl Session {
         };
         let result = self.recording.start(&mut self.core, from);
         if result.is_err() {
-            self.sharing.follow(&mut self.core, is_following);
+            self.sharing.come_back(&mut self.core);
         }
         result
     }
