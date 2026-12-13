@@ -14,6 +14,7 @@ mod musical_time;
 #[cfg(feature = "offscreen")]
 mod offscreen;
 mod peaks;
+pub mod piano_roll;
 mod plugin_panel;
 mod rack;
 mod ruler;
