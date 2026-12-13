@@ -1,0 +1,173 @@
+use std::time::Duration;
+
+use moss_model::{Bpm, EditError, Editor, TICKS_PER_QUARTER, TrackKind, UndoScope};
+
+use crate::support::{Rig, TempFolder, effect, instrument, peak};
+use crate::{Session, SessionError};
+
+const BAR: i64 = 4 * TICKS_PER_QUARTER;
+
+#[test]
+fn a_project_is_there_again_after_closing() {
+    let mut rig = Rig::new("Anna");
+    assert_eq!(rig.project().name(), "Song");
+    let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let track = track.unwrap();
+    rig.set_window_state(vec![1, 2, 3]).unwrap();
+    assert!(rig.tick().project.tracks.contains(&track));
+    assert!(rig.tick().is_empty(), "nothing has happened since");
+    let changes = rig.history().len();
+
+    rig.open();
+    assert_eq!(rig.project().track(track).unwrap().name, "Voice");
+    assert_eq!(rig.window_state(), [1, 2, 3]);
+    assert_eq!(rig.history().len(), changes);
+}
+
+#[test]
+fn a_new_name_is_told_to_the_others() {
+    let name = |rig: &Rig| {
+        let me = rig.project().person(rig.editor().me()).unwrap();
+        me.name.clone()
+    };
+    let mut rig = Rig::new("Anna");
+    rig.close();
+    rig.profile.set_me("Anna B.", None).unwrap();
+    rig.open();
+    assert_eq!(name(&rig), "Anna B.");
+    rig.set_me("Ben", Some(0xff_00_00)).unwrap();
+    assert_eq!(name(&rig), "Ben");
+    let changes = rig.history().len();
+    rig.set_me("Ben", Some(0xff_00_00)).unwrap();
+    assert_eq!(rig.history().len(), changes);
+}
+
+#[test]
+fn a_project_is_open_only_once() {
+    let rig = Rig::new("Anna");
+    let Err(error) = Session::open(&rig.song(), rig.setup()) else {
+        panic!("opened twice");
+    };
+    assert!(matches!(error, SessionError::Folder(_)), "{error}");
+    let Err(error) = Session::create(&rig.song(), rig.setup()) else {
+        panic!("created twice");
+    };
+    assert!(error.to_string().contains("exists already"), "{error}");
+}
+
+#[test]
+fn save_as_goes_on_with_the_copy() {
+    let mut rig = Rig::new("Anna");
+    let other = TempFolder::new("copy");
+    let path = other.path().join("Copy.moss");
+    rig.save_as(&path).unwrap();
+    assert_eq!(rig.path(), Some(path));
+    rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
+    rig.open();
+    assert_eq!(rig.project().bpm().get(), 120.0, "the old one is unchanged");
+}
+
+#[test]
+fn the_demo_becomes_a_project_with_its_files() {
+    let rig = Rig::without_project("Anna");
+    let editor = Editor::in_memory(rig.profile.me().clone());
+    let mut session = Session::with_editor(editor, rig.setup()).unwrap();
+    let file = session.core.store.put_bytes(b"sound", "wav").unwrap();
+    let temporary = session.core.store.path(&file).unwrap();
+    session.save_as(&rig.song()).unwrap();
+    assert!(!temporary.exists());
+    session.close().unwrap();
+    let (session, _) = Session::open(&rig.song(), rig.setup()).unwrap();
+    assert!(session.core.store.contains(&file));
+}
+
+#[test]
+fn an_edit_is_undone() {
+    let mut rig = Rig::new("Anna");
+    let slow = Bpm::new(60.0).unwrap();
+    rig.edit(|editor| editor.set_bpm(slow)).unwrap();
+    assert!(rig.tick().project.time);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert!(rig.tick().project.time);
+    assert_eq!(rig.project().bpm().get(), 120.0);
+    rig.redo(UndoScope::Edits).unwrap();
+    assert_eq!(rig.project().bpm().get(), 60.0);
+    let error = rig.redo(UndoScope::Edits).unwrap_err();
+    assert!(matches!(error, EditError::NothingToRedo));
+}
+
+#[test]
+fn the_transport_follows_logic() {
+    let mut rig = Rig::new("Anna");
+    rig.play();
+    rig.play_for(Duration::from_millis(500));
+    assert!(rig.transport().playing);
+    let (position, expected) = (rig.playhead(), TICKS_PER_QUARTER as f64);
+    assert!((position - expected).abs() < expected / 10.0, "{position}");
+
+    rig.stop();
+    rig.play_for(Duration::from_millis(100));
+    assert!(rig.playhead() >= position, "it stays where it is");
+    rig.stop();
+    rig.play_for(Duration::from_millis(100));
+    assert_eq!(rig.playhead(), 0.0, "and goes back the second time");
+
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.play_or_stop();
+    rig.play_for(Duration::from_millis(100));
+    assert!(rig.playhead() >= BAR as f64, "the cycle is where it begins");
+    rig.play_for(Duration::from_secs(2));
+    assert!(rig.playhead() < 2.0 * BAR as f64, "it repeats");
+    rig.play_or_stop();
+    rig.toggle_cycle();
+    assert_eq!(rig.transport().active_cycle(), None);
+    assert_eq!(rig.transport().cycle, Some((BAR, 2 * BAR)));
+    rig.set_cycle(Some((BAR, BAR)), true);
+    assert!(!rig.transport().cycle_is_on, "an empty range cannot repeat");
+}
+
+#[test]
+fn the_metronome_is_heard() {
+    let mut rig = Rig::new("Anna");
+    rig.play();
+    assert_eq!(peak(&rig.play_for(Duration::from_millis(200))), 0.0);
+    rig.set_metronome(true);
+    assert!(rig.tick().transport);
+    assert!(peak(&rig.play_for(Duration::from_secs(1))) > 0.01);
+}
+
+#[test]
+fn local_settings_of_a_track_go_with_it() {
+    let mut rig = Rig::new("Anna");
+    let mut add = |kind| rig.edit(|e| e.add_track(kind, "", None)).unwrap();
+    let (voice, keys) = (add(TrackKind::Audio), add(TrackKind::Instrument));
+    let changes = rig.history().len();
+    rig.arm_track(Some(voice));
+    rig.select_track(Some(voice));
+    rig.solo_tracks(&[voice], true);
+    assert!(rig.tick().tracks);
+    assert_eq!(rig.history().len(), changes, "they are not in the project");
+    let state = rig.track_state(voice);
+    assert!(state.armed && state.soloed && state.selected);
+    assert!(!state.silenced_by_solo && rig.track_state(keys).silenced_by_solo);
+
+    rig.edit(|editor| editor.delete_tracks(&[voice])).unwrap();
+    assert!(rig.tick().tracks);
+    assert_eq!(rig.selected_track(), None);
+    assert!(!rig.track_state(keys).silenced_by_solo);
+}
+
+#[test]
+fn plugins_are_edits_that_can_be_refused() {
+    let mut rig = Rig::new("Anna");
+    let (track, first) = rig.add_instrument("Keys");
+    let second = rig.insert_plugin(track, instrument(), None).unwrap();
+    assert_ne!(first, second);
+    assert_eq!(rig.project().slots(track).len(), 1);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.bypass_plugin(gain, true).unwrap();
+    assert!(rig.project().slot(gain).unwrap().bypassed);
+    rig.remove_plugin(gain).unwrap();
+    let error = rig.remove_plugin(gain).unwrap_err();
+    assert_eq!(error.to_string(), "This plug-in has been removed.");
+}
