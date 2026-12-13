@@ -1,0 +1,542 @@
+//! The Plug-ins tab and the shared, per-app library behind it.
+
+use std::io;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::{
+    App, Context, Div, Entity, Global, ScrollStrategy, SharedString, UniformListScrollHandle,
+    Window, div, prelude::*, px, relative, uniform_list,
+};
+use moss_host::{BundleState, PluginLibrary, ScanError, ScanProgress};
+
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::{theme, ui};
+
+struct Installed(Result<Entity<PluginLibrary>, String>);
+impl Global for Installed {}
+
+/// Observe this entity for scan results and changes made in Settings.
+pub fn library(cx: &App) -> Option<Entity<PluginLibrary>> {
+    cx.try_global::<Installed>()?.0.as_ref().ok().cloned()
+}
+
+// The existing browser accepts only paths at construction. Keep its initial
+// list in sync with Settings until it can observe the library directly.
+pub fn browser_paths(cx: &App) -> Vec<PathBuf> {
+    let Some(library) = library(cx) else {
+        return Vec::new();
+    };
+    library
+        .read(cx)
+        .bundles()
+        .iter()
+        .filter(|b| {
+            !matches!(
+                b.state(),
+                BundleState::SwitchedOff | BundleState::NeedsAttention { .. }
+            )
+        })
+        .map(|b| b.path.clone())
+        .collect()
+}
+
+pub fn install(args: &crate::args::Args, cx: &mut App) {
+    // Measurements and screenshots must never trigger licence windows.
+    if args.bench {
+        return;
+    }
+    #[cfg(feature = "capture")]
+    if args.capture.is_some() {
+        return;
+    }
+    let Some(home) = std::env::home_dir() else {
+        cx.set_global(Installed(Err(
+            "Check your home folder and reopen Moss.".into()
+        )));
+        return;
+    };
+    let file = home.join("Library/Application Support/Moss/plugins.cache");
+    match PluginLibrary::open(&file, moss_host::default_plugin_dirs()) {
+        Ok(library) => share(library, cx),
+        Err(e) => cx.set_global(Installed(Err(format!(
+            "Cannot open the plug-in library. Check permissions on {} and reopen Moss. {e}",
+            file.display()
+        )))),
+    }
+}
+
+pub(super) fn share(library: PluginLibrary, cx: &mut App) {
+    let library = cx.new(|_| library);
+    cx.set_global(Installed(Ok(library.clone())));
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            library.update(cx, |library, cx| {
+                if library.poll() {
+                    cx.notify();
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+struct Row {
+    path: PathBuf,
+    name: String,
+    maker: String,
+    kind: &'static str,
+    state: &'static str,
+    enabled: bool,
+    warning: bool,
+    can_retry: bool,
+    detail: String,
+}
+
+fn rows(library: &PluginLibrary, query: &str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let query = query.trim().to_lowercase();
+    for bundle in library.bundles() {
+        use BundleState::*;
+        let file = bundle
+            .path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let state = match bundle.state() {
+            Ready(_) => "Ready",
+            Waiting => "Waiting",
+            Scanning => "Scanning…",
+            SwitchedOff => "Off",
+            NeedsAttention { reason } => match reason {
+                ScanError::TimedOut => "⚠ Licence window?",
+                ScanError::Crashed(_) => "Crashed",
+                ScanError::WrongArchitecture => "Incompatible",
+                ScanError::Failed(_) => "Needs Attention",
+            },
+        };
+        let classes = bundle.classes();
+        for index in 0..classes.len().max(1) {
+            let class = classes.get(index);
+            let name = class.map_or(file.as_ref(), |p| &p.name);
+            let maker = class.map_or("—", |p| &p.vendor);
+            let kind = match class {
+                Some(p) if p.is_instrument() => "Instrument",
+                Some(_) => "Audio FX",
+                None => "—",
+            };
+            let text = format!("{name} {maker} {file} {kind} {state}").to_lowercase();
+            if !query.split_whitespace().all(|word| text.contains(word)) {
+                continue;
+            }
+            let detail = match bundle.state() {
+                NeedsAttention {
+                    reason: ScanError::TimedOut,
+                } => "Timed out. Check the licence and choose Scan Again.".into(),
+                NeedsAttention { reason } => reason.to_string(),
+                _ if classes.len() > 1 => format!(
+                    "{file}.vst3   ·   Switching affects all {} plug-ins in this bundle.",
+                    classes.len()
+                ),
+                _ => bundle.path.display().to_string(),
+            };
+            rows.push(Row {
+                path: bundle.path.clone(),
+                name: name.to_owned(),
+                maker: maker.to_owned(),
+                kind,
+                state,
+                detail,
+                enabled: bundle.state() != &SwitchedOff,
+                warning: matches!(bundle.state(), NeedsAttention { .. }),
+                can_retry: !matches!(bundle.state(), Scanning | SwitchedOff),
+            });
+        }
+    }
+    rows.sort_by_cached_key(|r| r.name.to_lowercase());
+    rows
+}
+
+pub struct PluginsTab {
+    search: Entity<TextField>,
+    rows: Vec<Row>,
+    selected: Option<PathBuf>,
+    scroll: UniformListScrollHandle,
+    error: Option<String>,
+}
+
+impl PluginsTab {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| TextField::new("Search Plug-ins", cx));
+        cx.subscribe(&search, |this, _, event, cx| {
+            if let TextFieldEvent::Changed = event {
+                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                this.refresh(cx);
+            }
+        })
+        .detach();
+        if let Some(library) = library(cx) {
+            cx.observe(&library, |this, _, cx| this.refresh(cx))
+                .detach();
+        }
+        let mut tab = Self {
+            search,
+            rows: vec![],
+            selected: None,
+            scroll: UniformListScrollHandle::default(),
+            error: None,
+        };
+        tab.refresh(cx);
+        tab
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(library) = library(cx) {
+            self.rows = rows(library.read(cx), self.search.read(cx).text());
+            if self.selected_row().is_none() {
+                self.selected = None;
+            }
+            cx.notify();
+        }
+    }
+
+    fn selected_row(&self) -> Option<&Row> {
+        self.rows
+            .iter()
+            .find(|row| Some(&row.path) == self.selected.as_ref())
+    }
+
+    fn change(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut PluginLibrary) -> io::Result<()>,
+    ) {
+        if let Some(library) = library(cx) {
+            self.error = library.update(cx, |library, cx| {
+                let result = edit(library);
+                cx.notify();
+                result
+                    .err()
+                    .map(|e| format!("Couldn’t update the plug-in library. {e}"))
+            });
+            cx.notify();
+        }
+    }
+
+    fn row(&self, i: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let row = &self.rows[i];
+        let selected = Some(&row.path) == self.selected.as_ref();
+        let path = row.path.clone();
+        let enabled = row.enabled;
+        let check = ui::checkbox(format!("use-{i}"), enabled)
+            .w(px(30.))
+            .flex_none()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.selected = Some(path.clone());
+                this.change(cx, |library| library.set_enabled(&path, !enabled));
+            }));
+        let mut tip = format!("{}   ·   {}\n{}", row.name, row.maker, row.detail);
+        if row.warning {
+            tip.push_str(&format!("\n{}", row.path.display()));
+        }
+        let path = row.path.clone();
+        line()
+            .id((SharedString::from(path.to_string_lossy().into_owned()), i))
+            .debug_selector(|| format!("plugin-{i}"))
+            .bg(if selected {
+                theme::track(0).title
+            } else if i.is_multiple_of(2) {
+                theme::lane()
+            } else {
+                theme::lane_alternate()
+            })
+            .when(!selected, |line| {
+                line.hover(|s| s.bg(theme::control_hover()))
+            })
+            .when(!enabled && !selected, |line| {
+                line.text_color(theme::text_dim())
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected = Some(path.clone());
+                cx.notify();
+            }))
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
+            .child(check)
+            .child(name_cell().child(row.name.clone()))
+            .child(maker_cell().child(row.maker.clone()))
+            .child(kind_cell().child(row.kind))
+            .child(
+                state_cell()
+                    .when(row.warning, |d| d.text_color(theme::cycle()))
+                    .child(row.state),
+            )
+    }
+
+    fn footer(&self, progress: ScanProgress, cx: &Context<Self>) -> Div {
+        let selected = self.selected_row();
+        let retry = match selected {
+            Some(row) if row.can_retry && !progress.other_copy => {
+                let path = row.path.clone();
+                ui::button("scan-again", "Scan Again").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.change(cx, |library| library.rescan(std::slice::from_ref(&path)));
+                    },
+                ))
+            }
+            _ => ui::placeholder("scan-again", "Scan Again"),
+        };
+        let label = "Scan New and Failed Plug-ins";
+        let all = if progress.scanning == 0 && !progress.other_copy {
+            ui::button("scan-failed", label).on_click(cx.listener(|this, _, _, cx| {
+                this.change(cx, PluginLibrary::scan_new_and_failed);
+            }))
+        } else {
+            ui::placeholder("scan-failed", label)
+        };
+        let detail = match selected {
+            Some(row) => &row.detail,
+            None if progress.total == 0 => {
+                "After installing a VST3 plug-in, scan for new plug-ins."
+            }
+            None if self.rows.is_empty() => "Try a different name or maker.",
+            None => "Select a plug-in to see its location or scan it again.",
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme::text_dim())
+                    .truncate()
+                    .child(detail.to_owned()),
+            )
+            .child(div().flex().justify_between().child(retry).child(all))
+    }
+}
+
+fn line() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .w_full()
+        .h(px(27.))
+        .px_2()
+        .gap_1()
+        .flex_none()
+}
+fn name_cell() -> Div {
+    div().flex_1().min_w_0().truncate()
+}
+fn maker_cell() -> Div {
+    div().w(relative(0.23)).flex_none().truncate()
+}
+fn kind_cell() -> Div {
+    div().w(px(80.)).flex_none().truncate()
+}
+fn state_cell() -> Div {
+    div().w(px(124.)).flex_none().truncate()
+}
+
+impl Render for PluginsTab {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(library) = library(cx) else {
+            let error = cx
+                .try_global::<Installed>()
+                .and_then(|installed| installed.0.as_ref().err());
+            return div().text_color(theme::cycle()).child(
+                error
+                    .cloned()
+                    .unwrap_or_else(|| "Plug-in library unavailable.".into()),
+            );
+        };
+        let library = library.read(cx);
+        let progress = library.progress();
+        let status = if progress.other_copy {
+            "Scanning in another copy of Moss…".into()
+        } else if progress.done < progress.total {
+            let action = if progress.paused {
+                "Paused"
+            } else {
+                "Scanning"
+            };
+            format!("{action}   {} of {} bundles", progress.done, progress.total)
+        } else {
+            match library.plugins().len() {
+                1 => "1 plug-in available".into(),
+                count => format!("{count} plug-ins available"),
+            }
+        };
+        let error = self.error.as_deref().or(library.error());
+        let list = uniform_list(
+            "library",
+            self.rows.len(),
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                range.map(|i| this.row(i, cx)).collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+        // At the default size show eleven complete rows, or ten with the warning.
+        let height =
+            (window.viewport_size().height - px(207.) - px(if progress.paused { 27. } else { 0. }))
+                .max(px(108.));
+        let table = div()
+            .rounded_md()
+            .border_1()
+            .border_color(theme::border())
+            .overflow_hidden()
+            .bg(theme::lane())
+            .child(
+                line()
+                    .bg(theme::control())
+                    .text_xs()
+                    .child(div().w(px(30.)).flex_none().child("Use"))
+                    .child(name_cell().child("Name"))
+                    .child(maker_cell().child("Maker"))
+                    .child(kind_cell().child("Kind"))
+                    .child(state_cell().child("State")),
+            )
+            .child(
+                div()
+                    .h(height)
+                    .when(!self.rows.is_empty(), |d| d.child(list))
+                    .when(self.rows.is_empty(), |d| {
+                        d.flex()
+                            .items_center()
+                            .justify_center()
+                            .debug_selector(|| "empty-plugins".into())
+                            .child(if progress.total == 0 {
+                                "No VST3 plug-ins installed."
+                            } else {
+                                "No matching plug-ins."
+                            })
+                    }),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(px(13.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().w(relative(0.49)).child(self.search.clone()))
+                    .child(div().text_xs().text_color(theme::text_dim()).child(status)),
+            )
+            .when(progress.paused, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_color(theme::cycle())
+                                .child("Some plug-ins are waiting for a licence window."),
+                        )
+                        .child(
+                            ui::button("continue-scan", "Continue").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.change(cx, PluginLibrary::resume);
+                                },
+                            )),
+                        ),
+                )
+            })
+            .child(table)
+            .child(self.footer(progress, cx))
+            .when_some(error, |d, e| {
+                d.child(div().text_color(theme::cycle()).child(e.to_owned()))
+            })
+    }
+}
+
+#[cfg(any(test, feature = "capture"))]
+pub mod preview {
+    use super::*;
+    use std::fs;
+    use std::path::Path;
+    use std::time::Instant;
+
+    pub fn fixture(dir: &Path, empty: bool) -> io::Result<PluginLibrary> {
+        if !empty {
+            for name in ["Analog Tape", "Bright Room", "Dusty Keys"] {
+                fs::create_dir_all(dir.join(format!("{name}.vst3")))?;
+            }
+            for (i, name) in [
+                "A Great Big Modular Synthesizer with an Extra Long Name",
+                "Air Chorus",
+                "Bass Amp",
+                "Concert Grand",
+                "Dual Delay",
+                "Electric Keys",
+                "Flanger",
+                "Gate",
+                "Hall",
+                "Limiter",
+                "Marimba",
+                "Organ",
+                "Strings",
+                "Vibes",
+            ]
+            .iter()
+            .enumerate()
+            {
+                let path = dir.join(format!("{name}.vst3/Contents/Resources"));
+                fs::create_dir_all(&path)?;
+                let (vendor, kind) = if i.is_multiple_of(3) {
+                    ("Quiet Instruments and Sound Design", "Instrument")
+                } else {
+                    ("Sundial", "Fx")
+                };
+                let json = format!(
+                    r#"{{Classes: [{{
+                    CID: '{:032x}', Category: 'Audio Module Class', Name: '{name}',
+                    Vendor: '{vendor}', Version: '1', 'Sub Categories': ['{kind}']
+                }}]}}"#,
+                    i + 1
+                );
+                fs::write(path.join("moduleinfo.json"), json)?;
+            }
+        }
+        let mut library =
+            PluginLibrary::open_with_scanner(dir.join("cache"), vec![dir.to_owned()], |_| {
+                Err(ScanError::TimedOut)
+            })?;
+        settle(&mut library)?;
+        if !empty {
+            library.set_enabled(&dir.join("Bass Amp.vst3"), false)?;
+        }
+        Ok(library)
+    }
+
+    pub fn settle(library: &mut PluginLibrary) -> io::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while library.progress().scanning != 0 {
+            if Instant::now() > deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            library.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "capture")]
+    pub fn install(empty: bool, cx: &mut App) -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("moss-library-picture-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let library = fixture(&dir, empty);
+        fs::remove_dir_all(&dir)?;
+        share(library?, cx);
+        Ok(())
+    }
+}
