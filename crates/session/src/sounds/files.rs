@@ -9,7 +9,7 @@ use moss_model::{FileHash, Project, TrackKind};
 
 use super::FileState;
 use super::task::Task;
-use crate::plan::Need;
+use crate::plan::{Need, Samples};
 use crate::state::{Core, file_hash, media_hash};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
@@ -24,6 +24,28 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// them back: 22 minutes in stereo.
 const MOST_UNUSED_BYTES: usize = 500_000_000;
 
+const REST: Duration = Duration::from_millis(300);
+const KEEP: Duration = Duration::from_secs(5);
+const STRETCHERS: usize = 2;
+
+// Use the same exact speed bits as Planner::needs. Cuts and repeats share
+// a single stretch of the whole file.
+type Key = (FileHash, u64);
+
+fn key(file: FileHash, speed: f64) -> Option<Key> {
+    (!(1.0 - 1e-9..=1.0 + 1e-9).contains(&speed)).then_some((file, speed.to_bits()))
+}
+
+enum Stretch {
+    Waiting(Instant),
+    Working {
+        task: Task<Arc<[f32]>>,
+        cancelled: bool,
+    },
+    Ready(Arc<[f32]>, Instant),
+    Failed,
+}
+
 #[derive(Default)]
 pub(super) struct Files {
     files: BTreeMap<FileHash, File>,
@@ -34,6 +56,7 @@ pub(super) struct Files {
     /// Looks for the missing ones.
     search: Option<Task<Vec<FileHash>>>,
     search_at: Option<Instant>,
+    stretches: BTreeMap<Key, Stretch>,
 }
 
 struct File {
@@ -59,9 +82,16 @@ impl Files {
         arrived: &[FileHash],
     ) -> Vec<FileHash> {
         let mut seen = BTreeSet::new();
-        let wanted: Vec<_> = (needs.map(|need| need.file))
-            .filter(|file| seen.insert(*file))
-            .collect();
+        let mut wanted = Vec::new();
+        let mut speeds = Vec::new();
+        for need in needs {
+            if seen.insert(need.file) {
+                wanted.push(need.file);
+            }
+            if let Some(key) = key(need.file, need.speed) {
+                speeds.push(key);
+            }
+        }
         if wanted != self.wanted {
             self.wanted = wanted;
             self.generation += 1;
@@ -69,8 +99,9 @@ impl Files {
         }
         self.look_for(arrived.iter().copied());
         self.search(&core.store);
-        let come = self.collect(core);
+        let mut come = self.collect(core);
         self.load(core);
+        self.stretch(core, &speeds, Instant::now(), &mut come);
         come
     }
 
@@ -221,14 +252,137 @@ impl Files {
         self.wanted.iter().filter(is_missing).copied()
     }
 
-    /// Whether loading would not change anything about this file.
-    pub fn is_settled(&self, hash: FileHash) -> bool {
-        let found = self.files.get(&hash);
-        found.is_some_and(|file| !matches!(file.content, Content::Loading(..)))
+    fn stretch(&mut self, core: &mut Core, speeds: &[Key], now: Instant, come: &mut Vec<FileHash>) {
+        let mut busy = self.collect_stretches(core, speeds, now, come);
+        for &(file, bits) in speeds {
+            let state = self
+                .stretches
+                .entry((file, bits))
+                .or_insert(Stretch::Waiting(now));
+            if let Stretch::Waiting(since) = state
+                && now.duration_since(*since) >= REST
+                && busy < STRETCHERS
+                && let Some(File {
+                    content: Content::Ready(sound),
+                    ..
+                }) = self.files.get(&file)
+            {
+                let input = sound.samples.clone();
+                let speed = f64::from_bits(bits);
+                let task = Task::start(move |signals| {
+                    moss_stretch::stretch(&input, speed, |p| signals.report(p)).ok_or_else(|| {
+                        SessionError::say(
+                            "Moss could not stretch this audio. Choose a tempo between \
+                            a quarter and four times the original tempo, or try again.",
+                        )
+                    })
+                });
+                *state = Stretch::Working {
+                    task,
+                    cancelled: false,
+                };
+                busy += 1;
+            }
+        }
     }
 
-    pub fn samples(&self, hash: FileHash) -> Option<Arc<[f32]>> {
-        Some(self.sound(hash)?.samples.clone())
+    fn collect_stretches(
+        &mut self,
+        core: &mut Core,
+        speeds: &[Key],
+        now: Instant,
+        come: &mut Vec<FileHash>,
+    ) -> usize {
+        let wanted: BTreeSet<_> = speeds.iter().copied().collect();
+        let mut busy = 0;
+        let mut unused = Vec::new();
+        self.stretches.retain(|key, state| {
+            let needed = wanted.contains(key);
+            match state {
+                Stretch::Working { task, cancelled } => {
+                    if !needed {
+                        task.cancel();
+                        *cancelled = true;
+                    }
+                    // A cancelled worker counts until it has actually stopped.
+                    let Some(result) = task.poll() else {
+                        busy += 1;
+                        return true;
+                    };
+                    if *cancelled {
+                        return false;
+                    }
+                    *state = match result {
+                        Ok(data) => {
+                            come.push(key.0);
+                            Stretch::Ready(data, now)
+                        }
+                        Err(error) => {
+                            let name = name_of(core.editor.project(), key.0);
+                            core.notice(format!("“{name}” plays at its original tempo. {error}"));
+                            Stretch::Failed
+                        }
+                    };
+                }
+                Stretch::Ready(_, last) if needed => *last = now,
+                Stretch::Ready(data, last) if now.duration_since(*last) < KEEP => {
+                    unused.push((*last, *key, size_of_val(&**data)));
+                }
+                _ => return needed,
+            }
+            true
+        });
+        unused.sort_unstable();
+        let mut bytes = 0;
+        for (_, key, size) in unused.into_iter().rev() {
+            bytes += size;
+            if bytes > MOST_UNUSED_BYTES {
+                self.stretches.remove(&key);
+            }
+        }
+
+        busy
+    }
+
+    /// A missing file is reported by the bounce. A loaded file must be
+    /// playing at the requested speed before it can go into the mix.
+    pub fn is_settled(&self, needs: &[Need]) -> Result<bool, SessionError> {
+        for need in needs {
+            match self.files.get(&need.file).map(|file| &file.content) {
+                None | Some(Content::Loading(..)) => return Ok(false),
+                Some(Content::Missing | Content::Damaged) => continue,
+                Some(Content::Ready(_)) => {}
+            }
+            let Some(key) = key(need.file, need.speed) else {
+                continue;
+            };
+            match self.stretches.get(&key) {
+                Some(Stretch::Failed) => {
+                    return Err(SessionError::say(
+                        "Moss could not stretch the audio. Restore the original tempo or turn off \
+                         Follow Tempo and try again.",
+                    ));
+                }
+                Some(Stretch::Ready(..)) => {}
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn samples(&self, hash: FileHash, speed: f64) -> Option<Samples> {
+        if let Some(key) = key(hash, speed)
+            && let Some(Stretch::Ready(data, _)) = self.stretches.get(&key)
+        {
+            return Some(Samples {
+                data: data.clone(),
+                speed,
+            });
+        }
+        Some(Samples {
+            data: self.sound(hash)?.samples.clone(),
+            speed: 1.0,
+        })
     }
 
     pub fn peaks(&self, hash: FileHash) -> Option<Arc<Peaks>> {
@@ -277,4 +431,66 @@ fn name_of(project: &Project, file: FileHash) -> String {
     };
     let clip = project.clips().find(plays);
     clip.map_or_else(|| "A region".to_owned(), |clip| clip.name.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support::Rig;
+
+    #[test]
+    fn dragging_the_tempo_does_not_queue_every_speed() {
+        let mut rig = Rig::new("Anna");
+        let mut files = Files::default();
+        let file = FileHash([1; 32]);
+        let sound = Sound {
+            samples: vec![0.1; 48000].into(),
+            sample_rate: SAMPLE_RATE,
+            peaks: Arc::default(),
+        };
+        let original = sound.samples.clone();
+        files.insert(file, sound);
+        let now = Instant::now();
+        let mut come = Vec::new();
+        let pair = |i: u32| key(file, 0.5 + f64::from(i) / 100.).unwrap();
+        assert!(key(file, 1. + 1e-9).is_none());
+        assert!(key(file, 1. - 1e-9).is_none());
+        assert!(key(file, 1. + 2e-9).is_some());
+        for i in 0..30 {
+            let at = now + Duration::from_millis(10 * i as u64);
+            files.stretch(&mut rig.core, &[pair(i)], at, &mut come);
+            assert_eq!(files.stretches.len(), 1);
+            assert!(matches!(files.stretches[&pair(i)], Stretch::Waiting(_)));
+        }
+        assert!(Arc::ptr_eq(
+            &files.samples(file, 0.79).unwrap().data,
+            &original
+        ));
+        let order = [pair(29), pair(7), pair(7), pair(1)];
+        let rest = now + REST;
+        files.stretch(&mut rig.core, &order, rest, &mut come);
+        files.stretch(&mut rig.core, &order, rest + REST, &mut come);
+        for i in [29, 7] {
+            assert!(matches!(files.stretches[&pair(i)], Stretch::Working { .. }));
+        }
+        assert!(matches!(files.stretches[&pair(1)], Stretch::Waiting(_)));
+        files.stretch(&mut rig.core, &[], rest + REST, &mut come);
+        assert!(come.is_empty());
+        assert!(files.stretches.values().all(|s| matches!(
+            s,
+            Stretch::Working {
+                cancelled: true,
+                ..
+            }
+        )));
+
+        let done = now + Duration::from_secs(1);
+        files
+            .stretches
+            .insert(pair(1), Stretch::Ready(original, done));
+        files.stretch(&mut rig.core, &[], done + REST, &mut come);
+        assert_eq!(files.samples(file, 0.51).unwrap().speed, 0.51);
+        files.stretch(&mut rig.core, &[], done + KEEP, &mut come);
+        assert_eq!(files.samples(file, 0.51).unwrap().speed, 1.);
+    }
 }
