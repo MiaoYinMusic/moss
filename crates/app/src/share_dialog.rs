@@ -15,19 +15,39 @@ pub enum ShareState {
     Connected,
     Offline {
         reason: String,
-        unsent: usize,
     },
     Refused {
         reason: String,
     },
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub struct ShareData {
     pub state: ShareState,
+    pub unsent: usize,
     pub invite: Option<String>,
     pub people: Vec<PersonData>,
     pub is_host: bool,
+}
+
+impl ShareData {
+    pub fn connection(&self) -> String {
+        let status = match &self.state {
+            ShareState::NotShared => return "Not shared".into(),
+            ShareState::Connecting => "Connecting…".to_owned(),
+            ShareState::Connected => "Connected".to_owned(),
+            ShareState::Offline { reason } => format!("Offline. {reason} Moss will try again."),
+            ShareState::Refused { reason } => {
+                format!("Connection refused. {reason} Ask the host for a new invite.")
+            }
+        };
+        match self.unsent {
+            0 if self.state == ShareState::Connected => format!("{status} · All changes sent"),
+            0 => status,
+            1 => format!("{status} · 1 change waiting to send"),
+            count => format!("{status} · {count} changes waiting to send"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +90,9 @@ impl ShareDialog {
     }
 
     pub fn set_data(&mut self, data: ShareData, cx: &mut Context<Self>) {
+        if self.data == data {
+            return;
+        }
         if self.data.invite != data.invite || data.state == ShareState::NotShared {
             self.copied = false;
             self.confirming = false;
@@ -89,19 +112,14 @@ impl ShareDialog {
     }
 
     fn shared(&self, cx: &Context<Self>) -> Div {
-        let (message, colour) = match &self.data.state {
-            ShareState::Connected => ("Connected".into(), theme::track(1).wave),
-            ShareState::Connecting => ("Connecting…".into(), theme::text()),
-            ShareState::Offline { reason, unsent } => (
-                format!("Offline. Changes are kept and sent later ({unsent} unsent). {reason}"),
-                theme::cycle(),
-            ),
-            ShareState::Refused { reason } => (
-                format!("Refused. {reason} Ask the host for a new invite."),
-                theme::playhead(),
-            ),
+        let colour = match self.data.state {
+            ShareState::Connected => theme::track(1).wave,
+            ShareState::Connecting => theme::text(),
+            ShareState::Offline { .. } => theme::cycle(),
+            ShareState::Refused { .. } => theme::playhead(),
             ShareState::NotShared => return div(),
         };
+        let message = self.data.connection();
         let people = &self.data.people;
         div()
             .flex()
@@ -262,6 +280,7 @@ mod tests {
                 dialog.set_data(
                     ShareData {
                         state: ShareState::Connected,
+                        unsent: 0,
                         is_host: host,
                         invite: Some(link.into()),
                         people: vec![],

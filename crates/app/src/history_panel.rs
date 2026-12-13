@@ -16,10 +16,14 @@ pub struct HistoryLine {
     pub label: String,
     pub time: SystemTime,
     pub undone: bool,
+    pub saved: bool,
+    pub conflict: bool,
+    pub can_undo: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryEvent {
+    Undo { id: [u8; 16] },
     GoBackTo { id: [u8; 16] },
 }
 
@@ -27,7 +31,7 @@ pub struct HistoryPanel {
     lines: Vec<HistoryLine>,
     current: Option<usize>,
     authors: Vec<usize>,
-    filter: Option<[u8; 16]>,
+    filter: Option<usize>,
     choosing: bool,
     visible: Vec<usize>,
     list: ListState,
@@ -50,34 +54,47 @@ impl Default for HistoryPanel {
 impl EventEmitter<HistoryEvent> for HistoryPanel {}
 
 impl HistoryPanel {
-    /// Times are the recorded change times. Preserve input order for ties.
-    pub fn set_data(&mut self, mut lines: Vec<HistoryLine>, cx: &mut Context<Self>) {
-        lines.sort_by_key(|line| std::cmp::Reverse(line.time));
-        self.current = lines.iter().position(|line| !line.undone);
-        let mut seen = HashSet::new();
-        self.authors = (0..lines.len())
-            .filter(|&i| seen.insert(lines[i].person.id))
-            .collect();
-        self.lines = lines;
-        self.apply_filter(self.filter.filter(|id| seen.contains(id)), cx);
+    pub fn lines(&self) -> &[HistoryLine] {
+        &self.lines
     }
 
-    fn apply_filter(&mut self, filter: Option<[u8; 16]>, cx: &mut Context<Self>) {
+    /// Most recent first, in server order. Clocks can disagree.
+    pub fn set_data(&mut self, lines: Vec<HistoryLine>, cx: &mut Context<Self>) {
+        self.current = lines.iter().position(|line| !line.undone);
+        // A person and an agent working for them have different labels
+        // but the same person id. Let the user filter them separately.
+        let mut seen = HashSet::new();
+        self.authors = (0..lines.len())
+            .filter(|&i| seen.insert((lines[i].person.id, lines[i].person.name.as_str())))
+            .collect();
+        let filter = self.filter.and_then(|old| {
+            let previous = &self.lines[old].person;
+            self.authors.iter().copied().find(|&i| {
+                let p = &lines[i].person;
+                p.id == previous.id && p.name == previous.name
+            })
+        });
+        self.lines = lines;
+        self.apply_filter(filter, cx);
+    }
+
+    fn apply_filter(&mut self, filter: Option<usize>, cx: &mut Context<Self>) {
         self.choosing = false;
         self.filter = filter;
         self.visible = (0..self.lines.len())
-            .filter(|&i| filter.is_none_or(|id| self.lines[i].person.id == id))
+            .filter(|&i| {
+                filter.is_none_or(|index| {
+                    let (a, b) = (&self.lines[index].person, &self.lines[i].person);
+                    a.id == b.id && a.name == b.name
+                })
+            })
             .collect();
         self.list.reset(self.visible.len());
         cx.notify();
     }
 
     fn filter_button(&self, cx: &Context<Self>) -> Div {
-        let author = self
-            .authors
-            .iter()
-            .map(|&i| &self.lines[i].person)
-            .find(|person| Some(person.id) == self.filter);
+        let author = self.filter.map(|i| &self.lines[i].person);
         let label = author.map_or("Everyone", |person| &person.name);
         div()
             .flex()
@@ -112,15 +129,14 @@ impl HistoryPanel {
     }
 
     fn filters(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let options =
-            std::iter::once(None).chain(self.authors.iter().map(|&i| Some(&self.lines[i].person)));
+        let options = std::iter::once(None).chain(self.authors.iter().copied().map(Some));
         div()
             .id("authors")
             .max_h(px(140.))
             .overflow_y_scroll()
             .bg(theme::lane())
-            .children(options.enumerate().map(|(index, person)| {
-                let id = person.map(|p| p.id);
+            .children(options.enumerate().map(|(index, id)| {
+                let person = id.map(|i| &self.lines[i].person);
                 div()
                     .id(("author", index))
                     .debug_selector(move || format!("author-{index}"))
@@ -189,15 +205,48 @@ impl HistoryPanel {
                     .when(line.undone, |row| row.child("Undone"))
                     .child(div().flex_none().text_color(theme::text_dim()).child(clock)),
             )
-            .child(div().truncate().child(line.label.clone()))
             .child(
-                author()
+                div()
+                    .flex()
+                    .gap_1()
+                    .items_center()
+                    .when(line.conflict, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme::cycle())
+                                .child("Conflict"),
+                        )
+                    })
+                    .when(line.saved, |row| {
+                        row.text_color(theme::track(1).wave)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .child(div().min_w_0().truncate().child(line.label.clone())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .h(px(24.))
+                    .text_xs()
                     .absolute()
                     .top_1()
                     .left_2()
                     .right_2()
                     .invisible()
                     .group_hover("edit", |s| s.visible())
+                    .when(line.can_undo, |row| {
+                        row.child(
+                            ui::button(format!("undo-{}", u128::from_be_bytes(id)), "Undo")
+                                .debug_selector(move || format!("undo-edit-{index}"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(HistoryEvent::Undo { id })
+                                })),
+                        )
+                    })
                     .child(
                         ui::toggle(
                             format!("go-back-{}", u128::from_be_bytes(id)),
@@ -272,7 +321,7 @@ impl Render for HistoryPanel {
 
 /// Darwin's localtime_r accounts for daylight saving at the time of the edit.
 /// The first nine fields of struct tm are ints, followed by the offset and zone.
-fn local_time(time: SystemTime) -> (String, String) {
+pub(crate) fn local_time(time: SystemTime) -> (String, String) {
     #[repr(C)]
     struct Tm {
         fields: [i32; 9],
@@ -319,38 +368,41 @@ mod tests {
             person: person((index % 2) as u8),
             label: format!("Moved {index} regions"),
             time: UNIX_EPOCH + Duration::from_secs(u64::from(index) * 86400),
-            undone: index == 9999,
+            undone: index == 99999,
+            saved: false,
+            conflict: false,
+            can_undo: index.is_multiple_of(2),
         }
     }
 
     #[gpui::test]
-    fn ten_thousand_edits_filter_and_restore_by_id(cx: &mut TestAppContext) {
+    fn hundred_thousand_edits_filter_and_restore_by_id(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, _| HistoryPanel::default());
         let mut events = cx.events(&view);
         view.update(cx, |panel, cx| {
-            panel.set_data((0..10000).map(line).collect(), cx)
+            panel.set_data((0..100000).rev().map(line).collect(), cx)
         });
         cx.simulate_resize(size(px(235.), px(500.)));
         assert!(cx.debug_bounds("current").is_some());
-        assert!(cx.debug_bounds("edit-9999").is_none());
+        assert!(cx.debug_bounds("edit-99999").is_none());
         let list = cx.read(|cx| view.read(cx).list.clone());
         list.scroll_to_end();
         view.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        assert!(cx.debug_bounds("edit-9999").is_some());
+        assert!(cx.debug_bounds("edit-99999").is_some());
         for selector in ["filter", "author-1"] {
             let p = cx.debug_bounds(selector).unwrap().center();
             cx.simulate_click(p, Default::default());
         }
         assert!(cx.debug_bounds("current").is_none());
-        assert_eq!(cx.read(|cx| view.read(cx).visible.len()), 5000);
+        assert_eq!(cx.read(|cx| view.read(cx).visible.len()), 50000);
         let row = cx.debug_bounds("edit-1").unwrap();
         cx.simulate_mouse_move(row.center(), None, Default::default());
         let p = cx.debug_bounds("restore-1").unwrap().center();
         cx.simulate_click(p, Default::default());
         assert_eq!(
             events.try_recv().unwrap(),
-            HistoryEvent::GoBackTo { id: line(9997).id }
+            HistoryEvent::GoBackTo { id: line(99997).id }
         );
         assert!(events.try_recv().is_err());
     }
