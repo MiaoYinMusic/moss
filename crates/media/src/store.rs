@@ -1,0 +1,193 @@
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use sha2::{Digest, Sha256};
+
+use crate::{MediaError, Pending};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct Hash(pub [u8; 32]);
+
+impl fmt::Display for Hash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
+impl FromStr for Hash {
+    type Err = MediaError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let invalid = MediaError::Invalid("Expected a SHA-256 hash of 64 hexadecimal digits.");
+        if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid);
+        }
+        let mut bytes = [0; 32];
+        for (i, byte) in bytes.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
+                .map_err(|_| MediaError::Invalid("Invalid hash."))?;
+        }
+        Ok(Self(bytes))
+    }
+}
+
+/// Immutable files shared by project replicas. Only a complete file is
+/// published. Interrupted writes are hidden and ignored on future opens.
+#[derive(Debug, Clone)]
+pub struct Store {
+    folder: PathBuf,
+}
+
+fn valid_extension(ext: &str) -> bool {
+    (1..=32).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+impl Store {
+    pub fn open(folder: impl AsRef<Path>) -> Result<Self, MediaError> {
+        fs::create_dir_all(&folder)?;
+        Ok(Self {
+            folder: std::path::absolute(folder)?,
+        })
+    }
+
+    fn entries(&self) -> io::Result<impl Iterator<Item = io::Result<(Hash, PathBuf)>>> {
+        Ok(fs::read_dir(&self.folder)?.filter_map(|entry| {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => return Some(Err(error)),
+            };
+            let name = entry.file_name();
+            let (hex, ext) = name.to_str()?.split_once('.')?;
+            if !valid_extension(ext) {
+                return None;
+            }
+            let hash = hex.parse().ok()?;
+            match entry.file_type() {
+                Ok(kind) if kind.is_file() => Some(Ok((hash, entry.path()))),
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            }
+        }))
+    }
+
+    fn find(&self, hash: &Hash) -> io::Result<Option<PathBuf>> {
+        for entry in self.entries()? {
+            let (key, path) = entry?;
+            if key == *hash {
+                return Ok(Some(path));
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn path(&self, hash: &Hash) -> Option<PathBuf> {
+        self.find(hash).ok().flatten()
+    }
+
+    pub fn contains(&self, hash: &Hash) -> bool {
+        self.path(hash).is_some()
+    }
+
+    /// Sorted in byte order. Re-scan so other processes' additions are visible.
+    pub fn list(&self) -> Result<Vec<Hash>, MediaError> {
+        let mut hashes = Vec::new();
+        for entry in self.entries()? {
+            hashes.push(entry?.0);
+        }
+        hashes.sort_unstable();
+        hashes.dedup();
+        Ok(hashes)
+    }
+
+    /// Returns false for a missing file or a digest mismatch.
+    pub fn verify(&self, hash: &Hash) -> Result<bool, MediaError> {
+        let Some(path) = self.find(hash)? else {
+            return Ok(false);
+        };
+        Ok(copy_hash(&mut File::open(path)?, io::sink())? == *hash)
+    }
+
+    pub fn put_bytes(&self, bytes: &[u8], extension: &str) -> Result<Hash, MediaError> {
+        if !valid_extension(extension) {
+            return Err(MediaError::Invalid(
+                "Use a file extension of 1–32 letters or digits without a dot.",
+            ));
+        }
+        let hash = Hash(Sha256::digest(bytes).into());
+        if self.find(&hash)?.is_none() {
+            let mut temp = Pending::new(&self.folder)?;
+            temp.file.write_all(bytes)?;
+            self.publish(temp, hash, extension)?;
+        }
+        Ok(hash)
+    }
+
+    pub fn put_file(&self, path: impl AsRef<Path>) -> Result<Hash, MediaError> {
+        use std::io::Seek;
+
+        let path = path.as_ref();
+        let mut source = File::open(path)?;
+        let meta = source.metadata()?;
+        if !meta.is_file() {
+            return Err(MediaError::Invalid(
+                "Choose a regular file to add to the project.",
+            ));
+        }
+        // Only pre-hash if a duplicate is possible. Otherwise read once.
+        for entry in self.entries()? {
+            if fs::metadata(entry?.1)?.len() == meta.len() {
+                let hash = copy_hash(&mut source, io::sink())?;
+                if self.find(&hash)?.is_some() {
+                    return Ok(hash);
+                }
+                source.rewind()?;
+                break;
+            }
+        }
+        let temp = Pending::new(&self.folder)?;
+        let hash = copy_hash(&mut source, &temp.file)?;
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .filter(|s| valid_extension(s))
+            .unwrap_or("bin");
+        self.publish(temp, hash, ext)?;
+        Ok(hash)
+    }
+
+    fn publish(&self, temp: Pending, hash: Hash, ext: &str) -> Result<(), MediaError> {
+        temp.file.sync_all()?;
+        // Serialize just the final lookup and rename. Identical bytes may
+        // arrive concurrently with different extensions. A crash releases
+        // the advisory lock when the kernel closes this descriptor.
+        let lock = File::open(&self.folder)?;
+        lock.lock()?;
+        if self.find(&hash)?.is_none() {
+            temp.publish(
+                &self
+                    .folder
+                    .join(format!("{hash}.{}", ext.to_ascii_lowercase())),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn copy_hash(source: &mut File, mut dest: impl Write) -> io::Result<Hash> {
+    let mut hash = Sha256::new();
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        let n = source.read(&mut buffer)?;
+        if n == 0 {
+            return Ok(Hash(hash.finalize().into()));
+        }
+        hash.update(&buffer[..n]);
+        dest.write_all(&buffer[..n])?;
+    }
+}
