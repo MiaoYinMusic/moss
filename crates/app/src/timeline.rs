@@ -12,16 +12,19 @@ use gpui::{
 use moss_model::{Clip, ClipId, Ticks, TrackId};
 
 use crate::bench::Bench;
-use crate::document::{Command, Document};
 use crate::frame_stats::{FrameStats, Summary};
 use crate::grid::Grid;
-use crate::peaks::PeakPyramid;
 use crate::rack::Rack;
+use crate::region_clipboard::Clipboard;
+use crate::regions::{Band, RegionDrag};
 use crate::ruler::{Cycle, CycleDrag, SignatureDrag};
 use crate::timeline_paint::TimelineElement;
+use crate::track_dialogs::Dialog;
+use crate::track_header::HeaderDrag;
 use crate::viewport::{Extent, Viewport, ZoomLevels};
+use crate::workspace::{Command, Selection, Workspace};
 
-pub const HEADER_WIDTH: f32 = 132.0;
+pub const HEADER_WIDTH: f32 = 212.0;
 /// The upper part of the ruler, for the cycle range.
 const CYCLE_HEIGHT: f32 = 16.0;
 /// The lower part, for the playhead.
@@ -40,15 +43,22 @@ const DRAG_THRESHOLD: f32 = 3.0;
 const SUMMARY_INTERVAL: Duration = Duration::from_millis(250);
 
 pub struct Timeline {
-    pub document: Entity<Document>,
+    pub document: Entity<Workspace>,
     pub rack: Rc<Rack>,
     pub viewport: Viewport,
     pub areas: Areas,
-    pub peaks: HashMap<ClipId, PeakPyramid>,
+    pub levels: HashMap<TrackId, f32>,
+    pub preview: Vec<Clip>,
+    pub clipboard: Clipboard,
+    pub before_drag: Selection,
+    pub focus: gpui::FocusHandle,
+    pub dialog: Option<Dialog>,
+    pub scissors: bool,
+    pub hover: Option<(ClipId, Point<Pixels>)>,
     pub gesture: Option<Gesture>,
     /// For what is under the pointer.
     pub cursor: Option<CursorStyle>,
-    pub selected: Option<ClipId>,
+
     /// The start of the selected time signature. Nothing else is selected then.
     pub selected_signature: Option<Ticks>,
     pub cycle: Cycle,
@@ -77,6 +87,8 @@ pub struct Timeline {
 pub struct EditSignature(pub Ticks);
 
 impl EventEmitter<EditSignature> for Timeline {}
+pub struct OpenPianoRoll(pub ClipId);
+impl EventEmitter<OpenPianoRoll> for Timeline {}
 
 /// Where the parts of the timeline were last laid out, in window coordinates.
 #[derive(Clone, Copy, Debug, Default)]
@@ -119,27 +131,17 @@ impl Areas {
 /// released, so one drag is one undo step and one operation for collaborators.
 #[derive(Clone, Copy, Debug)]
 pub enum Gesture {
-    Clip(ClipDrag),
+    Region(RegionDrag),
+    Band(Band),
+    Header(HeaderDrag),
     Cycle(CycleDrag),
     Signature(SignatureDrag),
     Playhead { at: Ticks },
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct ClipDrag {
-    pub clip: ClipId,
-    pressed: Point<Pixels>,
-    /// Whether the pointer ever left the threshold.
-    moving: bool,
-    /// Where inside the clip it was grabbed.
-    grab: f64,
-    pub track: TrackId,
-    pub start: Ticks,
-}
-
 impl Timeline {
     pub fn new(
-        document: Entity<Document>,
+        document: Entity<Workspace>,
         rack: Rc<Rack>,
         bench: Option<Bench>,
         cx: &mut Context<Self>,
@@ -159,10 +161,16 @@ impl Timeline {
             rack,
             viewport: Viewport::default(),
             areas: Areas::default(),
-            peaks: HashMap::new(),
+            levels: HashMap::new(),
+            preview: Vec::new(),
+            clipboard: Clipboard::default(),
+            before_drag: Selection::default(),
+            focus: cx.focus_handle(),
+            dialog: None,
+            scissors: false,
+            hover: None,
             gesture: None,
             cursor: None,
-            selected: None,
             selected_signature: None,
             cycle,
             grid: Grid::default(),
@@ -183,21 +191,22 @@ impl Timeline {
         this
     }
 
-    /// Builds waveform overviews for new clips and forgets deleted ones.
     fn sync_with_document(&mut self, cx: &Context<Self>) {
         let project = self.document.read(cx).project();
-        self.peaks.retain(|id, _| project.clip(*id).is_some());
-        for clip in project.clips() {
-            if let Some(recording) = project.recording(clip.source) {
-                // The demo project has no files, only these random numbers.
-                let seed = recording.file.0.first_chunk().copied().unwrap_or_default();
-                let seed = u64::from_le_bytes(seed);
-                self.peaks
-                    .entry(clip.id)
-                    .or_insert_with(|| PeakPyramid::synthetic(seed, clip.length));
-            }
+        self.levels.retain(|id, _| project.track(*id).is_some());
+        if matches!(self.dialog,Some(Dialog::Delete(id)) if project.track(id).is_none()) {
+            self.dialog = None;
         }
-        self.selected = self.selected.filter(|id| project.clip(*id).is_some());
+        if self
+            .gesture
+            .is_some_and(|g| matches!(g, Gesture::Region(d) if project.clip(d.id).is_none()))
+        {
+            self.gesture = None;
+            self.preview.clear();
+        }
+        if !self.document.read(cx).selection().regions.is_empty() {
+            self.selected_signature = None;
+        }
         self.selected_signature = self.selected_signature.filter(|selected| {
             let mut signatures = project.bars().signatures();
             signatures.any(|(start, _)| start == *selected)
@@ -210,7 +219,10 @@ impl Timeline {
     }
 
     pub fn selected_clip<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Clip> {
-        self.document.read(cx).project().clip(self.selected?)
+        self.document
+            .read(cx)
+            .selected_regions()
+            .min_by_key(|c| c.start)
     }
 
     // ---- playhead --------------------------------------------------------
@@ -221,7 +233,7 @@ impl Timeline {
         self.seek(tick, cx);
     }
 
-    fn seek(&mut self, tick: Ticks, cx: &mut Context<Self>) {
+    pub fn seek(&mut self, tick: Ticks, cx: &mut Context<Self>) {
         self.catch = true;
         self.rack.engine(|engine| engine.seek(tick));
         cx.notify();
@@ -267,9 +279,7 @@ impl Timeline {
     // ---- editing ---------------------------------------------------------
 
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(clip) = self.selected.take() {
-            self.perform(Command::RemoveClip(clip), cx);
-        }
+        self.edit_selection(cx, |e, ids| e.delete_clips(ids));
         // The signature at the start can only be replaced.
         if let Some(start) = self.selected_signature
             && start > 0
@@ -284,12 +294,15 @@ impl Timeline {
             .update(cx, |document, cx| document.perform(command, cx));
     }
 
-    fn extent(&self, cx: &Context<Self>) -> Extent {
+    pub fn extent(&self, cx: &Context<Self>) -> Extent {
         let project = self.document.read(cx).project();
         Extent {
             width: self.areas.lanes.size.width.into(),
             height: self.areas.lanes.size.height.into(),
-            end: project.end().max(self.reached),
+            end: project
+                .end()
+                .max(self.reached)
+                .max(self.document.read(cx).recording().map_or(0, |r| r.end)),
             tracks: project.track_count(),
         }
     }
@@ -421,13 +434,19 @@ impl Timeline {
         }
         let before = self.viewport;
         let project = self.document.read(cx).project();
-        let (time, rows) = self
-            .selected_clip(cx)
-            .and_then(|clip| {
-                let row = self.row_of(clip.track, cx)?;
-                Some((clip.start..clip.end(), row..row + 1))
-            })
-            .unwrap_or((0..project.end().max(1), 0..project.track_count()));
+        let (time, rows) = if let Some((start, end)) = self.selection_range(cx) {
+            let rows = self
+                .document
+                .read(cx)
+                .selected_regions()
+                .filter_map(|c| self.row_of(c.track, cx));
+            let (a, b) = rows.fold((project.track_count(), 0), |(a, b), i| {
+                (a.min(i), b.max(i + 1))
+            });
+            (start..end, a..b)
+        } else {
+            (0..project.end().max(1), 0..project.track_count())
+        };
         let extent = self.extent(cx);
         self.viewport.fit(time, rows, extent);
         self.fitted = Some((before, self.viewport));
@@ -440,10 +459,13 @@ impl Timeline {
         cx.notify();
     }
 
-    pub fn pressed(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+    pub fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left {
             return;
         }
+        self.focus.focus(window, cx);
+        self.hover = None;
+        self.document.update(cx, Workspace::dismiss_error);
         let position = event.position;
         let tick = self.tick_under(position);
         if self.areas.cycle.contains(&position) {
@@ -454,24 +476,28 @@ impl Timeline {
             self.seek(at, cx);
         } else if self.areas.globals.contains(&position) {
             self.press_signature(event, cx);
-        } else if let Some(clip) = self.clip_under(position, cx) {
-            self.gesture = Some(Gesture::Clip(ClipDrag {
-                clip: clip.id,
-                pressed: position,
-                moving: false,
-                grab: tick - clip.start as f64,
-                track: clip.track,
-                start: clip.start,
-            }));
-            self.selected = Some(clip.id);
-            self.selected_signature = None;
-        } else if self.areas.lanes.contains(&position) && event.modifiers.shift {
-            // Shift is what asks for this, not for a finer grid.
-            self.seek(self.snapped(tick, Modifiers::default(), cx), cx);
-        } else {
-            self.selected = None;
-            self.selected_signature = None;
+        } else if self.areas.headers.contains(&position) {
+            self.press_header(event, window, cx);
+        } else if self.areas.lanes.contains(&position) {
+            self.press_lane(event, window, cx);
+        } else if position.x < self.areas.lanes.left() {
+            self.press_tools(position, cx);
         }
+        cx.notify();
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.gesture.take(),
+            Some(Gesture::Region(_) | Gesture::Band(_))
+        ) {
+            let before = std::mem::take(&mut self.before_drag);
+            self.select(before.track, before.regions, cx);
+        }
+        self.dialog = None;
+        self.scissors = false;
+        self.preview.clear();
+        self.document.update(cx, Workspace::dismiss_error);
         cx.notify();
     }
 
@@ -482,14 +508,20 @@ impl Timeline {
         }
         let Some(gesture) = self.gesture else {
             let cursor = self.cursor_over(event.position, cx);
-            if cursor != self.cursor {
+            let hover = self
+                .clip_under(event.position, cx)
+                .map(|c| (c.id, event.position));
+            if cursor != self.cursor || hover.map(|h| h.0) != self.hover.map(|h| h.0) {
+                self.hover = hover;
                 self.cursor = cursor;
                 cx.notify();
             }
             return;
         };
         self.gesture = Some(match gesture {
-            Gesture::Clip(drag) => Gesture::Clip(self.move_clip(drag, event, cx)),
+            Gesture::Region(drag) => Gesture::Region(self.move_region(drag, event, cx)),
+            Gesture::Band(band) => Gesture::Band(self.move_band(band, event.position, cx)),
+            Gesture::Header(drag) => Gesture::Header(self.move_header(drag, event.position, cx)),
             Gesture::Cycle(drag) => Gesture::Cycle(self.move_cycle(drag, event, cx)),
             Gesture::Signature(drag) => Gesture::Signature(self.move_signature(drag, event, cx)),
             Gesture::Playhead { at } => {
@@ -509,52 +541,21 @@ impl Timeline {
         } else if self.areas.globals.contains(&position) {
             self.signature_cursor(position, cx)
         } else {
-            self.clip_under(position, cx).map(|_| CursorStyle::OpenHand)
+            self.region_cursor(position, cx)
         }
-    }
-
-    fn move_clip(
-        &self,
-        mut drag: ClipDrag,
-        event: &MouseMoveEvent,
-        cx: &Context<Self>,
-    ) -> ClipDrag {
-        drag.moving |= passed_threshold(drag.pressed, event.position);
-        if drag.moving {
-            let tick = self.tick_under(event.position) - drag.grab;
-            drag.start = self.snapped(tick, event.modifiers, cx);
-            if let Some(track) = self.compatible_track_under(event.position, drag.clip, cx) {
-                drag.track = track;
-            }
-        }
-        drag
     }
 
     pub fn released(&mut self, cx: &mut Context<Self>) {
         match self.gesture.take() {
-            Some(Gesture::Clip(drag)) => self.release_clip(drag, cx),
+            Some(Gesture::Region(drag)) => self.release_region(drag, cx),
+            Some(Gesture::Band(band)) => self.release_band(band, cx),
+            Some(Gesture::Header(drag)) => self.release_header(drag, cx),
             Some(Gesture::Cycle(drag)) => self.release_cycle(drag, cx),
             Some(Gesture::Signature(drag)) => self.release_signature(drag, cx),
             Some(Gesture::Playhead { .. }) => {}
             None => return,
         }
         cx.notify();
-    }
-
-    fn release_clip(&self, drag: ClipDrag, cx: &mut Context<Self>) {
-        let project = self.document.read(cx).project();
-        let moved = drag.moving
-            && project
-                .clip(drag.clip)
-                .is_some_and(|clip| (clip.track, clip.start) != (drag.track, drag.start));
-        if moved {
-            let command = Command::MoveClip {
-                clip: drag.clip,
-                track: drag.track,
-                start: drag.start,
-            };
-            self.perform(command, cx);
-        }
     }
 
     // ---- geometry --------------------------------------------------------
@@ -584,45 +585,9 @@ impl Timeline {
         self.snapped(self.tick_under(position), modifiers, cx)
     }
 
-    fn row_of(&self, track: TrackId, cx: &Context<Self>) -> Option<usize> {
+    pub fn row_of(&self, track: TrackId, cx: &Context<Self>) -> Option<usize> {
         let tracks = self.document.read(cx).project().tracks_in_order();
         tracks.iter().position(|t| t.id == track)
-    }
-
-    fn clip_under<'a>(&self, position: Point<Pixels>, cx: &'a Context<Self>) -> Option<&'a Clip> {
-        if !self.areas.lanes.contains(&position) {
-            return None;
-        }
-        let project = self.document.read(cx).project();
-        let index = self
-            .viewport
-            .track_at(self.lane_position(position).y.into())?;
-        let track = project.tracks_in_order().get(index)?.id;
-        let tick = self.tick_under(position);
-        // Later clips are painted on top, so they win.
-        project
-            .clips()
-            .filter(|c| c.track == track && c.start as f64 <= tick && tick < c.end() as f64)
-            .last()
-    }
-
-    /// The track under the pointer, if `clip` could live there.
-    fn compatible_track_under(
-        &self,
-        position: Point<Pixels>,
-        clip: ClipId,
-        cx: &Context<Self>,
-    ) -> Option<TrackId> {
-        let project = self.document.read(cx).project();
-        let index = self
-            .viewport
-            .track_at(self.lane_position(position).y.into())?;
-        let home = project.track(project.clip(clip)?.track)?;
-        project
-            .tracks_in_order()
-            .get(index)
-            .filter(|track| track.kind == home.kind)
-            .map(|track| track.id)
     }
 }
 
@@ -633,6 +598,11 @@ pub fn passed_threshold(pressed: Point<Pixels>, now: Point<Pixels>) -> bool {
 
 impl Render for Timeline {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        TimelineElement(cx.entity())
+        gpui::div()
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .child(TimelineElement(cx.entity()))
+            .children(self.overlay(cx))
     }
 }

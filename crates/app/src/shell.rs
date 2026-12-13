@@ -10,6 +10,7 @@ use gpui::{
 };
 use moss_engine::{Meters, OutputInfo};
 
+use crate::commands;
 use crate::commands::{
     DeleteSelection, Forward, GoToBeginning, GoToEndOfLastRegion, GoToPosition, PlayFromSelection,
     PlayOrStop, Redo, Rewind, SetLocators, SetRoundedLocators, ToggleBrowser, ToggleCatch,
@@ -17,14 +18,15 @@ use crate::commands::{
     ZoomVerticalIn, ZoomVerticalOut, plain_command,
 };
 use crate::control_bar::{Display, NumberDrag};
-use crate::document::{Command, Document};
 use crate::entry::{Entry, Subject};
 use crate::menus::Popup;
 use crate::plugin_panel::PluginPanel;
 use crate::rack::Rack;
 use crate::text_field::TextFieldEvent;
 use crate::timeline::{EditSignature, Timeline};
+use crate::workspace::{Command, ProjectChanged, Workspace};
 use crate::{plan, theme, ui};
+use moss_model::TrackKind;
 
 /// How often the engine and the plugin processes are looked after.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
@@ -33,9 +35,10 @@ const ZOOM_STEP: f64 = 1.25;
 
 pub struct Shell {
     pub focus: FocusHandle,
-    pub document: Entity<Document>,
+    pub document: Entity<Workspace>,
     pub rack: Rc<Rack>,
     pub timeline: Entity<Timeline>,
+    pub roll: Option<crate::region_editor::RegionEditor>,
     /// The browser. So far it only holds plugins.
     plugins: Entity<PluginPanel>,
     pub shows_browser: bool,
@@ -66,7 +69,7 @@ pub struct Status {
 
 impl Shell {
     pub fn new(
-        document: Entity<Document>,
+        document: Entity<Workspace>,
         rack: Rc<Rack>,
         timeline: Entity<Timeline>,
         plugins: Entity<PluginPanel>,
@@ -74,10 +77,11 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&document, |this, document, cx| {
+        cx.subscribe(&document, |this, document, _: &ProjectChanged, cx| {
             let project = document.read(cx).project();
             let plan = plan::of_project(project);
             this.rack.engine(|engine| engine.set_plan(plan));
+            this.refresh_roll(cx);
             cx.notify();
         })
         .detach();
@@ -113,8 +117,9 @@ impl Shell {
             }
         });
 
-        Self {
+        let this = Self {
             focus,
+            roll: None,
             document,
             rack,
             timeline,
@@ -130,7 +135,9 @@ impl Shell {
             entry: None,
             open_popup: None,
             _housekeeping: housekeeping,
-        }
+        };
+        this.bind_roll(window, cx);
+        this
     }
 
     #[cfg(test)]
@@ -232,7 +239,7 @@ impl Shell {
 
     fn play_from_selection(&mut self, cx: &mut Context<Self>) {
         let start = self.timeline.update(cx, |timeline, cx| {
-            let start = timeline.selected_clip(cx)?.start;
+            let start = timeline.selection_range(cx)?.0;
             timeline.go_to(start, cx);
             Some(start)
         });
@@ -280,9 +287,24 @@ impl Shell {
             self.close_popup(cx);
             return cx.stop_propagation();
         }
+        if event.keystroke.key == "escape" {
+            self.timeline.update(cx, Timeline::cancel);
+            return cx.stop_propagation();
+        }
+        if self.timeline.read(cx).dialog.is_some() {
+            return cx.stop_propagation();
+        }
         let Some(command) = plain_command(&event.keystroke) else {
             return;
         };
+        if self
+            .roll
+            .as_ref()
+            .is_some_and(|r| r.view.focus_handle(cx).is_focused(window))
+            && command.regions_only()
+        {
+            return;
+        }
         if !event.is_held {
             window.dispatch_action((command.action)(), cx);
         }
@@ -320,10 +342,25 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .child(self.render_tracks_bar(window, cx))
-            .child(div().flex_1().min_h_0().child(self.timeline.clone()));
+            .child(div().flex_1().min_h_0().child(self.timeline.clone()))
+            .when_some(self.roll.as_ref(), |tracks, editor| {
+                editor.view.update(cx, |roll, _| {
+                    roll.set_playhead(self.status.playhead, self.playing)
+                });
+                tracks.child(
+                    div()
+                        .debug_selector(|| "region-editor".into())
+                        .h(gpui::relative(0.45))
+                        .child(editor.view.clone()),
+                )
+            });
         let shell = cx.weak_entity();
         div()
-            .key_context("Daw")
+            .key_context(if self.timeline.read(cx).dialog.is_some() {
+                "Daw TextField"
+            } else {
+                "Daw"
+            })
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
             .on_action(|_: &crate::commands::Settings, _, cx| crate::settings_window::open(cx))
@@ -371,6 +408,85 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ToggleBrowser, window, cx| {
                 this.toggle_browser(window, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &commands::TogglePianoRoll, window, cx| {
+                    this.toggle_roll(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &commands::ToggleEditor, window, cx| {
+                this.toggle_roll(window, cx)
+            }))
+            .on_action(in_timeline::<commands::Cut>(cx, |t, cx| t.copy(true, cx)))
+            .on_action(in_timeline::<commands::Copy>(cx, |t, cx| t.copy(false, cx)))
+            .on_action(in_timeline::<commands::Paste>(cx, |t, cx| t.paste(cx)))
+            .on_action(in_timeline::<commands::SelectAll>(cx, |t, cx| {
+                t.select_all(cx)
+            }))
+            .on_action(in_timeline::<commands::Split>(cx, |t, cx| {
+                t.split(t.playhead(), cx)
+            }))
+            .on_action(in_timeline::<commands::Join>(cx, |t, cx| t.join(cx)))
+            .on_action(in_timeline::<commands::Repeat>(cx, |t, cx| t.repeat(cx)))
+            .on_action(in_timeline::<commands::MuteRegions>(cx, |t, cx| {
+                t.mute_regions(cx)
+            }))
+            .on_action(in_timeline::<commands::LoopRegions>(cx, |t, cx| {
+                t.loop_regions(cx)
+            }))
+            .on_action(in_timeline::<commands::Independent>(cx, |t, cx| {
+                t.edit_selection(cx, |e, ids| e.make_independent(ids))
+            }))
+            .on_action(in_timeline::<commands::MoveToPlayhead>(cx, |t, cx| {
+                t.move_to_playhead(cx)
+            }))
+            .on_action(in_timeline::<commands::NudgeLeft>(cx, |t, cx| {
+                t.nudge(-1, cx)
+            }))
+            .on_action(in_timeline::<commands::NudgeRight>(cx, |t, cx| {
+                t.nudge(1, cx)
+            }))
+            .on_action(in_timeline::<commands::PreviousRegion>(cx, |t, cx| {
+                t.neighbor(false, cx)
+            }))
+            .on_action(in_timeline::<commands::NextRegion>(cx, |t, cx| {
+                t.neighbor(true, cx)
+            }))
+            .on_action(in_timeline::<commands::NewTracks>(cx, |t, cx| {
+                t.new_tracks(cx)
+            }))
+            .on_action(in_timeline::<commands::NewInstrument>(cx, |t, cx| {
+                t.add_track(TrackKind::Instrument, cx)
+            }))
+            .on_action(in_timeline::<commands::NewAudio>(cx, |t, cx| {
+                t.add_track(TrackKind::Audio, cx)
+            }))
+            .on_action(in_timeline::<commands::DuplicateTrack>(cx, |t, cx| {
+                t.duplicate_track(cx)
+            }))
+            .on_action(in_timeline::<commands::DeleteTrack>(cx, |t, cx| {
+                t.ask_delete(cx)
+            }))
+            .on_action(in_timeline::<commands::PreviousTrack>(cx, |t, cx| {
+                t.step_track(-1, cx)
+            }))
+            .on_action(in_timeline::<commands::NextTrack>(cx, |t, cx| {
+                t.step_track(1, cx)
+            }))
+            .on_action(in_timeline::<commands::MuteTrack>(cx, |t, cx| {
+                t.mute_track(cx)
+            }))
+            .on_action(in_timeline::<commands::SoloTrack>(cx, |t, cx| {
+                t.solo_track(cx)
+            }))
+            .on_action(in_timeline::<commands::ArmTrack>(cx, |t, cx| {
+                t.arm_track(cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &commands::RenameRegions, window, cx| {
+                    this.timeline
+                        .update(cx, |t, cx| t.rename_regions(window, cx));
+                }),
+            )
             .on_action(in_timeline::<DeleteSelection>(
                 cx,
                 Timeline::delete_selected,

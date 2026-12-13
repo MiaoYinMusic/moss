@@ -15,7 +15,6 @@ use moss_model::{
 };
 
 use crate::commands::{ToggleBrowser, bind_keys};
-use crate::document::{Command, Document};
 use crate::entry::Subject;
 use crate::grid::Snap;
 use crate::menus::Popup;
@@ -24,9 +23,10 @@ use crate::plugin_panel::PluginPanel;
 use crate::rack::Rack;
 use crate::shell::Shell;
 use crate::timeline::Timeline;
+use crate::workspace::{Command, Workspace};
 
 struct Rig<'a> {
-    document: Entity<Document>,
+    document: Entity<Workspace>,
     timeline: Entity<Timeline>,
     shell: Entity<Shell>,
     cx: &'a mut VisualTestContext,
@@ -40,7 +40,7 @@ impl<'a> Rig<'a> {
             plan::of_project(editor.project()),
             plan::SAMPLE_RATE,
         )));
-        let document = cx.new(|_| Document::new(editor));
+        let document = cx.new(|_| Workspace::demo(editor));
         let timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), None, cx));
         let panel = cx.new(|cx| PluginPanel::new(rack.clone(), vec!["/Organ.vst3".into()], cx));
         let (shell, cx) = cx.add_window_view(|window, cx| {
@@ -61,6 +61,11 @@ impl<'a> Rig<'a> {
             shell,
             cx,
         }
+    }
+
+    fn selected(&self) -> Vec<ClipId> {
+        self.cx
+            .read(|cx| self.document.read(cx).selection().regions.clone())
     }
 
     fn clip(&mut self, id: ClipId) -> (TrackId, Ticks) {
@@ -388,7 +393,7 @@ fn command_arrows_zoom_and_keep_the_selected_clip_in_place(cx: &mut TestAppConte
 #[gpui::test]
 fn a_click_on_empty_space_only_deselects(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    let selected = |rig: &mut Rig| rig.cx.read(|cx| rig.timeline.read(cx).selected);
+    let selected = |rig: &mut Rig| rig.selected().first().copied();
     let clip = rig.at(100 * T, 1);
     rig.cx.simulate_click(clip, Modifiers::default());
     assert_eq!(selected(&mut rig), Some(DRUMS));
@@ -709,7 +714,7 @@ fn zoom_to_fit_frames_the_selection_then_restores_the_view_or_shows_everything(
     let mut rig = Rig::new(cx);
     let position = rig.at(100 * T, 1);
     rig.click(position);
-    assert_eq!(rig.timeline(|timeline| timeline.selected), Some(DRUMS));
+    assert_eq!(rig.selected().first().copied(), Some(DRUMS));
     rig.press("cmd-right", false);
     rig.scroll(position, point(px(-100.0), px(0.0)), Modifiers::default());
     let (before, lanes) = rig.timeline(|timeline| (timeline.viewport, timeline.areas.lanes));
@@ -727,7 +732,7 @@ fn zoom_to_fit_frames_the_selection_then_restores_the_view_or_shows_everything(
     assert_eq!(rig.timeline(|timeline| timeline.viewport), before);
 
     rig.click(point(position.x, lanes.bottom() - px(2.0)));
-    assert_eq!(rig.timeline(|timeline| timeline.selected), None);
+    assert_eq!(rig.selected().first().copied(), None);
     let (end, tracks) = rig.project(|project| (project.end() as f64, project.track_count()));
     rig.press("z", false);
     let fitted = rig.timeline(|timeline| timeline.viewport);
@@ -745,10 +750,7 @@ fn shift_space_starts_at_the_selected_clip(cx: &mut TestAppContext) {
     assert!(start > 0);
     let position = rig.at(start + 100 * T, 1);
     rig.click(position);
-    assert_eq!(
-        rig.timeline(|timeline| timeline.selected),
-        Some(later_drums)
-    );
+    assert_eq!(rig.selected().first().copied(), Some(later_drums));
     assert_eq!(rig.playhead(), 0.0);
     rig.press("shift-space", false);
     assert!(rig.is_playing());
@@ -1138,4 +1140,536 @@ fn dragging_the_lcd_beat_follows_a_new_signature_across_the_bar_line(cx: &mut Te
     assert_eq!(rig.playhead(), (3 * TICKS_PER_QUARTER) as f64);
     rig.drag(beat, beat + point(px(0.0), px(50.0)));
     assert_eq!(rig.playhead(), 0.0);
+}
+
+impl Rig<'_> {
+    fn header(&mut self, row: usize, x: f32, y: f32) -> Point<Pixels> {
+        self.timeline(|t| t.areas.headers.origin + point(px(x), px(t.viewport.y_of_track(row) + y)))
+    }
+
+    fn selected_track(&self) -> TrackId {
+        self.cx
+            .read(|cx| self.document.read(cx).selection().track.unwrap())
+    }
+
+    fn state(&self, id: TrackId) -> crate::workspace::TrackState {
+        self.cx.read(|cx| self.document.read(cx).track_state(id))
+    }
+
+    fn modified_drag(&mut self, from: Point<Pixels>, to: Point<Pixels>, m: Modifiers) {
+        self.cx.simulate_mouse_down(from, MouseButton::Left, m);
+        self.cx.simulate_mouse_move(to, MouseButton::Left, m);
+        self.cx.simulate_mouse_up(to, MouseButton::Left, m);
+    }
+}
+
+#[gpui::test]
+fn shift_click_group_drag_cancel_and_undo(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let a = r.at(BAR / 4, 1);
+    let b = r.at(BAR / 4, 2);
+    let other = ClipId::from_raw(0x1002);
+    r.click(a);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    r.cx.simulate_click(b, shift);
+    assert_eq!(r.selected(), [DRUMS, other]);
+    r.cx.simulate_click(a, shift);
+    assert_eq!(r.selected(), [other]);
+    r.cx.simulate_click(a, shift);
+    let to = r.at(BAR + BAR / 4, 2);
+    let before = [r.clip(DRUMS), r.clip(other)];
+    r.drag_moves(a, to, Modifiers::default());
+    assert_eq!(r.timeline(|t| t.preview.len()), 2);
+    assert_eq!([r.clip(DRUMS), r.clip(other)], before);
+    r.press("escape", false);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!([r.clip(DRUMS), r.clip(other)], before);
+    r.drag(a, to);
+    assert_eq!(r.clip(DRUMS), (before[1].0, BAR));
+    assert_eq!(r.clip(other), (TrackId::from_raw(4), BAR));
+    r.press("cmd-z", false);
+    assert_eq!([r.clip(DRUMS), r.clip(other)], before);
+}
+
+#[gpui::test]
+fn band_header_and_keyboard_selection(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let from = r.at(BAR / 4, 1);
+    let bottom = r.timeline(|t| t.areas.lanes.bottom()) - px(2.);
+    r.drag(point(from.x + px(15.), bottom), from);
+    assert_eq!(r.selected().len(), 7);
+    let head = r.header(1, 65., 28.);
+    r.click(head);
+    assert_eq!(r.selected().len(), 5);
+    r.press("cmd-a", false);
+    assert_eq!(r.selected().len(), 40);
+    r.click(from);
+    r.press("right", false);
+    assert_eq!(r.selected(), [ClipId::from_raw(0x1009)]);
+    r.press("left", false);
+    assert_eq!(r.selected(), [DRUMS]);
+    r.press("alt-right", false);
+    assert_eq!(r.clip(DRUMS).1, BAR / 4);
+    r.press("alt-left", false);
+    assert_eq!(r.clip(DRUMS).1, 0);
+    r.press(".", false);
+    r.press(";", false);
+    assert_eq!(r.clip(DRUMS).1, BAR);
+}
+
+#[gpui::test]
+fn option_copies_and_option_shift_links_the_source(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let from = r.at(BAR / 4, 0);
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    for shift in [false, true] {
+        let end = r.at(3 * BAR + BAR / 4, 0);
+        r.modified_drag(
+            from,
+            end,
+            Modifiers {
+                alt: true,
+                shift,
+                ..Default::default()
+            },
+        );
+        let id = r.selected()[0];
+        assert_ne!(id, MIDI);
+        assert_eq!(r.clip(id).1, 3 * BAR);
+        assert_eq!(r.project(|p| p.clip(id).unwrap().source == source), shift);
+        if shift {
+            r.press("ctrl-a", false);
+            assert_ne!(r.project(|p| p.clip(id).unwrap().source), source);
+        }
+    }
+}
+
+#[gpui::test]
+fn corners_and_audio_fades_commit_on_release(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let edge = |r: &mut Rig, tick, y| r.at(tick, 0) + point(px(0.), px(y));
+    let left = edge(&mut r, 32 * T, 36.);
+    let to = edge(&mut r, BAR + 32 * T, 36.);
+    r.drag(left, to);
+    assert_eq!(r.clip(MIDI).1, BAR);
+    let end = r.project(|p| p.clip(MIDI).unwrap().end());
+    let right = edge(&mut r, end - 32 * T, 36.);
+    let to = edge(&mut r, 2 * BAR - 32 * T, 36.);
+    r.drag(right, to);
+    assert_eq!(r.project(|p| p.clip(MIDI).unwrap().end()), 2 * BAR);
+    let corner = edge(&mut r, 2 * BAR - 32 * T, -30.);
+    let to = edge(&mut r, 3 * BAR, -30.);
+    r.drag(corner, to);
+    assert_eq!(r.project(|p| p.clip(MIDI).unwrap().repeats_until), 3 * BAR);
+    r.press("ctrl-l", false);
+    assert_eq!(
+        r.project(|p| p.clip(MIDI).unwrap().looped),
+        moss_model::Loop::Off
+    );
+    r.press("ctrl-l", false);
+    assert_eq!(
+        r.project(|p| p.clip(MIDI).unwrap().looped),
+        moss_model::Loop::UntilNext
+    );
+    let from = r.at(64 * T, 1);
+    let to = r.at(BAR / 4, 1);
+    r.modified_drag(
+        from,
+        to,
+        Modifiers {
+            control: true,
+            shift: true,
+            ..Default::default()
+        },
+    );
+    assert!((r.project(|p| p.clip(DRUMS).unwrap().fade_in_ms) - 500.).abs() < 1e-6);
+}
+
+#[gpui::test]
+fn split_join_repeat_mute_and_rename(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let a = r.at(BAR / 4, 0);
+    r.click(a);
+    r.cx.simulate_keystrokes(". cmd-t");
+    assert_eq!(r.selected().len(), 2);
+    r.press("cmd-j", false);
+    assert_eq!(r.selected().len(), 1);
+    let joined = r.selected()[0];
+    let end = r.project(|p| p.clip(joined).unwrap().end());
+    r.press("cmd-r", false);
+    let repeated = r.selected()[0];
+    assert_eq!(r.clip(repeated).1, end);
+    r.press("ctrl-m", false);
+    assert!(r.project(|p| p.clip(repeated).unwrap().muted));
+    r.press("alt-shift-r", false);
+    r.enter_text("Verse");
+    assert_eq!(
+        r.project(|p| p.clip(repeated).unwrap().name.clone()),
+        "Verse"
+    );
+}
+
+#[gpui::test]
+fn cut_paste_survives_deletion_and_preserves_the_notes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let a = r.at(BAR / 4, 0);
+    r.click(a);
+    let original = r.project(|p| p.notes(p.clip(MIDI).unwrap().source));
+    r.press("cmd-x", false);
+    assert!(r.project(|p| p.clip(MIDI).is_none()));
+    r.press("alt-cmd-s", false);
+    let track = r.selected_track();
+    r.press(".", false);
+    r.press("cmd-v", false);
+    let pasted = r.selected()[0];
+    assert_eq!(r.clip(pasted), (track, BAR));
+    let notes = r.project(|p| p.notes(p.clip(pasted).unwrap().source));
+    assert_eq!(notes.len(), original.len());
+    assert_eq!(notes[1].start, original[1].start);
+    r.press("cmd-z", false);
+    assert!(r.project(|p| p.clip(pasted).is_none()));
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    assert!(r.project(|p| p.clip(MIDI).is_some()));
+}
+
+#[gpui::test]
+fn tracks_are_inserted_below_the_selection_and_delete_asks_only_for_content(
+    cx: &mut TestAppContext,
+) {
+    let mut r = Rig::new(cx);
+    r.press("alt-cmd-n", false);
+    r.click_widget("new-instrument");
+    let instrument = r.selected_track();
+    assert_eq!(r.project(|p| p.tracks_in_order()[1].id), instrument);
+    let blank = r.at(2 * BAR, 1);
+    r.double_click(blank);
+    let clip = r.selected()[0];
+    assert_eq!(r.clip(clip), (instrument, 2 * BAR));
+    assert_eq!(r.project(|p| p.clip(clip).unwrap().length), BAR);
+    r.press("cmd-d", false);
+    let duplicate = r.selected_track();
+    assert_ne!(duplicate, instrument);
+    assert_eq!(r.project(|p| p.clips_on(duplicate).count()), 0);
+    r.press("cmd-backspace", false);
+    assert!(r.project(|p| p.track(duplicate).is_none()));
+    r.press("up", false);
+    assert_eq!(r.selected_track(), instrument);
+    r.press("cmd-backspace", false);
+    r.click_widget("cancel-track");
+    assert!(r.project(|p| p.clip(clip).is_some()));
+    r.press("cmd-backspace", false);
+    r.click_widget("confirm-delete");
+    assert!(r.project(|p| p.clip(clip).is_none()));
+    r.press("cmd-z", false);
+    assert!(r.project(|p| p.clip(clip).is_some()));
+}
+
+#[gpui::test]
+fn mute_solo_arm_and_header_drags(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (a, b) = (TrackId::from_raw(2), TrackId::from_raw(3));
+    let button = r.header(1, 46., 52.);
+    r.click(button);
+    assert!(r.project(|p| p.track(a).unwrap().muted));
+    assert_eq!(r.selected_track(), TrackId::from_raw(1));
+    r.press("down", false);
+    r.press("m", false);
+    assert!(!r.project(|p| p.track(a).unwrap().muted));
+    r.press("s", false);
+    r.press("ctrl-r", false);
+    assert!(r.state(a).armed && r.state(a).soloed && r.state(b).silenced);
+    let solo = r.header(1, 68., 52.);
+    r.cx.simulate_click(
+        solo,
+        Modifiers {
+            alt: true,
+            ..Default::default()
+        },
+    );
+    assert!(!r.state(b).silenced);
+    let arm = r.header(2, 90., 52.);
+    r.click(arm);
+    assert!(!r.state(a).armed && r.state(b).armed);
+    let from = r.header(1, 160., 52.);
+    let to = r.header(1, 125., 52.);
+    r.drag_moves(from, to, Modifiers::default());
+    assert_eq!(r.project(|p| p.track(a).unwrap().volume_db), 0.);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert!(r.project(|p| p.track(a).unwrap().volume_db) < -20.);
+    let pan = r.header(1, 194., 52.);
+    r.drag(pan, pan + point(px(32.), px(0.)));
+    assert_eq!(r.project(|p| p.track(a).unwrap().pan), 0.5);
+    let name = r.header(1, 60., 29.);
+    r.double_click(name);
+    r.enter_text("Kit");
+    assert_eq!(r.project(|p| p.track(a).unwrap().name.clone()), "Kit");
+    let to = r.header(2, 60., 69.);
+    r.drag(name, to);
+    assert_eq!(r.project(|p| p.tracks_in_order()[2].id), a);
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.tracks_in_order()[1].id), a);
+}
+
+#[gpui::test]
+fn text_clipboard_actions_do_not_change_the_region_clipboard(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let pos = r.at(BAR / 4, 0);
+    r.click(pos);
+    r.press("cmd-c", false);
+    r.click_widget("text-field");
+    r.cx.simulate_input("piano");
+    r.cx.simulate_keystrokes("cmd-a cmd-x cmd-v");
+    assert_eq!(r.search_query(), "piano");
+    assert_eq!(r.selected(), [MIDI]);
+    r.click(pos);
+    r.press(".", false);
+    r.press("cmd-v", false);
+    let pasted = r.selected()[0];
+    assert_ne!(pasted, MIDI);
+    assert_eq!(r.clip(pasted).1, BAR);
+    assert_eq!(r.project(|p| p.clips().len()), 41);
+}
+
+#[gpui::test]
+fn wrong_kind_paste_shows_the_model_error_and_leaves_the_project_alone(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let pos = r.at(BAR / 4, 0);
+    r.click(pos);
+    r.cx.simulate_keystrokes("cmd-c down cmd-v");
+    assert_eq!(r.project(|p| p.clips().len()), 40);
+    assert!(r.cx.debug_bounds("edit-error").is_some());
+    r.click_widget("dismiss-error");
+    assert!(r.cx.debug_bounds("edit-error").is_none());
+}
+
+#[gpui::test]
+fn a_double_click_opens_notes_or_edits_the_region_name(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    let opened = std::rc::Rc::new(std::cell::Cell::new(None));
+    let result = opened.clone();
+    r.shell.update(r.cx, |_, cx| {
+        cx.subscribe(
+            &r.timeline,
+            move |_, _, event: &crate::timeline::OpenPianoRoll, _| result.set(Some(event.0)),
+        )
+        .detach();
+    });
+    r.double_click(body);
+    assert_eq!(opened.get(), Some(MIDI));
+    let title = body - point(px(0.), px(30.));
+    r.double_click(title);
+    r.enter_text("Keys");
+    assert_eq!(r.project(|p| p.clip(MIDI).unwrap().name.clone()), "Keys");
+}
+
+#[gpui::test]
+fn an_instrument_owner_locks_notes_but_the_region_can_still_move(cx: &mut TestAppContext) {
+    use moss_model::{Device, Person, PersonId, Plugin};
+    let mut r = Rig::new(cx);
+    r.press("alt-cmd-s", false);
+    let track = r.selected_track();
+    let pos = r.at(0, 1) + point(px(1.), px(0.));
+    r.double_click(pos);
+    let id = r.selected()[0];
+    let owner = Person {
+        id: PersonId::from_raw(333),
+        name: "Kim".into(),
+        colour: None,
+    };
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.introduce(&owner)?;
+            let slot = e.add_slot(
+                track,
+                Device::Vst3(Plugin {
+                    class_id: [1; 16],
+                    name: "Test Piano".into(),
+                    version: "1".into(),
+                    vendor: "Moss".into(),
+                    is_instrument: true,
+                }),
+                None,
+                None,
+            )?;
+            e.hand_over_slot(slot, owner.id)
+        })
+        .unwrap();
+        assert_eq!(
+            w.notes_locked_by(w.project().clip(id).unwrap().source),
+            Some(owner.id)
+        );
+    });
+    let to = r.at(BAR, 1);
+    r.drag(pos, to);
+    assert_eq!(r.clip(id).1, BAR);
+    let blank = r.at(3 * BAR, 1);
+    r.double_click(blank);
+    assert_eq!(r.project(|p| p.clips_on(track).count()), 1);
+    assert!(r.cx.read(|cx| r.document.read(cx).error().unwrap().contains("Kim")));
+    assert!(r.cx.debug_bounds("edit-error").is_some());
+}
+
+#[gpui::test]
+fn piano_roll_edits_notes_without_deleting_the_region(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    assert!(r.cx.debug_bounds("region-editor").is_some());
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let count = r.project(|p| p.notes(source).len());
+    r.cx.simulate_keystrokes("cmd-a backspace");
+    assert!(r.project(|p| p.clip(MIDI).is_some()));
+    assert_eq!(r.project(|p| p.notes(source).len()), 0);
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.notes(source).len()), count);
+    r.press("p", false);
+    assert!(r.cx.debug_bounds("region-editor").is_none());
+    r.press("backspace", false);
+    assert!(r.project(|p| p.clip(MIDI).is_none()));
+}
+
+#[gpui::test]
+fn scissors_split_at_the_pointer_without_seeking(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let tool = r.timeline(|t| {
+        point(
+            t.areas.headers.left() + px(166.),
+            t.areas.cycle.top() + px(20.),
+        )
+    });
+    r.click(tool);
+    let at = r.at(BAR, 0);
+    r.click(at);
+    assert_eq!(r.project(|p| p.clip(MIDI).unwrap().end()), BAR);
+    assert_eq!(r.playhead(), 0.);
+    r.press("escape", false);
+    assert!(!r.timeline(|t| t.scissors));
+}
+
+#[gpui::test]
+fn empty_project_offers_both_kinds_and_keeps_the_choice_until_created(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let ids: Vec<_> = r.project(|p| p.tracks_in_order().iter().map(|t| t.id).collect());
+    r.document
+        .update(r.cx, |w, cx| w.edit(cx, |e| e.delete_tracks(&ids)))
+        .unwrap();
+    assert!(r.cx.debug_bounds("new-instrument").is_some());
+    r.click_widget("new-audio");
+    assert_eq!(
+        r.project(|p| p.tracks_in_order()[0].kind),
+        moss_model::TrackKind::Audio
+    );
+    assert!(r.cx.debug_bounds("new-instrument").is_none());
+    let empty = r.at(BAR, 0);
+    r.double_click(empty);
+    assert_eq!(r.project(|p| p.clips().len()), 0);
+    r.press("cmd-backspace", false);
+    r.click_widget("new-instrument");
+    assert_eq!(
+        r.project(|p| p.tracks_in_order()[0].kind),
+        moss_model::TrackKind::Instrument
+    );
+}
+
+#[gpui::test]
+fn confirmation_blocks_region_commands_and_escape_cancels_it(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let pos = r.at(BAR / 4, 0);
+    r.click(pos);
+    r.cx.simulate_keystrokes("cmd-backspace backspace cmd-x escape");
+    assert!(r.project(|p| p.clip(MIDI).is_some()));
+    assert!(r.cx.debug_bounds("confirm-delete").is_none());
+    assert_eq!(r.selected(), [MIDI]);
+}
+
+#[gpui::test]
+fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        let end = w.project().end();
+        let track = w.project().clip(DRUMS).unwrap().track;
+        let file = w
+            .project()
+            .recording(w.project().clip(DRUMS).unwrap().source)
+            .unwrap()
+            .file;
+        let peaks = w.peaks(file).unwrap();
+        w.set_recording(
+            Some(crate::workspace::RecordingPreview {
+                track,
+                start: 0,
+                end: end + BAR,
+                notes: vec![],
+                peaks: Some(peaks),
+            }),
+            cx,
+        );
+        assert_eq!(w.project().end(), end);
+    });
+    r.timeline.update(r.cx, |t, cx| {
+        assert_eq!(t.extent(cx).end, t.document.read(cx).project().end() + BAR);
+    });
+    r.document.update(r.cx, |w, cx| w.set_recording(None, cx));
+    assert!(r.cx.read(|cx| r.document.read(cx).recording().is_none()));
+}
+
+#[gpui::test]
+fn a_missing_recording_gets_its_waveform_when_the_file_arrives(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let file = moss_model::FileHash([42; 32]);
+    r.document.update(r.cx, |w, cx| {
+        let id = w
+            .edit(cx, |e| {
+                e.add_recording(
+                    track,
+                    moss_model::NewRecording {
+                        file,
+                        frames: 48000,
+                        beat_zero: 0,
+                        bpm: None,
+                        follow_tempo: false,
+                    },
+                    0,
+                    0,
+                    "Lead",
+                )
+            })
+            .unwrap();
+        assert!(
+            w.sound_status(w.project().clip(id).unwrap())
+                .contains("Waiting for sound")
+        );
+        let peaks = std::sync::Arc::new(crate::peaks::synthetic(file, BAR));
+        w.set_peaks(file, peaks.clone(), cx);
+        assert!(std::sync::Arc::ptr_eq(&peaks, &w.peaks(file).unwrap()));
+        assert!(w.sound_status(w.project().clip(id).unwrap()).is_empty());
+    });
+}
+
+#[gpui::test]
+fn cut_audio_keeps_the_file_window_and_fades_when_pasted(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document
+        .update(r.cx, |w, cx| {
+            w.edit(cx, |e| {
+                e.trim_left(&[(DRUMS, BAR / 4)])?;
+                e.trim_right(&[(DRUMS, BAR)])?;
+                e.set_clip_fades(&[DRUMS], 25., 50.)
+            })
+        })
+        .unwrap();
+    let pos = r.at(BAR / 2, 1);
+    r.click(pos);
+    r.cx.simulate_keystrokes("cmd-x alt-cmd-a cmd-v");
+    let id = r.selected()[0];
+    let c = r.project(|p| p.clip(id).unwrap().clone());
+    assert_eq!((c.start, c.source_start, c.source_end), (0, BAR / 4, BAR));
+    assert_eq!((c.fade_in_ms, c.fade_out_ms), (25., 50.));
+    assert_eq!(r.selected_track(), c.track);
 }

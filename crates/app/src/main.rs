@@ -6,9 +6,15 @@ mod catalog;
 pub mod channel_strip;
 mod commands;
 mod control_bar;
-mod document;
 #[cfg(feature = "drive")]
 mod drive;
+pub mod workspace;
+// The LCD, settings preview and offscreen runner still use the old import.
+mod document {
+    pub use crate::workspace::Command;
+    #[cfg(any(test, feature = "offscreen"))]
+    pub use crate::workspace::Workspace as Document;
+}
 mod entry;
 mod frame_stats;
 mod grid;
@@ -28,6 +34,9 @@ pub mod plugin_menu;
 mod plugin_panel;
 mod plugins_tab;
 mod rack;
+mod region_clipboard;
+mod region_editor;
+mod regions;
 mod ruler;
 mod settings;
 mod settings_window;
@@ -36,8 +45,12 @@ mod shell;
 pub mod start_window;
 mod text_field;
 mod theme;
-mod timeline;
+pub mod timeline;
 mod timeline_paint;
+mod track_dialogs;
+mod track_header;
+#[cfg(feature = "capture")]
+mod tracks_capture;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
@@ -53,11 +66,11 @@ use moss_engine::{Engine, EngineOptions};
 use crate::args::Args;
 use crate::bench::Bench;
 use crate::commands::Quit;
-use crate::document::Document;
 use crate::plugin_panel::PluginPanel;
 use crate::rack::Rack;
 use crate::shell::Shell;
 use crate::timeline::Timeline;
+use crate::workspace::Workspace;
 
 /// Reports allocations made on the audio thread. Debug builds only.
 #[cfg(debug_assertions)]
@@ -105,6 +118,15 @@ fn main() -> ExitCode {
         if show == "controls" {
             return ui::capture_controls(&args);
         }
+        if show.starts_with("tracks") {
+            return match tracks_capture::capture(&show, &args) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("Capture failed. {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         if !["mixer", "inspector", "plugins", "narrow", "empty"].contains(&show.as_str()) {
             return start_window::preview::capture(&show, &args);
         }
@@ -116,10 +138,10 @@ fn main() -> ExitCode {
             }
         };
     }
-    let editor = moss_model::demo::editor(args.clips, DEMO_SEED);
+    let demo = || Workspace::demo(moss_model::demo::editor(args.clips, DEMO_SEED));
     #[cfg(feature = "offscreen")]
     if args.bench_offscreen {
-        return match offscreen::run(Document::new(editor)) {
+        return match offscreen::run(demo()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");
@@ -127,31 +149,40 @@ fn main() -> ExitCode {
             }
         };
     }
-    let engine = start_engine(&args, &editor);
+    let document = if args.bench {
+        demo()
+    } else {
+        Workspace::new(moss_model::Editor::in_memory(moss_model::Person {
+            id: moss_model::PersonId::generate(),
+            name: "You".into(),
+            colour: None,
+        }))
+    };
+    let engine = start_engine(&args, document.project());
     if engine.problem().is_none() {
         println!("audio: {}", engine.output());
     }
     gpui_platform::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| open(args, Document::new(editor), Some(engine), cx));
+        .run(move |cx| open(args, document, Some(engine), cx));
     ExitCode::SUCCESS
 }
 
-fn start_engine(args: &Args, editor: &moss_model::Editor) -> Engine {
+fn start_engine(args: &Args, project: &moss_model::Project) -> Engine {
     let options = EngineOptions {
         sample_rate: plan::SAMPLE_RATE,
         buffer_frames: args.buffer_frames,
         muted: args.mute,
         ..EngineOptions::default()
     };
-    let engine = Engine::start(plan::of_project(editor.project()), options);
+    let engine = Engine::start(plan::of_project(project), options);
     if let Some(problem) = engine.problem() {
         eprintln!("running without audio: {problem}");
     }
     engine
 }
 
-fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
+fn open(args: Args, document: Workspace, engine: Option<Engine>, cx: &mut App) {
     commands::bind_keys(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(commands::app_menus());

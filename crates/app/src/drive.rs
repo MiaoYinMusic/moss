@@ -18,7 +18,7 @@ use gpui::{
     ScrollEvent, Task, TouchPhase, Window, WindowHandle, point, px,
 };
 
-use crate::{Args, Document, Shell, settings_window, ui};
+use crate::{Args, Shell, settings_window, ui, workspace::Workspace};
 
 const FRAME: Duration = Duration::from_millis(16);
 type Position = Point<Pixels>;
@@ -140,7 +140,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
         }
     };
     let editor = moss_model::demo::editor(args.clips, crate::DEMO_SEED);
-    let engine = crate::start_engine(&args, &editor);
+    let engine = crate::start_engine(&args, editor.project());
     let hidden = options.hidden;
     let outcome = Rc::new(Cell::new(None));
     let script = Script {
@@ -159,7 +159,7 @@ pub fn run(options: Options, args: Args) -> ExitCode {
         };
         settings_window::install(folder, Rc::new(settings_window::SystemDevices { midi }), cx);
         cx.set_global(script);
-        crate::open(args, Document::new(editor), Some(engine), cx);
+        crate::open(args, Workspace::demo(editor), Some(engine), cx);
     };
     if hidden {
         let mut cx = HeadlessAppContext::with_platform(
@@ -1030,7 +1030,7 @@ mod tests {
                 cx,
             );
             cx.set_global(script);
-            crate::open(args, Document::new(editor), Some(engine), cx);
+            crate::open(args, Workspace::demo(editor), Some(engine), cx);
             settings
         });
         cx.run_until_parked();

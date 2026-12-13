@@ -32,8 +32,36 @@ actions!(
         ZoomVerticalOut,
         ToggleGlobalTracks,
         ToggleBrowser,
+        TogglePianoRoll,
+        ToggleEditor,
         ToggleUndoHistory,
         ToggleMusicalTyping,
+        Cut,
+        Copy,
+        Paste,
+        SelectAll,
+        Split,
+        Join,
+        Repeat,
+        MuteRegions,
+        LoopRegions,
+        Independent,
+        MoveToPlayhead,
+        NudgeLeft,
+        NudgeRight,
+        PreviousRegion,
+        NextRegion,
+        RenameRegions,
+        NewTracks,
+        NewInstrument,
+        NewAudio,
+        DuplicateTrack,
+        DeleteTrack,
+        PreviousTrack,
+        NextTrack,
+        MuteTrack,
+        SoloTrack,
+        ArmTrack,
         DeleteSelection,
         Undo,
         Redo,
@@ -78,9 +106,37 @@ pub const COMMANDS: &[Command] = &[
     command::<ZoomVerticalIn>("Zoom Vertical In", "cmd-down"),
     command::<ZoomVerticalOut>("Zoom Vertical Out", "cmd-up"),
     command::<ToggleGlobalTracks>("Global Tracks", "g"),
+    command::<TogglePianoRoll>("Show/Hide Piano Roll", "p"),
+    command::<ToggleEditor>("Show/Hide Editor", "e"),
     command::<ToggleBrowser>("Browser", "b"),
     command::<ToggleUndoHistory>("Undo History", "ctrl-alt-cmd-z"),
     command::<ToggleMusicalTyping>("Show/Hide Play Surface", "cmd-k"),
+    command::<Cut>("Cut", "cmd-x"),
+    command::<Copy>("Copy", "cmd-c"),
+    command::<Paste>("Paste", "cmd-v"),
+    command::<SelectAll>("Select All", "cmd-a"),
+    command::<Split>("Split Regions at Playhead Position", "cmd-t"),
+    command::<Join>("Join Regions", "cmd-j"),
+    command::<Repeat>("Repeat Regions", "cmd-r"),
+    command::<MuteRegions>("Mute Regions", "ctrl-m"),
+    command::<LoopRegions>("Loop Regions", "ctrl-l"),
+    command::<Independent>("Convert Alias to a Region Copy", "ctrl-a"),
+    command::<MoveToPlayhead>("Move Region to Playhead Position", ";"),
+    command::<NudgeLeft>("Nudge Region Position Left", "alt-left"),
+    command::<NudgeRight>("Nudge Region Position Right", "alt-right"),
+    command::<PreviousRegion>("Select Previous Region", "left"),
+    command::<NextRegion>("Select Next Region", "right"),
+    command::<RenameRegions>("Rename Regions…", "alt-shift-r"),
+    command::<NewTracks>("New Tracks…", "alt-cmd-n"),
+    command::<NewInstrument>("New Software Instrument Track", "alt-cmd-s"),
+    command::<NewAudio>("New Audio Track", "alt-cmd-a"),
+    command::<DuplicateTrack>("New Track with Duplicate Settings", "cmd-d"),
+    command::<DeleteTrack>("Delete Track", "cmd-backspace"),
+    command::<PreviousTrack>("Select Previous Track", "up"),
+    command::<NextTrack>("Select Next Track", "down"),
+    command::<MuteTrack>("Toggle Channel Strip Mute", "m"),
+    command::<SoloTrack>("Toggle Channel Strip Solo", "s"),
+    command::<ArmTrack>("Toggle Track Record Enable", "ctrl-r"),
     command::<DeleteSelection>("Delete", "backspace"),
     command::<Undo>("Undo", "cmd-z"),
     command::<Redo>("Redo", "cmd-shift-z"),
@@ -96,6 +152,29 @@ impl Command {
             .iter()
             .find(|command| (command.action)().partial_eq(&action))
             .expect("every action is in the list")
+    }
+
+    pub fn regions_only(&self) -> bool {
+        matches!(
+            self.key,
+            ";" | "cmd-x"
+                | "cmd-c"
+                | "cmd-v"
+                | "cmd-a"
+                | "cmd-j"
+                | "cmd-t"
+                | "cmd-r"
+                | "ctrl-m"
+                | "ctrl-l"
+                | "ctrl-a"
+                | "alt-shift-r"
+                | "left"
+                | "right"
+                | "up"
+                | "down"
+                | "alt-left"
+                | "alt-right"
+        )
     }
 
     fn keystroke(&self) -> Keystroke {
@@ -142,6 +221,7 @@ impl Command {
 pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
     // What Chinese keyboards type instead.
     let key = match keystroke.key.as_str() {
+        "；" => ";",
         "，" => ",",
         "。" => ".",
         "·" => "`",
@@ -157,6 +237,7 @@ pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
 pub fn bind_keys(cx: &mut App) {
     let predicate = |text| Rc::new(KeyBindingContextPredicate::parse(text).expect("valid"));
     let in_window = predicate("Daw && !TextField");
+    let tracks = predicate("Daw && !TextField && !PianoRoll");
     // Only tells the menus which key to show: nothing has this context.
     let in_menus = predicate("MenuHint");
     let bindings: Vec<_> = COMMANDS
@@ -165,6 +246,7 @@ pub fn bind_keys(cx: &mut App) {
             let context = match command.key {
                 "cmd-q" | "cmd-," => None,
                 _ if command.is_plain() => Some(in_menus.clone()),
+                _ if command.regions_only() => Some(tracks.clone()),
                 _ => Some(in_window.clone()),
             };
             KeyBinding::load(command.key, (command.action)(), context, false, None, cx)
@@ -172,6 +254,10 @@ pub fn bind_keys(cx: &mut App) {
         })
         .collect();
     cx.bind_keys(bindings);
+    cx.bind_keys([
+        KeyBinding::new("delete", DeleteSelection, Some("Daw && !TextField")),
+        KeyBinding::new("cmd-delete", DeleteTrack, Some("Daw && !TextField")),
+    ]);
 }
 
 fn item<A: Action + Default>() -> MenuItem {
@@ -186,7 +272,36 @@ pub fn app_menus() -> Vec<Menu> {
             item::<Undo>(),
             item::<Redo>(),
             MenuItem::separator(),
+            item::<Cut>(),
+            item::<Copy>(),
+            item::<Paste>(),
             item::<DeleteSelection>(),
+            item::<SelectAll>(),
+            MenuItem::separator(),
+            item::<Split>(),
+            item::<Join>(),
+            item::<Repeat>(),
+            item::<MuteRegions>(),
+            item::<LoopRegions>(),
+            item::<Independent>(),
+            item::<MoveToPlayhead>(),
+            item::<NudgeLeft>(),
+            item::<NudgeRight>(),
+            item::<PreviousRegion>(),
+            item::<NextRegion>(),
+            item::<RenameRegions>(),
+        ]),
+        Menu::new("Track").items([
+            item::<NewTracks>(),
+            item::<NewInstrument>(),
+            item::<NewAudio>(),
+            item::<DuplicateTrack>(),
+            item::<DeleteTrack>(),
+            item::<PreviousTrack>(),
+            item::<NextTrack>(),
+            item::<MuteTrack>(),
+            item::<SoloTrack>(),
+            item::<ArmTrack>(),
         ]),
         Menu::new("Navigate").items([
             item::<PlayOrStop>(),
@@ -206,6 +321,8 @@ pub fn app_menus() -> Vec<Menu> {
         ]),
         Menu::new("View").items([
             item::<ToggleBrowser>(),
+            item::<TogglePianoRoll>(),
+            item::<ToggleEditor>(),
             item::<ToggleGlobalTracks>(),
             MenuItem::separator(),
             item::<ToggleCatch>(),
@@ -248,7 +365,13 @@ mod tests {
             };
             plain_command(&keystroke).map(|command| command.label)
         };
-        for (chinese, latin) in [("，", ","), ("。", "."), ("·", "`"), ("／", "/")] {
+        for (chinese, latin) in [
+            ("；", ";"),
+            ("，", ","),
+            ("。", "."),
+            ("·", "`"),
+            ("／", "/"),
+        ] {
             assert!(label(latin).is_some());
             assert_eq!(label(chinese), label(latin));
         }
