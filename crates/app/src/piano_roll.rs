@@ -1,5 +1,5 @@
-//! The Piano Roll owns the selection and previews. Only the owner of the
-//! region applies edits, then supplies a fresh snapshot with `set_content`.
+//! The Piano Roll owns the selection and previews. The bridge applies
+//! edits to the shared source and supplies a fresh snapshot with `set_content`.
 
 #[path = "piano_roll_paint.rs"]
 mod paint;
@@ -16,7 +16,7 @@ use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, TouchPhase,
     Window, point, prelude::*, px, size,
 };
-use moss_model::{Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, Ticks};
+use moss_model::{Bars, MAX_TIME, NewNote, TICKS_PER_SHOWN_TICK, Ticks};
 
 use crate::grid::Grid;
 use crate::viewport::{Extent, Viewport};
@@ -48,6 +48,41 @@ pub struct RollContent {
     pub locked_by: Option<String>,
 }
 
+pub fn repeat_distance(length: Ticks, grid: Ticks) -> Ticks {
+    let grid = grid.max(1);
+    (length + grid - 1) / grid * grid
+}
+
+/// Menus and edits use the same rules. Only the new part of the region
+/// needs free space, and a note ending on a bar line fits exactly.
+pub fn placement_end(
+    region: (Ticks, Ticks),
+    offset: Ticks,
+    bars: &Bars,
+    limit: Ticks,
+    start: Ticks,
+    length: Ticks,
+) -> Result<Ticks, &'static str> {
+    if start < region.0 || start < offset {
+        return Err("Move the playhead to the start of the MIDI region or later.");
+    }
+    let last = start + length;
+    if last > MAX_TIME || last - offset > MAX_TIME {
+        return Err("Move the notes earlier so they fit in the project.");
+    }
+    if last <= region.1 {
+        return Ok(region.1);
+    }
+    let end = bars.at(last - 1).end;
+    if end > MAX_TIME || end - offset > MAX_TIME {
+        return Err("Move the notes earlier so the last bar fits in the project.");
+    }
+    if end > limit {
+        return Err("Move the notes earlier or make room before the next region.");
+    }
+    Ok(end)
+}
+
 /// Time and pitch changes are signed deltas. Only GoTo is an absolute
 /// project position. Preview events are paired, including on cancellation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +102,31 @@ pub enum RollEvent {
         ids: Vec<u128>,
         ticks: Ticks,
         keys: i8,
+    },
+    Cut {
+        ids: Vec<u128>,
+    },
+    Paste {
+        notes: Arc<[NewNote]>,
+    },
+    Repeat {
+        ids: Vec<u128>,
+        grid: Ticks,
+    },
+    MoveToPlayhead {
+        ids: Vec<u128>,
+    },
+    Split {
+        ids: Vec<u128>,
+    },
+    Join {
+        ids: Vec<u128>,
+    },
+    ForceLegato {
+        ids: Vec<u128>,
+    },
+    RemoveOverlaps {
+        ids: Vec<u128>,
     },
     Resize {
         ids: Vec<u128>,
@@ -257,6 +317,47 @@ struct Limits {
     high: u8,
 }
 
+/// A playhead redraw should not have to search a whole score for chords.
+#[derive(Default)]
+struct SelectionInfo {
+    ids: Vec<u128>,
+    first: Ticks,
+    last: Ticks,
+    join: bool,
+    legato: bool,
+    overlap: bool,
+}
+
+impl SelectionInfo {
+    fn new(ids: &[u128], notes: &Notes) -> Self {
+        let mut chosen: Vec<_> = ids
+            .iter()
+            .map(|id| notes.sorted[notes.by_id[id]].note)
+            .collect();
+        chosen.sort_unstable_by_key(|n| n.start);
+        let mut info = Self {
+            ids: ids.to_vec(),
+            ..Self::default()
+        };
+        let mut next = None;
+        let mut pitches = [None; 128];
+        for chord in chosen.chunk_by(|a, b| a.start == b.start).rev() {
+            for n in chord {
+                let end = n.start + n.length;
+                info.first = n.start;
+                info.last = info.last.max(end);
+                info.legato |= next.is_some_and(|t| t != end);
+                info.overlap |= pitches[usize::from(n.key)].is_some_and(|t| t < end);
+            }
+            for n in chord {
+                next = Some(n.start);
+                info.join |= pitches[usize::from(n.key)].replace(n.start).is_some();
+            }
+        }
+        info
+    }
+}
+
 enum Drag {
     Keyboard,
     Seek(Ticks),
@@ -290,6 +391,11 @@ pub struct PianoRoll {
     content: Option<RollContent>,
     notes: Notes,
     recording: Vec<RollNote>,
+    is_recording: bool,
+    clipboard: Arc<[NewNote]>,
+    clipboard_length: Ticks,
+    selection_info: SelectionInfo,
+    right_limit: Ticks,
     selected: Vec<u128>,
     viewport: Viewport,
     areas: Areas,
@@ -316,6 +422,11 @@ impl PianoRoll {
             content: None,
             notes: Notes::default(),
             recording: Vec::new(),
+            is_recording: false,
+            clipboard: Arc::default(),
+            clipboard_length: 0,
+            selection_info: SelectionInfo::default(),
+            right_limit: MAX_TIME,
             selected: Vec::new(),
             viewport: Viewport::default(),
             areas: Areas::default(),
@@ -347,6 +458,7 @@ impl PianoRoll {
             self.fit_pending = true;
         }
         if !pair.is_some_and(|(a, b)| Arc::ptr_eq(&a.notes, &b.notes)) {
+            self.selection_info = SelectionInfo::default();
             self.notes = content
                 .as_ref()
                 .map(|c| Notes::new(&c.notes))
@@ -371,9 +483,11 @@ impl PianoRoll {
     }
 
     /// The owner drives the redraw together with the transport.
-    pub fn set_playhead(&mut self, tick: f64, playing: bool) {
+    pub fn set_playhead(&mut self, tick: f64, playing: bool) -> bool {
+        let changed = self.playhead != tick || self.playing != playing;
         self.playhead = tick;
         self.playing = playing;
+        changed
     }
 
     pub fn select(&mut self, ids: impl AsRef<[u128]>, cx: &mut Context<Self>) {
@@ -398,8 +512,58 @@ impl PianoRoll {
         self.selected.binary_search(&id).is_ok()
     }
 
+    pub fn set_recording_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.is_recording != active {
+            self.is_recording = active;
+            if active {
+                self.cancel(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn set_right_limit(&mut self, end: Ticks, cx: &mut Context<Self>) {
+        if self.right_limit != end {
+            self.right_limit = end;
+            cx.notify();
+        }
+    }
+
+    pub fn has_clipboard(&self) -> bool {
+        !self.clipboard.is_empty()
+    }
+
+    pub fn clear_clipboard(&mut self, cx: &mut Context<Self>) {
+        self.clipboard = Arc::default();
+        self.clipboard_length = 0;
+        cx.notify();
+    }
+
+    // Called after a successful cut, before refreshing the displayed notes.
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let limits = self.limits();
+        self.clipboard_length = limits.latest - limits.earliest;
+        self.clipboard = self
+            .selected
+            .iter()
+            .map(|id| {
+                let n = self.notes.sorted[self.notes.by_id[id]].note;
+                NewNote {
+                    start: n.start - limits.earliest,
+                    length: n.length,
+                    key: n.key,
+                    velocity: n.velocity,
+                }
+            })
+            .collect();
+        cx.notify();
+    }
+
     fn editable(&self) -> bool {
-        self.content.as_ref().is_some_and(|c| c.locked_by.is_none())
+        !self.is_recording && self.content.as_ref().is_some_and(|c| c.locked_by.is_none())
     }
 
     fn offset(&self) -> Ticks {
@@ -855,6 +1019,24 @@ impl PianoRoll {
         };
         let note = item.note;
         self.selected = vec![note.id];
+        self.reveal(note);
+    }
+
+    pub fn reveal_selection(&mut self) {
+        if let Some(note) = self.first_selected() {
+            let extent = self.extent();
+            let limits = self.limits();
+            let first = self.viewport.x_of((limits.earliest + self.offset()) as f64);
+            let end = self.viewport.x_of((limits.latest + self.offset()) as f64);
+            if end > extent.width {
+                self.viewport
+                    .pan((extent.width - end).max(-first), 0., extent);
+            }
+            self.reveal(note);
+        }
+    }
+
+    fn reveal(&mut self, note: RollNote) {
         let extent = self.extent();
         let x = self.viewport.x_of((note.start + self.offset()) as f64);
         let y = self.viewport.y_of_track(row(note.key));
@@ -880,6 +1062,24 @@ impl PianoRoll {
                     self.selected = self.notes.by_id.keys().copied().collect();
                 }
             }
+            (true, false, false, "c") if idle => self.copy_selection(cx),
+            (true, false, false, "x") if edit => cx.emit(RollEvent::Cut { ids: ids() }),
+            (true, false, false, "v") if idle && self.editable() && self.has_clipboard() => {
+                cx.emit(RollEvent::Paste {
+                    notes: self.clipboard.clone(),
+                });
+            }
+            (true, false, false, "r") if edit => {
+                cx.emit(RollEvent::Repeat {
+                    ids: ids(),
+                    grid: self.step(),
+                });
+            }
+            (false, false, false, ";" | "；") if edit => {
+                cx.emit(RollEvent::MoveToPlayhead { ids: ids() });
+            }
+            (true, false, false, "t") if edit => cx.emit(RollEvent::Split { ids: ids() }),
+            (true, false, false, "j") if edit => cx.emit(RollEvent::Join { ids: ids() }),
             (true, false, false, "g") => self.grid.is_on = !self.grid.is_on,
             (true, false, false, "left" | "right" | "up" | "down") => {
                 if idle {
@@ -948,7 +1148,7 @@ impl PianoRoll {
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         if (event.is_held
-            && matches!(k.key.as_str(), "q" | "p" | "e")
+            && matches!(k.key.as_str(), "q" | "p" | "e" | ";" | "；")
             && k.modifiers == Modifiers::default())
             || self.command(&k.key, k.modifiers, cx)
         {

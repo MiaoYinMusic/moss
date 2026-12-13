@@ -782,3 +782,90 @@ fn a_velocity_edit_sets_the_next_pencil_velocity(cx: &mut TestAppContext) {
         ]
     );
 }
+
+#[gpui::test]
+fn note_actions_follow_the_selection_playhead_and_recording(cx: &mut TestAppContext) {
+    use crate::commands::{Copy, Cut, Join, MoveToPlayhead, Paste, Repeat, Split};
+    use crate::menus::{ForceLegato, RemoveOverlaps};
+    let mut r = Rig::new(cx);
+    let mut c = content();
+    Arc::make_mut(&mut c.notes)[1].length = 2500 * T;
+    Arc::make_mut(&mut c.notes)[0].key = 60;
+    r.set(Some(c));
+    r.cx.simulate_click(r.at(1200 * T, 60), NONE);
+    let available = |r: &mut Rig, a: &dyn gpui::Action| {
+        r.cx.update(|window, cx| window.is_action_available(a, cx))
+    };
+    assert!(available(&mut r, &Copy));
+    assert!(!available(&mut r, &Paste));
+    assert!(!available(&mut r, &Join));
+    assert!(!available(&mut r, &Split));
+    r.key("cmd-a");
+    r.key("cmd-c");
+    assert!(!available(&mut r, &Paste)); // before the region
+    r.roll.update(r.cx, |roll, cx| {
+        roll.set_playhead((2 * BAR + 1200 * T) as f64, false);
+        cx.notify();
+    });
+    r.cx.run_until_parked();
+    let edits_available = [
+        &Paste as &dyn gpui::Action,
+        &Cut,
+        &Join,
+        &Split,
+        &Repeat,
+        &ForceLegato,
+        &RemoveOverlaps,
+        &MoveToPlayhead,
+    ];
+    for action in edits_available {
+        assert!(available(&mut r, action), "{}", action.name());
+    }
+    r.take();
+    for k in ["cmd-v", "cmd-r", ";", "；", "cmd-t", "cmd-j", "cmd-x"] {
+        r.key(k);
+    }
+    let edits = r.edits();
+    let [
+        RollEvent::Paste { notes },
+        RollEvent::Repeat { grid, .. },
+        RollEvent::MoveToPlayhead { .. },
+        RollEvent::MoveToPlayhead { .. },
+        RollEvent::Split { .. },
+        RollEvent::Join { .. },
+        RollEvent::Cut { .. },
+    ] = &edits[..]
+    else {
+        panic!("{edits:?}")
+    };
+    assert_eq!(*grid, 240 * T);
+    assert_eq!(
+        notes[0],
+        NewNote {
+            start: 0,
+            length: 2500 * T,
+            key: 60,
+            velocity: 65
+        }
+    );
+    assert_eq!(notes[2].start, 1920 * T);
+    r.roll
+        .update(r.cx, |roll, cx| roll.set_recording_active(true, cx));
+    r.cx.run_until_parked();
+    for action in edits_available {
+        assert!(!available(&mut r, action));
+    }
+    for k in [
+        "cmd-v",
+        "cmd-r",
+        ";",
+        "cmd-t",
+        "cmd-j",
+        "cmd-x",
+        "backspace",
+        "q",
+    ] {
+        r.key(k);
+    }
+    assert!(r.edits().is_empty());
+}

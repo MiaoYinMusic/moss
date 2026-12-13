@@ -4,6 +4,7 @@ use crate::commands::{
     self, DeleteSelection, ToggleSnap, ZoomIn, ZoomOut, ZoomVerticalIn, ZoomVerticalOut,
 };
 use crate::grid::{Line, Snap, bars_between};
+use crate::menus::{ForceLegato, RemoveOverlaps};
 use crate::musical_time::Position;
 use crate::{theme, ui};
 use gpui::{
@@ -105,17 +106,7 @@ impl Render for PianoRoll {
             .border_color(theme::border())
             .focus(|s| s.border_color(theme::accent()))
             .on_key_down(cx.listener(Self::key_down))
-            .on_action(note_action::<commands::SelectAll>(cx))
-            .on_action(note_action::<commands::PreviousRegion>(cx))
-            .on_action(note_action::<commands::NextRegion>(cx))
-            .when(self.editable() && !self.selected.is_empty(), |view| {
-                view.on_action(note_action::<commands::NudgeLeft>(cx))
-                    .on_action(note_action::<commands::NudgeRight>(cx))
-                    .on_action(note_action::<commands::Quantize>(cx))
-                    .on_action(note_action::<commands::TransposeUp>(cx))
-                    .on_action(note_action::<commands::TransposeDown>(cx))
-                    .on_action(note_action::<DeleteSelection>(cx))
-            })
+            .map(|view| self.with_note_actions(view, cx))
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .on_action(note_action::<ToggleSnap>(cx))
             .on_action(note_action::<ZoomIn>(cx))
@@ -147,6 +138,80 @@ impl Render for PianoRoll {
 }
 
 impl PianoRoll {
+    fn with_note_actions(&mut self, view: gpui::Div, cx: &Context<Self>) -> gpui::Div {
+        let Some(c) = &self.content else { return view };
+        if self.gesture.is_some() {
+            return view;
+        }
+        let view = view
+            .when(!self.notes.sorted.is_empty(), |v| {
+                v.on_action(note_action::<commands::SelectAll>(cx))
+                    .on_action(note_action::<commands::PreviousRegion>(cx))
+                    .on_action(note_action::<commands::NextRegion>(cx))
+            })
+            .when(!self.selected.is_empty(), |v| {
+                v.on_action(note_action::<commands::Copy>(cx))
+            });
+        if !self.editable() {
+            return view;
+        }
+        let head = self.playhead.round() as Ticks;
+        let fits = |start, length| {
+            placement_end(c.region, c.offset, &c.bars, self.right_limit, start, length).is_ok()
+        };
+        let paste = self.has_clipboard() && fits(head, self.clipboard_length);
+        let view = view.when(paste, |v| v.on_action(note_action::<commands::Paste>(cx)));
+        if self.selected.is_empty() {
+            return view;
+        }
+        if self.selection_info.ids != self.selected {
+            self.selection_info = SelectionInfo::new(&self.selected, &self.notes);
+        }
+        let info = &self.selection_info;
+        let first = c.offset + info.first;
+        let length = info.last - info.first;
+        let grid = self
+            .grid
+            .step(c.bars.at(first).signature, self.viewport.ticks_per_px());
+        let repeat = first + repeat_distance(length, grid);
+        let at = (head - c.offset) as f64;
+        let split = self
+            .notes
+            .between(at, at)
+            .any(|item| self.selected(item.note.id));
+        view.on_action(note_action::<commands::Cut>(cx))
+            .when(fits(repeat, length), |v| {
+                v.on_action(note_action::<commands::Repeat>(cx))
+            })
+            .when(first != head && fits(head, length), |v| {
+                v.on_action(note_action::<commands::MoveToPlayhead>(cx))
+            })
+            .when(split, |v| v.on_action(note_action::<commands::Split>(cx)))
+            .when(info.join, |v| {
+                v.on_action(note_action::<commands::Join>(cx))
+            })
+            .when(info.legato, |v| {
+                v.on_action(cx.listener(|r, _: &ForceLegato, _, cx| {
+                    cx.emit(RollEvent::ForceLegato {
+                        ids: r.selected.clone(),
+                    });
+                }))
+            })
+            .when(info.overlap, |v| {
+                v.on_action(cx.listener(|r, _: &RemoveOverlaps, _, cx| {
+                    cx.emit(RollEvent::RemoveOverlaps {
+                        ids: r.selected.clone(),
+                    });
+                }))
+            })
+            .on_action(note_action::<commands::NudgeLeft>(cx))
+            .on_action(note_action::<commands::NudgeRight>(cx))
+            .on_action(note_action::<commands::Quantize>(cx))
+            .on_action(note_action::<commands::TransposeUp>(cx))
+            .on_action(note_action::<commands::TransposeDown>(cx))
+            .on_action(note_action::<DeleteSelection>(cx))
+    }
+
     fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let c = self.content.as_ref();
         let title = c.map_or_else(|| "No Region Selected".to_owned(), |c| c.name.clone());
