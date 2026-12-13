@@ -318,9 +318,10 @@ fn popup_row(item: Item, cx: &Context<Shell>) -> impl IntoElement + use<> {
         checked,
         run,
     } = item;
-    div()
+    let row = div()
         .id(label.clone())
         .debug_selector(|| label.to_string())
+        .relative()
         .h(px(24.0))
         .px_3()
         .flex()
@@ -332,7 +333,8 @@ fn popup_row(item: Item, cx: &Context<Shell>) -> impl IntoElement + use<> {
         .on_click(cx.listener(move |this, _, window, cx| {
             this.close_popup(cx);
             run(this, window, cx);
-        }))
+        }));
+    ui::findable(row, "menu-item", label.clone())
         .child(div().w(px(12.0)).child(if checked { "✓" } else { "" }))
         .child(div().flex_1().child(label))
         .child(div().pl_4().text_color(theme::text_dim()).child(key))

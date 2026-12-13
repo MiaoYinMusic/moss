@@ -845,6 +845,16 @@ impl Controls {
                     }
                 }));
         }
+        let label = data.map_or(empty, |slot| &slot.name).to_owned();
+        row = ui::findable(
+            row,
+            if instrument {
+                "instrument-slot"
+            } else {
+                "effect-slot"
+            },
+            label,
+        );
         let Some(slot) = data else {
             return row
                 .bg(theme::lcd())

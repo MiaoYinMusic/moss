@@ -54,6 +54,18 @@ fn mark(id: SharedString, text: SharedString) -> Canvas<()> {
     .inset_0()
 }
 
+/// Lets a script find and click an element that is not one of the widgets here.
+/// It must be positioned, for example with `relative`.
+pub fn findable<E: ParentElement>(
+    element: E,
+    _id: impl Into<SharedString>,
+    _text: impl Into<SharedString>,
+) -> E {
+    #[cfg(feature = "drive")]
+    let element = element.child(mark(_id.into(), _text.into()));
+    element
+}
+
 /// Text that a script can find and wait for.
 pub fn text(id: &'static str, text: impl Into<SharedString>) -> Div {
     let text = text.into();

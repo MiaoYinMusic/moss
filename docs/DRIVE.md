@@ -4,17 +4,19 @@
 
 ```sh
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
-scripts/drive.sh target/a a.txt
+scripts/drive.sh target/a a.txt --demo
 ```
 
-脚本须已存在，可以是空文件。启动器离线编译 release，默认静音、隐藏、遇错退出。相对路径以输出目录为准，里面有 `stdout.log`、`stderr.log` 和独立的 `settings/`。默认 120 秒后只终止本次启动的 Moss，返回 124。可设 `MOSS_DRIVE_TIMEOUT=300`、`MOSS_DRIVE_VISIBLE=1` 或 `MOSS_DRIVE_STRICT=0`。
+第三个参数起是 Moss 自己的选项。没有选项时从启动窗口开始，`--demo` 直接打开演示工程，`某.moss` 打开一个工程。
 
-也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。直接运行时偏好设置存在临时目录，可用 `MOSS_DRIVE_SETTINGS` 指定。默认看不到任何插件，要用的插件文件夹写在 `MOSS_DRIVE_PLUGINS` 里，多个用冒号隔开。两种方式都用 GPUI 分发输入、绘制截图，无需辅助功能或录屏权限。
+脚本须已存在，可以是空文件。启动器离线编译 release，默认静音、隐藏、遇错退出。相对路径以输出目录为准，里面有 `stdout.log`、`stderr.log` 和独立的 `settings/`。默认 120 秒后只终止本次启动的 Moss，返回 124。可设 `MOSS_DRIVE_TIMEOUT=300`、`MOSS_DRIVE_VISIBLE=1`、`MOSS_DRIVE_STRICT=0`，或 `MOSS_DRIVE_BUILD=0`（不再编译，例如同时启动两个 Moss 时）。
+
+也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。直接运行时配置文件夹在临时目录，可用 `--profile` 或 `MOSS_DRIVE_SETTINGS` 指定。新工程的默认位置是配置文件夹里的 `Projects/`，不会碰 `~/Music`。默认看不到任何插件，要用的插件文件夹写在 `MOSS_DRIVE_PLUGINS` 里，多个用冒号隔开。两种方式都用 GPUI 分发输入、绘制截图，无需辅助功能或录屏权限。
 
 ## 示例
 
 ```text
-# 在演示工程里把 Drums 的第一个片段拖到 Guitar
+# 用 --demo 启动，把 Drums 的第一个片段拖到 Guitar
 windows
 window main
 text controls.txt
@@ -41,12 +43,14 @@ quit
 
 UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。写完一行即可等回复，再向**同一文件追加**。读到文件末尾会继续等。标准输出立即刷新，回复为 `ok 序号 原命令` 或 `failed 序号 原命令: 原因`，从 1 开始。严格模式首次失败返回 1，否则继续。
 
-- `windows` 在同一行列出窗口，`window 2` 按列表编号选窗口，也可用标题片段或 `main`、`settings`、`start`。只选已经打开的窗口。
+- `windows` 在同一行列出窗口，`window 2` 按列表编号选窗口，也可用标题片段或 `main`、`settings`、`start`。只选已经打开的窗口。当前窗口关掉以后，例如从启动窗口打开了工程，会自动换到新的窗口，没有窗口时最多等 15 秒。
+- `choose 路径或按钮` 回答 macOS 的下一个文件面板或提问，写在触发它的命令之前或之后都行。脚本看不到这些面板。
+- `size 1120,620` 改变窗口内容的大小。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。先点文本框，`type 一段文字` 通过输入法接口一次插入。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
 - 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"Browser"`。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。
 - `wait 0.5` 等半秒。`wait-for "文字" [秒]` 和 `wait-gone "文字" [秒]` 等登记文字包含或不再包含指定内容，默认 5 秒。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
-- `shot 文件.png` 带鼠标箭头。`state 文件` 导出轨道、片段和音符。`clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 退出。
+- `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前工程：前半部分是轨道、插件、region 和音符，`transport` 那行起是这台电脑自己的状态，包括选中的东西、声卡、分享状态、在线的人、正在做的事和最近的提示。两个人打开同一个工程时，前半部分只有以 `here` 标出的内容可以不同。`clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 退出。
 - 单独检查窄面板可用 `target/release/moss --mute --show controls --capture controls.png 0`。
 
 ## 虚拟 MIDI 键盘
