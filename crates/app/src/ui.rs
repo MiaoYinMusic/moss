@@ -157,3 +157,131 @@ fn follow_pointer(
         }
     });
 }
+
+/// A check box. The caller can add a label or a whole row of controls.
+pub fn checkbox(id: impl Into<SharedString>, checked: bool) -> Stateful<Div> {
+    let id = id.into();
+    div()
+        .id(id.clone())
+        .debug_selector(|| id.to_string())
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .child(
+            div()
+                .flex_none()
+                .size(px(16.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .bg(if checked {
+                    theme::accent()
+                } else {
+                    theme::control()
+                })
+                .border_1()
+                .border_color(if checked {
+                    theme::accent()
+                } else {
+                    theme::text_dim()
+                })
+                .child(if checked { "✓" } else { "" }),
+        )
+}
+
+pub fn tabs<T: Copy + Eq + 'static>(
+    items: &[(T, &'static str)],
+    selected: T,
+    choose: impl Fn(&T, &mut Window, &mut App) + 'static,
+) -> Div {
+    let choose = std::rc::Rc::new(choose);
+    div()
+        .flex()
+        .justify_center()
+        .gap_1()
+        .children(items.iter().map(|&(value, label)| {
+            let choose = choose.clone();
+            toggle(label, label, value == selected)
+                .min_w(px(92.0))
+                .on_click(move |_, window, cx| choose(&value, window, cx))
+        }))
+}
+
+/// None toggles the list. A selection returns its value, even for duplicate labels.
+pub fn popup<T: PartialEq + 'static>(
+    id: &'static str,
+    choices: Vec<(T, String)>,
+    selected: &T,
+    open: bool,
+    choose: impl Fn(&Option<T>, &mut Window, &mut App) + 'static,
+) -> Div {
+    let choose = std::rc::Rc::new(choose);
+    let toggle_list = choose.clone();
+    let label = choices
+        .iter()
+        .find(|(v, _)| v == selected)
+        .map_or_else(|| "Unavailable".to_owned(), |(_, label)| label.clone());
+    let button = toggle(id, "", open)
+        .w_full()
+        .text_size(px(13.0))
+        .gap_1()
+        .child(div().flex_1().truncate().child(label))
+        .child("▾")
+        .on_click(move |_, window, cx| toggle_list(&None, window, cx));
+    let root = div().flex().flex_col().w_full().child(button);
+    if !open {
+        return root;
+    }
+    let close = choose.clone();
+    let backdrop = gpui::anchored().position(point(px(0.0), px(0.0))).child(
+        div()
+            .occlude()
+            .w(px(10_000.0))
+            .h(px(10_000.0))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                close(&None, window, cx)
+            }),
+    );
+    let list = div()
+        .id(SharedString::from(format!("{id}-choices")))
+        .occlude()
+        .py_1()
+        .w(px(332.0))
+        .max_h(px(196.0))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .rounded_md()
+        .bg(theme::panel())
+        .border_1()
+        .border_color(theme::border())
+        .shadow_lg()
+        .children(
+            choices
+                .into_iter()
+                .enumerate()
+                .map(|(index, (value, label))| {
+                    let checked = &value == selected;
+                    let choice = Some(value);
+                    let choose = choose.clone();
+                    div()
+                        .id((id, index))
+                        .debug_selector(|| format!("{id}-{index}"))
+                        .flex_none()
+                        .h(px(26.0))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme::accent()))
+                        .child(div().w(px(14.0)).child(if checked { "✓" } else { "" }))
+                        .child(div().flex_1().truncate().child(label))
+                        .on_click(move |_, window, cx| choose(&choice, window, cx))
+                }),
+        );
+    root.child(gpui::deferred(backdrop).priority(1))
+        .child(gpui::deferred(gpui::anchored().snap_to_window().child(list)).priority(2))
+}
