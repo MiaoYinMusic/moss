@@ -39,6 +39,15 @@ pub enum MicrophoneAccess {
 }
 
 pub trait Devices {
+    fn apply_settings(&self, _settings: &Settings) -> Result<(), String> {
+        Ok(())
+    }
+    fn output_problem(&self) -> Option<String> {
+        None
+    }
+    fn midi_problem(&self) -> Option<&str> {
+        None
+    }
     fn outputs(&self) -> Vec<DeviceInfo>;
     fn inputs(&self) -> Vec<DeviceInfo>;
     fn output_latency_ms(&self) -> Option<f64>;
@@ -156,6 +165,10 @@ pub fn install(folder: PathBuf, devices: Rc<dyn Devices>, cx: &mut App) -> Entit
         ),
     };
     devices.set_midi_disabled(&disabled_ids(&settings));
+    let message = match devices.apply_settings(&settings) {
+        Ok(()) => message,
+        Err(error) => Some(format!("{} {error}", message.unwrap_or_default())),
+    };
     let current = cx.new(|_| settings);
     cx.set_global(Preferences {
         folder,
@@ -234,14 +247,14 @@ impl Tab {
     fn height(self) -> f32 {
         match self {
             Self::General => 256.0,
-            Self::Audio => 436.0,
+            Self::Audio => 504.0,
             Self::Midi => 328.0,
             Self::Plugins => 504.0,
         }
     }
 }
 
-struct SettingsWindow {
+pub(crate) struct SettingsWindow {
     focus: FocusHandle,
     current: Entity<Settings>,
     devices: Rc<dyn Devices>,
@@ -254,6 +267,7 @@ struct SettingsWindow {
     outputs: Vec<DeviceInfo>,
     inputs: Vec<DeviceInfo>,
     latency: Option<f64>,
+    output_problem: Option<String>,
     access: MicrophoneAccess,
     testing: bool,
     level: f32,
@@ -271,7 +285,7 @@ impl Drop for SettingsWindow {
 }
 
 impl SettingsWindow {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let prefs = cx.global::<Preferences>();
@@ -319,6 +333,7 @@ impl SettingsWindow {
             outputs: Vec::new(),
             inputs: Vec::new(),
             latency: None,
+            output_problem: None,
             access: MicrophoneAccess::Unknown,
             testing: false,
             level: 0.0,
@@ -329,8 +344,15 @@ impl SettingsWindow {
     }
 
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        let mut next = self.current.read(cx).clone();
+        change(&mut next);
+        if let Err(error) = self.devices.apply_settings(&next) {
+            self.message = Some(error);
+            cx.notify();
+            return;
+        }
         self.current.update(cx, |settings, cx| {
-            change(settings);
+            *settings = next;
             cx.notify();
         });
         let prefs = cx.global::<Preferences>();
@@ -450,15 +472,18 @@ impl SettingsWindow {
         let outputs = self.devices.outputs();
         let inputs = self.devices.inputs();
         let latency = self.devices.output_latency_ms();
+        let problem = self.devices.output_problem();
         let access = self.devices.microphone();
         if outputs != self.outputs
             || inputs != self.inputs
+            || problem != self.output_problem
             || latency != self.latency
             || access != self.access
         {
             self.outputs = outputs;
             self.inputs = inputs;
             self.latency = latency;
+            self.output_problem = problem;
             self.access = access;
             if access == MicrophoneAccess::Denied {
                 self.test(false);
@@ -620,6 +645,8 @@ impl SettingsWindow {
                 audio.output = value;
             } else {
                 audio.input = value;
+                audio.input_channel = 0;
+                audio.input_is_stereo = false;
             }
             this.apply(audio, cx);
         });
@@ -703,6 +730,47 @@ impl SettingsWindow {
                 this.apply(audio, cx);
             },
         );
+        let channels = self
+            .inputs
+            .iter()
+            .find(|d| {
+                settings
+                    .audio
+                    .input
+                    .as_ref()
+                    .map_or(d.is_default, |id| *id == d.id)
+            })
+            .map_or(1, |d| d.channels);
+        let mut choices = Vec::new();
+        for n in 0..channels {
+            choices.push(((n as u16, false), format!("Input {}", n + 1)));
+            if n % 2 == 0 && n + 1 < channels {
+                choices.push(((n as u16, true), format!("Stereo {}–{}", n + 1, n + 2)));
+            }
+        }
+        let channel = self.menu(
+            "input-channel",
+            choices,
+            &(settings.audio.input_channel, settings.audio.input_is_stereo),
+            cx,
+            |this, (channel, stereo), cx| {
+                let mut audio = this.current.read(cx).audio.clone();
+                audio.input_channel = channel;
+                audio.input_is_stereo = stereo;
+                this.apply(audio, cx);
+            },
+        );
+        let mut grids = vec![(None, "Off".into())];
+        for n in [4, 8, 16, 32] {
+            grids.push((Some(moss_model::TICKS_PER_WHOLE / n), format!("1/{n}")));
+        }
+        let quantize = self.menu(
+            "input-quantize",
+            grids,
+            &settings.input_quantize,
+            cx,
+            |this, grid, cx| this.change(cx, |s| s.input_quantize = grid),
+        );
         let bars = vec![(0, "Off".into()), (1, "1 Bar".into()), (2, "2 Bars".into())];
         let count_in = self.menu(
             "count-in",
@@ -748,12 +816,14 @@ impl SettingsWindow {
                 section("Devices")
                     .child(self.device_row(true, cx))
                     .child(self.device_row(false, cx))
+                    .child(row("Input Channel").child(div().w(px(150.)).child(channel)))
                     .child(self.input_test(cx))
                     .child(row("I/O Buffer Size").child(div().w(px(150.0)).child(buffer))),
             )
             .child(
                 section("Recording")
                     .child(row("Count-in").child(div().w(px(150.0)).child(count_in)))
+                    .child(row("MIDI Quantize").child(div().w(px(150.)).child(quantize)))
                     .child(row("").child(click))
                     .child(delay),
             )
@@ -798,6 +868,11 @@ impl SettingsWindow {
             }
         }
         section("Inputs")
+            .children(
+                self.devices
+                    .midi_problem()
+                    .map(|s| hint(s.to_owned()).text_color(theme::cycle())),
+            )
             .child(list)
             .when(!self.midi.iter().any(|input| input.online), |section| {
                 section.child(div().py_4().debug_selector(|| "no-midi".into()).child(
@@ -830,7 +905,12 @@ impl Render for SettingsWindow {
             .global::<Preferences>()
             .message
             .iter()
-            .chain(self.message.iter());
+            .chain(self.message.iter())
+            .chain(
+                self.output_problem
+                    .iter()
+                    .filter(|_| self.tab == Tab::Audio),
+            );
         div()
             .track_focus(&self.focus)
             .on_action(|_: &crate::commands::Settings, window, _| window.activate_window())
@@ -1158,12 +1238,18 @@ mod tests {
         rig.click("metronome");
         rig.click("count-in");
         rig.click("count-in-2");
+        rig.click("input-channel");
+        rig.click("input-channel-1");
+        rig.click("input-quantize");
+        rig.click("input-quantize-3");
         rig.click("text-field");
         rig.cx.simulate_input("-5000");
         let saved = rig.saved();
         assert_eq!(saved.count_in_bars, 2);
         assert!(!saved.metronome_while_recording);
         assert_eq!(saved.recording_delay, -5000);
+        assert!(saved.audio.input_is_stereo);
+        assert_eq!(saved.input_quantize, Some(moss_model::TICKS_PER_WHOLE / 16));
         rig.cx.simulate_input("1");
         assert_eq!(rig.saved(), saved);
         rig.cx.read(|cx| {
@@ -1189,6 +1275,7 @@ mod tests {
             output: Some("one".into()),
             input: Some("mic".into()),
             buffer_frames: 32,
+            ..AudioSettings::default()
         };
         assert_eq!(rig.saved().audio, old);
         assert_eq!(*rig.devices.audio.borrow(), old);
