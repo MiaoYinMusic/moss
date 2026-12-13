@@ -7,6 +7,8 @@ pub mod channel_strip;
 mod commands;
 mod control_bar;
 mod document;
+#[cfg(feature = "drive")]
+mod drive;
 mod entry;
 mod frame_stats;
 mod grid;
@@ -67,19 +69,35 @@ fn main() -> ExitCode {
     // Scanning and loading plugins start this same executable as a child process.
     moss_host::run_child_if_requested();
 
-    let args = match Args::parse(std::env::args_os().skip(1)) {
+    let args = std::env::args_os().skip(1);
+    #[cfg(feature = "drive")]
+    let (args, drive) = match drive::options(args) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let args = match Args::parse(args) {
         Ok(args) => args,
         Err(message) => {
             eprintln!("{message}");
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(feature = "drive")]
+    if let Some(script) = drive {
+        return drive::run(script, args);
+    }
     #[cfg(feature = "capture")]
     if let Ok(tab) = std::env::var("MOSS_CAPTURE_SETTINGS") {
         return settings_window::capture(&args, &tab);
     }
     #[cfg(feature = "capture")]
     if let Some(show) = args.show.clone() {
+        if show == "controls" {
+            return ui::capture_controls(&args);
+        }
         if !["mixer", "inspector", "plugins", "narrow", "empty"].contains(&show.as_str()) {
             return start_window::preview::capture(&show, &args);
         }
@@ -102,6 +120,17 @@ fn main() -> ExitCode {
             }
         };
     }
+    let engine = start_engine(&args, &editor);
+    if engine.problem().is_none() {
+        println!("audio: {}", engine.output());
+    }
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx| open(args, Document::new(editor), Some(engine), cx));
+    ExitCode::SUCCESS
+}
+
+fn start_engine(args: &Args, editor: &moss_model::Editor) -> Engine {
     let options = EngineOptions {
         sample_rate: plan::SAMPLE_RATE,
         buffer_frames: args.buffer_frames,
@@ -109,14 +138,10 @@ fn main() -> ExitCode {
         ..EngineOptions::default()
     };
     let engine = Engine::start(plan::of_project(editor.project()), options);
-    match engine.problem() {
-        Some(problem) => eprintln!("running without audio: {problem}"),
-        None => println!("audio: {}", engine.output()),
+    if let Some(problem) = engine.problem() {
+        eprintln!("running without audio: {problem}");
     }
-    gpui_platform::application()
-        .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| open(args, Document::new(editor), Some(engine), cx));
-    ExitCode::SUCCESS
+    engine
 }
 
 fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
@@ -131,10 +156,14 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
             // Quitting ends in `exit`, which runs no Rust destructors.
             rack.close();
             #[cfg(debug_assertions)]
-            println!(
-                "allocations on the audio thread: {}",
-                moss_engine::allocation_violations()
-            );
+            {
+                let count = moss_engine::allocation_violations();
+                if cfg!(feature = "drive") {
+                    eprintln!("allocations on the audio thread: {count}");
+                } else {
+                    println!("allocations on the audio thread: {count}");
+                }
+            }
             async {}
         }
     })
@@ -156,12 +185,16 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
         inactive_frame_interval: None,
         ..Default::default()
     };
-    cx.open_window(options, move |window, cx| {
+    let opening = cx.open_window(options, move |window, cx| {
         let document = cx.new(|_| document);
         let bench = args.bench.then(|| Bench::new(None));
         let timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), bench, cx));
         let plugins = cx.new(|cx| {
-            let paths = moss_host::find_bundles(moss_host::default_plugin_dir());
+            let paths = if cfg!(test) {
+                Vec::new()
+            } else {
+                moss_host::find_bundles(moss_host::default_plugin_dir())
+            };
             PluginPanel::new(rack.clone(), paths, cx)
         });
         if let Some(path) = args.plugin.clone() {
@@ -178,8 +211,14 @@ fn open(args: Args, document: Document, engine: Option<Engine>, cx: &mut App) {
             }
             shell
         })
-    })
-    .detach_and_log_err(cx);
+    });
+    #[cfg(feature = "drive")]
+    if cx.has_global::<drive::Script>() {
+        drive::register_state(cx, drive::project);
+        drive::start(opening, cx);
+        return;
+    }
+    opening.detach_and_log_err(cx);
     cx.activate(true);
 }
 
