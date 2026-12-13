@@ -3,17 +3,21 @@
 mod args;
 mod bench;
 mod catalog;
+pub mod channel_strip;
 mod commands;
 mod control_bar;
 mod document;
 mod entry;
 mod frame_stats;
 mod grid;
+pub mod inspector;
 mod menus;
+pub mod mixer;
 mod musical_time;
 #[cfg(feature = "offscreen")]
 mod offscreen;
 mod peaks;
+pub mod plugin_menu;
 mod plugin_panel;
 mod rack;
 mod ruler;
@@ -61,6 +65,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(feature = "capture")]
+    if let Some(show) = args.show {
+        return match mixer::capture(&show, args.mute, args.capture) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Capture failed. {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let project = moss_model::demo::project(args.clips, DEMO_SEED);
     #[cfg(feature = "offscreen")]
     if args.bench_offscreen {

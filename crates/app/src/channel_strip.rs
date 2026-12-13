@@ -1,0 +1,1663 @@
+//! Views and events only. The owner applies edits and sends the new data back.
+
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use gpui::{
+    App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, Hsla, MouseButton, MouseDownEvent,
+    Pixels, Point, ScrollEvent, Stateful, StyleRefinement, Window, canvas, div, fill, point,
+    prelude::*, px, relative, rgb, size,
+};
+
+pub use crate::plugin_menu::PluginChoice;
+use crate::plugin_menu::{Dismiss, PluginCatalog, PluginMenu, Target};
+use crate::{theme, ui};
+
+pub const WIDTH: f32 = 112.;
+const MAX_FX: usize = 8;
+const ROW: f32 = 21.;
+const PAN_HEIGHT: f32 = 46.;
+const FOOT: f32 = 84.;
+const CAP: f32 = 11.;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StripData {
+    pub track: Option<u128>,
+    pub name: String,
+    pub color: Hsla,
+    pub kind: StripKind,
+    pub slots: Vec<SlotData>,
+    pub volume_db: f32,
+    pub pan: f32,
+    pub muted: bool,
+    pub soloed: bool,
+    pub silenced_by_solo: bool,
+    pub armed: Option<bool>,
+    /// Linear amplitudes, with 1.0 at 0 dBFS.
+    pub levels: [f32; 2],
+    pub peak_db: f32,
+    pub selected: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StripKind {
+    Instrument,
+    Audio,
+    Output,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotData {
+    pub id: u128,
+    pub name: String,
+    pub instrument: bool,
+    pub bypassed: bool,
+    pub state: SlotState,
+    pub locked_by: Option<String>,
+    pub window_open: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SlotState {
+    Loading,
+    Ready,
+    Crashed(String),
+    Missing(String),
+    Late,
+}
+
+/// Positions are zero-based within the effects, after removal for a move.
+/// An instrument has its own slot at position zero.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StripEvent {
+    Select(Option<u128>),
+    SetVolume {
+        track: Option<u128>,
+        db: f32,
+        finished: bool,
+    },
+    SetPan {
+        track: Option<u128>,
+        pan: f32,
+        finished: bool,
+    },
+    SetMute {
+        track: Option<u128>,
+        muted: bool,
+    },
+    SetSolo {
+        track: u128,
+        soloed: bool,
+    },
+    SetArmed {
+        track: u128,
+        armed: bool,
+    },
+    Rename {
+        track: u128,
+        name: String,
+    },
+    SetFollowTempo {
+        track: u128,
+        follow: bool,
+    },
+    AddPlugin {
+        track: u128,
+        choice: PluginChoice,
+        position: usize,
+    },
+    ReplacePlugin {
+        slot: u128,
+        choice: PluginChoice,
+    },
+    RemovePlugin {
+        slot: u128,
+    },
+    BypassPlugin {
+        slot: u128,
+        bypassed: bool,
+    },
+    MovePlugin {
+        slot: u128,
+        track: u128,
+        position: usize,
+    },
+    OpenPlugin {
+        slot: u128,
+    },
+    RestartPlugin {
+        slot: u128,
+    },
+    ResetPeak {
+        track: Option<u128>,
+    },
+}
+
+impl StripData {
+    fn effects(&self) -> impl Iterator<Item = &SlotData> {
+        self.slots.iter().filter(|s| !s.instrument)
+    }
+
+    pub(crate) fn rows(&self) -> usize {
+        (self.effects().count() + 1).clamp(3, MAX_FX)
+    }
+}
+
+fn insert_height(rows: usize) -> f32 {
+    12. + ROW * (1 + rows) as f32
+}
+
+pub(crate) fn min_height(rows: usize) -> f32 {
+    insert_height(rows) + PAN_HEIGHT + 158. + FOOT
+}
+
+/// Keep the expensive controls and the small meter in separate cache entries.
+/// GPUI also invalidates ancestors of a notified view.
+pub struct ChannelStrip {
+    controls: Entity<Controls>,
+    meter: Entity<Meter>,
+    rows: usize,
+}
+
+impl EventEmitter<StripEvent> for ChannelStrip {}
+impl EventEmitter<StripEvent> for Controls {}
+impl EventEmitter<StripEvent> for Meter {}
+
+impl ChannelStrip {
+    pub fn new(data: StripData, cx: &mut Context<Self>) -> Self {
+        let rows = data.rows();
+        let meter = cx.new(|_| Meter::new(&data));
+        let controls = cx.new(|_| Controls {
+            data,
+            rows,
+            catalog: Rc::default(),
+            drag: None,
+            edit: None,
+            menu: None,
+        });
+        cx.subscribe(&controls, |_, _, event, cx| cx.emit(event.clone()))
+            .detach();
+        cx.subscribe(&meter, |_, _, event, cx| cx.emit(event.clone()))
+            .detach();
+        Self {
+            controls,
+            meter,
+            rows,
+        }
+    }
+
+    pub(crate) fn align(&mut self, rows: usize, cx: &mut Context<Self>) {
+        self.rows = rows;
+        self.controls.update(cx, |controls, _| controls.rows = rows);
+    }
+
+    pub fn set_data(&mut self, data: StripData, cx: &mut Context<Self>) {
+        self.update(data.rows(), data, cx);
+    }
+
+    pub(crate) fn update(&mut self, rows: usize, data: StripData, cx: &mut Context<Self>) {
+        self.rows = rows;
+        self.meter.update(cx, |meter, cx| {
+            if meter.track != data.track {
+                *meter = Meter::new(&data);
+                cx.notify();
+            } else {
+                meter.update(data.levels, data.peak_db, Instant::now(), cx);
+            }
+        });
+        self.controls.update(cx, |controls, cx| {
+            // Levels have their own view. A meter change must not rebuild the inserts.
+            controls.data.levels = data.levels;
+            controls.data.peak_db = data.peak_db;
+            if controls.rows == rows && controls.data == data {
+                return;
+            }
+            if controls.data.track != data.track {
+                controls.drag = None;
+                controls.edit = None;
+            }
+            if controls.data.track != data.track
+                || controls.data.slots != data.slots
+                || controls.data.kind != data.kind
+            {
+                controls.menu = None;
+            }
+            controls.data = data;
+            controls.rows = rows;
+            cx.notify();
+        });
+    }
+
+    pub fn set_catalog(&self, catalog: Rc<PluginCatalog>, cx: &mut App) {
+        self.controls.update(cx, |controls, cx| {
+            if let Some((_, menu)) = &controls.menu {
+                menu.update(cx, |menu, cx| menu.set_catalog(catalog.clone(), cx));
+            }
+            controls.catalog = catalog;
+        });
+    }
+
+    pub fn set_levels(&self, levels: [f32; 2], peak_db: f32, cx: &mut App) {
+        self.meter.update(cx, |meter, cx| {
+            meter.update(levels, peak_db, Instant::now(), cx)
+        });
+    }
+}
+
+impl Render for ChannelStrip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let full = StyleRefinement::default().size_full();
+        div()
+            .relative()
+            .flex_none()
+            .w(px(WIDTH))
+            .h_full()
+            .min_h(px(min_height(self.rows)))
+            .child(self.controls.clone().cached(full.clone()))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(insert_height(self.rows) + PAN_HEIGHT))
+                    .bottom(px(FOOT - 26.))
+                    .right(px(7.))
+                    .w(px(46.))
+                    .child(self.meter.clone().cached(full)),
+            )
+    }
+}
+
+// The lower third covers silence to -20. The upper part gives small changes
+// near unity enough travel, with 0 dB at 83% of the way up.
+fn fraction(db: f32) -> f32 {
+    if db <= -20. {
+        0.3 * 10f32.powf((db + 20.) / 40.)
+    } else {
+        0.3 + 0.7 * (db.min(6.) + 20.) / 26.
+    }
+}
+
+fn decibels(fraction: f32) -> f32 {
+    let x = fraction.clamp(0., 1.);
+    if x <= 0.3 {
+        40. * (x / 0.3).log10() - 20.
+    } else {
+        ((x - 0.3) * 26. / 0.7 - 20.).min(6.)
+    }
+}
+
+fn db_text(db: f32) -> String {
+    if !db.is_finite() {
+        "−∞".into()
+    } else if db > 0. {
+        format!("+{db:.1}")
+    } else {
+        format!("{db:.1}")
+    }
+}
+
+fn pan_number(pan: f32) -> i32 {
+    (pan * if pan < 0. { 64. } else { 63. }).round() as i32
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
+    Volume,
+    Pan,
+    Name,
+}
+
+struct Drag {
+    field: Field,
+    last_y: Pixels,
+    value: f32,
+    travel: f32,
+    moved: bool,
+}
+
+struct Controls {
+    data: StripData,
+    rows: usize,
+    catalog: Rc<PluginCatalog>,
+    menu: Option<(Point<Pixels>, Entity<PluginMenu>)>,
+    edit: Option<(Field, ui::Editor)>,
+    drag: Option<Drag>,
+}
+
+impl Controls {
+    fn field(&self, field: Field) -> Option<Entity<crate::text_field::TextField>> {
+        self.edit
+            .as_ref()
+            .filter(|(f, _)| *f == field)
+            .map(|(_, e)| e.field.clone())
+    }
+
+    fn edit(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        let value = match field {
+            Field::Volume => self.data.volume_db.to_string(),
+            Field::Pan => pan_number(self.data.pan).to_string(),
+            Field::Name => self.data.name.clone(),
+        };
+        let editor = ui::Editor::open(
+            value,
+            window,
+            cx,
+            move |this: &mut Self, text, cx| {
+                match field {
+                    Field::Name => {
+                        let Some(track) = this.data.track else {
+                            return false;
+                        };
+                        if text.is_empty() {
+                            return false;
+                        }
+                        if text != this.data.name {
+                            cx.emit(StripEvent::Rename {
+                                track,
+                                name: text.into(),
+                            });
+                        }
+                    }
+                    Field::Volume => {
+                        let Ok(db) = text.parse::<f32>() else {
+                            return false;
+                        };
+                        if db.is_nan()
+                            || db > 6.
+                            || (!db.is_finite() && !text.eq_ignore_ascii_case("-inf"))
+                        {
+                            return false;
+                        }
+                        this.change(field, db, true, cx);
+                    }
+                    Field::Pan => {
+                        let Ok(value @ -64..=63) = text.parse::<i32>() else {
+                            return false;
+                        };
+                        this.change(
+                            field,
+                            value as f32 / if value < 0 { 64. } else { 63. },
+                            true,
+                            cx,
+                        );
+                    }
+                }
+                true
+            },
+            |this| this.edit = None,
+        );
+        self.edit = Some((field, editor));
+    }
+
+    fn change(&mut self, field: Field, value: f32, finished: bool, cx: &mut Context<Self>) {
+        let track = self.data.track;
+        if field == Field::Pan {
+            self.data.pan = value;
+            cx.emit(StripEvent::SetPan {
+                track,
+                pan: value,
+                finished,
+            });
+        } else {
+            self.data.volume_db = value;
+            cx.emit(StripEvent::SetVolume {
+                track,
+                db: value,
+                finished,
+            });
+        }
+        cx.notify();
+    }
+
+    fn press(
+        &mut self,
+        field: Field,
+        event: &MouseDownEvent,
+        travel: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.drag = None;
+        if event.modifiers.alt {
+            return self.change(field, 0., true, cx);
+        }
+        if event.click_count == 2 {
+            return self.edit(field, window, cx);
+        }
+        let value = if field == Field::Pan {
+            self.data.pan
+        } else {
+            fraction(self.data.volume_db)
+        };
+        self.drag = Some(Drag {
+            field,
+            last_y: event.position.y,
+            travel,
+            value,
+            moved: false,
+        });
+        cx.notify();
+    }
+
+    fn drag(&mut self, position: Option<Point<Pixels>>, fine: bool, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else { return };
+        if let Some(position) = position {
+            let dy = (drag.last_y - position.y) / px(drag.travel);
+            drag.last_y = position.y;
+            let min = if drag.field == Field::Pan { -1. } else { 0. };
+            let next = (drag.value + dy * if fine { 0.1 } else { 1. }).clamp(min, 1.);
+            if next == drag.value {
+                return;
+            }
+            drag.value = next;
+            drag.moved = true;
+        }
+        let field = drag.field;
+        let value = if field == Field::Pan {
+            drag.value
+        } else {
+            decibels(drag.value)
+        };
+        let moved = drag.moved;
+        if position.is_none() {
+            self.drag = None;
+            cx.notify();
+        }
+        if moved {
+            self.change(field, value, position.is_none(), cx);
+        }
+    }
+
+    fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(12.));
+        if delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
+            return;
+        }
+        cx.stop_propagation();
+        let step = delta.y / px(if event.modifiers.shift { 6000. } else { 600. });
+        let db = decibels(fraction(self.data.volume_db) + step);
+        self.change(Field::Volume, db, true, cx);
+    }
+
+    fn pan(&self, cx: &Context<Self>) -> Div {
+        let pan = self.data.pan;
+        let value = pan_number(pan);
+        let number = if value == 0 {
+            "0".into()
+        } else {
+            format!("{value:+}")
+        };
+        let mut row = div()
+            .h(px(PAN_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center();
+        if let Some(field) = self.field(Field::Pan) {
+            return row.px_2().child(field);
+        }
+        let knob = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let middle = bounds.center();
+                for (radius, color) in [(15., theme::lcd()), (12., theme::control_hover())] {
+                    let rect = Bounds::centered_at(middle, size(px(radius * 2.), px(radius * 2.)));
+                    window.paint_quad(fill(rect, color).corner_radii(px(radius)));
+                }
+                for i in -16i32..=16 {
+                    let a = i as f32 / 16.;
+                    let angle = a * 2.35;
+                    let lit = a >= pan.min(0.) && a <= pan.max(0.);
+                    let color = if lit {
+                        rgb(0x73b8ff).into()
+                    } else {
+                        theme::border()
+                    };
+                    let at = middle + point(px(17. * angle.sin()), px(-17. * angle.cos()));
+                    window.paint_quad(fill(Bounds::centered_at(at, size(px(2.), px(2.))), color));
+                }
+                let angle = pan * 2.35;
+                for i in 5..=11 {
+                    let at =
+                        middle + point(px(i as f32 * angle.sin()), px(-i as f32 * angle.cos()));
+                    window.paint_quad(fill(
+                        Bounds::centered_at(at, size(px(2.), px(2.))),
+                        theme::text(),
+                    ));
+                }
+            },
+        )
+        .size(px(38.));
+        row = row.child(
+            div()
+                .id("pan")
+                .debug_selector(|| "pan".into())
+                .flex()
+                .items_center()
+                .cursor_row_resize()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e, w, cx| this.press(Field::Pan, e, 80., w, cx)),
+                )
+                .child(knob)
+                .child(div().w(px(28.)).text_center().child(number)),
+        );
+        row
+    }
+
+    fn fader(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let view = cx.weak_entity();
+        let value = fraction(self.data.volume_db);
+        let drawing = canvas(
+            |bounds, w, _| w.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
+                let travel = bounds.size.height - px(2. * CAP);
+                let y = |v| bounds.bottom() - px(CAP) - travel * v;
+                let x = bounds.left() + px(23.);
+                let rect = |v, w, h| Bounds::centered_at(point(x, y(v)), size(px(w), px(h)));
+                window.paint_quad(
+                    fill(rect(0.5, 6., travel.into()), theme::lcd()).corner_radii(px(3.)),
+                );
+                for db in [-60., -40., -30., -20., -15., -10., -5., 0., 3., 6.] {
+                    for offset in [-14., 14.] {
+                        let at = point(x + px(offset), y(fraction(db)));
+                        window.paint_quad(fill(
+                            Bounds::centered_at(at, size(px(7.), px(1.))),
+                            theme::text_dim(),
+                        ));
+                    }
+                }
+                window.paint_quad(fill(rect(value, 24., 22.), theme::lcd()).corner_radii(px(4.)));
+                window.paint_quad(fill(rect(value, 22., 20.), rgb(0xb7bfc9)).corner_radii(px(3.)));
+                window.paint_quad(fill(rect(value, 22., 2.), theme::window()));
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
+                    if phase.bubble() && e.button == MouseButton::Left && hitbox.is_hovered(w) {
+                        let _ = view.update(cx, |this, cx| {
+                            this.press(Field::Volume, e, travel.into(), w, cx)
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0();
+        div()
+            .id("fader")
+            .debug_selector(|| "fader".into())
+            .flex_1()
+            .relative()
+            .w(px(65.))
+            .ml(px(5.))
+            .cursor_row_resize()
+            .on_scroll(cx.listener(Self::wheel))
+            .child(drawing)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(CAP))
+                    .bottom(px(CAP))
+                    .right_0()
+                    .w(px(23.))
+                    .children([6., 0., -5., -10., -15., -20., -30., -60.].map(|db| {
+                        let text = if db > 0. {
+                            format!("+{db}")
+                        } else {
+                            db.to_string()
+                        };
+                        div()
+                            .absolute()
+                            .w_full()
+                            .top(relative(1. - fraction(db)))
+                            .mt(px(-6.))
+                            .text_right()
+                            .text_size(px(10.))
+                            .line_height(px(12.))
+                            .text_color(if db == 0. {
+                                theme::text()
+                            } else {
+                                theme::text_dim()
+                            })
+                            .child(text)
+                    })),
+            )
+    }
+
+    fn switches(&self, cx: &Context<Self>) -> Div {
+        let d = &self.data;
+        let track = d.track;
+        let button = |label: &'static str, on, lit| {
+            ui::toggle_in(lit, label, label, on)
+                .w(px(29.))
+                .h(px(21.))
+                .px_0()
+                .rounded_sm()
+                .when(d.selected && !on, |d| d.bg(theme::window()))
+                .when(on, |d| d.text_color(theme::lcd()))
+        };
+        let muted = d.muted;
+        let mut switches = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(4.))
+            .h(px(28.))
+            .child(
+                button("M", muted, rgb(0x74c7eb).into())
+                    .when(d.silenced_by_solo && !muted, |d| {
+                        d.text_color(rgb(0x74c7eb))
+                            .border_1()
+                            .border_color(rgb(0x74c7eb))
+                    })
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(StripEvent::SetMute {
+                            track,
+                            muted: !muted,
+                        })
+                    })),
+            );
+        if let Some(track) = track {
+            let soloed = d.soloed;
+            switches = switches.child(button("S", soloed, theme::cycle()).on_click(cx.listener(
+                move |_, _, _, cx| {
+                    cx.emit(StripEvent::SetSolo {
+                        track,
+                        soloed: !soloed,
+                    })
+                },
+            )));
+            if let Some(armed) = d.armed {
+                switches = switches.child(button("R", armed, theme::playhead()).on_click(
+                    cx.listener(move |_, _, _, cx| {
+                        cx.emit(StripEvent::SetArmed {
+                            track,
+                            armed: !armed,
+                        })
+                    }),
+                ));
+            }
+        }
+        switches
+    }
+
+    fn footer(&self, cx: &Context<Self>) -> Div {
+        let d = &self.data;
+        let track = d.track;
+        let volume = div()
+            .id("volume")
+            .debug_selector(|| "volume".into())
+            .w(px(46.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .bg(theme::lcd())
+            .cursor_row_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e, w, cx| this.press(Field::Volume, e, 180., w, cx)),
+            )
+            .on_scroll(cx.listener(Self::wheel))
+            .child(db_text(d.volume_db));
+        let name = d.name.clone();
+        let label = div()
+            .id("strip-name")
+            .debug_selector(|| "strip-name".into())
+            .w_full()
+            .px_1()
+            .h(px(25.))
+            .line_height(px(25.))
+            .text_center()
+            .truncate()
+            .cursor_pointer()
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(name.clone())).into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if event.click_count == 2 && track.is_some() {
+                        this.edit(Field::Name, window, cx);
+                    } else {
+                        cx.emit(StripEvent::Select(track));
+                    }
+                }),
+            )
+            .child(d.name.clone());
+        div()
+            .flex_none()
+            .h(px(FOOT))
+            .flex()
+            .flex_col()
+            .child(div().h(px(26.)).pl(px(7.)).flex().items_center().child(
+                match self.field(Field::Volume) {
+                    Some(field) => div().w(px(55.)).child(field).into_any_element(),
+                    None => volume.into_any_element(),
+                },
+            ))
+            .child(self.switches(cx))
+            .child(match self.field(Field::Name) {
+                Some(field) => field.into_any_element(),
+                None => label.into_any_element(),
+            })
+            .child(div().mt_auto().h(px(5.)).bg(d.color))
+    }
+
+    fn show_menu(
+        &mut self,
+        target: Target,
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let menu = cx.new(|cx| PluginMenu::new(target, self.catalog.clone(), window, cx));
+        cx.subscribe(&menu, |this, _, event: &Dismiss, cx| {
+            this.menu = None;
+            if let Some(event) = &event.0 {
+                cx.emit(event.clone());
+            }
+            cx.notify();
+        })
+        .detach();
+        self.menu = Some((at, menu));
+        cx.notify();
+    }
+
+    fn slot(
+        &self,
+        track: u128,
+        instrument: bool,
+        position: usize,
+        data: Option<&SlotData>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let target = Target {
+            track,
+            instrument,
+            position,
+            slot: data.cloned(),
+        };
+        let empty = if instrument { "Instrument" } else { "Audio FX" };
+        let id = data.map_or_else(|| empty.to_owned(), |s| format!("slot-{}", s.id));
+        let mut row = div()
+            .id(id.clone())
+            .debug_selector(|| id)
+            .group("slot")
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(19.))
+            .rounded_sm()
+            .flex()
+            .items_center()
+            .text_size(px(11.))
+            .line_height(px(18.))
+            .cursor_pointer();
+        let count = self.data.effects().count();
+        if !instrument || data.is_none() {
+            row = row
+                .drag_over::<Moving>(move |style, moving, _, _| {
+                    if moving.allows(track, instrument, count) {
+                        style.border_t_2().border_color(theme::accent())
+                    } else {
+                        style
+                    }
+                })
+                .on_drop(cx.listener(move |_, moving: &Moving, _, cx| {
+                    if moving.allows(track, instrument, count) {
+                        let position = position.min(if moving.track == track {
+                            count.saturating_sub(1)
+                        } else {
+                            count
+                        });
+                        if moving.track != track || moving.position != position {
+                            cx.emit(StripEvent::MovePlugin {
+                                slot: moving.slot,
+                                track,
+                                position,
+                            });
+                        }
+                    }
+                }));
+        }
+        let Some(slot) = data else {
+            return row
+                .bg(theme::lcd())
+                .text_color(theme::text_dim())
+                .justify_center()
+                .hover(|d| d.bg(theme::control_hover()).text_color(theme::text()))
+                .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                    this.show_menu(target.clone(), e.position(), w, cx)
+                }))
+                .child(empty);
+        };
+        Self::filled_slot(row, slot, target, cx)
+    }
+
+    fn filled_slot(
+        mut row: Stateful<Div>,
+        slot: &SlotData,
+        target: Target,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let locked = slot.locked_by.is_some();
+        let color = slot.color();
+        let tip = slot.tip();
+        let label = slot.label();
+        let instrument = target.instrument;
+        let slot_id = slot.id;
+        let bypassed = slot.bypassed;
+        let can_bypass = !locked || !instrument;
+        let can_open = !locked && matches!(slot.state, SlotState::Ready | SlotState::Late);
+        let bypass = move |cx: &mut Context<Self>| {
+            cx.emit(StripEvent::BypassPlugin {
+                slot: slot_id,
+                bypassed: !bypassed,
+            })
+        };
+        row = row
+            .bg(color)
+            .when(slot.window_open, |d| {
+                d.border_1().border_color(theme::text())
+            })
+            .when(bypassed, |d| d.text_color(theme::text_dim()))
+            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .px_1()
+                    .text_center()
+                    .truncate()
+                    .when(can_bypass, |d| d.group_hover("slot", |d| d.opacity(0.)))
+                    .child(label),
+            );
+        if !can_bypass {
+            return row.cursor_default();
+        }
+        let part = |id: &'static str, icon: &'static str| {
+            div()
+                .id(id)
+                .w(px(20.))
+                .flex_none()
+                .h_full()
+                .text_center()
+                .bg(color)
+                .opacity(0.)
+                .group_hover("slot", |d| d.opacity(1.))
+                .hover(|d| d.bg(theme::lcd()))
+                .rounded_sm()
+                .child(icon)
+        };
+        let mut center = div()
+            .id("editor")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .text_center()
+            .truncate()
+            .opacity(0.)
+            .group_hover("slot", |d| d.opacity(1.))
+            .child(if locked {
+                slot.label()
+            } else {
+                slot.name.clone()
+            })
+            .on_click(cx.listener(move |_, e: &ClickEvent, _, cx| {
+                if e.modifiers().alt {
+                    bypass(cx);
+                } else if can_open {
+                    cx.emit(StripEvent::OpenPlugin { slot: slot_id });
+                }
+            }));
+        if !locked {
+            let moving = Moving {
+                track: target.track,
+                slot: slot_id,
+                instrument,
+                position: target.position,
+                name: slot.name.clone(),
+            };
+            center = center.on_drag(moving, |moving, _, _, cx| {
+                cx.new(|_| ui::Tip(moving.name.clone()))
+            });
+        }
+        row.child(part("power", "⏻").on_click(cx.listener(move |_, _, _, cx| bypass(cx))))
+            .child(center)
+            .child(
+                part("change", "▾").on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                    if e.modifiers().alt {
+                        bypass(cx);
+                    } else {
+                        this.show_menu(target.clone(), e.position(), w, cx);
+                    }
+                })),
+            )
+    }
+
+    fn inserts(&self, cx: &Context<Self>) -> Div {
+        let d = &self.data;
+        let mut rack = div()
+            .h(px(insert_height(self.rows)))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .px(px(7.))
+            .pt(px(7.))
+            .gap(px(2.));
+        let Some(track) = d.track else {
+            return rack.child(strip_caption("Stereo Out"));
+        };
+        rack = if d.kind == StripKind::Instrument {
+            rack.child(self.slot(track, true, 0, d.slots.iter().find(|s| s.instrument), cx))
+        } else {
+            rack.child(strip_caption("Audio"))
+        };
+        for (position, slot) in d.effects().map(Some).chain([None]).take(MAX_FX).enumerate() {
+            rack = rack.child(self.slot(track, false, position, slot, cx));
+        }
+        rack
+    }
+}
+
+fn strip_caption(text: &'static str) -> Div {
+    div()
+        .h(px(19.))
+        .text_size(px(11.))
+        .line_height(px(19.))
+        .text_center()
+        .text_color(theme::text_dim())
+        .child(text)
+}
+
+impl SlotData {
+    fn color(&self) -> Hsla {
+        if self.locked_by.is_some() {
+            theme::control_hover()
+        } else if matches!(self.state, SlotState::Crashed(_)) {
+            rgb(0xb53e40).into()
+        } else if self.bypassed {
+            theme::lcd()
+        } else if matches!(self.state, SlotState::Missing(_)) {
+            rgb(0x685337).into()
+        } else if self.instrument {
+            rgb(0x167871).into()
+        } else {
+            rgb(0x305f9c).into()
+        }
+    }
+
+    fn label(&self) -> String {
+        let name = &self.name;
+        if let Some(owner) = &self.locked_by {
+            return format!("🔒 {owner} · {name}");
+        }
+        match self.state {
+            SlotState::Loading => format!("… {name}"),
+            SlotState::Crashed(_) => format!("! {name}"),
+            SlotState::Missing(_) => format!("? {name}"),
+            SlotState::Late => format!("Late · {name}"),
+            SlotState::Ready => name.clone(),
+        }
+    }
+
+    fn tip(&self) -> String {
+        let mut tip = self.name.clone();
+        if let Some(owner) = &self.locked_by {
+            tip.push_str(&format!(" · Locked by {owner}"));
+        }
+        if self.bypassed {
+            tip.push_str(" · Bypassed");
+        }
+        match &self.state {
+            SlotState::Crashed(reason) => tip.push_str(&format!(" · Crashed. {reason}")),
+            SlotState::Missing(reason) => tip.push_str(&format!(" · Missing. {reason}")),
+            SlotState::Loading => tip.push_str(" · Loading…"),
+            SlotState::Late => tip.push_str(" · Late audio blocks"),
+            SlotState::Ready => {}
+        }
+        tip
+    }
+}
+
+struct Moving {
+    track: u128,
+    slot: u128,
+    instrument: bool,
+    position: usize,
+    name: String,
+}
+
+impl Moving {
+    fn allows(&self, track: u128, instrument: bool, count: usize) -> bool {
+        self.instrument == instrument && (instrument || self.track == track || count < MAX_FX)
+    }
+}
+
+impl Render for Controls {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_size(px(12.))
+            .text_color(theme::text())
+            .border_r_1()
+            .border_color(theme::border())
+            .bg(if self.data.selected {
+                theme::control()
+            } else {
+                theme::panel()
+            })
+            .child(self.inserts(cx))
+            .child(self.pan(cx))
+            .child(self.fader(cx))
+            .child(self.footer(cx))
+            .when(self.drag.is_some(), |d| {
+                let view = cx.weak_entity();
+                d.child(ui::pointer_tracker(move |position, window, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.drag(position, window.modifiers().shift, cx)
+                    });
+                }))
+            })
+            .when_some(self.menu.clone(), |d, (at, menu)| {
+                d.child(ui::popup(at, menu.clone(), move |_, w, cx| {
+                    menu.update(cx, |menu, cx| menu.dismiss(None, w, cx));
+                }))
+            })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Bar {
+    level: f32,
+    peak: f32,
+    held_until: Instant,
+}
+
+impl Bar {
+    fn update(&mut self, amplitude: f32, last: Instant, now: Instant) -> bool {
+        let (level, peak) = (self.level, self.peak);
+        let target = fraction(20. * amplitude.max(0.).log10());
+        let fall = |start| now.saturating_duration_since(start).as_secs_f32() * 0.8;
+        self.level = target.max(level - fall(last));
+        if target >= peak {
+            self.held_until = now + Duration::from_secs(1);
+        }
+        self.peak = self.level.max(peak - fall(last.max(self.held_until)));
+        self.level != level || self.peak != peak
+    }
+}
+
+struct Meter {
+    visible: Rc<Cell<bool>>,
+    track: Option<u128>,
+    bars: [Bar; 2],
+    peak_db: f32,
+    last: Instant,
+}
+
+impl Meter {
+    fn new(data: &StripData) -> Self {
+        let last = Instant::now();
+        let bars = data.levels.map(|amplitude| {
+            let mut bar = Bar {
+                level: 0.,
+                peak: 0.,
+                held_until: last,
+            };
+            bar.update(amplitude, last, last);
+            bar
+        });
+        Self {
+            visible: Rc::new(Cell::new(true)),
+            track: data.track,
+            bars,
+            peak_db: data.peak_db,
+            last,
+        }
+    }
+
+    fn update(&mut self, levels: [f32; 2], peak_db: f32, now: Instant, cx: &mut Context<Self>) {
+        let mut changed = self.peak_db != peak_db;
+        self.peak_db = peak_db;
+        for (bar, level) in self.bars.iter_mut().zip(levels) {
+            changed |= bar.update(level, self.last, now);
+        }
+        self.last = now;
+        // Keep history even off screen. Scrolling changes the bounds or clip
+        // mask, so GPUI will repaint the cached meter when it comes into view.
+        if changed && self.visible.get() {
+            cx.notify();
+        }
+    }
+
+    fn reset(&mut self, cx: &mut Context<Self>) {
+        for bar in &mut self.bars {
+            bar.peak = bar.level;
+        }
+        self.peak_db = f32::NEG_INFINITY;
+        cx.emit(StripEvent::ResetPeak { track: self.track });
+        cx.notify();
+    }
+}
+
+fn meter_color(level: f32) -> Hsla {
+    if level >= fraction(0.) {
+        theme::playhead()
+    } else if level >= fraction(-6.) {
+        theme::cycle()
+    } else {
+        rgb(0x4ed28c).into()
+    }
+}
+
+impl Render for Meter {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bars = self.bars;
+        let visible = self.visible.clone();
+        let drawing = canvas(
+            move |bounds, window, _| {
+                let mask = window.content_mask().bounds;
+                visible.set(bounds.left() < mask.right() && bounds.right() > mask.left());
+            },
+            move |bounds, _, window, _| {
+                let y = |v| bounds.bottom() - bounds.size.height * v;
+                for (i, bar) in bars.into_iter().enumerate() {
+                    let x = bounds.center().x + px(4. + i as f32 * 9.);
+                    let rect = |top, bottom| Bounds::new(point(x, top), size(px(7.), bottom - top));
+                    window.paint_quad(fill(rect(bounds.top(), bounds.bottom()), theme::lcd()));
+                    let mut start = 0.;
+                    for end in [fraction(-6.), fraction(0.), 1.] {
+                        if bar.level > start {
+                            window.paint_quad(fill(
+                                rect(y(end.min(bar.level)), y(start)),
+                                meter_color(start),
+                            ));
+                        }
+                        start = end;
+                    }
+                    if bar.peak > 0. {
+                        window.paint_quad(fill(
+                            rect(y(bar.peak) - px(1.), y(bar.peak) + px(1.)),
+                            meter_color(bar.peak),
+                        ));
+                    }
+                }
+            },
+        );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_size(px(12.))
+            .text_color(theme::text())
+            .child(div().flex_1().py(px(CAP)).child(drawing.size_full()))
+            .child(
+                div().h(px(26.)).flex().items_center().child(
+                    div()
+                        .id("peak")
+                        .debug_selector(|| "peak".into())
+                        .w_full()
+                        .h(px(22.))
+                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .bg(if self.peak_db > 0. {
+                            rgb(0xb53e40).into()
+                        } else {
+                            theme::lcd()
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.reset(cx)))
+                        .child(db_text(self.peak_db)),
+                ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mixer::examples::{catalog, strip};
+    use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext};
+
+    #[test]
+    fn fader_scale_and_pan_endpoints() {
+        assert_eq!(decibels(0.), f32::NEG_INFINITY);
+        assert!(fraction(-20.) < 0.5);
+        assert_eq!(fraction(f32::NEG_INFINITY), 0.);
+        for db in [-80., -40., -20., -6.5, 0., 6.] {
+            assert!((decibels(fraction(db)) - db).abs() < 0.0001);
+        }
+        assert_eq!(
+            [pan_number(-1.), pan_number(0.), pan_number(1.)],
+            [-64, 0, 63]
+        );
+    }
+
+    #[test]
+    fn meter_holds_for_a_second_then_releases_even_at_irregular_intervals() {
+        let start = Instant::now();
+        let mut bar = Bar {
+            level: 0.,
+            peak: 0.,
+            held_until: start,
+        };
+        assert!(bar.update(1., start, start));
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(bar.update(0., start, at(900)));
+        assert!(bar.level > 0. && bar.level < bar.peak);
+        assert_eq!(bar.peak, fraction(0.));
+        bar.update(0., at(900), at(1050));
+        assert!((fraction(0.) - bar.peak - 0.04).abs() < 0.0001);
+        bar.update(0., at(1050), at(3000));
+        assert_eq!((bar.peak, bar.level), (0., 0.));
+        assert!(!bar.update(0., at(3000), at(3100)));
+        assert_eq!(meter_color(fraction(0.)), theme::playhead());
+        assert_eq!(meter_color(fraction(-6.)), theme::cycle());
+        assert_ne!(meter_color(fraction(-6.1)), theme::cycle());
+    }
+
+    fn setup(cx: &mut TestAppContext, i: usize) -> (Entity<ChannelStrip>, &mut VisualTestContext) {
+        cx.update(crate::commands::bind_keys);
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let view = ChannelStrip::new(strip(i), cx);
+            view.set_catalog(catalog(), cx);
+            view
+        });
+        cx.simulate_resize(size(px(420.), px(530.)));
+        (view, cx)
+    }
+
+    fn center(cx: &mut VisualTestContext, id: &'static str) -> Point<Pixels> {
+        cx.debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .center()
+    }
+
+    fn click(cx: &mut VisualTestContext, id: &'static str) {
+        let p = center(cx, id);
+        cx.simulate_click(p, Modifiers::default());
+    }
+
+    fn enter(cx: &mut VisualTestContext, id: &'static str, text: &str) {
+        let position = center(cx, id);
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+    }
+
+    #[gpui::test]
+    fn drag_previews_and_a_single_commit_outside_the_strip(cx: &mut TestAppContext) {
+        let (strip, cx) = setup(cx, 0);
+        let mut events = cx.events(&strip);
+        let start = center(cx, "fader");
+        let none = Modifiers::default();
+        cx.simulate_mouse_down(start, MouseButton::Left, none);
+        let to = start + point(px(190.), px(-20.));
+        cx.simulate_mouse_move(
+            to,
+            MouseButton::Left,
+            Modifiers {
+                shift: true,
+                ..none
+            },
+        );
+        let StripEvent::SetVolume {
+            db: fine,
+            finished: false,
+            ..
+        } = events.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert!(fine > -6.5 && fine < -6.);
+        let end = to - point(px(0.), px(20.));
+        cx.simulate_mouse_move(end, MouseButton::Left, none);
+        let StripEvent::SetVolume {
+            db,
+            finished: false,
+            ..
+        } = events.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert!(db > fine + 1.);
+        cx.simulate_mouse_up(end, MouseButton::Left, none);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::SetVolume {
+                track: Some(0),
+                db,
+                finished: true
+            }
+        );
+        cx.simulate_mouse_move(start, None, none);
+        assert!(events.try_recv().is_err());
+        cx.simulate_click(start, Modifiers { alt: true, ..none });
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::SetVolume {
+                track: Some(0),
+                db: 0.,
+                finished: true
+            }
+        );
+        cx.simulate_event(ScrollEvent {
+            position: start,
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        });
+        assert!(
+            matches!(events.try_recv(),Ok(StripEvent::SetVolume{db,finished:true,..}) if db<0.)
+        );
+    }
+
+    #[gpui::test]
+    fn text_values_validate_and_escape_does_not_commit(cx: &mut TestAppContext) {
+        let (strip, cx) = setup(cx, 1);
+        let mut events = cx.events(&strip);
+        for (typed, db) in [("-6.5", -6.5), ("-inf", f32::NEG_INFINITY)] {
+            enter(cx, "volume", typed);
+            assert_eq!(
+                events.try_recv().unwrap(),
+                StripEvent::SetVolume {
+                    track: Some(1),
+                    db,
+                    finished: true
+                }
+            );
+        }
+        for (id, typed) in [("volume", "6.01"), ("volume", "NaN"), ("pan", "64")] {
+            enter(cx, id, typed);
+            assert!(cx.debug_bounds("text-field").is_some());
+            cx.simulate_keystrokes("escape");
+            assert!(events.try_recv().is_err());
+        }
+        for (typed, pan) in [("-64", -1.), ("+63", 1.)] {
+            enter(cx, "pan", typed);
+            assert_eq!(
+                events.try_recv().unwrap(),
+                StripEvent::SetPan {
+                    track: Some(1),
+                    pan,
+                    finished: true
+                }
+            );
+        }
+        enter(cx, "strip-name", "Vox");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::Rename {
+                track: 1,
+                name: "Vox".into()
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn slot_parts_lock_and_restart(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 0);
+        let mut events = cx.events(&view);
+        click(cx, "slot-2");
+        assert!(events.try_recv().is_err());
+        click(cx, "slot-3");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::OpenPlugin { slot: 3 }
+        );
+        let fx = center(cx, "slot-3");
+        cx.simulate_click(
+            fx,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::BypassPlugin {
+                slot: 3,
+                bypassed: true
+            }
+        );
+        let power = fx - point(px(40.), px(0.));
+        cx.simulate_click(power, Modifiers::default());
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::BypassPlugin {
+                slot: 3,
+                bypassed: true
+            }
+        );
+        let menu = fx + point(px(40.), px(0.));
+        cx.simulate_click(menu, Modifiers::default());
+        click(cx, "menu-No Plug-in");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::RemovePlugin { slot: 3 }
+        );
+        let data = strip(1);
+        assert!(data.slots[0].tip().contains("Crashed"));
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let menu = center(cx, "slot-11") + point(px(40.), px(0.));
+        cx.simulate_click(menu, Modifiers::default());
+        click(cx, "menu-Restart");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::RestartPlugin { slot: 11 }
+        );
+    }
+
+    #[gpui::test]
+    fn search_has_focus_filters_by_kind_and_folders_support_arrows(cx: &mut TestAppContext) {
+        let (strip, cx) = setup(cx, 5);
+        let mut events = cx.events(&strip);
+        click(cx, "Instrument");
+        cx.simulate_input("Chorus");
+        cx.simulate_keystrokes("enter");
+        assert!(events.try_recv().is_err());
+        cx.simulate_keystrokes("escape");
+        assert!(cx.debug_bounds("text-field").is_none());
+        click(cx, "Audio FX");
+        cx.simulate_input("forest EQ 398");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::AddPlugin {
+                track: 5,
+                choice: catalog().choices[398].clone(),
+                position: 0
+            }
+        );
+        click(cx, "Instrument");
+        cx.simulate_keystrokes("down down right left right down up enter");
+        assert!(
+            matches!(events.try_recv(),Ok(StripEvent::AddPlugin {choice,..}) if choice.instrument && choice.category=="Keys")
+        );
+        click(cx, "Audio FX");
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::AddPlugin {
+                track: 5,
+                choice: catalog().choices[7].clone(),
+                position: 0
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn output_has_no_track_actions_and_reset_names_the_output(cx: &mut TestAppContext) {
+        let (strip, cx) = setup(cx, 7);
+        let mut events = cx.events(&strip);
+        for id in ["Audio FX", "Instrument", "S", "R"] {
+            assert!(cx.debug_bounds(id).is_none());
+        }
+        click(cx, "peak");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::ResetPeak { track: None }
+        );
+        click(cx, "M");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::SetMute {
+                track: None,
+                muted: true
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn a_live_scan_preserves_the_query_and_selection_by_key(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 0);
+        let mut events = cx.events(&view);
+        let at = center(cx, "slot-3") + point(px(39.), px(0.));
+        cx.simulate_click(at, Modifiers::default());
+        cx.simulate_input("chorus");
+        cx.simulate_keystrokes("down");
+        let mut next = catalog();
+        let updated = Rc::get_mut(&mut next).unwrap();
+        updated.choices.push(PluginChoice {
+            name: "Chorus 001".into(),
+            key: "new".into(),
+            ..updated.choices[3].clone()
+        });
+        updated.choices.reverse();
+        updated.scanning = None;
+        view.update(cx, |v, cx| v.set_catalog(next, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::ReplacePlugin {
+                slot: 3,
+                choice: catalog().choices[107].clone()
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn a_full_rack_has_no_empty_slot_and_a_locked_instrument_has_no_commands(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 0);
+        let mut data = strip(0);
+        data.slots[0].locked_by = Some("Mira".into());
+        for id in 4..=9 {
+            data.slots.push(SlotData {
+                id,
+                ..data.slots[2].clone()
+            });
+        }
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let mut events = cx.events(&view);
+        assert!(cx.debug_bounds("Audio FX").is_none());
+        assert!(cx.debug_bounds("slot-9").is_some());
+        let at = center(cx, "slot-1");
+        cx.simulate_click(
+            at,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        cx.simulate_click(at + point(px(40.), px(0.)), Modifiers::default());
+        assert!(cx.debug_bounds("text-field").is_none());
+        assert!(events.try_recv().is_err());
+        click(cx, "slot-9");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::OpenPlugin { slot: 9 }
+        );
+    }
+
+    #[gpui::test]
+    fn pan_drag_and_option_reset(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 1);
+        let mut events = cx.events(&view);
+        let from = center(cx, "pan");
+        let to = from + point(px(0.), px(40.));
+        let none = Modifiers::default();
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        cx.simulate_mouse_move(to, MouseButton::Left, none);
+        cx.simulate_mouse_up(to, MouseButton::Left, none);
+        for finished in [false, true] {
+            assert_eq!(
+                events.try_recv().unwrap(),
+                StripEvent::SetPan {
+                    track: Some(1),
+                    pan: -0.5,
+                    finished
+                }
+            );
+        }
+        cx.simulate_click(from, Modifiers { alt: true, ..none });
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::SetPan {
+                track: Some(1),
+                pan: 0.,
+                finished: true
+            }
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn only_changed_meters_notify(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 5);
+        let changes = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let strip = view.read(cx);
+            let meter = strip.meter.clone();
+            let controls = strip.controls.clone();
+            let count = changes.clone();
+            cx.observe(&meter, move |_, _| count.set(count.get() + 1))
+                .detach();
+            cx.observe(&controls, |_, _| {
+                panic!("redrew controls for a meter change")
+            })
+            .detach();
+        });
+        for _ in 0..3 {
+            view.update(cx, |v, cx| v.set_levels([1., 0.5], 0., cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(changes.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_clipped_meter_keeps_history_without_requesting_a_frame(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 5);
+        cx.simulate_resize(size(px(50.), px(530.)));
+        cx.run_until_parked();
+        let meter = cx.read(|cx| view.read(cx).meter.clone());
+        let notifications = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let count = notifications.clone();
+            cx.observe(&meter, move |_, _| count.set(count.get() + 1))
+                .detach();
+        });
+        view.update(cx, |v, cx| v.set_levels([1., 0.], 0., cx));
+        assert_eq!(notifications.get(), 0);
+        cx.simulate_resize(size(px(200.), px(530.)));
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| meter.read(cx).bars[0].peak), fraction(0.));
+        view.update(cx, |v, cx| v.set_levels([1., 1.], 0., cx));
+        assert_eq!(notifications.get(), 1);
+    }
+}

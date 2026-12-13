@@ -1,0 +1,683 @@
+//! Selection properties and the selected and output channel strips.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, Context, Div, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Pixels, Point,
+    Window, div, prelude::*, px,
+};
+
+use crate::channel_strip::{StripData, StripEvent, StripKind, WIDTH};
+use crate::mixer::{Levels, Mixer};
+use crate::plugin_menu::PluginCatalog;
+use crate::{theme, ui};
+
+/// None means the control does not apply, e.g. velocity on audio or a locked
+/// MIDI region. Use Some(Off) for a MIDI region with quantization turned off.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionData {
+    pub id: u128,
+    pub name: String,
+    pub muted: bool,
+    pub looped: bool,
+    pub quantize: Option<Quantize>,
+    pub transpose: Option<i8>,
+    pub velocity: Option<i8>,
+    pub gain_db: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Quantize {
+    Off,
+    Quarter,
+    Eighth,
+    Sixteenth,
+    ThirtySecond,
+    QuarterTriplet,
+    EighthTriplet,
+    SixteenthTriplet,
+    ThirtySecondTriplet,
+}
+
+impl Quantize {
+    const ALL: [Self; 9] = [
+        Self::Off,
+        Self::Quarter,
+        Self::Eighth,
+        Self::Sixteenth,
+        Self::ThirtySecond,
+        Self::QuarterTriplet,
+        Self::EighthTriplet,
+        Self::SixteenthTriplet,
+        Self::ThirtySecondTriplet,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Quarter => "1/4",
+            Self::Eighth => "1/8",
+            Self::Sixteenth => "1/16",
+            Self::ThirtySecond => "1/32",
+            Self::QuarterTriplet => "1/4 Triplet",
+            Self::EighthTriplet => "1/8 Triplet",
+            Self::SixteenthTriplet => "1/16 Triplet",
+            Self::ThirtySecondTriplet => "1/32 Triplet",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RegionEvent {
+    Rename {
+        regions: Vec<u128>,
+        name: String,
+    },
+    SetMute {
+        regions: Vec<u128>,
+        muted: bool,
+    },
+    SetLoop {
+        regions: Vec<u128>,
+        looped: bool,
+    },
+    SetQuantize {
+        regions: Vec<u128>,
+        quantize: Quantize,
+    },
+    SetTranspose {
+        regions: Vec<u128>,
+        semitones: i8,
+    },
+    SetVelocity {
+        regions: Vec<u128>,
+        offset: i8,
+    },
+    SetGain {
+        regions: Vec<u128>,
+        db: f32,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Property {
+    RegionName,
+    TrackName,
+    Transpose,
+    Velocity,
+    Gain,
+}
+
+struct QuantizeMenu {
+    at: Point<Pixels>,
+    selected: usize,
+    focus: FocusHandle,
+    previous: Option<FocusHandle>,
+}
+
+pub struct Inspector {
+    mixer: Entity<Mixer>,
+    regions: Vec<RegionData>,
+    track: Option<(u128, String, StripKind)>,
+    follow_tempo: Option<bool>,
+    menu: Option<QuantizeMenu>,
+    edit: Option<(Property, ui::Editor)>,
+}
+
+impl EventEmitter<RegionEvent> for Inspector {}
+impl EventEmitter<StripEvent> for Inspector {}
+
+impl Inspector {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mixer = cx.new(|_| Mixer::default());
+        cx.subscribe(&mixer, |_, _, event, cx| cx.emit(event.clone()))
+            .detach();
+        Self {
+            mixer,
+            regions: vec![],
+            track: None,
+            follow_tempo: None,
+            menu: None,
+            edit: None,
+        }
+    }
+
+    pub fn set_data(
+        &mut self,
+        regions: Vec<RegionData>,
+        selected: Option<StripData>,
+        output: StripData,
+        follow_tempo: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        let track = selected
+            .as_ref()
+            .and_then(|s| Some((s.track?, s.name.clone(), s.kind)));
+        if self.track.as_ref().map(|t| t.0) != track.as_ref().map(|t| t.0)
+            || self
+                .regions
+                .iter()
+                .map(|r| r.id)
+                .ne(regions.iter().map(|r| r.id))
+            || self.regions.iter().zip(&regions).any(|(a, b)| {
+                a.transpose.is_some() != b.transpose.is_some()
+                    || a.velocity.is_some() != b.velocity.is_some()
+                    || a.quantize.is_some() != b.quantize.is_some()
+                    || a.gain_db.is_some() != b.gain_db.is_some()
+            })
+        {
+            self.menu = None;
+            self.edit = None;
+        }
+        self.track = track;
+        self.regions = regions;
+        self.follow_tempo = follow_tempo;
+        let strips = selected
+            .into_iter()
+            .filter(|s| s.track.is_some())
+            .chain([output])
+            .collect();
+        self.mixer.update(cx, |m, cx| m.set_data(strips, cx));
+        cx.notify();
+    }
+
+    pub fn set_catalog(&self, catalog: Rc<PluginCatalog>, cx: &mut App) {
+        self.mixer.update(cx, |m, cx| m.set_catalog(catalog, cx));
+    }
+
+    pub fn set_levels(&self, levels: &[Levels], cx: &mut App) {
+        self.mixer.update(cx, |m, cx| m.set_levels(levels, cx));
+    }
+
+    fn ids(&self) -> Vec<u128> {
+        self.regions.iter().map(|r| r.id).collect()
+    }
+
+    fn accept(&mut self, property: Property, text: &str, cx: &mut Context<Self>) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let regions = self.ids();
+        let event = match property {
+            Property::TrackName => {
+                if let Some((track, _, _)) = &self.track {
+                    cx.emit(StripEvent::Rename {
+                        track: *track,
+                        name: text.into(),
+                    });
+                }
+                return true;
+            }
+            Property::RegionName => RegionEvent::Rename {
+                regions,
+                name: text.into(),
+            },
+            Property::Transpose | Property::Velocity => {
+                let Ok(value @ -127..=127) = text.parse::<i8>() else {
+                    return false;
+                };
+                if property == Property::Transpose {
+                    RegionEvent::SetTranspose {
+                        regions,
+                        semitones: value,
+                    }
+                } else {
+                    RegionEvent::SetVelocity {
+                        regions,
+                        offset: value,
+                    }
+                }
+            }
+            Property::Gain => {
+                let Ok(db) = text.parse::<f32>() else {
+                    return false;
+                };
+                if !db.is_finite() {
+                    return false;
+                }
+                RegionEvent::SetGain { regions, db }
+            }
+        };
+        cx.emit(event);
+        true
+    }
+
+    fn editable(
+        &self,
+        property: Property,
+        id: &'static str,
+        text: String,
+        value: String,
+        cx: &Context<Self>,
+    ) -> Div {
+        let row = div().flex_1().min_w_0();
+        if let Some((subject, editor)) = &self.edit
+            && *subject == property
+        {
+            return row.child(editor.field.clone());
+        }
+        row.child(
+            div()
+                .id(id)
+                .debug_selector(|| id.into())
+                .truncate()
+                .cursor_text()
+                .rounded_sm()
+                .px_1()
+                .line_height(px(21.))
+                .hover(|d| d.bg(theme::control_hover()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &gpui::MouseDownEvent, w, cx| {
+                        if e.click_count == 2 {
+                            let editor = ui::Editor::open(
+                                value.clone(),
+                                w,
+                                cx,
+                                move |this: &mut Self, text, cx| this.accept(property, text, cx),
+                                |this| this.edit = None,
+                            );
+                            this.edit = Some((property, editor));
+                        }
+                    }),
+                )
+                .child(text),
+        )
+    }
+
+    fn region_box(&self, cx: &Context<Self>) -> Div {
+        let mut panel = box_frame();
+        let regions = &self.regions;
+        let Some(first) = regions.first() else {
+            return panel.child(header("Region").child("No Selection"));
+        };
+        let name = if regions.len() == 1 {
+            first.name.clone()
+        } else {
+            format!("{} Regions", regions.len())
+        };
+        let mute = common(regions, |r| r.muted);
+        let looped = common(regions, |r| r.looped);
+        let toggle = |label: &'static str, on: Option<bool>| {
+            let title = if on.is_none() {
+                format!("– {label}")
+            } else {
+                label.into()
+            };
+            ui::toggle(label, title, on == Some(true))
+                .h(px(21.))
+                .flex_1()
+                .rounded_sm()
+        };
+        panel = panel
+            .child(header("Region").child(self.editable(
+                Property::RegionName,
+                "region-name",
+                name,
+                first.name.clone(),
+                cx,
+            )))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .py_1()
+                    .child(
+                        toggle("Mute", mute).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.emit(RegionEvent::SetMute {
+                                regions: this.ids(),
+                                muted: mute != Some(true),
+                            });
+                        })),
+                    )
+                    .child(
+                        toggle("Loop", looped).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.emit(RegionEvent::SetLoop {
+                                regions: this.ids(),
+                                looped: looped != Some(true),
+                            });
+                        })),
+                    ),
+            );
+        if regions.iter().all(|r| r.quantize.is_some()) {
+            let q = common(regions, |r| r.quantize).flatten();
+            let name = q.map_or("—", Quantize::label);
+            panel = panel.child(
+                header("Quantize").child(
+                    ui::button("quantize", format!("{name}  ▾"))
+                        .h(px(21.))
+                        .flex_1()
+                        .px_1()
+                        .rounded_sm()
+                        .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                            let previous = w.focused(cx);
+                            let focus = cx.focus_handle();
+                            focus.focus(w, cx);
+                            let selected = Quantize::ALL
+                                .iter()
+                                .position(|a| Some(*a) == q)
+                                .unwrap_or(0);
+                            this.menu = Some(QuantizeMenu {
+                                at: e.position(),
+                                selected,
+                                focus,
+                                previous,
+                            });
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        let number = |label, property, value: Option<String>| {
+            let shown = match &value {
+                Some(text) if property == Property::Gain => format!("{text} dB"),
+                Some(text) => text.clone(),
+                None => "—".into(),
+            };
+            header(label).child(
+                self.editable(property, label, shown, value.unwrap_or_default(), cx)
+                    .bg(theme::lcd())
+                    .rounded_sm(),
+            )
+        };
+        if regions.iter().all(|r| r.transpose.is_some()) {
+            panel = panel.child(number(
+                "Transpose",
+                Property::Transpose,
+                common(regions, |r| r.transpose)
+                    .flatten()
+                    .map(|n| format!("{n:+}")),
+            ));
+        }
+        if regions.iter().all(|r| r.velocity.is_some()) {
+            panel = panel.child(number(
+                "Velocity",
+                Property::Velocity,
+                common(regions, |r| r.velocity)
+                    .flatten()
+                    .map(|n| format!("{n:+}")),
+            ));
+        }
+        if regions.iter().all(|r| r.gain_db.is_some()) {
+            panel = panel.child(number(
+                "Gain",
+                Property::Gain,
+                common(regions, |r| r.gain_db)
+                    .flatten()
+                    .map(|n| format!("{n:+.1}")),
+            ));
+        }
+        panel
+    }
+
+    fn track_box(&self, cx: &Context<Self>) -> Div {
+        let Some((track, name, kind)) = &self.track else {
+            return box_frame().child(header("Track").child("No Selection"));
+        };
+        let icon = if *kind == StripKind::Audio {
+            "∿"
+        } else {
+            "♫"
+        };
+        let mut panel = box_frame().child(header("Track").child(icon).child(self.editable(
+            Property::TrackName,
+            "track-name",
+            name.clone(),
+            name.clone(),
+            cx,
+        )));
+        if *kind == StripKind::Audio
+            && let Some(follow) = self.follow_tempo
+        {
+            let track = *track;
+            panel = panel.child(
+                ui::toggle("follow", "Follow Tempo", follow)
+                    .h(px(21.))
+                    .rounded_sm()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(StripEvent::SetFollowTempo {
+                            track,
+                            follow: !follow,
+                        })
+                    })),
+            );
+        }
+        panel
+    }
+
+    fn close_menu(&mut self, choice: Option<Quantize>, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.take() {
+            if let Some(previous) = menu.previous {
+                previous.focus(w, cx);
+            } else {
+                w.blur(cx);
+            }
+            if let Some(quantize) = choice {
+                cx.emit(RegionEvent::SetQuantize {
+                    regions: self.ids(),
+                    quantize,
+                });
+            }
+            cx.notify();
+        }
+    }
+
+    fn menu_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.menu else { return };
+        let selected = menu.selected;
+        cx.stop_propagation();
+        match e.keystroke.key.as_str() {
+            "up" => menu.selected = selected.saturating_sub(1),
+            "down" => menu.selected = (selected + 1).min(Quantize::ALL.len() - 1),
+            "escape" => return self.close_menu(None, w, cx),
+            "enter" => return self.close_menu(Some(Quantize::ALL[selected]), w, cx),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn quantize_menu(&self, menu: &QuantizeMenu, cx: &Context<Self>) -> Div {
+        let list = div()
+            .occlude()
+            .w(px(142.))
+            .p_1()
+            .rounded_md()
+            .bg(theme::panel())
+            .shadow_lg()
+            .border_1()
+            .border_color(theme::border())
+            .track_focus(&menu.focus)
+            .key_context("TextField")
+            .on_key_down(cx.listener(Self::menu_key))
+            .children(Quantize::ALL.into_iter().enumerate().map(|(i, q)| {
+                div()
+                    .id(q.label())
+                    .debug_selector(|| q.label().into())
+                    .h(px(23.))
+                    .line_height(px(23.))
+                    .px_2()
+                    .cursor_pointer()
+                    .when(i == menu.selected, |d| d.bg(theme::accent()))
+                    .hover(|d| d.bg(theme::control_hover()))
+                    .on_click(cx.listener(move |this, _, w, cx| this.close_menu(Some(q), w, cx)))
+                    .child(q.label())
+            }));
+        ui::popup(
+            menu.at,
+            list,
+            cx.listener(|this, _, w, cx| this.close_menu(None, w, cx)),
+        )
+    }
+}
+
+fn common<T: PartialEq>(regions: &[RegionData], get: impl Fn(&RegionData) -> T) -> Option<T> {
+    let value = get(regions.first()?);
+    regions.iter().all(|r| get(r) == value).then_some(value)
+}
+
+fn box_frame() -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .px_2()
+        .py_1()
+        .gap(px(2.))
+        .bg(theme::panel())
+        .border_b_1()
+        .border_color(theme::border())
+}
+
+fn header(label: &'static str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(26.))
+        .gap_1()
+        .child(div().w(px(73.)).text_color(theme::text_dim()).child(label))
+}
+
+impl Render for Inspector {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("inspector-panel")
+            .flex_none()
+            .w(px(2. * WIDTH))
+            .h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .bg(theme::window())
+            .text_color(theme::text())
+            .text_size(px(12.))
+            .child(self.region_box(cx))
+            .child(self.track_box(cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(self.mixer.read(cx).minimum_height()))
+                    // Keep Stereo Out under the same pointer when selection clears.
+                    .when(self.track.is_none(), |d| d.pl(px(WIDTH)))
+                    .child(self.mixer.clone()),
+            )
+            .children(self.menu.as_ref().map(|menu| self.quantize_menu(menu, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mixer::examples::{region, strip};
+    use gpui::{Modifiers, MouseDownEvent, TestAppContext, VisualTestContext, size};
+
+    fn click(cx: &mut VisualTestContext, id: &'static str) {
+        let at = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn mixed_values_are_applied_to_the_whole_selection(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut inspector = Inspector::new(cx);
+            let mut other = region();
+            other.id = 99;
+            other.muted = true;
+            other.velocity = Some(4);
+            inspector.set_data(
+                vec![region(), other],
+                Some(strip(0)),
+                strip(7),
+                Some(true),
+                cx,
+            );
+            inspector
+        });
+        cx.simulate_resize(size(px(224.), px(720.)));
+        let mut events = cx.events::<RegionEvent, _>(&view);
+        assert!(cx.debug_bounds("follow").is_none());
+        click(cx, "Mute");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            RegionEvent::SetMute {
+                regions: vec![23, 99],
+                muted: true
+            }
+        );
+        click(cx, "quantize");
+        click(cx, "1/16 Triplet");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            RegionEvent::SetQuantize {
+                regions: vec![23, 99],
+                quantize: Quantize::SixteenthTriplet
+            }
+        );
+        click(cx, "quantize");
+        cx.simulate_keystrokes("down escape");
+        assert!(events.try_recv().is_err());
+        let position = cx.debug_bounds("Velocity").unwrap().center();
+        cx.simulate_event(MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+            modifiers: Modifiers::default(),
+        });
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+        cx.simulate_input("-15");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            RegionEvent::SetVelocity {
+                regions: vec![23, 99],
+                offset: -15
+            }
+        );
+    }
+
+    #[gpui::test]
+    fn audio_and_empty_selection_keep_output_in_place(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut inspector = Inspector::new(cx);
+            let audio = RegionData {
+                quantize: None,
+                transpose: None,
+                velocity: None,
+                ..region()
+            };
+            inspector.set_data(vec![audio], Some(strip(1)), strip(7), Some(false), cx);
+            inspector
+        });
+        cx.simulate_resize(size(px(224.), px(720.)));
+        let mut events = cx.events::<StripEvent, _>(&view);
+        for id in ["quantize", "Transpose", "Velocity"] {
+            assert!(cx.debug_bounds(id).is_none());
+        }
+        assert!(cx.debug_bounds("Gain").is_some());
+        click(cx, "follow");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::SetFollowTempo {
+                track: 1,
+                follow: true
+            }
+        );
+        click(cx, "R");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::SetArmed {
+                track: 1,
+                armed: false
+            }
+        );
+        view.update(cx, |v, cx| v.set_data(vec![], None, strip(7), None, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("Gain").is_none());
+        assert!(cx.debug_bounds("strip-name").unwrap().center().x > px(WIDTH));
+        click(cx, "peak");
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::ResetPeak { track: None }
+        );
+    }
+}
