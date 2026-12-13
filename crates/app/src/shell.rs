@@ -14,10 +14,12 @@ use crate::document::Document;
 use crate::plugin_panel::PluginPanel;
 use crate::rack::Rack;
 use crate::timeline::Timeline;
-use crate::{DeleteClip, Redo, Rewind, ToggleLoop, Undo, theme, ui};
+use crate::{DeleteClip, GoToBeginning, Redo, Undo, ZoomIn, ZoomOut, theme, ui};
 
-/// How often plugins get their main-thread time slice.
+/// How often the engine and the plugin processes are looked after.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
+/// One press of a zoom key.
+const ZOOM_STEP: f64 = 1.25;
 
 pub struct Shell {
     focus: FocusHandle,
@@ -68,11 +70,7 @@ impl Shell {
             async move |this, cx| {
                 loop {
                     cx.background_executor().timer(HOUSEKEEPING_INTERVAL).await;
-                    // Runs plugin code, so it must stay outside `update`.
                     rack.tick();
-                    if rack.is_closing() {
-                        break;
-                    }
                     if this.update(cx, Self::refresh).is_err() {
                         break;
                     }
@@ -105,6 +103,10 @@ impl Shell {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.rack.take_quit_request() {
+            cx.quit();
+        }
+        self.plugins.update(cx, PluginPanel::refresh);
         let new = self.rack.engine(|engine| engine.take_meters());
         let old = self.meters;
         let fall = |old: f32, new: f32| {
@@ -158,18 +160,29 @@ impl Shell {
         cx.notify();
     }
 
-    /// The space bar. Not a key binding, because those also fire when a held
-    /// key repeats.
+    /// Key commands that are plain characters. Not key bindings, because those
+    /// also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.key == "space" && !event.keystroke.modifiers.modified() {
-            if !event.is_held {
-                self.toggle_play(cx);
-            }
-            cx.stop_propagation();
+        if event.keystroke.modifiers.modified() {
+            return;
         }
+        let command = match event.keystroke.key.as_str() {
+            "space" => Self::toggle_play,
+            "c" => Self::toggle_cycle,
+            _ => return,
+        };
+        if !event.is_held {
+            command(self, cx);
+        }
+        cx.stop_propagation();
     }
 
-    fn rewind(&mut self, cx: &mut Context<Self>) {
+    fn toggle_cycle(&mut self, cx: &mut Context<Self>) {
+        self.timeline
+            .update(cx, |timeline, cx| timeline.toggle_cycle(cx));
+    }
+
+    fn go_to_beginning(&mut self, cx: &mut Context<Self>) {
         self.rack.engine(|engine| engine.seek(0));
         cx.notify();
     }
@@ -189,7 +202,7 @@ impl Shell {
         let playhead = self.rack.engine(|engine| engine.playhead());
         let bpm = self.document.read(cx).project().bpm().get();
         let timeline = self.timeline.read(cx);
-        let looping = timeline.loop_range.is_some();
+        let cycling = timeline.cycle.is_some();
         let frames = timeline.summary.map(|s| {
             format!(
                 "{:.0} fps · frame p50 {:.1} p99 {:.1} ms · paint {:.1} ms · {:.1}k quads",
@@ -224,7 +237,8 @@ impl Shell {
             .border_b_1()
             .border_color(theme::border())
             .child(
-                ui::button("rewind", "⏮").on_click(cx.listener(|this, _, _, cx| this.rewind(cx))),
+                ui::button("go-to-beginning", "⏮")
+                    .on_click(cx.listener(|this, _, _, cx| this.go_to_beginning(cx))),
             )
             .child(
                 ui::toggle(
@@ -236,10 +250,8 @@ impl Shell {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
             )
             .child(
-                ui::toggle("loop", "Loop", looping).on_click(cx.listener(|this, _, _, cx| {
-                    this.timeline
-                        .update(cx, |timeline, cx| timeline.toggle_loop(cx));
-                })),
+                ui::toggle("cycle", "Cycle", cycling)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_cycle(cx))),
             )
             .child(div().w(px(84.0)).px_2().child(position_text(playhead)))
             .child(
@@ -317,10 +329,14 @@ impl Render for Shell {
             .key_context("Daw")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
-            .on_action(cx.listener(|this, _: &Rewind, _, cx| this.rewind(cx)))
-            .on_action(cx.listener(|this, _: &ToggleLoop, _, cx| {
+            .on_action(cx.listener(|this, _: &GoToBeginning, _, cx| this.go_to_beginning(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 this.timeline
-                    .update(cx, |timeline, cx| timeline.toggle_loop(cx));
+                    .update(cx, |timeline, cx| timeline.zoom_by(ZOOM_STEP, cx));
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                this.timeline
+                    .update(cx, |timeline, cx| timeline.zoom_by(1.0 / ZOOM_STEP, cx));
             }))
             .on_action(cx.listener(|this, _: &DeleteClip, _, cx| {
                 this.timeline

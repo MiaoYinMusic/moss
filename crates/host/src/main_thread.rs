@@ -5,9 +5,9 @@ use objc2::MainThreadMarker;
 
 /// Drops its content on the main thread, or never.
 ///
-/// Shared by the two halves of a plugin. The engine promises to drop the audio
-/// half on the main thread, but tearing a plugin down on any other thread would
-/// crash in foreign code, so a broken promise costs a leak instead.
+/// Shared by the two halves of a plugin. The audio half returns to the main thread
+/// to be dropped. Tearing a plugin down on any other thread would crash in foreign
+/// code, so a mistake there costs a leak instead.
 pub struct MainThreadDrop<T>(ManuallyDrop<T>);
 
 impl<T> MainThreadDrop<T> {

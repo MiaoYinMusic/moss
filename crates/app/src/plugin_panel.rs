@@ -1,21 +1,25 @@
 //! The side panel: browse installed plugins, load them, edit their state.
 
+use std::cell::{Cell, RefCell};
+use std::fmt::Display;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AsyncApp, ClickEvent, Context, FocusHandle, KeyDownEvent, Render, SharedString, WeakEntity,
-    Window, div, prelude::*, px, uniform_list,
+    AsyncApp, BackgroundExecutor, ClickEvent, Context, FocusHandle, KeyDownEvent, Render,
+    SharedString, Task, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 use moss_engine::Slot;
-use moss_host::{AudioConfig, Plugin, PluginInfo, PluginKind, ScanError, scan_bundle};
+use moss_host::{
+    AudioConfig, Health, PluginError, PluginInfo, PluginKind, PluginProcess, ScanError, scan_bundle,
+};
 
 use crate::catalog::{Catalog, Filter, Row, Target};
-use crate::rack::Rack;
-use crate::{DeleteClip, Redo, Rewind, Undo, theme, ui};
+use crate::rack::{LoadedPlugin, Rack, SLOTS};
+use crate::{DeleteClip, GoToBeginning, Redo, Undo, theme, ui};
 
 const WIDTH: f32 = 280.0;
 
@@ -24,10 +28,11 @@ const WIDTH: f32 = 280.0;
 const SCAN_TIMEOUT: Duration = Duration::from_secs(20);
 const SCAN_WORKERS: usize = 6;
 
-/// Loading a plugin blocks the main thread. A pause before it lets the status
-/// line appear. Clicks made while it was blocked arrive during a pause after it
-/// and are ignored: they were meant for what was on the screen before.
-const LOADING_PAUSE: Duration = Duration::from_millis(50);
+/// How often a plugin is checked for changed settings. A change is saved once
+/// there was none for this long.
+const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(1);
+/// Some plugins report changes all the time. Those are saved this often.
+const SNAPSHOT_MAX_AGE: Duration = Duration::from_secs(10);
 
 pub struct PluginPanel {
     rack: Rc<Rack>,
@@ -36,16 +41,52 @@ pub struct PluginPanel {
     pub query: String,
     rows: Rc<[Row]>,
     search: FocusHandle,
+    /// The outcome of the last action.
     status: SharedString,
-    /// A plugin is being scanned or loaded; ignore further clicks on the list.
-    loading: bool,
-    /// The main thread is blocked by loading, or was until just now; ignore all
-    /// clicks on plugins.
-    blocked: bool,
+    loading: Vec<Loading>,
     /// Bundles scanned so far, and in total, while a scan runs.
     scanning: Option<(usize, usize)>,
-    instrument: Option<PluginInfo>,
-    effect: Option<PluginInfo>,
+    /// What the slots showed when they were last drawn.
+    shown: [Option<SlotStatus>; SLOTS.len()],
+}
+
+/// A plugin is being loaded. Dropping this cancels that. A scan that comes before
+/// it goes on until its end, but has no effect any more.
+struct Loading {
+    origin: Origin,
+    name: String,
+    since: Instant,
+    /// Seconds since then, as shown.
+    seconds: u64,
+    _task: Task<()>,
+}
+
+/// Where the user asked for a plugin. Each can load one at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    List,
+    Restart(Slot),
+}
+
+impl Origin {
+    /// An index would change when another load ends, perhaps in the middle of a
+    /// click.
+    fn cancel_button(self) -> &'static str {
+        match self {
+            Self::List => "cancel",
+            Self::Restart(Slot::Instrument) => "cancel-instrument",
+            Self::Restart(Slot::Effect) => "cancel-effect",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct SlotStatus {
+    name: String,
+    health: Health,
+    restart_error: Option<String>,
+    /// Only counted while the plugin is running.
+    late_blocks: u64,
 }
 
 impl PluginPanel {
@@ -58,11 +99,9 @@ impl PluginPanel {
             rows: Rc::default(),
             search: cx.focus_handle(),
             status: "Click a plugin to load it. Scan to sort by kind.".into(),
-            loading: false,
-            blocked: false,
+            loading: Vec::new(),
             scanning: None,
-            instrument: None,
-            effect: None,
+            shown: [None, None],
         };
         this.update_rows(cx);
         this
@@ -73,10 +112,34 @@ impl PluginPanel {
         cx.notify();
     }
 
-    fn loaded(&mut self, slot: Slot) -> &mut Option<PluginInfo> {
-        match slot {
-            Slot::Instrument => &mut self.instrument,
-            Slot::Effect => &mut self.effect,
+    /// Draws the panel again if a plugin's condition has changed. Call often, or
+    /// a hanging plugin is not noticed.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let status = SLOTS.map(|slot| {
+            let plugin = self.rack.plugin(slot)?;
+            let health = plugin.process.health();
+            // A hanging plugin misses every block, which is no news.
+            let late_blocks = match health {
+                Health::Running => plugin.process.timing().late,
+                _ => 0,
+            };
+            Some(SlotStatus {
+                name: plugin.process.info().name.clone(),
+                health,
+                restart_error: plugin.restart_error.borrow().clone(),
+                late_blocks,
+            })
+        });
+        if status != self.shown {
+            self.shown = status;
+            cx.notify();
+        }
+        for loading in &mut self.loading {
+            let seconds = loading.since.elapsed().as_secs();
+            if seconds != loading.seconds {
+                loading.seconds = seconds;
+                cx.notify();
+            }
         }
     }
 
@@ -85,13 +148,8 @@ impl PluginPanel {
     /// Loads the first plugin of a bundle that may never have been scanned.
     pub fn load_bundle(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        if !self.begin_loading(&name, cx) {
-            return;
-        }
-        let rack = self.rack.clone();
-        cx.spawn(async move |this, cx| {
-            // Never load a bundle into this process before it has survived
-            // loading in another one: a hang here cannot be interrupted.
+        let name = name.into_owned();
+        self.start_loading(Origin::List, name, cx, async move |this, rack, cx| {
             let scan = cx
                 .background_executor()
                 .spawn({
@@ -99,84 +157,184 @@ impl PluginPanel {
                     async move { scan_bundle(&path, SCAN_TIMEOUT) }
                 })
                 .await;
-            update(&this, &rack, cx, |this, cx| {
+            let _ = this.update(cx, |this, cx| {
                 this.catalog.record(&path, scan.clone());
                 this.update_rows(cx);
             });
-            let info = match scan.map(|plugins| plugins.into_iter().next()) {
-                Ok(Some(info)) => Ok(info),
-                Ok(None) => Err("it contains no audio plugin".to_owned()),
-                Err(error) => Err(error.to_string()),
-            };
-            load_and_show(&this, &rack, info, cx).await;
+            let plugins = scan.map_err(|error| error.to_string())?;
+            let info = plugins.into_iter().next();
+            load(&rack, info.ok_or("it contains no audio plugin")?, None).await
+        });
+    }
+
+    fn load_plugin(&mut self, info: PluginInfo, cx: &mut Context<Self>) {
+        let name = info.name.clone();
+        self.start_loading(Origin::List, name, cx, async move |_, rack, _| {
+            load(&rack, info, None).await
+        });
+    }
+
+    /// Brings a crashed plugin back with its last known settings.
+    fn restart(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        let Some(plugin) = self.rack.plugin(slot) else {
+            return;
+        };
+        plugin.restart_error.take();
+        let info = plugin.process.info().clone();
+        let state = plugin.snapshot.borrow().clone();
+        let name = info.name.clone();
+        self.start_loading(Origin::Restart(slot), name, cx, async move |_, rack, _| {
+            load(&rack, info, state).await
+        });
+    }
+
+    /// Runs `load` in a task. One that is still running for the same `origin` is
+    /// cancelled.
+    fn start_loading(
+        &mut self,
+        origin: Origin,
+        name: String,
+        cx: &mut Context<Self>,
+        load: impl AsyncFnOnce(
+            WeakEntity<Self>,
+            Rc<Rack>,
+            &mut AsyncApp,
+        ) -> Result<Rc<LoadedPlugin>, String>
+        + 'static,
+    ) {
+        let rack = self.rack.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let result = load(this.clone(), rack, cx).await;
+            let _ = this.update(cx, |this, cx| this.finish_loading(origin, result, cx));
+        });
+        self.stop_loading(origin);
+        self.loading.push(Loading {
+            origin,
+            name,
+            since: Instant::now(),
+            seconds: 0,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    /// Returns the name of what was being loaded.
+    fn stop_loading(&mut self, origin: Origin) -> Option<String> {
+        let index = self.loading.iter().position(|l| l.origin == origin)?;
+        Some(self.loading.remove(index).name)
+    }
+
+    fn finish_loading(
+        &mut self,
+        origin: Origin,
+        result: Result<Rc<LoadedPlugin>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.stop_loading(origin).unwrap_or_default();
+        // The slot shows how a restart went. The status could be about another
+        // plugin, whose error must stay.
+        let plugin = match (result, origin) {
+            (Ok(plugin), _) => plugin,
+            (Err(error), Origin::List) => {
+                return self.set_status(format!("Could not load {name}: {error}"), cx);
+            }
+            (Err(error), Origin::Restart(slot)) => {
+                if let Some(plugin) = self.rack.plugin(slot) {
+                    plugin.restart_error.replace(Some(error));
+                }
+                return cx.notify();
+            }
+        };
+        // Otherwise the old plugin would come back and replace this one.
+        self.stop_loading(Origin::Restart(slot_for(plugin.process.info().kind())));
+        if origin == Origin::List {
+            self.set_status(format!("Loaded {name}"), cx);
+        }
+        cx.notify();
+
+        let editor = plugin.process.open_editor();
+        let plugin = Rc::downgrade(&plugin);
+        cx.spawn({
+            let plugin = plugin.clone();
+            async move |this, cx| {
+                if let Err(error) = editor.await
+                    && plugin.strong_count() > 0
+                    && origin == Origin::List
+                {
+                    let status = format!("Loaded {name}, but {error}");
+                    let _ = this.update(cx, |this, cx| this.set_status(status, cx));
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |_, cx| keep_snapshot(plugin, cx).await)
+            .detach();
+    }
+
+    fn cancel_loading(&mut self, origin: Origin, cx: &mut Context<Self>) {
+        if let Some(name) = self.stop_loading(origin) {
+            self.set_status(format!("Cancelled {name}"), cx);
+        }
+    }
+
+    fn set_status(&mut self, status: String, cx: &mut Context<Self>) {
+        self.status = status.into();
+        cx.notify();
+    }
+
+    fn show_editor(&mut self, slot: Slot, cx: &mut Context<Self>) {
+        let Some(plugin) = self.rack.plugin(slot) else {
+            return;
+        };
+        let name = plugin.process.info().name.clone();
+        let editor = plugin.process.open_editor();
+        let plugin = Rc::downgrade(&plugin);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = editor.await
+                && plugin.strong_count() > 0
+            {
+                let status = format!("No editor for {name}: {error}");
+                let _ = this.update(cx, |this, cx| this.set_status(status, cx));
+            }
         })
         .detach();
     }
 
-    fn load_plugin(&mut self, info: PluginInfo, cx: &mut Context<Self>) {
-        if !self.begin_loading(&info.name, cx) {
-            return;
-        }
-        let rack = self.rack.clone();
-        cx.spawn(async move |this, cx| load_and_show(&this, &rack, Ok(info), cx).await)
-            .detach();
-    }
-
-    fn begin_loading(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
-        if self.loading {
-            return false;
-        }
-        self.loading = true;
-        self.status = format!("Loading {name}…").into();
-        cx.notify();
-        true
-    }
-
-    fn show_result(&mut self, result: Result<PluginInfo, String>, cx: &mut Context<Self>) {
-        self.status = match result {
-            Ok(info) => {
-                let slot = slot_for(info.kind());
-                let status = format!("Loaded {}", info.name);
-                *self.loaded(slot) = Some(info);
-                status.into()
-            }
-            Err(error) => format!("Could not load: {error}").into(),
-        };
-        cx.notify();
-    }
-
-    /// Runs `action` on the plugin in `slot`, from a task because it calls the
-    /// plugin, and shows the outcome.
-    fn with_plugin(
+    /// Saves or restores the settings of the plugin in `slot` and shows the
+    /// outcome.
+    ///
+    /// The future must not own the plugin. If the plugin hangs, the future never
+    /// ends, and the plugin could not be removed.
+    fn transfer_settings<F>(
         &mut self,
         slot: Slot,
-        action: impl FnOnce(&Plugin) -> Result<String, String> + 'static,
+        transfer: impl FnOnce(&Rc<LoadedPlugin>, BackgroundExecutor) -> F,
         cx: &mut Context<Self>,
-    ) {
-        if self.blocked {
+    ) where
+        F: Future<Output = Result<String, String>> + 'static,
+    {
+        let Some(plugin) = self.rack.plugin(slot) else {
             return;
+        };
+        // Two at once could overtake each other.
+        if plugin.is_transferring.replace(true) {
+            return self.set_status("Still busy with the last Save or Restore".into(), cx);
         }
-        let rack = self.rack.clone();
+        let outcome = transfer(&plugin, cx.background_executor().clone());
+        let plugin = Rc::downgrade(&plugin);
         cx.spawn(async move |this, cx| {
-            let Some(plugin) = rack.plugin(slot) else {
-                return;
-            };
-            let status = action(&plugin).unwrap_or_else(|error| error);
-            update(&this, &rack, cx, |this, cx| {
-                this.status = status.into();
-                cx.notify();
-            });
+            let status = outcome.await.unwrap_or_else(|error| error);
+            if let Some(plugin) = plugin.upgrade() {
+                plugin.is_transferring.set(false);
+            }
+            let _ = this.update(cx, |this, cx| this.set_status(status, cx));
         })
         .detach();
     }
 
     fn remove(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        if self.blocked {
-            return;
-        }
-        *self.loaded(slot) = None;
-        let rack = self.rack.clone();
-        cx.spawn(async move |_, _| rack.remove(slot)).detach();
+        self.stop_loading(Origin::Restart(slot));
+        self.rack.remove(slot);
         cx.notify();
     }
 
@@ -192,7 +350,6 @@ impl PluginPanel {
         cx.notify();
 
         let results = spawn_scan_workers(paths);
-        let rack = self.rack.clone();
         cx.spawn(async move |this, cx| {
             let mut done = 0;
             while done < total {
@@ -204,14 +361,14 @@ impl PluginPanel {
                     continue;
                 }
                 done += batch.len();
-                let updated = update(&this, &rack, cx, |this, cx| {
+                let updated = this.update(cx, |this, cx| {
                     for (path, result) in batch {
                         this.catalog.record(&path, result);
                     }
                     this.scanning = (done < total).then_some((done, total));
                     this.update_rows(cx);
                 });
-                if !updated {
+                if updated.is_err() {
                     return;
                 }
             }
@@ -255,7 +412,7 @@ impl PluginPanel {
                 this.query.pop();
                 this.update_rows(cx);
             }))
-            .on_action(|_: &Rewind, _, _| {})
+            .on_action(|_: &GoToBeginning, _, _| {})
             .on_action(|_: &Undo, _, _| {})
             .on_action(|_: &Redo, _, _| {})
             .on_key_down(cx.listener(|this, event, _, cx| this.key_down(event, cx)))
@@ -336,11 +493,61 @@ impl PluginPanel {
     }
 
     fn render_slot(&self, slot: Slot, cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, loaded, empty) = match slot {
-            Slot::Instrument => ("Instrument", &self.instrument, "Built-in sine synth"),
-            Slot::Effect => ("Effect", &self.effect, "None"),
+        let (title, index, empty) = match slot {
+            Slot::Instrument => ("Instrument", 0, "Built-in sine synth"),
+            Slot::Effect => ("Effect", 1, "None"),
         };
-        let id = |action: &str| SharedString::from(format!("{title}-{action}"));
+        let status = self.shown[index].as_ref();
+        let button =
+            |label: &'static str| ui::button(SharedString::from(format!("{title}-{label}")), label);
+        let note = match status {
+            Some(SlotStatus {
+                health: Health::Ended(how),
+                ..
+            }) => Some((format!("It {how}."), theme::playhead())),
+            Some(SlotStatus {
+                health: Health::NotResponding,
+                ..
+            }) => Some(("Not responding".to_owned(), theme::playhead())),
+            Some(SlotStatus { late_blocks, .. }) if *late_blocks > 0 => Some((
+                format!("Late audio blocks: {late_blocks}"),
+                theme::text_dim(),
+            )),
+            _ => None,
+        };
+        let restart_error = status.and_then(|status| status.restart_error.as_ref());
+        let row = div().flex().gap_1();
+        let row = match status.map(|status| &status.health) {
+            None => None,
+            Some(Health::Running) => Some(
+                row.child(
+                    button("Editor").on_click(cx.listener(move |this, _, _, cx| {
+                        this.show_editor(slot, cx);
+                    })),
+                )
+                .child(button("Save").on_click(cx.listener(move |this, _, _, cx| {
+                    this.transfer_settings(slot, save, cx);
+                })))
+                .child(
+                    button("Restore").on_click(cx.listener(move |this, _, _, cx| {
+                        this.transfer_settings(slot, restore, cx);
+                    })),
+                ),
+            ),
+            Some(Health::NotResponding) => Some(row.child(button("Stop").on_click(cx.listener(
+                move |this, _, _, _| {
+                    if let Some(plugin) = this.rack.plugin(slot) {
+                        plugin.process.kill();
+                    }
+                },
+            )))),
+            Some(Health::Ended(_)) => Some(
+                row.child(
+                    button("Restart")
+                        .on_click(cx.listener(move |this, _, _, cx| this.restart(slot, cx))),
+                ),
+            ),
+        };
         div()
             .flex()
             .flex_col()
@@ -357,40 +564,65 @@ impl PluginPanel {
                             .child(title),
                     )
                     .child(
-                        div().flex_1().min_w_0().truncate().child(
-                            loaded
-                                .as_ref()
-                                .map_or(empty.to_owned(), |info| info.name.clone()),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(status.map_or(empty.to_owned(), |status| status.name.clone())),
                     ),
             )
-            .when(loaded.is_some(), |panel| {
-                panel.child(
-                    div()
-                        .flex()
-                        .gap_1()
-                        .child(ui::button(id("editor"), "Editor").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.with_plugin(slot, open_editor, cx);
-                            },
-                        )))
-                        .child(ui::button(id("save"), "Save").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.with_plugin(slot, save, cx);
-                            },
-                        )))
-                        .child(ui::button(id("restore"), "Restore").on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.with_plugin(slot, restore, cx);
-                            },
-                        )))
-                        .child(div().flex_1())
-                        .child(
-                            ui::button(id("remove"), "Remove")
-                                .on_click(cx.listener(move |this, _, _, cx| this.remove(slot, cx))),
-                        ),
+            .children(note.map(|(text, color)| div().text_xs().text_color(color).child(text)))
+            .children(restart_error.map(|error| {
+                let text = format!("Not restarted: {error}");
+                div().text_xs().text_color(theme::playhead()).child(text)
+            }))
+            .children(row.map(|row| {
+                row.child(div().flex_1()).child(
+                    button("Remove")
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove(slot, cx))),
                 )
-            })
+            }))
+    }
+
+    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let loading = self.loading.iter().map(|loading| {
+            let Loading {
+                origin,
+                name,
+                seconds,
+                ..
+            } = loading;
+            let origin = *origin;
+            let text = match seconds {
+                0..2 => format!("Loading {name}…"),
+                _ => format!("Loading {name}… {seconds} s"),
+            };
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(text))
+                .child(
+                    ui::button(origin.cancel_button(), "Cancel").on_click(cx.listener(
+                        move |this, event: &ClickEvent, _, cx| {
+                            // The next line may have moved under the pointer.
+                            if event.click_count() == 1 {
+                                this.cancel_loading(origin, cx);
+                            }
+                        },
+                    )),
+                )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .text_xs()
+            .text_color(theme::text_dim())
+            .child(self.status.clone())
+            // At the end. Otherwise a button of a slot would move to where Cancel
+            // was, and take the click of somebody who was a little late.
+            .children(loading)
     }
 }
 
@@ -439,43 +671,9 @@ impl Render for PluginPanel {
                     .border_color(theme::border())
                     .child(self.render_slot(Slot::Instrument, cx))
                     .child(self.render_slot(Slot::Effect, cx))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::text_dim())
-                            .child(self.status.clone()),
-                    ),
+                    .child(self.render_status(cx)),
             )
     }
-}
-
-/// Updates the panel from a task, unless the app is quitting or the panel is
-/// gone. Returns whether it did.
-fn update(
-    panel: &WeakEntity<PluginPanel>,
-    rack: &Rack,
-    cx: &mut AsyncApp,
-    f: impl FnOnce(&mut PluginPanel, &mut Context<PluginPanel>),
-) -> bool {
-    !rack.is_closing() && panel.update(cx, f).is_ok()
-}
-
-/// Loads a plugin, unless finding it has failed, and shows the outcome.
-async fn load_and_show(
-    panel: &WeakEntity<PluginPanel>,
-    rack: &Rack,
-    info: Result<PluginInfo, String>,
-    cx: &mut AsyncApp,
-) {
-    cx.background_executor().timer(LOADING_PAUSE).await;
-    update(panel, rack, cx, |panel, _| panel.blocked = true);
-    let result = info.and_then(|info| load(rack, info));
-    update(panel, rack, cx, |panel, cx| panel.show_result(result, cx));
-    cx.background_executor().timer(LOADING_PAUSE).await;
-    update(panel, rack, cx, |panel, _| {
-        panel.loading = false;
-        panel.blocked = false;
-    });
 }
 
 fn slot_for(kind: PluginKind) -> Slot {
@@ -485,29 +683,76 @@ fn slot_for(kind: PluginKind) -> Slot {
     }
 }
 
-/// Loads a plugin into its slot and shows its editor. Calls plugin code.
-fn load(rack: &Rack, info: PluginInfo) -> Result<PluginInfo, String> {
-    let sample_rate = rack
-        .engine(|engine| Some(engine.output().sample_rate))
-        .ok_or("there is no audio output")?;
-    let (plugin, processor) =
-        Plugin::load(&info, AudioConfig { sample_rate }).map_err(|error| error.to_string())?;
-    let slot = slot_for(info.kind());
-    rack.insert(slot, plugin, processor);
-    if let Some(plugin) = rack.plugin(slot)
-        && let Err(error) = plugin.open_editor()
-    {
-        // Still usable without an editor.
-        eprintln!("{}: {error}", info.name);
+/// Loads a plugin with the settings in `state`. Only then does it replace the
+/// plugin in its slot, which keeps sounding until then.
+async fn load(
+    rack: &Rack,
+    info: PluginInfo,
+    state: Option<Vec<u8>>,
+) -> Result<Rc<LoadedPlugin>, String> {
+    let config = rack.engine(|engine| {
+        Some(AudioConfig {
+            sample_rate: engine.output().sample_rate,
+            buffer_frames: engine.output().buffer_frames,
+        })
+    });
+    let (process, processor) =
+        PluginProcess::load(&info, config.ok_or("there is no audio output")?)
+            .await
+            .map_err(|error| error.to_string())?;
+    if let Some(state) = state.clone() {
+        process.load_state(state).await.map_err(|error| {
+            format!(
+                "its last settings do not work ({error}). \
+                 Load it from the list to start without them."
+            )
+        })?;
     }
-    Ok(info)
+    let plugin = Rc::new(LoadedPlugin {
+        process,
+        snapshot: RefCell::new(state),
+        is_transferring: Cell::new(false),
+        restart_error: RefCell::default(),
+    });
+    rack.insert(slot_for(info.kind()), plugin.clone(), processor);
+    Ok(plugin)
 }
 
-fn open_editor(plugin: &Plugin) -> Result<String, String> {
-    plugin
-        .open_editor()
-        .map(|()| format!("Opened {}", plugin.info().name))
-        .map_err(|error| format!("No editor: {error}"))
+/// Saves the plugin's settings soon after they have changed, until it is closed.
+async fn keep_snapshot(plugin: Weak<LoadedPlugin>, cx: &mut AsyncApp) {
+    let mut saved = None;
+    let mut unsaved_since = Instant::now();
+    let mut seen = None;
+    loop {
+        cx.background_executor().timer(SNAPSHOT_INTERVAL).await;
+        let Some(strong) = plugin.upgrade() else {
+            return;
+        };
+        // Not every plugin reports every change, but most changes are made in the
+        // editor. So closing it counts as one.
+        let now = Some((strong.process.changes(), strong.process.is_editor_open()));
+        if seen == saved {
+            unsaved_since = Instant::now();
+        }
+        let is_due = now == seen || unsaved_since.elapsed() >= SNAPSHOT_MAX_AGE;
+        if now != saved && is_due {
+            let state = strong.process.save_state();
+            // While waiting, the plugin must not be kept from being removed.
+            drop(strong);
+            match state.await {
+                Ok(state) => {
+                    if let Some(strong) = plugin.upgrade() {
+                        strong.snapshot.replace(Some(state));
+                    }
+                }
+                Err(PluginError::Ended(_)) => return,
+                // It cannot save its settings.
+                Err(_) => {}
+            }
+            saved = now;
+        }
+        seen = now;
+    }
 }
 
 /// The file that Save writes and Restore reads: one per plugin.
@@ -526,13 +771,24 @@ fn state_path(info: &PluginInfo) -> PathBuf {
         .join(format!("{name}-{id:032x}.vst3state"))
 }
 
-fn save(plugin: &Plugin) -> Result<String, String> {
-    let state = plugin
-        .save_state()
-        .map_err(|error| format!("Not saved: {error}"))?;
-    write_file(&state_path(plugin.info()), &state).map_err(|e| format!("Not saved: {e}"))?;
-    let name = &plugin.info().name;
-    Ok(format!("Saved {name}, {} bytes", state.len()))
+fn save(
+    plugin: &Rc<LoadedPlugin>,
+    background: BackgroundExecutor,
+) -> impl Future<Output = Result<String, String>> + use<> {
+    let info = plugin.process.info().clone();
+    let state = plugin.process.save_state();
+    let plugin = Rc::downgrade(plugin);
+    async move {
+        let failed = |error: &dyn Display| format!("Not saved: {error}");
+        let state = state.await.map_err(|error| failed(&error))?;
+        if let Some(plugin) = plugin.upgrade() {
+            plugin.snapshot.replace(Some(state.clone()));
+        }
+        let (path, size) = (state_path(&info), state.len());
+        let written = background.spawn(async move { write_file(&path, &state) });
+        written.await.map_err(|error| failed(&error))?;
+        Ok(format!("Saved {}, {size} bytes", info.name))
+    }
 }
 
 /// Replaces an older file only once the new one is complete.
@@ -545,15 +801,31 @@ fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&unfinished, path)
 }
 
-fn restore(plugin: &Plugin) -> Result<String, String> {
-    let state = std::fs::read(state_path(plugin.info())).map_err(|error| match error.kind() {
-        ErrorKind::NotFound => "Nothing saved yet".to_owned(),
-        _ => format!("Not restored: {error}"),
-    })?;
-    plugin
-        .load_state(&state)
-        .map(|()| format!("Restored {}", plugin.info().name))
-        .map_err(|error| format!("Not restored: {error}"))
+fn restore(
+    plugin: &Rc<LoadedPlugin>,
+    background: BackgroundExecutor,
+) -> impl Future<Output = Result<String, String>> + use<> {
+    let info = plugin.process.info().clone();
+    let plugin = Rc::downgrade(plugin);
+    async move {
+        let path = state_path(&info);
+        let read = background.spawn(async move { std::fs::read(path) });
+        let state = read.await.map_err(|error| match error.kind() {
+            ErrorKind::NotFound => "Nothing saved yet".to_owned(),
+            _ => format!("Not restored: {error}"),
+        })?;
+        let removed = || "The plugin was removed".to_owned();
+        let loading = plugin
+            .upgrade()
+            .ok_or_else(removed)?
+            .process
+            .load_state(state.clone());
+        let restored = loading.await;
+        restored.map_err(|error| format!("Not restored: {error}"))?;
+        let plugin = plugin.upgrade().ok_or_else(removed)?;
+        plugin.snapshot.replace(Some(state));
+        Ok(format!("Restored {}", info.name))
+    }
 }
 
 type ScanResult = (PathBuf, Result<Vec<PluginInfo>, ScanError>);

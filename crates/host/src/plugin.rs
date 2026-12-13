@@ -1,4 +1,4 @@
-//! The main-thread half of a plugin.
+//! The main-thread half of a plugin. Only used in plugin processes.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,24 +16,16 @@ use crate::instance::Instance;
 use crate::main_thread::MainThreadDrop;
 use crate::processor::{OutputValue, Processor};
 use crate::state::State;
-use crate::{HostError, PluginInfo, module};
+use crate::{AudioConfig, HostError, PluginInfo, module};
 
 /// Capacity of the parameter rings. Larger than what a plugin usually changes
 /// at once, such as when it loads a preset.
 const PARAMETER_RING: usize = 1024;
 
-/// How the audio thread will call the plugin. Blocks are never longer than
-/// [`moss_engine::MAX_BLOCK`].
-#[derive(Clone, Copy, Debug)]
-pub struct AudioConfig {
-    pub sample_rate: f64,
-}
-
 /// The main-thread half of a loaded plugin. It is `!Send`.
 ///
-/// Every method may run plugin code, and an editor may run a nested event loop.
-/// So do not call them while holding a borrow that an event handler needs; with
-/// GPUI, that means outside of `App::update`.
+/// Every method may run plugin code, and that may run a nested event loop. So do
+/// not call them while holding a borrow that an event handler needs.
 ///
 /// Dropping it closes the editor. The plugin itself is terminated when the
 /// audio processor is gone as well.
@@ -52,11 +44,8 @@ pub struct Plugin {
 impl Plugin {
     /// Loads and activates a plugin. Main thread only.
     ///
-    /// Loading is not protected against crashes or hangs, so `info` should come
-    /// from a successful [`scan_bundle`](crate::scan_bundle).
-    ///
-    /// The processor must be dropped on the main thread, as the engine promises.
-    /// Dropped elsewhere after the `Plugin`, it leaks the plugin.
+    /// The processor must be dropped on the main thread. Dropped elsewhere after
+    /// the `Plugin`, it leaks the plugin.
     pub fn load(
         info: &PluginInfo,
         config: AudioConfig,
@@ -89,14 +78,14 @@ impl Plugin {
         Ok((plugin, Box::new(processor)))
     }
 
-    pub fn info(&self) -> &PluginInfo {
-        &self.info
-    }
-
-    /// The delay that the plugin reported when it was loaded, in frames. Nothing
-    /// compensates for it yet.
+    /// The delay that the plugin reported when it was loaded, in frames.
     pub fn latency(&self) -> u32 {
         self.latency
+    }
+
+    /// Counts the changes to the settings that the plugin has reported.
+    pub fn changes(&self) -> u32 {
+        self.instance.handler.changes()
     }
 
     /// Does the periodic work. Call about 60 times a second.
@@ -190,8 +179,6 @@ impl Plugin {
     }
 
     /// Returns the plugin's settings for [`load_state`](Self::load_state).
-    ///
-    /// Two saves of the same settings can differ, so do not compare the bytes.
     pub fn save_state(&self) -> Result<Vec<u8>, HostError> {
         self.instance.save_state(&self.info.class_id)
     }

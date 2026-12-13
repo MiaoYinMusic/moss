@@ -5,10 +5,10 @@ use std::ffi::c_void;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBackingStoreType, NSView, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSView, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
@@ -111,9 +111,18 @@ impl EditorWindow {
         this
     }
 
-    /// Brings the window to the front.
+    /// Brings the window to the front, even if another app is active, and takes
+    /// the keyboard, if that app lets it go.
     pub fn show(&self) {
         self.window.makeKeyAndOrderFront(None);
+        self.window.orderFrontRegardless();
+        NSApplication::sharedApplication(self.window.mtm()).activate();
+    }
+
+    /// Whether `window` belongs to an `EditorWindow`.
+    pub fn owns(window: &NSWindow) -> bool {
+        let delegate = window.delegate();
+        delegate.is_some_and(|delegate| delegate.isKindOfClass(Delegate::class()))
     }
 
     pub fn center(&self) {

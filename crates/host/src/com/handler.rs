@@ -1,8 +1,12 @@
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use vst3::Class;
-use vst3::Steinberg::Vst::{IComponentHandler, IComponentHandlerTrait, ParamID, ParamValue};
-use vst3::Steinberg::{int32, kResultOk, tresult};
+use vst3::Steinberg::Vst::RestartFlags_::kParamValuesChanged;
+use vst3::Steinberg::Vst::{
+    IComponentHandler, IComponentHandler2, IComponentHandler2Trait, IComponentHandlerTrait,
+    ParamID, ParamValue,
+};
+use vst3::Steinberg::{FIDString, TBool, int32, kNotImplemented, kResultOk, tresult};
 
 use crate::edits::PendingEdits;
 
@@ -14,6 +18,7 @@ use crate::edits::PendingEdits;
 pub struct ComponentHandler {
     pub edits: PendingEdits,
     restart_flags: AtomicI32,
+    changes: AtomicU32,
 }
 
 impl ComponentHandler {
@@ -21,10 +26,19 @@ impl ComponentHandler {
     pub fn take_restart_flags(&self) -> i32 {
         self.restart_flags.swap(0, Ordering::Relaxed)
     }
+
+    /// Counts every sign that the plugin's settings have changed.
+    pub fn changes(&self) -> u32 {
+        self.changes.load(Ordering::Relaxed)
+    }
+
+    fn count_change(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 impl Class for ComponentHandler {
-    type Interfaces = (IComponentHandler,);
+    type Interfaces = (IComponentHandler, IComponentHandler2);
 }
 
 impl IComponentHandlerTrait for ComponentHandler {
@@ -34,6 +48,7 @@ impl IComponentHandlerTrait for ComponentHandler {
 
     unsafe fn performEdit(&self, id: ParamID, value: ParamValue) -> tresult {
         self.edits.record(id, value);
+        self.count_change();
         kResultOk
     }
 
@@ -43,6 +58,31 @@ impl IComponentHandlerTrait for ComponentHandler {
 
     unsafe fn restartComponent(&self, flags: int32) -> tresult {
         self.restart_flags.fetch_or(flags, Ordering::Relaxed);
+        if flags & kParamValuesChanged != 0 {
+            self.count_change();
+        }
+        kResultOk
+    }
+}
+
+impl IComponentHandler2Trait for ComponentHandler {
+    /// Some plugins report changes that are not parameters only here.
+    unsafe fn setDirty(&self, state: TBool) -> tresult {
+        if state != 0 {
+            self.count_change();
+        }
+        kResultOk
+    }
+
+    unsafe fn requestOpenEditor(&self, _name: FIDString) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn startGroupEdit(&self) -> tresult {
+        kResultOk
+    }
+
+    unsafe fn finishGroupEdit(&self) -> tresult {
         kResultOk
     }
 }

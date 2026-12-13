@@ -88,9 +88,9 @@ impl<'a> Rig<'a> {
         });
     }
 
-    fn press_space(&mut self, is_held: bool) {
+    fn press(&mut self, key: &'static str, is_held: bool) {
         self.cx.simulate_event(KeyDownEvent {
-            keystroke: Keystroke::parse("space").unwrap(),
+            keystroke: Keystroke::parse(key).unwrap(),
             is_held,
             prefer_character_input: false,
         });
@@ -98,6 +98,10 @@ impl<'a> Rig<'a> {
 
     fn is_playing(&mut self) -> bool {
         self.cx.read(|cx| self.shell.read(cx).is_playing())
+    }
+
+    fn is_cycling(&mut self) -> bool {
+        self.cx.read(|cx| self.timeline.read(cx).cycle.is_some())
     }
 
     fn search_query(&mut self) -> String {
@@ -116,6 +120,14 @@ impl<'a> Rig<'a> {
 /// The first clip of the first audio track, and of the instrument track.
 const DRUMS: ClipId = ClipId::from_raw(0x1001);
 const MIDI: ClipId = ClipId::from_raw(0x1000);
+
+const ZOOM: Modifiers = Modifiers {
+    control: true,
+    alt: true,
+    shift: false,
+    platform: false,
+    function: false,
+};
 
 #[gpui::test]
 fn dragging_moves_a_clip_in_one_undoable_step(cx: &mut TestAppContext) {
@@ -153,7 +165,7 @@ fn a_click_with_an_unsteady_hand_moves_nothing(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     // Zoomed out, two pixels are more than a grid step.
     let pointer = rig.at(0, 1);
-    rig.scroll(pointer, point(px(0.0), px(-300.0)), Modifiers::command());
+    rig.scroll(pointer, point(px(0.0), px(-300.0)), ZOOM);
     let before = rig.clip(DRUMS);
     let from = rig.at(before.1 + 100, 1);
     rig.drag(from, from + point(px(2.0), px(1.0)));
@@ -188,7 +200,7 @@ fn notes_cannot_be_dropped_on_an_audio_track(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn command_scroll_zooms_around_the_pointer(cx: &mut TestAppContext) {
+fn control_option_scroll_zooms_around_the_pointer(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let pointer = rig.at(20_000, 2);
     let scale = |rig: &mut Rig| {
@@ -196,7 +208,7 @@ fn command_scroll_zooms_around_the_pointer(cx: &mut TestAppContext) {
             .read(|cx| rig.timeline.read(cx).viewport.ticks_per_px())
     };
     let (tick, before) = (rig.tick_at(pointer), scale(&mut rig));
-    rig.scroll(pointer, point(px(0.0), px(40.0)), Modifiers::command());
+    rig.scroll(pointer, point(px(0.0), px(40.0)), ZOOM);
     assert!(scale(&mut rig) < before);
     assert!((rig.tick_at(pointer) - tick).abs() < 0.5);
 
@@ -216,9 +228,9 @@ fn shortcuts_type_into_the_search_field_instead(cx: &mut TestAppContext) {
 
     rig.cx
         .simulate_click(point(px(100.0), px(66.0)), Modifiers::default());
-    rig.cx.simulate_input("o x");
+    rig.cx.simulate_input("o c");
+    assert!(!rig.is_playing() && !rig.is_cycling());
     rig.cx.simulate_keystrokes("backspace backspace");
-    assert!(!rig.is_playing());
     assert_eq!(rig.search_query(), "o");
     // Undo must not reach the project from here.
     rig.cx.simulate_keystrokes("cmd-z");
@@ -226,15 +238,57 @@ fn shortcuts_type_into_the_search_field_instead(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn holding_the_space_bar_toggles_playback_once(cx: &mut TestAppContext) {
+fn holding_a_key_toggles_once(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
-    rig.press_space(false);
-    assert!(rig.is_playing());
-    rig.press_space(true);
-    rig.press_space(true);
-    assert!(rig.is_playing());
-    rig.press_space(false);
-    assert!(!rig.is_playing());
+    for is_held in [false, true, true] {
+        rig.press("space", is_held);
+        rig.press("c", is_held);
+        assert!(rig.is_playing() && rig.is_cycling());
+    }
+    rig.press("space", false);
+    rig.press("c", false);
+    assert!(!rig.is_playing() && !rig.is_cycling());
+}
+
+#[gpui::test]
+fn command_arrows_zoom_and_keep_the_selected_clip_in_place(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let (_, start) = rig.clip(DRUMS);
+    let clip = rig.at(start + 100, 1);
+    rig.cx.simulate_click(clip, Modifiers::default());
+    let edge = rig.at(start, 1);
+    let scale = |rig: &mut Rig| {
+        rig.cx
+            .read(|cx| rig.timeline.read(cx).viewport.ticks_per_px())
+    };
+    let before = scale(&mut rig);
+    rig.cx.simulate_keystrokes("cmd-right");
+    assert!(scale(&mut rig) < before);
+    assert!((rig.at(start, 1).x - edge.x).abs() < px(0.5));
+    rig.cx.simulate_keystrokes("cmd-left");
+    assert!((scale(&mut rig) - before).abs() < 1e-9);
+}
+
+#[gpui::test]
+fn a_click_on_empty_space_only_deselects(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let selected = |rig: &mut Rig| rig.cx.read(|cx| rig.timeline.read(cx).selected);
+    let clip = rig.at(100, 1);
+    rig.cx.simulate_click(clip, Modifiers::default());
+    assert_eq!(selected(&mut rig), Some(DRUMS));
+    // The ruler moves the playhead and leaves the selection alone.
+    let ruler = point(
+        clip.x,
+        rig.cx
+            .read(|cx| rig.timeline.read(cx).areas.ruler.center().y),
+    );
+    rig.cx.simulate_click(ruler, Modifiers::default());
+    assert_eq!(selected(&mut rig), Some(DRUMS));
+    let empty = rig.at(100, 1) + point(px(0.0), px(2_000.0));
+    let bottom = rig.cx.read(|cx| rig.timeline.read(cx).areas.lanes.bottom());
+    rig.cx
+        .simulate_click(point(empty.x, bottom - px(2.0)), Modifiers::default());
+    assert_eq!(selected(&mut rig), None);
 }
 
 #[gpui::test]

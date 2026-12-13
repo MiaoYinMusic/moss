@@ -24,6 +24,10 @@ const QUEUE_CAPACITY: usize = 64;
 /// answers within one block.
 const CLOSING_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// The share of the available time after which the callback stops waiting for
+/// plugins. The rest is for mixing, and for waking up late.
+const DEADLINE: f32 = 0.75;
+
 /// The main thread's handle to the audio thread.
 ///
 /// Apart from starting and dropping it, nothing here waits for audio: requests
@@ -281,10 +285,9 @@ impl Engine {
 
     /// Sends what is still queued, and returns processors that were replaced.
     ///
-    /// Dropping a processor may run plugin code, and that code may spin the
-    /// main run loop. So drop them on the main thread, but only after letting
-    /// go of any borrow the UI might need, including the one on this engine.
-    #[must_use = "drop the processors on the main thread"]
+    /// The engine does not know what dropping them does, so that is up to the
+    /// caller.
+    #[must_use = "the processors are dropped otherwise"]
     pub fn poll(&mut self) -> Vec<Box<dyn AudioProcessor>> {
         let mut retired = Vec::new();
         while let Ok(garbage) = self.garbage.pop() {
@@ -364,24 +367,30 @@ impl Shared {
         info: &OutputCallbackInfo,
     ) {
         let started = Instant::now();
+        let available = output.len() as f32 / channels as f32 / sample_rate as f32;
+        let deadline = started + Duration::from_nanos((available * DEADLINE * 1e9) as u64);
         // Despite its name, `callback` is when the first frame reaches the
         // hardware. cpal's `playback` counts the buffer twice.
         let heard_at = info.timestamp().callback.as_nanos() as u64
             + self.latency_after_timestamp_nanos.load(Relaxed);
-        let peaks = renderer.render(output, channels, |frame, ticks, ticks_per_second| {
-            self.playhead.publish(Anchor {
-                host_nanos: heard_at + (frame as f64 / sample_rate * 1e9) as u64,
-                ticks,
-                ticks_per_second,
-            });
-        });
+        let peaks = renderer.render(
+            output,
+            channels,
+            deadline,
+            |frame, ticks, ticks_per_second| {
+                self.playhead.publish(Anchor {
+                    host_nanos: heard_at + (frame as f64 / sample_rate * 1e9) as u64,
+                    ticks,
+                    ticks_per_second,
+                });
+            },
+        );
         for (level, peak) in self.levels.iter().zip(peaks) {
             level.fetch_max(peak.to_bits(), Relaxed);
         }
         if self.muted.load(Relaxed) {
             output.fill(0.0);
         }
-        let available = output.len() as f32 / channels as f32 / sample_rate as f32;
         let load = started.elapsed().as_secs_f32() / available;
         self.load.fetch_max(load.to_bits(), Relaxed);
     }

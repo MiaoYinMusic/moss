@@ -25,7 +25,7 @@ pub const RULER_HEIGHT: f32 = 26.0;
 
 /// Clips snap to sixteenth notes.
 const SNAP: Ticks = TICKS_PER_BEAT / 4;
-const LOOP_BARS: i64 = 4;
+const CYCLE_BARS: i64 = 4;
 
 /// A clip stays put until the pointer has moved this far, so that a click with
 /// an unsteady hand only selects it.
@@ -46,7 +46,7 @@ pub struct Timeline {
     pub drag: Option<ClipDrag>,
     pub hovered: Option<ClipId>,
     pub selected: Option<ClipId>,
-    pub loop_range: Option<(Ticks, Ticks)>,
+    pub cycle: Option<(Ticks, Ticks)>,
     pub summary: Option<Summary>,
     pub bench: Option<Bench>,
     /// The latest point that playback or a loop has reached. It can lie after
@@ -116,7 +116,7 @@ impl Timeline {
             drag: None,
             hovered: None,
             selected: None,
-            loop_range: None,
+            cycle: None,
             summary: None,
             bench,
             reached: 0,
@@ -148,17 +148,17 @@ impl Timeline {
         self.playing = playing;
     }
 
-    /// Loops four bars from the bar under the playhead, or stops looping.
-    pub fn toggle_loop(&mut self, cx: &mut Context<Self>) {
-        self.loop_range = match self.loop_range {
+    /// Cycles four bars from the bar under the playhead, or stops cycling.
+    pub fn toggle_cycle(&mut self, cx: &mut Context<Self>) {
+        self.cycle = match self.cycle {
             Some(_) => None,
             None => {
                 let playhead = self.rack.engine(|engine| engine.playhead()) as Ticks;
                 let start = playhead.div_euclid(TICKS_PER_BAR) * TICKS_PER_BAR;
-                Some((start, start + LOOP_BARS * TICKS_PER_BAR))
+                Some((start, start + CYCLE_BARS * TICKS_PER_BAR))
             }
         };
-        self.rack.engine(|engine| engine.set_loop(self.loop_range));
+        self.rack.engine(|engine| engine.set_loop(self.cycle));
         cx.notify();
     }
 
@@ -186,8 +186,8 @@ impl Timeline {
     /// Called once per frame, before painting.
     pub fn prepare_frame(&mut self, bounds: Bounds<Pixels>, playhead: f64, cx: &Context<Self>) {
         self.areas = Areas::split(bounds);
-        let loop_end = self.loop_range.map_or(0, |(_, end)| end);
-        self.reached = self.reached.max(playhead as Ticks).max(loop_end);
+        let cycle_end = self.cycle.map_or(0, |(_, end)| end);
+        self.reached = self.reached.max(playhead as Ticks).max(cycle_end);
         let extent = self.extent(cx);
         if let Some(bench) = &mut self.bench {
             bench.animate(&mut self.viewport, extent);
@@ -223,13 +223,13 @@ impl Timeline {
 
     pub fn scrolled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         // Decide between scrolling and zooming once per gesture. Momentum
-        // events keep arriving after Cmd is released and must not switch.
+        // events keep arriving after the keys are released and must not switch.
         // Mouse wheels report no phases, hence the pause test.
         let paused = self
             .scrolled_at
             .is_none_or(|at| at.elapsed() > Duration::from_millis(150));
         if event.touch_phase == TouchPhase::Started || paused {
-            self.scroll_zooms = event.modifiers.platform;
+            self.scroll_zooms = event.modifiers.control && event.modifiers.alt;
         }
         self.scrolled_at = Some(Instant::now());
 
@@ -255,6 +255,26 @@ impl Timeline {
         cx.notify();
     }
 
+    /// Zooms with the keyboard. What the user works on stays where it is: the
+    /// selected clip, or else the playhead, or else the middle of the view.
+    pub fn zoom_by(&mut self, factor: f64, cx: &mut Context<Self>) {
+        let width = f32::from(self.areas.lanes.size.width);
+        let project = self.document.read(cx).project();
+        let selected = self.selected.and_then(|id| project.clip(id));
+        let playhead = self.rack.engine(|engine| engine.playhead());
+        let x = [
+            selected.map_or(playhead, |clip| clip.start as f64),
+            playhead,
+        ]
+        .map(|tick| self.viewport.x_of(tick))
+        .into_iter()
+        .find(|x| (0.0..=width).contains(x))
+        .unwrap_or(width / 2.0);
+        let extent = self.extent(cx);
+        self.viewport.zoom_at(x, factor, extent);
+        cx.notify();
+    }
+
     pub fn pressed(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left {
             return;
@@ -271,10 +291,11 @@ impl Timeline {
                 start: clip.start,
             });
         } else if self.areas.ruler.contains(&event.position)
-            || self.areas.lanes.contains(&event.position)
+            || (self.areas.lanes.contains(&event.position) && event.modifiers.shift)
         {
-            self.selected = None;
             self.rack.engine(|engine| engine.seek(snap(tick)));
+        } else {
+            self.selected = None;
         }
         cx.notify();
     }

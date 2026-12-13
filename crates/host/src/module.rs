@@ -63,7 +63,7 @@ pub fn load(path: &Path) -> Result<Factory, HostError> {
 }
 
 /// Lets every loaded bundle clean up. Call on the main thread when quitting,
-/// after every [`Plugin`](crate::Plugin) and processor is gone. A bundle that
+/// after every plugin and processor is gone. A bundle that
 /// is still in use is skipped, because its code would crash afterwards.
 pub fn shutdown() {
     let unused: Vec<Module> = MODULES.with_borrow_mut(|modules| {

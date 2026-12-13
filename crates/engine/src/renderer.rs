@@ -11,12 +11,15 @@
 //!   ring and freed on the main thread.
 //! * **No locks.** Messages arrive through a wait-free ring buffer and status
 //!   leaves through atomics.
-//! * **No syscalls and no logging.**
+//! * **No logging, and no syscalls**, with one exception: a plugin in a process of
+//!   its own is woken up and waited for, but never beyond the callback's
+//!   deadline. See [`AudioProcessor::process`].
 //! * **No panics.** Indexing is bounded by the constants below.
 //!
 //! The renderer knows nothing about the sound card, so tests drive it offline.
 
 use std::f64::consts::TAU;
+use std::time::Instant;
 
 use moss_model::{TICKS_PER_BEAT, Ticks};
 use rtrb::{Consumer, Producer};
@@ -143,10 +146,13 @@ impl Renderer {
     ///
     /// Calls `on_block(frame, ticks, ticks_per_second)` for each stretch of
     /// continuous playback: from `frame` on, the position is `ticks`.
+    ///
+    /// Nothing waits for a plugin beyond `deadline`.
     pub fn render(
         &mut self,
         output: &mut [f32],
         channels: usize,
+        deadline: Instant,
         mut on_block: impl FnMut(usize, f64, f64),
     ) -> [f32; 2] {
         self.receive();
@@ -159,7 +165,7 @@ impl Renderer {
                 _ => self.sample_rate * self.ticks_per_frame(),
             };
             on_block(rendered, self.position, ticks_per_second);
-            let frames = self.render_block((rest.len() / channels).min(MAX_BLOCK));
+            let frames = self.render_block((rest.len() / channels).min(MAX_BLOCK), deadline);
             let (block, tail) = rest.split_at_mut(frames * channels);
             rest = tail;
             rendered += frames;
@@ -258,7 +264,7 @@ impl Renderer {
 
     /// Renders up to `max_frames` into `left` and `right`, stopping early at
     /// the loop end. Returns the number of frames, at least one.
-    fn render_block(&mut self, max_frames: usize) -> usize {
+    fn render_block(&mut self, max_frames: usize, deadline: Instant) -> usize {
         let per_frame = self.ticks_per_frame();
         let advancing = self.state != State::Stopped;
         // Only a playhead that is before the loop end wraps. One placed after
@@ -306,10 +312,16 @@ impl Renderer {
         right.fill(0.0);
         let notes = self.events.as_slice();
         if let Some(instrument) = &mut self.instrument {
-            instrument.process(&transport, notes, left, right);
+            instrument.process(&transport, notes, deadline, left, right);
+            // Filters and reverbs keep a NaN in their memory for good.
+            for sample in left.iter_mut().chain(right.iter_mut()) {
+                if !sample.is_finite() {
+                    *sample = 0.0;
+                }
+            }
         }
         if let Some(effect) = &mut self.effect {
-            effect.process(&transport, &[], left, right);
+            effect.process(&transport, &[], deadline, left, right);
         }
         self.add_tones(frames, per_frame);
         self.limit(frames);
@@ -515,6 +527,7 @@ mod tests {
             &mut self,
             transport: &Transport,
             notes: &[NoteEvent],
+            _deadline: Instant,
             left: &mut [f32],
             _right: &mut [f32],
         ) {
@@ -573,7 +586,7 @@ mod tests {
         fn run(&mut self, frames: usize, callback: usize) -> Vec<f32> {
             let mut out = vec![0.0; frames * 2];
             for chunk in out.chunks_mut(callback * 2) {
-                self.renderer.render(chunk, 2, |_, _, _| {});
+                self.renderer.render(chunk, 2, Instant::now(), |_, _, _| {});
             }
             out
         }
@@ -744,15 +757,51 @@ mod tests {
         assert_eq!(peak(2), 0.0);
     }
 
+    /// Produces NaN and runaway levels.
+    struct Broken;
+
+    impl AudioProcessor for Broken {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            l: &mut [f32],
+            r: &mut [f32],
+        ) {
+            l.fill(f32::NAN);
+            r.fill(1e30);
+        }
+    }
+
     #[test]
-    fn output_is_finite_and_bounded_whatever_a_plugin_does() {
-        struct Broken;
-        impl AudioProcessor for Broken {
-            fn process(&mut self, _: &Transport, _: &[NoteEvent], l: &mut [f32], r: &mut [f32]) {
-                l.fill(f32::NAN);
-                r.fill(1e30);
+    fn a_broken_instrument_does_not_reach_the_effect() {
+        struct FinitenessCheck;
+        impl AudioProcessor for FinitenessCheck {
+            fn process(
+                &mut self,
+                _: &Transport,
+                _: &[NoteEvent],
+                _: Instant,
+                l: &mut [f32],
+                r: &mut [f32],
+            ) {
+                let is_fine = l.iter().chain(r.iter()).all(|s| s.is_finite());
+                l.fill(if is_fine { 0.5 } else { -0.5 });
             }
         }
+        let mut rig = Rig::new(&[]);
+        rig.send(Message::Insert(
+            Slot::Effect,
+            Some(Box::new(FinitenessCheck)),
+        ));
+        rig.send(Message::Insert(Slot::Instrument, Some(Box::new(Broken))));
+        let out = rig.run(512, 128);
+        assert!(out.iter().step_by(2).all(|s| *s == 0.5));
+    }
+
+    #[test]
+    fn output_is_finite_and_bounded_whatever_a_plugin_does() {
         let mut rig = Rig::new(&[]);
         rig.send(Message::Insert(Slot::Effect, Some(Box::new(Broken))));
         let out = rig.run(512, 128);

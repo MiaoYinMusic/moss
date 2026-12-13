@@ -76,14 +76,14 @@ pub fn find_bundles(root: &Path) -> Vec<PathBuf> {
 /// killed after `timeout`. Any thread; blocks.
 ///
 /// The child is this same program, so `main` must begin with
-/// [`run_scan_child_if_requested`].
+/// [`run_child_if_requested`](crate::run_child_if_requested).
 pub fn scan_bundle(path: &Path, timeout: Duration) -> Result<Vec<PluginInfo>, ScanError> {
     let failed = |e: std::io::Error| ScanError::Failed(format!("the scan could not run: {e}"));
     if env::var_os(SCAN_VARIABLE).is_some() {
         // Without this check, a program that forgets the call in `main` would
         // start copies of itself without end.
         return Err(ScanError::Failed(
-            "main() must call run_scan_child_if_requested() first".into(),
+            "main() must call run_child_if_requested() first".into(),
         ));
     }
     if module::is_for_another_architecture(path) {
@@ -94,11 +94,9 @@ pub fn scan_bundle(path: &Path, timeout: Duration) -> Result<Vec<PluginInfo>, Sc
     interpret(path, child::run(command, timeout).map_err(failed)?)
 }
 
-/// Must be the first call in `main()` of every program that scans.
-///
-/// If this process was started by [`scan_bundle`], scans the bundle, reports
-/// the result and exits. Otherwise returns immediately.
-pub fn run_scan_child_if_requested() {
+/// In `main()`: if this process was started by [`scan_bundle`], scans the bundle,
+/// reports the result and exits.
+pub fn run_child_if_requested() {
     if let Some(bundle) = env::var_os(SCAN_VARIABLE) {
         child::exit_with_parent();
         report_classes(&bundle);

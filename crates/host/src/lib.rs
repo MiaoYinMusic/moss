@@ -1,25 +1,26 @@
 //! VST3 plugin hosting: scanning, lifecycle, state and editor windows.
 //!
-//! # Threads
-//!
-//! VST3 splits a plugin between two threads, and so does this crate:
-//!
-//! * [`Plugin`] is the main-thread half. It is `!Send`, so the compiler keeps
-//!   it there. Parameters, state and the editor window belong to it.
-//! * The [`AudioProcessor`](moss_engine::AudioProcessor) returned next to it
-//!   travels to the audio thread and comes back to the main thread to be
-//!   dropped.
-//!
-//! The two halves may be dropped in either order. The plugin is deactivated and
-//! terminated when the last one is gone.
-//!
 //! # Plugins are not trusted to behave
 //!
-//! Loading a plugin runs its static initialisers, which can crash or wait
-//! forever for a copy-protection service. [`scan_bundle`] therefore loads every
-//! bundle in a child process first. A plugin that passed the scan is loaded
-//! into this process by [`Plugin::load`].
+//! Plugins crash, hang, and wait forever for a copy-protection service. So no
+//! plugin code ever runs in the app:
+//!
+//! * [`scan_bundle`] lists the plugins in a bundle from a child process.
+//! * [`PluginProcess`] is a loaded plugin in a child process. See the module
+//!   `process` for how the app talks to it.
+//!
+//! Both start this same program again, so every program that uses them must begin
+//! with [`run_child_if_requested`].
+//!
+//! # Inside a plugin process
+//!
+//! VST3 splits a plugin between two threads, and so does this crate. `Plugin` is
+//! the main-thread half: parameters, state and the editor window. It is `!Send`,
+//! so the compiler keeps it there. `Processor` travels to the audio thread and
+//! comes back to the main thread to be dropped. The plugin is deactivated and
+//! terminated when the last of the two is gone.
 
+mod child;
 mod com;
 mod editor;
 mod edits;
@@ -30,6 +31,7 @@ mod instance;
 mod main_thread;
 mod module;
 mod plugin;
+mod process;
 mod processor;
 mod scan;
 mod state;
@@ -38,14 +40,18 @@ mod strings;
 mod test_plugin;
 mod window;
 
-// Shared with the `plugin-probe` binary. Not part of the API.
-#[doc(hidden)]
-pub mod child;
+use error::HostError;
 
-pub use error::HostError;
-pub use info::{PluginInfo, PluginKind};
-pub use module::shutdown;
-pub use plugin::{AudioConfig, Plugin};
-pub use scan::{
-    ScanError, default_plugin_dir, find_bundles, run_scan_child_if_requested, scan_bundle,
-};
+pub use info::{AudioConfig, PluginInfo, PluginKind};
+pub use process::{Health, PluginError, PluginProcess, Timing, make_realtime, wait_for};
+pub use scan::{ScanError, default_plugin_dir, find_bundles, scan_bundle};
+
+/// Must be the first call in `main()` of every program that scans or loads
+/// plugins.
+///
+/// If this process was started to do one of these, it does that and never returns.
+/// Otherwise it returns immediately.
+pub fn run_child_if_requested() {
+    scan::run_child_if_requested();
+    process::run_child_if_requested();
+}

@@ -465,7 +465,7 @@ fn paint_notes(
 fn paint_ruler(timeline: &Timeline, painter: &mut Painter) {
     let (viewport, ruler) = (&timeline.viewport, timeline.areas.ruler);
     painter.rect(ruler, theme::panel());
-    if let Some((start, end)) = timeline.loop_range {
+    if let Some((start, end)) = timeline.cycle {
         let region = Bounds::from_corners(
             point(
                 ruler.left() + px(viewport.x_of(start as f64)),
