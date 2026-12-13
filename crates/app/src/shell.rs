@@ -326,6 +326,7 @@ impl Render for Shell {
             .key_context("Daw")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, window, cx| this.key_down(event, window, cx)))
+            .on_action(|_: &crate::commands::Settings, _, cx| crate::settings_window::open(cx))
             .on_action(in_shell::<PlayOrStop>(cx, Self::play_or_stop))
             .on_action(in_shell::<PlayFromSelection>(cx, Self::play_from_selection))
             .on_action(in_timeline::<GoToBeginning>(cx, |timeline, cx| {

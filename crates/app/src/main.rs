@@ -17,6 +17,8 @@ mod peaks;
 mod plugin_panel;
 mod rack;
 mod ruler;
+mod settings;
+mod settings_window;
 mod shell;
 mod text_field;
 mod theme;
@@ -61,6 +63,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    #[cfg(feature = "capture")]
+    if let Ok(tab) = std::env::var("MOSS_CAPTURE_SETTINGS") {
+        return settings_window::capture(&args, &tab);
+    }
     let project = moss_model::demo::project(args.clips, DEMO_SEED);
     #[cfg(feature = "offscreen")]
     if args.bench_offscreen {

@@ -35,6 +35,7 @@ actions!(
         DeleteSelection,
         Undo,
         Redo,
+        Settings,
         Quit
     ]
 );
@@ -79,6 +80,7 @@ pub const COMMANDS: &[Command] = &[
     command::<DeleteSelection>("Delete", "backspace"),
     command::<Undo>("Undo", "cmd-z"),
     command::<Redo>("Redo", "cmd-shift-z"),
+    command::<Settings>("Settings…", "cmd-,"),
     command::<Quit>("Quit Moss", "cmd-q"),
 ];
 
@@ -157,7 +159,7 @@ pub fn bind_keys(cx: &mut App) {
         .iter()
         .map(|command| {
             let context = match command.key {
-                "cmd-q" => None,
+                "cmd-q" | "cmd-," => None,
                 _ if command.is_plain() => Some(in_menus.clone()),
                 _ => Some(in_window.clone()),
             };
@@ -175,7 +177,7 @@ fn item<A: Action + Default>() -> MenuItem {
 /// The menu bar at the top of the screen.
 pub fn app_menus() -> Vec<Menu> {
     vec![
-        Menu::new("Moss").items([item::<Quit>()]),
+        Menu::new("Moss").items([item::<Settings>(), MenuItem::separator(), item::<Quit>()]),
         Menu::new("Edit").items([
             item::<Undo>(),
             item::<Redo>(),
