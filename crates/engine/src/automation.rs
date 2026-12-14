@@ -4,6 +4,7 @@
 use crate::mixer::DelayLine;
 use crate::plan::{PlanParameter, PlanTrack};
 use crate::processor::{MAX_BLOCK, MAX_EVENTS, MAX_LATENCY, NoteEvent, NoteKind};
+use crate::track::PrintInput;
 
 const STEP: usize = 64;
 // The start of the interpolation interval may precede the delayed
@@ -95,11 +96,13 @@ pub(crate) struct TrackState {
     pub residual: [f32; 2],
     /// An instrument accepting other tracks must wait for them too.
     pub instrument_delay: Option<DelayLine>,
+    pub prints: Vec<PrintInput>,
 }
 
 impl TrackState {
-    pub fn new(track: &PlanTrack, has_input: bool) -> Self {
+    pub fn new(track: &PlanTrack, has_input: bool, sample_rate: f64) -> Self {
         Self {
+            prints: PrintInput::prepare(track, sample_rate),
             residual: [0.0; 2],
             last: vec![f32::NAN; track.automation.parameters.len()],
             instrument_delay: (has_input && track.is_instrument).then(DelayLine::new),
@@ -113,6 +116,9 @@ impl TrackState {
         if self.instrument_delay.is_some() && old.instrument_delay.is_some() {
             std::mem::swap(&mut self.instrument_delay, &mut old.instrument_delay);
         }
+        // The track has taken the buffers it needs. Send the rest back
+        // to the main thread with the old plan.
+        std::mem::swap(&mut self.prints, &mut old.prints);
         let key = |p: &PlanParameter| (p.slot, p.parameter);
         let mut before = previous
             .automation

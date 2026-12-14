@@ -60,7 +60,7 @@ pub fn render_offline(
     mut progress: impl FnMut(f32) -> bool,
 ) -> Rendered {
     let range = range.start.clamp(0, MAX_TIME)..range.end.clamp(0, MAX_TIME);
-    let plan = Compiled::new(plan.clone());
+    let plan = Compiled::new(plan.clone(), sample_rate);
     let keys: Vec<_> = plan.keys().collect();
     let per_tick = plan.plan.bpm.samples_per_tick(sample_rate);
     let length = (range.end - range.start).max(0) as f64 * per_tick;

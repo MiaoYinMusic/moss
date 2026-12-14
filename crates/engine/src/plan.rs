@@ -7,6 +7,7 @@ use moss_model::{Bars, Bpm, Curve, Ticks};
 use crate::automation::{Timeline, TrackState};
 use crate::graph::Graph;
 use crate::processor::NoteKind;
+use crate::track::MAX_SLOTS;
 
 /// Names a track for as long as the app runs, and longer: the engine keeps the
 /// processors, the sounding notes and the fader of a track with the same key
@@ -62,6 +63,10 @@ pub struct PlanTrack {
     /// Sorted by start. Clips that overlap sound together. On an instrument
     /// track, they go into the effects along with the instrument.
     pub clips: Arc<[PlanClip]>,
+    /// Clips that have the sound of some of the slots already. Sorted by `before`,
+    /// each place once. Places outside 1..=MAX_SLOTS are ignored, and only the
+    /// first entry for a place counts.
+    pub prints: Vec<PlanPrints>,
     /// The track that its signal goes into, before the effects there. `None`: it
     /// is heard.
     ///
@@ -73,6 +78,16 @@ pub struct PlanTrack {
     /// At most [`MAX_SENDS`].
     pub sends: Arc<[PlanSend]>,
     pub automation: PlanAutomation,
+}
+
+#[derive(Clone, Debug)]
+pub struct PlanPrints {
+    /// They join the signal in front of this slot, or behind all of them with
+    /// [`MAX_SLOTS`]. Never 0; 1 is where [`PlanTrack::clips`] join on an instrument
+    /// track.
+    pub before: usize,
+    /// As [`PlanTrack::clips`].
+    pub clips: Arc<[PlanClip]>,
 }
 
 /// More sends than this of one track are not played.
@@ -137,6 +152,7 @@ impl Default for PlanTrack {
             notes: [].into(),
             controls: [].into(),
             clips: [].into(),
+            prints: Vec::new(),
             output: None,
             output_is_off: false,
             sends: [].into(),
@@ -314,8 +330,16 @@ impl Facts {
 }
 
 impl Compiled {
-    pub fn new(mut plan: Plan) -> Box<Self> {
+    pub fn new(mut plan: Plan, sample_rate: f64) -> Box<Self> {
         plan.tracks.truncate(MAX_TRACKS);
+        for track in &mut plan.tracks {
+            if !track.prints.is_empty() {
+                track.prints.retain(|p| (1..=MAX_SLOTS).contains(&p.before));
+                track.prints.sort_by_key(|p| p.before);
+                track.prints.dedup_by_key(|p| p.before);
+                track.prints.retain(|p| !p.clips.is_empty());
+            }
+        }
         let mut places: Vec<_> = (plan.tracks.iter().enumerate())
             .map(|(place, track)| (track.key, place))
             .collect();
@@ -328,7 +352,7 @@ impl Compiled {
             .tracks
             .iter()
             .zip(&graph.nodes)
-            .map(|(track, node)| TrackState::new(track, node.has_input))
+            .map(|(track, node)| TrackState::new(track, node.has_input, sample_rate))
             .collect();
         Box::new(Self {
             graph,
