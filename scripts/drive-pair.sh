@@ -52,16 +52,28 @@ class Player:
         self.name = name
         self.folder = root / name
         self.folder.mkdir()
-        self.script = self.folder / "commands.txt"
-        self.script.touch()
+        self.start("commands.txt", *options)
+
+    def restart(self, project):
+        self.do("quit")
+        if self.child.wait(5) != 0:
+            raise RuntimeError(f"{self.name} failed on exit. Check stderr.log.")
+        self.start(f"reopen-{self.child.pid}.txt", str(project))
+        self.do("window main")
+
+    def start(self, script, *options):
+        self.script = self.folder / script
+        self.script.touch(exist_ok=False)
         self.number = 0
         env = dict(os.environ, HOME=str(self.folder),
                    MOSS_DRIVE_SETTINGS=str(self.folder / "settings"))
         # One can have plug-ins that the other does not have.
-        env["MOSS_DRIVE_PLUGINS"] = os.getenv("MOSS_DRIVE_PLUGINS_" + name.upper(), "")
+        env["MOSS_DRIVE_PLUGINS"] = os.getenv("MOSS_DRIVE_PLUGINS_" + self.name.upper(), "")
+        if Path(story).name == "drive-everything.py":
+            env.update(MOSS_DRIVE_PLUGINS="", MOSS_DRIVE_APPLE_AU="0")
         args = [os.path.abspath(binary), "--mute", "--drive-hidden", "--drive-strict",
                 "--drive", self.script, *options]
-        with (self.folder / "stderr.log").open("wb") as err:
+        with (self.folder / "stderr.log").open("ab") as err:
             self.child = subprocess.Popen(args, cwd=self.folder, env=env,
                                           stdout=subprocess.PIPE, stderr=err)
         children.append(self.child)

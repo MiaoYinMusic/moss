@@ -32,9 +32,13 @@ impl Client {
                 if words.len() > 256 {
                     return Err(Problem::new("Search with a few words."));
                 }
-                Ok(moss_actions::find(words)
+                let mut found = moss_actions::find(words);
+                let named = |name| words.split([' ', ',']).any(|word| word == name);
+                let names = found.iter().filter(|a| named(a.name)).count();
+                found.sort_by_key(|a| !named(a.name));
+                found.truncate(names.max(3));
+                Ok(found
                     .into_iter()
-                    .take(3)
                     .map(|a| {
                         let mut example: Value = serde_json::from_str(a.example)
                             .expect("all built-in examples are tested as JSON objects");
@@ -157,5 +161,31 @@ mod tests {
         assert!(!rig.transport().playing && !rig.transport().recording);
         assert!(!rig.transport().cycle_is_on);
         assert_eq!(rig.editor().document(), &before);
+    }
+
+    #[test]
+    fn named_actions_all_come_with_their_schemas() {
+        let mut rig = Rig::new("Anna");
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let peer = super::super::Peer::start(peer).unwrap();
+        let mut client = Client::new(1, "Codex".into(), peer, true);
+        let mut find = |words: &str| {
+            let args = json!({ "words": words });
+            let found = client
+                .execute(&mut rig, &Pointing::default(), "find_actions", &args)
+                .unwrap();
+            let names = found.as_array().unwrap().iter();
+            names
+                .map(|a| a["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let mut four = find("add_section, set_signature set_tempo add_track");
+        four.sort();
+        assert_eq!(
+            four,
+            ["add_section", "add_track", "set_signature", "set_tempo"]
+        );
+        assert_eq!(find("set_group")[0], "set_group");
+        assert_eq!(find("swing the drums").len(), 3);
     }
 }

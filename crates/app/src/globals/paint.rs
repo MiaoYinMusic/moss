@@ -9,7 +9,7 @@ use crate::icons::Icon;
 use crate::musical_time::bpm_text;
 use crate::ruler::marker_width;
 use crate::theme;
-use crate::timeline::{Gesture, Timeline};
+use crate::timeline::Timeline;
 use crate::timeline_paint::Painter;
 
 /// Of a tempo point.
@@ -120,24 +120,30 @@ fn boxes(
 }
 
 fn signatures(t: &Timeline, area: Bounds<Pixels>, p: &mut Painter, cx: &Context<Timeline>) {
-    let drag = match t.gesture {
-        Some(Gesture::Signature(drag)) => Some(drag),
-        _ => None,
-    };
-    for (start, signature) in t.document.read(cx).project().bars().signatures() {
-        let dragged = drag.filter(|drag| drag.start == start);
-        let shown = dragged.map_or(start, |drag| drag.shown);
-        let left = area.left() + px(t.viewport.x_of(shown as f64));
+    for (start, signature, span) in t.signature_boxes(cx) {
         let marker = Bounds::new(
-            point(left, area.top() + px(3.0)),
-            size(px(marker_width(signature)), area.size.height - px(7.0)),
+            point(area.left() + px(span.start), area.top() + px(3.0)),
+            size(px(span.end - span.start), area.size.height - px(7.0)),
         );
         let is_selected = t.globals.selected == Selected::Signature(start);
         let color = match is_selected {
             true => theme::accent(),
             false => theme::control_hover(),
         };
-        tile(signature.to_string(), marker, area, color, p);
+        if marker.size.width >= px(marker_width(signature) - 0.5) {
+            tile(signature.to_string(), marker, area, color, p);
+        } else if marker.size.width > px(0.) {
+            // Several adjacent short bars may only have room for ticks.
+            p.clipped(area, |p| {
+                p.vertical_line(marker.left(), marker.top(), marker.bottom(), theme::text())
+            });
+        }
+        // A label can extend into the previous bar. Mark the exact change.
+        let x = area.left() + px(t.viewport.x_of(start as f64));
+        if x > marker.left() && x < marker.right() && x >= area.left() && x < area.right() {
+            p.vertical_line(x, area.top(), marker.top(), theme::text());
+            p.vertical_line(x, marker.bottom(), area.bottom(), theme::text());
+        }
     }
 }
 

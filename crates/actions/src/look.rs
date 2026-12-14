@@ -14,8 +14,10 @@ use crate::stage::Pointing;
 use crate::words::{length, pitch, position};
 use crate::{Desk, Problem};
 
-/// Notes, hits or other events that are told at once.
+/// Items of a list that are told at once.
 const MOST: usize = 100;
+/// Notes, controllers or hits of a region. A part of 16 bars has some hundred of them.
+const EVENTS: usize = 500;
 
 fn compact_tracks(tracks: &mut [Value]) -> bool {
     // Keep short IDs in large songs. Detailed pages are always available
@@ -209,7 +211,7 @@ impl Desk {
             let notes = project.notes(clip.source);
             let notes = notes.iter().filter(|note| shown.contains(&note.start));
             let total = notes.clone().count();
-            let notes = notes.skip(skip).take(MOST).map(|note| {
+            let notes = notes.skip(skip).take(EVENTS).map(|note| {
                 let start = at(note.start);
                 let long = length(note.length, start, bars);
                 let mut row = json!([position(start, bars), long, pitch(note.key), note.velocity]);
@@ -241,17 +243,14 @@ impl Desk {
                 .filter(|c| shown.contains(&c.tick))
                 .count();
             about["controllers"] = json!(count);
-            about["controller_events"] = controls.skip(skip).take(MOST).collect();
-            if skip == 0 {
-                about["first_controllers"] = about["controller_events"].clone();
-            }
-            about["more_controllers"] = json!(count.saturating_sub(skip.saturating_add(MOST)));
+            about["controller_events"] = controls.skip(skip).take(EVENTS).collect();
+            about["more_controllers"] = json!(count.saturating_sub(skip.saturating_add(EVENTS)));
             about["first_note_number"] = json!(skip.saturating_add(1));
             about["events_are"] = json!(["position", "length", "pitch", "velocity"]);
             if drums {
                 about["events_are"] = json!(["position", "length", "pitch", "velocity", "pad"]);
             }
-            (notes, total.saturating_sub(skip.saturating_add(MOST)))
+            (notes, total.saturating_sub(skip.saturating_add(EVENTS)))
         } else {
             about["events_are"] = json!(["position", "how clear, from 0 to 1"]);
             let hits = |file| {
@@ -263,9 +262,9 @@ impl Desk {
                 text: format!("{region}: {}", e.text),
                 ..e
             })?;
-            let more = onsets.len().saturating_sub(skip.saturating_add(MOST));
+            let more = onsets.len().saturating_sub(skip.saturating_add(EVENTS));
             let events =
-                onsets.into_iter().skip(skip).take(MOST).map(|hit| {
+                onsets.into_iter().skip(skip).take(EVENTS).map(|hit| {
                     json!([position(hit.at.round() as i64, bars), rounded(hit.strength)])
                 });
             (events.collect(), more)

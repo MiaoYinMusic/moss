@@ -390,6 +390,34 @@ fn paint(
     quads + paint_playhead(timeline, playhead, window)
 }
 
+fn peer_tag(lane: Bounds<Pixels>, x: Pixels, text: &str) -> Option<Bounds<Pixels>> {
+    // The cursor often starts exactly where the name of a region starts.
+    // On very short rows keep just the line rather than obscure the title.
+    let top = lane.top() + px(clip_title_bottom(lane.size.height.into()) + 1.);
+    let height = px(LABEL_HEIGHT + 2.);
+    if top + height > lane.bottom() || x >= lane.right() {
+        return None;
+    }
+    let width = px(12. + 8. * text.chars().count() as f32).min(lane.size.width);
+    let left = (x + px(2.)).min(lane.right() - width);
+    Some(Bounds::new(point(left, top), size(width, height)))
+}
+
+#[test]
+fn peer_name_leaves_the_region_title_clear() {
+    for height in [28., 60., 84.] {
+        let lane = Bounds::new(point(px(475.), px(130.)), size(px(600.), px(height)));
+        for x in [lane.left(), lane.right() - px(8.)] {
+            if let Some(tag) = peer_tag(lane, x, "Ben") {
+                assert!(tag.top() >= lane.top() + px(clip_title_bottom(height)));
+                assert!(tag.bottom() <= lane.bottom() && tag.right() <= lane.right());
+            } else {
+                assert!(height < 40.);
+            }
+        }
+    }
+}
+
 fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline>) {
     let viewport = &timeline.viewport;
     let lanes = timeline.areas.lanes;
@@ -460,13 +488,15 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
             .filter(|p| !p.is_me && p.is_online)
         {
             let color = w.colour_of(peer.id).unwrap_or(theme::accent());
-            for (track, record) in [
-                (peer.selected_track, false),
-                (peer.recording, true),
-                (peer.also_recording, true),
-            ] {
-                let Some(id) = track else { continue };
-                let parent = w.session().visible_parent(id, false);
+            // Both armed tracks can be inside the same closed stack.
+            let parents = [peer.recording, peer.also_recording, peer.selected_track]
+                .map(|track| track.map(|id| w.session().visible_parent(id, false)));
+            for (i, parent) in parents.iter().copied().enumerate() {
+                let Some(parent) = parent else { continue };
+                if parents[..i].contains(&Some(parent)) {
+                    continue;
+                }
+                let record = i < 2;
                 let Some(row) = tracks.iter().position(|t| t.id == parent) else {
                     continue;
                 };
@@ -479,12 +509,15 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
                 } else {
                     peer.name.clone()
                 };
-                painter.label(
-                    label,
-                    point(x + px(4.), lane.top() + px(2.)),
-                    lane.intersect(&lanes),
-                    color,
-                );
+                if let Some(tag) = peer_tag(lane, x, &label) {
+                    painter.rounded(tag, 3., theme::window());
+                    painter.label(
+                        label,
+                        tag.origin + point(px(4.), px(1.)),
+                        tag.intersect(&lanes),
+                        color,
+                    );
+                }
             }
         }
         for preview in w.recording() {

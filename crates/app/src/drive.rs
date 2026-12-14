@@ -418,7 +418,7 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
     let verb = word(&mut line)?;
     let action = match verb {
         "windows" => Action::Windows,
-        "window" | "type" | "choose" | "shot" | "text" | "state" | "clock" => {
+        "window" | "type" | "choose" | "shot" | "text" | "state" | "project" | "clock" => {
             ensure!(!line.is_empty(), "Supply an argument for {verb}.");
             return Ok(match verb {
                 "window" => Action::Window(line),
@@ -680,6 +680,15 @@ impl Driver {
             }
             Action::Save(kind, path) => match kind {
                 "state" => fs::write(path, cx.update(|cx| drive_state::read(cx)))?,
+                // The human-readable state rounds numbers and omits identities. The
+                // ordered maps in Project also let scripts diff the entire shared model.
+                "project" => {
+                    let project = cx.update(|cx| {
+                        let w = program::project(cx).context("Open a project first.")?;
+                        Ok::<_, anyhow::Error>(format!("{:#?}\n", w.read(cx).project()))
+                    })?;
+                    fs::write(path, project)?;
+                }
                 "clock" => fs::write(path, cx.update(|cx| clock(cx))?)?,
                 "text" => fs::write(path, dump(&self.frame(cx)?))?,
                 _ => self.update(cx, |w, cx| {
@@ -1140,6 +1149,7 @@ mod tests {
             "wait-gone unquoted",
             "quit x",
             "shot",
+            "project",
             "bogus",
         ] {
             assert!(parse(line).is_err(), "{line}");
@@ -1216,8 +1226,10 @@ mod tests {
 key space
 key cmd-m
 state {dir}/before
+project {dir}/original
 drag 521,250 581,418 0
 state {dir}/moved
+project {dir}/edited
 shot {dir}/main.png
 key cmd-z
 state {dir}/after
@@ -1254,6 +1266,10 @@ quit"#
         assert!(read("before").contains("note 0+"));
         assert!(read("before").lines().any(|line| line == "dropouts 0"));
         assert_ne!(read("before"), read("moved"));
+        assert!(read("original").contains("colour:"));
+        assert!(read("original").contains("SourceId("));
+        assert!(!read("original").contains("transport "));
+        assert_ne!(read("original"), read("edited"));
         assert!(read("moved").contains(&format!("start {} ", 2 * moss_model::TICKS_PER_QUARTER)));
         // What is selected stays as it is, and files go on loading.
         let project = |name: &str| -> Vec<String> {

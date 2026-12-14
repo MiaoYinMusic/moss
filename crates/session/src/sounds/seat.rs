@@ -55,13 +55,20 @@ impl Seat {
         matches!(self, Self::Playing { .. })
     }
 
-    /// Goes a step further towards its return. Call it in every tick.
-    pub fn leave(&mut self, engine: &mut Engine, now: Instant) {
+    /// Keep the processor in its place or take a step towards its return.
+    pub fn leave_if_needed(&mut self, wanted: Option<Place>, engine: &mut Engine, now: Instant) {
         *self = match std::mem::replace(self, Self::Nowhere) {
-            Self::Playing { place, back, .. } => {
+            Self::Playing { place, back, .. } if wanted != Some(place) => {
                 engine.set_bypass(key_of(place.track), place.index, true);
                 Self::Fading(place, back, now)
             }
+            // A quick undo put it back before we detached it. The bypass
+            // pass later in this tick will restore the user's setting.
+            Self::Fading(place, back, _) if wanted == Some(place) => Self::Playing {
+                place,
+                back,
+                bypassed: true,
+            },
             Self::Fading(place, back, since) if now >= since + FADE => {
                 engine.set_processor(key_of(place.track), place.index, None);
                 Self::Returning(back)

@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 use wire::{Peer, Reply, Request, Server};
 
+/// Clients give up on a tool after a minute. Until then an agent should not have to
+/// ask again and again. One asked 1,588 times while it mixed 24 bars.
+const WAIT_FOR_JOB: Duration = Duration::from_secs(25);
+
 #[derive(Default, Clone, PartialEq)]
 pub struct Status {
     pub connected: Vec<(u64, String)>,
@@ -197,7 +201,7 @@ impl Agents {
                 break;
             };
             if c.approved
-                && let Some(i) = c.calls.iter().position(|call| call.next <= Instant::now())
+                && let Some(i) = c.calls.iter().position(|call| c.is_ready(call))
                 && let Some(mut call) = c.calls.remove(i)
             {
                 call.pointing
@@ -262,6 +266,16 @@ impl Client {
             jobs: BTreeMap::new(),
             recent: None,
         }
+    }
+    fn is_ready(&self, call: &Call) -> bool {
+        let waits = call.tool == "job"
+            && call.args["cancel"] != true
+            && call.received.elapsed() < WAIT_FOR_JOB
+            && call.args["job"]
+                .as_u64()
+                .and_then(|id| self.jobs.get(&id))
+                .is_some_and(|job| job.state["finished"] != true);
+        !waits && call.next <= Instant::now()
     }
     fn cancel_jobs(&mut self, s: &mut Session) {
         for &id in self.jobs.keys() {
@@ -389,7 +403,6 @@ impl Status {
         use gpui::{Anchor, FontWeight, anchored, deferred, div, prelude::*, px};
         let panel = div()
             .floating()
-            .occlude()
             .flex()
             .flex_col()
             .gap_3()
@@ -410,6 +423,7 @@ impl Status {
                 access(cx, id, true);
             });
             panel
+                .occlude()
                 .w(px(360.))
                 .child(ui::text("agent-question", title).font_weight(FontWeight::SEMIBOLD))
                 .child(div().text_color(crate::theme::text_dim()).child(note))
@@ -435,9 +449,46 @@ impl Status {
         Some(
             div()
                 .absolute()
-                .top(px(42.))
+                // What it does comes up again and again. Show it over the lanes,
+                // where it hides no buttons and clicks go through it.
+                .top(px(if self.asking.is_some() { 42. } else { 118. }))
                 .right_0()
                 .child(deferred(at).priority(3)),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_job_answers_when_it_is_done_and_holds_up_nothing_else() {
+        let (peer, _other) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut client = Client::new(1, "Codex".into(), Peer::start(peer).unwrap(), true);
+        let state = |finished| Job {
+            label: "Measure".into(),
+            state: json!({"job": 1, "finished": finished}),
+        };
+        let call = |tool: &str, args, waited| Call {
+            key: 1,
+            tool: tool.into(),
+            args,
+            pointing: None,
+            received: Instant::now().checked_sub(waited).unwrap(),
+            progress: 0,
+            next: Instant::now(),
+        };
+        let now = Duration::ZERO;
+        client.jobs.insert(1, state(false));
+        assert!(!client.is_ready(&call("job", json!({"job":1}), now)));
+        assert!(client.is_ready(&call("look", json!({}), now)));
+        assert!(client.is_ready(&call("job", json!({"job":1,"cancel":true}), now)));
+        assert!(client.is_ready(&call("job", json!({"job":1}), WAIT_FOR_JOB)));
+        // One that is not there gets its error at once.
+        assert!(client.is_ready(&call("job", json!({"job":2}), now)));
+        client.jobs.insert(1, state(true));
+        assert!(client.is_ready(&call("job", json!({"job":1}), now)));
     }
 }

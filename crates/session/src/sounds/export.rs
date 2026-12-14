@@ -243,7 +243,9 @@ impl Session {
         purpose: Purpose,
     ) -> Result<JobId, SessionError> {
         let range = self.bounce_range(range)?;
-        if !path.parent().is_some_and(Path::is_dir) || path.file_name().is_none() {
+        // A bare filename has an empty parent and goes in the current directory.
+        let exists = |dir: &Path| dir.as_os_str().is_empty() || dir.is_dir();
+        if !path.parent().is_some_and(exists) || path.file_name().is_none() {
             return Err(SessionError::say(
                 "The folder for the bounce does not exist. Choose another one.",
             ));
