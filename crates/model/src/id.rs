@@ -188,6 +188,10 @@ entity_id!(
     VersionId
 );
 entity_id!(
+    /// Stable identity of a print: a file of a part of a track behind some effects.
+    PrintId
+);
+entity_id!(
     /// Stable identity of a person, the same on all their computers.
     PersonId
 );

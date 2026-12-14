@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::flex::FlexMarker;
 use crate::mixing::{MainOutput, Points};
+use crate::print::Prints;
 use crate::takes::Members;
 use crate::{
     Automated, Bars, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
@@ -322,6 +323,7 @@ pub struct Project {
     /// Clips whose track is deleted, or whose track or source has not arrived.
     pub(crate) hidden: BTreeSet<ClipId>,
     pub(crate) versions: Versions,
+    pub(crate) prints: Prints,
     pub(crate) people: BTreeMap<PersonId, Person>,
     pub(crate) end: Ticks,
 }

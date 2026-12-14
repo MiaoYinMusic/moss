@@ -5,6 +5,7 @@ mod flex;
 mod folder;
 mod mixing;
 mod playing;
+mod prints;
 mod random;
 mod takes;
 mod together;

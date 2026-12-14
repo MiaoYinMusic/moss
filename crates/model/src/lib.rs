@@ -29,6 +29,7 @@ mod history;
 mod id;
 mod mixing;
 mod play;
+mod print;
 mod project;
 mod recipe;
 mod refresh;
@@ -49,10 +50,11 @@ pub use folder::{FolderError, InputChannels, Local, ProjectFolder};
 pub use history::{HistoryEntry, UndoScope};
 pub use id::{
     ChangeId, ClipId, CompId, ControlId, FileHash, FlexId, NoteId, ObjectId, ParseHashError,
-    PersonId, PointId, SendId, SlotId, SourceId, TakeFolderId, TakeId, TrackId, VersionId,
+    PersonId, PointId, PrintId, SendId, SlotId, SourceId, TakeFolderId, TakeId, TrackId, VersionId,
 };
 pub use mixing::{BusSend, Point};
 pub use play::{AudioSpan, Performance, PlayControl, PlayNote};
+pub use print::{NewPrint, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment};
 pub use project::{
     Clip, Control, Dirty, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB, Note,
     Person, Project, Recipe, Recording, Slot, Source, SourceKind, Track, Version,
