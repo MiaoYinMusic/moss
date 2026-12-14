@@ -415,13 +415,11 @@ impl Shell {
         let list = div()
             .id(format!("{}-list", popup.id()))
             .debug_selector(|| format!("{}-list", popup.id()))
-            .occlude()
-            .max_h(most)
+            .min_h_0()
             .overflow_y_scroll()
             .py_1()
             .flex()
             .flex_col()
-            .floating()
             .text_size(px(13.0))
             .children(sections.map(|(index, items)| {
                 div()
@@ -459,6 +457,19 @@ impl Shell {
                         }
                     })),
             );
+        let search = self.parameter_search.as_ref();
+        let search = search.filter(|_| matches!(popup, Popup::Knobs { .. }));
+        let list = div()
+            .occlude()
+            .max_h(most)
+            .flex()
+            .flex_col()
+            .floating()
+            .when_some(search, |list, search| {
+                list.min_w(px(260.0))
+                    .child(div().p_1().pb_0().child(search.clone()))
+            })
+            .child(list);
         let list = match popup.is_at_pointer() {
             true => anchored()
                 .position(self.popup_at)
@@ -473,6 +484,7 @@ impl Shell {
 
     pub fn close_popup(&mut self, cx: &mut Context<Self>) {
         self.open_popup = None;
+        self.parameter_search = None;
         cx.notify();
     }
 

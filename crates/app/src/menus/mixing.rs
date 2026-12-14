@@ -4,6 +4,15 @@ use moss_model::{Automated, SendId, SlotId, Tap};
 use moss_session::AutomationMode;
 
 use super::*;
+use crate::text_field::{TextField, TextFieldEvent};
+
+// Nothing carries it out, so that its line is dimmed.
+gpui::actions!(daw, [MoreToFind]);
+
+/// More knobs than this, and one can search them.
+const MANY: usize = 30;
+/// The most that are listed at once.
+const LISTED: usize = 200;
 
 const MODES: [(AutomationMode, &str); 4] = [
     (AutomationMode::Read, "Read"),
@@ -194,10 +203,52 @@ impl Shell {
             };
             let is_here = group.items.iter().any(|(of, _)| Some(*of) == now);
             let popup = Popup::Knobs { track, lane, slot };
-            effects.push(further(group.group, is_here, popup));
+            let item = further(group.group, is_here, popup);
+            effects.push(match group.items.len() > MANY {
+                true => Item {
+                    run: Rc::new(move |shell, window, cx| shell.search(popup, window, cx)),
+                    ..item
+                },
+                false => item,
+            });
         }
+        sections.push(self.last_touched(track, lane, cx).into_iter().collect());
         sections.push(effects);
         sections
+    }
+
+    /// The parameter that was turned last in the window of a plug-in on this track.
+    fn last_touched(&self, track: TrackId, lane: usize, cx: &Context<Self>) -> Option<Item> {
+        let session = self.document.read(cx).session();
+        let (slot, id) = session.last_touched()?;
+        let of = Automated::Parameter(slot, id);
+        let name = (session.project().track_of(of) == Some(track)).then(|| session.name_of(of))?;
+        Some(self.show_item((track, lane), of, format!("Last Touched: {}", name?), cx))
+    }
+
+    /// Opens a list that is too long to look through, with a field to type into.
+    fn search(&mut self, popup: Popup, window: &mut Window, cx: &mut Context<Self>) {
+        let field = cx.new(|cx| TextField::new("Search Parameters", cx));
+        field.focus_handle(cx).focus(window, cx);
+        cx.subscribe_in(
+            &field,
+            window,
+            move |shell, _, event, window, cx| match event {
+                TextFieldEvent::Cancelled => shell.close_popup(cx),
+                TextFieldEvent::Changed => cx.notify(),
+                TextFieldEvent::Confirmed => {
+                    let first = shell.popup_items(popup, window, cx).into_iter().flatten();
+                    if let Some(item) = { first }.next() {
+                        shell.close_popup(cx);
+                        (item.run)(shell, window, cx);
+                    }
+                }
+            },
+        )
+        .detach();
+        self.parameter_search = Some(field);
+        self.open_popup = Some(popup);
+        cx.notify();
     }
 
     pub(super) fn knob_items(
@@ -210,8 +261,29 @@ impl Shell {
         let groups = self.document.read(cx).session().movables(track);
         let group = groups.into_iter().find(|group| group.slot == Some(slot));
         let items = group.into_iter().flat_map(|group| group.items);
-        let items = items.map(|(of, name)| self.show_item((track, lane), of, name, cx));
-        vec![items.collect()]
+        let item = |(of, name)| self.show_item((track, lane), of, name, cx);
+        let Some(field) = &self.parameter_search else {
+            return vec![items.map(item).collect()];
+        };
+        let query = field.read(cx).text().to_lowercase();
+        let is_found = |name: &str| {
+            let name = name.to_lowercase();
+            query.split_whitespace().all(|part| name.contains(part))
+        };
+        let project = self.document.read(cx).project();
+        let found = items.filter(|(_, name)| is_found(name));
+        let (with, without): (Vec<_>, Vec<_>) =
+            found.partition(|(of, _)| project.curve(*of).is_some());
+        let more = without.len().saturating_sub(LISTED);
+        let mut others: Vec<_> = without.into_iter().take(LISTED).map(item).collect();
+        if more > 0 {
+            let label = format!("{more} more. Type a part of the name");
+            others.push(Item {
+                action: Some(|| Box::new(MoreToFind)),
+                ..choice(label, false, |_, _| {})
+            });
+        }
+        vec![with.into_iter().map(item).collect(), others]
     }
 
     /// For a place in a lane of automation.

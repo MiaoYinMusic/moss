@@ -12,6 +12,8 @@ use moss_model::{
     TICKS_PER_QUARTER, Ticks, TrackId, TrackKind,
 };
 
+use moss_host::ParameterInfo;
+
 use crate::effects::{effect_of, set, standing_at};
 use crate::state::Core;
 use crate::{Session, SessionError};
@@ -367,12 +369,7 @@ fn plugin_items(
         for info in list.iter() {
             known.insert(info.id);
             if info.can_automate && !info.is_read_only {
-                let name = if info.title.is_empty() {
-                    format!("Parameter {}", info.id)
-                } else {
-                    info.title.clone()
-                };
-                items.push((Automated::Parameter(slot, info.id), name));
+                items.push((Automated::Parameter(slot, info.id), title(info)));
             }
         }
     }
@@ -385,6 +382,13 @@ fn plugin_items(
         }
     }
     items
+}
+
+fn title(info: &ParameterInfo) -> String {
+    match info.title.is_empty() {
+        true => format!("Parameter {}", info.id),
+        false => info.title.clone(),
+    }
 }
 
 fn decibels(value: f64) -> String {
@@ -405,12 +409,22 @@ impl Session {
     /// What it is called on its track. `None` for what is not there.
     pub fn name_of(&self, of: Automated) -> Option<String> {
         let project = self.project();
-        let groups = self.movables(project.track_of(of)?);
+        let track = project.track_of(of)?;
+        // A plug-in can have thousands, and lanes ask for each frame.
+        if let Automated::Parameter(slot, id) = of {
+            let place = project.slots(track).iter().position(|it| it.id == slot)?;
+            let plugin = project.slot(slot)?.device.vst3()?;
+            let list = self.plugin_parameters(slot);
+            let info = (list.as_ref()).and_then(|list| list.iter().find(|info| info.id == id));
+            let name = info.map_or_else(|| format!("Parameter {id}"), title);
+            return Some(format!("{} {} {name}", place + 1, plugin.name));
+        }
+        let groups = self.movables(track);
         groups.iter().find_map(|group| {
             let (_, name) = group.items.iter().find(|(item, _)| *item == of)?;
             Some(match of {
                 Automated::Level(_) => format!("Send to {name}"),
-                Automated::Knob(..) | Automated::Parameter(..) => format!("{} {name}", group.group),
+                Automated::Knob(..) => format!("{} {name}", group.group),
                 _ => name.clone(),
             })
         })

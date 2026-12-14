@@ -38,6 +38,7 @@ use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::people_panel::{PeopleEvent, PeoplePanel};
 use crate::piano_roll::{PianoRoll, RollEvent};
 use crate::share_dialog::{ShareDialog, ShareEvent};
+use crate::text_field::TextField;
 use crate::timeline::{EditSignature, OpenEditor, Timeline};
 use crate::ui::Floating;
 use crate::workspace::{Command, Workspace};
@@ -93,6 +94,8 @@ pub struct Shell {
     pub open_popup: Option<Popup>,
     /// Where the pointer was, for a menu that the right button has opened.
     pub popup_at: Point<Pixels>,
+    /// What is typed to find one of many parameters, while their menu is open.
+    pub parameter_search: Option<Entity<TextField>>,
     /// While the edge above the lower part is dragged: where the lower part ends,
     /// as far as the pointer is concerned.
     splitter: Option<Pixels>,
@@ -264,6 +267,7 @@ impl Shell {
             entry: None,
             open_popup: None,
             popup_at: Point::default(),
+            parameter_search: None,
             splitter: None,
             count_in_bars: w.session().preferences().count_in_bars.clamp(1, 2) as u8,
             hidden_windows: Vec::new(),
@@ -373,6 +377,15 @@ impl Shell {
         {
             let channels = self.document.read(cx).session().input_channels();
             self.open_popup = (channels > 0).then_some(Popup::Inputs { track, channels });
+        }
+        if !changed.parameters.is_empty() {
+            let shows_lanes = self.timeline.read(cx).automation.is_shown;
+            if shows_lanes {
+                self.timeline.update(cx, |_, cx| cx.notify());
+            }
+            if self.open_popup.is_some() {
+                cx.notify();
+            }
         }
         if redraw || changed.devices {
             cx.notify();
