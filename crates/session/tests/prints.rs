@@ -1765,6 +1765,13 @@ fn side_chains_and_output_pairs_are_heard_while_playing() {
     let (voice, _) = sing(&mut anna, 1);
     let second = Duration::from_secs(1);
     let listen = |rig: &mut Rig| {
+        // Another routing starts a plug-in again.
+        rig.tick();
+        rig.until("the plug-ins are ready", |s| {
+            let slots = [kit, voice].map(|track| s.project().slots(track).to_vec());
+            let mut slots = slots.iter().flatten();
+            slots.all(|slot| s.slot_state(slot.id).status == SlotStatus::Ready)
+        });
         // The faders of the last change have come to rest.
         rig.play_for(second);
         rig.seek(0);
