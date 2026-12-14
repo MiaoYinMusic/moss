@@ -38,7 +38,7 @@ app ──► actions
 
 每个 agent 在每个打开的工程有一个 `moss_actions::Desk`，保存短编号、请求答复和任务号。`all` 与 `find` 从同一组 Rust 类型取说明、JSON 格式和可执行例子。`look` 和 `read` 读取 Session 和窗口传入的 `Pointing`。插件信息只来自清单缓存和已运行的实例。
 
-同步编辑经 `Session::edit_with_hits` 和 `Editor::group_within` 写成一条带 agent 名字的修改，受同步大小限制。录音起音尚未算完就整组退出，等下次再试。并轨、导出和测量走 Session 的渲染队列，调用方每次 tick 后先按任务号取操作层的结果，再取界面的结果。测量在线程里分块读临时文件，音频线程不参与分析。接口和已知限制见 [ACTIONS.md](ACTIONS.md)。
+同步编辑经 `Session::edit_with_analysis` 和 `Editor::group_within` 写成一条带 agent 名字的修改，受同步大小限制。录音起音或音高尚未算完就整组退出，等下次再试。异步文件导入、采样切片和插件状态回存沿用发起操作的 agent 和任务编号。并轨、导出和测量走 Session 的渲染队列，调用方每次 tick 后先按任务号取操作层的结果，再取界面的结果。测量在线程里分块读临时文件，音频线程不参与分析。接口和已知限制见 [ACTIONS.md](ACTIONS.md)。
 
 ### 本机 agent
 

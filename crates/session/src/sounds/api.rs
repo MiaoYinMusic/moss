@@ -204,6 +204,31 @@ impl Session {
         self.sounds.files.pitches(p, file, source)
     }
 
+    /// Resolve analysis against the current edit, including any changes made
+    /// earlier in the same group. A retry may need pitch detection even if
+    /// enabling Flex Pitch was itself part of the rolled-back edit.
+    pub fn edit_with_analysis<R>(
+        &mut self,
+        gesture: impl FnOnce(
+            &mut moss_model::Editor,
+            &dyn Fn(FileHash) -> Result<Arc<Analysis>, FileState>,
+            &dyn Fn(&moss_model::Project, moss_model::SourceId) -> Option<super::Pitches>,
+            &dyn Fn(FileHash) -> Option<u64>,
+        ) -> R,
+    ) -> R {
+        let sounds = &self.sounds;
+        gesture(
+            &mut self.core.editor,
+            &|file| sounds.analysis(file).ok_or_else(|| sounds.file_state(file)),
+            &|p, source| {
+                sounds
+                    .files
+                    .pitches(p, p.recording(source)?.file, Some(source))
+            },
+            &|file| Some(sounds.samples(file, &Shape::faster(1.0))?.data.len() as u64 / 2),
+        )
+    }
+
     pub fn pitches_for(&self, source: moss_model::SourceId) -> Option<super::Pitches> {
         let p = self.project();
         self.sounds

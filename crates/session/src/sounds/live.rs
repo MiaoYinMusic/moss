@@ -99,7 +99,7 @@ pub(super) fn reason(error: PluginError) -> String {
 /// What has to be known elsewhere.
 pub(super) enum Event {
     /// The user has changed the settings, and this is the file with them.
-    Changed(FileHash),
+    Changed(FileHash, Option<crate::AgentEdit>),
     /// The plugin does not run any more.
     Failed {
         /// A sentence for the slot.
@@ -329,7 +329,13 @@ impl Live {
         match keeper.tick(&*running.plugin, store, now)? {
             // What has come from the project meanwhile counts.
             Ok(_) if running.settings != self.settings => None,
-            Ok(settings) => Some(Event::Changed(settings)),
+            Ok(settings) => {
+                let revision = keeper.saved_revision();
+                let authors = &mut running.parameters.authors;
+                let by = authors.remove(&revision);
+                authors.retain(|r, _| r.wrapping_sub(revision) < u32::MAX / 2);
+                Some(Event::Changed(settings, by))
+            }
             Err(why) => Some(Event::Notice(format!(
                 "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
                  Until then, a bounce sounds as before the last changes.",

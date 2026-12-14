@@ -19,7 +19,7 @@
 struct Quantize {
     regions: Regions,
     /// The smallest note value, such as "1/16" or "1/8T".
-    grid: Grid,
+    grid: Length,
     /// Where the second of two grid steps lies, in percent. 50 is straight, 67 is a triplet feel.
     swing: Option<f64>,
     /// How far they move, in percent.
@@ -47,7 +47,7 @@ struct Quantize {
 
 | | 写法 |
 | --- | --- |
-| 轨道、片段、插件、总线 | 短编号，如 `t3`、`r12`、`s5`，发送用 `b1`、标记用 `m1`、段落用 `a1`。第一次提到时分配，同一个 Desk 里不变。轨道也可以写名字，同名时报错并列出编号 |
+| 轨道、片段、插件、总线 | 短编号，如 `t3`、`r12`、`s5`，发送用 `b1`、标记用 `m1`、段落用 `a1`、混音组用 `g1`、采样区用 `z1`。第一次提到时分配，同一个 Desk 里不变。轨道也可以写名字，同名时报错并列出编号 |
 | 位置 | 和控制条上一样，小节.拍.十六分.tick：`"17"`、`"17.3"`、`"17.3.2.120"` |
 | 长度 | `"2 bars"`、`"3 beats"`、`"1/16"`、`"1/8T"`、`"1/4."` |
 | 音高 | `"C3"`（中央 C，和 Logic 一样）或者 0–127 |
@@ -73,16 +73,19 @@ struct Quantize {
 
 | kind | 还要给什么 |
 | --- | --- |
-| `project`、`pointing`、`tempo`、`signatures`、`markers`、`sections`、`history`、`plugins` | 无。插件清单只读缓存 |
-| `strip`、`automation` | `track`，如 `"t1"` |
-| `knobs`、`parameters` | `slot`，如 `"s1"`。VST3 参数来自运行中的实例 |
+| `project`、`pointing`、`tempo`、`signatures`、`markers`、`sections`、`history`、`plugins` | 无。插件清单只读缓存，`format` 区分 AU 和 VST3 |
+| `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
+| `strip`、`automation` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。Drums 的 `pads` 把鼓名映射到音名 |
+| `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。Chord 的 `knobs` 另列逐键和弦。AU 和 VST3 参数来自运行中的实例 |
+| `zones` | Sampler 的 `slot`。列出文件名（无原文件名时用片段名或文件哈希）、根音、键域、力度范围、起止与循环时间、交叉渐变、增益、声像、音分、互斥组和倒放 |
+| `pitches` | 开了 Flex Pitch 的录音片段 `region`。分析没完会提示稍等。列出音名、偏差音分、位置、长度、电平和逐音调整，移调前的值 |
 | `region`、`details`、`takes`、`flex` | `region`，如 `"r1"` |
 
-长列表每页 100 项，`skip` 从 0 开始，`more` 是剩余数。片段内音符按读出的顺序从 1 编号，控制器另计。修改后重新读编号。
+大工程的 `look` 标有 `compact:true`，片段只保留编号、位置和长度，插件和发送可能只给数量。用 `read strip` 和 `read region` 取详情。长列表每页 100 项，`skip` 从 0 开始，`more` 是剩余数。片段内音符按读出的顺序从 1 编号，控制器另计。修改后重新读编号。
 
 ## 5. 改
 
-名字和参数跟着现有的功能走，一共大约六十个，按类分：
+名字和参数跟着现有的功能走，按类分：
 
 - **轨道和混音**：新建、改名、删除、复制、排列、颜色、音量、声像、静音、输出、总线、发送、效果器和旋钮、自动化曲线。
 - **片段**：移动、复制、删除、拆分、拼合、裁剪、循环、静音、增益、渐变、跟随速度、分段和合成。
@@ -98,7 +101,16 @@ struct Quantize {
  "drums":{"kick":"X...x...x...x...","snare":"....x.......x..."}}
 ```
 
-`write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器和乐器的旋钮都用各自的单位。用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），VST3 用 0 到 1。乐器轨上的 VST3 参数曲线随片段存储，归乐器主人。直接调运行中的 VST3 参数用 `set_parameter`，单独发给 Session，由插件稍后回存状态，没有同步的撤销编号。
+`write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），AU 和 VST3 用 0 到 1。乐器轨上的 AU 和 VST3 参数曲线随片段存储，归乐器主人。直接调运行中的插件参数用 `set_parameter`，单独发，返回 `pending_step`。插件稍后回存了状态，历史中有这一步后才能撤销。
+
+| 要改的 | 操作和参数 |
+| --- | --- |
+| 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Drums 的 `add_notes.drums` 用鼓名；读出的音符第五项也是鼓名 |
+| 效果与路由 | `add_effect` 的 `effect` 可给厂商和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true` |
+| MIDI 效果 | 用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。`apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果 |
+| Sampler | `add_zone` 给 `slot` 和 `region`（整份源录音），或单独发带 `path` 的文件导入任务。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。`map_zones` 从 `first` 起逐键排列。`slice_region` 给 `region`，按起音切片并写出对应的 MIDI 音符 |
+| 混音组 | `add_group`、`set_group` 的 `tracks` 给完整成员列表，`settings` 只给要改的开关。`set_strip` 默认 `take_along:true`，`moved_with` 是一起改变的其他通道。给 `alone:true` 或 `take_along:false` 单改。窗口的选中状态和本地组总开关不影响操作 |
+| Flex Pitch | `set_strip` 给 `flex:"pitch"`。`correct_pitch` 给 `region`、`scale:"A minor"` 和百分数 `strength`。`set_pitch` 给 `numbers`，可改 `pitch` 或 `shift_cents`、`drift_in`、`drift_out`、`vibrato`、`gain_db`、`formant`。`move_pitch_notes` 给 `by` 或单音的 `at`、`length`。拆分、合并后重读序号。`notes_from_audio` 可给已有乐器轨 `track`，省略则新建 |
 
 ### 时间这一组
 
@@ -106,7 +118,7 @@ struct Quantize {
 
 | 操作 | 做什么 |
 | --- | --- |
-| `quantize` | 靠到格子上。`swing` 让每两格中的第二格往后，`strength` 决定靠多少 |
+| `quantize` | 和窗口共用格点和力度计算。`swing` 选每两格中第二格的位置（1–99%），`strength` 决定靠多少（0–100%），`range` 用显示 tick。锁定量化时 `moved_with` 列出联动的录音片段 |
 | `swing` | 不对齐，只把时间本身弯一下：每两格的中点从 50% 挪到指定的百分比。原来松一点紧一点的感觉还在 |
 | `align` | 向另一条轨道的起音靠拢，比如贝斯跟着底鼓。只动附近的，没有对应的跟着前后两个一起走 |
 | `apply_groove` | 读出一条轨道的律动（每一格早多少、晚多少、多重），再套到别的轨道上 |
@@ -116,11 +128,11 @@ struct Quantize {
 
 ### 后台任务
 
-`Desk::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。并轨、导入、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `Desk::job` 查询，或用 `Desk::cancel` 取消。`finished` 为真时读取一次 `result` 或 `error`。导入、归一化、就地并轨完成时才写入修改，沿用提交时的 agent 和标签。改动的编号在 `result.step`。
+`Desk::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `Desk::job` 查询，或用 `Desk::cancel` 取消。`finished` 为真时读取一次 `result` 或 `error`。导入、采样、归一化、就地并轨完成时才写入修改，沿用提交时的 agent 和标签。改动的编号在 `result.step`。
 
 先保存工程再导入音频、测量或导出。导出写入工程内新的 `Export N` 目录。测量整段混音或一条轨道（含声像，不含发送返回），后台读临时 WAV 后删除，不显示导出通知。结果里的 `remarks` 列出缺失或过期的声音（包括音符用到但还没收到的采样）和没有运行的效果器。给出峰值、RMS 和五段频谱（分界 120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。`loudness_lufs` 是综合响度，用与片段测量相同的表。太短（不足 400 毫秒）或低于门限时是 `null`。
 
-音频片段的 `set_region` 还接受 `fade_in_curve`、`fade_out_curve`（−99 到 99）、`fade_type`（`out`、`crossfade`、`equal_power`、`s_curve`，交叉渐变写在相接的前一段上，长度用 `fade_out_ms`）、`reverse` 和 `stretch_percent`（25 到 400）。`read details` 还区分反转开关和实际播放方向 `reversed`。
+音频片段的 `set_region` 还接受 `transpose`（−24 到 24 半音）、`fine_tune`（−100 到 100 音分）、`fade_in_curve`、`fade_out_curve`（−99 到 99）、`fade_type`（`out`、`crossfade`、`equal_power`、`s_curve`，交叉渐变写在相接的前一段上，长度用 `fade_out_ms`）、`reverse` 和 `stretch_percent`（25 到 400）。`read details` 还区分反转开关和实际播放方向 `reversed`。
 
 `normalize_regions` 选 `peak_dbfs` 或 `loudness_lufs`，`group` 可用 `all`、`per_track`、`individually`。结果列出受限的和跳过的片段。`import_audio` 和 `import_midi` 给 `path` 和歌曲位置 `at`，音频还可给已有的 `track`。只用人提供的绝对路径，文件只读，拒绝文件夹和通往点开头的隐藏目录的链接。注意导入文件也会共享。
 
@@ -146,14 +158,17 @@ struct Quantize {
 1. “整首歌变成 swing”：一首有 MIDI、有录音、有 Ben 的片段的歌，一次请求，历史里一行，Ben 那边看到同样的结果；Ben 的 MIDI 没动，结果里写明；一次撤销完全复原。
 2. 贝斯向底鼓对齐以后，起音的差别平均小于 5 毫秒。
 3. 每个操作至少有一个测试，用的是 JSON，不是 Rust 结构；`find_actions` 给的例子都真的能跑。
-4. 一个真实的 agent 通过 `moss mcp` 在空工程里做出八小节的和弦、贝斯和鼓，并把混音调到指定的响度。
+4. `scripts/drive-agent.py` 通过 `moss mcp` 在共享的空工程编出十六小节，包含侧链、琶音、分组、采样切片和音高校正，调到 −16 LUFS ±1。两份工程并轨后逐样本比较。
 
-## 8. 当前操作清单（66 项）
+## 8. 当前操作清单（85 项）
 
 | 类别 | 操作 |
 | --- | --- |
-| 轨道与发送 | `add_track`、`set_strip`、`delete_track`、`duplicate_track`、`move_tracks`、`group_into_bus`、`add_send`、`set_send`、`remove_send` |
-| 效果器 | `add_effect`、`set_effect`、`move_effect`、`replace_effect`、`remove_effect`、`set_parameter` |
+| 轨道与发送 | `add_track`、`set_strip`、`delete_track`、`duplicate_track`、`move_tracks`、`group_into_bus`、`add_send`、`set_send`、`remove_send`、`add_output_bus`、`remove_output_bus` |
+| 混音组 | `add_group`、`set_group`、`remove_group` |
+| 效果器 | `add_effect`、`set_effect`、`move_effect`、`replace_effect`、`remove_effect`、`set_parameter`、`set_midi_chord`、`apply_midi_effects` |
+| Sampler | `add_zone`、`set_zone`、`map_zones`、`remove_zone`、`slice_region` |
+| Flex Pitch | `correct_pitch`、`set_pitch`、`move_pitch_notes`、`split_pitch_note`、`join_pitch_notes`、`reset_pitch`、`notes_from_audio` |
 | 自动化 | `write_automation`、`delete_automation`、`thin_automation` |
 | 写入片段 | `add_region`、`add_notes` |
 | 音符与控制器 | `change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`write_controller`、`delete_controller` |

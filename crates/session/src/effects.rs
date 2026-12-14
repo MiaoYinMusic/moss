@@ -126,20 +126,31 @@ impl Session {
     }
 
     pub fn load_preset(&mut self, slot: SlotId, index: usize) -> Result<(), SessionError> {
-        if self.midi_effect(slot).is_some() {
-            return Ok(self.core.editor.load_midi_preset(slot, index)?);
+        Ok(Self::load_preset_in(&mut self.core.editor, slot, index)?)
+    }
+
+    /// Also used inside a larger edit, before the new slot reaches the engine.
+    pub fn load_preset_in(
+        editor: &mut Editor,
+        slot: SlotId,
+        index: usize,
+    ) -> Result<(), EditError> {
+        let device = &editor
+            .project()
+            .slot(slot)
+            .ok_or(EditError::NoSuchSlot(slot))?
+            .device;
+        if device.midi_effect().is_some() {
+            return editor.load_midi_preset(slot, index);
         }
-        let kind = self
-            .instrument(slot)
-            .ok_or_else(|| SessionError::say("Select a built-in instrument."))?;
-        let patch = kind
-            .preset(index)
-            .ok_or_else(|| SessionError::say("Choose a preset in the list."))?;
+        let patch =
+            instrument_of(device)
+                .and_then(|i| i.preset(index))
+                .ok_or(EditError::WrongKind(
+                    "choose a preset of a built-in instrument",
+                ))?;
         let knobs: Vec<_> = patch.into_iter().map(|(id, v)| (id, Some(v))).collect();
-        Ok(self
-            .core
-            .editor
-            .group("Load Instrument Preset", |e| e.turn_knobs(slot, &knobs))?)
+        editor.group("Load Instrument Preset", |e| e.turn_knobs(slot, &knobs))
     }
 
     /// Initial knob settings for the routing in this snapshot.

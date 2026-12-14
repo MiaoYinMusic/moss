@@ -37,7 +37,7 @@ def send(method, params, notify=False):
 
 def receive(key):
     while True:
-        assert select.select([client.stdout], [], [], 10)[0], f"No reply to {key}"
+        assert select.select([client.stdout], [], [], 30)[0], f"No reply to {key}"
         msg = json.loads(client.stdout.readline())
         if msg.get("method") == "notifications/progress":
             progress.append(msg["params"]["progressToken"])
@@ -56,7 +56,7 @@ def tool(name, **args):
 
 
 def complete(answer):
-    for _ in range(500):
+    for _ in range(2000):
         state = tool("job", job=answer["job"])
         if state["finished"]:
             assert not state["error"], state
@@ -70,12 +70,13 @@ def edit(label, *actions):
     return tool("do", label=label, actions=actions)
 
 
-def track(name, alias):
-    return dict(do="add_track", kind="instrument", name=name, **{"as": alias})
+def track(name, alias, instrument, preset):
+    return dict(do="add_track", kind="instrument", name=name, instrument=instrument,
+                preset=preset, **{"as": alias})
 
 
 def region(alias, **part):
-    return dict(do="add_region", track=alias, at="1", length="8 bars", repeat_bars=8,
+    return dict(do="add_region", track=alias, at="1", length="16 bars", repeat_bars=16,
                 **{"as": alias + "Part"}, **part)
 
 
@@ -137,15 +138,24 @@ def story():
     assert "tracks" in json.loads(receive(pending)["content"][0]["text"])
     initial = tool("look")
     assert not any(t.get("regions") for t in initial["tracks"])
-    assert "swing" in tool("find_actions")
+    empty = [dict(do="delete_track", track=t["id"]) for t in initial["tracks"]
+             if t["kind"] != "main output"]
+    if empty:
+        edit("Clear the empty demo tracks", *empty)
+    actions = tool("find_actions")
+    assert "swing" in actions and "slice_region" in actions and "correct_pitch" in actions
+    for action, field in [("set_effect", "side_chain"), ("set_zone", "loop_seconds"),
+                          ("set_group", "settings"), ("set_pitch", "shift_cents")]:
+        found = tool("find_actions", words=action)[0]
+        assert found["name"] == action and field in found["schema"]["properties"], found
     assert tool("find_actions", words="align")[0]["name"] == "align"
 
-    # An audible source for the comparison, without requiring an instrument.
+    # Two generated recordings. The first has eight attacks per bar.
     path = Path(source) / "Pulse.wav"
     with wave.open(str(path), "wb") as wav:
         wav.setparams((1, 2, 48000, 0, "NONE", ""))
         wav.writeframes(b"".join(struct.pack("<h", round(
-            10000 * math.sin(math.tau * 220 * i / 48000) * math.exp(-(i % 24000) / 6000)
+            10000 * math.sin(math.tau * 220 * i / 48000) * math.exp(-(i % 12000) / 2300)
         )) for i in range(96000)))
     pulse = complete(edit("Import the pulse", dict(do="import_audio", path=str(path), at="1")))
     audio, clip = pulse["tracks"][0], pulse["regions"][0]
@@ -155,31 +165,90 @@ def story():
     assert tool("read", kind="pointing")["regions"] == [clip]
     meter = complete(tool("measure", region=clip))
     assert meter["region"] == clip and meter["loudness_lufs"] < meter["peak_dbfs"]
-    made = edit("Arrange an eight-bar verse and build",
-                dict(do="set_tempo", bpm=112, at="1"),
-                dict(do="add_section", name="Verse", length="4 bars"),
-                dict(do="add_section", name="Build", length="4 bars"),
-                dict(do="set_region", regions=clip, loop_until="9"),
-                track("Kick", "kick"), region("kick", drums={"kick": "X....x..X....x.."}),
-                track("Snare and hats", "kit"),
+    sliced = complete(edit("Play the pulse on keys", dict(do="slice_region", region=clip)))
+    sampler, part = sliced["tracks"][0], sliced["regions"][0]
+    slot = tool("read", kind="strip", track=sampler)["plug_ins"][0]["id"]
+    zones = tool("read", kind="zones", slot=slot)["items"]
+    events = tool("read", kind="region", region=part)["events"]
+    assert len(zones) >= 8 and [z["root"] for z in zones] == [n[2] for n in events]
+    for person in (anna, ben):
+        person.until("here sample Ready")
+
+    path = Path(source) / "Melody.wav"
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((1, 2, 48000, 0, "NONE", ""))
+        for key in [69, 72, 76, 74, 72, 71, 69, 67]:
+            hz = 440 * 2 ** ((key + .23 - 69) / 12)
+            frames = bytearray()
+            for i in range(24000):
+                t = i / 48000
+                env = max(0, min(1, (t - .04) * 60, (.44 - t) * 15))
+                phase = math.tau * hz * t
+                frames.extend(struct.pack("<h", round(env * (6500 * math.sin(phase)
+                                                             + 2200 * math.sin(2 * phase)))))
+            wav.writeframes(frames)
+    melody = complete(edit("Import the melody", dict(do="import_audio", path=str(path), at="1")))
+    lead, voice_part = melody["tracks"][0], melody["regions"][0]
+    edit("Tune the melody to A minor", dict(do="set_strip", track=lead, flex="pitch"),
+         dict(do="correct_pitch", region=voice_part, scale="A minor", strength=100))
+    notes = tool("read", kind="pitches", region=voice_part)["items"]
+    assert len(notes) >= 8 and all(n["cents"] == 0 for n in notes), notes
+    assert any(n["shift_cents"] for n in notes)
+
+    # Use separate placements for the four chords. Change the voicing in the second half.
+    chords = []
+    bass = []
+    for bar in range(16):
+        triad = [["A2", "C3", "E3"], ["F2", "A2", "C3"],
+                 ["G2", "B2", "D3"], ["E2", "G2", "B2"]][bar % 4]
+        voicing = triad + (["A3"] if bar >= 8 else [])
+        chords.append([str(bar + 1), "1 bar", voicing, 75 + bar])
+        bass.append([str(bar + 1), "1 bar", [k[0] + "1" for k in triad], 92])
+    made = edit("Arrange sixteen bars in A minor",
+                dict(do="add_section", name="Verse", length="8 bars"),
+                dict(do="add_section", name="Build", length="8 bars"),
+                dict(do="set_region", regions=part, loop_until="17"),
+                dict(do="set_strip", track=sampler, name="Pulse slices", volume_db=-12),
+                dict(do="set_region", regions=voice_part, loop_until="17"),
+                track("Kick", "kick", "Drums", "Deep Room"),
+                region("kick", drums={"kick": "X....x..X....x.."}),
+                track("Snare and hats", "kit", "Drums", "Dry Pocket"),
                 region("kit", drums={"snare": "....x.......x...", "hat": "x.x.x.x.x.x.x.x."}),
-                dict(do="swing", regions=["kickPart", "kitPart"], grid="1/16", amount=60),
-                track("Low bass", "bass"),
-                region("bass", notes=[["1.1.1.21", "1/8", "C1", 100],
-                                      ["1.2.2", "1/8", "G1", 80], ["1.3", "1/4", "C1", 90]]),
-                dict(do="align", regions="bassPart", to="kickPart", within="1/16"),
-                track("Chords", "chords"),
-                region("chords", notes=[["1", "2 beats", ["C3", "Eb3", "G3"], 88],
-                                        ["1.3", "2 beats", ["Ab2", "C3", "Eb3"], 72]]),
+                dict(do="add_group", name="Drum kit", tracks=["kick", "kit"]),
+                dict(do="set_strip", track="kick", volume_db=-5),
+                track("Low bass", "bass", "Synth", "Round Sub Bass"),
+                dict(do="add_effect", track="bass", effect="Arpeggiator",
+                     knobs={"Rate": "1/16", "Swing": "60%", "Length": "70%"}),
+                dict(do="add_region", track="bass", at="1", length="16 bars", notes=bass),
+                track("Chords", "chords", "Synth", "Warm Pulse Pad"),
+                dict(do="add_region", track="chords", at="1", length="16 bars", notes=chords),
+                dict(do="add_effect", track="chords", effect="Compressor",
+                     knobs={"Threshold": "-26 dB", "Ratio": "5:1"}, **{"as": "duck"}),
+                dict(do="set_effect", slot="duck", side_chain="kick"),
                 dict(do="add_track", name="Hall", kind="bus", **{"as": "hall"}),
                 dict(do="add_effect", track="hall", effect="Reverb"),
-                dict(do="add_send", track=audio, to="hall", level_db=-15),
-                dict(do="write_automation", target={"track": audio, "control": "volume"},
-                     **{"from": "5", "to": "9", "line": [-12, -2]}))
-    assert made["done"][11]["with_counterpart"] >= 16
+                dict(do="add_send", track=lead, to="hall", level_db=-15),
+                dict(do="write_automation", target={"track": lead, "control": "volume"},
+                     **{"from": "9", "to": "17", "line": [-9, -2]}),
+                dict(do="swing", regions="all", grid="1/16", amount=60),
+                dict(do="add_effect", track="Stereo Out", effect="Gain"),
+                dict(do="add_effect", track="Stereo Out", effect="Limiter"))
+    kick = tool("read", kind="strip", track="Kick")
+    kit = tool("read", kind="strip", track="Snare and hats")
+    group = tool("read", kind="groups")["items"][0]
+    assert set(group["tracks"]) == {kick["id"], kit["id"]}
+    assert made["done"][10]["moved_with"] == [kit["id"]]
+    assert kick["volume_db"] == kit["volume_db"] == -5
+    pad = tool("read", kind="strip", track="Chords")
+    assert any(fx.get("side_chain") == kick["id"] for fx in pad["plug_ins"])
+    arp = tool("read", kind="strip", track="Low bass")["midi_effects"][0]
+    assert arp["name"] == "Arpeggiator" and not arp["bypassed"]
+    assert made["done"][-3]["notes_moved"] > 0 and not made["done"][-3].get("left_out")
     assert tool("read", kind="history")["items"][0]["agent"] == "Claude Code"
-    assert "Build" in expect('slot "Reverb"')
-    anna.do("shot working.png")
+    assert "Build" in expect('side chain "Kick"')
+    gain_slot = made["done"][-2]["slot"]
+    for person in (anna, ben):
+        person.do("size 1560,900", "key cmd-a", "key z", "wait-idle", "shot working.png")
     other_desk(made["step"])
     trial = dict(label="Try a quiet Synth", id="voice", actions=[
         dict(do="add_effect", track="Low bass", effect="Synth", knobs={"Level": "-30 dB"},
@@ -198,13 +267,20 @@ def story():
     expect('slot "Synth" of "everybody"')
     tool("undo", step=voice["step"])
     assert tool("read", kind="history")["items"][0]["agent"] == "Claude Code"
-    levels = complete(tool("measure", **{"from": "1", "to": "9"}))
-    assert any("Low bass" in remark for remark in levels["remarks"]), levels
+    gain = 0
+    for _ in range(4):
+        levels = complete(tool("measure", **{"from": "1", "to": "17"}))
+        print("Measured", levels)
+        assert not levels["remarks"], levels
+        if abs(levels["loudness_lufs"] + 16) <= 1:
+            break
+        gain += -16 - levels["loudness_lufs"]
+        edit("Set the measured mix to −16 LUFS",
+             dict(do="set_effect", slot=gain_slot, knobs={"Gain": gain}))
+    assert abs(levels["loudness_lufs"] + 16) <= 1 and levels["peak_dbfs"] < 0, levels
     assert 'Bounced to “Mix.wav”' not in anna.state()
-    assert levels["loudness_lufs"] < 0 and levels["peak_dbfs"] < 0, levels
-    print("Measured", levels)
-    gain = max(-12, min(6, -22 - levels["loudness_lufs"]))
-    edit("Adjust pulse gain after measuring", dict(do="set_region", regions=clip, gain_db=gain))
+    for person in (anna, ben):
+        person.do("key x", "wait-idle", "shot mixer.png", "key x")
     before = agree()
     trial = edit("Try the pulse on the right", dict(do="set_strip", track=audio, pan=50))
     assert agree() != before

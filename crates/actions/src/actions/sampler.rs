@@ -1,0 +1,229 @@
+//! Musical names and file seconds for Sampler's shared zones.
+use super::{Act, Action, action};
+use crate::{
+    Problem,
+    jobs::{Work, check_path},
+    names::Thing,
+    stage::Stage,
+    words::{Pitch, check, pitch},
+};
+use moss_model::{Device, Zone, ZoneId};
+use moss_session::{Instrument, SAMPLE_RATE, Session};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+const GROUP: &str = "Sampler";
+pub(super) const ACTIONS: &[Action] = &[
+    action::<Add>("add_zone", GROUP, r#"{"slot":"s5","region":"r3"}"#),
+    action::<Set>(
+        "set_zone",
+        GROUP,
+        r#"{"zone":"z1","root":"C2","keys":["C1","B2"],"velocities":[1,100],"gain_db":-3}"#,
+    ),
+    action::<Remove>("remove_zone", GROUP, r#"{"zone":"z1"}"#),
+    action::<Map>("map_zones", GROUP, r#"{"slot":"s5","first":"C1"}"#),
+];
+
+/// Add a whole source recording to a Sampler slot, or import a sample file. Give only one source.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Add {
+    slot: String,
+    /// Audio region ID. Uses its full original file without effects or trims.
+    region: Option<String>,
+    /// Absolute audio file path given by the person. Send alone and poll job for the zone.
+    path: Option<PathBuf>,
+    /// For a project recording only. Use this name in set_zone in the same request.
+    r#as: Option<String>,
+}
+impl Act for Add {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let slot = s.slot(&self.slot)?;
+        if !matches!(slot.device,Device::Instrument{number,..} if number==Instrument::Sampler.number())
+        {
+            return Err(Problem::new("Choose a Sampler slot from read strip."));
+        }
+        let slot = slot.id;
+        match (self.region, self.path) {
+            (Some(region), None) => {
+                let c = s.region(&region)?;
+                let r = s
+                    .project()
+                    .recording(c.source)
+                    .ok_or_else(|| Problem::new("Choose an audio recording."))?;
+                let zone = Zone::new(r.file, r.frames);
+                let name = s
+                    .editor
+                    .recording_file_name(c.source)
+                    .unwrap_or(&c.name)
+                    .to_owned();
+                let id = s.editor.add_named_zone(slot, zone, &name)?;
+                Ok(json!({"zone":s.made(Thing::Zone(id),self.r#as.as_deref())?}))
+            }
+            (None, Some(path)) if self.r#as.is_none() => {
+                check_path(&path)?;
+                *s.work = Some(Work::Sample(path, slot));
+                Ok(json!({"queued":true}))
+            }
+            _ => Err(Problem::new("Give region, or path alone without an alias.")),
+        }
+    }
+}
+fn zone(s: &Stage, name: &str) -> Result<ZoneId, Problem> {
+    match s.find(name) {
+        Some(Thing::Zone(id)) => Ok(id),
+        _ => Err(Problem::new("Read zones and choose a sample such as z1.")),
+    }
+}
+
+/// Change a Sampler zone. File times are seconds, end excluded. Moving a shared slice edge trims its neighbour too.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Set {
+    zone: String,
+    root: Option<Pitch>,
+    /// Inclusive low and high keys.
+    keys: Option<[Pitch; 2]>,
+    /// Inclusive low and high velocities, 1 to 127.
+    velocities: Option<[u8; 2]>,
+    start_seconds: Option<f64>,
+    end_seconds: Option<f64>,
+    /// Sustain loop [start,end] in file seconds. Null removes the loop and crossfade.
+    #[serde(default, deserialize_with = "super::nullable")]
+    loop_seconds: Option<Option<[f64; 2]>>,
+    /// At most half the loop.
+    crossfade_seconds: Option<f64>,
+    /// -96 to 24 dB.
+    gain_db: Option<f64>,
+    /// -100 to 100.
+    pan: Option<f64>,
+    /// Fine tuning from -1200 to 1200 cents.
+    cents: Option<f64>,
+    reverse: Option<bool>,
+    /// Choke group. Zero is independent.
+    choke: Option<u8>,
+}
+fn frames(seconds: f64) -> Result<u64, Problem> {
+    Ok(
+        (check(seconds, 0., i64::MAX as f64 / SAMPLE_RATE, "seconds")? * SAMPLE_RATE).round()
+            as u64,
+    )
+}
+impl Act for Set {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let id = zone(s, &self.zone)?;
+        let (slot, &original) = s
+            .project()
+            .zone(id)
+            .ok_or_else(|| Problem::new("Read zones again."))?;
+        let mut z = original;
+        if let Some(k) = self.root {
+            z.root = k.read()?;
+        }
+        if let Some([a, b]) = self.keys {
+            z.keys = (a.read()?, b.read()?);
+        }
+        if let Some([a, b]) = self.velocities {
+            z.velocities = (a, b);
+        }
+        if let Some(t) = self.start_seconds {
+            z.start = frames(t)?;
+        }
+        if let Some(t) = self.end_seconds {
+            let end = frames(t)?;
+            if end > z.end {
+                let max = (s.frames)(z.file)
+                    .or_else(|| {
+                        s.project()
+                            .clips()
+                            .filter_map(|c| s.project().recording(c.source))
+                            .find(|r| r.file == z.file)
+                            .map(|r| r.frames)
+                    })
+                    .ok_or_else(|| {
+                        Problem::new("Wait for the sample to load before extending it.")
+                    })?;
+                check(
+                    end as f64 / SAMPLE_RATE,
+                    0.,
+                    max as f64 / SAMPLE_RATE,
+                    "end_seconds",
+                )?;
+            }
+            z.end = end;
+        }
+        if let Some(value) = self.loop_seconds {
+            z.sustain = match value {
+                Some([a, b]) => Some((frames(a)?, frames(b)?)),
+                None => {
+                    z.crossfade = 0;
+                    None
+                }
+            };
+        }
+        if let Some(t) = self.crossfade_seconds {
+            z.crossfade = frames(t)?;
+        }
+        if let Some(v) = self.gain_db {
+            z.gain_db = check(v, -96., 24., "gain_db")?;
+        }
+        if let Some(v) = self.pan {
+            z.pan = check(v, -100., 100., "pan")? / 100.;
+        }
+        if let Some(v) = self.cents {
+            z.cents = check(v, -1200., 1200., "cents")?;
+        }
+        if let Some(v) = self.reverse {
+            z.reverse = v;
+        }
+        if let Some(v) = self.choke {
+            z.choke = v;
+        }
+        let slicing = s
+            .project()
+            .slot(slot)
+            .and_then(|slot| slot.knobs.get(&2040))
+            == Some(&2.);
+        Session::change_zone_in(s.editor, id, z, slicing)?;
+        Ok(
+            json!({"zone":s.name_of(Thing::Zone(id)),"root":pitch(z.root),"start_seconds":z.start as f64/SAMPLE_RATE,"end_seconds":z.end as f64/SAMPLE_RATE}),
+        )
+    }
+}
+
+/// Remove one sample from a Sampler without deleting the recording.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Remove {
+    zone: String,
+}
+impl Act for Remove {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let id = zone(s, &self.zone)?;
+        s.editor.remove_zone(id)?;
+        Ok(json!({"removed":s.name_of(Thing::Zone(id))}))
+    }
+}
+
+/// Map each sample to one consecutive key in read zones order, beginning at first.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Map {
+    slot: String,
+    first: Pitch,
+}
+impl Act for Map {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let slot = s.slot(&self.slot)?.id;
+        Session::map_zones_in(s.editor, slot, self.first.read()?)?;
+        let keys = s
+            .editor
+            .project()
+            .zones(slot)
+            .map(|(id, z)| json!([s.names.of(Thing::Zone(id)), pitch(z.root)]))
+            .collect::<Vec<_>>();
+        Ok(json!({"zones":keys}))
+    }
+}

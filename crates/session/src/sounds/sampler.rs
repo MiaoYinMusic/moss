@@ -32,19 +32,39 @@ impl Session {
         Ok(self.core.editor.add_zone(slot, zone)?)
     }
     pub fn change_zone(&mut self, id: ZoneId, zone: Zone) -> Result<(), SessionError> {
-        let Some((slot, &old)) = self.project().zone(id) else {
-            return Err(SessionError::say(
+        let slicing = self
+            .project()
+            .zone(id)
+            .and_then(|(slot, _)| self.knob(slot, 2040))
+            == Some(2.);
+        Ok(Self::change_zone_in(
+            &mut self.core.editor,
+            id,
+            zone,
+            slicing,
+        )?)
+    }
+
+    pub fn change_zone_in(
+        editor: &mut Editor,
+        id: ZoneId,
+        zone: Zone,
+        slicing: bool,
+    ) -> Result<(), EditError> {
+        let Some((slot, &old)) = editor.project().zone(id) else {
+            return Err(EditError::Impossible(
                 "Choose a sample that is still in the project.",
             ));
         };
         // In Slice mode the two sides of a cut are one handle. Do not
         // inadvertently trim layers that happen to use the same file.
-        let cut = self.knob(slot, 2040) == Some(2.)
+        let cut = slicing
             && old.file == zone.file
             && old.keys == (old.root, old.root)
             && zone.keys == old.keys;
         if cut && (old.start != zone.start || old.end != zone.end) {
-            let neighbours: Vec<_> = self
+            let neighbours: Vec<_> = editor
+                .project()
                 .zones(slot)
                 .filter_map(|(other, &current)| {
                     let mut next = current;
@@ -70,14 +90,14 @@ impl Session {
                     Some((other, next))
                 })
                 .collect();
-            return Ok(self.core.editor.group("Move Slice", |e| {
+            return editor.group("Move Slice", |e| {
                 for (other, next) in neighbours {
                     e.change_zone(other, next)?;
                 }
                 e.change_zone(id, zone)
-            })?);
+            });
         }
-        Ok(self.core.editor.change_zone(id, zone)?)
+        editor.change_zone(id, zone)
     }
     pub fn remove_zone(&mut self, id: ZoneId) -> Result<(), SessionError> {
         Ok(self.core.editor.remove_zone(id)?)
@@ -91,7 +111,13 @@ impl Session {
             .project()
             .recording(source)
             .ok_or_else(|| SessionError::say("Choose an audio recording."))?;
-        self.add_zone(slot, Zone::new(r.file, r.frames))
+        let zone = Zone::new(r.file, r.frames);
+        let name = self
+            .editor()
+            .recording_file_name(source)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(self.core.editor.add_named_zone(slot, zone, &name)?)
     }
     pub fn add_zone_from_file(
         &mut self,
@@ -109,20 +135,28 @@ impl Session {
         )
     }
     pub fn map_zones(&mut self, slot: SlotId, first: u8) -> Result<(), SessionError> {
-        let zones: Vec<_> = self.zones(slot).map(|(id, z)| (id, *z)).collect();
+        Ok(Self::map_zones_in(&mut self.core.editor, slot, first)?)
+    }
+
+    pub fn map_zones_in(editor: &mut Editor, slot: SlotId, first: u8) -> Result<(), EditError> {
+        let zones: Vec<_> = editor
+            .project()
+            .zones(slot)
+            .map(|(id, z)| (id, *z))
+            .collect();
         if zones.is_empty() || zones.len() + usize::from(first) > 128 {
-            return Err(SessionError::say(
+            return Err(EditError::Impossible(
                 "Load samples and choose a starting key with room for all zones.",
             ));
         }
-        Ok(self.core.editor.group("Map Samples", |e| {
+        editor.group("Map Samples", |e| {
             for (key, (id, mut z)) in (first..=127).zip(zones) {
                 z.keys = (key, key);
                 z.root = key;
                 e.change_zone(id, z)?;
             }
             Ok(())
-        })?)
+        })
     }
     pub fn play_pad(&mut self, slot: SlotId, key: u8, down: bool) -> Result<(), SessionError> {
         let track = self
@@ -145,16 +179,25 @@ impl Session {
         target: SampleTarget,
         clip: ClipId,
     ) -> Result<JobId, SessionError> {
-        self.sample_region(clip, target, None)
+        self.sample_region(clip, target, None, None)
     }
     pub fn slice_region(&mut self, clip: ClipId, at: SliceAt) -> Result<JobId, SessionError> {
-        self.sample_region(clip, SampleTarget::New, Some(at))
+        self.slice_region_for(clip, at, None)
+    }
+    pub fn slice_region_for(
+        &mut self,
+        clip: ClipId,
+        at: SliceAt,
+        by: Option<crate::AgentEdit>,
+    ) -> Result<JobId, SessionError> {
+        self.sample_region(clip, SampleTarget::New, Some(at), by)
     }
     fn sample_region(
         &mut self,
         id: ClipId,
         target: SampleTarget,
         at: Option<SliceAt>,
+        by: Option<crate::AgentEdit>,
     ) -> Result<JobId, SessionError> {
         let c = self
             .project()
@@ -175,7 +218,7 @@ impl Session {
                 render: RenderOptions::default(),
                 format: moss_media::Format::Float32,
                 skipped_muted: false,
-                purpose: Purpose::Sample(target, at, id),
+                purpose: Purpose::Sample(target, at, id, by),
             },
         )
     }
@@ -222,11 +265,12 @@ pub(super) fn put(
     core: &mut Core,
     target: SampleTarget,
     name: &str,
+    file_name: &str,
     z: Zone,
 ) -> Result<(TrackId, SlotId), SessionError> {
     Ok(core.editor.group("Load Sample", |e| {
         let pair = destination(e, target, name)?;
-        e.add_zone(pair.1, z)?;
+        e.add_named_zone(pair.1, z, file_name)?;
         Ok(pair)
     })?)
 }
@@ -234,16 +278,21 @@ pub(super) fn put(
 pub(super) fn finish(
     core: &mut Core,
     piece: &Piece,
-    request: (SampleTarget, Option<SliceAt>, ClipId),
+    request: (
+        SampleTarget,
+        Option<SliceAt>,
+        ClipId,
+        Option<&crate::AgentEdit>,
+    ),
     recording: &NewRecording,
     hits: &[u64],
     result: &mut BounceResult,
 ) -> Result<(), SessionError> {
-    let (target, at, id) = request;
+    let (target, at, id, by) = request;
     let zone = Zone::new(recording.file, recording.frames);
     result.recordings.push(zone.file);
     let Some(at) = at else {
-        let (track, _) = put(core, target, &piece.name, zone)?;
+        let (track, _) = put(core, target, &piece.name, &piece.name, zone)?;
         result.tracks.push(track);
         return Ok(());
     };
@@ -289,36 +338,37 @@ pub(super) fn finish(
         }
     };
     let cuts: Vec<_> = cuts.into_iter().map(|t| (t, frame(t))).collect();
-    let (track, clip) = core.editor.group("Convert to New Sampler Track", |e| {
-        let (track, slot) = destination(e, target, &piece.name)?;
-        e.turn_knobs(slot, &[(2040, Some(2.))])?;
-        let clip = e.add_midi_clip(track, start, end - start, &piece.name)?;
-        let midi = e
-            .project()
-            .clip(clip)
-            .ok_or(EditError::Impossible("choose a longer region"))?;
-        let (source, offset) = (midi.source, midi.source_start);
-        let mut notes = Vec::new();
-        for (key, w) in (36..=127).zip(cuts.windows(2)) {
-            let mut slice = zone;
-            (slice.start, slice.end) = (w[0].1, w[1].1);
-            slice.root = key;
-            slice.keys = (key, key);
-            e.add_zone(slot, slice)?;
-            notes.push(NewNote {
-                start: offset + w[0].0 - start,
-                length: w[1].0 - w[0].0,
-                key,
-                velocity: 127,
-            });
-        }
-        e.add_notes(source, &notes)?;
-        if repeats_until > end {
-            e.loop_clips(&[clip], moss_model::Loop::Until(repeats_until))?;
-        }
-        e.mute_clips(&[id], true)?;
-        Ok((track, clip))
-    })?;
+    let (track, clip) =
+        crate::session::job_edit(&mut core.editor, by, "Convert to New Sampler Track", |e| {
+            let (track, slot) = destination(e, target, &piece.name)?;
+            e.turn_knobs(slot, &[(2040, Some(2.))])?;
+            let clip = e.add_midi_clip(track, start, end - start, &piece.name)?;
+            let midi = e
+                .project()
+                .clip(clip)
+                .ok_or(EditError::Impossible("choose a longer region"))?;
+            let (source, offset) = (midi.source, midi.source_start);
+            let mut notes = Vec::new();
+            for (key, w) in (36..=127).zip(cuts.windows(2)) {
+                let mut slice = zone;
+                (slice.start, slice.end) = (w[0].1, w[1].1);
+                slice.root = key;
+                slice.keys = (key, key);
+                e.add_named_zone(slot, slice, &piece.name)?;
+                notes.push(NewNote {
+                    start: offset + w[0].0 - start,
+                    length: w[1].0 - w[0].0,
+                    key,
+                    velocity: 127,
+                });
+            }
+            e.add_notes(source, &notes)?;
+            if repeats_until > end {
+                e.loop_clips(&[clip], moss_model::Loop::Until(repeats_until))?;
+            }
+            e.mute_clips(&[id], true)?;
+            Ok((track, clip))
+        })?;
     result.tracks.push(track);
     result.regions.push(clip);
     Ok(())

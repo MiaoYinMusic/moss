@@ -84,6 +84,34 @@ impl Editor {
     }
 
     pub fn add_zone(&mut self, slot: SlotId, zone: Zone) -> Result<ZoneId, EditError> {
+        self.add_named_zone(slot, zone, "")
+    }
+
+    /// Remember the imported file even if a region using it is renamed.
+    pub fn name_recording_file(&mut self, id: crate::ClipId, name: &str) -> Result<(), EditError> {
+        let c = self.project().clip(id).ok_or(EditError::NoSuchClip(id))?;
+        let source = c.source;
+        if self.project().recording(source).is_none() {
+            return Err(EditError::WrongKind("Choose an audio recording."));
+        }
+        self.edit(ChangeKind::Edit, "Name Recording", |e| {
+            e.put(source, Field::NAME, name);
+            Ok(())
+        })
+    }
+
+    pub fn recording_file_name(&self, source: crate::SourceId) -> Option<&str> {
+        let name = self.document().record(source.0)?.text(Field::NAME);
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// Keep just the file name with the zone, never a local path.
+    pub fn add_named_zone(
+        &mut self,
+        slot: SlotId,
+        zone: Zone,
+        name: &str,
+    ) -> Result<ZoneId, EditError> {
         if !matches!(
             self.project().slot(slot).map(|s| &s.device),
             Some(Device::Instrument { number: 2, .. })
@@ -92,9 +120,19 @@ impl Editor {
         }
         check(zone)?;
         self.edit(ChangeKind::Edit, "Add Sample", |e| {
-            Ok(e.create_zone(slot, zone))
+            let id = e.create_zone(slot, zone);
+            if !name.is_empty() {
+                e.put(id, Field::NAME, name);
+            }
+            Ok(id)
         })
     }
+    pub fn zone_name(&self, id: ZoneId) -> Option<&str> {
+        self.project().zone(id)?;
+        let name = self.document().record(id.0)?.text(Field::NAME);
+        (!name.is_empty()).then_some(name)
+    }
+
     pub fn change_zone(&mut self, id: ZoneId, zone: Zone) -> Result<(), EditError> {
         check(zone)?;
         self.write_zone(id, "Edit Sample", Field::ZONE, Value::Zone(Box::new(zone)))

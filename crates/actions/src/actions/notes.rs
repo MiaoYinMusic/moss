@@ -58,7 +58,7 @@ struct Phrase {
     relative: bool,
     /// Repeat the first bar to fill this many bars, counting the first.
     repeat_bars: Option<u32>,
-    /// General MIDI names to steps from the region start. Dot rests, x hits, X accents.
+    /// Built-in pad names from read strip or General MIDI names to steps from the region start. Dot rests, x hits, X accents.
     #[serde(default)]
     drums: BTreeMap<String, String>,
     /// Drum step and note length. Defaults to 1/16.
@@ -182,6 +182,17 @@ impl Phrase {
             })?;
         for (drum, pattern) in self.drums {
             let key = drum_key(&drum)?;
+            if let Some(slot) = s.project().instrument(c.sound_from)
+                && matches!(slot.device, moss_model::Device::Instrument { number, .. }
+                    if number == moss_session::Instrument::Drums.number())
+                && !moss_session::PADS.iter().any(|(k, _)| *k == key)
+                // General MIDI aliases also played by the built-in kit.
+                && !matches!(key, 35 | 43 | 47 | 48 | 53 | 57 | 59 | 70)
+            {
+                return Err(Problem::new(format!(
+                    "Drums has no {drum} pad. Read strip and use one of its pads."
+                )));
+            }
             for (i, hit) in pattern.chars().filter(|c| !c.is_whitespace()).enumerate() {
                 let velocity = match hit {
                     '.' => continue,
@@ -206,6 +217,12 @@ impl Phrase {
 }
 fn drum_key(name: &str) -> Result<u8, Problem> {
     let name = name.trim().to_lowercase().replace('-', " ");
+    if let Some(&(key, _)) = moss_session::PADS
+        .iter()
+        .find(|(_, pad)| pad.eq_ignore_ascii_case(&name))
+    {
+        return Ok(key);
+    }
     let names = [
         "acoustic bass drum",
         "kick",

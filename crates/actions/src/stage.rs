@@ -32,6 +32,9 @@ pub(crate) struct Stage<'a> {
     pub editor: &'a mut Editor,
     pub names: &'a mut Names,
     pub pointing: &'a Pointing,
+    pub pitches: &'a dyn Fn(&Project, moss_model::SourceId) -> Option<moss_session::Pitches>,
+    pub request_pitch: &'a mut Option<FileHash>,
+    pub frames: &'a dyn Fn(FileHash) -> Option<u64>,
     pub hits: &'a Hits<'a>,
     /// Named by earlier actions of the same request.
     pub new: &'a mut BTreeMap<String, Thing>,
@@ -94,6 +97,8 @@ impl Stage<'_> {
 
     pub fn find(&self, name: &str) -> Option<Thing> {
         let is_there = |thing: &Thing| match thing {
+            Thing::Group(id) => self.project().group(*id).is_some(),
+            Thing::Zone(id) => self.project().zone(*id).is_some(),
             Thing::Track(id) => self.project().track(*id).is_some(),
             Thing::Region(id) => self.project().clip(*id).is_some(),
             Thing::Slot(id) => self.project().slot(*id).is_some(),
@@ -143,14 +148,14 @@ impl Stage<'_> {
             return Ok(slot);
         }
         Err(Problem::new(
-            "choose a plug-in by its slot from look, such as s1",
+            "choose a plug-in by its slot from read strip, such as s1",
         ))
     }
 
     pub fn send(&self, name: &str) -> Result<moss_model::SendId, Problem> {
         match self.find(name) {
             Some(Thing::Send(id)) => Ok(id),
-            _ => Err(Problem::new("choose a send from look, such as b1")),
+            _ => Err(Problem::new("choose a send from read strip, such as b1")),
         }
     }
 

@@ -116,7 +116,13 @@ impl Imports {
                 Some(target) => {
                     let frames = imported.sound.samples.len() as u64 / 2;
                     let zone = moss_model::Zone::new(imported.file, frames);
-                    super::sampler::put(core, target, &stem(&import.path), zone)?;
+                    super::sampler::put(
+                        core,
+                        target,
+                        &stem(&import.path),
+                        &file_name(&import.path),
+                        zone,
+                    )?;
                 }
                 None => {
                     place(core, &import, &imported, None)?;
@@ -225,6 +231,34 @@ impl FileImport {
             project: session.path(),
             by,
         }
+    }
+
+    /// Use the same visible-file check and private copy as an audio import.
+    pub fn poll_zone(
+        &self,
+        session: &mut crate::Session,
+        slot: moss_model::SlotId,
+    ) -> Option<Result<moss_model::ZoneId, SessionError>> {
+        let content = self.task.poll()?;
+        Some(content.and_then(|content| {
+            if session.path() != self.project {
+                return Err(SessionError::say(
+                    "The project changed. Import the sample again.",
+                ));
+            }
+            let Content::Audio(audio) = content else {
+                return Err(SessionError::say("Choose an audio file."));
+            };
+            let zone = moss_model::Zone::new(audio.file, audio.sound.samples.len() as u64 / 2);
+            let id = crate::session::job_edit(
+                &mut session.core.editor,
+                Some(&self.by),
+                "Load Sample",
+                |e| e.add_named_zone(slot, zone, &file_name(&self.import.path)),
+            )?;
+            session.sounds.files.insert(audio.file, audio.sound);
+            Ok(id)
+        }))
     }
 
     pub fn poll(
@@ -368,7 +402,9 @@ fn place(
                 Some(track) => track,
                 None => editor.add_track(TrackKind::Audio, &name, None)?,
             };
-            editor.add_recording(track, recording, import.at, import.at, &name)
+            let id = editor.add_recording(track, recording, import.at, import.at, &name)?;
+            editor.name_recording_file(id, &file_name(&import.path))?;
+            Ok(id)
         },
     )?)
 }

@@ -490,7 +490,7 @@ fn quantize_with(
         clip.is_none_or(|clip| clip.kind == TrackKind::Instrument)
     };
     let (notes, sounds): (Vec<_>, Vec<_>) = regions.iter().copied().partition(is_midi);
-    let audio = match audio::quantizing(session, &sounds, grid) {
+    let audio = match audio::quantizing(session, &sounds, grid, options) {
         Ok(audio) => Some(audio),
         // That the sound is not here is no reason to leave the notes.
         Err(SessionError::Edit(EditError::Impossible(_))) if !notes.is_empty() => None,

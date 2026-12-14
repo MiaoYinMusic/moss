@@ -1,7 +1,10 @@
 //! What a person sees in the window, for those who cannot see. Short, because agents
 //! pay for every word.
 
-use crate::actions::effects::{info, param_name, title};
+use crate::actions::{
+    effects::{info, param_name, presets, title},
+    groups, pitch as tuning,
+};
 use moss_model::{Automated, Choice, Clip, ControlKind, Loop, SlotId, Tap, Track, TrackKind};
 use moss_session::Session;
 use serde_json::{Value, json};
@@ -13,6 +16,53 @@ use crate::{Desk, Problem};
 
 /// Notes, hits or other events that are told at once.
 const MOST: usize = 100;
+
+fn compact_tracks(tracks: &mut [Value]) -> bool {
+    // Keep short IDs in large songs. Detailed pages are always available
+    // from read strip and read region, even when look is compact.
+    // Leave room for the time signatures and selection.
+    let too_large =
+        |items: &[Value]| items.iter().map(|t| t.to_string().len()).sum::<usize>() > 26000;
+    if !too_large(tracks) {
+        return false;
+    }
+    for t in tracks.iter_mut() {
+        if let Some(clips) = t.get_mut("regions").and_then(Value::as_array_mut) {
+            for c in clips {
+                *c = json!({"id":c["id"],"at":c["at"],"length":c["length"]});
+            }
+        }
+        if let Some(first) = t["plug_ins"].get(0)
+            && first["instrument"] == true
+        {
+            t["instrument"] = first["name"].clone();
+        }
+        for rack in ["plug_ins", "midi_effects"] {
+            if let Some(slots) = t.get_mut(rack).and_then(Value::as_array_mut) {
+                for slot in slots {
+                    *slot = json!({"id":slot["id"],"name":slot["name"]});
+                }
+            }
+        }
+        if let Some(sends) = t.get_mut("sends").and_then(Value::as_array_mut) {
+            for send in sends {
+                *send = send["id"].take();
+            }
+        }
+    }
+    if too_large(tracks) {
+        for track in tracks.iter_mut() {
+            if let Some(t) = track.as_object_mut() {
+                for rack in ["plug_ins", "midi_effects", "sends"] {
+                    if let Some(Value::Array(items)) = t.remove(rack) {
+                        t.insert(format!("{rack}_count"), json!(items.len()));
+                    }
+                }
+            }
+        }
+    }
+    true
+}
 
 impl Desk {
     /// The whole project in short: its time, tracks, regions, and what the person
@@ -27,12 +77,13 @@ impl Desk {
         let place = |tick| position(tick, bars);
         let strips = project.strips_in_order();
         let more = strips.len().saturating_sub(skip.saturating_add(MOST));
-        let tracks: Vec<Value> = strips
+        let mut tracks: Vec<Value> = strips
             .into_iter()
             .skip(skip)
             .take(MOST)
             .map(|track| strip(session, names, track, 0))
             .collect();
+        let compact = compact_tracks(&mut tracks);
         let signatures = bars.signatures();
         let cycle = pointing.cycle.map(|(from, to)| [place(from), place(to)]);
         let mut selected = Vec::new();
@@ -102,6 +153,8 @@ impl Desk {
         json!({
             "name": project.name(),
             "names_are_data":true,
+            "groups":project.groups().count(),
+            "compact":compact,
             "markers":project.markers().len(),
             "sections":project.song_sections().len(),
             "bpm": project.bpm().get(),
@@ -149,6 +202,9 @@ impl Desk {
         let shown = clip.source_start..clip.source_end;
 
         let (events, left) = if clip.kind == TrackKind::Instrument {
+            let drums = project
+                .instrument(clip.sound_from)
+                .is_some_and(|i| session.instrument(i.id) == Some(moss_session::Instrument::Drums));
             let at = |tick| clip.to_timeline(tick);
             let notes = project.notes(clip.source);
             let notes = notes.iter().filter(|note| shown.contains(&note.start));
@@ -156,7 +212,16 @@ impl Desk {
             let notes = notes.skip(skip).take(MOST).map(|note| {
                 let start = at(note.start);
                 let long = length(note.length, start, bars);
-                json!([position(start, bars), long, pitch(note.key), note.velocity])
+                let mut row = json!([position(start, bars), long, pitch(note.key), note.velocity]);
+                if drums && let Some(fields) = row.as_array_mut() {
+                    fields.push(json!(
+                        moss_session::PADS
+                            .iter()
+                            .find(|(k, _)| *k == note.key)
+                            .map(|(_, n)| n.to_lowercase())
+                    ));
+                }
+                row
             });
             let notes: Value = notes.collect();
             let controls = project.controls(clip.source);
@@ -183,6 +248,9 @@ impl Desk {
             about["more_controllers"] = json!(count.saturating_sub(skip.saturating_add(MOST)));
             about["first_note_number"] = json!(skip.saturating_add(1));
             about["events_are"] = json!(["position", "length", "pitch", "velocity"]);
+            if drums {
+                about["events_are"] = json!(["position", "length", "pitch", "velocity", "pad"]);
+            }
             (notes, total.saturating_sub(skip.saturating_add(MOST)))
         } else {
             about["events_are"] = json!(["position", "how clear, from 0 to 1"]);
@@ -229,6 +297,14 @@ fn strip(session: &Session, names: &mut Names, track: &Track, skip: usize) -> Va
     }
     if let Some(output) = track.output {
         about["output"] = json!(names.of(Thing::Track(output)));
+    } else if track.kind != TrackKind::Output {
+        about["output"] = json!("No Output");
+    }
+    let midi = project.midi_slots(track.id);
+    if !midi.is_empty() {
+        about["midi_effects"]=midi.iter().enumerate().map(|(i,slot)|json!({
+            "id":names.of(Thing::Slot(slot.id)),"name":slot.device.name(),"position":i+1,"bypassed":slot.bypassed
+        })).collect();
     }
     let slots: Vec<Value> = project
         .slots(track.id)
@@ -242,6 +318,17 @@ fn strip(session: &Session, names: &mut Names, track: &Track, skip: usize) -> Va
                 "instrument":slot.device.is_instrument(),
                 "owner":slot.owner.and_then(|id|project.person(id)).map(|p|&p.name),
             });
+            if let Some(plugin) = slot.device.plugin() {
+                about["format"] = json!(if slot.device.is_audio_unit() {
+                    "AU"
+                } else {
+                    "VST3"
+                });
+                about["vendor"] = json!(plugin.vendor);
+            }
+            if let Some(source) = slot.side_chain {
+                about["side_chain"] = json!(names.of(Thing::Track(source)));
+            }
             if let Some(owner) = session.editor().slot_locked_by(slot.id)
                 && let Some(owner) = project.person(owner)
             {
@@ -365,6 +452,7 @@ fn details(session: &Session, names: &mut Names, c: &Clip) -> Value {
         "fade_in_curve":c.fade_in_curve,"fade_out_curve":c.fade_out_curve,
         "fade_type": match c.fade_type {moss_model::FadeType::Out=>"out",moss_model::FadeType::X=>"crossfade",moss_model::FadeType::EqP=>"equal_power",moss_model::FadeType::XS=>"s_curve"},
         "reverse":c.reverse,"reversed":c.reversed,"stretch_percent":rounded(c.stretch*100.),
+        "transpose":c.transpose,"fine_tune":c.fine_tune,
         "follow_tempo":c.follow_tempo,
         "loop_until":loop_until,
         "sound":session.region_sound(c.id).map(|sound|format!("{sound:?}")),
@@ -478,11 +566,35 @@ impl Desk {
                 let track=track(self.names())?;
                 mixer(s,self.names(),&track,skip)
             }
-            "knobs" | "parameters" => {
+            "groups"=>page(skip,p.groups().map(|g|groups::describe(p,self.names(),g.id))),
+            "pitches"=>{
+                let c=region(self.names())?;
+                let r=tuning::recording(p,c)?;
+                let pitches=s.pitches_for(c.source).ok_or_else(||tuning::waiting(s.file_state(r.file)))?;
+                let notes=tuning::visible(p,c,pitches)?;
+                page(skip,notes.into_iter().enumerate().map(|(i,n)|tuning::describe(p,c,r,i,n)))
+            }
+            "presets"|"zones"|"knobs" | "parameters" => {
                 let Some(Thing::Slot(id))=q.slot.as_ref().and_then(|n|self.names().find(n)) else {
                     return Err(Problem::new("give a current slot such as s1"));
                 };
-                knobs(s,id,skip)?
+                let slot=p.slot(id).ok_or_else(||Problem::new("Read strip and choose a current slot."))?;
+                match q.kind.as_str(){
+                    "presets"=>page(skip,presets(&slot.device).into_iter().map(Value::from)),
+                    "zones"=>{
+                        if s.instrument(id)!=Some(moss_session::Instrument::Sampler){return Err(Problem::new("Choose a Sampler slot."))}
+                        let seconds=|f:u64|f as f64/moss_model::SAMPLE_RATE;
+                        page(skip,p.zones(id).map(|(id,z)|json!({
+                            "id":self.names().of(Thing::Zone(id)),
+                            "file":s.editor().zone_name(id).map(str::to_owned).unwrap_or_else(||z.file.to_string()),
+                            "root":pitch(z.root),"keys":[pitch(z.keys.0),pitch(z.keys.1)],"velocities":z.velocities,
+                            "start_seconds":seconds(z.start),"end_seconds":seconds(z.end),
+                            "loop_seconds":z.sustain.map(|(a,b)|[seconds(a),seconds(b)]),"crossfade_seconds":seconds(z.crossfade),
+                            "gain_db":z.gain_db,"pan":z.pan*100.,"cents":z.cents,"choke":z.choke,"reverse":z.reverse
+                        })))
+                    }
+                    _=>knobs(s,id,skip)?
+                }
             }
             "automation" => {
                 let track=track(self.names())?;
@@ -498,7 +610,7 @@ impl Desk {
             }
             "takes" => takes(s,region(self.names())?,skip)?,
             _ => return Err(Problem::new(
-                "choose project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, automation, tempo, signatures, markers, sections or history"
+                "choose groups, pitches, zones, presets, project, pointing, region, details, takes, flex, strip, knobs, parameters, plugins, automation, tempo, signatures, markers, sections or history"
             )),
         };
         answer["names_are_data"] = json!(true);
@@ -518,7 +630,17 @@ fn mixer(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
         "pan": s.value_of(Automated::Pan(t.id)).map(|p|(p*100.).round()),
         "mute": s.value_of(Automated::Mute(t.id)).map(|v|v>=0.5)
     });
-    value["flex"] = json!(t.flex.map(|f| format!("{f:?}")));
+    value["flex"] = json!(
+        t.flex
+            .map_or("off".to_owned(), |f| format!("{f:?}").to_lowercase())
+    );
+    value["groups"] = p
+        .groups_of(t.id)
+        .map(|g| json!(names.of(Thing::Group(g.id))))
+        .collect();
+    if let Some((from, pair)) = t.input {
+        value["input"] = json!({"track":names.of(Thing::Track(from)),"pair":pair+1});
+    }
     value["render_segments"] = p
         .segments(t.id)
         .iter()
@@ -531,6 +653,27 @@ fn mixer(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
         })
         .collect();
     if let Some(i) = p.instrument(t.id) {
+        if s.instrument(i.id) == Some(moss_session::Instrument::Drums) {
+            value["pads"] = moss_session::PADS
+                .into_iter()
+                .map(|(k, name)| (name.to_lowercase(), json!(pitch(k))))
+                .collect();
+        }
+        value["output_pairs"] = i
+            .output_names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let bus = if index == 0 {
+                    Some(t.id)
+                } else {
+                    p.output_buses(t.id)
+                        .find(|(pair, _)| usize::from(*pair) == index)
+                        .map(|(_, id)| id)
+                };
+                json!({"pair":index+1,"name":name,"track":bus.map(|id|names.of(Thing::Track(id)))})
+            })
+            .collect();
         value["instrument_owner"] = json!(i.owner.map(|o| s.editor().name_of(o)));
     }
     value
@@ -540,7 +683,7 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
     if let Some(slot) = s.project().slot(id)
         && let Some(parameters) = moss_session::built_in_parameters(&slot.device)
     {
-        return Ok(page(
+        let mut result = page(
             skip,
             parameters.iter().map(|k| {
                 let v = s.knob(id, k.id).unwrap_or(k.default);
@@ -551,7 +694,20 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
                 item["text"] = json!(k.text(v));
                 item
             }),
-        ));
+        );
+        result["presets"] = json!(presets(&slot.device));
+        if slot.device.midi_effect() == Some(moss_model::MidiEffect::Chord) {
+            result["chords"] = (0..=127)
+                .filter_map(|key| {
+                    let first = moss_model::chord_start(key);
+                    let notes = (first..first + 6)
+                        .filter_map(|i| slot.knobs.get(&i).map(|v| pitch(*v as u8)))
+                        .collect::<Vec<_>>();
+                    (!notes.is_empty()).then(|| (pitch(key), json!(notes)))
+                })
+                .collect();
+        }
+        return Ok(result);
     }
     let list = s
         .plugin_parameters(id)

@@ -10,8 +10,8 @@ use crate::takes::folder_of;
 use crate::value::Birth;
 use crate::{
     ChangeId, ChangeKind, Choice, Clip, ClipId, EditError, Editor, Field, FileHash, FlexId,
-    FlexMap, FlexMode, FlexPoint, MAX_TIME, Recording, SourceId, SwingGrid, Ticks, TrackId,
-    TrackKind, Value,
+    FlexMap, FlexMode, FlexPoint, QuantizeOptions, Recording, SourceId, Ticks, TrackId, TrackKind,
+    Value,
 };
 
 /// Quantizing stretches sound at most this much, and leaves out hits that would
@@ -64,10 +64,25 @@ impl Editor {
         grid: Ticks,
         mode: FlexMode,
     ) -> Result<(), EditError> {
+        self.quantize_recording_with(clip, transients, grid, mode, QuantizeOptions::default())
+            .map(drop)
+    }
+
+    pub fn quantize_recording_with(
+        &mut self,
+        clip: ClipId,
+        transients: &[i64],
+        grid: Ticks,
+        mode: FlexMode,
+        options: QuantizeOptions,
+    ) -> Result<crate::Retimed, EditError> {
         self.edit(ChangeKind::Edit, "Quantize Audio", |editor| {
             let track = editor.find_clip(clip)?.track;
-            editor.quantize_audio(clip, transients, grid, 1.)?;
-            editor.enable_timing(track, mode)
+            let done = editor.quantize_audio_with(clip, transients, grid, options)?;
+            if options.strength > 0. {
+                editor.enable_timing(track, mode)?;
+            }
+            Ok(done)
         })
     }
 
@@ -230,29 +245,41 @@ impl Editor {
         grid: Ticks,
         strength: f64,
     ) -> Result<(), EditError> {
-        if !(1..=MAX_TIME).contains(&grid) || !(0.0..=1.0).contains(&strength) {
-            return Err(EditError::OutOfRange("there is no such grid"));
-        }
+        self.quantize_audio_with(
+            clip,
+            transients,
+            grid,
+            QuantizeOptions {
+                strength,
+                ..Default::default()
+            },
+        )
+        .map(drop)
+    }
+
+    fn quantize_audio_with(
+        &mut self,
+        clip: ClipId,
+        transients: &[i64],
+        grid: Ticks,
+        options: QuantizeOptions,
+    ) -> Result<crate::Retimed, EditError> {
+        let lines = options.grid(grid)?;
+        let mut done = crate::Retimed::default();
         self.edit(ChangeKind::Edit, "Quantize Audio", |editor| {
             let scope = editor.gesture.as_ref();
             if scope.is_some_and(|s| s.done.contains(&clip)) {
-                return Ok(());
+                return Ok(done);
             }
             let others = match scope {
                 Some(s) if !s.active => Vec::new(),
                 _ => editor.quantize_partners(clip)?,
             };
             let flexing = editor.flexing(clip)?;
-            if strength == 0.0 {
-                return Ok(());
+            if options.strength == 0.0 {
+                return Ok(done);
             }
-            let Some(lines) = SwingGrid::new(grid, SwingGrid::STRAIGHT) else {
-                return Err(EditError::OutOfRange("there is no such grid"));
-            };
-            let to_the_grid = |_, at: f64| {
-                let line = lines.nearest(editor.project.bars(), at);
-                at + (line - at) * strength
-            };
+            let to_the_grid = |_, at| options.place(lines, editor.project.bars(), at);
             let hits = editor.hits_moved(&flexing, transients, &to_the_grid);
             if hits.is_empty() {
                 return Err(EditError::Impossible(
@@ -260,15 +287,28 @@ impl Editor {
                 ));
             }
             let points = flexing.quantized(&hits);
+            for (point, distance) in hits {
+                if distance > 0.
+                    && point.heard_at != flexing.map.heard_at(point.frame as f64).round() as i64
+                {
+                    if points.binary_search(&point).is_ok() {
+                        done.hits += 1;
+                    } else {
+                        done.stayed += 1;
+                    }
+                }
+            }
             if others.is_empty() {
-                return editor.put_flex(&flexing, &points);
+                editor.put_flex(&flexing, &points)?;
+                return Ok(done);
             }
             let regions: Vec<_> = std::iter::once(clip).chain(others).collect();
             editor.put_flex_together(&regions, &points)?;
+            done.together.extend(&regions[1..]);
             if let Some(scope) = &mut editor.gesture {
                 scope.done.extend(regions);
             }
-            Ok(())
+            Ok(done)
         })
     }
 

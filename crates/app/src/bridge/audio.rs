@@ -262,11 +262,13 @@ pub fn quantizing(
     session: &Session,
     clips: &[ClipId],
     grid: Ticks,
+    options: moss_model::QuantizeOptions,
 ) -> Result<impl Fn(&mut Editor) -> Result<(), EditError> + use<>, SessionError> {
     let struck = struck(session, clips)?;
     Ok(move |e: &mut Editor| {
         at_least_one(&struck, |(clip, analysis)| {
-            e.quantize_recording(clip.id, &hits(analysis), grid, analysis.mode)
+            e.quantize_recording_with(clip.id, &hits(analysis), grid, analysis.mode, options)
+                .map(drop)
         })
     })
 }

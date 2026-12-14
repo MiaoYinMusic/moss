@@ -5,8 +5,11 @@
 mod automation;
 pub(crate) mod effects;
 mod events;
-mod notes;
+pub(crate) mod groups;
+pub(crate) mod notes;
+pub(crate) mod pitch;
 mod regions;
+mod sampler;
 mod song;
 mod timing;
 mod tracks;
@@ -30,6 +33,13 @@ pub struct Action {
     pub example: &'static str,
     schema: fn() -> Value,
     run: fn(Value, &mut Stage) -> Result<Value, Problem>,
+}
+
+// An omitted setting is unchanged, while an explicit null clears it.
+fn nullable<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    serde::Deserialize::deserialize(d).map(Some)
 }
 
 pub(crate) trait Act: DeserializeOwned + JsonSchema {
@@ -88,6 +98,9 @@ impl Action {
 pub fn all() -> &'static [Action] {
     const ALL: &[&[Action]] = &[
         tracks::ACTIONS,
+        groups::ACTIONS,
+        sampler::ACTIONS,
+        pitch::ACTIONS,
         notes::ACTIONS,
         events::ACTIONS,
         timing::ACTIONS,
@@ -173,12 +186,42 @@ fn terms(text: &str) -> Vec<&str> {
 /// Everyday names that need not be in parameter descriptions.
 fn related(action: &str) -> &'static str {
     match action {
-        "set_strip" => "quieter louder balance left right silence fader rename colour output",
+        "add_track" => "instrument synth drums sampler piano kit bass preset",
+        "add_group" => "link mixer strips faders together",
+        "set_group" => "members link settings locked quantize colour rename mixer",
+        "remove_group" => "ungroup unlink mixer strips",
+        "add_output_bus" => "multi output pairs instrument separate channels plus",
+        "remove_output_bus" => "disconnect pairs minus",
+        "add_zone" => "sample sampler import load recording file",
+        "set_zone" => "sample sampler loop tune reverse root trim velocity",
+        "map_zones" => "keyboard keys pads spread samples",
+        "remove_zone" => "unload sample sampler",
+        "slice_region" => "sampler convert chop hits keys slices recording",
+        "set_midi_chord" => "assign key harmony voices",
+        "apply_midi_effects" => "print bake commit arpeggio region",
+        "correct_pitch" => "autotune flex scale minor major tune vocal intonation",
+        "set_pitch" => "flex tune drift vibrato formant cents vocal gain",
+        "move_pitch_notes" => "stretch duration length timing vocal flex",
+        "split_pitch_note" => "cut scissors vocal flex",
+        "join_pitch_notes" => "glue merge vocal flex",
+        "reset_pitch" => "restore original vocal tuning flex",
+        "notes_from_audio" => "convert melody vocal midi transcription transcribe recording",
+        "move_effect" => "reorder midi inserts",
+        "remove_effect" => "delete midi insert",
+        "set_strip" => {
+            "flex pitch no groups alone quieter louder balance left right silence fader rename colour output"
+        }
         "group_into_bus" => "submix subgroup together route",
         "add_send" => "aux parallel return",
-        "add_effect" => "insert compress compression echo verb equalizer",
-        "set_effect" => "threshold ratio bypass knob wet dry cutoff attack",
-        "write_automation" => "fade rise swell ride quieter louder chorus ramp",
+        "add_effect" => {
+            "synth drums sampler instrument midi arpeggiator arp chord transposer randomizer velocity repeater au vst3 insert compress compression echo verb equalizer"
+        }
+        "set_effect" => {
+            "side chain sidechain duck ducking preset load midi threshold ratio bypass knob wet dry cutoff attack"
+        }
+        "write_automation" => {
+            "automate midi knobs synth fade rise swell ride quieter louder chorus ramp"
+        }
         "thin_automation" => "simplify smooth redundant",
         "align" => "tighten lock sync kick bass drum together",
         "quantize" => "snap grid straighten",
@@ -193,7 +236,9 @@ fn related(action: &str) -> &'static str {
         "write_controller" => "bend sustain pedal modulation wheel",
         "split_regions" => "cut scissors divide",
         "join_regions" => "glue merge combine",
-        "set_region" => "fade gain loop colour mute rename curve curves reverse stretch crossfades",
+        "set_region" => {
+            "transpose audio fine tune cents fade gain loop colour mute rename curve curves reverse stretch crossfades"
+        }
         "move_regions" => "nudge shift slide earlier later",
         "slice_at_hits" => "chop transient slice",
         "flatten_takes" => "commit comp",
