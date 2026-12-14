@@ -2,6 +2,7 @@
 //! real plugin involved.
 
 mod audio;
+mod automation;
 mod takes;
 
 use std::rc::Rc;

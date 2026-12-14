@@ -1,0 +1,1136 @@
+//! Editing automation in the tracks area.
+
+use super::*;
+use crate::automation_lanes::{LANE_HEIGHT, Lane};
+use crate::commands;
+use crate::menus::OpenMenu;
+use moss_model::{Automated, Point as CurvePoint, Tap};
+use moss_session::AutomationMode;
+
+const BEAT: Ticks = TICKS_PER_QUARTER;
+const FIRST: TrackId = TrackId::from_raw(1);
+const VOLUME: Automated = Automated::Volume(FIRST);
+const PAN: Automated = Automated::Pan(FIRST);
+
+impl Rig<'_> {
+    fn lanes(&self, row: usize) -> Vec<Lane> {
+        self.cx.read(|cx| {
+            let p = self.document.read(cx).project();
+            self.timeline
+                .read(cx)
+                .automation_lanes(row, p.tracks_in_order()[row].id, p)
+        })
+    }
+
+    fn add_points(&mut self, of: Automated, points: &[(Ticks, f64)]) {
+        self.document.update(self.cx, |w, cx| {
+            w.edit(cx, |e| e.add_points(of, points)).unwrap();
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn points(&mut self, of: Automated) -> Vec<CurvePoint> {
+        self.project(|p| p.points(of).to_vec())
+    }
+
+    fn ticks(&mut self, of: Automated) -> Vec<Ticks> {
+        self.points(of).iter().map(|p| p.tick).collect()
+    }
+
+    fn selected_ticks(&mut self, of: Automated) -> Vec<Ticks> {
+        let points = self.points(of);
+        self.timeline(|t| {
+            points
+                .iter()
+                .filter(|p| t.automation.is_selected(of, p.id))
+                .map(|p| p.tick)
+                .collect()
+        })
+    }
+
+    fn notice_text(&self) -> String {
+        self.cx.read(|cx| {
+            self.document
+                .read(cx)
+                .notices
+                .banner()
+                .expect("missing notice")
+                .text
+                .to_string()
+        })
+    }
+    fn value(&self, of: Automated) -> f64 {
+        self.cx
+            .read(|cx| self.document.read(cx).session().value_of(of).unwrap())
+    }
+
+    fn history_len(&self) -> usize {
+        self.cx
+            .read(|cx| self.document.read(cx).session().editor().history().len())
+    }
+
+    fn on_curve(&mut self, lane: Lane, tick: Ticks, value: f64) -> Point<Pixels> {
+        point(self.at(tick, 0).x, lane.y_of(value))
+    }
+
+    fn title(&mut self, tick: Ticks, row: usize) -> Point<Pixels> {
+        point(
+            self.at(tick, row).x,
+            self.timeline(|t| t.lane_bounds(row).top()) + px(10.),
+        )
+    }
+
+    fn lift(&mut self, at: Point<Pixels>) {
+        self.cx
+            .simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    }
+
+    fn open_menu(&mut self, popup: Popup) {
+        let at = point(px(490.), px(200.));
+        self.cx.update(|window, cx| {
+            self.shell
+                .update(cx, |s, cx| s.open_menu(&OpenMenu { popup, at }, window, cx));
+        });
+        self.frames();
+        assert_eq!(self.shell(|s| s.open_popup), Some(popup));
+    }
+
+    fn choose(&mut self, popup: Popup, label: &'static str) {
+        self.open_menu(popup);
+        self.click_widget(label);
+    }
+
+    fn triangle(&mut self, row: usize) {
+        let at = self.header(row, 17., 63.);
+        self.click(at);
+    }
+
+    fn pan_lane(&mut self) -> Lane {
+        self.press("a", false);
+        self.choose(
+            Popup::Parameters {
+                track: FIRST,
+                lane: 0,
+            },
+            "Pan",
+        );
+        let lane = self.lanes(0)[0];
+        assert_eq!(lane.of, PAN);
+        lane
+    }
+}
+
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() < 0.0001, "{a} should be {b}");
+}
+
+#[gpui::test]
+fn automation_can_be_shown_three_ways_and_a_still_types(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    assert!(r.lanes(0).is_empty());
+    r.press("a", false);
+    let tracks = r.project(|p| p.tracks_in_order().iter().map(|t| t.id).collect::<Vec<_>>());
+    for (row, track) in tracks.into_iter().enumerate() {
+        assert_eq!(r.lanes(row)[0].of, Automated::Volume(track));
+    }
+    let button = r.timeline(|t| point(t.areas.headers.left() + px(86.), t.areas.seek.top()));
+    r.click(button);
+    assert!(r.lanes(0).is_empty());
+    r.click_widget("menu-view");
+    r.click_widget("Show/Hide Automation");
+    assert_eq!(r.lanes(0).len(), 1);
+    r.edit_tempo();
+    r.cx.simulate_input("a");
+    assert_eq!(r.typed(), "a");
+    assert_eq!(r.lanes(0).len(), 1);
+}
+
+#[gpui::test]
+fn a_region_moves_only_by_its_title_and_leaves_the_curve_behind(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    let (track, start) = r.clip(DRUMS);
+    let (from, to) = (r.at(BEAT, 1), r.at(3 * BEAT, 1));
+    r.drag(from, to);
+    assert_eq!(r.clip(DRUMS), (track, start));
+    // The narrow gap below the paint is still below the title.
+    let bottom = r.timeline(|t| t.lane_bounds(1).bottom()) - px(1.);
+    r.drag(point(from.x, bottom), point(to.x, bottom));
+    assert_eq!(r.clip(DRUMS), (track, start));
+    let of = Automated::Volume(track);
+    let fixed = r.value(of);
+    r.click(from);
+    assert_eq!(r.ticks(of), [0]);
+    assert_eq!(r.value(of), fixed);
+    assert_eq!(r.points(of)[0].value, fixed);
+    let (from, to) = (r.title(BEAT, 1), r.title(3 * BEAT, 1));
+    r.drag(from, to);
+    assert_eq!(r.clip(DRUMS), (track, start + 2 * BEAT));
+    assert_eq!(r.ticks(of), [0]);
+}
+
+#[gpui::test]
+fn double_click_sets_a_value_and_a_line_click_keeps_the_slope(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    let lane = r.lanes(0)[0];
+    let at = r.on_curve(lane, 4 * BEAT + 10 * T, -24.);
+    r.double_click(at);
+    assert_eq!(r.ticks(VOLUME), [0, 4 * BEAT]);
+    close(r.points(VOLUME)[1].value, -24.);
+    let curve = r.project(|p| p.curve(VOLUME).unwrap().clone());
+    let tick = 2 * BEAT + 20 * T;
+    let middle = r.on_curve(lane, tick, curve.at(tick as f64));
+    r.click(middle);
+    assert_eq!(r.selected_ticks(VOLUME), [2 * BEAT]);
+    for tick in [BEAT, 2 * BEAT, 3 * BEAT] {
+        close(
+            r.project(|p| p.curve(VOLUME).unwrap().at(tick as f64)),
+            curve.at(tick as f64),
+        );
+    }
+    r.press("cmd-z", false);
+    let to = r.on_curve(lane, 3 * BEAT, -35.);
+    r.drag(middle, to);
+    assert_eq!(r.ticks(VOLUME), [0, 3 * BEAT, 4 * BEAT]);
+    assert!(r.points(VOLUME)[1].value < -30.);
+    r.press("cmd-z", false);
+    assert_eq!(r.ticks(VOLUME), [0, 4 * BEAT]);
+}
+
+#[gpui::test]
+fn shift_toggles_points_and_option_selects_the_tail(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, 0.), (2 * BEAT, 0.), (3 * BEAT, 0.)]);
+    let a = r.on_curve(lane, BEAT, 0.);
+    let b = r.on_curve(lane, 2 * BEAT, 0.);
+    r.click(a);
+    assert_eq!(r.selected_ticks(PAN), [BEAT]);
+    r.cx.simulate_click(b, Modifiers::shift());
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 2 * BEAT]);
+    r.cx.simulate_click(a, Modifiers::shift());
+    assert_eq!(r.selected_ticks(PAN), [2 * BEAT]);
+    r.cx.simulate_click(b, Modifiers::alt());
+    assert_eq!(r.selected_ticks(PAN), [2 * BEAT, 3 * BEAT]);
+    r.press("backspace", false);
+    assert_eq!(r.ticks(PAN), [BEAT]);
+    r.double_click(a);
+    assert!(r.points(PAN).is_empty());
+}
+
+#[gpui::test]
+fn passing_points_is_reversible_until_release(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.5), (3 * BEAT, 0.), (4 * BEAT, 0.5)]);
+    let old = r.points(PAN);
+    let from = r.on_curve(lane, BEAT, -0.5);
+    let far = r.on_curve(lane, 5 * BEAT + 30 * T, 0.5);
+    let back = r.on_curve(lane, 2 * BEAT, -0.5);
+    r.drag_moves(from, far, Modifiers::default());
+    assert_eq!(r.points(PAN), old);
+    r.press("escape", false);
+    r.lift(far);
+    assert_eq!(r.points(PAN), old);
+    r.drag_moves(from, far, Modifiers::default());
+    r.cx.simulate_mouse_move(back, MouseButton::Left, Modifiers::default());
+    r.lift(back);
+    assert_eq!(r.ticks(PAN), [2 * BEAT, 3 * BEAT, 4 * BEAT]);
+    let near = r.on_curve(lane, 3 * BEAT, -0.5);
+    r.drag(back, near);
+    assert_eq!(r.ticks(PAN), [3 * BEAT - 1, 3 * BEAT, 4 * BEAT]);
+    r.drag(near, far);
+    assert_eq!(r.ticks(PAN), [5 * BEAT]);
+    close(r.points(PAN)[0].value, 0.5);
+    r.press("cmd-z", false);
+    assert_eq!(&r.points(PAN)[1..], &old[1..]);
+}
+
+#[gpui::test]
+fn control_during_a_drag_moves_a_tenth_as_far(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.75)]);
+    let a = r.on_curve(lane, BEAT, -0.75);
+    let b = r.on_curve(lane, BEAT, 0.25);
+    r.drag_moves(a, b, Modifiers::control());
+    r.lift(b);
+    close(r.points(PAN)[0].value, -0.65);
+    r.press("cmd-z", false);
+    r.drag(a, b);
+    close(r.points(PAN)[0].value, 0.25);
+    // Fine adjustment must also work from the centre detent.
+    r.add_points(PAN, &[(2 * BEAT, 0.)]);
+    let center = r.on_curve(lane, 2 * BEAT, 0.);
+    let to = center - point(px(0.), px(10.));
+    r.drag_moves(center, to, Modifiers::control());
+    r.lift(to);
+    assert!(r.points(PAN)[1].value > 0.);
+}
+
+#[gpui::test]
+fn a_range_extends_and_moves_on_the_first_axis_until_one_point_stops(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.25), (2 * BEAT, 0.25), (4 * BEAT, 0.5)]);
+    let background = |r: &mut Rig, tick| r.on_curve(lane, tick, -0.9);
+    let (a, b) = (
+        background(&mut r, BEAT / 2),
+        background(&mut r, 5 * BEAT / 2),
+    );
+    r.drag(a, b);
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 2 * BEAT]);
+    let (c, d) = (background(&mut r, 5 * BEAT), background(&mut r, 3 * BEAT));
+    r.modified_drag(c, d, Modifiers::shift());
+    assert_eq!(r.selected_ticks(PAN), [BEAT, 2 * BEAT, 4 * BEAT]);
+
+    let from = r.on_curve(lane, BEAT, -0.25);
+    let up = from - point(px(0.), px(60.));
+    r.drag_moves(from, up, Modifiers::default());
+    // Keep the first axis even when the hand has gone farther sideways.
+    let to = point(c.x, up.y);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    r.lift(to);
+    assert_eq!(r.ticks(PAN), [BEAT, 2 * BEAT, 4 * BEAT]);
+    for (p, value) in r.points(PAN).iter().zip([0.25, 0.75, 1.]) {
+        close(p.value, value);
+    }
+    // Moving the first point almost to the centre must not bend the curve.
+    let down = r.on_curve(lane, BEAT, -0.04);
+    let up = r.on_curve(lane, BEAT, 0.25);
+    r.drag(up, down);
+    close(r.points(PAN)[0].value, -0.04);
+    close(r.points(PAN)[1].value, 0.46);
+    let from = background(&mut r, 3 * BEAT);
+    r.drag(from, from - point(px(100.), px(15.)));
+    assert_eq!(r.ticks(PAN), [0, BEAT, 3 * BEAT]);
+    close(r.points(PAN)[0].value, -0.04);
+}
+
+#[gpui::test]
+fn option_drag_replaces_only_the_destination_in_one_step(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(
+        PAN,
+        &[
+            (BEAT, -0.5),
+            (3 * BEAT, 0.5),
+            (5 * BEAT, 0.),
+            (6 * BEAT, 0.),
+            (8 * BEAT, 1.),
+        ],
+    );
+    let old = r.points(PAN);
+    let a = r.on_curve(lane, BEAT, -0.5);
+    let b = r.on_curve(lane, 3 * BEAT, 0.5);
+    let to = r.on_curve(lane, 5 * BEAT, -0.5);
+    r.click(a);
+    r.cx.simulate_click(b, Modifiers::shift());
+    r.modified_drag(a, to, Modifiers::alt());
+    assert_eq!(r.ticks(PAN), [BEAT, 3 * BEAT, 5 * BEAT, 7 * BEAT, 8 * BEAT]);
+    assert_eq!(r.selected_ticks(PAN), [5 * BEAT, 7 * BEAT]);
+    assert_eq!(r.points(PAN)[2].value, -0.5);
+    r.press("cmd-z", false);
+    assert_eq!(r.points(PAN), old);
+}
+
+#[gpui::test]
+fn the_pencil_thins_a_straight_stroke_and_leaves_the_rest_alone(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(0, -0.5), (3 * BEAT, 0.5), (6 * BEAT, -0.5)]);
+    let old = r.project(|p| p.curve(PAN).unwrap().clone());
+    r.click_widget("tool-pencil");
+    let a = r.on_curve(lane, BEAT, 0.75);
+    let b = r.on_curve(lane, 5 * BEAT, -0.75);
+    r.drag(a, b);
+    assert_eq!(
+        r.ticks(PAN),
+        [0, BEAT - 1, BEAT, 5 * BEAT, 5 * BEAT + 1, 6 * BEAT]
+    );
+    let new = r.project(|p| p.curve(PAN).unwrap().clone());
+    for tick in [BEAT / 2, BEAT - 1, 5 * BEAT + 1, 6 * BEAT] {
+        close(new.at(tick as f64), old.at(tick as f64));
+    }
+    close(new.at(BEAT as f64), 0.75);
+    close(new.at((3 * BEAT) as f64), 0.);
+    r.press("cmd-z", false);
+    assert_eq!(r.ticks(PAN), [0, 3 * BEAT, 6 * BEAT]);
+}
+
+#[gpui::test]
+fn a_fast_option_pencil_stroke_holds_each_grid_step(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.click_widget("tool-pencil");
+    let step = r.timeline(|t| t.grid.division_length());
+    let a = r.on_curve(lane, BEAT + step / 2, -0.75);
+    let b = r.on_curve(lane, 2 * BEAT + step / 2, 0.75);
+    // One mouse move crosses several divisions, in either direction.
+    for (from, to) in [(a, b), (b, a)] {
+        r.modified_drag(from, to, Modifiers::alt());
+        let curve = r.project(|p| p.curve(PAN).unwrap().clone());
+        for i in 0..=4 {
+            let tick = BEAT + i * step;
+            let value = curve.at(tick as f64);
+            close(value, curve.at((tick + step - 1) as f64));
+        }
+        close(curve.at(BEAT as f64), -0.75);
+        close(curve.at((2 * BEAT) as f64), 0.75);
+        close(curve.at((BEAT - 1) as f64), 0.);
+        close(curve.at((2 * BEAT + step) as f64), 0.);
+        r.press("cmd-z", false);
+    }
+}
+
+#[gpui::test]
+fn clipboard_and_delete_follow_the_selection(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    r.triangle(0);
+    let lane = r.lanes(0)[1];
+    r.add_points(PAN, &[(BEAT, -0.5), (2 * BEAT, 0.5)]);
+    let title = r.title(BEAT, 0);
+    r.click(title);
+    r.press("cmd-c", false);
+    let first = r.on_curve(lane, BEAT, -0.5);
+    r.cx.simulate_click(first, Modifiers::alt());
+    assert!(r.selected().is_empty());
+    r.cx.simulate_keystrokes("cmd-c . cmd-v");
+    assert_eq!(r.selected_ticks(PAN), [BAR, BAR + BEAT]);
+    assert_eq!(r.project(|p| p.clips().len()), 40);
+    r.press("cmd-x", false);
+    assert_eq!(r.ticks(PAN), [BEAT, 2 * BEAT]);
+    r.cx.simulate_keystrokes(". cmd-v");
+    assert_eq!(r.selected_ticks(PAN), [2 * BAR, 2 * BAR + BEAT]);
+    r.click(title);
+    assert!(r.selected_ticks(PAN).is_empty());
+    let before = r.points(PAN);
+    r.press("cmd-x", false);
+    assert!(r.project(|p| p.clip(MIDI).is_none()));
+    r.press("cmd-v", false);
+    let pasted = r.selected()[0];
+    assert_eq!(r.clip(pasted), (FIRST, 2 * BAR));
+    r.press("backspace", false);
+    assert!(r.project(|p| p.clip(pasted).is_none()));
+    assert_eq!(r.points(PAN), before);
+}
+
+#[gpui::test]
+fn lanes_swap_parameters_and_closing_them_keeps_the_curve(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    let next = r.at(BEAT, 1);
+    r.triangle(0);
+    let pan = r.lanes(0)[1];
+    assert_eq!(pan.of, PAN);
+    assert_eq!(r.at(BEAT, 1).y, next.y + px(LANE_HEIGHT));
+    let at = r.on_curve(pan, BEAT, -0.5);
+    r.click(at);
+    let plus = r.header(0, 209., 84. + LANE_HEIGHT / 2.);
+    r.click(plus);
+    assert_eq!(r.lanes(0)[2].of, Automated::Mute(FIRST));
+    let parameter = r.header(0, 100., 63.);
+    r.click(parameter);
+    r.frames();
+    r.click_widget("Pan ●");
+    assert_eq!(r.lanes(0)[0].of, PAN);
+    assert_eq!(r.lanes(0)[1].of, VOLUME);
+    let parameter = point(parameter.x, plus.y);
+    r.click(parameter);
+    r.frames();
+    r.click_widget("Pan ●");
+    assert_eq!(r.lanes(0)[0].of, VOLUME);
+    assert_eq!(r.lanes(0)[1].of, PAN);
+    let remove = plus + point(px(22.), px(0.));
+    let dot = r.on_curve(pan, 0, 0.) + point(px(2.), px(0.));
+    r.click(dot);
+    assert_eq!(r.selected_ticks(PAN), [0]);
+    r.click(remove);
+    assert!(r.selected_ticks(PAN).is_empty());
+    assert_eq!(r.lanes(0)[1].of, Automated::Mute(FIRST));
+    assert_eq!(r.ticks(PAN), [0]);
+    r.triangle(0);
+    assert_eq!(r.at(BEAT, 1), next);
+    r.cx.dispatch_action(commands::ToggleAutomationLanes);
+    assert_eq!(r.lanes(0).len(), 2);
+}
+
+#[gpui::test]
+fn a_lower_track_can_be_muted_reordered_and_receive_regions(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let below = r.project(|p| p.tracks_in_order()[2].id);
+    r.press("a", false);
+    r.triangle(0);
+    r.triangle(1);
+    let mute = r.header(2, 77., 38.);
+    r.click(mute);
+    assert!(r.project(|p| p.track(below).unwrap().muted));
+    let from = r.title(BEAT, 1);
+    let to = r.at(2 * BEAT, 2);
+    r.drag(from, to);
+    assert_eq!(r.clip(DRUMS), (below, BEAT));
+    r.press("cmd-z", false);
+    // Make a gap for starting the marquee above both audio tracks.
+    let a = r.title(BEAT / 2, 0);
+    r.click(a);
+    r.press("backspace", false);
+    let b = r.at(BEAT, 2);
+    r.drag(a, b);
+    assert_eq!(r.selected(), [DRUMS, ClipId::from_raw(0x1002)]);
+    let from = r.header(1, 90., 14.);
+    let to = r.header(2, 90., 75.);
+    r.drag(from, to);
+    assert_eq!(r.project(|p| p.tracks_in_order()[2].id), track);
+    assert_eq!(r.lanes(2)[1].track, track);
+    let end = r.timeline(|t| t.areas.lanes.center());
+    r.scroll(end, point(px(0.), px(-3000.)), Modifiers::default());
+    let last = r.project(|p| p.track_count() - 1);
+    let name = r.header(last, 90., 16.);
+    assert!(r.timeline(|t| t.areas.headers.contains(&name)));
+    r.click(name);
+    assert_eq!(
+        r.selected_track(),
+        r.project(|p| p.tracks_in_order()[last].id)
+    );
+}
+
+#[gpui::test]
+fn take_lanes_come_before_automation_and_both_work(cx: &mut TestAppContext) {
+    use crate::takes::TAKE_HEIGHT;
+    use moss_model::{FileHash, NewTake, NewTakes};
+    let mut r = Rig::new(cx);
+    let track = r.clip(DRUMS).0;
+    let passes = NewTakes {
+        file: FileHash([77; 32]),
+        frames: 384_000,
+        bpm: r.project(Project::bpm),
+        takes: [0., 192_000.]
+            .map(|frame| NewTake {
+                start: 0,
+                end: BAR,
+                frame,
+            })
+            .into(),
+    };
+    let id = r.document.update(r.cx, |w, cx| {
+        let ids = w.edit(cx, |e| e.record_takes(track, &passes, "")).unwrap();
+        w.select(Some(track), ids.clone(), cx);
+        ids[0]
+    });
+    r.cx.run_until_parked();
+    let below = r.at(BEAT, 2);
+    r.cx.simulate_keystrokes("alt-f a");
+    r.triangle(1);
+    let lane = r.lanes(1)[1];
+    // The drums already there become the first of three takes.
+    assert_eq!(
+        r.at(BEAT, 2).y,
+        below.y + px(3. * TAKE_HEIGHT + LANE_HEIGHT)
+    );
+    let first = r.project(|p| p.takes_of(p.clip(id).unwrap()).unwrap().takes[0].id);
+    let at = point(below.x, lane.bounds.top() - px(TAKE_HEIGHT / 2.));
+    r.click(at);
+    assert_eq!(
+        r.project(|p| p.sections(p.clip(id).unwrap())[0].take),
+        Some(first)
+    );
+    let at = point(at.x, lane.bounds.center().y);
+    r.click(at);
+    assert_eq!(r.ticks(Automated::Pan(track)), [0]);
+    let title = r.title(BEAT, 2);
+    r.click(title);
+    assert_eq!(r.selected(), [ClipId::from_raw(0x1002)]);
+}
+
+#[gpui::test]
+fn a_header_drag_commits_once_on_release_or_cancels(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    for (of, x, dx) in [(VOLUME, 200., -30.), (PAN, 231., 32.)] {
+        let from = r.header(0, x, 38.);
+        let to = from + point(px(dx), px(0.));
+        let old = r.value(of);
+        let before = r.history_len();
+        r.drag_moves(from, to, Modifiers::default());
+        let held = r.value(of);
+        assert_ne!(held, old);
+        assert_eq!(r.project(|p| p.fixed_value(of)), Some(old));
+        assert_eq!(r.history_len(), before);
+        r.press("escape", false);
+        r.lift(to);
+        assert_eq!(r.value(of), old);
+        assert_eq!(r.history_len(), before);
+        r.drag(from, to);
+        assert_eq!(r.project(|p| p.fixed_value(of)), Some(held));
+        assert_eq!(r.history_len(), before + 1);
+    }
+    let mute = r.header(0, 78., 38.);
+    r.click(mute);
+    assert!(r.project(|p| p.track(FIRST).unwrap().muted));
+    r.press("m", false);
+    assert!(!r.project(|p| p.track(FIRST).unwrap().muted));
+}
+
+#[gpui::test]
+fn read_returns_to_the_curve_and_off_is_in_the_project(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    for (of, value, x, dx) in [(VOLUME, -6., 200., -30.), (PAN, -0.5, 231., 32.)] {
+        r.add_points(of, &[(0, value)]);
+        let before = r.history_len();
+        let from = r.header(0, x, 38.);
+        let to = from + point(px(dx), px(0.));
+        r.drag_moves(from, to, Modifiers::default());
+        assert_ne!(r.value(of), value);
+        r.lift(to);
+        close(r.value(of), value);
+        assert_eq!(r.history_len(), before);
+    }
+    let mode = Popup::AutomationMode(FIRST);
+    let before = r.history_len();
+    for (label, expected) in [
+        ("Touch", AutomationMode::Touch),
+        ("Latch", AutomationMode::Latch),
+        ("Write", AutomationMode::Write),
+        ("Read", AutomationMode::Read),
+    ] {
+        r.choose(mode, label);
+        assert_eq!(
+            r.cx.read(|cx| r.document.read(cx).session().automation_mode(FIRST)),
+            expected
+        );
+    }
+    assert_eq!(r.history_len(), before);
+    r.choose(mode, "Off");
+    assert!(r.project(|p| p.track(FIRST).unwrap().ignores_automation));
+    close(r.value(PAN), 0.);
+    assert_eq!(r.history_len(), before + 1);
+    r.choose(mode, "Read");
+    assert!(!r.project(|p| p.track(FIRST).unwrap().ignores_automation));
+    close(r.value(PAN), -0.5);
+}
+
+#[gpui::test]
+fn touch_writes_the_fader_ride_and_returns_to_the_old_line(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    r.add_points(VOLUME, &[(0, -6.)]);
+    let button = r.header(0, 210., 63.);
+    r.click(button);
+    r.frames();
+    r.click_widget("Touch");
+    r.press("space", false);
+    r.advance(100);
+    let a = r.header(0, 165., 38.);
+    let b = r.header(0, 202., 38.);
+    r.cx.simulate_mouse_down(a, MouseButton::Left, Modifiers::default());
+    let quiet = r.value(VOLUME);
+    let at = r.playhead();
+    r.advance(100);
+    r.cx.simulate_mouse_move(b, MouseButton::Left, Modifiers::default());
+    let loud = r.value(VOLUME);
+    r.advance(100);
+    let end = r.playhead();
+    assert!(quiet < loud && at > 0. && end > at);
+    assert_eq!(r.ticks(VOLUME), [0]);
+    r.lift(b);
+    r.advance(300);
+    let curve = r.project(|p| p.curve(VOLUME).unwrap().clone());
+    close(curve.at(at.floor()), quiet);
+    close(curve.at(end.floor()), loud);
+    close(r.value(VOLUME), -6.);
+    r.press("space", false);
+    r.press("cmd-z", false);
+    assert_eq!(r.ticks(VOLUME), [0]);
+}
+
+#[gpui::test]
+fn playback_moves_the_painted_faders_in_all_three_views(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.add_points(VOLUME, &[(0, -40.), (BEAT, 0.)]);
+    r.tick();
+    if !r.shell(|s| s.layout.inspector) {
+        r.press("i", false);
+    }
+    r.press("x", false);
+    r.press("space", false);
+    // Read the actual handles. The header moves right, the two strips move up.
+    let handles = |r: &mut Rig| {
+        let row = r.header(0, 160., 53.);
+        let left = r.timeline(|t| t.areas.headers.left());
+        r.cx.update(|window, _| {
+            let mut header = None;
+            let mut inspector = Vec::new();
+            let mut mixer = Vec::new();
+            for q in window.painted_quads() {
+                if q.background.as_solid() != Some(gpui::rgb(0xc9cdcf).into()) {
+                    continue;
+                }
+                let b = q.bounds.map(|v| px(v.0 / window.scale_factor()));
+                let at = b.center();
+                if b.size == size(px(12.), px(12.))
+                    && (at.y - row.y).abs() < px(2.)
+                    && at.x >= row.x
+                {
+                    header = Some(at.x);
+                }
+                if b.size == size(px(22.), px(22.)) {
+                    if at.x < left {
+                        inspector.push(at);
+                    } else {
+                        mixer.push(at);
+                    }
+                }
+            }
+            let first =
+                |points: Vec<Point<Pixels>>| points.into_iter().min_by_key(|p| p.x).unwrap().y;
+            (header.unwrap(), first(inspector), first(mixer))
+        })
+    };
+    r.advance(40);
+    let before = handles(&mut r);
+    r.advance(350);
+    let after = handles(&mut r);
+    assert!(
+        after.0 > before.0 && after.1 < before.1 && after.2 < before.2,
+        "{before:?} to {after:?}"
+    );
+}
+
+#[gpui::test]
+fn sends_can_change_tap_bus_and_bypass_without_losing_their_level_curve(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let send = |send| Popup::Sends { track: FIRST, send };
+    r.choose(send(None), "New Bus");
+    let read = |r: &mut Rig| r.project(|p| p.sends(FIRST)[0]);
+    let old = read(&mut r);
+    assert_eq!(r.project(|p| p.track(old.to).unwrap().kind), TrackKind::Bus);
+    let menu = send(Some(old.id));
+    let level = Automated::Level(old.id);
+    r.add_points(level, &[(0, -12.)]);
+    for (label, tap) in [
+        ("Pre Fader", Tap::PreFader),
+        ("Post Fader", Tap::PostFader),
+        ("Post Pan", Tap::PostPan),
+    ] {
+        r.choose(menu, label);
+        assert_eq!(read(&mut r).tap, tap);
+    }
+    for bypass in [true, false] {
+        r.choose(menu, "Bypass");
+        assert_eq!(read(&mut r).bypassed, bypass);
+    }
+    r.choose(menu, "New Bus");
+    assert_ne!(read(&mut r).to, old.to);
+    r.choose(menu, "Bus 1");
+    assert_eq!(read(&mut r).to, old.to);
+    r.press("a", false);
+    r.choose(
+        Popup::Parameters {
+            track: FIRST,
+            lane: 0,
+        },
+        "Send to Bus 1 ●",
+    );
+    assert_eq!(r.lanes(0)[0].of, level);
+    assert_eq!(r.ticks(level), [0]);
+    // Leave a send lane above a main parameter, then remove the send.
+    r.choose(
+        Popup::Parameters {
+            track: FIRST,
+            lane: 0,
+        },
+        "Volume",
+    );
+    r.triangle(0);
+    let plus = r.header(0, 209., 84. + LANE_HEIGHT / 2.);
+    r.click(plus);
+    assert_eq!(r.lanes(0)[1].of, level);
+    assert_eq!(r.lanes(0)[2].of, PAN);
+    r.choose(menu, "No Send");
+    assert!(r.project(|p| p.sends(FIRST).is_empty()));
+    assert_eq!(r.lanes(0)[0].of, VOLUME);
+    assert_eq!(r.lanes(0)[1].of, PAN);
+    r.choose(
+        Popup::Parameters {
+            track: FIRST,
+            lane: 1,
+        },
+        "Mute",
+    );
+    assert_eq!(r.lanes(0)[1].of, Automated::Mute(FIRST));
+    assert_eq!(r.lanes(0).len(), 2);
+    r.choose(send(None), "Bus 2");
+    assert_ne!(read(&mut r).to, old.to);
+}
+
+#[gpui::test]
+fn outputs_and_sends_leave_out_every_path_back_to_the_bus(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let output = |r: &mut Rig, track| r.project(|p| p.track(track).unwrap().output.unwrap());
+    r.choose(Popup::Outputs(FIRST), "New Bus");
+    let a = output(&mut r, FIRST);
+    assert_ne!(a, TrackId::OUTPUT);
+    r.choose(Popup::Outputs(a), "New Bus");
+    let b = output(&mut r, a);
+    r.choose(
+        Popup::Sends {
+            track: b,
+            send: None,
+        },
+        "New Bus",
+    );
+    let c = r.project(|p| p.sends(b)[0].to);
+    for popup in [
+        Popup::Sends {
+            track: c,
+            send: None,
+        },
+        Popup::Outputs(c),
+    ] {
+        r.open_menu(popup);
+        for name in ["Bus 1", "Bus 2", "Bus 3"] {
+            assert!(r.cx.debug_bounds(name).is_none(), "{name}");
+        }
+        assert!(r.cx.debug_bounds("New Bus").is_some());
+        r.press("escape", false);
+    }
+    r.choose(Popup::Outputs(FIRST), "Bus 2");
+    assert_eq!(output(&mut r, FIRST), b);
+    r.choose(Popup::Outputs(FIRST), "Stereo Out");
+    assert_eq!(output(&mut r, FIRST), TrackId::OUTPUT);
+}
+
+#[gpui::test]
+fn an_effect_knob_and_its_parameter_menu_show_the_same_curve(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let slot = r.document.update(r.cx, |w, cx| {
+        w.change(cx, |s| {
+            s.insert_effect(FIRST, moss_session::Effect::Gain, None)
+        })
+        .unwrap()
+    });
+    let of = Automated::Knob(slot, 0);
+    r.choose(Popup::Knob(of), "Show Automation");
+    let lane = r.lanes(0)[0];
+    assert_eq!(lane.of, of);
+    r.click(lane.bounds.center());
+    assert_eq!(r.ticks(of), [0]);
+    let parameters = Popup::Parameters {
+        track: FIRST,
+        lane: 0,
+    };
+    let knobs = Popup::Knobs {
+        track: FIRST,
+        lane: 0,
+        slot,
+    };
+    r.choose(parameters, "Mute");
+    assert_eq!(r.lanes(0)[0].of, Automated::Mute(FIRST));
+    r.choose(parameters, "1 Gain");
+    assert_eq!(r.shell(|s| s.open_popup), Some(knobs));
+    r.click_widget("Gain ●");
+    assert_eq!(r.lanes(0)[0].of, of);
+    for knob in &moss_session::Effect::Gain.parameters()[1..] {
+        r.choose(knobs, knob.name);
+        assert_eq!(r.lanes(0)[0].of, Automated::Knob(slot, knob.id));
+    }
+    r.choose(Popup::Knob(of), "Delete Automation");
+    assert!(r.points(of).is_empty());
+    r.open_menu(Popup::Knob(of));
+    assert!(r.cx.debug_bounds("Delete Automation").is_none());
+}
+
+#[gpui::test]
+fn the_curve_menu_creates_copies_and_deletes_at_the_pointer(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    let menu = Popup::Curve {
+        track: FIRST,
+        of: VOLUME,
+        at: BEAT,
+    };
+    r.choose(menu, "Create Automation Point");
+    assert_eq!(r.ticks(VOLUME), [BEAT]);
+    let at = r.on_curve(r.lanes(0)[0], BEAT, 0.);
+    r.right_click(at);
+    assert_eq!(r.selected_ticks(VOLUME), [BEAT]);
+    r.click_widget("Copy");
+    r.press(".", false);
+    r.choose(menu, "Paste");
+    assert_eq!(r.selected_ticks(VOLUME), [BAR]);
+    r.choose(menu, "Cut");
+    assert_eq!(r.ticks(VOLUME), [BEAT]);
+    r.choose(menu, "Paste");
+    r.choose(menu, "Delete");
+    assert_eq!(r.ticks(VOLUME), [BEAT]);
+    r.choose(menu, "Automation Off");
+    assert!(r.project(|p| p.track(FIRST).unwrap().ignores_automation));
+    r.choose(menu, "Delete Volume Automation");
+    assert!(r.points(VOLUME).is_empty());
+    r.triangle(0);
+    let lower = r.lanes(0)[1];
+    r.right_click(lower.bounds.center());
+    r.click_widget("Create 1 Automation Point at Every Region Border");
+    assert!(!r.points(PAN).is_empty());
+    assert!(r.points(VOLUME).is_empty());
+    r.choose(menu, "Show/Hide Automation");
+    assert!(r.lanes(0).is_empty());
+}
+
+#[gpui::test]
+fn deleting_redundant_visible_track_and_project_automation(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    let other = Automated::Pan(TrackId::OUTPUT);
+    r.add_points(VOLUME, &[(0, -6.), (BEAT, -6.), (2 * BEAT, -6.)]);
+    r.add_points(PAN, &[(BEAT, 0.5)]);
+    r.add_points(other, &[(0, -0.75)]);
+    let menu = Popup::Curve {
+        track: FIRST,
+        of: VOLUME,
+        at: BEAT,
+    };
+    r.choose(menu, "Delete Redundant Automation Points");
+    assert_eq!(r.ticks(VOLUME), [0, 2 * BEAT]);
+    assert!(r.notice_text().contains("1 automation point"));
+    r.cx.dispatch_action(commands::ThinAutomation);
+    assert!(r.notice_text().contains("no redundant"));
+    r.cx.dispatch_action(commands::DeleteVisibleAutomation);
+    assert!(r.points(VOLUME).is_empty());
+    assert_eq!(r.ticks(PAN), [BEAT]);
+    r.cx.dispatch_action(commands::DeleteVisibleAutomation);
+    assert!(r.notice_text().contains("no automation"));
+    r.press("cmd-z", false);
+    r.choose(menu, "Delete All Automation on Selected Track");
+    assert!(r.points(VOLUME).is_empty() && r.points(PAN).is_empty());
+    assert_eq!(r.ticks(other), [0]);
+    r.press("cmd-z", false);
+    r.cx.dispatch_action(commands::DeleteAllAutomation);
+    assert!(r.points(VOLUME).is_empty() && r.points(PAN).is_empty() && r.points(other).is_empty());
+    r.press("cmd-z", false);
+    assert_eq!(r.ticks(VOLUME), [0, 2 * BEAT]);
+    assert_eq!(r.ticks(other), [0]);
+}
+
+#[gpui::test]
+fn points_at_both_borders_preserve_a_volume_ramp(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let title = r.title(BEAT, 0);
+    r.click(title);
+    r.press("right", false);
+    let id = r.selected()[0];
+    let (start, end) = r.project(|p| {
+        let clip = p.clip(id).unwrap();
+        (clip.start, clip.repeats_until)
+    });
+    let last = end + BAR;
+    r.add_points(VOLUME, &[(0, -44.), (last, 3.)]);
+    let old = r.project(|p| p.curve(VOLUME).unwrap().clone());
+    let menu = Popup::Curve {
+        track: FIRST,
+        of: VOLUME,
+        at: start,
+    };
+    r.choose(menu, "Create 1 Automation Point at Every Region Border");
+    assert_eq!(r.ticks(VOLUME), [0, start, end, last]);
+    r.choose(menu, "Create 2 Automation Points at Every Region Border");
+    let ticks = r.ticks(VOLUME);
+    assert_eq!(ticks.len(), 6);
+    assert!(ticks[1] < start && ticks[4] > end);
+    assert_eq!(&ticks[2..4], &[start, end]);
+    let new = r.project(|p| p.curve(VOLUME).unwrap().clone());
+    for tick in ticks
+        .into_iter()
+        .chain([start / 2, (start + end) / 2, end + BEAT])
+    {
+        close(new.at(tick as f64), old.at(tick as f64));
+    }
+    r.press("cmd-z", false);
+    assert_eq!(r.ticks(VOLUME), [0, start, end, last]);
+}
+
+#[gpui::test]
+fn zoom_leaves_the_extra_lane_usable_even_when_the_main_curve_is_hidden(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    r.triangle(0);
+    for _ in 0..10 {
+        r.press("cmd-up", false);
+    }
+    assert!(r.timeline(|t| t.viewport.track_height()) < 44.);
+    let lanes = r.lanes(0);
+    assert_eq!(lanes.len(), 1);
+    assert_eq!(lanes[0].of, PAN);
+    r.click(lanes[0].bounds.center());
+    assert_eq!(r.ticks(PAN), [0]);
+    for _ in 0..20 {
+        r.press("cmd-down", false);
+    }
+    let center = r.timeline(|t| t.areas.lanes.center());
+    r.scroll(center, point(px(0.), px(5000.)), Modifiers::default());
+    let tall = r.lanes(0)[0];
+    assert!(tall.bounds.size.height > px(300.));
+    let at = r.on_curve(tall, BEAT, -40.);
+    r.double_click(at);
+    close(r.points(VOLUME)[1].value, -40.);
+    assert_eq!(r.lanes(0)[1].bounds.size.height, px(LANE_HEIGHT));
+}
+
+#[gpui::test]
+fn undo_during_a_drag_does_not_commit_the_preview_on_release(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.5)]);
+    r.add_points(PAN, &[(3 * BEAT, 0.)]);
+    let a = r.on_curve(lane, BEAT, -0.5);
+    let b = r.on_curve(lane, 2 * BEAT, 0.5);
+    r.drag_moves(a, b, Modifiers::default());
+    r.press("cmd-z", false);
+    r.lift(b);
+    assert_eq!(r.ticks(PAN), [BEAT]);
+    r.press("cmd-shift-z", false);
+    assert_eq!(r.ticks(PAN), [BEAT, 3 * BEAT]);
+    let fader = r.header(0, 200., 38.);
+    let quiet = r.header(0, 160., 38.);
+    r.drag_moves(fader, quiet, Modifiers::default());
+    assert!(r.value(VOLUME) < -20.);
+    r.press("cmd-z", false);
+    r.lift(quiet);
+    close(r.value(VOLUME), 0.);
+    assert_eq!(r.ticks(PAN), [BEAT]);
+    let line = r.on_curve(lane, 2 * BEAT, -0.5);
+    r.drag_moves(line, b, Modifiers::default());
+    r.press("a", false);
+    r.lift(b);
+    assert_eq!(r.ticks(PAN), [BEAT]);
+}
+
+#[gpui::test]
+fn a_track_disappears_under_the_pointer_then_the_project_is_empty(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(BEAT, -0.5)]);
+    let a = r.on_curve(lane, BEAT, -0.5);
+    let b = r.on_curve(lane, 2 * BEAT, 0.5);
+    r.drag_moves(a, b, Modifiers::default());
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.delete_tracks(&[FIRST])).unwrap();
+    });
+    r.cx.run_until_parked();
+    assert!(r.timeline(|t| t.gesture.is_none() && !t.automation.has_selection()));
+    r.lift(b);
+    assert!(r.points(r.lanes(0)[0].of).is_empty());
+    let from = r.header(0, 200., 38.);
+    let to = r.header(0, 165., 38.);
+    r.drag_moves(from, to, Modifiers::default());
+    r.document.update(r.cx, |w, cx| {
+        let all: Vec<_> = w.project().tracks_in_order().iter().map(|t| t.id).collect();
+        w.edit(cx, |e| e.delete_tracks(&all)).unwrap();
+    });
+    r.cx.run_until_parked();
+    assert!(r.timeline(|t| t.gesture.is_none()));
+    r.lift(to);
+    r.cx.simulate_keystrokes("a a");
+    r.double_click(b);
+    r.cx.dispatch_action(commands::DeleteAllAutomation);
+    assert_eq!(r.project(Project::track_count), 0);
+    assert!(r.notice_text().contains("no automation"));
+}
+
+#[gpui::test]
+fn a_bus_can_have_a_row_and_a_curve_but_no_regions(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let bus = r.document.update(r.cx, |w, cx| {
+        let bus = w
+            .edit(cx, |e| e.add_track(TrackKind::Bus, "", Some(FIRST)))
+            .unwrap();
+        w.select(Some(bus), vec![], cx);
+        bus
+    });
+    r.choose(Popup::Track, "Show in Tracks Area");
+    assert_eq!(r.project(|p| p.tracks_in_order()[1].id), bus);
+    r.press("a", false);
+    r.add_points(VOLUME, &[(BEAT, -6.)]);
+    let selected = r.on_curve(r.lanes(0)[0], BEAT, -6.);
+    r.click(selected);
+    let name = r.header(1, 90., 15.);
+    r.click(name);
+    assert!(r.selected_ticks(VOLUME).is_empty());
+    let at = r.at(BEAT, 1);
+    r.click(at);
+    assert_eq!(r.ticks(Automated::Volume(bus)), [0]);
+    r.press("a", false);
+    let from = r.at(BEAT, 0);
+    let to = r.at(3 * BEAT, 1);
+    r.drag(from, to);
+    assert_eq!(r.clip(MIDI), (FIRST, 0));
+    assert!(r.notice_text().contains("region"));
+    r.click(from);
+    r.press("cmd-c", false);
+    r.click(at);
+    assert_eq!(r.selected_track(), bus);
+    r.press("cmd-v", false);
+    assert!(r.notice_text().contains("region"));
+    r.click_widget("tool-pencil");
+    r.click(at);
+    assert!(r.notice_text().contains("region"));
+    assert!(
+        !r.cx
+            .update(|w, cx| w.is_action_available(&commands::ArmTrack, cx))
+    );
+    r.press("r", false);
+    assert!(!r.transport().recording);
+    assert!(r.notice_text().contains("track to record"));
+    assert_eq!(r.project(|p| p.clips_on(bus).count()), 0);
+    assert_eq!(r.project(|p| p.clips().len()), 40);
+}
+
+#[gpui::test]
+fn dropping_an_audio_file_on_a_bus_imports_on_a_new_audio_track(cx: &mut TestAppContext) {
+    use gpui::{ExternalPaths, FileDropEvent};
+    let parts = support::Rig::without_project("bus-import");
+    let path = parts.folder().join("Room.wav");
+    moss_media::write_wav(
+        &path,
+        &[0.; 4800],
+        moss_model::SAMPLE_RATE,
+        1,
+        moss_media::Format::Float32,
+    )
+    .unwrap();
+    let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+    let bus = session
+        .edit(|e| e.add_track(TrackKind::Bus, "Room", None))
+        .unwrap();
+    let mut r = Rig::with(session, parts, cx);
+    r.choose(Popup::Knob(Automated::Volume(bus)), "Show Automation");
+    assert_eq!(r.selected_track(), bus);
+    let row = r.project(|p| {
+        p.tracks_in_order()
+            .iter()
+            .position(|t| t.id == bus)
+            .unwrap()
+    });
+    let position = r.at(BEAT, row);
+    let paths = ExternalPaths([path].into_iter().collect());
+    r.cx.simulate_event(FileDropEvent::Entered { position, paths });
+    r.cx.simulate_event(FileDropEvent::Pending { position });
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    let start = std::time::Instant::now();
+    while r.project(|p| p.clips().len()) == 0 {
+        assert!(start.elapsed() < support::LIMIT, "file did not arrive");
+        std::thread::sleep(Duration::from_millis(2));
+        r.tick();
+    }
+    r.project(|p| {
+        let clip = p.clips().next().unwrap();
+        assert_eq!(p.track(clip.track).unwrap().kind, TrackKind::Audio);
+        assert_eq!(clip.start, BEAT);
+        assert_ne!(clip.track, bus);
+    });
+}

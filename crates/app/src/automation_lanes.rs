@@ -42,7 +42,8 @@ pub struct Automation {
     below: HashMap<TrackId, Vec<Automated>>,
     /// The tracks with lanes that are not hidden.
     open: HashSet<TrackId>,
-    /// Points of one curve.
+    /// The active curve and its selected points. Cut clears the points but
+    /// leaves the lane active for Paste.
     selected: Option<(Automated, BTreeSet<PointId>)>,
     /// What the pencil has drawn so far.
     drawn: BTreeMap<Ticks, f64>,
@@ -90,13 +91,26 @@ impl Automation {
         self.selected = None;
     }
 
+    pub(crate) fn follow_selection(&mut self, w: &crate::workspace::Workspace) {
+        let selection = w.selection();
+        if let Some((of, _)) = &self.selected
+            && (!selection.regions.is_empty() || w.project().track_of(*of) != selection.track)
+        {
+            self.deselect();
+        }
+    }
+
+    fn selected_points(&self) -> Option<(Automated, &BTreeSet<PointId>)> {
+        let (of, ids) = self.selected.as_ref()?;
+        (!ids.is_empty()).then_some((*of, ids))
+    }
+
     pub fn has_selection(&self) -> bool {
-        self.selected.is_some()
+        self.selected_points().is_some()
     }
 
     fn select(&mut self, of: Automated, ids: impl IntoIterator<Item = PointId>) {
-        let ids: BTreeSet<_> = ids.into_iter().collect();
-        self.selected = (!ids.is_empty()).then_some((of, ids));
+        self.selected = Some((of, ids.into_iter().collect()));
     }
 }
 
@@ -237,7 +251,14 @@ impl Timeline {
         let track = self.track_under(p, cx)?;
         let row = self.row_of(track, cx)?;
         let lanes = self.automation_lanes(row, track, self.document.read(cx).project());
-        lanes.into_iter().find(|lane| lane.bounds.contains(&p))
+        lanes.into_iter().find(|lane| {
+            // The inset below the curve must not expose a region drag handle.
+            let mut bounds = lane.bounds;
+            if lane.index == 0 {
+                bounds.size.height += px(clip_inset(self.viewport.track_height()));
+            }
+            bounds.contains(&p)
+        })
     }
 
     /// Looks up what the lanes are called. After every change of the project or of
@@ -258,17 +279,20 @@ impl Timeline {
                 }
             }
         }
-        // Somebody else may have deleted them.
+        // Delete must never act on points left selected in a closed lane.
         if let Some((of, ids)) = &mut self.automation.selected {
             let points = project.points(*of);
             ids.retain(|id| points.iter().any(|point| point.id == *id));
-            if ids.is_empty() {
+            if !self.automation.names.contains_key(of) {
                 self.automation.selected = None;
             }
         }
     }
 
     pub fn toggle_automation(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.gesture, Some(Gesture::Curve(_))) {
+            self.gesture = None;
+        }
         self.automation.is_shown = !self.automation.is_shown;
         self.automation.selected = None;
         self.layout_lanes(cx);
@@ -343,14 +367,10 @@ impl Timeline {
     ) {
         let project = self.document.read(cx).project();
         let over = self.automation.over(track, project);
-        let below = self.automation.below.entry(track).or_default();
-        let old = match index.checked_sub(1) {
-            None => over,
-            Some(index) => match below.get(index) {
-                Some(of) => *of,
-                None => return,
-            },
+        let Some(old) = self.shown_in_lane(track, index, cx) else {
+            return;
         };
+        let below = self.automation.below.entry(track).or_default();
         for lane in below.iter_mut() {
             if *lane == of {
                 *lane = old;
@@ -373,13 +393,22 @@ impl Timeline {
         let project = self.document.read(cx).project();
         match index.checked_sub(1) {
             None => Some(self.automation.over(track, project)),
-            Some(index) => self.automation.below.get(&track)?.get(index).copied(),
+            // A removed send or effect leaves no row in the menu's numbering.
+            Some(index) => self.automation.below(track, project).nth(index),
         }
     }
 
     /// What the lane over the regions of a track shows.
     pub fn main_curve(&self, track: TrackId, cx: &Context<Self>) -> Automated {
         (self.automation).over(track, self.document.read(cx).project())
+    }
+
+    fn active_curve(&self, track: TrackId, cx: &Context<Self>) -> Automated {
+        let project = self.document.read(cx).project();
+        match &self.automation.selected {
+            Some((of, _)) if project.track_of(*of) == Some(track) => *of,
+            _ => self.main_curve(track, cx),
+        }
     }
 
     // ---- points ----------------------------------------------------------
@@ -459,12 +488,12 @@ impl Timeline {
         let under = self.what_is_under(&lane, p, cx);
         let kind = match under {
             _ if self.tool == Tool::Pencil => {
-                self.automation.selected = None;
+                self.automation.select(of, []);
                 self.automation.drawn.clear();
                 Kind::Draw
             }
             Under::Point(id) if event.click_count == 2 => {
-                self.automation.selected = None;
+                self.automation.select(of, []);
                 self.document
                     .update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &[id])));
                 return true;
@@ -498,7 +527,7 @@ impl Timeline {
             Under::Line(tick, value) => Kind::New { tick, value },
             Under::Nothing => {
                 if !m.shift {
-                    self.automation.selected = None;
+                    self.automation.select(of, []);
                 }
                 Kind::Range { extend: m.shift }
             }
@@ -562,10 +591,27 @@ impl Timeline {
         }
         // One value for each part of the grid.
         let step = self.grid.division_length().max(1);
-        let bar = self.document.read(cx).project().bars().at(to);
-        let start = bar.start + (to - bar.start) / step * step;
-        let end = (start + step).min(bar.end) - 1;
-        (self.automation.drawn).retain(|tick, _| !(start..=end).contains(tick));
+        let bars = self.document.read(cx).project().bars();
+        let division = |tick| {
+            let bar = bars.at(tick);
+            let start = bar.start + (tick - bar.start) / step * step;
+            (start, (start + step).min(bar.end) - 1)
+        };
+        // A fast stroke can skip whole divisions between mouse events.
+        let (start, end) = division(to);
+        let mut next = division(from.min(to)).1 + 1;
+        let until = division(from.max(to)).0;
+        self.automation
+            .drawn
+            .retain(|tick, _| !(start..=end).contains(tick) && !(next..until).contains(tick));
+        while next < until {
+            let (a, b) = division(next);
+            let fraction = ((a + b) / 2 - from) as f32 / (to - from) as f32;
+            let height = value(before + (drag.now - before) * fraction);
+            self.automation.drawn.insert(a, height);
+            self.automation.drawn.insert(b, height);
+            next = b + 1;
+        }
         self.automation.drawn.insert(start, value(drag.now));
         self.automation.drawn.insert(end, value(drag.now));
     }
@@ -611,7 +657,12 @@ impl Timeline {
             point.tick += later;
             if up != 0.0 {
                 let height = of.height(point.value) + up;
-                point.value = resting(of, height, drag.lane.travel());
+                // A detent would swallow fine adjustments or distort a group.
+                point.value = if drag.modifiers.control || !is_single {
+                    of.value_at(height)
+                } else {
+                    resting(of, height, drag.lane.travel())
+                };
             }
         }
         moved
@@ -713,7 +764,12 @@ impl Timeline {
         let up = f64::from(-delta.y / px(drag.lane.travel())) * fine;
         let of = drag.lane.of;
         let height = (of.height(value) + up).clamp(0.0, 1.0);
-        (to, resting(of, height, drag.lane.travel()))
+        let value = if drag.modifiers.control {
+            of.value_at(height)
+        } else {
+            resting(of, height, drag.lane.travel())
+        };
+        (to, value)
     }
 
     /// The range of a drag over the background, for drawing.
@@ -806,7 +862,7 @@ impl Timeline {
             Some(_) if drag.modifiers.shift => {}
             Some(id) => self.automation.select(of, [id]),
             None => {
-                self.automation.selected = None;
+                self.automation.select(of, []);
                 if let Under::Line(tick, value) = self.what_is_under(&drag.lane, drag.now, cx) {
                     let point = [(tick, value)];
                     let new = self
@@ -851,10 +907,11 @@ impl Timeline {
 
     /// Returns false if there are none.
     pub fn delete_selected_points(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some((of, ids)) = self.automation.selected.take() else {
+        let Some((of, ids)) = self.automation.selected_points() else {
             return false;
         };
-        let ids: Vec<_> = ids.into_iter().collect();
+        let ids: Vec<_> = ids.iter().copied().collect();
+        self.automation.select(of, []);
         self.document
             .update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &ids)));
         true
@@ -862,10 +919,10 @@ impl Timeline {
 
     /// Returns false if no points are selected.
     pub fn copy_points(&mut self, cx: &Context<Self>) -> bool {
-        let Some((of, ids)) = &self.automation.selected else {
+        let Some((of, ids)) = self.automation.selected_points() else {
             return false;
         };
-        let points = self.document.read(cx).project().points(*of);
+        let points = self.document.read(cx).project().points(of);
         let points = points.iter().filter(|point| ids.contains(&point.id));
         let points: Vec<_> = points.map(|it| (it.tick, of.height(it.value))).collect();
         let first = points.first().map_or(0, |(tick, _)| *tick);
@@ -881,10 +938,7 @@ impl Timeline {
         let Some(track) = self.document.read(cx).selection().track else {
             return;
         };
-        let of = match &self.automation.selected {
-            Some((of, _)) => *of,
-            None => self.main_curve(track, cx),
-        };
+        let of = self.active_curve(track, cx);
         let copied = self.automation.copied.iter();
         let course: Vec<_> = copied
             .map(|(tick, height)| (at + tick, of.value_at(*height)))
@@ -936,13 +990,13 @@ impl Timeline {
         });
     }
 
-    /// For what the selected track shows over its regions.
+    /// In the active lane, or over the regions if no lane is active.
     pub fn points_at_borders(&mut self, twice: bool, cx: &mut Context<Self>) {
         let w = self.document.read(cx);
         let Some(track) = w.selection().track else {
             return;
         };
-        let of = self.main_curve(track, cx);
+        let of = self.active_curve(track, cx);
         let selected = w.selected_regions().filter(|clip| clip.track == track);
         let mut clips: Vec<_> = selected.map(|clip| clip.id).collect();
         if clips.is_empty() {
@@ -958,6 +1012,14 @@ impl Timeline {
     /// The menu of a lane.
     pub fn curve_popup(&mut self, p: Pt, cx: &mut Context<Self>) -> Option<Popup> {
         let lane = self.curve_lane_under(p, cx)?;
+        if self
+            .automation
+            .selected
+            .as_ref()
+            .is_none_or(|(of, _)| *of != lane.of)
+        {
+            self.automation.select(lane.of, []);
+        }
         if let Under::Point(id) = self.what_is_under(&lane, p, cx)
             && !self.automation.is_selected(lane.of, id)
         {
