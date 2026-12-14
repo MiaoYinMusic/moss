@@ -3,15 +3,15 @@ use super::*;
 use crate::commands::{
     self, DeleteSelection, ToggleSnap, ZoomIn, ZoomOut, ZoomVerticalIn, ZoomVerticalOut,
 };
-use crate::grid::{Line, Snap, bars_between};
+use crate::editor_paint::{label, paint_lines, paint_tag, rect, vertical};
+use crate::grid::Snap;
 use crate::icons::{Icon, icon};
 use crate::menus::{ForceLegato, RemoveOverlaps};
 use crate::musical_time::Position;
-use crate::ui::Floating;
 use crate::{theme, ui};
 use gpui::{
-    ContentMask, Div, FontWeight, HitboxBehavior, MouseUpEvent, PinchEvent, Render, TextAlign,
-    TextRun, canvas, div, fill, font, hsla,
+    ContentMask, Div, FontWeight, HitboxBehavior, MouseUpEvent, PinchEvent, Render, canvas, div,
+    fill, hsla,
 };
 
 /// As Logic Pro shows it: the middle C is C3.
@@ -327,50 +327,24 @@ impl PianoRoll {
         if !self.snap_menu {
             return button;
         }
-        let backdrop = gpui::anchored().position(point(px(0.0), px(0.0))).child(
-            div().occlude().w(px(10000.0)).h(px(10000.0)).on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|r, _, _, cx| {
-                    r.snap_menu = false;
-                    cx.notify();
-                }),
-            ),
-        );
-        let list = div()
-            .w(px(128.0))
-            .p_1()
-            .floating()
-            .occlude()
-            .children(Snap::ALL.map(|s| {
-                let checked = self.grid.snap == s;
-                div()
-                    .id(s.label())
-                    .debug_selector(move || format!("roll-{}", s.label()))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(24.0))
-                    .px_2()
-                    .rounded(px(5.0))
-                    .hover(|s| s.bg(theme::accent_soft()))
-                    .cursor_pointer()
-                    .child(ui::check(checked))
-                    .child(s.label())
-                    .on_click(cx.listener(move |r, _, _, cx| {
-                        r.grid.snap = s;
-                        r.grid.is_on = true;
-                        r.snap_menu = false;
-                        cx.notify();
-                    }))
-            }));
-        let list = gpui::anchored().anchor(gpui::Anchor::TopRight).child(list);
-        button.child(gpui::deferred(backdrop).priority(1)).child(
-            div()
-                .absolute()
-                .top(px(28.0))
-                .right_0()
-                .child(gpui::deferred(list).priority(2)),
-        )
+        let rows = Snap::ALL.map(|s| {
+            let row = ui::menu_row(
+                format!("roll-{}", s.label()),
+                s.label(),
+                self.grid.snap == s,
+            );
+            row.on_click(cx.listener(move |r, _, _, cx| {
+                r.grid.snap = s;
+                r.grid.is_on = true;
+                r.snap_menu = false;
+                cx.notify();
+            }))
+        });
+        let close = cx.listener(|r, _: &MouseDownEvent, _, cx| {
+            r.snap_menu = false;
+            cx.notify();
+        });
+        button.child(ui::menu_below(rows, close))
     }
 
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
@@ -580,38 +554,8 @@ impl PianoRoll {
                 theme::control_hover(),
             );
         }
-        let scale = self.viewport.ticks_per_px();
-        let first = self.tick(ruler.left()) as Ticks;
-        let last = self.tick(ruler.right()).ceil() as Ticks;
-        self.grid.lines(&c.bars, scale, first, last, |tick, line| {
-            let x = self.x(tick as f64);
-            let (height, bg) = match line {
-                Line::Bar(i) => {
-                    let signature = c.bars.get(i).signature;
-                    if i % bars_between(signature, 56.0, scale) == 0 {
-                        label(
-                            window,
-                            cx,
-                            (i + 1).to_string(),
-                            x + px(4.0),
-                            ruler.center().y + px(7.0),
-                            theme::text_dim(),
-                        );
-                    }
-                    (16.0, theme::control_hover())
-                }
-                Line::Beat => (6.0, theme::grid_bar()),
-                Line::Division => (3.0, theme::grid_bar().opacity(0.42)),
-            };
-            vertical(
-                window,
-                x,
-                ruler.bottom() - px(height),
-                ruler.bottom(),
-                theme::text_dim().opacity(0.6),
-            );
-            vertical(window, x, ruler.bottom(), a.velocity.bottom(), bg);
-        });
+        let (bottom, viewport) = (a.velocity.bottom(), &self.viewport);
+        paint_lines(ruler, bottom, viewport, &self.grid, &c.bars, window, cx);
     }
 
     fn paint_notes(&self, window: &mut Window, cx: &mut App) {
@@ -758,62 +702,6 @@ impl PianoRoll {
             }
             _ => return,
         };
-        let w = px(text.chars().count() as f32 * 6.0 + 18.0);
-        let x = (g.now.x + px(12.0))
-            .min(bounds.right() - w)
-            .max(bounds.left());
-        let y = if g.now.y - bounds.top() > px(40.0) {
-            g.now.y - px(36.0)
-        } else {
-            g.now.y + px(15.0)
-        };
-        let b = Rect::new(point(x, y), size(w, px(24.0)));
-        window.paint_quad(
-            fill(b, theme::lcd())
-                .corner_radii(px(4.0))
-                .border_widths(px(1.0))
-                .border_color(theme::text_dim()),
-        );
-        label(window, cx, text, x + px(8.0), b.center().y, theme::text());
+        paint_tag(text, g.now, bounds, window, cx);
     }
-}
-
-fn rect(window: &mut Window, b: Rect, color: Hsla) {
-    if b.size.width > px(0.0) && b.size.height > px(0.0) {
-        window.paint_quad(fill(b, color));
-    }
-}
-
-fn vertical(window: &mut Window, x: Pixels, top: Pixels, bottom: Pixels, color: Hsla) {
-    rect(
-        window,
-        Rect::new(
-            point(window.pixel_snap(x), top),
-            size(px(1.0), bottom - top),
-        ),
-        color,
-    );
-}
-
-fn label(window: &mut Window, cx: &mut App, text: String, x: Pixels, center: Pixels, color: Hsla) {
-    let run = TextRun {
-        len: text.len(),
-        font: font(".SystemUIFont"),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    let line = window
-        .text_system()
-        .shape_line(text.into(), px(11.0), &[run], None);
-    line.paint(
-        point(x, center - px(7.0)),
-        px(14.0),
-        TextAlign::Left,
-        None,
-        window,
-        cx,
-    )
-    .ok();
 }

@@ -473,6 +473,10 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
     let palette = colors(row, c.colour.or(track.colour), muted);
     let recording = project.recording(c.source);
     let peaks = recording.and_then(|r| w.peaks(r.file));
+    let flex = track.flex.map(|_| project.flex(c.source));
+    let wave = recording
+        .zip(peaks.as_deref())
+        .map(|(r, peaks)| Waveform::recording(peaks, r, c, flex.as_ref(), p.column_ticks(t)));
     let notes = (c.kind == TrackKind::Instrument).then(|| project.notes(c.source));
     let owner = recording
         .map(|r| r.author)
@@ -505,8 +509,7 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
         if let Some(notes) = &notes {
             body.notes(notes.iter().map(BarNote::from), start - c.source_start, p);
         }
-        if let (Some(r), Some(peaks)) = (recording, &peaks) {
-            let wave = Waveform::recording(peaks, r, c, p.column_ticks(t));
+        if let Some(wave) = wave {
             body.wave(wave, start, end, p);
             body.fades(c, project.bpm().samples_per_tick(1000.), p);
         }
@@ -748,7 +751,8 @@ impl Body<'_> {
         let mut run: Option<Bounds<Pixels>> = None;
         for column in first..last {
             let from = column as f64 * per_column - start as f64;
-            let (min, max) = wave.column(from.max(0.));
+            let to = (from + per_column).min((end - start) as f64);
+            let (min, max) = wave.column(from.max(0.)..to);
             let top = middle - scale * max;
             let bottom = (middle - scale * min)
                 .max(top + px(pixel))

@@ -6,8 +6,9 @@ use gpui::{
     Action, Context, Div, Focusable, MouseButton, Pixels, Point, SharedString, Stateful, Window,
     anchored, deferred, div, point, prelude::*, px,
 };
-use moss_model::{Loop, Ticks, TrackId, TrackKind};
+use moss_model::{ClipId, Loop, Ticks, TrackId, TrackKind};
 
+use crate::audio_editor::AudioEvent;
 use crate::commands::*;
 use crate::control_bar::Display;
 use crate::grid::{DIVISIONS, Snap};
@@ -40,6 +41,12 @@ pub enum Popup {
     Lane(Option<(TrackId, Ticks)>),
     /// The selected notes.
     Notes,
+    /// What lies under the pointer in the audio editor, each as a region and a
+    /// frame of its file.
+    Audio {
+        marker: Option<(ClipId, i64)>,
+        hit: Option<(ClipId, i64)>,
+    },
 }
 
 /// A view asks for the menu of what is under the pointer.
@@ -61,6 +68,7 @@ impl Popup {
             Self::Region => "menu-region",
             Self::Lane(_) => "menu-lane",
             Self::Notes => "menu-notes",
+            Self::Audio { .. } => "menu-audio",
         }
     }
 }
@@ -309,7 +317,7 @@ impl Shell {
     ) -> Option<impl IntoElement + use<>> {
         let popup = self.open_popup?;
         match popup {
-            Popup::Track | Popup::Region | Popup::Lane(_) | Popup::Notes => {
+            Popup::Track | Popup::Region | Popup::Lane(_) | Popup::Notes | Popup::Audio { .. } => {
                 Some(self.render_popup(popup, window, cx))
             }
             _ => None,
@@ -347,28 +355,35 @@ impl Shell {
                     .children(items.into_iter().map(|item| popup_row(item, window, cx)))
             }));
         // Covers the window, so that a click next to the menu only closes it.
-        let backdrop = anchored().position(point(px(0.0), px(0.0))).child(
-            div()
-                .occlude()
-                .w(px(10_000.0))
-                .h(px(10_000.0))
-                .on_any_mouse_down(cx.listener(|this, event, window, cx| {
-                    this.close_popup(cx);
-                    // As everywhere on the Mac, the next menu opens at once.
-                    let is_done = this
-                        .timeline
-                        .update(cx, |t, cx| t.press_for_menu(event, window, cx));
-                    if !is_done && this.layout.lower == Some(Lower::PianoRoll) {
-                        this.roll
-                            .update(cx, |r, cx| r.press_for_menu(event, window, cx));
-                    }
-                })),
-        );
+        let backdrop =
+            anchored().position(point(px(0.0), px(0.0))).child(
+                div()
+                    .occlude()
+                    .w(px(10_000.0))
+                    .h(px(10_000.0))
+                    .on_any_mouse_down(cx.listener(|this, event, window, cx| {
+                        this.close_popup(cx);
+                        // As everywhere on the Mac, the next menu opens at once.
+                        let is_done = this
+                            .timeline
+                            .update(cx, |t, cx| t.press_for_menu(event, window, cx));
+                        if !is_done && this.layout.lower == Some(Lower::Editor) {
+                            match this.edits_audio(cx) {
+                                true => (this.audio)
+                                    .update(cx, |a, cx| a.press_for_menu(event, window, cx)),
+                                false => (this.roll)
+                                    .update(cx, |r, cx| r.press_for_menu(event, window, cx)),
+                            };
+                        }
+                    })),
+            );
         let list = match popup {
-            Popup::Track | Popup::Region | Popup::Lane(_) | Popup::Notes => anchored()
-                .position(self.popup_at)
-                .snap_to_window()
-                .child(list),
+            Popup::Track | Popup::Region | Popup::Lane(_) | Popup::Notes | Popup::Audio { .. } => {
+                anchored()
+                    .position(self.popup_at)
+                    .snap_to_window()
+                    .child(list)
+            }
             _ => anchored().child(list),
         };
         div()
@@ -433,6 +448,12 @@ impl Shell {
                     vec![command::<MuteRegions>(false), command::<LoopRegions>(false)]
                 },
                 vec![
+                    command::<ToggleFlex>(false),
+                    command::<SliceAtTransients>(false),
+                    command::<SliceAtFlexMarkers>(false),
+                    command::<ResetFlex>(false),
+                ],
+                vec![
                     command::<SetRoundedLocators>(false),
                     command::<SetLocators>(false),
                 ],
@@ -453,6 +474,7 @@ impl Shell {
             Popup::Track => self.track_items(cx),
             Popup::Region => self.region_items(cx),
             Popup::Lane(place) => self.lane_items(place, cx),
+            Popup::Audio { marker, hit } => self.audio_items(marker, hit),
             Popup::Notes => vec![
                 self.take_over_item(cx),
                 vec![
@@ -584,7 +606,7 @@ impl Shell {
 
     fn region_items(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
         let w = self.document.read(cx);
-        let is_midi = (w.selected_regions()).any(|clip| clip.kind == TrackKind::Instrument);
+        let is_midi = !self.edits_audio(cx);
         let is_alias = w.selection().regions.iter().any(|id| w.is_alias(*id));
         let is_muted = w.selected_regions().all(|clip| clip.muted);
         let is_looped = (w.selected_regions()).all(|clip| clip.looped != Loop::Off);
@@ -595,19 +617,25 @@ impl Shell {
         if is_alias {
             more.push(command::<Independent>(false));
         }
-        let notes = is_midi.then(|| {
-            vec![
-                Item {
-                    run: Rc::new(|shell, window, cx| {
-                        shell.open_lower(Lower::PianoRoll, window, cx);
-                    }),
-                    ..choice("Open in Piano Roll", false, |_, _| {})
-                },
+        let open = |label: &'static str| Item {
+            run: Rc::new(|shell, window, cx| shell.open_lower(Lower::Editor, window, cx)),
+            ..choice(label, false, |_, _| {})
+        };
+        let inside = match is_midi {
+            true => vec![
+                open("Open in Piano Roll"),
                 command::<Quantize>(false),
                 command::<TransposeUp>(false),
                 command::<TransposeDown>(false),
-            ]
-        });
+            ],
+            false => vec![
+                open("Open in Audio Editor"),
+                command::<Quantize>(false),
+                command::<SliceAtTransients>(false),
+                command::<SliceAtFlexMarkers>(false),
+                command::<ResetFlex>(false),
+            ],
+        };
         vec![
             self.take_over_item(cx),
             vec![
@@ -624,7 +652,42 @@ impl Shell {
                 command::<MoveToPlayhead>(false),
             ],
             more,
-            notes.unwrap_or_default(),
+            inside,
+        ]
+    }
+
+    fn audio_items(
+        &self,
+        marker: Option<(ClipId, i64)>,
+        hit: Option<(ClipId, i64)>,
+    ) -> Vec<Vec<Item>> {
+        let delete = marker.map(|(clip, frame)| Item {
+            run: Rc::new(move |shell, window, cx| {
+                shell.audio_event(&AudioEvent::DeleteMarker { clip, frame }, window, cx);
+            }),
+            ..choice("Delete Flex Marker", false, |_, _| {})
+        });
+        let split = hit.map(|(clip, frame)| {
+            choice("Split Region at This Transient", false, move |shell, cx| {
+                shell.split_audio_at(clip, frame, cx);
+            })
+        });
+        vec![
+            delete.into_iter().chain(split).collect(),
+            vec![
+                command::<Quantize>(false),
+                command::<SliceAtTransients>(false),
+                command::<SliceAtFlexMarkers>(false),
+                command::<ResetFlex>(false),
+            ],
+            vec![
+                command::<Cut>(false),
+                command::<Copy>(false),
+                command::<Paste>(false),
+                command::<Split>(false),
+                command::<Join>(false),
+            ],
+            vec![command::<ZoomToFit>(false)],
         ]
     }
 

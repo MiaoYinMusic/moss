@@ -1,6 +1,8 @@
 //! Moss, a digital audio workstation for macOS on which people work together.
 
 mod args;
+mod audio_commands;
+pub mod audio_editor;
 mod bench;
 mod bounce_dialog;
 pub mod bridge;
@@ -14,6 +16,7 @@ mod drive;
 mod drive_plugins;
 #[cfg(feature = "drive")]
 mod drive_state;
+mod editor_paint;
 mod entry;
 mod frame_stats;
 mod grid;

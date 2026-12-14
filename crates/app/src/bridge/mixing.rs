@@ -11,6 +11,7 @@ use moss_model::{
 };
 use moss_session::{Changed, Meters, RegionSound, Session, SessionError, SlotStatus};
 
+use super::audio;
 use super::library::{self, Library};
 use crate::channel_strip::{SlotData, SlotState, StripData, StripEvent, StripKind};
 use crate::inspector::{Inspector, Quantize, RegionData, RegionEvent, RegionVersion};
@@ -346,8 +347,40 @@ impl Mixing {
         session: &mut Session,
         event: &RegionEvent,
     ) -> Result<(), String> {
+        if let RegionEvent::SetQuantize { regions, quantize } = event
+            && *quantize != Quantize::Off
+        {
+            return self::quantize(session, &ids(regions), grid(*quantize));
+        }
         session.edit(|e| edit_regions(e, event)).map_err(sentence)
     }
+}
+
+/// Moves notes and hits to the grid, in one step.
+pub fn quantize(session: &mut Session, regions: &[ClipId], grid: i64) -> Result<(), String> {
+    let is_midi = |id: &ClipId| {
+        let clip = session.project().clip(*id);
+        clip.is_none_or(|clip| clip.kind == TrackKind::Instrument)
+    };
+    let (notes, sounds): (Vec<_>, Vec<_>) = regions.iter().copied().partition(is_midi);
+    let audio = match audio::quantizing(session, &sounds, grid) {
+        Ok(audio) => Some(audio),
+        // That the sound is not here is no reason to leave the notes.
+        Err(SessionError::Edit(EditError::Impossible(_))) if !notes.is_empty() => None,
+        Err(e) => return Err(sentence(e)),
+    };
+    let quantize = |e: &mut Editor| {
+        if !notes.is_empty() {
+            edit_notes(e, &notes, "Quantize Notes", |e, source, notes| {
+                e.quantize_notes(source, notes, grid, 1.)
+            })?;
+        }
+        match audio.as_ref().map_or(Ok(()), |audio| audio(e)) {
+            Err(EditError::Impossible(_)) if !notes.is_empty() => Ok(()),
+            result => result,
+        }
+    };
+    (session.edit(|e| e.group("Quantize", quantize))).map_err(sentence)
 }
 
 fn sentence(e: impl Into<SessionError>) -> String {
@@ -492,7 +525,7 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
         name: clip.name.clone(),
         muted: clip.muted,
         looped: clip.looped != Loop::Off,
-        quantize: (!audio).then_some(Quantize::Off),
+        quantize: Some(Quantize::Off),
         transpose: (!audio).then_some(0),
         velocity: (!audio).then_some(0),
         gain_db: Some(clip.gain_db as f32),
@@ -548,22 +581,15 @@ fn edit_regions(e: &mut Editor, event: &RegionEvent) -> Result<(), EditError> {
             }
             e.pin_version(id, version)
         }
-        SetQuantize {
-            quantize: Quantize::Off,
-            ..
-        } => Ok(()),
-        SetQuantize { regions, quantize } => {
-            edit_notes(e, regions, "Quantize Notes", |e, source, notes| {
-                e.quantize_notes(source, notes, grid(*quantize), 1.)
-            })
-        }
+        // It needs to know more than the editor does.
+        SetQuantize { .. } => Ok(()),
         SetTranspose { regions, semitones } => {
-            edit_notes(e, regions, "Transpose Notes", |e, source, notes| {
+            edit_notes(e, &ids(regions), "Transpose Notes", |e, source, notes| {
                 e.move_notes(source, notes, 0, (*semitones).into())
             })
         }
         SetVelocity { regions, offset } => {
-            edit_notes(e, regions, "Change Velocity", |e, source, notes| {
+            edit_notes(e, &ids(regions), "Change Velocity", |e, source, notes| {
                 e.change_velocity(source, notes, (*offset).into())
             })
         }
@@ -572,15 +598,15 @@ fn edit_regions(e: &mut Editor, event: &RegionEvent) -> Result<(), EditError> {
 
 fn edit_notes(
     e: &mut Editor,
-    regions: &[u128],
+    regions: &[ClipId],
     label: &str,
     change: impl Fn(&mut Editor, SourceId, &[NoteId]) -> Result<(), EditError>,
 ) -> Result<(), EditError> {
     // Aliases can overlap. Change each note once, and leave the other side
     // of a split untouched.
     let mut sources = BTreeMap::new();
-    for id in ids(regions) {
-        let clip = e.project().clip(id).ok_or(EditError::NoSuchClip(id))?;
+    for id in regions {
+        let clip = e.project().clip(*id).ok_or(EditError::NoSuchClip(*id))?;
         sources
             .entry(clip.source)
             .or_insert_with(Vec::new)

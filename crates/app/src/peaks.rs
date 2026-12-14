@@ -5,23 +5,47 @@ use std::ops::Range;
 
 use moss_media::Peaks;
 use moss_model::{
-    Clip, FileHash, Recording, SAMPLE_RATE, TICKS_PER_QUARTER, Ticks, demo::SplitMix64,
+    Clip, FileHash, FlexMap, Recording, SAMPLE_RATE, TICKS_PER_QUARTER, Ticks, demo::SplitMix64,
 };
 
 #[derive(Clone, Copy)]
-pub struct Waveform<'a> {
-    peaks: &'a Peaks,
-    level: usize,
-    offset: f64,
-    scale: f64,
-    width: f64,
+pub enum Waveform<'a> {
+    Even {
+        peaks: &'a Peaks,
+        level: usize,
+        offset: f64,
+        scale: f64,
+        width: f64,
+    },
+    Flex {
+        peaks: &'a Peaks,
+        recording: &'a Recording,
+        clip: &'a Clip,
+        map: &'a FlexMap,
+        rate: f64,
+    },
 }
 
 impl<'a> Waveform<'a> {
-    pub fn recording(peaks: &'a Peaks, r: &Recording, c: &Clip, ticks_per_column: f64) -> Self {
+    pub fn recording(
+        peaks: &'a Peaks,
+        r: &'a Recording,
+        c: &'a Clip,
+        flex: Option<&'a FlexMap>,
+        ticks_per_column: f64,
+    ) -> Self {
         let rate = peaks.frames() as f64 / r.frames.max(1) as f64;
+        if let Some(map) = flex.filter(|map| !map.is_empty()) {
+            return Self::Flex {
+                peaks,
+                recording: r,
+                clip: c,
+                map,
+                rate,
+            };
+        }
         let step = r.bpm.samples_per_tick(SAMPLE_RATE);
-        let offset = (r.beat_zero as f64 + c.source_start as f64 * step) * rate;
+        let offset = r.frame_of(c.source_start) * rate;
         let scale = (c.source_end - c.source_start) as f64 * step * rate / c.length as f64;
         Self::new(peaks, offset, scale, ticks_per_column)
     }
@@ -39,7 +63,7 @@ impl<'a> Waveform<'a> {
 
     fn new(peaks: &'a Peaks, offset: f64, scale: f64, ticks_per_column: f64) -> Self {
         let width = ticks_per_column * scale;
-        Self {
+        Self::Even {
             peaks,
             level: peaks.level_for(width as usize),
             offset,
@@ -48,12 +72,38 @@ impl<'a> Waveform<'a> {
         }
     }
 
-    pub fn column(&self, tick: f64) -> (f32, f32) {
-        let from = self.offset + tick * self.scale;
-        self.peaks.range(
-            self.level,
-            from as usize..(from + self.width).ceil() as usize,
-        )
+    /// The column's edges in ticks from the start of this pass.
+    pub fn column(self, ticks: Range<f64>) -> (f32, f32) {
+        match self {
+            Self::Even {
+                peaks,
+                level,
+                offset,
+                scale,
+                width,
+            } => {
+                let from = offset + ticks.start * scale;
+                peaks.range(level, from as usize..(from + width).ceil() as usize)
+            }
+            Self::Flex {
+                peaks,
+                recording,
+                clip,
+                map,
+                rate,
+            } => {
+                // A column can straddle a marker. Look up both edges in recording
+                // frames before converting to the sample rate of the peak cache.
+                let frame = |tick| {
+                    let heard = clip.frame_of_tick(recording, clip.start as f64 + tick);
+                    map.frame_at(heard) * rate
+                };
+                let from = frame(ticks.start);
+                let to = frame(ticks.end.min(clip.length as f64));
+                let level = peaks.level_for((to - from) as usize);
+                peaks.range(level, from as usize..to.ceil() as usize)
+            }
+        }
     }
 }
 
@@ -85,6 +135,60 @@ pub fn synthetic(file: FileHash, length: Ticks) -> Peaks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use moss_model::{Bpm, FlexPoint, NewRecording, TrackId, demo};
+
+    #[test]
+    fn flex_maps_both_column_edges_before_resampling() {
+        let mut editor = demo::editor(0, 7);
+        let recording = NewRecording {
+            file: FileHash([1; 32]),
+            frames: 16 * 512,
+            beat_zero: 256,
+            bpm: Bpm::new(187.5), // One frame per tick.
+            follow_tempo: true,
+        };
+        // Start 256 ticks after beat zero, in block 1.
+        let id = editor
+            .add_recording(TrackId::from_raw(2), recording, 768, 1024, "Drums")
+            .unwrap();
+        // A block of 256 cached frames is 512 recording frames. Move the hit
+        // in block 6 to block 4, with blocks 2 and 8 held in place.
+        let point = |frame: i64, heard: i64| FlexPoint::new(frame * 512, heard * 512);
+        let points = [point(2, 2), point(6, 4), point(8, 8)];
+        editor.flex(id, &points, "Move Hit").unwrap();
+        let project = editor.project();
+        let clip = project.clip(id).unwrap();
+        let map = project.flex(clip.source);
+        let recording = project.recording(clip.source).unwrap();
+        let mut peaks = Peaks::new();
+        for i in 0..16 {
+            peaks.append(&[i as f32 / 16.; 512]).unwrap();
+        }
+        let wave = |flex| Waveform::recording(&peaks, recording, clip, flex, 512.);
+        let column = |i: f64| i * 512.0..(i + 1.) * 512.0;
+        let blocks = |first: usize, end: usize| peaks.range(0, first * 256..end * 256);
+        let flexed = wave(Some(&map));
+        assert_eq!(flexed.column(column(0.)), blocks(1, 2));
+        assert_eq!(flexed.column(column(1.)), blocks(2, 4));
+        assert_eq!(flexed.column(column(2.)), blocks(4, 6));
+        assert_eq!(flexed.column(column(2.5)), blocks(5, 7));
+        assert_eq!(flexed.column(column(3.)), blocks(6, 7));
+        assert_eq!(flexed.column(column(4.)), blocks(6, 7));
+        assert_eq!(flexed.column(column(7.)), blocks(8, 9));
+
+        // Here a four-block column shows only two. A coarser level would
+        // include the peaks from blocks 4 and 5 as well.
+        let wide = Waveform::recording(&peaks, recording, clip, Some(&map), 2048.);
+        assert_eq!(wide.column(1536.0..3584.), blocks(6, 8));
+
+        let empty = FlexMap::default();
+        for plain in [wave(None), wave(Some(&empty))] {
+            for i in 0..10 {
+                assert_eq!(plain.column(column(i as f64)), blocks(i + 1, i + 2));
+            }
+        }
+    }
+
     #[test]
     fn a_trim_reads_the_window_at_the_native_file_rate() {
         let project = moss_model::demo::project(2, 7);
@@ -99,8 +203,8 @@ mod tests {
         c.source_start = 328;
         c.source_end = 983;
         c.length = 1310;
-        let wave = Waveform::recording(&peaks, &r, &c, 10.);
-        assert!((wave.column(0.).1 - 0.5).abs() < 0.001);
-        assert_eq!(wave.column(800.).1, 1.);
+        let wave = Waveform::recording(&peaks, &r, &c, None, 10.);
+        assert!((wave.column(0.0..10.).1 - 0.5).abs() < 0.001);
+        assert_eq!(wave.column(800.0..810.).1, 1.);
     }
 }

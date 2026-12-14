@@ -325,6 +325,58 @@ pub fn menu_button(
     findable(button, id, label)
 }
 
+/// One of the values in a menu of a toolbar.
+pub fn menu_row(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    checked: bool,
+) -> Stateful<Div> {
+    let (id, label): (SharedString, SharedString) = (id.into(), label.into());
+    let row = div()
+        .id(id.clone())
+        .debug_selector(|| id.to_string())
+        .relative()
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(24.0))
+        .px_2()
+        .rounded(px(5.0))
+        .whitespace_nowrap()
+        .hover(|s| s.bg(theme::accent_soft()))
+        .cursor_pointer()
+        .child(check(checked))
+        .child(label.clone());
+    findable(row, id, label)
+}
+
+/// The open list of a [`menu_button`], whose parent must be `relative`.
+pub fn menu_below(
+    rows: impl IntoIterator<Item = Stateful<Div>>,
+    dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    use gpui::{Anchor, anchored, deferred};
+    let backdrop = anchored().position(point(px(0.0), px(0.0))).child(
+        div()
+            .occlude()
+            .size(px(10_000.0))
+            .on_any_mouse_down(dismiss),
+    );
+    let list = div()
+        .min_w(px(128.0))
+        .p_1()
+        .floating()
+        .occlude()
+        .children(rows);
+    let list = anchored().anchor(Anchor::TopRight).child(list);
+    div()
+        .absolute()
+        .top(px(28.0))
+        .right_0()
+        .child(deferred(backdrop).priority(1))
+        .child(deferred(list).priority(2))
+}
+
 /// The sign of a button that opens a menu.
 pub fn chevron() -> Svg {
     icon(Icon::Chevron, 10.0, theme::text_dim())

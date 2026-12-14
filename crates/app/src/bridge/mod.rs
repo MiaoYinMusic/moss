@@ -1,6 +1,7 @@
 //! Between the open project and the views: turns what the session knows into
 //! what a view shows, and what a view says into calls of the session.
 
+pub mod audio;
 pub mod devices;
 pub mod library;
 pub mod mixing;

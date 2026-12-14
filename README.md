@@ -148,7 +148,11 @@ Moss follows Logic Pro's layout and key commands. Double-click a MIDI region to 
 
 ### Mix and bounce
 
-Import audio with `⇧⌘I`, trim regions and add fades. Turn on **Follow Tempo** to keep audio in time when you change the project tempo. Press `X` for the Mixer, add effects in **Audio FX** and adjust level and pan. `⌘B` bounces the cycle range or the whole song to WAV.
+Import audio with `⇧⌘I`, trim regions and add fades. Turn on **Follow Tempo** to keep audio in time when you change the project tempo.
+
+To fix the timing of a recording, select it and press `E`. Moss marks the hits it hears in the waveform. Press `⌃F` to turn on Flex, then drag a hit to where it belongs, or press `Q` to move all of them to the grid. **Slice at Transient Markers** in the **Functions** menu cuts a loop into its hits. The recording itself never changes, and the person you share the project with hears the same result.
+
+Press `X` for the Mixer, add effects in **Audio FX** and adjust level and pan. `⌘B` bounces the cycle range or the whole song to WAV.
 
 ![Mixer channel strips with plug-in slots, pan controls and volume faders](docs/images/mixer.png)
 
@@ -206,7 +210,7 @@ Moss is written in Rust with GPUI. Each VST3 instance runs in its own process so
 | `moss-host` | VST3 scanning, processes, editors and saved settings |
 | `moss-media` | Audio files, waveform data and storage by content hash |
 | `moss-midi` | CoreMIDI keyboard and controller input |
-| `moss-stretch` | Time stretching without changing pitch |
+| `moss-stretch` | Time stretching without changing pitch, flex markers and finding hits |
 | `moss-sync` | Project edits, file transfers, presence and shared playback over TCP |
 
 Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md) and [architecture](ARCHITECTURE.md) in Chinese.

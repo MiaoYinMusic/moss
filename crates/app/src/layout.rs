@@ -22,7 +22,8 @@ const MIN_LOWER_HEIGHT: f32 = 180.0;
 /// What lies below the tracks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Lower {
-    PianoRoll,
+    /// The piano roll or the audio editor, whatever suits the selected region.
+    Editor,
     Mixer,
 }
 
@@ -88,7 +89,7 @@ impl Layout {
     /// `room` is what the tracks and the part below them share.
     pub fn lower_height(&self, lower: Lower, room: Pixels) -> Pixels {
         let wanted = match lower {
-            Lower::PianoRoll => self.roll_height,
+            Lower::Editor => self.roll_height,
             Lower::Mixer => self.mixer_height,
         };
         let most = (f32::from(room) - MIN_TRACKS_HEIGHT).max(MIN_LOWER_HEIGHT);
@@ -97,13 +98,13 @@ impl Layout {
 
     pub fn set_lower_height(&mut self, lower: Lower, height: Pixels, room: Pixels) {
         let wanted = match lower {
-            Lower::PianoRoll => &mut self.roll_height,
+            Lower::Editor => &mut self.roll_height,
             Lower::Mixer => &mut self.mixer_height,
         };
         *wanted = height.into();
         let height = self.lower_height(lower, room).into();
         match lower {
-            Lower::PianoRoll => self.roll_height = height,
+            Lower::Editor => self.roll_height = height,
             Lower::Mixer => self.mixer_height = height,
         }
     }
@@ -160,14 +161,14 @@ mod tests {
     #[test]
     fn the_lower_part_never_covers_the_tracks() {
         let mut layout = Layout::default();
-        layout.set_lower_height(Lower::PianoRoll, px(5_000.0), px(700.0));
-        assert_eq!(layout.lower_height(Lower::PianoRoll, px(700.0)), px(540.0));
+        layout.set_lower_height(Lower::Editor, px(5_000.0), px(700.0));
+        assert_eq!(layout.lower_height(Lower::Editor, px(700.0)), px(540.0));
         // A larger window does not make it larger again.
-        assert_eq!(layout.lower_height(Lower::PianoRoll, px(900.0)), px(540.0));
-        assert_eq!(layout.lower_height(Lower::PianoRoll, px(500.0)), px(340.0));
-        layout.set_lower_height(Lower::PianoRoll, px(0.0), px(700.0));
+        assert_eq!(layout.lower_height(Lower::Editor, px(900.0)), px(540.0));
+        assert_eq!(layout.lower_height(Lower::Editor, px(500.0)), px(340.0));
+        layout.set_lower_height(Lower::Editor, px(0.0), px(700.0));
         assert_eq!(
-            layout.lower_height(Lower::PianoRoll, px(700.0)),
+            layout.lower_height(Lower::Editor, px(700.0)),
             px(MIN_LOWER_HEIGHT)
         );
         assert_eq!(layout.lower_height(Lower::Mixer, px(900.0)), px(420.0));

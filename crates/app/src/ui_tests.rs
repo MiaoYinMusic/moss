@@ -1,6 +1,8 @@
 //! Drives the real window with synthetic input. There is no audio device and no
 //! real plugin involved.
 
+mod audio;
+
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -1588,7 +1590,7 @@ fn a_double_click_opens_notes_or_edits_the_region_name(cx: &mut TestAppContext) 
     r.shell.update(r.cx, |_, cx| {
         cx.subscribe(
             &r.timeline,
-            move |_, _, event: &crate::timeline::OpenPianoRoll, _| result.set(Some(event.0)),
+            move |_, _, event: &crate::timeline::OpenEditor, _| result.set(Some(event.0)),
         )
         .detach();
     });
