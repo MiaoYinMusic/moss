@@ -1,47 +1,165 @@
-# Moss
+<p align="center">
+  <img src="docs/images/logo.png" width="112" alt="Moss logo">
+</p>
+<h1 align="center">Moss</h1>
+<p align="center">A digital audio workstation for Mac where two people can work on the same song at once, even if only one owns the plug-ins.</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="macOS 14 or later on Apple silicon only">
+  <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
+  <img src="https://img.shields.io/badge/VST3-Instruments%20%26%20effects-584d86" alt="VST3 instruments and effects">
+  <img src="https://img.shields.io/badge/Sharing-One%20Mac%20only-356658" alt="Sharing on one Mac only">
+</p>
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#working-together">Working together</a> ·
+  <a href="#status-and-roadmap">Status</a> ·
+  <a href="#under-the-hood">Under the hood</a> ·
+  <a href="#development">Development</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-macOS 上的 DAW，操作方式跟 Logic Pro 一样，两个人可以同时做一个工程。别人的插件不用安装：插件的主人把声音渲染成文件，发给其他人。
+![A song in the Moss Tracks area with MIDI and audio regions arranged along the ruler](docs/images/moss.png)
 
-现在能用的：VST3 乐器和效果器，MIDI 键盘和电脑键盘录音，麦克风录音，钢琴卷帘，混音器，并轨成 WAV，音频跟随速度，同一台 Mac 上的两个 Moss 一起做一个工程。还没有的功能列在 [LOGIC.md](LOGIC.md)。
+## Why Moss?
 
-## 运行
+You write the chords on a synth your collaborator doesn't own. You send a bounce so they can cut the verse. Then you change a chord, and they have to line up a new file.
 
-需要 Apple 芯片的 Mac、macOS 14 和 Rust。
+In a shared Moss project, **your Mac renders the synth and both of you can edit the audio**. Your collaborator can split a region and move half of it into the chorus. When you change that chord, Moss updates the sound and keeps the cuts.
+
+## Quick start
+
+Moss is in early development. You'll need **macOS 14 or later on Apple silicon**, the Xcode Command Line Tools and Rust via rustup. The repository pins the [Rust toolchain](rust-toolchain.toml).
+
+From the repository root, build and open `target/Moss.app` with one command.
 
 ```sh
 scripts/bundle.sh --open
 ```
 
-它生成 `target/Moss.app` 并打开。只有这样启动，macOS 才会询问麦克风权限。每次重新生成以后，macOS 可能再问一次。
+- On first launch, Moss scans installed VST3 plug-ins. **Some plug-ins may open licence windows.** Moss caches the results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
+- **Open the bundled app for microphone access.** That lets macOS ask for permission on behalf of Moss. It may ask again after a rebuild. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
 
-第一次启动时，Moss 会逐个启动装好的插件，看看它们是什么，有些插件会弹出授权窗口。结果会记住，以后只看新的。Settings → Plug-ins 里能看到哪些没有成功，可以重试。
+### Record a part
 
-## 两个人一起
+Choose **New Project**, give it a name and click **Create**.
 
-现在只能在同一台 Mac 上试。另一个 Moss 有自己的设置，相当于另一个人：
+- **For keys**, press `⌥⌘S` for a software instrument track. Press `I` if the Inspector is hidden. Click **Instrument** on the channel strip and choose a VST3 instrument. Play a MIDI keyboard or press `⌘K` to play from the computer keyboard.
+- **For vocals**, press `⌥⌘A` for an audio track. Choose your input in **Settings → Audio**, close Settings and press `⌃R` to arm the selected track. Use direct monitoring on your audio interface to hear yourself.
 
-```sh
-scripts/second-moss.sh
+Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
+
+### Try two copies on one Mac
+
+Sharing has only been tried with two copies on one Mac. Invites currently work on that Mac only.
+
+1. In the project window, click **Share** at the top right, then **Share** in the dialog. When the invite appears, click **Copy**.
+2. Leave the project open. From the repository root, start a second copy with its own settings.
+
+   ```sh
+   scripts/second-moss.sh
+   ```
+
+3. In the second start window, choose **Join with Invite**, paste the invite and click **Continue**. Name the local copy and click **Join**.
+4. Move a region in the second window and watch it move in the first. To listen together, click **Play together** at the top right. Whoever presses Space then plays for both.
+
+The second profile starts out as **Second**. Change its name in **Settings → General**.
+
+## Features
+
+### Share an arrangement
+
+Work on the verse while your collaborator records a chorus. Listen independently or use **Play together** to follow the same playhead and cycle range. `⌘Z` undoes your own edits. Moss skips the undo if it would overwrite the other person's work.
+
+![Two copies of Moss showing the same arrangement in a shared project](docs/images/together.png)
+
+### Write and arrange
+
+Moss follows Logic Pro's layout and key commands. Double-click a MIDI region to open the Piano Roll. Drag notes to change pitch or timing, edit velocity and press `Q` to quantize a selection. In the Tracks area, `⌘T` splits regions at the playhead.
+
+![MIDI notes and their velocity bars in the Piano Roll](docs/images/piano-roll.png)
+
+### Mix and bounce
+
+Import audio with `⇧⌘I`, trim regions and add fades. Turn on **Follow Tempo** to keep audio in time when you change the project tempo. Press `X` for the Mixer, add effects in **Audio FX** and adjust level and pan. `⌘B` bounces the cycle range or the whole song to WAV.
+
+![Mixer channel strips with plug-in slots, pan controls and volume faders](docs/images/mixer.png)
+
+## Working together
+
+Here's the design for two Macs. Today you can try both roles on one Mac.
+
+```mermaid
+flowchart LR
+    A["MIDI notes on the owner's Mac"] --> B["VST3 instrument"]
+    B -->|Render| C["Audio file"]
+    C -->|Sync| D["Editable audio on the other Mac"]
 ```
 
-1. 第一个 Moss 打开一个工程，点右上角的 Share，复制邀请。
-2. 第二个 Moss 在启动窗口点 Join with Invite，粘贴邀请。
+Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. Effects added by the other person still play only where installed.
 
-第二个 Moss 的名字是 Second，在 Settings 里可以改。
+MIDI regions follow the latest sound by default. To keep an earlier version for just one region, select it and choose **Version** in the Inspector. To render again, choose **Track → Render Track for Others**.
 
-## 文档
+The person who adds a plug-in owns that slot. Both people can see the notes.
 
-- [LOGIC.md](LOGIC.md)：跟 Logic Pro 一样的操作，哪些有了，哪些还没有
-- [COLLABORATION.md](COLLABORATION.md)：怎么一起做一个工程
-- [ARCHITECTURE.md](ARCHITECTURE.md)：程序的结构
-- [EXTENSIONS.md](EXTENSIONS.md)：让 agent 写扩展的设计，还没有做
-- [docs/DRIVE.md](docs/DRIVE.md)：用脚本操作 Moss，用来测试
+| What changes | Who can change it |
+| --- | --- |
+| Moving, splitting or trimming regions | Either person |
+| Fades on audio regions | Either person |
+| Track volume, pan and mute | Either person |
+| MIDI notes, quantization and transposition | The instrument owner, or whoever takes over |
+| Plug-in settings or replacement | The owner of that slot |
+| Bypassing or removing an effect | Either person |
+| Solo and record enable | Each person independently |
 
-## 开发
+If you have the same plug-in, you can **take over** the instrument. Right-click the track and choose **Take Over**, or use the button in the Piano Roll. From then on your Mac makes the sound and you can edit the notes. Moss tells the previous owner, History records it, and `⌘Z` gives it back.
+
+## Status and roadmap
+
+| Stage | Scope |
+| --- | --- |
+| Working today | MIDI and microphone recording, VST3, arranging, mixing, WAV bounce and sharing between two local copies |
+| Current limits | One tempo per song, one audio track recorded at a time, no software input monitoring |
+| Next | Sharing across Macs and rendering effects added by a second person |
+| Planned | Volume and pan automation, sends and built-in effects on the main output |
+| Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
+| Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
+
+## Under the hood
+
+Moss is written in Rust with GPUI. Each VST3 instance runs in its own process so a crashed plug-in can be restarted without closing the song. Audio passes through shared memory. The audio thread stops waiting when a plug-in misses its deadline.
+
+| Crate | Role |
+| --- | --- |
+| `moss` (in `crates/app`) | GPUI windows, editors and key commands |
+| `moss-session` | Connects an open project to playback, recording and sharing |
+| `moss-model` | Project data, merging edits, undo and disk format |
+| `moss-engine` | Audio processing, transport, mixing and recording |
+| `moss-host` | VST3 scanning, processes, editors and saved settings |
+| `moss-media` | Audio files, waveform data and storage by content hash |
+| `moss-midi` | CoreMIDI keyboard and controller input |
+| `moss-stretch` | Time stretching without changing pitch |
+| `moss-sync` | Project edits, file transfers, presence and shared playback over TCP |
+
+Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md) and [architecture](ARCHITECTURE.md) in Chinese.
+
+## Development
+
+If you installed rustup with Homebrew, run `export PATH="$(brew --prefix rustup)/bin:$PATH"` first. Enable `moss/drive` to include the script driver tests. Run the host tests separately.
 
 ```sh
-export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 cargo test --workspace --exclude moss-host --features moss/drive
+MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host
 ```
 
-`crates/host/tests/plugin_process.rs` 会打开插件窗口，单独运行：`MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host`。
+Quit Moss before you run the tests. The MIDI tests create virtual keyboards, and a running Moss would hear them.
+
+The [plug-in process test](crates/host/tests/plugin_process.rs) opens an editor for a test plug-in. It also sets `MOSS_TEST_HIDDEN_EDITOR=1` itself to keep the window off screen.
+
+For scripted UI checks, see the [driver guide](docs/DRIVE.md). The script runs Moss hidden and muted by default.
+
+## Credits
+
+Moss uses GPUI for the interface, CPAL for audio I/O, rtrb for ring buffers, the vst3 crate for plug-in bindings and Signalsmith Stretch for time stretching.
+
+Logic Pro is a trademark of Apple Inc. Moss is not affiliated with Apple.

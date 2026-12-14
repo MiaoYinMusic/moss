@@ -1,0 +1,165 @@
+<p align="center">
+  <img src="docs/images/logo.png" width="112" alt="Moss 标志">
+</p>
+<h1 align="center">Moss</h1>
+<p align="center">Moss 是 Mac 上的数字音频工作站（DAW），即使只有一个人装了插件，两个人也能同时做同一首歌。</p>
+<p align="center">
+  <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="仅支持搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac">
+  <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
+  <img src="https://img.shields.io/badge/VST3-Instruments%20%26%20effects-584d86" alt="VST3 乐器和效果器">
+  <img src="https://img.shields.io/badge/Sharing-One%20Mac%20only-356658" alt="目前只能在同一台 Mac 上共享工程">
+</p>
+<p align="center">
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#主要功能">主要功能</a> ·
+  <a href="#两个人怎么合作">两个人怎么合作</a> ·
+  <a href="#现状和计划">现状和计划</a> ·
+  <a href="#程序结构">程序结构</a> ·
+  <a href="#开发">开发</a> ·
+  <a href="README.md">English</a>
+</p>
+
+![Moss 主窗口里的歌曲，轨道区的 MIDI 片段和音频片段沿标尺排列](docs/images/moss.png)
+
+## 为什么用 Moss？
+
+你用合成器写了一段和弦，搭档没装这个插件。你把和弦并轨成音频发过去，搭档刚剪好主歌，你又改了一个和弦。换上新文件，之前剪过的地方还得重新对齐。
+
+在 Moss 的共享工程里，**你的 Mac 负责把合成器的声音做成音频，两个人都能剪**。搭档可以把片段拆分，挪一半到副歌。你再改和弦，声音会跟着更新，搭档剪好的地方都还在。
+
+## 快速开始
+
+Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac**，并装好 Xcode 命令行工具和 rustup。仓库里的[配置文件](rust-toolchain.toml)指定了 Rust 版本。
+
+在仓库根目录运行下面的命令，就能生成并打开 `target/Moss.app`。
+
+```sh
+scripts/bundle.sh --open
+```
+
+- 首次启动时，Moss 会扫描已安装的 VST3 插件。**有些插件会弹出授权窗口。** Moss 会记住扫描结果，以后只检查新增或有变化的插件。扫描失败时，在 **Settings → Plug-ins** 里选中插件，点 **Scan Again** 重试。
+- **用麦克风录音时，请打开打包好的 Moss.app。** 这样 macOS 才会询问是否允许 Moss 使用麦克风。每次重新打包后，系统可能会再问一次。如果之前拒绝了，可以在「系统设置 → 隐私与安全性 → 麦克风」里打开权限。
+
+### 录一段试试
+
+在启动窗口选 **New Project**，填好工程名，点 **Create**。
+
+- **录键盘**时，按 `⌥⌘S` 新建软件乐器轨道。如果看不到检查器，按 `I` 打开。点通道条上的 **Instrument**，选一个 VST3 乐器。可以用 MIDI 键盘弹，也可以按 `⌘K` 用电脑键盘弹。
+- **录人声**时，按 `⌥⌘A` 新建音频轨道。在 **Settings → Audio** 里选好输入，关掉设置窗口，按 `⌃R` 为所选轨道启用录音。想边唱边听自己的声音，可以用声卡的直接监听。
+
+按 `R` 开始录音，按空格停止并保留这次录音。Moss 每改一步就存一次。按 `⌘S` 可以在历史里做个标记。
+
+### 在一台 Mac 上开两个 Moss
+
+目前只在同一台 Mac 上用两个 Moss 试过协作。邀请也只能在这台 Mac 上用。
+
+1. 在工程窗口右上角点 **Share**，在对话框里再点一次 **Share**。等邀请出现后点 **Copy**。
+2. 保持工程打开，在仓库根目录运行下面的命令。第二个 Moss 有自己的一套设置。
+
+   ```sh
+   scripts/second-moss.sh
+   ```
+
+3. 在第二个启动窗口点 **Join with Invite**，粘贴邀请，点 **Continue**。给本地副本起个名字，点 **Join**。
+4. 在第二个窗口里挪一个片段，看看第一个窗口里它是不是也跟着动了。想一起听，点右上角的 **Play together**。之后谁按空格，两边就一起播放。
+
+第二个 Moss 里的用户名默认是 **Second**，可以在 **Settings → General** 里改。
+
+## 主要功能
+
+### 一起编曲
+
+你改主歌的时候，搭档可以同时录副歌。两个人可以各听各的，也可以打开 **Play together**，让播放头和循环范围保持同步。按 `⌘Z` 只会撤销自己的操作。如果撤销会覆盖搭档后来的修改，Moss 就保留原样。
+
+![同一台 Mac 上的两个 Moss 窗口，显示同一个工程的编排](docs/images/together.png)
+
+### 写音符，编排歌曲
+
+Moss 的窗口布局和快捷键沿用 Logic Pro 的习惯。双击 MIDI 片段打开钢琴卷帘。拖动音符可以改音高和位置，拖动下方的力度杆可以改力度。选中音符后按 `Q` 量化。回到轨道区，按 `⌘T` 在播放头处拆分片段。
+
+![钢琴卷帘里的 MIDI 音符和下方对应的力度杆](docs/images/piano-roll.png)
+
+### 混音和并轨
+
+按 `⇧⌘I` 导入音频，修剪片段，加上渐强和渐弱。打开 **Follow Tempo**，改工程速度时音频也会跟着变。按 `X` 打开混音器，在 **Audio FX** 槽里加效果器，调音量和声像。按 `⌘B` 把循环范围或整首歌并轨成 WAV 文件。
+
+![混音器通道条上的插件槽、声像旋钮和音量推子](docs/images/mixer.png)
+
+## 两个人怎么合作
+
+下图画的是两台 Mac 之间的协作设计。现在可以在一台 Mac 上分别试这两个角色。
+
+```mermaid
+flowchart LR
+    A["我的 Mac 上的 MIDI 音符"] --> B["我的 VST3 乐器"]
+    B -->|生成| C["音频文件"]
+    C -->|同步| D["搭档的 Mac 上可编辑的音频"]
+```
+
+Moss 把编排和声音分开同步。拆分片段不会拆开音符。你改了音符或音色，Moss 就在后台生成一份新音频。你自己紧接在乐器后面的效果器也会算进去。搭档再加的效果器，目前只有装了它们的电脑才能听到。
+
+MIDI 片段默认用最新的声音。如果只想让某个片段保留以前的声音，选中它，在检查器的 **Version** 里选一个旧版本。想重新生成音频，可以选 **Track → Render Track for Others**。
+
+谁加的插件，那个插件槽就归谁。音符两个人都看得见。
+
+| 要改什么 | 谁能改 |
+| --- | --- |
+| 移动、拆分、修剪片段 | 两个人都能改 |
+| 调整音频片段的渐强和渐弱 | 两个人都能改 |
+| 轨道的音量、声像和静音 | 两个人都能改 |
+| MIDI 音符、量化和移调 | 乐器的拥有者，或者接手的人 |
+| 调整插件设置或更换插件 | 这个插件槽的拥有者 |
+| 旁通或移除效果器 | 两个人都能改 |
+| 独奏和录音启用 | 各自设置，互不影响 |
+
+如果你也装了同一个插件，就可以**接手**这件乐器。右键点轨道，选 **Take Over**，或者点钢琴卷帘里的同名按钮。之后由你的 Mac 生成声音，音符也由你来改。Moss 会通知原来的拥有者，历史里也有记录，按 `⌘Z` 就能还回去。
+
+## 现状和计划
+
+| 进度 | 功能 |
+| --- | --- |
+| 现在能用 | MIDI 和麦克风录音、VST3、编排、混音、并轨成 WAV、同一台 Mac 上的两个 Moss 共享工程 |
+| 目前的限制 | 整首歌只有一个速度，一次只能录一条音频轨道，还没有软件输入监听 |
+| 接下来 | 两台 Mac 共享工程、把搭档加的效果也做成音频 |
+| 后续计划 | 音量和声像自动化、发送、总输出上的自带效果器 |
+| 只有设计 | [让智能体通过 MCP 编写扩展](EXTENSIONS.md)，还没有实现。 |
+| 不打算做 | 隔着网络实时合奏、杜比全景声、音色库、分轨拆分 |
+
+## 程序结构
+
+Moss 用 Rust 编写，界面用 GPUI。每个 VST3 插件实例都在独立的进程里运行。插件崩溃时可以单独重启，工程不用关。音频通过共享内存传递，到了期限，音频线程就不再等插件。
+
+| Crate | 职责 |
+| --- | --- |
+| `moss`（位于 `crates/app`） | GPUI 窗口、编辑器和快捷键 |
+| `moss-session` | 把打开的工程和播放、录音、协作连起来 |
+| `moss-model` | 工程数据、合并修改、撤销和存盘格式 |
+| `moss-engine` | 音频处理、走带、混音和录音 |
+| `moss-host` | VST3 扫描、插件进程、编辑器窗口和设置的保存 |
+| `moss-media` | 读写音频文件、生成波形数据、按内容哈希存储文件 |
+| `moss-midi` | 通过 CoreMIDI 接收键盘和控制器输入 |
+| `moss-stretch` | 变速不变调 |
+| `moss-sync` | 通过 TCP 同步工程修改、文件、在线状态和播放进度 |
+
+详见 [Logic Pro 快捷键对照和差异](LOGIC.md)、[协作设计](COLLABORATION.md)和[程序架构](ARCHITECTURE.md)。
+
+## 开发
+
+如果用 Homebrew 装了 rustup，先运行 `export PATH="$(brew --prefix rustup)/bin:$PATH"`。运行工作区测试时加上 `moss/drive`，就能一起测试脚本驱动功能。插件宿主的测试单独跑。
+
+```sh
+cargo test --workspace --exclude moss-host --features moss/drive
+MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host
+```
+
+运行测试前先退出 Moss。MIDI 测试会创建虚拟键盘，开着的 Moss 会收到它们发出的音符。
+
+[插件进程测试](crates/host/tests/plugin_process.rs)会打开测试插件的编辑器。测试本身也会设置 `MOSS_TEST_HIDDEN_EDITOR=1`，让窗口保持隐藏。
+
+要用脚本操作界面，见[脚本测试指南](docs/DRIVE.md)。脚本默认隐藏窗口并静音。
+
+## 致谢
+
+感谢 GPUI、CPAL、rtrb、vst3 和 Signalsmith Stretch。Moss 分别用它们来绘制界面、处理音频输入和输出、在线程间传递数据、调用插件和实现变速不变调。
+
+Logic Pro 是 Apple Inc. 的商标。Moss 与 Apple 没有关联。
