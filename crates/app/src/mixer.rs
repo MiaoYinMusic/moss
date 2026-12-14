@@ -2,9 +2,9 @@
 
 use std::{collections::HashMap, rc::Rc};
 
-use gpui::{App, Context, Entity, EventEmitter, Window, div, prelude::*};
+use gpui::{App, Context, Entity, EventEmitter, ScrollHandle, Window, div, prelude::*};
 
-use crate::channel_strip::{ChannelStrip, Positions, StripData, StripEvent, min_height};
+use crate::channel_strip::{ChannelStrip, Positions, RackRows, StripData, StripEvent, min_height};
 use crate::plugin_menu::PluginCatalog;
 use crate::theme;
 
@@ -16,7 +16,7 @@ pub struct Mixer {
     order: Vec<u128>,
     strips: HashMap<u128, Entity<ChannelStrip>>,
     catalog: Rc<PluginCatalog>,
-    rows: usize,
+    rack_scroll: ScrollHandle,
 }
 
 impl EventEmitter<StripEvent> for Mixer {}
@@ -24,18 +24,21 @@ impl EventEmitter<StripEvent> for Mixer {}
 impl Mixer {
     /// Preserve gestures, editors and meter history when tracks move.
     pub fn set_data(&mut self, strips: Vec<StripData>, cx: &mut Context<Self>) {
-        self.rows = strips.iter().map(StripData::rows).max().unwrap_or_default();
+        let rows = strips
+            .iter()
+            .map(StripData::rows)
+            .fold(RackRows::default(), RackRows::include);
         let mut old = std::mem::take(&mut self.strips);
         self.order.clear();
         for data in strips {
             let track = data.track;
             let strip = if let Some(strip) = old.remove(&track) {
-                strip.update(cx, |strip, cx| strip.update(self.rows, data, cx));
+                strip.update(cx, |strip, cx| strip.update(rows, data, cx));
                 strip
             } else {
                 let strip = cx.new(|cx| ChannelStrip::new(data, cx));
                 strip.update(cx, |strip, cx| {
-                    strip.align(self.rows, cx);
+                    strip.align(rows, &self.rack_scroll, cx);
                     strip.set_catalog(self.catalog.clone(), cx);
                 });
                 cx.subscribe(&strip, |_, _, event, cx| cx.emit(event.clone()))
@@ -72,7 +75,7 @@ impl Mixer {
     }
 
     pub fn minimum_height(&self) -> f32 {
-        min_height(self.rows)
+        min_height()
     }
 }
 
@@ -115,7 +118,9 @@ pub(crate) mod examples {
                     vendor: ["North", "Lake", "Forest"][i % 3].into(),
                     category: ["Synth", "Keys", "EQ", "Modulation"][i % 4].into(),
                     instrument: i % 4 < 2,
+                    built_in: None,
                 })
+                .chain(PluginCatalog::default().choices)
                 .collect(),
             recent: vec!["2".into(), "0".into(), "7".into(), "9".into()],
             scanning: Some((400, 512)),
@@ -146,6 +151,7 @@ pub(crate) mod examples {
     pub fn strip(i: usize) -> StripData {
         let kind = match i {
             0 | 2 | 5 => StripKind::Instrument,
+            6 => StripKind::Bus,
             7 => StripKind::Output,
             _ => StripKind::Audio,
         };
@@ -364,6 +370,74 @@ mod tests {
     use super::*;
     use examples::strip;
     use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
+
+    #[gpui::test]
+    fn inspector_opens_the_menu_for_the_strip_under_the_pointer(cx: &mut TestAppContext) {
+        use crate::{channel_strip::WIDTH, inspector::Inspector};
+        let (inspector, cx) = cx.add_window_view(|_, cx| {
+            let mut inspector = Inspector::new(cx);
+            let mut selected = strip(1);
+            selected.output = Some("Room".into());
+            inspector.set_data(vec![], Some(selected), strip(6), None, cx);
+            inspector
+        });
+        cx.simulate_resize(size(px(WIDTH * 2.), px(600.)));
+        let mut events = cx.events::<StripEvent, _>(&inspector);
+        let output = cx.debug_bounds("output-slot").unwrap();
+        for (track, x) in [(1, 0.), (6, WIDTH)] {
+            let offset = point(px(x) - output.left() + px(7.), px(0.));
+            cx.simulate_click(output.center() + offset, Modifiers::default());
+            assert_eq!(
+                events.try_recv().unwrap(),
+                StripEvent::OpenOutputs {
+                    track,
+                    at: output.bottom_left() + offset
+                }
+            );
+        }
+        inspector.update(cx, |i, cx| {
+            i.set_data(vec![], Some(strip(7)), strip(7), None, cx)
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("strip-name").unwrap().center().x > px(WIDTH));
+    }
+
+    #[gpui::test]
+    fn unequal_racks_align_and_scroll_together_above_the_faders(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut mixer = Mixer::default();
+            let mut keys = strip(0);
+            let voice = strip(1);
+            let mut send = voice.sends[0].clone();
+            send.id = 33;
+            keys.sends.push(send);
+            mixer.set_data(vec![keys, voice, strip(7)], cx);
+            mixer
+        });
+        cx.simulate_resize(size(px(336.), px(385.)));
+        let keys = cx.debug_bounds("send-33").unwrap();
+        let voice = cx.debug_bounds("send-101").unwrap();
+        assert_eq!(keys.top(), voice.top());
+        assert!(keys.top() > cx.debug_bounds("slot-3").unwrap().bottom());
+        let pan = cx.debug_bounds("pan").unwrap();
+        let name = cx.debug_bounds("strip-name").unwrap();
+        assert!(name.bottom() <= px(385.));
+        let position = cx.debug_bounds("slot-3").unwrap().center();
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
+            ..Default::default()
+        });
+        let after = cx.debug_bounds("send-33").unwrap();
+        assert!(after.top() < keys.top());
+        assert_eq!(after.top(), cx.debug_bounds("send-101").unwrap().top());
+        assert!(
+            cx.debug_bounds("send-102").unwrap().bottom()
+                <= cx.debug_bounds("rack").unwrap().bottom()
+        );
+        assert_eq!(pan, cx.debug_bounds("pan").unwrap());
+        assert_eq!(name, cx.debug_bounds("strip-name").unwrap());
+    }
 
     #[gpui::test]
     fn scroll_and_move_an_effect_between_tracks(cx: &mut TestAppContext) {

@@ -312,6 +312,20 @@ impl Mixing {
                 track,
                 ref choice,
                 position,
+            } if let Some(effect) = choice.built_in => {
+                session
+                    .insert_effect(track_id(track), effect, Some(position))
+                    .map_err(sentence)?;
+            }
+            ReplacePlugin { slot, ref choice } if let Some(effect) = choice.built_in => {
+                session
+                    .replace_with_effect(slot_id(slot), effect)
+                    .map_err(sentence)?;
+            }
+            AddPlugin {
+                track,
+                ref choice,
+                position,
             } => {
                 library::choose(choice, cx, |plugin| {
                     let slot = session.insert_plugin(track_id(track), plugin, Some(position))?;
