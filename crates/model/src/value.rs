@@ -32,6 +32,8 @@ impl Field {
     pub const PAN: Self = Self(22);
     /// Of tracks and of clips.
     pub const MUTED: Self = Self(23);
+    /// The Flex mode of an audio track. Not set: Flex is off.
+    pub const FLEX: Self = Self(24);
 
     // Slots. Each parameter of an extension will be an object of its own, so
     // that two people can turn two knobs at the same time.
@@ -138,6 +140,12 @@ pub enum Birth {
     },
     Version(Box<VersionBirth>),
     Person,
+    /// Of a recording. [`Field::START`] moves it.
+    FlexMarker {
+        source: SourceId,
+        frame: i64,
+        heard_at: i64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

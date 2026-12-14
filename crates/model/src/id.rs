@@ -117,6 +117,10 @@ entity_id!(
     ControlId
 );
 entity_id!(
+    /// Stable identity of a flex marker.
+    FlexId
+);
+entity_id!(
     /// Stable identity of a rendered version.
     VersionId
 );

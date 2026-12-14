@@ -5,7 +5,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::{
-    Clip, ClipId, ControlKind, FileHash, Project, SAMPLE_RATE, SourceId, Ticks, TrackId, TrackKind,
+    Clip, ClipId, ControlKind, FileHash, FlexMap, FlexMode, Project, SAMPLE_RATE, SourceId, Ticks,
+    TrackId, TrackKind,
 };
 
 /// A note in time of the project.
@@ -36,7 +37,7 @@ pub struct Performance {
 }
 
 /// A stretch of a file on an audio track. Those of one track never overlap.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AudioSpan {
     /// The clip, or the first one if several split ones play on without a seam.
     pub clip: ClipId,
@@ -44,7 +45,8 @@ pub struct AudioSpan {
     /// On the timeline.
     pub start: Ticks,
     pub end: Ticks,
-    /// In the file, counted at [`SAMPLE_RATE`].
+    /// In the file, counted at [`SAMPLE_RATE`]. With `flex`: in what it makes of
+    /// the file, which is as long.
     pub first_frame: u64,
     pub frames: u64,
     pub gain_db: f64,
@@ -54,6 +56,9 @@ pub struct AudioSpan {
     /// How much faster than recorded it must be played so that it fits the
     /// tempo, without a change of pitch. 1 for clips that do not follow it.
     pub speed: f64,
+    /// How its flex markers bend it, before it is played faster. `None` if they
+    /// do not.
+    pub flex: Option<(FlexMode, FlexMap)>,
 }
 
 /// More repeats than anybody hears, so that a tiny loop cannot fill the memory.
@@ -215,13 +220,7 @@ impl Project {
                 upcoming.next_if(|(_, ((from, _), _))| active.is_empty() || *from <= now)
             {
                 now = now.max(*from);
-                active.push((
-                    clip.start,
-                    clip.layer,
-                    clip.source_start,
-                    clip.id,
-                    Reverse(index),
-                ));
+                active.push((clip.height(), Reverse(index)));
             }
             let Some((.., Reverse(top))) = active.peek() else {
                 return spans;
@@ -255,12 +254,23 @@ impl Project {
         let recording = self.recording(clip.source)?;
         let per_tick = recording.bpm.samples_per_tick(SAMPLE_RATE);
         let frame = |tick: Ticks| {
-            let source_tick = clip.source_start as f64 + (tick - pass.0) as f64 / clip.ratio;
+            // A whole pass has a known right edge. Converting its rounded
+            // timeline length back to the file can miss that edge by frames.
+            let source_tick = if tick == pass.0 + clip.length {
+                clip.source_end as f64
+            } else {
+                clip.source_start as f64 + (tick - pass.0) as f64 / clip.ratio
+            };
             let frame = recording.beat_zero as f64 + source_tick * per_tick;
             (frame.round().max(0.0) as u64).min(recording.frames)
         };
         let first_frame = frame(start);
         let fade = |is_edge, ms| if is_edge { ms } else { 0.0 };
+        let speed = match clip.follow_tempo {
+            true => self.bpm().get() / recording.bpm.get(),
+            false => 1.0,
+        };
+        let track = self.track(clip.track)?;
         Some(AudioSpan {
             clip: clip.id,
             file: recording.file,
@@ -271,10 +281,8 @@ impl Project {
             gain_db: clip.gain_db,
             fade_in_ms: fade(start == pass.0, clip.fade_in_ms),
             fade_out_ms: fade(end == pass.0 + clip.length, clip.fade_out_ms),
-            speed: match clip.follow_tempo {
-                true => self.bpm().get() / recording.bpm.get(),
-                false => 1.0,
-            },
+            speed,
+            flex: track.bend(&self.flex(clip.source), speed),
         })
     }
 }
@@ -285,8 +293,11 @@ impl AudioSpan {
         let end = self.first_frame + self.frames;
         self.file == next.file
             && self.end == next.start
-            && end.abs_diff(next.first_frame) <= 1
+            // The rounding allowance must not swallow a one-frame repeat.
+            && (end == next.first_frame
+                || (next.first_frame > self.first_frame && end.abs_diff(next.first_frame) == 1))
             && (self.gain_db, self.speed) == (next.gain_db, next.speed)
+            && self.flex == next.flex
             && (self.fade_out_ms, next.fade_in_ms) == (0.0, 0.0)
     }
 

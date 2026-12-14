@@ -427,6 +427,13 @@ impl Editor {
                     let controls = self.project.controls(SourceId(object));
                     (controls.iter()).try_for_each(|control| check_all(control.id.0))?;
                 }
+                Some(Birth::Recording(_)) => {
+                    let events = self.project.events.get(&SourceId(object));
+                    let markers = events.iter().flat_map(|events| &events.flex);
+                    markers
+                        .into_iter()
+                        .try_for_each(|marker| check_all(marker.id.0))?;
+                }
                 Some(Birth::Track(_)) => {
                     let slots = self.project.slots(TrackId(object));
                     slots.iter().try_for_each(|slot| check_all(slot.id.0))?;
@@ -516,6 +523,7 @@ impl Editor {
                 return "the notes".to_owned();
             }
             Some(Birth::Recording(_)) => return "the recording".to_owned(),
+            Some(Birth::FlexMarker { .. }) => return "the flex markers".to_owned(),
             Some(Birth::Version(_)) => "the version",
             Some(Birth::Person) => "the name",
             None => "it",

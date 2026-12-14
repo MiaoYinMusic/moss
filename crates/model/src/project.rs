@@ -4,9 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::flex::FlexMarker;
 use crate::{
-    Bars, Bpm, ChangeId, ClipId, ControlId, ControlKind, Device, FileHash, Loop, NoteId, PersonId,
-    Placement, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, VersionId,
+    Bars, Bpm, ChangeId, ClipId, ControlId, ControlKind, Device, FileHash, FlexMap, FlexMode, Loop,
+    NoteId, PersonId, Placement, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind,
+    VersionId,
 };
 
 /// The loudest setting of a track, as in Logic Pro.
@@ -33,6 +35,10 @@ pub struct Track {
     /// -1 is left, 1 is right.
     pub pan: f64,
     pub muted: bool,
+    /// Whether flex markers are heard, and how. Only of audio tracks.
+    pub flex: Option<FlexMode>,
+    /// How they were heard before that was switched off.
+    pub flex_before: Option<FlexMode>,
 }
 
 /// A plug-in on a track.
@@ -115,11 +121,14 @@ pub struct Control {
     pub amount: f32,
 }
 
-/// What a MIDI source contains, sorted by time.
+/// What a source contains, sorted by time.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Events {
     pub notes: Arc<Vec<Note>>,
     pub controls: Arc<Vec<Control>>,
+    /// Of a recording, sorted by frame and id. [`Project::flex`] has those that
+    /// make sense together.
+    pub flex: Vec<FlexMarker>,
 }
 
 /// A region, as Logic Pro calls it: a window on a source, put on a track.
@@ -160,6 +169,12 @@ pub struct Clip {
 }
 
 impl Clip {
+    /// Of audio regions that overlap, the highest is the one that is heard: the one
+    /// that starts last, as in Logic Pro.
+    pub fn height(&self) -> impl Ord + use<> {
+        (self.start, self.layer, self.source_start, self.id)
+    }
+
     pub fn end(&self) -> Ticks {
         self.start + self.length
     }
@@ -253,6 +268,8 @@ pub struct Project {
     pub(crate) sources: BTreeMap<SourceId, Source>,
     /// Also of sources that have not arrived yet.
     pub(crate) events: BTreeMap<SourceId, Events>,
+    /// Only of recordings that have markers.
+    pub(crate) flexes: BTreeMap<SourceId, FlexMap>,
     pub(crate) clips: BTreeMap<ClipId, Clip>,
     /// Clips whose track is deleted, or whose track or source has not arrived.
     pub(crate) hidden: BTreeSet<ClipId>,
