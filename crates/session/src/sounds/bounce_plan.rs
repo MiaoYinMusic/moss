@@ -112,7 +112,8 @@ impl Snapshot {
     pub fn same_slots(&self, now: &Project, track: TrackId) -> bool {
         let old = self.project.slots(track);
         let current = now.slots(track);
-        old.len() == current.len()
+        self.project.midi_slots(track) == now.midi_slots(track)
+            && old.len() == current.len()
             && old.iter().zip(current).all(|(slot, other)| {
                 let Some(&state) = self.settings.get(&slot.id) else {
                     return slot == other && self.project.zones(slot.id).eq(now.zones(slot.id));

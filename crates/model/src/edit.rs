@@ -7,6 +7,7 @@ mod arrange;
 mod automation;
 mod clips;
 mod flex;
+mod midifx;
 mod notes;
 mod routing;
 mod slots;
@@ -17,7 +18,7 @@ mod tracks;
 
 pub use automation::AutomationPass;
 pub use clips::{ClipTarget, NewRecording};
-pub use notes::{NewControl, NewNote, passed_controls};
+pub use notes::{NewControl, NewNote, QuantizeOptions, passed_controls};
 pub use routing::MAX_SENDS;
 pub use song::NewVersion;
 pub use takes::{NewTake, NewTakes, Stroke};
@@ -45,7 +46,12 @@ impl Editor {
 
     /// Who alone may change the settings of this plug-in, if that is not me.
     pub fn slot_locked_by(&self, slot: SlotId) -> Option<PersonId> {
-        let owner = self.project().slot(slot)?.owner;
+        let found = self.project().slot(slot)?;
+        let owner = if found.device.midi_effect().is_some() {
+            self.project.instrument(found.track)?.owner
+        } else {
+            found.owner
+        };
         owner.filter(|owner| *owner != self.me())
     }
 
@@ -87,6 +93,9 @@ impl Editor {
 
     /// Fails if the settings of the plug-in are somebody else's.
     fn check_slot(&self, slot: &Slot) -> Result<(), EditError> {
+        if slot.device.midi_effect().is_some() {
+            return self.check_midi_track(slot.track);
+        }
         match self.is_foreign(slot) {
             true => Err(self.locked(
                 slot,
@@ -100,7 +109,7 @@ impl Editor {
     /// Everybody may switch off or remove an effect, because that needs no
     /// computer that has the plug-in.
     fn check_slot_removal(&self, slot: &Slot) -> Result<(), EditError> {
-        match slot.device.is_instrument() {
+        match slot.device.is_instrument() || slot.device.midi_effect().is_some() {
             true => self.check_slot(slot),
             false => Ok(()),
         }

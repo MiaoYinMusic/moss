@@ -67,6 +67,7 @@ fn choice(info: &PluginInfo) -> PluginChoice {
         instrument: info.is_instrument(),
         built_in: None,
         native: None,
+        midi: None,
     }
 }
 
@@ -128,7 +129,10 @@ mod tests {
             let library = Library::new(Rc::default(), cx);
             let mut mixing = Mixing::new(&library, cx);
             let catalog = library.catalog.read(cx).clone();
-            assert_eq!(catalog.choices.len(), Effect::ALL.len() + 3);
+            assert_eq!(
+                catalog.choices.len(),
+                Effect::ALL.len() + 3 + moss_model::MidiEffect::ALL.len()
+            );
             for (choice, &effect) in catalog.choices.iter().zip(Effect::ALL) {
                 assert_eq!(choice.built_in, Some(effect));
                 assert_eq!(choice.key, format!("moss:{}", effect.number()));

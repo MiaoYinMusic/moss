@@ -17,6 +17,7 @@ pub struct Mixer {
     strips: HashMap<u128, Entity<ChannelStrip>>,
     catalog: Rc<PluginCatalog>,
     rack_scroll: ScrollHandle,
+    pub(crate) preferred_height: f32,
 }
 
 impl EventEmitter<StripEvent> for Mixer {}
@@ -28,6 +29,7 @@ impl Mixer {
             .iter()
             .map(StripData::rows)
             .fold(RackRows::default(), RackRows::include);
+        self.preferred_height = rows.preferred_height();
         let mut old = std::mem::take(&mut self.strips);
         self.order.clear();
         for data in strips {
@@ -120,6 +122,7 @@ pub(crate) mod examples {
                     instrument: i % 4 < 2,
                     built_in: None,
                     native: None,
+                    midi: None,
                 })
                 .chain(PluginCatalog::default().choices)
                 .collect(),
@@ -164,6 +167,7 @@ pub(crate) mod examples {
         let mut slots = vec![];
         let mut add = |name: &str, instrument, state, locked: Option<&str>| {
             slots.push(SlotData {
+                midi: false,
                 id: (i * 10 + slots.len() + 1) as u128,
                 name: name.into(),
                 instrument,

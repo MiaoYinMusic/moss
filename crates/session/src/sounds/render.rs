@@ -221,11 +221,13 @@ impl Renders {
     fn jobs_to_do(&self, core: &Core) -> Vec<Work> {
         let (project, me) = (core.editor.project(), core.editor.me());
         let is_installed = |device: &Device| match device {
+            Device::MidiFx(_) => true,
             Device::Vst3(plugin) => core.plugins.is_installed(plugin),
             Device::BuiltIn(effect) => effect_of(effect).is_some(),
             Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
         };
         let has_same_version = |device: &Device| match device {
+            Device::MidiFx(_) => true,
             Device::Vst3(plugin) => core.plugins.has_same_version(plugin),
             Device::BuiltIn(effect) => effect_of(effect).is_some(),
             Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
@@ -734,6 +736,17 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
     }
     controls.append(&mut performance.controls);
     performance.controls = controls;
+    if let Some(notes) = &job.midi_notes {
+        performance.notes.clone_from(notes);
+        if project
+            .midi_chain(job.sound_from)
+            .is_some_and(|c| c.has_arp())
+        {
+            performance
+                .controls
+                .retain(|c| c.kind != moss_model::ControlKind::Controller(64));
+        }
+    }
     let mut bars = Bars::default();
     bars.set(0, Some(signature));
     Some(Plan {

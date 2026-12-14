@@ -58,6 +58,14 @@ Editor ── 一个手势 ──► Change ──► Document ──► Project
 - 没有第三方效果时，各自播放，不做音符版本。后接有主人的效果时，`PassageSound::Live` 把音符、位置、分区和乐器设置算进第一段的配方。这段由效果器的主人印。别人在文件到达前仍能弹奏和听见乐器。
 - 拖入片段和切片复用离线并轨队列。文件入库以后再一次写入分区、轨道、MIDI 片段和原片段的静音。切点与音符共用工程速度表，最多从 36 到 127 共 92 个键。
 
+## MIDI 效果
+
+- `Device::MidiFx(MidiEffect)` 追加在已有设备之后。`Project::midi_slots` 单独排序，原来音频机架的第一个插槽仍是乐器。参数从 3000 开始，复用 `Automated::Knob`。没有主人，编辑权跟音符走。
+- `moss-model` 的 `MidiChain::score` 合并片段音符、延音踏板和片段结束点。`MidiPlayer` 按歌曲 tick 处理输入、延迟事件和琶音步进。小节来自 `Bars`，引擎用速度表把 tick 换成帧。随机只读种子、tick 和键号。离线的 `MidiScore::notes` 也跑这个播放器。
+- `session::plan` 缓存乐谱和稀疏的键盘、踏板、待发事件快照。引擎在音频线程外预留播放器。跳转和循环先恢复快照，追到目标位置，把该处刚好结束的音释放后再发仍在响的音。现场输入和片段在每一步前合并，停播时用当前速度继续计时。录音仍取原始输入。事件堆满时释放全部键，防止丢掉松键。
+- 乐器渲染和印效果的配方包含位置、拍号、插槽顺序、旋钮和自动化。即使速度恒定也逐圈查版本。`Editor::apply_midi_effects` 为别名分离音符，写回所选片段并旁通轨道上的效果，合为一次撤销。
+- 操作都用明确的轨道、插槽或片段编号。`Session` 和 `Editor` 提供 `insert_midi_effect`、`turn_knobs`、`set_midi_chord` 和 `apply_midi_effects`。移动、旁通、移除沿用插槽操作。预设从零编号，调用 `Session::load_preset` 或 `Editor::load_midi_preset`。`Editor::quantize_notes_with` 的摇摆和强度用比例，范围用内部 tick，界面上的一个 tick 相当于 16 个内部 tick。
+
 ## 录音
 
 `session::recording` 用一组 `Takes` 记一次录音。每条启用的音频轨道各有一个 `AudioTake` 和一个写文件的线程。键盘送到手动启用的乐器轨道，没有时跟着选择走。音符和控制器记在一个 `NoteTake` 里，插件旋钮的动作记在 `RecordedRides` 里。两种输入都按演奏时听到的位置对齐，预备拍、延迟补偿和循环都用同一条时间线。循环时音频每圈留一个分段，音符合在一起。

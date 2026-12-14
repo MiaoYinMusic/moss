@@ -291,10 +291,7 @@ impl Project {
                     });
                     continue;
                 }
-                let at = self
-                    .tempo
-                    .constant()
-                    .is_none()
+                let at = (self.tempo.constant().is_none() || self.has_midi_fx(clip.sound_from))
                     .then_some((start, clip.source_start));
                 let key = (clip.source, clip.sound_from, clip.pinned, at);
                 let found = versions
@@ -388,7 +385,16 @@ impl Project {
         clip.length = passage.end - passage.start;
         clip.repeats_until = passage.end;
         clip.looped = crate::Loop::Off;
-        Some(self.performance_alone(&[&clip]))
+        let mut music = self.performance_alone(&[&clip]);
+        if let Some(notes) = self.midi_part(&clip, passage.start) {
+            music.notes = notes;
+            if self.midi_chain(passage.track).is_some_and(|c| c.has_arp()) {
+                music
+                    .controls
+                    .retain(|c| c.kind != crate::ControlKind::Controller(64));
+            }
+        }
+        Some(music)
     }
 
     fn hashed_pieces(&self, passage: &Passage) -> Option<Vec<Piece>> {
@@ -397,6 +403,9 @@ impl Project {
                 let music = self.live_performance(passage)?;
                 let mut hash = Sha256::new();
                 hash.update(b"moss live notes 1");
+                if let Some(midi) = self.midi_hash(passage.track, passage.start, passage.end) {
+                    hash.update(midi);
+                }
                 for n in music.notes {
                     hash.update((n.start - passage.start).to_le_bytes());
                     hash.update((n.end - passage.start).to_le_bytes());
@@ -508,10 +517,35 @@ impl Project {
         Some(hash.finalize().into())
     }
 
+    /// Include order, even for settings that happen to make the same notes.
+    /// Absolute time is audible through seeded random choices.
+    pub(crate) fn midi_hash(&self, track: TrackId, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
+        if !self.has_midi_fx(track) {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"moss midi fx 1");
+        hash.update(start.to_le_bytes());
+        hash.update(end.to_le_bytes());
+        for (at, sig) in self.bars().signatures().take_while(|(t, _)| *t < end) {
+            hash.update(at.to_le_bytes());
+            hash.update([sig.beats(), sig.unit()]);
+        }
+        for s in self.midi_slots(track).iter().filter(|s| !s.bypassed) {
+            hash.update(self.effect_hash(s, start, end)?);
+        }
+        Some(hash.finalize().into())
+    }
+
     /// How an effect is set, and how its knobs move by themselves in this time.
     fn effect_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
         match &slot.device {
+            Device::MidiFx(effect) => {
+                hash.update(b"midi");
+                hash.update(postcard::to_stdvec(effect).ok()?);
+                hash.update(hash_of(&slot.knobs).0);
+            }
             Device::Vst3(plugin) => {
                 hash.update(b"vst3");
                 hash.update(plugin.class_id);

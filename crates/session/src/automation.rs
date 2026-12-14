@@ -363,7 +363,12 @@ fn movables(session: &Session, track: TrackId) -> Vec<Movable> {
         },
     ];
     let automated = project.automated(track);
-    for (index, slot) in project.slots(track).iter().enumerate() {
+    for (index, slot) in project
+        .slots(track)
+        .iter()
+        .chain(project.midi_slots(track))
+        .enumerate()
+    {
         if let Some(plugin) = slot.device.vst3() {
             let items = plugin_items(session, slot.id, &automated);
             found.push(Movable {

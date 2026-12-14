@@ -103,6 +103,7 @@ pub struct SlotData {
     pub id: u128,
     pub name: String,
     pub instrument: bool,
+    pub midi: bool,
     pub bypassed: bool,
     pub state: SlotState,
     pub locked_by: Option<String>,
@@ -285,11 +286,16 @@ impl StripData {
     }
 
     fn effects(&self) -> impl Iterator<Item = &SlotData> {
-        self.slots.iter().filter(|s| !s.instrument)
+        self.slots.iter().filter(|s| !s.instrument && !s.midi)
     }
 
     pub(crate) fn rows(&self) -> RackRows {
         RackRows {
+            midi: if self.kind == StripKind::Instrument {
+                (self.slots.iter().filter(|s| s.midi).count() + 1).min(MAX_FX)
+            } else {
+                0
+            },
             effects: (self.effects().count() + 1).min(MAX_FX),
             sends: self.sends.len(),
         }
@@ -298,12 +304,14 @@ impl StripData {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RackRows {
+    midi: usize,
     effects: usize,
     sends: usize,
 }
 
 impl RackRows {
     pub fn include(mut self, other: Self) -> Self {
+        self.midi = self.midi.max(other.midi);
         self.effects = self.effects.max(other.effects);
         self.sends = self.sends.max(other.sends);
         self
@@ -311,7 +319,18 @@ impl RackRows {
 
     fn height(self) -> f32 {
         // Input, effects, sends and a shallower empty send slot.
-        7. + ROW * (1 + self.effects + self.sends) as f32 + 16.
+        7. + ROW * (1 + self.midi + self.effects + self.sends) as f32 + 16.
+    }
+
+    /// Leave room for the instrument and one audio insert even when all
+    /// eight MIDI inserts are in use. Longer audio racks scroll as usual.
+    pub(crate) fn preferred_height(self) -> f32 {
+        let rows = Self {
+            midi: self.midi,
+            effects: 1,
+            sends: 0,
+        };
+        min_height() - MIN_RACK + rows.height() + 1.
     }
 
     fn space(self) -> Div {
@@ -1035,17 +1054,25 @@ impl Controls {
         &self,
         track: u128,
         instrument: bool,
+        midi: bool,
         position: usize,
         data: Option<&SlotData>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let target = Target {
+            midi,
             track,
             instrument,
             position,
             slot: data.cloned(),
         };
-        let empty = if instrument { "Instrument" } else { "Audio FX" };
+        let empty = if midi {
+            "MIDI FX"
+        } else if instrument {
+            "Instrument"
+        } else {
+            "Audio FX"
+        };
         let id = data.map_or_else(|| empty.to_owned(), |s| format!("slot-{}", s.id));
         let mut row = div()
             .id(id.clone())
@@ -1069,18 +1096,22 @@ impl Controls {
             }
         });
         row = row.on_any_mouse_down(open_menu);
-        let count = self.data.effects().count();
+        let count = if midi {
+            self.data.slots.iter().filter(|s| s.midi).count()
+        } else {
+            self.data.effects().count()
+        };
         if !instrument || data.is_none() {
             row = row
                 .drag_over::<Moving>(move |style, moving, _, _| {
-                    if moving.allows(track, instrument, count) {
+                    if moving.midi == midi && moving.allows(track, instrument, count) {
                         style.border_t_2().border_color(theme::accent())
                     } else {
                         style
                     }
                 })
                 .on_drop(cx.listener(move |_, moving: &Moving, _, cx| {
-                    if moving.allows(track, instrument, count) {
+                    if moving.midi == midi && moving.allows(track, instrument, count) {
                         let position = position.min(if moving.track == track {
                             count.saturating_sub(1)
                         } else {
@@ -1099,7 +1130,11 @@ impl Controls {
         let label = data.map_or_else(|| empty.to_owned(), SlotData::label);
         row = ui::findable(
             row,
-            if instrument {
+            if midi && data.is_some() {
+                "midi-fx-slot"
+            } else if midi {
+                "midi-fx-add"
+            } else if instrument {
                 "instrument-slot"
             } else {
                 "effect-slot"
@@ -1133,7 +1168,7 @@ impl Controls {
         let instrument = target.instrument;
         let slot_id = slot.id;
         let bypassed = slot.bypassed;
-        let can_bypass = !locked || !instrument;
+        let can_bypass = !locked || !(instrument || slot.midi);
         let can_open = !locked && matches!(slot.state, SlotState::Ready | SlotState::Late);
         let bypass = move |cx: &mut Context<Self>| {
             cx.emit(StripEvent::BypassPlugin {
@@ -1211,6 +1246,7 @@ impl Controls {
             }));
         if !locked {
             let moving = Moving {
+                midi: slot.midi,
                 track: target.track,
                 slot: slot_id,
                 instrument,
@@ -1245,10 +1281,34 @@ impl Controls {
             .px(px(7.))
             .pt(px(7.))
             .gap(px(2.));
+        if self.rows.midi > 0 {
+            let mut section = div()
+                .flex_none()
+                .h(px(ROW * self.rows.midi as f32 - 2.))
+                .justify_end()
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            if d.kind == StripKind::Instrument {
+                let slots = d
+                    .slots
+                    .iter()
+                    .filter(|s| s.midi)
+                    .map(Some)
+                    .chain([None])
+                    .take(MAX_FX);
+                section = section.children(
+                    slots
+                        .enumerate()
+                        .map(|(i, s)| self.slot(track, false, true, i, s, cx)),
+                );
+            }
+            rack = rack.child(section);
+        }
         rack = match d.kind {
             StripKind::Instrument => {
                 let instrument = d.slots.iter().find(|s| s.instrument);
-                rack.child(self.slot(track, true, 0, instrument, cx))
+                rack.child(self.slot(track, true, false, 0, instrument, cx))
             }
             StripKind::Audio => rack.child(input_slot(track, d.input.unwrap_or_default(), cx)),
             StripKind::Bus => rack.child(strip_caption("Bus")),
@@ -1265,7 +1325,7 @@ impl Controls {
                 .children(
                     effects
                         .enumerate()
-                        .map(|(i, slot)| self.slot(track, false, i, slot, cx)),
+                        .map(|(i, slot)| self.slot(track, false, false, i, slot, cx)),
                 ),
         );
         if d.kind != StripKind::Output {
@@ -1535,6 +1595,8 @@ impl SlotData {
             theme::control_hover()
         } else if self.bypassed {
             theme::lcd()
+        } else if self.midi {
+            rgb(0x5460a1).into()
         } else if self.instrument {
             rgb(0x2c6e58).into()
         } else {
@@ -1576,6 +1638,7 @@ impl SlotData {
 }
 
 struct Moving {
+    midi: bool,
     track: u128,
     slot: u128,
     instrument: bool,

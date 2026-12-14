@@ -48,6 +48,7 @@ impl Panel {
     pub(super) fn groups(&self, cx: &Context<Self>) -> Div {
         let body = div().absolute().inset_0();
         match self.data.effect {
+            Face::Midi(fx) => self.midi(fx, cx),
             Face::Instrument(kind) => self.instrument(kind, cx),
             Face::Fx(Effect::Gain) => body
                 .child(self.row(area(12., 87., 342., 87.), &[0, 1, 2], cx))

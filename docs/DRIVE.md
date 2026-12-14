@@ -95,6 +95,14 @@ Anna 导入 MIDI，依次打开 Synth、Drums 和 Sampler，再把一个音频�
 - `#pad-38` 选军鼓并试听。拖 `#knob-2001` 改截止频率。
 - `#zone-0` 选第一个分区，`#sample-0` 到 `#sample-4` 依次为头、尾、循环头、循环尾、交叉长度。后三项要先点 `#sampler-Loop`。上下拖 `#zone-field-0` 到 `#zone-field-8` 调整分区下方从左到右的各项。
 
+检查 MIDI 效果和量化面板也用两个隐藏、静音的窗口。
+
+```sh
+scripts/drive-pair.sh target/midifx scripts/drive-midifx.py
+```
+
+Anna 用 `#midi-fx-add` 插入琶音器并选预设。Ben 点 `#midi-fx-slot` 打开面板，用 `#knob-3001` 改速度，在钢琴卷帘加音。两边从和弦中间播放，检查 `middle.txt` 的播放位置，再比较整首并轨的每个采样。Anna 点 `#region-more` 查看量化参数，用 `#apply-midi-fx` 写回。脚本检查十六个音符的时间、长度、键号和力度，对比写回前后的 `shared.wav` 和 `written.wav`，然后撤销。看 `anna/Arpeggiator.png`、`anna/Chord.png`、`anna/mixer.png`、`anna/chain.png`、`anna/inspector.png` 和 `ben/notes.png`。
+
 两边默认都没有插件。只给一个人装插件，用 `MOSS_DRIVE_PLUGINS_ANNA` 或 `MOSS_DRIVE_PLUGINS_BEN` 指定文件夹。`scripts/drive-prints.py` 检查 Ben 没有装某个效果器时听到的是否和 Anna 一样，`MOSS_EFFECT` 写效果器的名字：
 
 ```sh

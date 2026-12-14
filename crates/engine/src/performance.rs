@@ -1,7 +1,15 @@
 //! What an instrument is told: the notes and controllers of the plan and those
 //! played live, merged so that no key is left hanging.
 
-use moss_model::Ticks;
+use moss_model::{MidiInput, MidiPlayer, MidiScore, TICKS_PER_QUARTER, Ticks};
+
+pub(crate) fn same_score(a: &PlanTrack, b: &PlanTrack) -> bool {
+    match (&a.midi_fx, &b.midi_fx) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
 
 use crate::plan::{CONTROLS, PITCH_BEND, PRESSURE, PlanTrack, control_of, event_of};
 use crate::processor::{MAX_EVENTS, NoteEvent, NoteKind};
@@ -71,6 +79,11 @@ pub(crate) struct Performance {
     /// for the live player. It sounds until both have let go.
     by_plan: u128,
     by_live: u128,
+    midi_keys: [u8; 128],
+    midi_pedal: bool,
+    deferred: Vec<(Ticks, MidiInput)>,
+    free_tick: f64,
+    restart: bool,
     /// What each controller was last set to. `NaN` if it never was.
     controls: [f32; CONTROLS],
     /// Controllers that the live player has moved away from zero.
@@ -100,6 +113,11 @@ impl Performance {
             held: [None; 128],
             by_plan: 0,
             by_live: 0,
+            midi_keys: [0; 128],
+            midi_pedal: false,
+            deferred: Vec::with_capacity(MAX_LIVE),
+            free_tick: 0.,
+            restart: true,
             controls: [f32::NAN; CONTROLS],
             live_controls: [false; CONTROLS],
             release_plan: false,
@@ -116,6 +134,9 @@ impl Performance {
 
     /// For a new instrument, which has heard nothing yet.
     pub fn forget(&mut self) {
+        self.restart = true;
+        self.midi_keys.fill(0);
+        self.midi_pedal = false;
         self.held = [None; 128];
         (self.by_plan, self.by_live) = (0, 0);
         self.controls = [f32::NAN; CONTROLS];
@@ -140,7 +161,10 @@ impl Performance {
     }
 
     pub fn is_played_live(&self) -> bool {
-        self.by_live != 0 || self.live_controls.contains(&true)
+        self.by_live != 0
+            || self.live_controls.contains(&true)
+            || self.midi_pedal
+            || self.midi_keys.iter().any(|v| *v != 0)
     }
 
     /// The notes have changed. Those that go on keep sounding, up to their new
@@ -152,6 +176,169 @@ impl Performance {
                 .binary_search_by_key(&(*start, key as u8), |note| (note.start, note.key));
             *end = note.map_or(Ticks::MIN, |i| track.notes[i].end);
         }
+    }
+
+    pub fn change_score(&mut self, keep_keys: bool) {
+        self.release_plan();
+        if !keep_keys {
+            self.release_live();
+            self.midi_keys.fill(0);
+            self.midi_pedal = false;
+        }
+        self.chase();
+        self.restart = true;
+    }
+
+    /// The ordinary controller chase still handles wheels, pressure and CCs.
+    /// Only an arpeggiator consumes the pedal itself.
+    pub fn prepare_midi(
+        &mut self,
+        track: (&PlanTrack, usize),
+        window: Option<Window<impl Fn(Ticks) -> u32>>,
+        live: &[NoteEvent],
+        scratch: &mut Scratch,
+        block: &crate::track::Block,
+        (score, player): (&MidiScore, &mut MidiPlayer),
+    ) {
+        let playing = window.is_some();
+        let restart = self.restart || self.release_plan || self.release_live;
+        self.restart = false;
+        if self.release_live {
+            self.midi_keys.fill(0);
+            self.midi_pedal = false;
+        }
+        if restart {
+            self.release_plan = true;
+            self.chase = true;
+            self.free_tick = block.transport.position_beats * TICKS_PER_QUARTER as f64;
+        }
+        let first = self.free_tick;
+        let step = block.transport.bpm * TICKS_PER_QUARTER as f64 / (60. * block.stretch.rate);
+        self.free_tick += block.frames as f64 * step;
+        let from = window.as_ref().map_or(first, |w| w.from).ceil() as Ticks;
+        let until = window.as_ref().map_or(self.free_tick, |w| w.until).ceil() as Ticks;
+        let mut input = [(0, MidiInput::End); 2 * MAX_LIVE + 129];
+        let mut count = 0;
+        let mut controls = [UNUSED; MAX_LIVE];
+        let mut moved = 0;
+        if restart {
+            for (key, &velocity) in self.midi_keys.iter().enumerate() {
+                if velocity > 0 {
+                    input[count] = (
+                        from,
+                        MidiInput::Key {
+                            key: key as u8,
+                            velocity,
+                        },
+                    );
+                    count += 1;
+                }
+            }
+            if self.midi_pedal {
+                input[count] = (from, MidiInput::Sustain(true));
+                count += 1;
+            }
+        }
+        if !restart {
+            input[..self.deferred.len()].copy_from_slice(&self.deferred);
+            count = self.deferred.len();
+        }
+        self.deferred.clear();
+        let arp = score.has_arp();
+        for event in live.iter().take(MAX_LIVE) {
+            let key = event.key & 127;
+            let message = match event.kind {
+                NoteKind::On { velocity } => {
+                    let velocity = (velocity * 127.).round().clamp(1., 127.) as u8;
+                    self.midi_keys[key as usize] = velocity;
+                    MidiInput::Key { key, velocity }
+                }
+                NoteKind::Off => {
+                    self.midi_keys[key as usize] = 0;
+                    MidiInput::Key { key, velocity: 0 }
+                }
+                NoteKind::Control {
+                    controller: 64,
+                    value,
+                } if arp => {
+                    self.midi_pedal = value >= 0.5;
+                    MidiInput::Sustain(self.midi_pedal)
+                }
+                _ => {
+                    controls[moved] = *event;
+                    moved += 1;
+                    continue;
+                }
+            };
+            let tick = block.from.map_or(first + event.offset as f64 * step, |f| {
+                block.stretch.tick_at(f + u64::from(event.offset))
+            });
+            input[count] = ((tick.ceil() as Ticks).max(from), message);
+            count += 1;
+        }
+        // Some one-frame blocks contain no tick. Keep the input until its
+        // tick arrives, so the grid is independent of the device block size.
+        let due = input[..count].partition_point(|e| e.0 < until);
+        if count - due <= MAX_LIVE {
+            self.deferred.extend_from_slice(&input[due..count]);
+        } else {
+            // Reconstruct the final physical key state after a flood.
+            self.restart = true;
+        }
+        let offsets = window.as_ref().map(|w| &w.offset_of);
+        let offset = |t| {
+            offsets.map_or_else(
+                || (((t as f64 - first) / step).floor() as u32).min(block.frames as u32 - 1),
+                |f| f(t),
+            )
+        };
+        self.prepare(
+            track.0,
+            track.1,
+            window.as_ref().map(|w| Window {
+                from: w.from,
+                until: w.until,
+                offset_of: &w.offset_of,
+            }),
+            &controls[..moved],
+            scratch,
+        );
+        if arp {
+            self.events.retain(
+                |e| !matches!(e.kind, NoteKind::Control { controller: 64, value } if value != 0.),
+            );
+            self.controls[64] = 0.;
+        }
+        let send = |at: Ticks, key: u8, velocity: u8| {
+            let bit = 1u128 << key;
+            let kind = if velocity == 0 {
+                if self.by_plan & bit == 0 {
+                    return;
+                }
+                self.by_plan &= !bit;
+                NoteKind::Off
+            } else {
+                // Keep space for every possible release, even after fan-out.
+                if self.events.len() >= MAX_EVENTS - 128 {
+                    return;
+                }
+                self.by_plan |= bit;
+                NoteKind::On {
+                    velocity: f32::from(velocity) / 127.,
+                }
+            };
+            let at = offset(at);
+            let i = self.events.partition_point(|e| e.offset <= at);
+            self.events.insert(i, event(at, key, kind));
+        };
+        if restart {
+            if playing {
+                player.seek(score, from);
+            } else {
+                player.reset();
+            }
+        }
+        player.run(score, until, playing, &input[..due], send);
     }
 
     /// Takes down the events of a block. `window` is `None` while nothing plays.
@@ -172,7 +359,9 @@ impl Performance {
                 self.chase_controls(track, controls_used, window.from);
             }
             self.collect_controls(track, &window);
-            self.collect_notes(track, &window);
+            if track.midi_fx.is_none() {
+                self.collect_notes(track, &window);
+            }
         }
         for event in live {
             self.push(*event, Source::Live, Rank::ControlOrLive);

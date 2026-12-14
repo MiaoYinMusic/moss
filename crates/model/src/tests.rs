@@ -218,3 +218,99 @@ fn check(editor: &Editor) {
         }
     }
 }
+
+#[test]
+fn midi_fx_slot_limit_order_chords_and_loop_guard() {
+    use crate::{Loop, MidiEffect::*};
+    let mut e = editor(0);
+    let audio = e.audio_track();
+    assert!(e.insert_midi_effect(audio, Chord, None).is_err());
+    let t = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let c = e.chords(t, 0, BAR);
+    let arp = e.insert_midi_effect(t, Arpeggiator, None).unwrap();
+    let chord = e.insert_midi_effect(t, Chord, None).unwrap();
+    e.set_midi_chord(chord, 60, &[36, 72]).unwrap();
+    e.move_slot(chord, t, 0).unwrap();
+    let played = e.project().performance(t);
+    assert_eq!(
+        played.notes.iter().map(|n| n.key).collect::<Vec<_>>(),
+        [36, 72, 36, 72]
+    );
+    assert!(e.move_slot(chord, audio, 0).is_err());
+    assert!(e.turn_knobs(arp, &[(3010, Some(1.))]).is_err());
+    for i in 0..8 {
+        e.load_midi_preset(arp, i).unwrap();
+        e.load_midi_preset(chord, i).unwrap();
+    }
+    assert!(e.load_midi_preset(arp, 8).is_err());
+    for _ in 0..6 {
+        e.insert_midi_effect(t, Velocity, None).unwrap();
+    }
+    assert!(e.insert_midi_effect(t, Velocity, None).is_err());
+    e.loop_clips(&[c], Loop::Until(2 * BAR)).unwrap();
+    let before = e.project().clone();
+    assert!(e.apply_midi_effects(&[c]).is_err());
+    assert_eq!(*e.project(), before);
+}
+
+#[test]
+fn swing_strength_and_range_select_which_notes_move() {
+    let mut e = editor(0);
+    let t = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let c = e.add_midi_clip(t, 0, BAR, "Keys").unwrap();
+    let s = e.project().clip(c).unwrap().source;
+    let ids = e
+        .add_notes(s, &[note(180, 40, 60), note(330, 40, 64)])
+        .unwrap();
+    let mut options = crate::QuantizeOptions {
+        swing: 0.6,
+        strength: 0.5,
+        range: 60,
+    };
+    e.quantize_notes_with(s, &ids, 200, options).unwrap();
+    assert_eq!(e.project().notes(s)[0].start, 210);
+    assert_eq!(e.project().notes(s)[1].start, 330);
+    options.range = -60;
+    e.quantize_notes_with(s, &ids, 200, options).unwrap();
+    assert_eq!(e.project().notes(s)[1].start, 365);
+}
+
+#[test]
+fn midi_fx_render_jobs_hear_the_chord_across_trimmed_overlaps_and_splits() {
+    let mut e = editor(0);
+    let t = e.synth_track("Organ");
+    e.insert_midi_effect(t, crate::MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let a = e.add_midi_clip(t, BEAT, BAR, "Lower").unwrap();
+    let b = e.add_midi_clip(t, BEAT, BAR, "Upper").unwrap();
+    for (id, key) in [(a, 60), (b, 67)] {
+        let source = e.project().clip(id).unwrap().source;
+        e.add_notes(source, &[note(0, BAR, key)]).unwrap();
+    }
+    e.trim_left(&[(b, 2 * BEAT)]).unwrap();
+    let p = e.project();
+    let mut notes = vec![];
+    for id in [a, b] {
+        let clip = p.clip(id).unwrap();
+        let job = p.render_job(clip).unwrap();
+        assert_eq!(job.recipe, p.recipe_for(clip).unwrap());
+        for mut n in job.midi_notes.unwrap() {
+            n.start += clip.start - clip.source_start;
+            n.end += clip.start - clip.source_start;
+            notes.push(n);
+        }
+    }
+    notes.sort_by_key(|n| n.start);
+    assert_eq!(notes, p.performance(t).notes);
+    assert_eq!(notes[1].key, 60);
+    assert_eq!(notes[5].key, 67);
+    let recipe = p.recipe_for(p.clip(a).unwrap()).unwrap();
+    let other = e.split_clips(&[a], 3 * BEAT).unwrap()[0];
+    for id in [a, other] {
+        let p = e.project();
+        assert_eq!(p.recipe_for(p.clip(id).unwrap()), Some(recipe));
+    }
+    let before = e.project().performance(t);
+    e.apply_midi_effects(&[a, b, other]).unwrap();
+    assert_eq!(e.project().performance(t), before);
+}

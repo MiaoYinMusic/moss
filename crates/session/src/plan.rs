@@ -238,6 +238,8 @@ struct Song {
 
 #[derive(Clone)]
 struct Planned {
+    midi_fx: Option<Arc<moss_model::MidiScore>>,
+    ends: Arc<[Ticks]>,
     notes: Arc<[PlanNote]>,
     controls: Arc<[PlanControl]>,
     parameters: Arc<[(SlotId, u32, moss_model::Curve)]>,
@@ -310,8 +312,9 @@ impl Planner {
             let overlay = overlay.filter(|overlay| overlay.track == id);
             let (notes, controls) = match overlay {
                 Some(overlay) => overlay.onto(&planned),
-                None => (planned.notes, planned.controls),
+                None => (planned.notes.clone(), planned.controls.clone()),
             };
+            let midi_fx = planned.midi_score(project, id, mix, overlay, &notes, &controls);
             let (clips, prints) = if mix.recorded.contains(&id) {
                 (Arc::from([]), Vec::new())
             } else {
@@ -319,6 +322,7 @@ impl Planner {
             };
             PlanTrack {
                 is_instrument: kind == TrackKind::Instrument,
+                midi_fx,
                 notes,
                 controls,
                 clips,
@@ -497,6 +501,54 @@ impl Overlay {
 }
 
 impl Planned {
+    // Reuse the prepared score unless a recording pass or a knob under the
+    // mouse changes what is heard without changing the document.
+    fn midi_score(
+        &self,
+        project: &Project,
+        track: TrackId,
+        mix: &Mix,
+        overlay: Option<&Overlay>,
+        notes: &[PlanNote],
+        controls: &[PlanControl],
+    ) -> Option<Arc<moss_model::MidiScore>> {
+        let score = self.midi_fx.as_ref()?;
+        let held = mix.held.keys().any(|of| {
+            matches!(of, Automated::Knob(slot, _) if project.midi_slots(track).iter().any(|s| s.id == *slot))
+        });
+        if overlay.is_none() && !held {
+            return Some(score.clone());
+        }
+        let chain = project.midi_chain_with(track, |of| mix.held.get(&of).copied())?;
+        let mut music = Performance::default();
+        music
+            .notes
+            .extend(notes.iter().map(|n| moss_model::PlayNote {
+                start: n.start,
+                end: n.end,
+                key: n.key,
+                velocity: (n.velocity * 127.).round() as u8,
+            }));
+        music
+            .controls
+            .extend(controls.iter().filter_map(|c| match c.kind {
+                NoteKind::Control {
+                    controller: 64,
+                    value,
+                } => Some(moss_model::PlayControl {
+                    tick: c.tick,
+                    kind: ControlKind::Controller(64),
+                    amount: value,
+                }),
+                _ => None,
+            }));
+        let mut ends = self.ends.to_vec();
+        if let Some(pass) = overlay {
+            ends.retain(|&t| !pass.notes.iter().any(|n| n.start < t && n.end > t));
+        }
+        Some(Arc::new(chain.score(&music, ends)))
+    }
+
     fn new(
         project: &Project,
         material: &impl Material,
@@ -536,6 +588,8 @@ impl Planned {
         let clips = clips.filter_map(|(span, need)| audio_clip(project, material, span, need));
         let clips = vec![(Vec::new(), clips.collect())];
         Self {
+            midi_fx: None,
+            ends: [].into(),
             notes: [].into(),
             controls: [].into(),
             parameters: [].into(),
@@ -562,7 +616,7 @@ impl Planned {
                 && !project
                     .instrument(track)
                     .is_some_and(|s| s.device.has_knobs())
-                && project.tempo().constant().is_none()
+                && (project.tempo().constant().is_none() || project.has_midi_fx(track))
                 && project
                     .first_segment(track)
                     .iter()
@@ -584,12 +638,17 @@ impl Planned {
             let prints = prints.as_ref();
             prints.is_some_and(|prints| prints.have(clip.id))
         };
+        let mut ends: Arc<[Ticks]> = Arc::from([]);
         let performance = if is_live {
             let clips = project.clips_on(track).filter(|c| {
                 material.includes_clip(c.id) && !c.muted && plays_here(c) && !is_printed(c)
             });
+            let clips: Vec<_> = clips.collect();
+            if project.has_midi_fx(track) {
+                ends = Project::midi_ends(clips.iter().copied()).into();
+            }
             if material.is_selection() {
-                project.performance_alone(&clips.collect::<Vec<_>>())
+                project.performance_alone(&clips)
             } else {
                 project.performance_of(clips)
             }
@@ -607,6 +666,7 @@ impl Planned {
             let known = project
                 .tempo()
                 .constant()
+                .filter(|_| !project.has_midi_fx(clip.sound_from))
                 .map(|_| project.version_for(clip));
             for pass in clip.passes() {
                 let zero = pass.0 - clip.source_start;
@@ -631,6 +691,10 @@ impl Planned {
         let in_files = in_files.iter().map(|slot| slot.id).collect();
         let is_from_file = |c: &Clip| !is_live || !plays_here(c);
         Self {
+            midi_fx: project
+                .midi_chain(track)
+                .map(|chain| Arc::new(chain.score(&performance, ends.iter().copied()))),
+            ends,
             notes: plan_notes(&performance),
             controls: plan_controls(&performance),
             parameters: parameters_on(project, track),

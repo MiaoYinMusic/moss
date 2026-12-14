@@ -375,13 +375,14 @@ pub enum Device {
         number: u16,
         name: String,
     },
+    MidiFx(crate::MidiEffect),
 }
 
 impl Device {
     pub fn is_instrument(&self) -> bool {
         match self {
             Self::Vst3(plugin) => plugin.is_instrument,
-            Self::BuiltIn(_) => false,
+            Self::BuiltIn(_) | Self::MidiFx(_) => false,
             Self::Instrument { .. } => true,
         }
     }
@@ -390,25 +391,29 @@ impl Device {
         match self {
             Self::Vst3(plugin) => &plugin.name,
             Self::BuiltIn(effect) => &effect.name,
+            Self::MidiFx(effect) => effect.name(),
             Self::Instrument { name, .. } => name,
         }
     }
 
     pub fn has_knobs(&self) -> bool {
-        matches!(self, Self::BuiltIn(_) | Self::Instrument { .. })
+        matches!(
+            self,
+            Self::BuiltIn(_) | Self::MidiFx(_) | Self::Instrument { .. }
+        )
     }
 
     pub fn built_in(&self) -> Option<&BuiltIn> {
         match self {
             Self::BuiltIn(effect) => Some(effect),
-            Self::Vst3(_) | Self::Instrument { .. } => None,
+            Self::Vst3(_) | Self::MidiFx(_) | Self::Instrument { .. } => None,
         }
     }
 
     pub fn vst3(&self) -> Option<&Plugin> {
         match self {
             Self::Vst3(plugin) => Some(plugin),
-            Self::BuiltIn(_) | Self::Instrument { .. } => None,
+            Self::BuiltIn(_) | Self::MidiFx(_) | Self::Instrument { .. } => None,
         }
     }
 }
@@ -613,7 +618,10 @@ mod tests {
         let index = effect.iter().zip(&new).position(|(a, b)| a != b).unwrap();
         assert_eq!((effect[index], new[index]), (1, 2));
         assert_eq!(Value::from_bytes(&new).to_bytes(), new);
-        new[index] += 1;
+        let midi = slot(Device::MidiFx(crate::MidiEffect::Arpeggiator));
+        assert_eq!(midi[index], 3);
+        assert_eq!(Value::from_bytes(&midi).to_bytes(), midi);
+        new[index] = 4;
         assert_eq!(Value::from_bytes(&new), Value::Raw(new.clone().into()));
         assert_eq!(Value::from_bytes(&new).to_bytes(), new);
     }

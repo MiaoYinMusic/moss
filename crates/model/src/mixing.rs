@@ -215,7 +215,7 @@ impl Project {
         let levels = levels.map(|send| Automated::Level(send.id));
         let has_points = |of: &Automated| self.points.contains_key(of);
         let mut all: Vec<_> = strip.into_iter().chain(levels).filter(has_points).collect();
-        for slot in self.slots(track) {
+        for slot in self.slots(track).iter().chain(self.midi_slots(track)) {
             all.extend(self.automated_knobs(slot.id));
         }
         all

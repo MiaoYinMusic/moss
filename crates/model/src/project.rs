@@ -437,6 +437,7 @@ pub struct Project {
     pub(crate) slots: BTreeMap<SlotId, Slot>,
     /// The slots that play, in order. Also of deleted tracks, because clips may
     /// still use their instrument.
+    pub(crate) midi_strips: BTreeMap<TrackId, Vec<Slot>>,
     pub(crate) strips: BTreeMap<TrackId, Vec<Slot>>,
     pub(crate) sources: BTreeMap<SourceId, Source>,
     /// Also of sources that have not arrived yet.

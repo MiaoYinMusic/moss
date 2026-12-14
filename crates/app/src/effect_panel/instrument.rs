@@ -7,6 +7,7 @@ use moss_session::{FileState, PADS, SAMPLE_RATE};
 #[derive(Default)]
 pub(super) struct Selection {
     pad: usize,
+    pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
     playing: Option<u8>,
     preset: Option<usize>,
@@ -39,10 +40,15 @@ fn button(text: impl Into<gpui::SharedString>, lit: bool) -> Div {
 
 impl Panel {
     pub(super) fn preset_button(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let Face::Instrument(kind) = self.data.effect else {
-            return None;
+        let names = match self.data.effect {
+            Face::Instrument(i) => i.presets(),
+            Face::Midi(fx) => fx.presets(),
+            _ => return None,
         };
-        let names = kind.presets();
+        if names.is_empty() {
+            return None;
+        }
+
         let name = self
             .selection
             .preset
@@ -70,13 +76,18 @@ impl Panel {
         )
     }
     pub(super) fn preset_menu(&self, cx: &Context<Self>) -> Option<Div> {
-        let Face::Instrument(kind) = self.data.effect else {
-            return None;
+        let names = match self.data.effect {
+            Face::Instrument(i) => i.presets(),
+            Face::Midi(fx) => fx.presets(),
+            _ => return None,
         };
+        if names.is_empty() {
+            return None;
+        }
         if !self.selection.menu {
             return None;
         }
-        let names = kind.presets();
+
         Some(
             area(
                 f32::from(dimensions(self.data.effect).width) - 229.,

@@ -2,6 +2,8 @@
 
 状态：2026-12-14，第 1 节已有实现。三件乐器、共享分区、音符权限、印效果和切片可用。第 7 节第 1 项见 `crates/session/tests/prints.rs` 和 `scripts/drive-instruments.py`。目前拖放以整个片段为单位，切片限 92 个，原片段静音保留。其余各节仍按各自进度验收。用法以 Logic Pro 为准，名字、图标和画面用自己的。两条硬要求照旧：**两个人共享时结果一样**；**每个功能都有一个 agent 能直接调用的操作**（见 [ACTIONS.md](ACTIONS.md)）。混音的规则见 [MIXING.md](MIXING.md)。
 
+第 2 节已有六种 MIDI 效果、预设、自动化和写回操作。片段循环需先拆成独立片段。重叠片段可一起写回。第 7 节第 2 项见 `crates/model/src/midifx/tests.rs`、`crates/engine/src/renderer/tests.rs`、`crates/session/tests/prints.rs` 和 `scripts/drive-midifx.py`。
+
 ## 1. 自带乐器
 
 第三方乐器只有主人能改音符和设置，别人听的是渲染好的文件。**自带乐器没有主人**：每台 Mac 自己算，两个人都能改音符、拧旋钮，马上听见。和搭档一起写、让 agent 编曲，都先用它们。

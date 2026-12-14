@@ -378,8 +378,15 @@ impl Editor {
             Automated::Level(send) => {
                 self.find_send(send)?;
             }
-            Automated::Knob(slot, _) => {
-                if !self.find_slot(slot)?.device.has_knobs() {
+            Automated::Knob(slot, id) => {
+                let found = self.find_slot(slot)?;
+                if let Some(fx) = found.device.midi_effect() {
+                    self.check_slot(&found)?;
+                    if !fx.knobs().iter().any(|k| k.id == id) {
+                        return Err(EditError::OutOfRange("choose a MIDI knob to automate"));
+                    }
+                }
+                if !found.device.has_knobs() {
                     return Err(EditError::WrongKind(
                         "choose a VST3 parameter for this plug-in. Knobs belong to built-in effects",
                     ));

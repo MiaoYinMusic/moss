@@ -58,6 +58,8 @@ pub struct PlanTrack {
     pub muted: bool,
     /// Sorted, see [`PlanNote::sorted`].
     pub notes: Arc<[PlanNote]>,
+    /// When present this score supplies the notes and merges keyboard input.
+    pub midi_fx: Option<Arc<moss_model::MidiScore>>,
     /// Sorted by tick.
     pub controls: Arc<[PlanControl]>,
     /// Sorted by start. Clips that overlap sound together. On an instrument
@@ -150,6 +152,7 @@ impl Default for PlanTrack {
             pan: 0.0,
             muted: false,
             notes: [].into(),
+            midi_fx: None,
             controls: [].into(),
             clips: [].into(),
             prints: Vec::new(),

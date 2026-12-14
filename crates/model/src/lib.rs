@@ -28,7 +28,11 @@ mod flex;
 mod folder;
 mod history;
 mod id;
+mod midifx;
 mod mixing;
+pub use midifx::{
+    MAX_MIDI_FX, MidiChain, MidiEffect, MidiInput, MidiKnob, MidiPlayer, MidiScore, chord_start,
+};
 mod play;
 mod print;
 mod project;
@@ -48,7 +52,7 @@ pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
 pub use edit::{
     AutomationPass, ClipTarget, MAX_SENDS, NewControl, NewNote, NewRecording, NewTake, NewTakes,
-    NewVersion, Stroke, passed_controls,
+    NewVersion, QuantizeOptions, Stroke, passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use flex::{FlexMap, FlexMode, FlexPoint, flex_room};

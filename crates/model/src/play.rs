@@ -139,7 +139,92 @@ impl Project {
         let clips = self.clips_on(track).filter(|clip| {
             !clip.muted && clip.kind == TrackKind::Instrument && clip.sound_from == sound_from
         });
-        self.performance_of(clips)
+        let clips: Vec<_> = clips.collect();
+        let mut music = self.performance_of(clips.iter().copied());
+        self.process_midi(sound_from, &mut music, clips);
+        music
+    }
+
+    /// Close the gate at each pass end, except where the same source
+    /// continues over a split or another region is still playing.
+    pub fn midi_ends<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Ticks> {
+        let mut windows = Self::windows(clips);
+        windows.sort_by_key(|w| w.from);
+        let mut ends = Vec::<Ticks>::new();
+        for w in windows {
+            if let Some(last) = ends.last_mut()
+                && *last > w.from
+            {
+                *last = (*last).max(w.to);
+            } else {
+                ends.push(w.to);
+            }
+        }
+        ends
+    }
+
+    pub fn process_midi<'a>(
+        &self,
+        track: TrackId,
+        music: &mut Performance,
+        clips: impl IntoIterator<Item = &'a Clip>,
+    ) {
+        if let Some(chain) = self.midi_chain(track) {
+            chain.process(music, Self::midi_ends(clips));
+        }
+    }
+
+    /// A file covers one placement, but an arpeggiator hears the whole
+    /// chord. Process overlapping windows together and give each attack to
+    /// one file, preferring the one that can play the longest gate.
+    pub(crate) fn midi_part(&self, clip: &Clip, pass: Ticks) -> Option<Vec<PlayNote>> {
+        let chain = self.midi_chain(clip.sound_from)?;
+        let zero = pass - clip.source_start;
+        let here = Window {
+            source: clip.source,
+            zero,
+            from: pass,
+            to: (pass + clip.length).min(clip.repeats_until),
+        };
+        let others = || {
+            self.clips_on(clip.track).filter(|c| {
+                c.id != clip.id && c.sound_from == clip.sound_from && !c.muted && c.pinned.is_none()
+            })
+        };
+        let mut group = vec![here];
+        // Avoid expanding every repetition for each pass of an isolated loop.
+        if !clip.muted && others().any(|c| c.start <= here.to && c.repeats_until >= pass) {
+            let mut windows = Self::windows(others().chain([clip]));
+            windows.sort_by_key(|w| w.from);
+            let mut first = 0;
+            let mut end = Ticks::MIN;
+            for (i, w) in windows.iter().enumerate() {
+                if w.from >= end {
+                    first = i;
+                }
+                end = end.max(w.to);
+                if w.source == here.source && w.zero == zero && w.from <= pass && pass < w.to {
+                    let mut last = i + 1;
+                    while last < windows.len() && windows[last].from < end {
+                        end = end.max(windows[last].to);
+                        last += 1;
+                    }
+                    group = windows[first..last].to_vec();
+                    break;
+                }
+            }
+        }
+        let mut music = self.performance_in(&group);
+        let end = group.iter().map(|w| w.to).max()?;
+        chain.process(&mut music, [end]);
+        music.notes.retain(|n| {
+            group
+                .iter()
+                .filter(|w| w.from <= n.start && n.start < w.to)
+                .max_by_key(|w| w.to)
+                .is_some_and(|w| w.source == here.source && w.zero == zero)
+        });
+        Some(music.notes)
     }
 
     /// Other tracks whose instruments regions on `track` use.
@@ -151,13 +236,16 @@ impl Project {
 
     /// What an instrument plays for these regions together.
     pub fn performance_of<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Performance {
-        let windows = Self::windows(clips);
+        self.performance_in(&Self::windows(clips))
+    }
+
+    fn performance_in(&self, windows: &[Window]) -> Performance {
         let mut performance = Performance {
-            parameters: self.play_parameters(&windows),
+            parameters: self.play_parameters(windows),
             ..Performance::default()
         };
         let mut releases = Vec::new();
-        for window in windows {
+        for &window in windows {
             self.play_notes(window, &mut performance.notes);
             self.play_controls(window, &mut performance.controls, &mut releases);
         }
