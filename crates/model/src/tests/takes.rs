@@ -835,6 +835,22 @@ fn recording_in_three_four_uses_the_length_of_that_bar() {
 }
 
 #[test]
+fn a_punch_rounded_up_to_a_tick_leaves_no_gap_before_the_old_take() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 2.0), (0.0, 2.0)]))[0];
+    let mut punch = passes(2, &[(0.0, 0.5)]);
+    // At 120 BPM these frames last 30,718.72 ticks.
+    punch.frames = 47_998;
+    punch.takes[0].end = 30_719;
+    e.record(track, &punch);
+    let parts = e.project().sections(e.project().clip(clip).unwrap());
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].end, 30_718);
+    assert_eq!(parts[1].start, parts[0].end);
+}
+
+#[test]
 fn a_short_punch_still_plays_the_new_take() {
     let mut e = editor(0);
     let track = e.audio_track();

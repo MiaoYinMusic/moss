@@ -279,10 +279,14 @@ impl Editor {
             cover(&mut parts, last, MAX_TIME, None);
             last = clip.to_source(place.until);
         }
-        for stroke in &recorded {
-            cover(&mut parts, stroke.start, stroke.end, stroke.take);
-        }
         self.settle();
+        // The last frame can fall just short of the rounded punch end. Leave
+        // the old take playing wherever the new file has no sound.
+        if let Some(folder) = self.project.takes_of(&clip) {
+            for stroke in recorded.iter().filter_map(|s| folder.usable(s)) {
+                cover(&mut parts, stroke.start, stroke.end, stroke.take);
+            }
+        }
         if first != clip.source_start {
             self.cut_left(&clip, first);
             self.settle();

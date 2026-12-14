@@ -532,13 +532,9 @@ impl Editor {
         self.edit(ChangeKind::Edit, "Split Region", |editor| {
             let mut halves = Vec::new();
             for clip in editor.find_clips(clips)? {
-                let cut = clip.to_source(at);
-                if !(clip.start < at && at < clip.end())
-                    || !(clip.source_start < cut && cut < clip.source_end)
-                {
-                    continue;
+                if clip.can_split_at(at) {
+                    halves.push(editor.cut_in_two(&clip, clip.to_source(at)));
                 }
-                halves.push(editor.cut_in_two(&clip, cut));
             }
             if halves.is_empty() {
                 return Err(EditError::Impossible(

@@ -44,7 +44,7 @@ const BAR_NUMBER_SPACING: f64 = 56.0;
 const LABEL_HEIGHT: f32 = 14.0;
 
 /// Between a region and the next track.
-fn clip_inset(track_height: f32) -> f32 {
+pub fn clip_inset(track_height: f32) -> f32 {
     if track_height < 40. { 1. } else { 3. }
 }
 
@@ -533,7 +533,7 @@ fn paint_clip(
                 color,
             );
         }
-        if body.visible.size.width > px(MIN_LABEL_WIDTH) {
+        if body.visible.size.width > px(MIN_LABEL_WIDTH) || (takes.is_some() && pass == 0) {
             let name = if c.name.is_empty() {
                 &track.name
             } else {
@@ -791,7 +791,8 @@ impl Body<'_> {
     // Columns are aligned in project time so scrolling never changes which
     // samples land in the same column.
     pub fn wave(&self, wave: Waveform, start: Ticks, end: Ticks, p: &mut Painter) {
-        let visible = self.bounds.intersect(&self.lanes);
+        // The last pass of a loop can stop in the middle of a comp section.
+        let visible = self.bounds.intersect(&self.visible);
         if visible.size.height <= px(0.) {
             return;
         }

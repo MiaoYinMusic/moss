@@ -137,7 +137,20 @@ impl Shell {
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
 
-        cx.observe(&document, |_, _, cx| cx.notify()).detach();
+        cx.observe(&document, |this, document, cx| {
+            let w = document.read(cx);
+            if let Some(Popup::Takes { clip, take }) = this.open_popup
+                && !w.is_closed()
+            {
+                let project = w.project();
+                let folder = project.clip(clip).and_then(|c| project.takes_of(c));
+                if folder.is_none_or(|f| take.is_some_and(|id| f.take(id).is_none())) {
+                    this.open_popup = None;
+                }
+            }
+            cx.notify();
+        })
+        .detach();
         // Everything that the timeline changes by itself also shows in the bars.
         cx.observe(&timeline, |this, timeline, cx| {
             let division = timeline.read(cx).grid.division;

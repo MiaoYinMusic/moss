@@ -185,6 +185,12 @@ impl Clip {
         self.start + self.length
     }
 
+    /// Both halves must have length on the timeline and in the source.
+    pub fn can_split_at(&self, at: Ticks) -> bool {
+        let cut = self.to_source(at);
+        self.start < at && at < self.end() && self.source_start < cut && cut < self.source_end
+    }
+
     /// The time in the source that is heard at `tick` of the timeline, in the
     /// first pass of a loop.
     pub fn to_source(&self, tick: Ticks) -> Ticks {

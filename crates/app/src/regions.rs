@@ -168,8 +168,18 @@ impl Timeline {
                         .map(|c| c.id),
                 );
             }
+            // split_clips skips selected regions outside the cut.
+            let cut: Vec<_> = ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    w.project()
+                        .clip(*id)
+                        .is_some_and(|clip| clip.can_split_at(at))
+                })
+                .collect();
             let right = w.edit(cx, |e| e.split_clips(&ids, at))?;
-            let halves = ids.iter().copied().zip(right.iter().copied()).collect();
+            let halves = cut.into_iter().zip(right.iter().copied()).collect();
             ids.extend(right);
             w.select(w.selection().track, ids, cx);
             Some(halves)

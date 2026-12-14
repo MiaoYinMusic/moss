@@ -99,7 +99,7 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
     // The colours are those of the tracks area.
     let row = (project.tracks_in_order().iter()).position(|t| t.id == track)?;
     let track = project.track(track)?;
-    let region = |(clip, take): (Clip, Option<&Take>)| {
+    let region = |clip: Clip, take: Option<&Take>, period| {
         let recording = *project.recording(clip.source)?;
         let mut name = match clip.name.is_empty() {
             true => track.name.clone(),
@@ -110,6 +110,7 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
         }
         let colour = clip.colour.or(track.colour);
         Some(AudioRegion {
+            period,
             flex: project.flex(clip.source),
             edges: project.flex_edges(&clip)?,
             analysis: session.analysis(recording.file),
@@ -121,21 +122,25 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
             recording,
         })
     };
-    // A comp shows what it is made of. The model says why it cannot be flexed.
-    let pieces = project.clips_on(track.id).flat_map(|clip| {
+    // Layering is decided by the folder's start, even for later sections.
+    let mut clips: Vec<_> = project.clips_on(track.id).collect();
+    clips.sort_by_key(|clip| clip.height());
+    let mut regions = Vec::new();
+    for clip in clips {
         let Some(folder) = project.takes_of(clip) else {
-            return vec![(clip.clone(), None)];
+            regions.extend(region(clip.clone(), None, clip.length));
+            continue;
         };
-        let sections = project.sections(clip);
-        let pieces = sections.iter().map(|section| {
+        // A comp shows what it is made of. The model says why it cannot be flexed.
+        for section in project.sections(clip) {
             let take = section.take.and_then(|id| folder.take(id));
-            (piece(clip, section), take)
-        });
-        pieces.collect()
-    });
-    let mut regions: Vec<_> = pieces.filter_map(region).collect();
-    // The one that is heard where several overlap comes last.
-    regions.sort_by_key(|region| region.clip.height());
+            let mut piece = piece(clip, &section);
+            if clip.repeats_until > clip.end() {
+                piece.repeats_until = clip.repeats_until;
+            }
+            regions.extend(region(piece, take, clip.length));
+        }
+    }
     Some(AudioContent {
         track: track.id,
         name: track.name.clone(),

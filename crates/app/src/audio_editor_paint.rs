@@ -343,8 +343,11 @@ impl AudioEditor {
         let lane = self.areas.lane;
         let until = region.until();
         let mut markers = &[][..];
-        let mut pass = 0;
-        while clip.start + pass < until {
+        let period = region.period.max(1);
+        let from = self.tick(lane.left()) as Ticks;
+        let to = self.tick(lane.right()).ceil() as Ticks;
+        let mut pass = (from - clip.start).max(0) / period * period;
+        while clip.start + pass < until.min(to) {
             let is_first = pass == 0;
             let [start, end] = [clip.start, clip.end().min(until - pass)];
             let left = self.x((start + pass) as f64).max(lane.left());
@@ -364,6 +367,9 @@ impl AudioEditor {
                 self.paint_tints(region, &map, pass, body, window);
                 let ink = colors.wave.opacity(strength);
                 self.paint_wave(region, &map, pass, body, ink, window);
+                if period != clip.length {
+                    self.paint_title(region, start + pass, end + pass, window, cx);
+                }
                 if is_first {
                     self.paint_hits(region, &map, body, window);
                     if self.flex_is_on() {
@@ -371,9 +377,11 @@ impl AudioEditor {
                     }
                 }
             }
-            pass += clip.length.max(1);
+            pass += period;
         }
-        self.paint_title(region, until, window, cx);
+        if period == clip.length {
+            self.paint_title(region, clip.start, until, window, cx);
+        }
         self.paint_markers(region, markers, window);
     }
 
@@ -383,9 +391,16 @@ impl AudioEditor {
         (at(body.left()), at(body.right()))
     }
 
-    fn paint_title(&self, region: &AudioRegion, until: Ticks, window: &mut Window, cx: &mut App) {
+    fn paint_title(
+        &self,
+        region: &AudioRegion,
+        start: Ticks,
+        until: Ticks,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let lane = self.areas.lane;
-        let left = self.x(region.clip.start as f64).max(lane.left());
+        let left = self.x(start as f64).max(lane.left());
         let right = self.x(until as f64).min(lane.right());
         if left >= right {
             return;

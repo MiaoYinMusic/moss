@@ -1,17 +1,17 @@
 //! Take folders in the tracks area: the lanes below an open one, and choosing parts
 //! of takes by dragging over them. They are painted in [`crate::takes_paint`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{
     App, Bounds, Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window,
     point, px, size,
 };
-use moss_model::{Choice, Clip, ClipId, Loop, Section, Stroke, TakeFolder, TakeId, Ticks};
+use moss_model::{Choice, Clip, ClipId, Loop, Project, Section, Stroke, TakeFolder, TakeId, Ticks};
 
 use crate::menus::{OpenMenu, Popup};
 use crate::timeline::{Gesture, Timeline, passed_threshold};
-use crate::timeline_paint::clip_title_bottom;
+use crate::timeline_paint::{clip_inset, clip_title_bottom};
 use crate::track_dialogs::Dialog;
 use crate::ui;
 
@@ -59,6 +59,9 @@ pub enum Button {
 
 /// Where the buttons are in a title that is visible between two edges.
 pub fn buttons(title: Bounds<Pixels>) -> Vec<(Button, Bounds<Pixels>)> {
+    if title.size.width < px(BUTTON + 3.0) {
+        return Vec::new();
+    }
     let at = |x: Pixels| Bounds::new(point(x, title.top()), size(px(BUTTON), title.size.height));
     let mut found = vec![(Button::Triangle, at(title.left() + px(3.0)))];
     if title.size.width > px(MIN_WIDTH_FOR_BUTTONS) {
@@ -75,7 +78,13 @@ pub fn buttons(title: Bounds<Pixels>) -> Vec<(Button, Bounds<Pixels>)> {
 pub struct Swipe {
     pub clip: ClipId,
     take: TakeId,
+    choice: Choice,
+    timeline: (Ticks, Ticks),
+    source: (Ticks, Ticks),
     pressed: Pt,
+    /// The view and playhead can move while the mouse is down.
+    pressed_tick: f64,
+    anchor: Ticks,
     now: Pt,
     kind: Kind,
     has_moved: bool,
@@ -84,6 +93,35 @@ pub struct Swipe {
 }
 
 impl Swipe {
+    pub fn whole_take(&self, quick_swipe: bool) -> Option<Choice> {
+        let single = matches!(self.choice, Choice::Take(id) if id != self.take);
+        (!self.has_moved && (!quick_swipe || single)).then_some(Choice::Take(self.take))
+    }
+
+    /// Undo or another person's edit can remove the part while we hold it.
+    pub fn is_current(&self, project: &Project) -> bool {
+        let Some(clip) = project.clip(self.clip) else {
+            return false;
+        };
+        if clip.chosen.map(|chosen| chosen.choice) != Some(self.choice)
+            || (clip.start, clip.end()) != self.timeline
+            || (clip.source_start, clip.source_end) != self.source
+            || project
+                .takes_of(clip)
+                .and_then(|folder| folder.take(self.take))
+                .is_none()
+        {
+            return false;
+        }
+        match self.kind {
+            Kind::Choose => true,
+            Kind::Part { part } | Kind::Edge { part, .. } => project
+                .sections(clip)
+                .iter()
+                .any(|s| s.take == Some(self.take) && (s.start, s.end) == part),
+        }
+    }
+
     pub fn cursor(self) -> CursorStyle {
         match self.kind {
             Kind::Choose => CursorStyle::IBeam,
@@ -98,18 +136,13 @@ impl Swipe {
 enum Kind {
     /// Chooses what it goes over.
     Choose,
-    /// Moves an edge of a part that is chosen. Next to it plays `other`.
+    /// Moves an edge of a part that is chosen.
     Edge {
         part: (Ticks, Ticks),
         is_start: bool,
-        other: Option<TakeId>,
     },
     /// Moves such a part, between what plays before and after it.
-    Part {
-        part: (Ticks, Ticks),
-        before: Option<TakeId>,
-        after: Option<TakeId>,
-    },
+    Part { part: (Ticks, Ticks) },
 }
 
 /// A lane of a take under the pointer.
@@ -164,14 +197,19 @@ impl Timeline {
             return;
         }
         let project = self.document.read(cx).project();
+        let mut counts = HashMap::new();
+        for id in &self.takes.open {
+            if let Some(clip) = project.clip(*id)
+                && let Some(folder) = project.takes_of(clip)
+            {
+                let count = counts.entry(clip.track).or_insert(0);
+                *count = folder.takes.len().max(*count);
+            }
+        }
         let mut above = 0.0;
         for track in project.tracks_in_order() {
             self.takes.above.push(above);
-            let lanes = (project.clips_on(track.id))
-                .filter(|clip| self.takes.open.contains(&clip.id))
-                .filter_map(|clip| project.takes_of(clip))
-                .map(|folder| folder.takes.len());
-            above += lanes.max().unwrap_or(0) as f32 * TAKE_HEIGHT;
+            above += counts.get(&track.id).copied().unwrap_or(0) as f32 * TAKE_HEIGHT;
         }
         self.takes.above.push(above);
     }
@@ -229,6 +267,9 @@ impl Timeline {
     }
 
     pub fn show_takes(&mut self, clips: &[ClipId], show: bool, cx: &mut Context<Self>) {
+        if !show && matches!(self.gesture, Some(Gesture::Swipe(s)) if clips.contains(&s.clip)) {
+            self.cancel_swipe(cx);
+        }
         for clip in clips {
             match show {
                 true => self.takes.open.insert(*clip),
@@ -253,8 +294,16 @@ impl Timeline {
     }
 
     pub fn toggle_quick_swipe(&mut self, cx: &mut Context<Self>) {
+        self.cancel_swipe(cx);
         self.takes.quick_swipe = !self.takes.quick_swipe;
         cx.notify();
+    }
+
+    pub fn cancel_swipe(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.gesture, Some(Gesture::Swipe(_))) {
+            self.gesture = None;
+            cx.notify();
+        }
     }
 
     // ---- commands --------------------------------------------------------
@@ -402,8 +451,12 @@ impl Timeline {
         let lanes = self.areas.lanes;
         let x = |tick: Ticks| lanes.left() + px(self.viewport.x_of(tick as f64));
         // Each pass of a loop has a title, but only the first one has buttons.
+        let top = lane.top() + px(clip_inset(lane.size.height.into()));
+        if top < lanes.top() || x(clip.end()) <= p.x {
+            return None;
+        }
         let title = Bounds::from_corners(
-            point(x(clip.start).max(lanes.left()), lane.top()),
+            point(x(clip.start).max(lanes.left()), top),
             point(
                 x(clip.end()).min(lanes.right()),
                 lane.top() + px(clip_title_bottom(lane.size.height.into())),
@@ -426,10 +479,18 @@ impl Timeline {
         let w = self.document.read(cx);
         let track = w.project().tracks_in_order().get(row)?.id;
         let tick = self.tick_under(p).floor() as Ticks;
-        let mut clips = w.between(track, tick, tick + 1);
-        let clip = clips.rfind(|clip| self.shows_takes(clip.id) && tick < clip.end())?;
         let index = (below / TAKE_HEIGHT) as usize;
-        let take = w.project().takes_of(clip)?.takes.iter().rev().nth(index)?;
+        // A shorter stack covers only its own lanes, including their blank ends.
+        let (clip, take) = w.between(track, tick, tick + 1).rev().find_map(|clip| {
+            if !self.shows_takes(clip.id) || tick >= clip.end() {
+                return None;
+            }
+            let folder = w.project().takes_of(clip)?;
+            Some((clip, folder.takes.iter().rev().nth(index)?))
+        })?;
+        if !(clip.edge_at(take.start)..clip.edge_at(take.end)).contains(&tick) {
+            return None;
+        }
         Some(TakeUnder {
             clip: clip.id,
             take: take.id,
@@ -445,40 +506,29 @@ impl Timeline {
         let sections = project.sections(clip);
         let x = |tick: Ticks| self.viewport.x_of(clip.edge_at(tick) as f64);
         let at = f32::from(p.x - self.areas.lanes.left());
-        for (i, section) in sections.iter().enumerate() {
+        for section in sections {
             if section.take != Some(under.take) {
                 continue;
             }
             let part = (section.start, section.end);
             let (left, right) = (x(part.0), x(part.1));
             let reach = REACH.min((right - left) / 3.0);
-            let next_to = |other: Option<&Section>, edge: Ticks| {
-                let other = other.filter(|it| it.start == edge || it.end == edge);
-                other.and_then(|other| other.take)
-            };
-            let before = next_to(i.checked_sub(1).and_then(|i| sections.get(i)), part.0);
-            let after = next_to(sections.get(i + 1), part.1);
-            for (edge, is_start, other) in [(left, true, before), (right, false, after)] {
+            for (edge, is_start) in [(left, true), (right, false)] {
                 if (at - edge).abs() <= reach {
-                    return Kind::Edge {
-                        part,
-                        is_start,
-                        other,
-                    };
+                    return Kind::Edge { part, is_start };
                 }
             }
             if (left..right).contains(&at) {
-                return Kind::Part {
-                    part,
-                    before,
-                    after,
-                };
+                return Kind::Part { part };
             }
         }
         Kind::Choose
     }
 
     pub fn take_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
+        if self.scissors {
+            return None;
+        }
         if self.take_button(p, cx).is_some() {
             return Some(CursorStyle::PointingHand);
         }
@@ -528,10 +578,22 @@ impl Timeline {
             true => self.swipe_kind(p, under, cx),
             false => Kind::Choose,
         };
+        let project = self.document.read(cx).project();
+        let Some(clip) = project.clip(under.clip) else {
+            return true;
+        };
+        let Some(chosen) = clip.chosen else {
+            return true;
+        };
         self.gesture = Some(Gesture::Swipe(Swipe {
             clip: under.clip,
             take: under.take,
+            choice: chosen.choice,
+            timeline: (clip.start, clip.end()),
+            source: (clip.source_start, clip.source_end),
             pressed: p,
+            pressed_tick: self.tick_under(p),
+            anchor: self.swiped_to(p, clip, &project.sections(clip), cx),
             now: p,
             kind,
             has_moved: false,
@@ -585,40 +647,46 @@ impl Timeline {
             take,
         };
         let take = Some(swipe.take);
-        let instead = |other: Option<TakeId>| other.filter(|_| !swipe.silences);
-        match swipe.kind {
-            Kind::Choose if swipe.has_moved => {
-                vec![stroke(to(swipe.pressed), to(swipe.now), take)]
-            }
-            Kind::Choose => {
-                let tick = clip.to_source(self.tick_under(swipe.pressed) as Ticks);
-                let (start, end) = around(clip, &sections, tick);
+        // Somebody else may have changed the neighbouring take since mouse down.
+        let neighbour = |edge, left: bool| {
+            sections
+                .iter()
+                .find(|s| if left { s.end == edge } else { s.start == edge })
+                .and_then(|s| s.take)
+                .filter(|_| !swipe.silences)
+        };
+        // The generous target for dragging an edge must not steal a click
+        // on either side of it.
+        if !swipe.has_moved {
+            let tick = clip.to_source(swipe.pressed_tick.floor() as Ticks);
+            let (start, end) = around(clip, &sections, tick);
+            let chosen = sections
+                .iter()
+                .any(|s| s.take == take && (s.start..s.end).contains(&tick));
+            return if !chosen {
                 vec![stroke(start, end, take)]
-            }
-            Kind::Part { part, .. } if !swipe.has_moved => match swipe.silences {
-                true => vec![stroke(part.0, part.1, None)],
-                false => Vec::new(),
-            },
-            Kind::Part {
-                part: (start, end),
-                before,
-                after,
-            } => {
-                let moved = self.tick_under(swipe.now) - self.tick_under(swipe.pressed);
+            } else if swipe.silences {
+                vec![stroke(start, end, None)]
+            } else {
+                Vec::new()
+            };
+        }
+        match swipe.kind {
+            Kind::Choose => vec![stroke(swipe.anchor, to(swipe.now), take)],
+            Kind::Part { part: (start, end) } => {
+                let moved = self.tick_under(swipe.now) - swipe.pressed_tick;
                 let moved = clip.to_source(clip.start + moved.round() as Ticks);
                 let moved = moved - clip.source_start;
                 let moved = moved.clamp(clip.source_start - start, clip.source_end - end);
                 let left_over = match moved > 0 {
-                    true => stroke(start, (start + moved).min(end), instead(before)),
-                    false => stroke((end + moved).max(start), end, instead(after)),
+                    true => stroke(start, (start + moved).min(end), neighbour(start, true)),
+                    false => stroke((end + moved).max(start), end, neighbour(end, false)),
                 };
                 vec![left_over, stroke(start + moved, end + moved, take)]
             }
-            Kind::Edge { .. } if !swipe.has_moved => Vec::new(),
             Kind::Edge {
                 part: (start, end),
                 is_start,
-                other,
             } => {
                 let now = to(swipe.now);
                 let (edge, is_longer) = match is_start {
@@ -630,25 +698,26 @@ impl Timeline {
                 } else {
                     now.clamp(start, end)
                 };
-                let take = if is_longer { take } else { instead(other) };
+                let take = if is_longer {
+                    take
+                } else {
+                    neighbour(edge, is_start)
+                };
                 vec![stroke(edge, now, take)]
             }
         }
     }
 
     pub fn release_swipe(&mut self, swipe: Swipe, cx: &mut Context<Self>) {
-        let strokes = self.strokes(&swipe, cx);
-        let w = self.document.read(cx);
-        let chosen = w.project().clip(swipe.clip).and_then(|clip| clip.chosen);
-        let Some(chosen) = chosen else {
+        if !swipe.is_current(self.document.read(cx).project()) {
             return;
-        };
-        let plays_take = matches!(chosen.choice, Choice::Take(_));
-        let is_click = swipe.kind == Kind::Choose && !swipe.has_moved;
-        if is_click && (plays_take || !self.takes.quick_swipe) {
-            // All of it, so there is nothing to put together.
-            self.choose_take(swipe.clip, Choice::Take(swipe.take), cx);
-        } else if !strokes.is_empty() {
+        }
+        if let Some(choice) = swipe.whole_take(self.takes.quick_swipe) {
+            self.choose_take(swipe.clip, choice, cx);
+            return;
+        }
+        let strokes = self.strokes(&swipe, cx);
+        if !strokes.is_empty() {
             (self.document).update(cx, |w, cx| w.edit(cx, |e| e.comp(swipe.clip, &strokes)));
         }
     }

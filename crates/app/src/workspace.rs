@@ -682,9 +682,7 @@ impl Workspace {
         // Without a selection, Split works across all tracks.
         self.lanes.keys().any(|&track| {
             self.between(track, at, at + 1).any(|clip| {
-                clip.start < at
-                    && at < clip.end()
-                    && (self.selected.is_empty() || self.is_selected(clip.id))
+                clip.can_split_at(at) && (self.selected.is_empty() || self.is_selected(clip.id))
             })
         })
     }

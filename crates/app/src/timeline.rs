@@ -24,7 +24,7 @@ use crate::track_dialogs::Dialog;
 use crate::track_header::HeaderDrag;
 use crate::ui;
 use crate::viewport::{Extent, Viewport, ZoomLevels};
-use crate::workspace::{Command, Recorded, Selection, Workspace};
+use crate::workspace::{Command, ProjectChanged, Recorded, Selection, Workspace};
 
 pub const HEADER_WIDTH: f32 = 250.0;
 /// The upper part of the ruler, for the cycle range.
@@ -166,6 +166,11 @@ impl Timeline {
             cx.notify();
         })
         .detach();
+        // Only edits and opening or closing a folder can change the lane count.
+        cx.subscribe(&document, |this, _, _: &ProjectChanged, cx| {
+            this.layout_takes(cx);
+        })
+        .detach();
         // As in Logic, one sees at once what there is to choose from.
         cx.subscribe(&document, |this, _, Recorded(regions), cx| {
             this.show_takes(regions, true, cx);
@@ -240,7 +245,7 @@ impl Timeline {
         }
         let is_gone = |gesture: &Gesture| match gesture {
             Gesture::Region(drag) => project.clip(drag.id).is_none(),
-            Gesture::Swipe(swipe) => project.clip(swipe.clip).is_none(),
+            Gesture::Swipe(swipe) => !swipe.is_current(project),
             _ => false,
         };
         if self.gesture.as_ref().is_some_and(is_gone) {
@@ -359,7 +364,6 @@ impl Timeline {
     pub fn prepare_frame(&mut self, bounds: Bounds<Pixels>, playhead: f64, cx: &Context<Self>) {
         self.areas = Areas::split(bounds, self.shows_globals);
         self.reached = self.reached.max(playhead as Ticks).max(self.cycle.end);
-        self.layout_takes(cx);
         let extent = self.extent(cx);
         if let Some(bench) = &mut self.bench {
             bench.animate(&mut self.viewport, extent);
@@ -450,7 +454,10 @@ impl Timeline {
             .filter(|y| (0.0..=height).contains(y))
             .unwrap_or(height / 2.0);
         // The lanes of takes keep their height.
-        let takes = self.row_at(y).map_or(0.0, |row| self.takes_above(row));
+        let takes = self.row_at(y).map_or(0.0, |row| {
+            let below = y - self.y_of_row(row) - self.viewport.track_height();
+            self.takes_above(row) + below.clamp(0.0, self.takes_below(row))
+        });
         let extent = self.extent(cx);
         (self.viewport).zoom_tracks_at(y - takes, factor, extent);
         cx.notify();
@@ -584,7 +591,7 @@ impl Timeline {
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if matches!(
             self.gesture.take(),
-            Some(Gesture::Region(_) | Gesture::Band(_))
+            Some(Gesture::Region(_) | Gesture::Band(_) | Gesture::Swipe(_))
         ) {
             let before = std::mem::take(&mut self.before_drag);
             self.select(before.track, before.regions, cx);

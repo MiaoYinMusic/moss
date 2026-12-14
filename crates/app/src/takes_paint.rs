@@ -19,6 +19,13 @@ const NAME_HEIGHT: f32 = 13.0;
 pub fn sections(t: &Timeline, w: &Workspace, clip: &Clip, cx: &gpui::App) -> Vec<Section> {
     match &t.gesture {
         Some(Gesture::Swipe(swipe)) if swipe.clip == clip.id => {
+            if let Some(choice) = swipe.whole_take(t.takes.quick_swipe) {
+                let mut preview = clip.clone();
+                if let Some(chosen) = &mut preview.chosen {
+                    chosen.choice = choice;
+                }
+                return w.project().sections(&preview);
+            }
             let strokes = t.strokes(swipe, cx);
             w.project().sections_with(clip, &strokes)
         }
@@ -137,6 +144,13 @@ pub fn lanes(
     let project = w.project();
     let area = t.areas.lanes;
     let shows_people = project.people().len() > 1;
+    // Clip earlier labels once for the whole stack, before adding its own.
+    let mut stack = t.take_bounds(clip, row, 0);
+    stack.size.height = px(folder.takes.len() as f32 * TAKE_HEIGHT);
+    if !stack.intersects(&area) {
+        return;
+    }
+    p.cover_labels(stack.intersect(&area));
     for (index, take) in folder.takes.iter().rev().enumerate() {
         let lane = t.take_bounds(clip, row, index);
         let visible = lane.intersect(&area);
@@ -179,11 +193,13 @@ pub fn lanes(
         };
         p.rect(from_top(material).intersect(&area), dim);
 
-        let chosen: Vec<_> = (sections.iter())
-            .filter(|section| section.take == Some(take.id))
-            .collect();
+        let chosen = sections
+            .iter()
+            .filter(|section| section.take == Some(take.id));
+        let mut is_chosen = clip.chosen.map(|it| it.choice) == Some(Choice::Take(take.id));
         let mut at = first;
-        for section in &chosen {
+        for section in chosen {
+            is_chosen = true;
             let before = Section {
                 start: at,
                 end: section.start,
@@ -195,7 +211,11 @@ pub fn lanes(
                 wave(t, w, &body, &piece(clip, &before), 0, ink, p);
             }
             let piece = piece(clip, section);
-            let bounds = from_top(part(&body, &piece, 0)).intersect(&area);
+            let full = from_top(part(&body, &piece, 0));
+            if !full.intersects(&area) {
+                continue;
+            }
+            let bounds = full.intersect(&area);
             let mut bright = colors.body;
             bright.l += 0.1;
             p.rect(bounds, bright);
@@ -204,8 +224,10 @@ pub fn lanes(
                 colors.wave,
             );
             wave(t, w, &body, &piece, 0, colors.wave, p);
-            for x in [bounds.left(), bounds.right()] {
-                p.vertical_line(x, lane.top(), bounds.bottom(), colors.wave);
+            for x in [full.left(), full.right()] {
+                if area.left() <= x && x < area.right() {
+                    p.vertical_line(x, lane.top(), bounds.bottom(), colors.wave);
+                }
             }
         }
         let rest = Section { start: at, ..all };
@@ -215,8 +237,6 @@ pub fn lanes(
         }
 
         let author = (shows_people && take.author != w.me()).then(|| w.colour_of(take.author));
-        let is_chosen =
-            clip.chosen.map(|it| it.choice) == Some(Choice::Take(take.id)) || !chosen.is_empty();
         let ink = if is_chosen {
             theme::text()
         } else {

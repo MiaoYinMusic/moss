@@ -21,20 +21,24 @@ struct Folder<'a> {
 impl<'a> Folder<'a> {
     /// Three passes of two bars behind all other regions of the first audio track.
     fn new(cx: &'a mut TestAppContext) -> Self {
+        Self::with_passes(cx, &[8; 3])
+    }
+
+    fn with_passes(cx: &'a mut TestAppContext, beats: &[Ticks]) -> Self {
         let mut rig = Rig::new(cx);
         let track = rig.clip(DRUMS).0;
         let start = rig.project(|p| p.clips_on(track).map(Clip::end).max().unwrap());
         let start = (start / BAR + 1) * BAR;
         let pass = |index: usize| NewTake {
             start,
-            end: start + 2 * BAR,
+            end: start + beats[index] * BEAT,
             frame: (index * 4 * 48_000) as f64,
         };
         let new = NewTakes {
             file: FileHash([77; 32]),
-            frames: 12 * 48_000,
+            frames: beats.len() as u64 * 4 * 48_000,
             bpm: rig.project(Project::bpm),
-            takes: (0..3).map(pass).collect(),
+            takes: (0..beats.len()).map(pass).collect(),
         };
         rig.document.update(rig.cx, |w, cx| {
             let clips = w.edit(cx, |e| e.record_takes(track, &new, "")).unwrap();
@@ -511,4 +515,379 @@ fn the_audio_editor_shows_what_a_comp_plays(cx: &mut TestAppContext) {
     let takes = names.iter().map(|name| name.rsplit(": ").next());
     let takes: Vec<_> = takes.flatten().collect();
     assert_eq!(takes, ["Take 3", "Take 1", "Take 3"]);
+}
+
+#[gpui::test]
+fn undo_during_a_swipe_does_not_recreate_the_comp_on_release(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.swipe(1, 2., 5.);
+    let (from, to) = (f.in_lane(2, 1.), f.in_lane(2, 4.));
+    f.rig.drag_moves(from, to, Modifiers::default());
+    f.rig.press("cmd-z", false);
+    assert_eq!(f.name(), "Take 3");
+    f.rig
+        .cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(f.name(), "Take 3");
+}
+
+#[gpui::test]
+fn trimming_away_a_held_part_cancels_the_swipe(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.swipe(1, 2., 6.);
+    let (from, to) = (f.in_lane(1, 4.), f.in_lane(1, 5.));
+    f.rig.drag_moves(from, to, Modifiers::default());
+    let cut = (f.clip, f.start + BEAT);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.trim_right(&[cut])).unwrap();
+    });
+    f.rig.frames();
+    assert!(f.rig.timeline(|t| t.gesture.is_none()));
+    f.rig
+        .cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(f.played(), [(0, 1, 3)]);
+}
+
+#[gpui::test]
+fn escaping_a_swipe_restores_the_selection(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.select(w.selection().track, vec![DRUMS], cx);
+    });
+    let (from, to) = (f.in_lane(2, 1.), f.in_lane(2, 4.));
+    f.rig.drag_moves(from, to, Modifiers::default());
+    assert_eq!(f.rig.selected(), [f.clip]);
+    f.rig.press("escape", false);
+    f.rig
+        .cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(f.name(), "Take 3");
+    assert_eq!(f.rig.selected(), [DRUMS]);
+}
+
+#[gpui::test]
+fn split_keeps_the_folder_open_when_an_earlier_selection_is_not_cut(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.select(w.selection().track, vec![DRUMS, f.clip], cx);
+        w.session_mut().seek(f.start + BAR);
+    });
+    f.rig.tick();
+    f.rig.press("cmd-t", false);
+    let ids = f.rig.selected();
+    assert_eq!(ids.len(), 3);
+    assert!(f.rig.timeline(|t| t.shows_takes(ids[2])));
+}
+
+#[gpui::test]
+fn a_click_near_a_seam_chooses_the_part_under_the_pointer(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.swipe(1, 2., 5.);
+    let at = f.in_lane(1, 1.95);
+    f.rig.click(at);
+    assert_eq!(f.played(), [(0, 5, 1), (5, 8, 3)]);
+    let at = f.in_lane(1, 4.95);
+    f.rig.cx.simulate_click(
+        at,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    assert_eq!(f.played(), [(5, 8, 3)]);
+}
+
+#[gpui::test]
+fn a_loop_repeat_never_has_a_triangle_even_at_the_left_of_the_window(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let end = f.start + 2 * BAR;
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.loop_clips(&[f.clip], moss_model::Loop::Until(end + 6 * BAR))
+        })
+        .unwrap();
+    });
+    f.rig.timeline.update(f.rig.cx, |t, cx| {
+        let extent = t.extent(cx);
+        let dx = t.viewport.x_of(end as f64);
+        t.viewport.pan(-dx, 0., extent);
+        cx.notify();
+    });
+    f.rig.frames();
+    let at = f
+        .rig
+        .timeline(|t| t.lane_bounds(f.row).origin + point(px(11.), px(10.)));
+    f.rig.click(at);
+    assert!(f.is_open());
+}
+
+#[gpui::test]
+fn a_take_menu_closes_when_its_take_disappears(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let take = f.take_ids()[0];
+    let at = f.in_lane(1, 4.);
+    f.rig.right_click(at);
+    assert!(f.rig.shell(|s| s.open_popup.is_some()));
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.delete_take(Choice::Take(take))).unwrap();
+    });
+    f.rig.frames();
+    assert!(f.rig.shell(|s| s.open_popup.is_none()));
+}
+
+#[gpui::test]
+fn blank_space_beside_a_short_take_cannot_replace_a_full_take(cx: &mut TestAppContext) {
+    let mut f = Folder::with_passes(cx, &[8, 2, 8]);
+    f.rig.press("alt-f", false);
+    let empty = f.in_lane(2, 6.);
+    f.rig.click(empty);
+    assert_eq!(f.played(), [(0, 8, 3)]);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.trim_left(&[(f.clip, f.start + BAR)]))
+            .unwrap();
+    });
+    f.rig.frames();
+    f.rig.click(empty);
+    assert_eq!(f.played(), [(0, 4, 3)]);
+}
+
+#[gpui::test]
+fn zooming_tracks_keeps_the_middle_take_in_place(cx: &mut TestAppContext) {
+    let mut f = Folder::with_passes(cx, &[8; 50]);
+    f.rig.press("alt-f", false);
+    f.rig.timeline.update(f.rig.cx, |t, cx| {
+        let extent = t.extent(cx);
+        t.viewport.pan(0., -800., extent);
+        cx.notify();
+    });
+    f.rig.frames();
+    let middle = f.rig.timeline(|t| t.areas.lanes.center().y);
+    let at = (1..=50)
+        .map(|n| f.in_lane(n, 4.))
+        .find(|p| (p.y - middle).abs() <= px(20.))
+        .unwrap();
+    let top = f.rig.timeline(|t| t.lane_bounds(f.row).bottom());
+    f.rig
+        .timeline
+        .update(f.rig.cx, |t, cx| t.zoom_tracks_by(2., cx));
+    f.rig.frames();
+    assert_eq!(f.rig.timeline(|t| t.lane_bounds(f.row).bottom()), top);
+    f.rig.click(at);
+    assert_ne!(f.name(), "Take 50");
+}
+
+#[gpui::test]
+fn a_visible_lower_lane_still_works_under_a_smaller_folder(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let track = f.rig.clip(f.clip).0;
+    let start = f.start + 2 * BAR;
+    let pass = NewTake {
+        start,
+        end: start + BAR,
+        frame: 0.,
+    };
+    let new = NewTakes {
+        file: FileHash([78; 32]),
+        frames: 4 * 48_000,
+        bpm: f.rig.project(Project::bpm),
+        takes: vec![pass, pass],
+    };
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        let clips = w.edit(cx, |e| e.record_takes(track, &new, "")).unwrap();
+        let target = ClipTarget {
+            clip: clips[0],
+            track,
+            start: f.start + BEAT,
+        };
+        w.edit(cx, |e| e.move_clips(&[target])).unwrap();
+        w.select(Some(track), clips, cx);
+    });
+    f.rig.press("alt-f", false);
+    let at = f.in_lane(1, 3.);
+    f.rig.click(at);
+    assert_eq!(f.name(), "Take 1");
+}
+
+#[gpui::test]
+fn the_scissors_do_not_offer_swiping_over_a_take(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.rig.click_widget("tool-scissors");
+    let at = f.in_lane(1, 4.);
+    f.rig
+        .cx
+        .simulate_mouse_move(at, MouseButton::Left, Modifiers::default());
+    f.rig.click(at);
+    assert_eq!(f.played(), [(0, 8, 3)]);
+    assert_ne!(f.rig.timeline(|t| t.cursor), Some(gpui::CursorStyle::IBeam));
+}
+
+#[gpui::test]
+fn the_audio_editor_uses_the_track_name_for_an_unnamed_folder(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.rig.press("e", false);
+    f.rig.frames();
+    let editor = f.rig.shell(|s| s.audio.clone());
+    let name = f.rig.cx.read(|cx| {
+        let region = editor
+            .read(cx)
+            .regions()
+            .iter()
+            .find(|r| r.clip.id == f.clip)
+            .unwrap();
+        region.name.clone()
+    });
+    let track = f.rig.clip(f.clip).0;
+    let title = f
+        .rig
+        .project(|p| format!("{}: Take 3", p.track(track).unwrap().name));
+    assert_eq!(name, title);
+}
+
+#[gpui::test]
+fn the_audio_editor_repeats_a_comp_in_folder_time(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.swipe(1, 2., 5.);
+    let until = f.start + 3 * BAR;
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.loop_clips(&[f.clip], moss_model::Loop::Until(until))
+        })
+        .unwrap();
+    });
+    f.rig.press("e", false);
+    f.rig.frames();
+    let editor = f.rig.shell(|s| s.audio.clone());
+    f.rig.cx.read(|cx| {
+        let pieces: Vec<_> = editor
+            .read(cx)
+            .regions()
+            .iter()
+            .filter(|r| r.clip.id == f.clip)
+            .collect();
+        assert_eq!(pieces.len(), 3);
+        let heard = |beat| {
+            pieces
+                .iter()
+                .position(|r| r.plays_at((f.start + beat * BEAT) as f64))
+        };
+        assert_eq!(heard(8), Some(0));
+        assert_eq!(heard(11), Some(1));
+        assert_eq!(heard(12), None);
+    });
+}
+
+#[gpui::test]
+fn the_title_of_a_tiny_folder_has_no_invisible_button(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.trim_right(&[(f.clip, f.start + BEAT / 2)]))
+            .unwrap();
+    });
+    f.rig.frames();
+    let x = f.rig.at(f.start, f.row).x + px(6.);
+    let y = f.rig.timeline(|t| t.lane_bounds(f.row).top()) + px(10.);
+    f.rig.click(point(x, y));
+    assert!(f.is_open());
+}
+
+#[gpui::test]
+fn shift_click_just_inside_a_seam_silences_the_part(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.swipe(1, 2., 5.);
+    let at = f.in_lane(1, 4.95);
+    f.rig.cx.simulate_click(
+        at,
+        Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        },
+    );
+    assert_eq!(f.played(), [(0, 2, 3), (5, 8, 3)]);
+}
+
+#[gpui::test]
+fn a_swipe_keeps_its_start_when_the_view_scrolls_at_a_new_tempo(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.set_follow_tempo(&[f.clip], false))
+            .unwrap();
+        w.edit(cx, |e| e.set_bpm(moss_model::Bpm::new(180.).unwrap()))
+            .unwrap();
+    });
+    f.rig.frames();
+    let (from, to) = (f.in_lane(1, 3.), f.in_lane(1, 6.));
+    f.rig.drag_moves(from, to, Modifiers::default());
+    f.rig.timeline.update(f.rig.cx, |t, cx| {
+        let extent = t.extent(cx);
+        t.viewport.pan(60., 0., extent);
+        cx.notify();
+    });
+    let to = f.in_lane(1, 9.);
+    f.rig
+        .cx
+        .simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    f.rig
+        .cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(f.played(), [(0, 3, 3), (3, 9, 1), (9, 12, 3)]);
+}
+
+#[gpui::test]
+fn undo_within_the_same_comp_cancels_a_pending_swipe(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.swipe(1, 2., 5.);
+    let before = f.played();
+    f.swipe(2, 6., 7.);
+    let (from, to) = (f.in_lane(2, 1.), f.in_lane(2, 4.));
+    f.rig.drag_moves(from, to, Modifiers::default());
+    f.rig.press("cmd-z", false);
+    f.rig
+        .cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(f.played(), before);
+}
+
+#[gpui::test]
+fn holding_a_short_take_previews_the_silence_after_it(cx: &mut TestAppContext) {
+    let mut f = Folder::with_passes(cx, &[8, 2, 8]);
+    f.rig.press("alt-f", false);
+    let at = f.in_lane(2, 1.);
+    f.rig
+        .cx
+        .simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    let preview = f.rig.cx.read(|cx| {
+        let t = f.rig.timeline.read(cx);
+        let w = t.document.read(cx);
+        let clip = w.project().clip(f.clip).unwrap();
+        crate::takes_paint::sections(t, w, clip, cx)
+    });
+    assert_eq!(f.played(), [(0, 8, 3)]);
+    f.rig
+        .cx
+        .simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    let heard = f.rig.project(|p| p.sections(p.clip(f.clip).unwrap()));
+    assert_eq!(heard, preview);
+    assert_eq!(f.played(), [(0, 2, 2)]);
+}
+
+#[gpui::test]
+fn moving_a_seam_uses_the_current_neighbour(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    f.swipe(1, 2., 5.);
+    let (from, to) = (f.in_lane(1, 2.), f.in_lane(1, 3.));
+    f.rig.drag_moves(from, to, Modifiers::default());
+    // The other person has chosen take 2 up to the seam we are moving.
+    let stroke = moss_model::Stroke {
+        start: 0,
+        end: 2 * BEAT,
+        take: Some(f.take_ids()[1]),
+    };
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| e.comp(f.clip, &[stroke])).unwrap();
+    });
+    f.rig
+        .cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(f.played(), [(0, 3, 2), (3, 5, 1), (5, 8, 3)]);
 }
