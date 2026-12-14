@@ -129,8 +129,8 @@ fn controllers_are_caught_up_with_and_let_go() {
         e.project().performance(track).controls,
         [
             // What was set before the edge, and only the last of it.
-            play(BAR, volume, 0.5),
             play(BAR, pedal, 1.0),
+            play(BAR, volume, 0.5),
             play(BAR + BEAT, ControlKind::PitchBend, -1.0),
             // Nothing is left hanging after the region.
             play(2 * BAR, pedal, 0.0),
