@@ -71,7 +71,7 @@ impl Editor {
         of: Automated,
         points: &[(Ticks, f64)],
     ) -> Result<Vec<PointId>, EditError> {
-        let label = title("Add", points.len(), "Automation Point");
+        let label = title("Add", points.len(), of.point());
         self.edit(ChangeKind::Edit, &label, |editor| {
             if let Some(lane) = editor.check_automated(of)? {
                 return points
@@ -106,13 +106,13 @@ impl Editor {
     /// Other points that the group passes on its way are deleted. Those between
     /// the moved ones stay.
     pub fn move_points(&mut self, of: Automated, points: &[Point]) -> Result<(), EditError> {
-        let label = title("Move", points.len(), "Automation Point");
+        let label = title("Move", points.len(), of.point());
         self.edit(ChangeKind::Edit, &label, |editor| {
             if let Some(lane) = editor.check_automated(of)? {
                 return lane.change(editor, points, true, &label);
             }
             let passed = editor.passed_points(of, points);
-            editor.drop_points(of, |point| passed.contains(&point.id));
+            editor.delete_from(of, |point| passed.contains(&point.id));
             editor.put_points(of, points)
         })
     }
@@ -126,15 +126,22 @@ impl Editor {
     }
 
     pub fn delete_points(&mut self, of: Automated, ids: &[PointId]) -> Result<(), EditError> {
-        let label = title("Delete", ids.len(), "Automation Point");
+        let label = title("Delete", ids.len(), of.point());
         self.edit(ChangeKind::Edit, &label, |editor| {
             if let Some(lane) = editor.check_automated(of)? {
                 return lane.delete(editor, ids);
             }
             let ids: BTreeSet<_> = ids.iter().copied().collect();
-            editor.drop_points(of, |point| ids.contains(&point.id));
+            editor.delete_from(of, |point| ids.contains(&point.id));
             Ok(())
         })
+    }
+
+    fn delete_from(&mut self, of: Automated, goes: impl Fn(&Point) -> bool) {
+        match of {
+            Automated::Tempo => self.drop_tempo(goes),
+            _ => self.drop_points(of, goes),
+        }
     }
 
     /// Deletes all points of these curves.
@@ -148,7 +155,7 @@ impl Editor {
                         }
                     }
                 } else {
-                    editor.drop_points(*of, |_| true);
+                    editor.delete_from(*of, |_| true);
                 }
             }
             Ok(())
@@ -265,6 +272,12 @@ impl Editor {
             if let Some(lane) = lane {
                 return lane.write(editor, pass, range, new, fixed, release);
             }
+            if of == Automated::Tempo {
+                // It begins at the start of the song and has ramps.
+                return Err(EditError::WrongKind(
+                    "the tempo is not written like a fader. Write its changes with write_tempo",
+                ));
+            }
             let list = editor.project.points(of);
             let list = pass.before_write(editor, &range, list.iter().copied());
             let old = Curve::new(of.motion(), list.iter().map(|p| (p.tick, p.value)));
@@ -322,7 +335,12 @@ impl Editor {
                     let place = (point.tick, point.value);
                     kept.next_if(|next| *next == place).is_none()
                 });
-                let goes: BTreeSet<_> = goes.map(|point| point.id).collect();
+                let mut goes: BTreeSet<_> = goes.map(|point| point.id).collect();
+                if *of == Automated::Tempo {
+                    for end in editor.project.ends_of_tempo_ramps() {
+                        goes.remove(&end);
+                    }
+                }
                 dropped += goes.len();
                 editor.drop_points(*of, |point| goes.contains(&point.id));
             }
@@ -353,6 +371,7 @@ impl Editor {
 
     fn check_automated(&self, of: Automated) -> Result<Option<RegionLane>, EditError> {
         match of {
+            Automated::Tempo => {}
             Automated::Volume(track) | Automated::Pan(track) | Automated::Mute(track) => {
                 self.find_track(track)?;
             }
@@ -401,7 +420,7 @@ impl Editor {
         Ok(())
     }
 
-    fn drop_points(&mut self, of: Automated, goes: impl Fn(&Point) -> bool) {
+    pub(super) fn drop_points(&mut self, of: Automated, goes: impl Fn(&Point) -> bool) {
         for point in self.project.points(of).iter().filter(|point| goes(point)) {
             self.put(point.id, Field::DELETED, true);
         }
@@ -413,6 +432,16 @@ impl Editor {
             self.put_point(to, point.tick, point.value)?;
         }
         Ok(())
+    }
+}
+
+impl Automated {
+    /// What one of its points is called in the history.
+    fn point(self) -> &'static str {
+        match self {
+            Self::Tempo => "Tempo Point",
+            _ => "Automation Point",
+        }
     }
 }
 

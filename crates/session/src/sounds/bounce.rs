@@ -226,7 +226,7 @@ impl Bouncing {
                 let path = piece.path.clone();
                 let format = self.request.format;
                 let store = core.store.clone();
-                let bpm = self.snapshot.project.bpm();
+                let bpm = self.snapshot.project.tempo().bpm_at(piece.range.0 as f64);
                 let mut samples = rendered.samples;
                 if !options.include_tail {
                     samples.truncate(2 * rendered.tail_start);

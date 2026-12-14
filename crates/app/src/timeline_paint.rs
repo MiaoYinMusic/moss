@@ -20,11 +20,11 @@ use moss_model::{Clip, Loop, NewNote, Note, TICKS_PER_SHOWN_TICK, Ticks, TrackKi
 use moss_session::RecordingPreview;
 
 use crate::automation_paint;
+use crate::globals;
 use crate::grid::{Line, bars_between};
 use crate::icons::Icon;
 use crate::musical_time::Position;
 use crate::peaks::Waveform;
-use crate::ruler::marker_width;
 use crate::takes_paint;
 use crate::theme::{self, TrackColors};
 use crate::timeline::{Gesture, Timeline};
@@ -126,6 +126,8 @@ impl Element for TimelineElement {
                 Some(Gesture::Cycle(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Swipe(swipe)) => window.set_window_cursor_style(swipe.cursor()),
                 Some(Gesture::Curve(drag)) => window.set_window_cursor_style(drag.cursor()),
+                Some(Gesture::Tempo(drag)) => window.set_window_cursor_style(drag.cursor()),
+                Some(Gesture::Box(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Playhead { .. }) => {}
                 None => {
                     if let Some(cursor) = timeline.cursor {
@@ -198,7 +200,7 @@ enum Content {
 pub struct Painter<'a> {
     window: &'a mut Window,
     /// Size of a device pixel in logical pixels.
-    device_pixel: f32,
+    pub device_pixel: f32,
     quads: usize,
     labels: Vec<Label>,
     /// Those before this one belong to other tracks, where nothing more is drawn.
@@ -372,7 +374,7 @@ fn paint(
     };
     paint_lanes(timeline, &mut painter, cx);
     paint_ruler(timeline, &mut painter, cx);
-    paint_signatures(timeline, &mut painter, cx);
+    globals::paint::rows(timeline, &mut painter, cx);
     paint_headers(timeline, &mut painter, cx);
     paint_tag(timeline, &mut painter, cx);
 
@@ -556,10 +558,10 @@ fn paint_clip(
         }
         if let Some(sections) = sections.as_ref().filter(|_| stride == 1) {
             takes_paint::comp(t, w, &body, c, sections, start - c.start, p);
-            body.fades(c, project.bpm().samples_per_tick(1000.), p);
+            body.fades(c, start, project.tempo(), p);
         } else if let Some(wave) = wave {
-            body.wave(wave, start, end, p);
-            body.fades(c, project.bpm().samples_per_tick(1000.), p);
+            body.wave(wave.at_pass(start), start, end, p);
+            body.fades(c, start, project.tempo(), p);
         }
         if let Some(color) = stripe {
             let at = point(body.visible.left(), body.bounds.top());
@@ -631,7 +633,13 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
         let palette = colors(row, colour, false);
         if let Some(body) = region(t, lane, start, end, palette, false, p) {
             let frames = previous.first_frame..previous.first_frame + previous.frames;
-            let wave = Waveform::preview(peaks, frames, end - start, p.column_ticks(t));
+            let wave = Waveform::preview(
+                peaks,
+                frames,
+                start..end,
+                w.project().tempo(),
+                p.column_ticks(t),
+            );
             body.wave(wave, start, end, p);
             body.title([].into_iter(), format!("Take {}", take - 1), 0., p);
         }
@@ -645,7 +653,8 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
         let wave = Waveform::preview(
             peaks,
             preview.first_frame..preview.first_frame + preview.frames,
-            preview.end - preview.start,
+            preview.start..preview.end,
+            w.project().tempo(),
             p.column_ticks(t),
         );
         body.wave(wave, preview.start, preview.end, p);
@@ -877,7 +886,7 @@ impl Body<'_> {
         }
     }
 
-    fn fades(&self, c: &Clip, ms: f64, p: &mut Painter) {
+    fn fades(&self, c: &Clip, start: Ticks, tempo: &moss_model::TempoMap, p: &mut Painter) {
         let b = self.bounds;
         for (duration, edge, direction) in [
             (c.fade_in_ms, b.left(), 1.),
@@ -886,7 +895,16 @@ impl Body<'_> {
             if duration <= 0. {
                 continue;
             }
-            let width = px((duration / ms / self.viewport.ticks_per_px()) as f32).min(b.size.width);
+            let at = if direction > 0. {
+                start
+            } else {
+                start + c.length
+            };
+            let ticks = tempo.after_frames(
+                at,
+                duration * direction as f64 * moss_model::SAMPLE_RATE / 1000.,
+            );
+            let width = px((ticks.abs() / self.viewport.ticks_per_px()) as f32).min(b.size.width);
             let steps = f32::from(width.max(b.size.height)).ceil() as usize;
             let visible = b.intersect(&self.lanes);
             // A long fade at high zoom can start millions of pixels away.
@@ -969,50 +987,6 @@ fn paint_ruler(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     );
 }
 
-fn paint_signatures(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline>) {
-    let area = timeline.areas.globals;
-    if area.size.height <= px(0.0) {
-        return;
-    }
-    painter.rect(area, theme::bar());
-    let drag = match timeline.gesture {
-        Some(Gesture::Signature(drag)) => Some(drag),
-        _ => None,
-    };
-    for (start, signature) in timeline.document.read(cx).project().bars().signatures() {
-        let dragged = drag.filter(|drag| drag.start == start);
-        let shown = dragged.map_or(start, |drag| drag.shown);
-        let left = area.left() + px(timeline.viewport.x_of(shown as f64));
-        let marker = Bounds::new(
-            point(left, area.top() + px(3.0)),
-            size(px(marker_width(signature)), area.size.height - px(7.0)),
-        );
-        let visible = marker.intersect(&area);
-        if visible.size.width <= px(0.0) {
-            continue;
-        }
-        let color = if timeline.selected_signature == Some(start) {
-            theme::accent()
-        } else {
-            theme::control_hover()
-        };
-        painter.cover_labels(visible);
-        painter.clipped(area, |painter| painter.rounded(marker, 4.0, color));
-        painter.label(
-            signature.to_string(),
-            marker.origin + point(px(6.0), px(0.5)),
-            visible,
-            theme::on(color),
-        );
-    }
-    painter.horizontal_line(
-        area.bottom() - px(painter.device_pixel),
-        area.left(),
-        area.right(),
-        theme::border(),
-    );
-}
-
 fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline>) {
     let headers = timeline.areas.headers;
     let corner = Bounds::from_corners(
@@ -1020,19 +994,9 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
         headers.bottom_right(),
     );
     painter.rect(corner, theme::panel());
-    let globals = timeline.areas.globals;
-    if globals.size.height > px(0.0) {
-        let row = Bounds::from_corners(
-            point(headers.left(), globals.top()),
-            point(headers.right(), globals.bottom()),
-        );
-        let origin = row.origin + point(px(14.0), px(3.0));
-        painter.label("Signature", origin, row, theme::text_dim());
-    }
-    for y in [globals.top(), globals.bottom()] {
-        let y = y - px(painter.device_pixel);
-        painter.horizontal_line(y, headers.left(), headers.right(), theme::border());
-    }
+    let y = timeline.areas.seek.bottom() - px(painter.device_pixel);
+    painter.horizontal_line(y, headers.left(), headers.right(), theme::border());
+    globals::paint::headers(timeline, painter, cx);
     track_header::tools(timeline, painter);
     let project = timeline.document.read(cx).project();
     painter.clipped(headers, |painter| {
@@ -1065,6 +1029,9 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
             ),
             308.,
         )
+    } else if let Some((at, text)) = t.tempo_tag(cx).or_else(|| t.box_tag(cx)) {
+        let width = 20.0 + 6.4 * text.chars().count() as f32;
+        (at, text, width)
     } else if t.gesture.is_none()
         && let Some((id, at)) = t.hover
         && let Some(c) = project.clip(id)

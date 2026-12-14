@@ -71,7 +71,7 @@ impl Editor {
         })
     }
 
-    fn put_signature(
+    pub(super) fn put_signature(
         &mut self,
         start: Ticks,
         signature: Option<TimeSignature>,
@@ -96,6 +96,15 @@ impl Editor {
     /// Tells everybody that this computer has rendered a source. Not an edit of
     /// a person, so undo leaves it alone.
     pub fn publish_version(&mut self, version: NewVersion) -> Result<VersionId, EditError> {
+        let tempo = version.bpm.into();
+        self.publish_version_with_tempo(version, &tempo)
+    }
+
+    pub fn publish_version_with_tempo(
+        &mut self,
+        version: NewVersion,
+        tempo: &crate::TempoMap,
+    ) -> Result<VersionId, EditError> {
         let name = self.source_name(version.source);
         let label = format!("Render {name}");
         self.edit(ChangeKind::Automatic, &label, |editor| {
@@ -108,12 +117,13 @@ impl Editor {
                 music: version.recipe.without_tempo,
                 file: version.file,
                 gain: version.gain,
-                bpm: version.bpm.get(),
+                bpm: tempo.bpm_at(0.).get(),
                 beat_zero: version.beat_zero,
                 frames: version.frames,
                 length: version.length,
             }));
             editor.put(id, Field::BIRTH, birth);
+            editor.put_tempo(id, tempo);
             Ok(id)
         })
     }
@@ -134,6 +144,7 @@ impl Editor {
             let birth = birth.ok_or(EditError::Impossible("what it was made from is gone"))?;
             let id = PrintId(editor.new_id());
             editor.put(id, Field::BIRTH, Birth::Print(Box::new(birth)));
+            editor.put_tempo(id, &print.job.tempo);
             Ok(id)
         })
     }

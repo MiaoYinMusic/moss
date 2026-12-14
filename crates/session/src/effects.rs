@@ -59,6 +59,9 @@ pub(crate) fn standing_at(project: &Project, of: Automated) -> Option<f64> {
 /// Puts it there for everybody.
 pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), EditError> {
     match of {
+        Automated::Tempo => editor.set_bpm(moss_model::Bpm::new(value).ok_or(
+            EditError::OutOfRange("choose a tempo between 20 and 400 BPM"),
+        )?),
         Automated::Volume(track) => editor.set_volume(track, value),
         Automated::Pan(track) => editor.set_pan(track, value),
         Automated::Mute(track) => editor.mute_tracks(&[track], value >= 0.5),

@@ -62,8 +62,14 @@ pub fn render_offline(
     let range = range.start.clamp(0, MAX_TIME)..range.end.clamp(0, MAX_TIME);
     let plan = Compiled::new(plan.clone(), sample_rate);
     let keys: Vec<_> = plan.keys().collect();
-    let per_tick = plan.plan.bpm.samples_per_tick(sample_rate);
-    let length = (range.end - range.start).max(0) as f64 * per_tick;
+    let tempo = &plan.plan.tempo;
+    let length = match tempo.constant() {
+        Some(bpm) => (range.end - range.start).max(0) as f64 * bpm.samples_per_tick(sample_rate),
+        None => {
+            (tempo.frames_at(range.end as f64) - tempo.frames_at(range.start as f64)) * sample_rate
+                / moss_model::SAMPLE_RATE
+        }
+    };
     let length = length.round() as usize;
 
     let lead_in = processors.iter().map(|(.., processor)| processor.lead_in());
@@ -319,7 +325,7 @@ mod tests {
 
     /// Frames per beat of [`song`].
     fn beat(rate: f64) -> f64 {
-        Plan::default().bpm.samples_per_tick(rate) * BEAT as f64
+        moss_model::Bpm::default().samples_per_tick(rate) * BEAT as f64
     }
 
     /// Some plugins wake up with a timer, some time after the first blocks.

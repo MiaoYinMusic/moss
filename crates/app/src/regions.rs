@@ -1,5 +1,6 @@
 //! Region selection and gestures. Only the preview moves until mouse-up.
 
+use crate::globals::Selected;
 use crate::region_clipboard::Clipboard;
 use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::timeline_paint::clip_title_bottom;
@@ -80,7 +81,7 @@ impl RegionDrag {
 
 impl Timeline {
     pub fn select(&mut self, track: Option<TrackId>, ids: Vec<ClipId>, cx: &mut Context<Self>) {
-        self.selected_signature = None;
+        self.globals.selected = Selected::Nothing;
         self.document.update(cx, |w, cx| w.select(track, ids, cx));
     }
 
@@ -244,7 +245,7 @@ impl Timeline {
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
-        if self.copy_points(cx) {
+        if self.copy_tempo(cx) || self.copy_points(cx) {
             if cut {
                 self.delete_selected(cx);
             }
@@ -256,6 +257,7 @@ impl Timeline {
         }
         self.clipboard = Clipboard::copy(w);
         self.automation.copied.clear();
+        self.globals.copied.clear();
         cx.notify();
         if cut {
             self.delete_selected(cx);
@@ -264,6 +266,9 @@ impl Timeline {
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         let at = self.playhead(cx);
+        if !self.globals.copied.is_empty() {
+            return self.paste_tempo(at, cx);
+        }
         if !self.automation.copied.is_empty() {
             return self.paste_points(at, cx);
         }
@@ -370,7 +375,7 @@ impl Timeline {
         let w = self.document.read(cx);
         self.before_drag = w.selection().clone();
         let track = self.track_under(p, cx).or(w.selection().track);
-        self.selected_signature = None;
+        self.globals.selected = Selected::Nothing;
         if self.press_curve(event, cx) || self.press_takes(event, cx) {
             return;
         }
@@ -549,6 +554,15 @@ impl Timeline {
                     }
                     shown.start += delta;
                     shown.repeats_until += delta;
+                    // In another tempo, audio that does not follow it has another length.
+                    let length = shown.to_timeline(shown.source_end) - shown.start;
+                    if !shown.follow_tempo && length != shown.length {
+                        shown.length = length.max(1);
+                        shown.repeats_until = match shown.looped {
+                            Loop::Off => shown.end(),
+                            _ => shown.repeats_until.max(shown.end()),
+                        };
+                    }
                 }
                 Part::Left | Part::Right => {
                     trim(&mut shown, project, delta, drag.part == Part::Left)
@@ -568,12 +582,14 @@ impl Timeline {
                     if c.id != drag.id {
                         continue;
                     }
-                    let ms = project.bpm().samples_per_tick(1000.);
+                    let ms = |a, b| {
+                        project.tempo().frames_between(a, b) * 1000. / moss_model::SAMPLE_RATE
+                    };
                     let offset = (snapped - c.start).clamp(0, c.length);
                     if drag.part == Part::FadeIn {
-                        shown.fade_in_ms = offset as f64 * ms;
+                        shown.fade_in_ms = ms(c.start, c.start + offset);
                     } else {
-                        shown.fade_out_ms = (c.length - offset) as f64 * ms;
+                        shown.fade_out_ms = ms(c.start + offset, c.end());
                     }
                 }
             }

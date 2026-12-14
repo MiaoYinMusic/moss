@@ -19,7 +19,8 @@ use gpui::{
 };
 use moss_media::Peaks;
 use moss_model::{
-    Bars, Bpm, Clip, ClipId, FlexMap, FlexMode, FlexPoint, Recording, Ticks, TrackId, flex_room,
+    Bars, Clip, ClipId, FlexMap, FlexMode, FlexPoint, Recording, TempoMap, Ticks, TrackId,
+    flex_room,
 };
 use moss_session::Analysis;
 
@@ -58,7 +59,7 @@ pub struct AudioContent {
     /// From left to right.
     pub regions: Vec<AudioRegion>,
     pub bars: Bars,
-    pub bpm: Bpm,
+    pub tempo: TempoMap,
 }
 
 #[derive(Clone, Debug, PartialEq)]

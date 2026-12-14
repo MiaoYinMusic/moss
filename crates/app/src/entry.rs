@@ -1,9 +1,11 @@
 //! Typing a position, a tempo or a time signature, in the LCD or in a dialog.
 
 use gpui::{Context, Entity, Focusable, MouseButton, Subscription, Window, div, prelude::*, px};
-use moss_model::Ticks;
+use moss_model::{PointId, Ticks};
 
-use crate::musical_time::{Position, parse_position, parse_signature, parse_tempo, time_text};
+use crate::musical_time::{
+    Position, bpm_text, parse_position, parse_signature, parse_tempo, time_text,
+};
 use crate::shell::Shell;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::ui::Floating;
@@ -16,11 +18,10 @@ pub enum Subject {
     Position,
     /// The playhead, in minutes and seconds.
     Time,
-    Tempo,
+    /// This change of the tempo, or the tempo at the start of the song.
+    Tempo { point: Option<PointId> },
     /// The time signature that starts here, or will.
-    Signature {
-        start: Ticks,
-    },
+    Signature { start: Ticks },
 }
 
 pub struct Entry {
@@ -28,6 +29,8 @@ pub struct Entry {
     /// Otherwise it is in the LCD.
     pub in_dialog: bool,
     pub field: Entity<TextField>,
+    /// The text that was in the field at first.
+    proposed: String,
     previous: gpui::FocusHandle,
     _subscriptions: [Subscription; 2],
 }
@@ -47,12 +50,15 @@ impl Shell {
                 let division = self.timeline.read(cx).grid.division_length();
                 Position::of(playhead as Ticks, project.bars(), division).to_string()
             }
-            Subject::Time => time_text(playhead, project.bpm()),
-            Subject::Tempo => project.bpm().get().to_string(),
+            Subject::Time => time_text(playhead, project.tempo()),
+            Subject::Tempo { point } => match project.tempo_point(point) {
+                Some(point) => bpm_text(point.bpm),
+                None => return,
+            },
             Subject::Signature { start } => project.bars().at(start).signature.to_string(),
         };
         let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
-        let field = cx.new(|cx| TextField::with_value(value, cx));
+        let field = cx.new(|cx| TextField::with_value(value.clone(), cx));
         let focus = field.focus_handle(cx);
         focus.focus(window, cx);
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
@@ -69,6 +75,7 @@ impl Shell {
             subject,
             in_dialog,
             field,
+            proposed: value,
             previous,
             _subscriptions: [events, blur],
         });
@@ -86,7 +93,10 @@ impl Shell {
         let Some(entry) = &self.entry else { return };
         let field = entry.field.clone();
         let (subject, text) = (entry.subject, field.read(cx).text().to_owned());
-        if self.enter(subject, &text, cx) {
+        // Return alone changes nothing, not even what somebody else has changed since.
+        let is_same = text.trim() == entry.proposed
+            && matches!(subject, Subject::Tempo { .. } | Subject::Signature { .. });
+        if is_same || self.enter(subject, &text, cx) {
             self.close_entry(window, cx);
         } else {
             field.update(cx, |field, cx| {
@@ -102,14 +112,16 @@ impl Shell {
         let command = match subject {
             Subject::Position | Subject::Time => {
                 let division = self.timeline.read(cx).grid.division_length();
-                let to = parse_position(text, project.bars(), division, project.bpm());
+                let to = parse_position(text, project.bars(), division, project.tempo());
                 if let Some(tick) = to {
                     self.timeline
                         .update(cx, |timeline, cx| timeline.go_to(tick, cx));
                 }
                 return to.is_some();
             }
-            Subject::Tempo => parse_tempo(text).map(Command::SetTempo),
+            Subject::Tempo { point } => {
+                parse_tempo(text).map(|bpm| Command::SetTempo { point, bpm })
+            }
             Subject::Signature { start } => parse_signature(text).map(|signature| {
                 let signature = Some(signature);
                 Command::SetSignature { start, signature }
@@ -130,6 +142,18 @@ impl Shell {
                     format!("Time Signature at Bar {bar}"),
                     "Beats per bar, and the note value of a beat: 7/8",
                 )
+            }
+            Subject::Tempo { point } => {
+                let project = self.document.read(cx).project();
+                let division = self.timeline.read(cx).grid.division_length();
+                let title = match project.tempo_point(point) {
+                    Some(it) => {
+                        let position = Position::of(it.tick, project.bars(), division);
+                        format!("Tempo from {position}")
+                    }
+                    None => "Tempo".to_owned(),
+                };
+                (title, "Beats per minute, from 20 to 400")
             }
             _ => (
                 "Go to Position".to_owned(),

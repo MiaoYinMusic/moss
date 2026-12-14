@@ -162,7 +162,15 @@ impl Change {
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
-        let values: Vec<_> = self.writes.iter().map(|w| w.value.to_bytes()).collect();
+        // A section move may update tens of thousands of points. Store
+        // their encoded values together instead of allocating per point.
+        let mut values = Vec::new();
+        let mut ranges = Vec::with_capacity(self.writes.len());
+        for write in &self.writes {
+            let start = values.len();
+            values = write.value.append_to(values);
+            ranges.push(start..values.len());
+        }
         let (kind, about) = self.kind.to_wire();
         let wire = Wire {
             id: self.id,
@@ -172,11 +180,14 @@ impl Change {
             about,
             label: &self.label,
             seen: self.seen,
-            writes: (self.writes.iter().zip(&values))
-                .map(|(write, value)| WireWrite {
+            writes: self
+                .writes
+                .iter()
+                .zip(ranges)
+                .map(|(write, range)| WireWrite {
                     object: write.object,
                     field: write.field,
-                    value,
+                    value: &values[range],
                     origin: write.origin,
                 })
                 .collect(),

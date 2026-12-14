@@ -10,8 +10,8 @@ use crate::print::Prints;
 use crate::takes::Members;
 use crate::{
     Automated, Bars, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
-    Device, FileHash, FlexMap, FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, SendId,
-    SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind,
+    Device, FileHash, FlexMap, FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, PointId,
+    SendId, SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind,
     VersionId,
 };
 
@@ -94,7 +94,7 @@ pub enum SourceKind {
     Recording(Recording),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Recording {
     pub file: FileHash,
     /// Length of the file. All frames are counted at
@@ -104,6 +104,7 @@ pub struct Recording {
     pub beat_zero: i64,
     /// The tempo that it was recorded at.
     pub bpm: Bpm,
+    pub tempo: crate::TempoMap,
     pub author: PersonId,
 }
 
@@ -184,19 +185,37 @@ pub struct Clip {
     /// The version that it stays with. `None`: the newest.
     pub pinned: Option<VersionId>,
     pub(crate) layer: i64,
-    /// Ticks of the timeline per tick of the source.
-    pub(crate) ratio: f64,
+    pub(crate) layer_offset: Ticks,
+    pub(crate) fixed_pass: bool,
+    pub(crate) fade_in_before_ms: f64,
+    pub(crate) fade_out_after_ms: f64,
+    pub(crate) time: crate::tempo::ClipTime,
 }
 
 impl Clip {
     /// Of audio regions that overlap, the highest is the one that is heard: the one
     /// that starts last, as in Logic Pro.
     pub fn height(&self) -> impl Ord + use<> {
-        (self.start, self.layer, self.source_start, self.id)
+        // After an arrangement cut, the order within the old stack survives
+        // even where several right halves now begin at the same tick.
+        (
+            self.start - self.layer_offset,
+            self.layer,
+            self.source_start,
+            self.id,
+        )
     }
 
     pub fn end(&self) -> Ticks {
         self.start + self.length
+    }
+
+    /// Whether nobody has edited it. A new tempo alone changes the length of what
+    /// does not follow it.
+    pub fn is_same_but_for_tempo(&self, other: &Self) -> bool {
+        let mut this = self.clone();
+        (this.length, this.time) = (other.length, other.time.clone());
+        this == *other
     }
 
     /// Both halves must have length on the timeline and in the source.
@@ -208,19 +227,32 @@ impl Clip {
     /// The time in the source that is heard at `tick` of the timeline, in the
     /// first pass of a loop.
     pub fn to_source(&self, tick: Ticks) -> Ticks {
-        self.source_start + ((tick - self.start) as f64 / self.ratio).round() as Ticks
+        match self.time.ratio() {
+            Some(ratio) => {
+                self.source_start + ((tick - self.start) as f64 / ratio).round() as Ticks
+            }
+            None => self.source_at(self.start, tick as f64).round() as Ticks,
+        }
+    }
+
+    pub(crate) fn source_at(&self, pass: Ticks, tick: f64) -> f64 {
+        self.time.source(pass, self.source_start, tick)
     }
 
     /// The opposite of [`Self::to_source`].
     pub fn to_timeline(&self, source_tick: Ticks) -> Ticks {
-        self.start + ((source_tick - self.source_start) as f64 * self.ratio).round() as Ticks
+        match self.time.ratio() {
+            Some(ratio) => {
+                self.start + ((source_tick - self.source_start) as f64 * ratio).round() as Ticks
+            }
+            None => self.edge_at(source_tick),
+        }
     }
 
     /// Where a cut at this time of the source would lie on the timeline. What is on
     /// both sides of it ends and begins there.
     pub fn edge_at(&self, source_tick: Ticks) -> Ticks {
-        let scale = |ticks: Ticks| (ticks as f64 * self.ratio).round() as Ticks;
-        self.start + scale(source_tick) - scale(self.source_start)
+        self.time.edge(self.start, self.source_start, source_tick)
     }
 
     /// Where it is, said with its left edge.
@@ -248,6 +280,7 @@ pub struct Version {
     pub gain: f64,
     /// The tempo that it was rendered at.
     pub bpm: Bpm,
+    pub tempo: crate::TempoMap,
     /// The frame that lies on beat zero of the source.
     pub beat_zero: i64,
     pub frames: u64,
@@ -284,6 +317,17 @@ pub(crate) struct Versions {
     pub by_source: BTreeMap<SourceId, Vec<VersionId>>,
 }
 
+/// A place where the tempo of the song changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TempoPoint {
+    /// `None` at the start of the song, where there always is a tempo.
+    pub id: Option<PointId>,
+    pub tick: Ticks,
+    pub bpm: Bpm,
+    /// `None` holds the tempo until the next point. Zero is a straight ramp.
+    pub bend: Option<f64>,
+}
+
 /// The tracks, clips and everything else that a document describes.
 ///
 /// It can only be read. [`Editor`](crate::Editor) changes it.
@@ -291,7 +335,12 @@ pub(crate) struct Versions {
 pub struct Project {
     pub(crate) name: String,
     pub(crate) bpm: Bpm,
+    pub(crate) tempo: crate::TempoMap,
+    pub(crate) bends: BTreeMap<PointId, f64>,
+    pub(crate) start_bend: Option<f64>,
     pub(crate) bars: Bars,
+    pub(crate) markers: Vec<crate::Marker>,
+    pub(crate) song_sections: Vec<crate::SongSection>,
     /// Without the main output.
     pub(crate) tracks: BTreeMap<TrackId, Track>,
     pub(crate) main_output: MainOutput,
@@ -338,7 +387,7 @@ pub struct Dirty {
     pub tracks: BTreeSet<TrackId>,
     /// The tempo or the time signatures.
     pub time: bool,
-    /// People, versions, the name of the project.
+    /// People, versions, markers, arrangement sections, the name of the project.
     pub other: bool,
 }
 
@@ -357,6 +406,81 @@ impl Dirty {
 impl Project {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn tempo(&self) -> &crate::TempoMap {
+        &self.tempo
+    }
+
+    /// How a tempo point leads to the next one, see
+    /// [`Editor::bend_points`](crate::Editor::bend_points).
+    pub fn bend(&self, id: PointId) -> Option<f64> {
+        self.bends.get(&id).copied()
+    }
+
+    /// Everything that the tempo is made of, from the start of the song.
+    pub fn tempo_points(&self) -> impl Iterator<Item = TempoPoint> + '_ {
+        let start = TempoPoint {
+            id: None,
+            tick: 0,
+            bpm: self.bpm,
+            bend: self.start_bend,
+        };
+        let points = self.points.get(&Automated::Tempo);
+        let points = points.into_iter().flat_map(|points| points.list.iter());
+        // One at zero has no effect.
+        let later = points.filter(|point| point.tick > 0);
+        std::iter::once(start).chain(later.map(|point| TempoPoint {
+            id: Some(point.id),
+            tick: point.tick,
+            bpm: Bpm::new(point.value).unwrap_or_default(),
+            bend: self.bend(point.id),
+        }))
+    }
+
+    /// `None` means the tempo at the start of the song, which is always there.
+    pub fn tempo_point(&self, id: Option<PointId>) -> Option<TempoPoint> {
+        self.tempo_points().find(|it| it.id == id)
+    }
+
+    /// The last one at or before `tick`.
+    pub fn tempo_point_at(&self, tick: Ticks) -> TempoPoint {
+        let before = self.tempo_points().take_while(|it| it.tick <= tick.max(0));
+        before.last().expect("there is a tempo at zero")
+    }
+
+    /// Each ramp, as the point where it begins and the one where it ends.
+    fn tempo_ramps(&self) -> impl Iterator<Item = (TempoPoint, TempoPoint)> + '_ {
+        let pairs = self.tempo_points().zip(self.tempo_points().skip(1));
+        pairs.filter(|(from, _)| from.bend.is_some())
+    }
+
+    /// The bends of the point before `tick` and of a new one at `tick`, with which a
+    /// ramp keeps its course through the new one.
+    pub fn ramp_split_at(&self, tick: Ticks) -> [Option<f64>; 2] {
+        let mut ramps = self.tempo_ramps();
+        let ramp = ramps.find(|(from, to)| from.tick < tick && tick < to.tick);
+        let Some((from, to)) = ramp else {
+            return [None, None];
+        };
+        // The ramp is x + bend * x * (1 - x). So are its two parts, when each is
+        // stretched to its own ends.
+        let bend = from.bend.unwrap_or_default().clamp(-1.0, 1.0);
+        let x = (tick - from.tick) as f64 / (to.tick - from.tick) as f64;
+        let first = bend * x / (1.0 + bend * (1.0 - x));
+        let second = bend * (1.0 - x) / (1.0 - bend * x);
+        [Some(first), Some(second)]
+    }
+
+    pub(crate) fn has_tempo_ramp(&self, range: &std::ops::Range<Ticks>) -> bool {
+        self.tempo_ramps()
+            .any(|(from, to)| from.tick < range.end && to.tick >= range.start)
+    }
+
+    /// Without these points a ramp would be gone or lead to somewhere else.
+    pub(crate) fn ends_of_tempo_ramps(&self) -> Vec<PointId> {
+        let ends = self.tempo_ramps().flat_map(|(from, to)| [from.id, to.id]);
+        ends.flatten().collect()
     }
 
     pub fn bpm(&self) -> Bpm {

@@ -113,7 +113,7 @@ Moss follows Logic Pro's layout and key commands. Double-click a MIDI region to 
 
 ### Mix and bounce
 
-Import audio with `⇧⌘I`, trim regions and add fades. Turn on **Follow Tempo** to keep audio in time when you change the project tempo.
+Import audio with `⇧⌘I`, trim regions and add fades. Turn on **Follow Tempo** to keep audio on the beat through tempo changes. An empty project imports all tempo events from a MIDI file. Export writes ramps as steps every sixteenth note.
 
 To fix the timing of a recording, select it and press `E`. Moss marks the hits it hears in the waveform. Press `⌃F` to turn on Flex, then drag a hit to where it belongs, or press `Q` to move all of them to the grid. **Slice at Transient Markers** in the **Functions** menu cuts a loop into its hits. The recording itself never changes, and the person you share the project with hears the same result.
 
@@ -159,10 +159,9 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, VST3, arranging, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
-| Current limits | One tempo per song, no software input monitoring |
+| Working today | MIDI file import and export, MIDI and microphone recording, VST3, arranging, tempo changes, markers and song sections, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
+| Current limits | No software input monitoring |
 | Next | Sharing across Macs |
-| Planned | Tempo changes |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
 

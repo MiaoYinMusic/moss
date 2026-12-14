@@ -6,7 +6,7 @@ use gpui::{
     Context, DismissEvent, Div, Entity, EventEmitter, Focusable, MouseButton, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
-use moss_model::{Bars, Bpm, TICKS_PER_WHOLE, Ticks};
+use moss_model::{Bars, TICKS_PER_WHOLE, TempoMap, Ticks};
 use moss_session::{BounceRange, Format};
 
 use crate::musical_time::{Position, parse_position};
@@ -66,7 +66,7 @@ impl BounceDialog {
                 field.read(cx).text(),
                 proposed,
                 project.bars(),
-                project.bpm(),
+                project.tempo(),
             )
         };
         let (start, end) = self.proposed;
@@ -240,7 +240,7 @@ fn text_of(tick: Ticks, bars: &Bars) -> String {
 
 /// What a field says. A recording ends between two shown ticks. If nobody has typed
 /// anything else, its end is meant, or what rings on behind it would be cut.
-fn read(text: &str, proposed: Ticks, bars: &Bars, bpm: Bpm) -> Option<Ticks> {
+fn read(text: &str, proposed: Ticks, bars: &Bars, bpm: &TempoMap) -> Option<Ticks> {
     if text == text_of(proposed, bars) {
         return Some(proposed);
     }
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn the_end_of_a_recording_is_not_rounded_down() {
-        let (bars, bpm) = (Bars::default(), Bpm::default());
+        let (bars, bpm) = (Bars::default(), &TempoMap::default());
         let end = 2 * TICKS_PER_WHOLE + 7_331;
         let text = text_of(end, &bars);
         assert_ne!(parse_position(&text, &bars, DIVISION, bpm), Some(end));

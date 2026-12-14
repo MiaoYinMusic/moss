@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use moss_model::{Automated, Clip, ClipId, EditError, Editor, Loop, Project, TrackId, TrackKind};
+use moss_model::{
+    Automated, Clip, ClipId, EditError, Editor, Loop, MAX_TIME, Project, TrackId, TrackKind,
+};
 
 use super::bounce::Written;
 use super::bounce_plan::Snapshot;
@@ -70,7 +72,16 @@ pub(super) fn place(
                 }
                 let (start, end) = piece.range;
                 result.recordings.push(recording.file);
-                let clip = editor.add_recording(track, recording, start, start, &piece.name)?;
+                // Somebody may have changed the tempo since the sound was rendered.
+                let tempo = before.tempo().from(start, MAX_TIME);
+                let clip = editor.add_recording_with_tempo(
+                    track,
+                    recording,
+                    start,
+                    start,
+                    &piece.name,
+                    &tempo,
+                )?;
                 if !options.tail_in_region
                     && editor.project().clip(clip).is_some_and(|c| c.end() > end)
                 {
@@ -211,7 +222,7 @@ fn same_clip(before: &Project, now: &Project, clip: &Clip) -> bool {
         old.looped = clip.looped;
     }
     old.repeats_until = clip.repeats_until;
-    old == *clip
+    old.is_same_but_for_tempo(clip)
         && before.source(source) == now.source(source)
         && before.notes(source) == now.notes(source)
         && before.controls(source) == now.controls(source)

@@ -197,6 +197,41 @@ fn a_split_recording_plays_without_a_seam() {
 }
 
 #[test]
+fn a_cut_at_a_tempo_step_leaves_one_continuous_stretch() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    e.set_follow_tempo(&[clip], true).unwrap();
+    e.add_points(crate::Automated::Tempo, &[(BAR, 60.)])
+        .unwrap();
+    let before = e.project().audio_spans(track);
+    assert_eq!(
+        before[0].flex.as_ref().unwrap().1.output_frame(192000.),
+        288000.
+    );
+    e.split_clips(&[clip], BAR).unwrap();
+    assert_eq!(e.project().audio_spans(track), before);
+}
+
+#[test]
+fn natural_loops_leave_space_or_cut_the_file_at_the_next_pass() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    e.loop_clips(&[clip], Loop::Until(6 * BAR)).unwrap();
+    e.add_points(crate::Automated::Tempo, &[(2 * BAR, 60.), (4 * BAR, 240.)])
+        .unwrap();
+    assert_eq!(
+        spans(&e, track),
+        [
+            (1, 0, 2 * BAR, 0, 192_000),
+            (1, 2 * BAR, 3 * BAR, 0, 192_000),
+            (1, 4 * BAR, 6 * BAR, 0, 96_000),
+        ]
+    );
+}
+
+#[test]
 fn looped_audio_starts_again_and_keeps_its_seconds() {
     let mut e = editor(0);
     let track = e.audio_track();

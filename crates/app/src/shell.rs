@@ -31,6 +31,7 @@ use crate::commands::{self, plain_command};
 use crate::control_bar::NumberDrag;
 use crate::effect_panel::PanelEvent;
 use crate::entry::{Entry, Subject};
+use crate::globals::{EditTempo, RenameGlobal};
 use crate::history_panel::{HistoryEvent, HistoryPanel};
 use crate::inspector::{Quantize, RegionEvent};
 use crate::layout::{CONTROL_BAR_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side};
@@ -179,6 +180,19 @@ impl Shell {
             let EditSignature(start) = *event;
             this.open_entry(Subject::Signature { start }, true, window, cx);
         })
+        .detach();
+        cx.subscribe_in(&timeline, window, |this, _, event, window, cx| {
+            let EditTempo(point) = *event;
+            this.open_entry(Subject::Tempo { point }, true, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(
+            &timeline,
+            window,
+            |_, timeline, _: &RenameGlobal, window, cx| {
+                timeline.update(cx, |t, cx| t.rename_boxes(window, cx));
+            },
+        )
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, _: &OpenEditor, window, cx| {
             this.open_lower(Lower::Editor, window, cx);
@@ -1248,9 +1262,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Lies over the first track. Nothing moves for it.
+    /// Lies over the first track, below the global tracks. Nothing moves for it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let notice = self.document.read(cx).notices.banner()?;
+        let globals = self.timeline.read(cx).globals.height();
         let banner = div()
             .debug_selector(|| "notice".into())
             .occlude()
@@ -1272,7 +1287,7 @@ impl Shell {
         Some(
             div()
                 .absolute()
-                .top(px(BANNER_TOP))
+                .top(px(BANNER_TOP + globals))
                 .left_0()
                 .right_0()
                 .px_4()

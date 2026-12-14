@@ -9,7 +9,7 @@ use crate::effects::knobs_of;
 use crate::plan::{Material, Need, Planner, RegionSound, Samples, Shape, region_sound};
 use crate::state::{Core, Mix, key_of};
 use moss_engine::{MAX_SLOTS, Plan};
-use moss_model::{Automated, Clip, ClipId, FileHash, Project, SlotId, Ticks, TrackId};
+use moss_model::{Automated, Clip, ClipId, FileHash, Project, SlotId, TempoMap, Ticks, TrackId};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Snapshot {
@@ -142,7 +142,7 @@ impl Snapshot {
 
     pub fn needs(&self, sounds: &Sounds, piece: &Piece, options: RenderOptions) -> Vec<Need> {
         let input = self.input(sounds, piece, options);
-        let mut planner = Planner::default();
+        let mut planner = Planner::for_bounce();
         planner.plan(&self.project, &input, &self.mix, None, false);
         let (start, end) = piece.range;
         let mut needs = planner.needs(start);
@@ -159,7 +159,7 @@ impl Snapshot {
         multiple: bool,
     ) -> (Plan, Vec<Part>, Ticks) {
         let input = self.input(sounds, piece, options);
-        let mut planner = Planner::default();
+        let mut planner = Planner::for_bounce();
         let mut plan = planner.plan(&self.project, &input, &self.mix, None, false);
         notes.extend(remarks(
             &self.project,
@@ -227,7 +227,7 @@ impl Snapshot {
                         .iter()
                         .all(|&id| self.project.clip(id).is_none_or(|c| c.repeats_until <= end))))
         {
-            end = with_file_tails(&plan, end);
+            end = with_file_tails(&plan, self.project.tempo(), end);
         }
         (plan, parts, end)
     }
@@ -235,15 +235,14 @@ impl Snapshot {
 
 /// A live effect dies away after the range. The engine stops reading files
 /// there, so leave room for releases and short fades already in a print.
-fn with_file_tails(plan: &Plan, end: Ticks) -> Ticks {
+fn with_file_tails(plan: &Plan, tempo: &TempoMap, end: Ticks) -> Ticks {
     let clips = plan.tracks.iter().flat_map(|track| {
         let prints = track.prints.iter().flat_map(|prints| &*prints.clips);
         track.clips.iter().chain(prints)
     });
-    let per_tick = plan.bpm.samples_per_tick(SAMPLE_RATE);
-    let moment = (0.005 * SAMPLE_RATE / per_tick).ceil() as Ticks;
     clips.fold(end, |end, clip| {
-        let frames = (clip.end - clip.start) as f64 * per_tick;
+        let moment = tempo.after_frames(clip.end, 0.005 * SAMPLE_RATE).ceil() as Ticks;
+        let frames = tempo.frames_between(clip.start, clip.end);
         let cut = clip.first_frame as f64 + frames + 1.0 < (clip.samples.len() / 2) as f64;
         end.max(clip.end + if cut { moment } else { 0 })
     })

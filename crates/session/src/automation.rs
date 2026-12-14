@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use moss_model::{
-    Automated, AutomationPass, Bpm, ClipId, MAX_TIME, MIN_VOLUME_DB, Motion, PointId, Project,
-    SlotId, TICKS_PER_QUARTER, Ticks, TrackId, TrackKind,
+    Automated, AutomationPass, ClipId, MAX_TIME, MIN_VOLUME_DB, Motion, PointId, Project, SlotId,
+    TempoMap, Ticks, TrackId, TrackKind,
 };
 
 use moss_host::ParameterInfo;
@@ -101,13 +101,18 @@ impl Pass {
     }
 
     /// The range and the points to write.
-    fn finish(mut self, of: Automated, end: End, bpm: Bpm) -> (std::ops::Range<Ticks>, Self) {
+    fn finish(
+        mut self,
+        of: Automated,
+        end: End,
+        tempo: &TempoMap,
+    ) -> (std::ops::Range<Ticks>, Self) {
         let last = self.points.last().map_or(0.0, |(_, value)| *value);
         let after = match end {
             End::At(tick) if of.motion() != Motion::Step => {
                 let tick = tick.max(self.start);
                 self.note(tick, last);
-                tick + (RAMP * bpm.get() / 60.0 * TICKS_PER_QUARTER as f64) as Ticks
+                tick + tempo.ticks_for_seconds(tick, RAMP) as Ticks
             }
             End::At(tick) | End::OfCycle(tick) => {
                 // The end itself belongs to what comes after it.
@@ -297,14 +302,14 @@ fn write(core: &mut Core, finished: Vec<(Automated, Pass, End)>) {
     if finished.is_empty() {
         return;
     }
-    let bpm = core.editor.project().bpm();
+    let tempo = core.editor.project().tempo().clone();
     let cycle = core.transport.active_cycle();
     let result = core.editor.group("Write Automation", |editor| {
         for (of, pass, end) in finished {
             let Some(fixed) = standing_at(editor.project(), of) else {
                 continue;
             };
-            let (mut range, pass) = pass.finish(of, end, bpm);
+            let (mut range, pass) = pass.finish(of, end, &tempo);
             if let Some((_, end)) = cycle
                 && pass.last() < end
             {
@@ -451,6 +456,9 @@ impl Session {
     /// The effect that it belongs to, if any, and what it is called there.
     pub fn names_of(&self, of: Automated) -> Option<(Option<String>, String)> {
         let project = self.project();
+        if of == Automated::Tempo {
+            return Some((None, "Tempo".into()));
+        }
         let track = project.track_of(of)?;
         // A plug-in can have thousands, and lanes ask for each frame.
         if let Automated::Parameter(slot, id) = of {
@@ -474,6 +482,7 @@ impl Session {
     /// How a value of it is written, with its unit.
     pub fn text_of(&self, of: Automated, value: f64) -> String {
         match of {
+            Automated::Tempo => format!("{value} BPM"),
             Automated::Volume(_) | Automated::Level(_) => decibels(value),
             Automated::Pan(_) => match (value * if value < 0.0 { 64.0 } else { 63.0 }).round() {
                 0.0 => "0".into(),
@@ -674,7 +683,7 @@ impl Session {
                 .track_of(of)
                 .and_then(|track| project.track(track))
                 .is_some_and(|t| t.kind == TrackKind::Instrument);
-        let ramp = (RAMP / 4.0 * project.bpm().get() / 60.0 * TICKS_PER_QUARTER as f64) as Ticks;
+        let ramp = RAMP / 4.0;
         let mut ticks = BTreeSet::new();
         let mut borders = BTreeSet::new();
         for clip in clips {
@@ -695,7 +704,10 @@ impl Session {
             let (start, end) = (clip.start, clip.repeats_until);
             ticks.extend([start, end]);
             if twice {
-                ticks.extend([start - ramp, end + ramp]);
+                ticks.extend([
+                    start + project.tempo().ticks_for_seconds(start, -ramp) as Ticks,
+                    end + project.tempo().ticks_for_seconds(end, ramp) as Ticks,
+                ]);
             }
         }
         let is_there = |tick: &Ticks| project.points(of).iter().any(|it| it.tick == *tick);

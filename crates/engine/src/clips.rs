@@ -4,7 +4,7 @@
 //! playback started. Nothing is remembered from block to block, so a new plan
 //! changes nothing about the clips that are the same in it.
 
-use moss_model::Ticks;
+use moss_model::{SAMPLE_RATE, TempoMap, Ticks};
 
 use crate::mixer::ramp;
 use crate::plan::{Fade, PlanClip};
@@ -22,22 +22,46 @@ const SEAM_SECONDS: f64 = 0.01;
 const JUMP_SECONDS: f64 = 0.005;
 
 /// Playback without a jump: where it started, and how fast it runs.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Stretch {
     /// The tick of the first frame. Can be a fraction of a frame early after a
     /// loop, see [`Renderer`](crate::renderer::Renderer).
     pub origin: f64,
-    pub ticks_per_frame: f64,
+    pub tempo: TempoMap,
+    pub rate: f64,
 }
 
 impl Stretch {
     pub fn tick_at(&self, frame: u64) -> f64 {
-        self.origin + frame as f64 * self.ticks_per_frame
+        self.at(frame as f64)
+    }
+
+    pub fn at(&self, frame: f64) -> f64 {
+        match self.tempo.constant() {
+            Some(bpm) => self.origin + frame * bpm.samples_per_tick(self.rate).recip(),
+            None => self
+                .tempo
+                .tick_at(self.tempo.frames_at(self.origin) + frame * SAMPLE_RATE / self.rate),
+        }
+    }
+
+    pub fn per_frame(&self, tick: f64) -> f64 {
+        self.tempo.bpm_at(tick).samples_per_tick(self.rate).recip()
+    }
+
+    pub fn frames(&self, tick: f64) -> f64 {
+        match self.tempo.constant() {
+            Some(bpm) => (tick - self.origin) / bpm.samples_per_tick(self.rate).recip(),
+            None => {
+                (self.tempo.frames_at(tick) - self.tempo.frames_at(self.origin)) * self.rate
+                    / SAMPLE_RATE
+            }
+        }
     }
 
     /// The frame during which `tick` is due, counted from the start.
     pub fn frame_of(&self, tick: f64) -> i64 {
-        ((tick - self.origin) / self.ticks_per_frame + FRAME_EPSILON).floor() as i64
+        (self.frames(tick) + FRAME_EPSILON).floor() as i64
     }
 }
 
@@ -201,8 +225,8 @@ pub(crate) fn skip_past<'a>(
     fades: Fades,
 ) -> &'a [PlanClip] {
     // With the fade after a cut, and a frame for rounding.
-    let margin = (fades.cut.max(fades.seam) + 1) as f64 * stretch.ticks_per_frame;
-    let earliest = stretch.tick_at(from) - margin - longest as f64;
+    let margin = (fades.cut.max(fades.seam) + 1) as f64;
+    let earliest = stretch.at(from as f64 - margin) - longest as f64;
     let past = clips.partition_point(|clip| (clip.start as f64) < earliest);
     &clips[past..]
 }
@@ -277,10 +301,11 @@ mod tests {
         jump: 20,
     };
     /// One tick for each frame.
-    const STRETCH: Stretch = Stretch {
+    static STRETCH: std::sync::LazyLock<Stretch> = std::sync::LazyLock::new(|| Stretch {
         origin: 0.0,
-        ticks_per_frame: 1.0,
-    };
+        tempo: TempoMap::default(),
+        rate: 30_720.,
+    });
 
     /// `first_frame` sounds at `start`. The sound is 1.0 on the left and -1.0 on
     /// the right, and 1000 frames long.
@@ -447,7 +472,7 @@ mod tests {
     fn starting_in_the_middle_fades_in_and_keeps_the_place() {
         let stretch = Stretch {
             origin: 150.0,
-            ticks_per_frame: 1.0,
+            ..STRETCH.clone()
         };
         let out = play(&[clip(100, 5_000, 0)], &stretch, 1_000, 64);
         assert!(out[0] < 0.1 && out[20..950].iter().all(|s| *s == 1.0));

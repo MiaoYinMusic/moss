@@ -3,6 +3,7 @@
 
 mod audio;
 mod automation;
+mod globals;
 mod takes;
 
 use std::rc::Rc;
@@ -24,6 +25,7 @@ use crate::bridge::library::Library;
 use crate::bridge::support;
 use crate::commands::{TogglePianoRoll, bind_keys, listen};
 use crate::entry::Subject;
+use crate::globals::GlobalTrack;
 use crate::grid::Snap;
 use crate::layout::{SIDE_WIDTH, Side};
 use crate::menus::Popup;
@@ -201,11 +203,7 @@ impl<'a> Rig<'a> {
     }
 
     fn in_signature_track(&mut self, tick: Ticks) -> Point<Pixels> {
-        let x = self.at(tick, 0).x;
-        point(
-            x,
-            self.timeline(|timeline| timeline.areas.globals.center().y),
-        )
+        self.global(GlobalTrack::Signature, tick)
     }
 
     fn in_seek_strip(&mut self, tick: Ticks) -> Point<Pixels> {
@@ -551,7 +549,7 @@ fn view_keys_toggle_and_do_not_fire_while_typing(cx: &mut TestAppContext) {
             [
                 rig.document.read(cx).session().transport().metronome,
                 shell.layout.inspector,
-                timeline.shows_globals,
+                timeline.globals.is_shown,
                 timeline.catch,
                 timeline.grid.is_on,
             ]

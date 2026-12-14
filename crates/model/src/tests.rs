@@ -1,5 +1,6 @@
 //! What people do with projects, alone and together.
 
+mod arrange;
 mod editing;
 mod flex;
 mod folder;

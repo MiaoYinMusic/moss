@@ -1155,3 +1155,283 @@ fn concurrent_edits_outside_the_write_keep_their_slope() {
         assert!((old.at(tick) - new.at(tick)).abs() < 1e-9);
     }
 }
+
+#[test]
+fn two_people_edit_tempo_independently_and_undo_their_own_points() {
+    let mut band = Band::new(2);
+    let lane = Automated::Tempo;
+    let a = &mut band.editors[0];
+    let track = a.synth_track("Keys");
+    let clip = a.chords(track, 0, BAR);
+    band.sync_all();
+    let a = &mut band.editors[0];
+    a.take_dirty();
+    let point = a.add_points(lane, &[(BEAT, 140.)]).unwrap()[0];
+    assert!(a.take_dirty().time);
+    assert!(a.bend_points(lane, &[point], Some(f64::NAN)).is_err());
+    a.bend_points(lane, &[point], Some(0.)).unwrap();
+    band.editors[1]
+        .add_points(lane, &[(3 * BEAT, 80.)])
+        .unwrap();
+    band.sync_all();
+    let keys = recipes(&band, clip);
+    assert_eq!(keys[0], keys[1]);
+    for e in &band.editors {
+        let p = e.project();
+        assert_eq!(p.track_of(lane), None);
+        assert_eq!(p.tempo().bpm_at((2 * BEAT) as f64).get(), 110.);
+        assert_eq!(p.heard_curve(lane).unwrap().at((2 * BEAT) as f64), 110.);
+    }
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_ne!(recipes(&band, clip)[0], keys[0]);
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_eq!(curve(&band.editors[0], lane), [(3 * BEAT, 80.)]);
+
+    fn recipes(band: &Band, id: ClipId) -> Vec<crate::Recipe> {
+        band.editors
+            .iter()
+            .map(|e| {
+                let p = e.project();
+                p.recipe_for(p.clip(id).unwrap()).unwrap()
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn changing_the_current_tempo_respects_zero_and_limits() {
+    let mut e = editor(0);
+    let lane = Automated::Tempo;
+    let ids = e
+        .add_points(lane, &[(0, 37.), (BEAT, 0.), (2 * BEAT, 500.)])
+        .unwrap();
+    assert!(e.add_points(lane, &[(-1, 120.)]).is_err());
+    assert_eq!(e.project().tempo().bpm_at(0.), crate::Bpm::default());
+    assert_eq!(curve(&e, lane), [(0, 37.), (BEAT, 20.), (2 * BEAT, 400.)]);
+    e.set_tempo_at(10, crate::Bpm::new(88.).unwrap()).unwrap();
+    e.set_tempo_at(BEAT + 1, crate::Bpm::new(99.).unwrap())
+        .unwrap();
+    e.bend_points(lane, &ids[1..2], Some(2.)).unwrap();
+    assert_eq!(e.project().bend(ids[1]), Some(1.));
+    assert_eq!(e.project().bpm().get(), 88.);
+    assert_eq!(e.project().tempo().bpm_at(BEAT as f64).get(), 99.);
+    e.delete_points(lane, &ids).unwrap();
+    assert_eq!(e.project().tempo().constant(), Some(e.project().bpm()));
+    check(&e);
+}
+
+#[test]
+fn a_passage_of_tempo_replaces_what_was_there_and_can_start_with_the_song() {
+    let mut e = editor(0);
+    let lane = Automated::Tempo;
+    let bpm = |value| crate::Bpm::new(value).unwrap();
+    e.add_points(lane, &[(BEAT, 70.), (2 * BEAT, 80.), (9 * BEAT, 90.)])
+        .unwrap();
+    let before = e.project().clone();
+
+    let passage = [
+        (0, bpm(100.), Some(0.)),
+        (4 * BEAT, bpm(140.), Some(7.)),
+        (8 * BEAT, bpm(60.), None),
+    ];
+    let new = e.write_tempo(&passage).unwrap();
+    assert_eq!(new.len(), 2);
+    let points: Vec<_> = e.project().tempo_points().collect();
+    let shown: Vec<_> = points.iter().map(|it| (it.tick, it.bpm, it.bend)).collect();
+    assert_eq!(shown[..1], passage[..1]);
+    assert_eq!(shown[1], (4 * BEAT, bpm(140.), Some(1.)));
+    assert_eq!(shown[2..], [passage[2], (9 * BEAT, bpm(90.), None)]);
+    assert_eq!(points[0].id, None);
+    assert_eq!(e.project().tempo_point_at(5 * BEAT), points[1]);
+    assert_eq!(e.project().tempo_point_at(-5), points[0]);
+    // The tempo at the start leads to the next one, as any other.
+    assert_eq!(e.project().tempo().bpm_at((2 * BEAT) as f64), bpm(120.));
+    check(&e);
+
+    e.bend_tempo_start(None).unwrap();
+    assert_eq!(e.project().tempo().bpm_at((2 * BEAT) as f64), bpm(100.));
+    e.undo(UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(*e.project(), before);
+
+    assert!(e.write_tempo(&[(-1, bpm(100.), None)]).is_err());
+    assert!(e.write_tempo(&[]).unwrap().is_empty());
+    assert_eq!(*e.project(), before);
+}
+
+#[test]
+fn thinning_and_rides_leave_the_ramps_of_the_tempo_alone() {
+    let mut e = editor(0);
+    let lane = Automated::Tempo;
+    let bpm = |value| crate::Bpm::new(value).unwrap();
+    e.set_bpm(bpm(120.)).unwrap();
+    // A ramp that comes back to where it was, then two points without effect.
+    e.write_tempo(&[
+        (4 * BAR, bpm(120.), Some(0.)),
+        (6 * BAR, bpm(90.), None),
+        (8 * BAR, bpm(90.), Some(0.5)),
+        (9 * BAR, bpm(90.), Some(0.)),
+        (10 * BAR, bpm(140.), None),
+        (12 * BAR, bpm(140.), None),
+        (14 * BAR, bpm(140.), None),
+    ])
+    .unwrap();
+    let before = e.project().tempo().clone();
+    assert_eq!(e.thin_automation(&[lane], 0.01).unwrap(), 2);
+    assert_eq!(*e.project().tempo(), before);
+    assert_eq!(e.project().points(lane).len(), 5);
+
+    // It is not written like a fader.
+    let ride = e.write_automation(lane, 0..BEAT, &[(0, 100.)], 120.);
+    assert!(ride.unwrap_err().to_string().contains("write_tempo"));
+    assert_eq!(*e.project().tempo(), before);
+}
+
+#[test]
+fn a_new_tempo_point_in_a_ramp_leaves_its_course_alone() {
+    let bpm = |value| crate::Bpm::new(value).unwrap();
+    for bend in [-1.0, 0.0, 0.4, 1.0] {
+        let mut e = editor(0);
+        e.write_tempo(&[(0, bpm(60.), Some(bend)), (8 * BAR, bpm(120.), None)])
+            .unwrap();
+        let before = e.project().tempo().clone();
+        e.add_tempo_point(3 * BAR, None).unwrap().unwrap();
+        e.add_tempo_point(5 * BAR, None).unwrap().unwrap();
+        for beat in 0..40 {
+            let tick = (beat * BEAT) as f64;
+            let [old, new] = [&before, e.project().tempo()].map(|map| map.bpm_at(tick).get());
+            assert!(
+                (old - new).abs() < 1e-9,
+                "{bend} at beat {beat}: {old} {new}"
+            );
+        }
+        // One that is there already changes its tempo.
+        let points = e.project().tempo_points().count();
+        e.add_tempo_point(3 * BAR, Some(bpm(200.))).unwrap();
+        assert_eq!(e.project().tempo_points().count(), points);
+        assert_eq!(e.project().tempo().bpm_at((3 * BAR) as f64).get(), 200.);
+        assert_eq!(e.add_tempo_point(0, Some(bpm(50.))).unwrap(), None);
+        assert_eq!(e.project().bpm(), bpm(50.));
+        check(&e);
+    }
+}
+
+#[test]
+fn a_ramp_whose_end_is_gone_does_not_come_back() {
+    let bpm = |value| crate::Bpm::new(value).unwrap();
+    let lane = Automated::Tempo;
+    let with_stale_ramp = || {
+        let mut e = editor(0);
+        e.write_tempo(&[(0, bpm(120.), Some(0.)), (4 * BAR, bpm(140.), None)])
+            .unwrap();
+        let end = e.project().points(lane)[0].id;
+        e.delete_points(lane, &[end]).unwrap();
+        e
+    };
+    let adds: [fn(&mut Editor); 3] = [
+        |e| drop(e.add_points(Automated::Tempo, &[(8 * BAR, 90.)]).unwrap()),
+        |e| {
+            e.add_tempo_point(8 * BAR, crate::Bpm::new(90.)).unwrap();
+        },
+        |e| {
+            let bpm = crate::Bpm::new(90.).unwrap();
+            drop(e.write_tempo(&[(8 * BAR, bpm, None)]).unwrap());
+        },
+    ];
+    for add in adds {
+        let mut e = with_stale_ramp();
+        add(&mut e);
+        let tempo = e.project().tempo();
+        assert_eq!(tempo.bpm_at((8 * BAR - 1) as f64).get(), 120.);
+        assert_eq!(tempo.bpm_at((8 * BAR) as f64).get(), 90.);
+        e.add_points(lane, &[(12 * BAR, 60.)]).unwrap();
+        let tempo = e.project().tempo();
+        assert_eq!(tempo.bpm_at((12 * BAR - 1) as f64).get(), 90.);
+    }
+}
+
+#[test]
+fn what_is_before_the_cleared_tempo_sounds_as_it_did() {
+    let bpm = |value| crate::Bpm::new(value).unwrap();
+    let mut e = editor(0);
+    e.write_tempo(&[
+        (0, bpm(100.), None),
+        (2 * BAR, bpm(100.), Some(0.5)),
+        (6 * BAR, bpm(180.), None),
+        (8 * BAR, bpm(60.), None),
+    ])
+    .unwrap();
+    let before = e.project().clone();
+    for from in [0, BAR, 3 * BAR + 7, 6 * BAR, 7 * BAR, 9 * BAR] {
+        e.clear_tempo_from(from).unwrap();
+        let [old, new] = [before.tempo(), e.project().tempo()];
+        assert_eq!(
+            old.frames_at(from as f64).to_bits(),
+            new.frames_at(from as f64).to_bits()
+        );
+        let last = match from {
+            0 => old.bpm_at(0.),
+            from => old.bpm_at((from - 1) as f64),
+        };
+        assert_eq!(new.bpm_at((20 * BAR) as f64), last, "{from}");
+        assert!(!e.project().has_tempo_ramp(&(from..crate::MAX_TIME)));
+        if *e.project() != before {
+            e.undo(UndoScope::Edits).unwrap();
+        }
+        assert_eq!(*e.project(), before);
+    }
+}
+
+#[test]
+fn somebody_who_types_a_tempo_changes_the_point_that_was_there() {
+    let bpm = |value| crate::Bpm::new(value).unwrap();
+    let mut band = Band::new(2);
+    let id = band.editors[0]
+        .add_points(Automated::Tempo, &[(BAR, 140.)])
+        .unwrap()[0];
+    band.sync_all();
+    band.editors[1]
+        .delete_points(Automated::Tempo, &[id])
+        .unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    let error = e.set_tempo_of(Some(id), bpm(150.)).unwrap_err().to_string();
+    assert!(error.contains("gone"));
+    assert_eq!(e.project().bpm(), bpm(120.));
+    e.set_tempo_of(None, bpm(150.)).unwrap();
+    assert_eq!(e.project().bpm(), bpm(150.));
+}
+
+#[test]
+fn a_recording_with_a_pickup_in_another_tempo_is_added_as_it_is() {
+    let bpm = |value| crate::Bpm::new(value).unwrap();
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.write_tempo(&[
+        (0, bpm(60.), None),
+        (14 * BEAT, bpm(90.), None),
+        (16 * BEAT, bpm(120.), None),
+    ])
+    .unwrap();
+    // Its beat zero is at beat 16, and it begins four beats earlier.
+    let (zero, start) = (16 * BEAT, 12 * BEAT);
+    let song = e.project().tempo().clone();
+    let clock = song.recording(zero, start, 24 * BEAT);
+    let recording = NewRecording {
+        beat_zero: (song.frames_at(zero as f64) - song.frames_at(start as f64)) as i64,
+        follow_tempo: true,
+        ..two_bars(1)
+    };
+    let clip = e
+        .add_recording_with_tempo(track, recording, zero, start, "", &clock)
+        .unwrap();
+    let clip = e.project().clip(clip).unwrap();
+    let stored = e.project().recording(clip.source).unwrap();
+    for beat in -4..4 {
+        let tick = (beat * BEAT) as f64;
+        assert_eq!(stored.tempo.frames_at(tick), clock.frames_at(tick));
+    }
+    assert_eq!(clip.start, start);
+}

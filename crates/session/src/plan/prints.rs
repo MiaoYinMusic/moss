@@ -263,10 +263,13 @@ fn need_for(part: &Printed) -> Need {
 
 fn clip_of(project: &Project, material: &impl Material, part: &Printed) -> Option<PlanClip> {
     let samples = material.samples(part.file, &Shape::faster(1.0))?;
-    let per_tick = project.bpm().samples_per_tick(SAMPLE_RATE);
     // Behind the passage, the effects die away.
     let tail = part.last_frame.filter(|_| part.fade_out_ms == 0.0);
-    let tail = tail.map(|last| last.saturating_sub(part.first_frame) as f64 / per_tick);
+    let tail = tail.map(|last| {
+        project
+            .tempo()
+            .after_frames(part.start, last.saturating_sub(part.first_frame) as f64)
+    });
     let end = tail.map_or(part.end, |tail| part.start + tail.ceil() as Ticks);
     let fade = |ms| Fade {
         frames: fade_frames(ms),
@@ -326,8 +329,18 @@ impl PrintPlan {
         };
         // It begins in the first bar, wherever it is, so that a copy sounds the same.
         let first = project.bars().at(passage.start);
+        let tempo = project.tempo().from(first.start, passage.end);
         for clip in &mut clips {
-            (clip.start, clip.end) = (clip.start - first.start, clip.end - first.start);
+            clip.start -= first.start;
+            // Releases keep their seconds. The print clock has no changes
+            // at or after the end of the music.
+            if clip.end > passage.end && project.tempo().constant().is_none() {
+                let frames = project.tempo().frames_between(passage.end, clip.end);
+                let end = passage.end - first.start;
+                clip.end = end + tempo.after_frames(end, frames).ceil() as Ticks;
+            } else {
+                clip.end -= first.start;
+            }
         }
         let mut bars = Bars::default();
         bars.set(0, Some(first.signature));
@@ -362,8 +375,7 @@ impl PrintPlan {
         let end = clips.iter().map(|clip| clip.end).max()?;
         // A clip that is cut rings on for a moment, which the engine cuts short where
         // playback ends.
-        let per_tick = project.bpm().samples_per_tick(SAMPLE_RATE);
-        let moment = (0.05 * SAMPLE_RATE / per_tick).ceil() as Ticks;
+        let moment = tempo.after_frames(end, 0.05 * SAMPLE_RATE).ceil() as Ticks;
         let end = end.max(passage.end - first.start) + moment;
         Some(Self {
             plan: Plan {
@@ -377,7 +389,7 @@ impl PrintPlan {
                     },
                     ..PlanTrack::default()
                 }],
-                bpm: project.bpm(),
+                tempo,
                 bars,
                 master_gain: 1.0,
             },

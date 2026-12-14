@@ -576,7 +576,7 @@ impl AudioEditor {
                     return;
                 };
                 let tick = region.tick_of(&held.map, held.frame);
-                let samples = (tick - held.tick) * c.bpm.samples_per_tick(SAMPLE_RATE);
+                let samples = c.tempo.frames_at(tick) - c.tempo.frames_at(held.tick);
                 let ms = samples * 1000.0 / SAMPLE_RATE;
                 format!("{}    {ms:+.1} ms", position(tick.round() as Ticks))
             }

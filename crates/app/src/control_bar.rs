@@ -22,7 +22,7 @@ use crate::entry::Subject;
 use crate::icons::Icon;
 use crate::layout::{CONTROL_BAR_HEIGHT, Lower, Side};
 use crate::menus::Popup;
-use crate::musical_time::{Position, seconds_per_tick, time_text};
+use crate::musical_time::{Position, time_text};
 use crate::shell::Shell;
 use crate::workspace;
 use crate::{theme, ui};
@@ -605,8 +605,8 @@ impl Shell {
         if let Some(field) = self.lcd_field(|s| s == Subject::Time, 136.0) {
             return field;
         }
-        let bpm = self.document.read(cx).project().bpm();
-        let text = time_text(self.status.playhead, bpm);
+        let tempo = self.document.read(cx).project().tempo();
+        let text = time_text(self.status.playhead, tempo);
         let parts: Vec<_> = text.split([':', '.']).map(str::to_owned).collect();
         let numbers = [
             ("lcd-hours", "Hr", Number::Hours),
@@ -630,7 +630,7 @@ impl Shell {
     }
 
     fn render_tempo(&self, cx: &mut Context<Self>) -> Div {
-        if let Some(field) = self.lcd_field(|s| s == Subject::Tempo, 64.0) {
+        if let Some(field) = self.lcd_field(|s| matches!(s, Subject::Tempo { .. }), 64.0) {
             return field;
         }
         let tempo = Digits::new(format!("{:.2}", self.shown_tempo(cx).get()), 0, false);
@@ -769,7 +769,9 @@ impl Shell {
         let subject = match number {
             Number::Bar | Number::Beat | Number::Division | Number::Tick => Subject::Position,
             Number::Hours | Number::Minutes | Number::Seconds | Number::Millis => Subject::Time,
-            Number::Tempo => Subject::Tempo,
+            Number::Tempo => Subject::Tempo {
+                point: (self.document.read(cx).project().tempo_point_at(playhead)).id,
+            },
             Number::SignatureBeats | Number::SignatureUnit => Subject::Signature {
                 start: self.signature_at(playhead, cx).0,
             },
@@ -800,7 +802,7 @@ impl Shell {
         self.number_drag = Some(drag);
         let project = self.document.read(cx).project();
         let division = self.timeline.read(cx).grid.division_length();
-        let to = playhead_after(drag, project.bars(), division, project.bpm());
+        let to = playhead_after(drag, project.bars(), division, project.tempo());
         if let Some(tick) = to {
             self.timeline
                 .update(cx, |timeline, cx| timeline.go_to(tick, cx));
@@ -812,9 +814,10 @@ impl Shell {
     fn command_of(&self, drag: NumberDrag, cx: &Context<Self>) -> Option<workspace::Command> {
         match drag.number {
             Number::Tempo => {
+                let project = self.document.read(cx).project();
+                let point = project.tempo_point_at(drag.from).id;
                 let bpm = self.shown_tempo(cx);
-                let changed = bpm != self.document.read(cx).project().bpm();
-                changed.then_some(workspace::Command::SetTempo(bpm))
+                (drag.steps != 0).then_some(workspace::Command::SetTempo { point, bpm })
             }
             Number::SignatureBeats | Number::SignatureUnit => {
                 let (start, old) = self.signature_at(drag.from, cx);
@@ -828,13 +831,17 @@ impl Shell {
         }
     }
 
-    /// Including a change that is still being dragged.
+    /// The tempo at the playhead, or what a drag makes of it.
     fn shown_tempo(&self, cx: &Context<Self>) -> Bpm {
-        let bpm = self.document.read(cx).project().bpm();
-        self.number_drag
-            .filter(|drag| drag.number == Number::Tempo && drag.steps != 0)
-            .and_then(|drag| Bpm::new(bpm.get() + drag.steps as f64))
-            .unwrap_or(bpm)
+        let project = self.document.read(cx).project();
+        let drag = self.number_drag;
+        let drag = drag.filter(|drag| drag.number == Number::Tempo && drag.steps != 0);
+        // In a ramp, one changes the tempo with which it begins.
+        drag.and_then(|drag| {
+            let before = project.tempo_point_at(drag.from).bpm;
+            Bpm::new(before.get() + drag.steps as f64)
+        })
+        .unwrap_or_else(|| project.tempo().bpm_at(self.status.playhead))
     }
 
     /// The signature at the playhead, including a change that is still being
@@ -875,11 +882,21 @@ impl Shell {
 }
 
 /// Where a drag has moved the playhead. `None` if it is not about that.
-fn playhead_after(drag: NumberDrag, bars: &Bars, division: Ticks, bpm: Bpm) -> Option<Ticks> {
+fn playhead_after(
+    drag: NumberDrag,
+    bars: &Bars,
+    division: Ticks,
+    tempo: &moss_model::TempoMap,
+) -> Option<Ticks> {
     let NumberDrag { from, steps, .. } = drag;
     let bar = bars.at(from);
     let time = |unit: Duration| {
-        from + (steps as f64 * unit.as_secs_f64() / seconds_per_tick(bpm)).round() as Ticks
+        from + tempo
+            .after_frames(
+                from,
+                steps as f64 * unit.as_secs_f64() * moss_model::SAMPLE_RATE,
+            )
+            .round() as Ticks
     };
     let to = match drag.number {
         Number::Bar => {
