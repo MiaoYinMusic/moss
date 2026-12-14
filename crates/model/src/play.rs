@@ -158,34 +158,46 @@ impl Project {
             let live = self
                 .clips_on(track)
                 .filter(|c| !c.muted && c.sound_from == track && c.pinned.is_none());
-            let curves = self.persistent_controllers(live);
+            let mut events = self.persistent_events(live);
+            events.sort_by_key(|c| c.tick);
+            let mut past = events.iter().enumerate().peekable();
+            let mut last = BTreeMap::<_, Vec<usize>>::new();
             for tick in times {
-                let first = played.controls.partition_point(|c| c.tick < tick);
-                for (&kind, curve) in &curves {
-                    let mut present = played.controls[first..]
-                        .iter()
-                        .take_while(|c| c.tick == tick);
-                    if curve.points()[0].0 < tick && !present.any(|c| c.kind == kind) {
-                        initial.push(PlayControl {
-                            tick,
-                            kind,
-                            amount: curve.at((tick - 1) as f64) as f32,
-                        });
+                while let Some((i, c)) = past.next_if(|(_, c)| c.tick < tick) {
+                    let indices = last.entry(c.kind).or_default();
+                    if indices.first().is_some_and(|&j| events[j].tick != c.tick) {
+                        indices.clear();
                     }
+                    indices.push(i);
                 }
+                let first = played.controls.partition_point(|c| c.tick < tick);
+                let present: BTreeSet<_> = played.controls[first..]
+                    .iter()
+                    .take_while(|c| c.tick == tick)
+                    .map(|c| c.kind)
+                    .collect();
+                let mut indices: Vec<_> = last
+                    .iter()
+                    .filter(|(kind, _)| !present.contains(kind))
+                    .flat_map(|(_, indices)| indices.iter().copied())
+                    .collect();
+                indices.sort_unstable();
+                initial.extend(
+                    indices
+                        .into_iter()
+                        .map(|i| PlayControl { tick, ..events[i] }),
+                );
             }
         }
         if !initial.is_empty() {
-            played.controls.extend(initial);
-            played.controls.sort_by_key(|c| c.tick);
+            initial.append(&mut played.controls);
+            initial.sort_by_key(|c| c.tick);
+            played.controls = initial;
         }
         played
     }
 
-    pub(crate) fn persistent_controllers<'a>(
-        &self,
-        clips: impl Iterator<Item = &'a Clip>,
-    ) -> BTreeMap<ControlKind, Curve> {
+    fn persistent_events<'a>(&self, clips: impl Iterator<Item = &'a Clip>) -> Vec<PlayControl> {
         let persists = |kind: ControlKind| kind.motion() == Motion::Step && !kind.is_held();
         let clips = clips.filter(|c| self.controls(c.source).iter().any(|c| persists(c.kind)));
         let mut played = Vec::new();
@@ -193,8 +205,16 @@ impl Project {
         for window in Self::windows(clips) {
             self.play_controls(window, &mut played, &mut releases);
         }
+        played.retain(|c| persists(c.kind));
+        played
+    }
+
+    pub(crate) fn persistent_controllers<'a>(
+        &self,
+        clips: impl Iterator<Item = &'a Clip>,
+    ) -> BTreeMap<ControlKind, Curve> {
         let mut lanes = BTreeMap::<_, Vec<_>>::new();
-        for event in played.into_iter().filter(|c| persists(c.kind)) {
+        for event in self.persistent_events(clips) {
             lanes
                 .entry(event.kind)
                 .or_default()
@@ -325,21 +345,27 @@ impl Project {
             .iter()
             .filter(|c| c.kind.motion() == Motion::Step)
         {
-            last.insert(control.kind, control.amount);
+            last.insert(control.kind, control);
         }
-        played.extend((last.iter()).map(|(kind, amount)| play(window.from, *kind, *amount)));
+        // Replay the last tick of each lane in source order. RPN selection
+        // and deselection can both occur on that tick, around Data Entry.
+        for c in &controls[..first] {
+            if last.get(&c.kind).is_some_and(|event| event.tick == c.tick) {
+                played.push(play(window.from, c.kind, c.amount));
+            }
+        }
         for control in controls[first..end]
             .iter()
             .filter(|c| c.kind.motion() == Motion::Step)
         {
-            last.insert(control.kind, control.amount);
+            last.insert(control.kind, control);
             played.push(play(
                 window.zero + control.tick,
                 control.kind,
                 control.amount,
             ));
         }
-        let held = (last.into_iter()).filter(|(kind, amount)| kind.is_held() && *amount != 0.0);
+        let held = (last.into_iter()).filter(|(kind, c)| kind.is_held() && c.amount != 0.0);
         releases.extend(held.map(|(kind, _)| play(window.to, kind, 0.0)));
     }
 
