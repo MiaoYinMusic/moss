@@ -714,11 +714,11 @@ fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
         bypassed: record.flag(Field::BYPASSED),
         state: record.file(Field::STATE),
         owner: match device {
-            Device::Vst3(_) => record.object(Field::OWNER).map(PersonId),
+            Device::Vst3(_) | Device::AudioUnit(_) => record.object(Field::OWNER).map(PersonId),
             Device::BuiltIn(_) => None,
         },
         knobs: match device {
-            Device::Vst3(_) => BTreeMap::new(),
+            Device::Vst3(_) | Device::AudioUnit(_) => BTreeMap::new(),
             Device::BuiltIn(_) => record.knobs(),
         },
         position: *position,

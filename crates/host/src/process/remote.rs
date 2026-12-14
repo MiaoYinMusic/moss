@@ -25,6 +25,8 @@ pub struct RemoteProcessor {
     pending: Option<Pending>,
     /// The deadline of the last callback in which the plugin was late.
     late_for: Option<Instant>,
+    tail: u32,
+    silence: bool,
 }
 
 impl RemoteProcessor {
@@ -35,6 +37,8 @@ impl RemoteProcessor {
             pending: None,
             missed: MissedNotes::default(),
             late_for: None,
+            tail: 0,
+            silence: false,
         }
     }
 }
@@ -46,6 +50,16 @@ impl AudioProcessor for RemoteProcessor {
 
     fn reset(&mut self) {
         self.missed.reset();
+    }
+
+    fn silence(&mut self) {
+        self.reset();
+        self.silence = true;
+        self.tail = 0;
+    }
+
+    fn has_pending_echo(&self) -> bool {
+        self.tail > 0
     }
 
     fn begin_callback(&mut self, frames: usize) {
@@ -164,6 +178,26 @@ impl RemoteProcessor {
             return false;
         }
         let notes = &notes[..notes.len().min(MAX_EVENTS)];
+        if self.silence && process.shared.is_idle() {
+            process
+                .shared
+                .silence
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.silence = false;
+        }
+        if self.offline_timeout.is_some() {
+            let duration = process.shared.tail.load(Acquire);
+            if duration > 0
+                && (notes
+                    .iter()
+                    .any(|e| matches!(e.kind, NoteKind::On { .. } | NoteKind::Off))
+                    || left.iter().chain(right).any(|s| *s != 0.0))
+            {
+                self.tail = duration;
+            } else {
+                self.tail = self.tail.saturating_sub(left.len() as u32);
+            }
+        }
         let all_notes = self.missed.iter().chain(notes.iter().copied());
         if !process
             .shared

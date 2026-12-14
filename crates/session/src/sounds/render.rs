@@ -221,11 +221,11 @@ impl Renders {
     fn jobs_to_do(&self, core: &Core) -> Vec<Work> {
         let (project, me) = (core.editor.project(), core.editor.me());
         let is_installed = |device: &Device| match device {
-            Device::Vst3(plugin) => core.plugins.is_installed(plugin),
+            Device::Vst3(_) | Device::AudioUnit(_) => core.plugins.is_installed(device),
             Device::BuiltIn(effect) => effect_of(effect).is_some(),
         };
         let has_same_version = |device: &Device| match device {
-            Device::Vst3(plugin) => core.plugins.has_same_version(plugin),
+            Device::Vst3(_) | Device::AudioUnit(_) => core.plugins.has_same_version(device),
             Device::BuiltIn(effect) => effect_of(effect).is_some(),
         };
         let is_online = |person| self.online.contains(&person);
@@ -473,10 +473,10 @@ impl Renders {
         let why = why_not_here(core, slot)?;
         let slot = core.editor.project().slot(slot)?;
         let is_away = slot.owner.is_none_or(|owner| !self.online.contains(&owner));
-        let plugin = slot.device.vst3();
+        let plugin = slot.device.plugin();
         // Somebody who is not there leaves it to whoever has the same plug-in.
         let can_stand_in =
-            is_away && plugin.is_none_or(|plugin| core.plugins.has_same_version(plugin));
+            is_away && (plugin.is_none() || core.plugins.has_same_version(&slot.device));
         (!(matches!(why, WhyNot::SomebodyElses { .. }) && can_stand_in)).then_some(why)
     }
 
@@ -700,7 +700,7 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
     let mut performance = project.performance_of([&clip]);
     let mut controls = Vec::new();
     for (&kind, &value) in &job.initial {
-        if matches!(kind, moss_model::ControlKind::Parameter { .. }) {
+        if kind.is_parameter() {
             performance
                 .parameters
                 .insert(kind, moss_model::Curve::new(kind.motion(), [(0, value)])?);

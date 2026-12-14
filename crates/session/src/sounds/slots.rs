@@ -31,6 +31,7 @@ const EFFECTS: usize = MAX_SLOTS - 1;
 
 #[derive(Default)]
 pub(super) struct Slots {
+    midi: super::seat::MidiTracks,
     /// One for each slot whose plugin runs here, in the order of the project.
     pub(super) live: Vec<Live>,
     leaving: Vec<Leaving>,
@@ -125,8 +126,8 @@ impl Slots {
                 if !is_mine && track.kind.has_clips() {
                     continue;
                 }
-                let plugin = slot.device.vst3();
-                if plugin.is_some_and(|plugin| !core.plugins.is_installed(plugin)) {
+                let plugin = slot.device.plugin();
+                if plugin.is_some() && !core.plugins.is_installed(&slot.device) {
                     self.look_at = Some(now + LOOK_AGAIN);
                     continue;
                 }
@@ -180,16 +181,15 @@ impl Slots {
         let waits = |live: &Live| {
             matches!(live.phase, Phase::Waiting)
                 && live.place.is_some()
-                && live.device.vst3().is_some()
+                && live.device.plugin().is_some()
         };
         // What the user wants to play comes first.
         let is_selected = |live: &Live| Some(live.track) == core.mix.selected && waits(live);
         let next = self.live.iter().position(is_selected);
         if let Some(next) = next.or_else(|| self.live.iter().position(waits))
             && let live = &mut self.live[next]
-            && let Some(plugin) = live.device.vst3()
         {
-            let reply = core.plugins.load(plugin, config(core), false);
+            let reply = core.plugins.load(&live.device, config(core), false);
             live.phase = Phase::Starting(reply, now);
         }
     }
@@ -218,7 +218,8 @@ impl Slots {
                         engine.set_processor(key_of(place.track), index, None);
                     }
                 }
-                live.seat.take(place, engine);
+                let midi = self.midi.connect(key_of(place.track), &live.device);
+                live.seat.take(place, engine, midi);
             }
         }
     }
@@ -447,14 +448,14 @@ pub(super) fn why_not_here(core: &Core, slot: SlotId) -> Option<WhyNot> {
         return Some(WhyNot::Removed);
     };
     // Moss's own effects run everywhere.
-    let plugin = slot.device.vst3()?;
+    let plugin = slot.device.plugin()?;
     let track = project.track(slot.track);
     if track.is_none_or(|track| track.kind.has_clips())
         && let Some(why) = why_not_mine(core, slot.id)
     {
         return Some(why);
     }
-    let is_installed = core.plugins.is_installed(plugin);
+    let is_installed = core.plugins.is_installed(&slot.device);
     (!is_installed).then(|| WhyNot::NotInstalled {
         plugin: plugin.name.clone(),
     })
@@ -463,7 +464,7 @@ pub(super) fn why_not_here(core: &Core, slot: SlotId) -> Option<WhyNot> {
 fn why_not_mine(core: &Core, slot: SlotId) -> Option<WhyNot> {
     let project = core.editor.project();
     let slot = project.slot(slot)?;
-    let plugin = slot.device.vst3()?;
+    let plugin = slot.device.plugin()?;
     let owner = slot.owner.filter(|owner| *owner != core.editor.me())?;
     let name = project.person(owner).map(|person| person.name.clone());
     Some(WhyNot::SomebodyElses {

@@ -181,7 +181,7 @@ impl Parameters {
 impl Sounds {
     fn running_mut(&mut self, slot: SlotId) -> Option<&mut Running> {
         let live = self.slots.live.iter_mut().find(|live| live.slot == slot)?;
-        if live.device.vst3().is_none() || live.keeper().is_none() {
+        if live.device.plugin().is_none() || live.keeper().is_none() {
             return None;
         }
         match &mut live.phase {
@@ -212,7 +212,7 @@ impl Sounds {
         let mut touched = None;
         let playing = &self.slots.playing;
         for live in &mut self.slots.live {
-            if live.device.vst3().is_none() || live.keeper().is_none() {
+            if live.device.plugin().is_none() || live.keeper().is_none() {
                 continue;
             }
             let Phase::Running(running) = &mut live.phase else {

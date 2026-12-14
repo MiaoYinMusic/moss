@@ -21,7 +21,7 @@ use crate::{
     scan_bundle,
 };
 
-type ClassId = [u8; 16];
+use crate::{PluginId, au::registry};
 type Outcome = Result<Vec<PluginInfo>, ScanError>;
 type Scanner = dyn Fn(&Path) -> Outcome + Send + Sync;
 
@@ -61,6 +61,13 @@ pub struct Bundle {
 }
 
 impl Bundle {
+    fn unit(&self) -> Option<[u8; 16]> {
+        match self.classes().first()?.id() {
+            PluginId::AudioUnit(id) => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn state(&self) -> &BundleState {
         if self.enabled {
             &self.state
@@ -97,7 +104,8 @@ pub struct ScanProgress {
 #[derive(Default)]
 struct Cache {
     bundles: Vec<Bundle>,
-    recent: Vec<ClassId>,
+    recent: Vec<PluginId>,
+    disabled_units: std::collections::BTreeSet<[u8; 16]>,
     paused: bool,
 }
 
@@ -143,6 +151,8 @@ pub struct PluginLibrary {
     lock: Option<ScanLock>,
     other_copy: bool,
     error: Option<String>,
+    registry_revision: Option<u64>,
+    apple_only: bool,
 }
 
 struct Job {
@@ -154,7 +164,50 @@ impl PluginLibrary {
     /// Pass [`default_plugin_dirs`] for the system and user VST3 folders.
     /// The last folder has priority. The cache belongs to this Mac only.
     pub fn open(file: impl Into<PathBuf>, folders: Vec<PathBuf>) -> io::Result<Self> {
-        Self::open_with_scanner(file, folders, |path| scan_bundle(path, TIMEOUT))
+        let mut library =
+            Self::open_with_scanner(file, folders, |path| scan_bundle(path, TIMEOUT))?;
+        library.refresh_units();
+        Ok(library)
+    }
+
+    /// Scripts opt in to Apple units only. Never offer protected third-party units.
+    pub fn open_for_script(
+        file: impl Into<PathBuf>,
+        folders: Vec<PathBuf>,
+        apple_units: bool,
+    ) -> io::Result<Self> {
+        let mut library =
+            Self::open_with_scanner(file, folders, |path| scan_bundle(path, TIMEOUT))?;
+        if apple_units {
+            library.apple_only = true;
+            library.refresh_units();
+        }
+        Ok(library)
+    }
+
+    fn refresh_units(&mut self) {
+        self.registry_revision = Some(registry::revision());
+        self.replace_units(registry::audio_units());
+    }
+
+    fn replace_units(&mut self, units: Vec<PluginInfo>) {
+        // Always a suffix, so indices in running VST3 jobs stay valid.
+        self.cache.bundles.retain(|b| b.unit().is_none());
+        let mut seen = HashSet::new();
+        for info in units {
+            if (self.apple_only && &info.class_id[8..12] != b"appl") || !seen.insert(info.class_id)
+            {
+                continue;
+            }
+            self.cache.bundles.push(Bundle {
+                path: info.path.clone(),
+                stamp: [0; 6],
+                enabled: !self.cache.disabled_units.contains(&info.class_id),
+                state: Ready(vec![info]),
+                needs_load: false,
+                requested: false,
+            });
+        }
     }
 
     pub fn open_with_scanner(
@@ -180,6 +233,8 @@ impl PluginLibrary {
             other_copy: lock.is_none(),
             lock,
             error: None,
+            registry_revision: None,
+            apple_only: false,
         };
         if !library.other_copy {
             library.schedule(false)?;
@@ -195,7 +250,7 @@ impl PluginLibrary {
         let mut ids = HashSet::new();
         let mut plugins: Vec<_> = self
             .available()
-            .filter(|p| ids.insert(p.class_id))
+            .filter(|p| ids.insert(p.id()))
             .cloned()
             .collect();
         plugins.sort_by_cached_key(|p| p.name.to_lowercase());
@@ -210,8 +265,9 @@ impl PluginLibrary {
             .flat_map(Bundle::classes)
     }
 
-    pub fn find(&self, id: ClassId) -> Option<&PluginInfo> {
-        self.available().find(|p| p.class_id == id)
+    pub fn find(&self, id: impl Into<PluginId>) -> Option<&PluginInfo> {
+        let id = id.into();
+        self.available().find(|p| p.id() == id)
     }
 
     pub fn recent(&self) -> Vec<PluginInfo> {
@@ -223,7 +279,8 @@ impl PluginLibrary {
             .collect()
     }
 
-    pub fn used(&mut self, id: ClassId) -> io::Result<()> {
+    pub fn used(&mut self, id: impl Into<PluginId>) -> io::Result<()> {
+        let id = id.into();
         if self.find(id).is_some() {
             self.begin_edit()?;
             self.cache.recent.retain(|&old| old != id);
@@ -259,7 +316,13 @@ impl PluginLibrary {
         self.begin_edit()?;
         if let Some(bundle) = self.cache.bundles.iter_mut().find(|b| b.path == path) {
             bundle.enabled = enabled;
-            if enabled && bundle.state != Scanning {
+            if let Some(id) = bundle.unit() {
+                if enabled {
+                    self.cache.disabled_units.remove(&id);
+                } else {
+                    self.cache.disabled_units.insert(id);
+                }
+            } else if enabled && bundle.state != Scanning {
                 let stamp = fingerprint(path);
                 if stamp != bundle.stamp {
                     bundle.reset(stamp, false);
@@ -273,7 +336,11 @@ impl PluginLibrary {
     pub fn rescan(&mut self, paths: &[PathBuf]) -> io::Result<()> {
         self.begin_edit()?;
         for bundle in &mut self.cache.bundles {
-            if bundle.enabled && bundle.state != Scanning && paths.contains(&bundle.path) {
+            if bundle.unit().is_none()
+                && bundle.enabled
+                && bundle.state != Scanning
+                && paths.contains(&bundle.path)
+            {
                 bundle.reset(fingerprint(&bundle.path), true);
             }
         }
@@ -287,6 +354,9 @@ impl PluginLibrary {
         }
         self.begin_edit()?;
         self.cache.discover(&self.folders);
+        if self.registry_revision.is_some() {
+            self.refresh_units();
+        }
         for bundle in &mut self.cache.bundles {
             if matches!(bundle.state(), Waiting | NeedsAttention { .. }) {
                 bundle.reset(bundle.stamp, false);
@@ -319,8 +389,14 @@ impl PluginLibrary {
     }
 
     pub fn poll(&mut self) -> bool {
+        let updated = self
+            .registry_revision
+            .is_some_and(|v| v != registry::revision());
+        if updated {
+            self.refresh_units();
+        }
         match self.advance() {
-            Ok(changed) => changed,
+            Ok(changed) => changed || updated,
             Err(e) => {
                 self.error = Some(format!("Check permissions on {}. {e}", self.file.display()));
                 if self.jobs.is_empty() {
@@ -341,6 +417,9 @@ impl PluginLibrary {
             self.other_copy = false;
             self.cache = Cache::read(&self.file, true)?;
             self.cache.discover(&self.folders);
+            if self.registry_revision.is_some() {
+                self.refresh_units();
+            }
             self.schedule(false)?;
             return Ok(true);
         }
@@ -588,11 +667,31 @@ impl Cache {
     fn encode(&self) -> Vec<u8> {
         let mut out = HEADER.to_vec();
         out.push(self.paused as u8);
-        out.push(self.recent.len() as u8);
+        // Old caches have only VST3 ids. Store AU preferences, never a
+        // snapshot of the system registry.
+        let extended = !self.disabled_units.is_empty()
+            || self
+                .recent
+                .iter()
+                .any(|id| matches!(id, PluginId::AudioUnit(_)));
+        out.push(self.recent.len() as u8 | (u8::from(extended) << 7));
         for id in &self.recent {
-            out.extend_from_slice(id);
+            if extended {
+                out.push(u8::from(matches!(id, PluginId::AudioUnit(_))));
+            }
+            let (PluginId::AudioUnit(bytes) | PluginId::Vst3(bytes)) = id;
+            out.extend_from_slice(bytes);
+        }
+        if extended {
+            out.extend_from_slice(&(self.disabled_units.len() as u32).to_le_bytes());
+            for id in &self.disabled_units {
+                out.extend_from_slice(id);
+            }
         }
         for b in &self.bundles {
+            if b.unit().is_some() {
+                continue;
+            }
             put(&mut out, b.path.as_os_str().as_bytes());
             for n in b.stamp {
                 out.extend_from_slice(&n.to_le_bytes());
@@ -637,13 +736,28 @@ impl Cache {
         }
         let mut input = data.strip_prefix(HEADER)?;
         let paused = *input.split_off_first()? != 0;
-        let count = *input.split_off_first()? as usize;
+        let tag = *input.split_off_first()?;
+        let extended = tag & 128 != 0;
+        let count = (tag & 127) as usize;
         if count > RECENT {
             return None;
         }
         let mut recent = Vec::new();
         for _ in 0..count {
-            recent.push(input.split_off(..16)?.try_into().ok()?);
+            let au = extended && *input.split_off_first()? != 0;
+            let id = input.split_off(..16)?.try_into().ok()?;
+            recent.push(if au {
+                PluginId::AudioUnit(id)
+            } else {
+                PluginId::Vst3(id)
+            });
+        }
+        let mut disabled_units = std::collections::BTreeSet::new();
+        if extended {
+            let count = u32::from_le_bytes(input.split_off(..4)?.try_into().ok()?);
+            for _ in 0..count {
+                disabled_units.insert(input.split_off(..16)?.try_into().ok()?);
+            }
         }
         let mut bundles = Vec::new();
         while !input.is_empty() {
@@ -699,6 +813,7 @@ impl Cache {
         Some(Self {
             bundles,
             recent,
+            disabled_units,
             paused,
         })
     }
@@ -900,6 +1015,32 @@ mod tests {
             assert_eq!(library.error(), None);
         }
         assert!(!library.poll());
+    }
+
+    #[test]
+    fn audio_units_follow_registry_changes_and_remember_disabling_and_recents() {
+        let rig = Rig::new();
+        rig.bundle(0, "shell", JSON);
+        let mut library = rig.open();
+        finish(&mut library);
+        let vst = library.plugins()[0].clone();
+        let unit = PluginInfo {
+            path: "au:fixture".into(),
+            ..vst.clone()
+        };
+        library.replace_units(vec![unit.clone()]);
+        assert_eq!(library.plugins().len(), 3);
+        library.used(vst.id()).unwrap();
+        library.used(unit.id()).unwrap();
+        library.set_enabled(&unit.path, false).unwrap();
+        let mut library = rig.open();
+        library.replace_units(vec![unit.clone()]);
+        assert_eq!(library.recent(), std::slice::from_ref(&vst));
+        library.set_enabled(&unit.path, true).unwrap();
+        assert_eq!(library.recent(), [unit, vst]);
+        library.replace_units(vec![]);
+        assert_eq!(library.plugins().len(), 2);
+        assert_eq!(rig.calls(), 0);
     }
 
     #[test]

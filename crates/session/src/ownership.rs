@@ -13,8 +13,8 @@ impl Session {
     pub fn take_over_plugins(&mut self, wanted: &[SlotId]) -> Result<(), SessionError> {
         let (project, editor) = (self.project(), self.editor());
         let is_installed = |slot: &Slot| {
-            let plugin = slot.device.vst3();
-            plugin.is_none_or(|plugin| self.core.plugins.is_installed(plugin))
+            let plugin = slot.device.plugin();
+            plugin.is_none() || self.core.plugins.is_installed(&slot.device)
         };
         let mut slots = Vec::new();
         for id in wanted {

@@ -27,7 +27,7 @@ fn load(
         sample_rate: SAMPLE_RATE,
         buffer_frames: 256,
     };
-    let (plugin, processor) = now(host.load(plugin, config, true));
+    let (plugin, processor) = now(host.load(&plugin.clone().into(), config, true));
     now(plugin.load_state(state.to_vec()));
     (plugin, processor)
 }

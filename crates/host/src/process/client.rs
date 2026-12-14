@@ -109,7 +109,8 @@ impl PluginProcess {
         config: AudioConfig,
         offline: bool,
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
-        let link = Link::start().map_err(|error| PluginError::NotStarted(error.to_string()))?;
+        let link =
+            Link::start(info.id()).map_err(|error| PluginError::NotStarted(error.to_string()))?;
         let link = Arc::new(link);
         link.request(Request::Load(info.clone(), config, offline))
             .await?;
@@ -131,6 +132,11 @@ impl PluginProcess {
     /// using it to size a buffer, as a broken plugin can report any number.
     pub fn latency(&self) -> u32 {
         self.link.process.shared.latency.load(Ordering::Acquire)
+    }
+
+    /// The reported tail after input stops, in samples at the project rate.
+    pub fn tail_frames(&self) -> u32 {
+        self.link.process.shared.tail.load(Ordering::Acquire)
     }
 
     /// The process id, for example to look at it with other tools.
@@ -323,11 +329,11 @@ impl PluginProcess {
     /// Two saves of the same settings can differ, so do not compare the bytes.
     pub fn save_state(&self) -> impl Future<Output = Result<Vec<u8>, PluginError>> + use<> {
         let reply = self.link.request(Request::SaveState);
-        let class_id = self.info.class_id;
+        let id = self.info.id();
         async move {
             let bytes = reply.await?;
             // Both the recovery copy and the user's file may depend on this reply.
-            State::decode(&bytes, &class_id)
+            State::decode_for(&bytes, id)
                 .map_err(|error| PluginError::Refused(error.to_string()))?;
             Ok(bytes)
         }
@@ -456,7 +462,7 @@ pub struct Link {
 }
 
 impl Link {
-    fn start() -> io::Result<Self> {
+    fn start(id: crate::PluginId) -> io::Result<Self> {
         if env::var_os(VARIABLE).is_some() {
             // Without this check, a program that forgets the call in `main` would
             // start copies of itself without end.
@@ -472,7 +478,14 @@ impl Link {
         // Taking the place of stdin and stdout is the one way to pass on
         // descriptors that the standard library offers.
         let child = program::command()?
-            .env(VARIABLE, "1")
+            // A child can register process-local Audio Units before entering main's event loop.
+            .env(
+                VARIABLE,
+                match id {
+                    crate::PluginId::AudioUnit(_) => "au",
+                    crate::PluginId::Vst3(_) => "1",
+                },
+            )
             .stdin(OwnedFd::from(theirs))
             .stdout(memory)
             .spawn()?;

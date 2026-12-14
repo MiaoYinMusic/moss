@@ -177,7 +177,7 @@ impl Project {
         let mut through = Vec::new();
         for slot in self.later_effects(track) {
             through.push(slot.id);
-            if slot.device.vst3().is_none() {
+            if slot.device.plugin().is_none() {
                 continue;
             }
             match segments.last_mut() {
@@ -434,8 +434,12 @@ impl Project {
     fn effect_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
         match &slot.device {
-            Device::Vst3(plugin) => {
-                hash.update(b"vst3");
+            Device::Vst3(plugin) | Device::AudioUnit(plugin) => {
+                hash.update(if slot.device.is_audio_unit() {
+                    b"au  "
+                } else {
+                    b"vst3"
+                });
                 hash.update(plugin.class_id);
                 hash.update(slot.state.map_or([0; 32], |state| state.0));
             }

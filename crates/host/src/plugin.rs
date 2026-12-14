@@ -97,34 +97,6 @@ impl Plugin {
         Ok((plugin, Box::new(processor)))
     }
 
-    /// The delay last reported by the plugin, in frames.
-    pub fn latency(&self) -> u32 {
-        self.latency.get()
-    }
-
-    /// Counts the changes to the settings that the plugin has reported.
-    pub fn changes(&self) -> u32 {
-        self.instance.handler.changes()
-    }
-
-    /// Does the periodic work. Call about 60 times a second.
-    ///
-    /// Passes parameter edits from the editor to the audio thread and values
-    /// reported by the audio thread to the editor, and completes closing or
-    /// resizing the editor window by the user.
-    pub fn idle(&self, queue: &EditQueue) {
-        self.handle_restart_requests();
-        self.collect_values();
-        self.forward_edits(queue);
-        self.show_values();
-
-        if let Some(editor) = self.current_editor() {
-            editor.follow_window();
-        } else {
-            self.close_editor();
-        }
-    }
-
     fn collect_values(&self) {
         let state = self.instance.states_loaded();
         let mut pending = self.pending.borrow_mut();
@@ -200,82 +172,10 @@ impl Plugin {
         }
     }
 
-    pub fn catalog(&self) -> Rc<Catalog> {
-        self.handle_restart_requests();
-        if let Some(catalog) = self.catalog.borrow().clone() {
-            return catalog;
-        }
-        let catalog = Rc::new(
-            self.instance
-                .controller()
-                .map(Catalog::read)
-                .unwrap_or_default(),
-        );
-        self.catalog.replace(Some(catalog.clone()));
-        catalog
-    }
-
     fn controller(&self) -> Result<&ComPtr<IEditController>, String> {
         self.instance
             .controller()
             .ok_or_else(|| "This plug-in has no parameter controller.".into())
-    }
-
-    pub fn values(&self, ids: &[u32]) -> Result<Vec<f64>, String> {
-        let catalog = self.catalog();
-        self.collect_values();
-        let mut values = Vec::with_capacity(ids.len());
-        for &id in ids {
-            catalog.get(id)?;
-            let value = self.pending.borrow().get(&id).copied();
-            let value = match value {
-                Some(value) => value,
-                // SAFETY: main thread, the id was returned by the controller.
-                None => unsafe { self.controller()?.getParamNormalized(id) },
-            };
-            values.push(
-                parameters::normalized(value).ok_or("The plug-in returned an invalid value.")?,
-            );
-        }
-        Ok(values)
-    }
-
-    pub fn text_of(&self, id: u32, value: f64) -> Result<String, String> {
-        self.catalog().get(id)?;
-        parameters::text_of(self.controller()?, id, value)
-    }
-
-    pub fn value_of(&self, id: u32, text: &str) -> Result<f64, String> {
-        self.catalog().get(id)?;
-        parameters::value_of(self.controller()?, id, text)
-    }
-
-    pub fn setting(&self) -> bool {
-        self.instance.handler.edits.waiting()
-    }
-
-    pub fn take_refusal(&self) -> bool {
-        self.instance.handler.edits.take_refusal()
-    }
-
-    pub fn set_parameter(&self, id: u32, value: f64) -> Result<(), String> {
-        if self.catalog().get(id)?.is_read_only {
-            return Err("This parameter is read-only. Choose another parameter.".into());
-        }
-        if self.edits.borrow().is_full() {
-            return Err("The plug-in is busy. Try again.".into());
-        }
-        if !self.show(self.controller()?, id, value) {
-            return Err("The plug-in refused this parameter value. Try another value.".into());
-        }
-        self.collect_values();
-        self.pending.borrow_mut().remove(&id);
-        let handler = &self.instance.handler;
-        let edit = handler.edits.app_edit(id, value);
-        // Only this thread pushes, and the server prevents nested requests.
-        let _ = self.edits.borrow_mut().push(edit);
-        handler.count_change();
-        Ok(())
     }
 
     fn invalidate_parameters(&self) {
@@ -303,8 +203,120 @@ impl Plugin {
         }
     }
 
+    /// The editor, unless it is closed or waits for [`idle`](Self::idle) to
+    /// close it.
+    fn current_editor(&self) -> Option<Rc<Editor>> {
+        let editor = self.editor.borrow().clone();
+        editor.filter(|editor| !editor.close_requested())
+    }
+}
+
+impl crate::hosted::Hosted for Plugin {
+    fn parameter_revision(&self) -> u32 {
+        self.parameter_revision.get()
+    }
+    /// The delay last reported by the plugin, in frames.
+    fn latency(&self) -> u32 {
+        self.latency.get()
+    }
+
+    /// Counts the changes to the settings that the plugin has reported.
+    fn changes(&self) -> u32 {
+        self.instance.handler.changes()
+    }
+
+    /// Does the periodic work. Call about 60 times a second.
+    ///
+    /// Passes parameter edits from the editor to the audio thread and values
+    /// reported by the audio thread to the editor, and completes closing or
+    /// resizing the editor window by the user.
+    fn idle(&self, queue: &EditQueue) {
+        self.handle_restart_requests();
+        self.collect_values();
+        self.forward_edits(queue);
+        self.show_values();
+
+        if let Some(editor) = self.current_editor() {
+            editor.follow_window();
+        } else {
+            self.close_editor();
+        }
+    }
+
+    fn catalog(&self) -> Rc<Catalog> {
+        self.handle_restart_requests();
+        if let Some(catalog) = self.catalog.borrow().clone() {
+            return catalog;
+        }
+        let catalog = Rc::new(
+            self.instance
+                .controller()
+                .map(Catalog::read)
+                .unwrap_or_default(),
+        );
+        self.catalog.replace(Some(catalog.clone()));
+        catalog
+    }
+
+    fn values(&self, ids: &[u32]) -> Result<Vec<f64>, String> {
+        let catalog = self.catalog();
+        self.collect_values();
+        let mut values = Vec::with_capacity(ids.len());
+        for &id in ids {
+            catalog.get(id)?;
+            let value = self.pending.borrow().get(&id).copied();
+            let value = match value {
+                Some(value) => value,
+                // SAFETY: main thread, the id was returned by the controller.
+                None => unsafe { self.controller()?.getParamNormalized(id) },
+            };
+            values.push(
+                parameters::normalized(value).ok_or("The plug-in returned an invalid value.")?,
+            );
+        }
+        Ok(values)
+    }
+
+    fn text_of(&self, id: u32, value: f64) -> Result<String, String> {
+        self.catalog().get(id)?;
+        parameters::text_of(self.controller()?, id, value)
+    }
+
+    fn value_of(&self, id: u32, text: &str) -> Result<f64, String> {
+        self.catalog().get(id)?;
+        parameters::value_of(self.controller()?, id, text)
+    }
+
+    fn setting(&self) -> bool {
+        self.instance.handler.edits.waiting()
+    }
+
+    fn take_refusal(&self) -> bool {
+        self.instance.handler.edits.take_refusal()
+    }
+
+    fn set_parameter(&self, id: u32, value: f64) -> Result<(), String> {
+        if self.catalog().get(id)?.is_read_only {
+            return Err("This parameter is read-only. Choose another parameter.".into());
+        }
+        if self.edits.borrow().is_full() {
+            return Err("The plug-in is busy. Try again.".into());
+        }
+        if !self.show(self.controller()?, id, value) {
+            return Err("The plug-in refused this parameter value. Try another value.".into());
+        }
+        self.collect_values();
+        self.pending.borrow_mut().remove(&id);
+        let handler = &self.instance.handler;
+        let edit = handler.edits.app_edit(id, value);
+        // Only this thread pushes, and the server prevents nested requests.
+        let _ = self.edits.borrow_mut().push(edit);
+        handler.count_change();
+        Ok(())
+    }
+
     /// Opens the editor in a window of its own, or brings it to the front.
-    pub fn open_editor(&self, keys: &'static crate::process::KeyQueue) -> Result<(), HostError> {
+    fn open_editor(&self, keys: &'static crate::process::KeyQueue) -> Result<(), HostError> {
         if let Some(editor) = self.current_editor() {
             editor.show();
             return Ok(());
@@ -317,7 +329,7 @@ impl Plugin {
     }
 
     /// Closes the editor window if it is open.
-    pub fn close_editor(&self) {
+    fn close_editor(&self) {
         // The borrow has ended when the editor is dropped, which runs plugin
         // code.
         let editor = self.editor.take();
@@ -325,26 +337,19 @@ impl Plugin {
     }
 
     /// Whether the editor window is open. `false` as soon as the user closed it.
-    pub fn is_editor_open(&self) -> bool {
+    fn is_editor_open(&self) -> bool {
         self.current_editor().is_some()
     }
 
-    /// The editor, unless it is closed or waits for [`idle`](Self::idle) to
-    /// close it.
-    fn current_editor(&self) -> Option<Rc<Editor>> {
-        let editor = self.editor.borrow().clone();
-        editor.filter(|editor| !editor.close_requested())
-    }
-
     /// Returns the plugin's settings for [`load_state`](Self::load_state).
-    pub fn save_state(&self) -> Result<Vec<u8>, HostError> {
+    fn save_state(&self) -> Result<Vec<u8>, HostError> {
         self.instance.save_state(&self.info.class_id)
     }
 
     /// Restores settings saved by the same plugin, on any machine.
     ///
     /// Damaged data and data of other plugins is rejected.
-    pub fn load_state(&self, state: &[u8], queue: &EditQueue) -> Result<(), HostError> {
+    fn load_state(&self, state: &[u8], queue: &EditQueue) -> Result<(), HostError> {
         let state = State::decode(state, &self.info.class_id)?;
         // Preserve gesture boundaries for the app even when the newly loaded
         // state supersedes the values waiting for the processor.

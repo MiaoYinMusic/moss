@@ -980,15 +980,7 @@ pub(crate) fn region_parameters(
         .parameters
         .into_iter()
         .filter_map(move |(kind, curve)| {
-            let ControlKind::Parameter {
-                device,
-                nth,
-                parameter,
-            } = kind
-            else {
-                return None;
-            };
-            let slot = project.parameter_slot(track, device, nth)?;
+            let (slot, parameter) = project.resolve_parameter(track, kind)?;
             (!ignored).then_some((slot, parameter, curve))
         })
 }
@@ -1015,7 +1007,7 @@ pub(crate) fn plan_controls(performance: &Performance) -> Arc<[PlanControl]> {
 /// As the engine and plugins get it.
 pub(crate) fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
     Some(match kind {
-        ControlKind::Parameter { .. } => return None,
+        ControlKind::Parameter { .. } | ControlKind::AudioUnitParameter { .. } => return None,
         ControlKind::Controller(controller) => NoteKind::Control { controller, value },
         ControlKind::PitchBend => NoteKind::PitchBend(value),
         ControlKind::Pressure => NoteKind::Pressure(value),

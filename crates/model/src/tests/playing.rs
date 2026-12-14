@@ -322,6 +322,27 @@ fn parameter_windows_chase_repeat_and_keep_their_value_across_silence() {
 }
 
 #[test]
+fn matching_class_bytes_in_different_formats_do_not_share_a_recipe_or_lane() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = clip_with(&mut e, track, 0, &[]);
+    let source = e.project().clip(clip).unwrap().source;
+    let Device::Vst3(p) = plugin("Echo", false) else {
+        panic!()
+    };
+    let id = e
+        .add_slot(track, Device::Vst3(p.clone()), None, None)
+        .unwrap();
+    let vst = e.project().recipe(source, track).unwrap();
+    let kind = e.project().parameter_kind(id, 7).unwrap();
+    let au = e.replace_slot(id, Device::AudioUnit(p), None).unwrap();
+    assert_ne!(e.project().recipe(source, track).unwrap(), vst);
+    assert_eq!(e.project().resolve_parameter(track, kind), None);
+    let kind = e.project().parameter_kind(au, 7).unwrap();
+    assert_eq!(e.project().resolve_parameter(track, kind), Some((au, 7)));
+}
+
+#[test]
 fn parameter_addresses_count_bypassed_slots_and_survive_duplication() {
     let mut e = editor(0);
     let track = e.synth_track("Keys");
@@ -465,6 +486,14 @@ fn concurrent_parameter_edits_merge_and_older_readers_keep_the_other_events() {
                 let tag = future.len() - 4 - 1 - 1 - 16 - 1;
                 assert_eq!(future[tag], 3);
                 future[tag] = 4;
+                assert!(matches!(
+                    crate::Value::from_bytes(&future),
+                    crate::Value::Birth(crate::value::Birth::Control {
+                        kind: ControlKind::AudioUnitParameter { .. },
+                        ..
+                    })
+                ));
+                future[tag] = 5;
                 assert!(matches!(
                     crate::Value::from_bytes(&future),
                     crate::Value::Raw(_)

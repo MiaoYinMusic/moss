@@ -1,4 +1,4 @@
-//! VST3 plugin hosting: scanning, lifecycle, state and editor windows.
+//! VST3 and Audio Unit hosting: scanning, lifecycle, state and editor windows.
 //!
 //! # Plugins are not trusted to behave
 //!
@@ -20,13 +20,16 @@
 //! comes back to the main thread to be dropped. The plugin is deactivated and
 //! terminated when the last of the two is gone.
 
+mod au;
 mod child;
+pub use au::registry::audio_units;
 mod com;
 mod editor;
 mod edits;
 mod error;
 mod factory;
 mod gestures;
+mod hosted;
 mod info;
 mod instance;
 mod library;
@@ -48,7 +51,7 @@ mod window;
 use error::HostError;
 
 pub use gestures::{ParameterEdit, TimedEdit};
-pub use info::{AudioConfig, PluginInfo, PluginKind};
+pub use info::{AudioConfig, PluginId, PluginInfo, PluginKind};
 pub use library::{Bundle, BundleState, PluginLibrary, ScanProgress, default_plugin_dirs};
 pub use parameters::{MAX_PARAMETERS, ParameterInfo};
 pub use process::{

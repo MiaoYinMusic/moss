@@ -1,7 +1,7 @@
 //! The container in which a plugin's state is saved.
 //!
 //! ```text
-//! magic    8 bytes   "MOSSVST3"
+//! magic    8 bytes   "MOSSVST3" or "MOSSAU  "
 //! version  u32 LE    1
 //! class id 16 bytes
 //! component state    u64 LE length, then the bytes
@@ -11,9 +11,10 @@
 use crate::HostError;
 
 const MAGIC: &[u8; 8] = b"MOSSVST3";
+const AU_MAGIC: &[u8; 8] = b"MOSSAU  ";
 const VERSION: u32 = 1;
 
-/// The two blobs that make up the state of a VST3 plugin.
+/// Audio Units use only the component field, with a binary property list.
 #[derive(Debug, PartialEq, Eq)]
 pub struct State<'a> {
     pub component: &'a [u8],
@@ -23,8 +24,20 @@ pub struct State<'a> {
 
 impl<'a> State<'a> {
     pub fn encode(&self, class_id: &[u8; 16]) -> Vec<u8> {
+        self.encode_with(MAGIC, class_id)
+    }
+
+    pub fn encode_au(component: &[u8], id: &[u8; 16]) -> Vec<u8> {
+        State {
+            component,
+            controller: &[],
+        }
+        .encode_with(AU_MAGIC, id)
+    }
+
+    fn encode_with(&self, magic: &[u8; 8], class_id: &[u8; 16]) -> Vec<u8> {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(magic);
         bytes.extend_from_slice(&VERSION.to_le_bytes());
         bytes.extend_from_slice(class_id);
         for blob in [self.component, self.controller] {
@@ -35,8 +48,16 @@ impl<'a> State<'a> {
     }
 
     pub fn decode(bytes: &'a [u8], class_id: &[u8; 16]) -> Result<Self, HostError> {
+        Self::decode_for(bytes, crate::PluginId::Vst3(*class_id))
+    }
+
+    pub fn decode_for(bytes: &'a [u8], id: crate::PluginId) -> Result<Self, HostError> {
+        let (magic, class_id) = match &id {
+            crate::PluginId::Vst3(id) => (MAGIC, id),
+            crate::PluginId::AudioUnit(id) => (AU_MAGIC, id),
+        };
         let mut rest = bytes;
-        if take(&mut rest, MAGIC.len())? != MAGIC {
+        if take(&mut rest, magic.len())? != magic {
             return Err(HostError::InvalidState("not a plugin state"));
         }
         if take(&mut rest, 4)? != VERSION.to_le_bytes() {
@@ -49,6 +70,13 @@ impl<'a> State<'a> {
             component: take_blob(&mut rest)?,
             controller: take_blob(&mut rest)?,
         };
+        if magic == AU_MAGIC
+            && (!state.controller.is_empty() || !state.component.starts_with(b"bplist00"))
+        {
+            return Err(HostError::InvalidState(
+                "expected a binary Audio Unit property list",
+            ));
+        }
         if !rest.is_empty() {
             return Err(HostError::InvalidState("unexpected data at the end"));
         }
@@ -89,6 +117,20 @@ mod tests {
             controller: &[],
         };
         assert_eq!(State::decode(&empty.encode(&ID), &ID).unwrap(), empty);
+    }
+
+    #[test]
+    fn audio_unit_settings_check_both_class_and_format() {
+        use crate::PluginId::AudioUnit;
+        let bytes = State::encode_au(b"bplist00payload", &ID);
+        assert_eq!(
+            State::decode_for(&bytes, AudioUnit(ID)).unwrap().component,
+            b"bplist00payload"
+        );
+        assert!(State::decode_for(&bytes, AudioUnit([0; 16])).is_err());
+        assert!(State::decode(&bytes, &ID).is_err());
+        assert!(State::decode_for(&STATE.encode(&ID), AudioUnit(ID)).is_err());
+        assert!(State::decode_for(&State::encode_au(b"", &ID), AudioUnit(ID)).is_err());
     }
 
     #[test]

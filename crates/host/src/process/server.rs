@@ -18,7 +18,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use moss_engine::{AudioProcessor, AudioThreadGuard, MAX_BLOCK};
+use moss_engine::{AudioThreadGuard, MAX_BLOCK};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::Sel;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -39,8 +39,7 @@ use super::protocol::{self, Reply, Request};
 use super::realtime::make_realtime;
 use super::settling::{Settling, Usage};
 use super::shared::{QUIT, SharedMemory};
-use crate::plugin::Plugin;
-use crate::processor::Processor;
+use crate::hosted::{self, Hosted, HostedProcessor};
 use crate::window::EditorWindow;
 use crate::{AudioConfig, module};
 
@@ -102,7 +101,7 @@ struct Server {
     /// The plugin may still be loading something.
     settling: RefCell<Option<Settling>>,
     is_offline: Cell<bool>,
-    plugin: RefCell<Option<Rc<Plugin>>>,
+    plugin: RefCell<Option<Rc<dyn Hosted>>>,
     audio: RefCell<Option<AudioThread>>,
     app: Retained<NSApplication>,
     /// [`tick`](Self::tick) is calling the plugin. That may run an event loop of
@@ -208,7 +207,7 @@ impl Server {
         let plugin = self.plugin.borrow().clone();
         if let Some(plugin) = plugin {
             plugin.idle(&self.shared.edits);
-            self.publish(&plugin);
+            self.publish(&*plugin);
         }
         while let Ok(request) = self.requests.try_recv() {
             // Nobody waits for replies any more.
@@ -327,13 +326,16 @@ impl Server {
     }
 
     /// Tells the app about the plugin.
-    fn publish(&self, plugin: &Plugin) {
+    fn publish(&self, plugin: &dyn Hosted) {
         self.shared
             .latency
             .store(plugin.latency(), Ordering::Release);
         self.shared
             .parameter_revision
-            .store(plugin.parameter_revision.get(), Ordering::Release);
+            .store(plugin.parameter_revision(), Ordering::Release);
+        self.shared
+            .tail
+            .store(plugin.tail_frames(), Ordering::Release);
         let closed = self.shared.publish_editor(plugin.is_editor_open());
         self.shared
             .changes
@@ -360,9 +362,9 @@ impl Server {
         let request = match request {
             Request::Load(info, config, offline) => {
                 let (plugin, processor) =
-                    Plugin::load(&info, config, offline).map_err(|error| error.to_string())?;
-                self.publish(&plugin);
-                self.plugin.replace(Some(Rc::new(plugin)));
+                    hosted::load(&info, config, offline).map_err(|error| error.to_string())?;
+                self.publish(&*plugin);
+                self.plugin.replace(Some(plugin));
                 let audio = AudioThread::start(self.shared, processor, config, offline);
                 self.audio.replace(Some(audio));
                 self.is_offline.set(offline);
@@ -375,12 +377,12 @@ impl Server {
             Request::Load(..) => unreachable!("handled above"),
             Request::OpenEditor => {
                 let result = plugin.open_editor(&self.shared.keys);
-                self.publish(&plugin);
+                self.publish(&*plugin);
                 done(result)
             }
             Request::CloseEditor => {
                 plugin.close_editor();
-                self.publish(&plugin);
+                self.publish(&*plugin);
                 Ok(Vec::new())
             }
             Request::Parameters => Ok(protocol::encode_parameters(&plugin.catalog().parameters)),
@@ -393,13 +395,13 @@ impl Server {
             Request::ValueOf(id, text) => Ok(plugin.value_of(id, &text)?.to_le_bytes().to_vec()),
             Request::SetParameter(id, value) => {
                 plugin.set_parameter(id, value)?;
-                self.publish(&plugin);
+                self.publish(&*plugin);
                 Ok(Vec::new())
             }
             Request::SaveState => plugin.save_state().map_err(|error| error.to_string()),
             Request::LoadState(state) => {
                 let result = plugin.load_state(&state, &self.shared.edits);
-                self.publish(&plugin);
+                self.publish(&*plugin);
                 done(result)
             }
         }
@@ -440,16 +442,6 @@ fn receive_requests(mut socket: UnixStream) -> Receiver<Option<Request>> {
         exit_now(1)
     });
     receiver
-}
-
-trait HostedProcessor: AudioProcessor {
-    fn flush(&mut self);
-}
-
-impl HostedProcessor for Processor {
-    fn flush(&mut self) {
-        self.flush_if_idle();
-    }
 }
 
 /// Calls the plugin's processor whenever the app sends a block.
@@ -494,6 +486,9 @@ impl AudioThread {
                         if !offline && next.abs_diff(current) > current / 8 {
                             current = next;
                             make_realtime(period(current));
+                        }
+                        if shared.silence.swap(false, Ordering::Acquire) {
+                            processor.silence();
                         }
                         processor.process(
                             &block.transport,
@@ -607,7 +602,7 @@ fn main_menu(target: &MenuTarget, main_thread: MainThreadMarker) -> Retained<NSM
 mod tests {
     use std::sync::OnceLock;
 
-    use moss_engine::{NoteEvent, Transport};
+    use moss_engine::{AudioProcessor, NoteEvent, Transport};
 
     use super::*;
 

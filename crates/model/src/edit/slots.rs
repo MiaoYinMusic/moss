@@ -32,7 +32,7 @@ impl Editor {
             }
             let slot = SlotId(editor.new_id());
             editor.put(slot, Field::BIRTH, Birth::Slot(Box::new(device.clone())));
-            if let Device::Vst3(_) = device {
+            if device.plugin().is_some() {
                 editor.put(slot, Field::OWNER, Value::Object(editor.me.0));
             }
             editor.put(slot, Field::STATE, state);
@@ -84,7 +84,7 @@ impl Editor {
             }
             editor.put(slot, Field::DELETED, true);
             let new = SlotId(editor.new_id());
-            if let Device::Vst3(_) = device {
+            if device.plugin().is_some() {
                 editor.put(new, Field::OWNER, Value::Object(editor.me.0));
             }
             editor.put(new, Field::BIRTH, Birth::Slot(Box::new(device)));

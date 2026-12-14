@@ -61,7 +61,7 @@ impl Project {
         };
         let effects = slots.filter(|slot| !slot.bypassed);
         let effects = effects.take_while(|slot| match &slot.device {
-            Device::Vst3(_) => slot.owner == instrument.owner,
+            Device::Vst3(_) | Device::AudioUnit(_) => slot.owner == instrument.owner,
             Device::BuiltIn(_) => is_still(slot),
         });
         let mut segment: Vec<_> = std::iter::once(instrument).chain(effects).collect();
@@ -82,7 +82,7 @@ impl Project {
         let mut slots = self.slots(found.track).iter();
         if let Some(instrument) = slots.next().filter(|slot| slot.device.is_instrument()) {
             let is_same =
-                |slot: &&Slot| slot.device.vst3().is_some() && slot.owner == instrument.owner;
+                |slot: &&Slot| slot.device.plugin().is_some() && slot.owner == instrument.owner;
             let is_passed = |slot: &Slot| slot.bypassed || slot.device.built_in().is_some();
             let effects = slots.take_while(|slot| is_passed(slot) || is_same(slot));
             let together: Vec<_> = std::iter::once(instrument)
@@ -130,16 +130,9 @@ impl Project {
                 };
                 if let Some(curve) = self.heard_curve(of)
                     && curve.points()[0].0 < start
-                    && let Some((device, nth)) = self.parameter_device(slot)
+                    && let Some(kind) = self.parameter_kind(slot, parameter)
                 {
-                    values.insert(
-                        ControlKind::Parameter {
-                            device,
-                            nth,
-                            parameter,
-                        },
-                        curve.at(start as f64),
-                    );
+                    values.insert(kind, curve.at(start as f64));
                 }
             }
         }
@@ -181,34 +174,28 @@ impl Project {
             .collect();
         notes.sort_unstable();
         let mut controls: Vec<_> = (controls.iter())
-            .filter(|c| !ignored || !matches!(c.kind, ControlKind::Parameter { .. }))
+            .filter(|c| !ignored || !c.kind.is_parameter())
             .map(|control| (control.tick, control.kind, control.amount.to_bits()))
             .collect();
         // At a simultaneous parameter edit the last event wins. Keep their
         // source order (by id) without hashing the ids of independent copies.
         controls.sort_by_key(|&(tick, kind, bits)| {
-            let order = if matches!(kind, ControlKind::Parameter { .. }) {
-                0
-            } else {
-                bits
-            };
+            let order = if kind.is_parameter() { 0 } else { bits };
             (tick, kind, order)
         });
         // Bypassed instances count for addressing but are absent from the
         // render. Include the binding without changing recipes of older songs.
-        let has_parameters = controls
-            .iter()
-            .any(|(_, kind, _)| matches!(kind, ControlKind::Parameter { .. }))
-            || initial
-                .keys()
-                .any(|kind| matches!(kind, ControlKind::Parameter { .. }));
+        let has_parameters = controls.iter().any(|(_, kind, _)| kind.is_parameter())
+            || initial.keys().any(|kind| kind.is_parameter());
         let ingredients = Ingredients {
             notes,
             controls,
             signature: (signature.beats(), signature.unit()),
             plugins: (segment.iter())
                 .map(|slot| match &slot.device {
-                    Device::Vst3(plugin) => (plugin.class_id, slot.state),
+                    Device::Vst3(plugin) | Device::AudioUnit(plugin) => {
+                        (plugin.class_id, slot.state)
+                    }
                     Device::BuiltIn(effect) => {
                         let mut id = *b"Moss effect     ";
                         id[14..].copy_from_slice(&effect.effect.to_le_bytes());
@@ -231,6 +218,13 @@ impl Project {
             // Number 1 did not wait for the sounds of a plug-in, and could be silent.
             hash.update(b"moss recipe 2\0");
             hash.update(&music);
+            // Leave existing recipes untouched, even when a VST3 class looks like an AU.
+            if segment.iter().any(|s| s.device.is_audio_unit()) {
+                hash.update(b"Audio Units\0");
+                for slot in &segment {
+                    hash.update([u8::from(slot.device.is_audio_unit())]);
+                }
+            }
             if has_parameters {
                 hash.update(b"region parameters");
                 hash.update([0]);

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use moss_media::Peaks;
-use moss_model::{ClipId, Device, FileHash, Plugin, SlotId, Ticks, TrackId};
+use moss_model::{ClipId, Device, FileHash, SlotId, Ticks, TrackId};
 
 use super::Analysis;
 use crate::plan::{self, Material, RegionSound, Shape};
@@ -74,10 +74,10 @@ impl Session {
     pub fn insert_plugin(
         &mut self,
         track: TrackId,
-        plugin: Plugin,
+        plugin: impl Into<Device>,
         index: Option<usize>,
     ) -> Result<SlotId, SessionError> {
-        let device = Device::Vst3(plugin);
+        let device = plugin.into();
         let old = (self.project().instrument(track)).filter(|_| device.is_instrument());
         let old = old.map(|slot| slot.id);
         let editor = &mut self.core.editor;
@@ -88,8 +88,12 @@ impl Session {
     }
 
     /// The new plugin has a slot of its own at the same place.
-    pub fn replace_plugin(&mut self, slot: SlotId, plugin: Plugin) -> Result<SlotId, SessionError> {
-        Ok((self.core.editor).replace_slot(slot, Device::Vst3(plugin), None)?)
+    pub fn replace_plugin(
+        &mut self,
+        slot: SlotId,
+        plugin: impl Into<Device>,
+    ) -> Result<SlotId, SessionError> {
+        Ok((self.core.editor).replace_slot(slot, plugin.into(), None)?)
     }
 
     pub fn remove_plugin(&mut self, slot: SlotId) -> Result<(), SessionError> {

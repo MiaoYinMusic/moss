@@ -6,9 +6,10 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use moss_engine::AudioProcessor;
+use moss_host::PluginId;
 use moss_host::{AudioConfig, Health, KeyPress, PluginError, PluginInfo, PluginProcess, Timing};
 use moss_host::{ParameterInfo, TimedEdit};
-use moss_model::Plugin;
+use moss_model::{Device, Plugin};
 
 /// What a plugin will answer. The request is under way already or starts with the
 /// first poll; a session polls it in each tick. Dropping it cancels nothing but
@@ -30,12 +31,12 @@ pub(crate) fn answer<T>(reply: &mut Reply<T>) -> Option<Result<T, PluginError>> 
 pub trait PluginHost {
     /// Whether this computer has the plugin. May change while the search for
     /// plugins goes on.
-    fn is_installed(&self, plugin: &Plugin) -> bool;
+    fn is_installed(&self, plugin: &Device) -> bool;
 
     /// Whether it is installed in the very version that the project names. Another
     /// one may sound different, so it must not render in the name of somebody who is
     /// not there.
-    fn has_same_version(&self, plugin: &Plugin) -> bool {
+    fn has_same_version(&self, plugin: &Device) -> bool {
         self.is_installed(plugin)
     }
 
@@ -45,7 +46,7 @@ pub trait PluginHost {
     /// may take as long as it needs.
     fn load(
         &self,
-        plugin: &Plugin,
+        plugin: &Device,
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)>;
@@ -159,52 +160,71 @@ impl LoadedPlugin for PluginProcess {
     }
 }
 
-/// The VST3 plugins of this computer, each in a process of its own.
+/// The plugins of this computer, each in a process of its own.
 ///
 /// The window searches for them and says here what it has found.
 #[derive(Default)]
 pub struct SystemPlugins {
-    installed: RefCell<HashMap<[u8; 16], PluginInfo>>,
+    installed: RefCell<HashMap<PluginId, PluginInfo>>,
 }
 
 impl SystemPlugins {
     /// Adds what a bundle contains. A plugin that is known already is replaced.
     pub fn add(&self, found: impl IntoIterator<Item = PluginInfo>) {
-        let found = found.into_iter().map(|info| (info.class_id, info));
+        let found = found.into_iter().map(|info| (info.id(), info));
         self.installed.borrow_mut().extend(found);
     }
 
+    /// Replace the list when a registration disappears or is disabled.
+    pub fn refresh(&self, found: impl IntoIterator<Item = PluginInfo>) {
+        self.installed.borrow_mut().clear();
+        self.add(found);
+    }
+
     /// As a project remembers it.
-    pub fn describe(info: &PluginInfo) -> Plugin {
-        Plugin {
+    pub fn describe(info: &PluginInfo) -> Device {
+        let plugin = Plugin {
             class_id: info.class_id,
             name: info.name.clone(),
             vendor: info.vendor.clone(),
             version: info.version.clone(),
             is_instrument: info.is_instrument(),
+        };
+        match info.id() {
+            PluginId::AudioUnit(_) => Device::AudioUnit(plugin),
+            PluginId::Vst3(_) => Device::Vst3(plugin),
         }
     }
 }
 
+fn identity(device: &Device) -> Option<PluginId> {
+    match device {
+        Device::Vst3(p) => Some(PluginId::Vst3(p.class_id)),
+        Device::AudioUnit(p) => Some(PluginId::AudioUnit(p.class_id)),
+        Device::BuiltIn(_) => None,
+    }
+}
+
 impl PluginHost for SystemPlugins {
-    fn is_installed(&self, plugin: &Plugin) -> bool {
-        self.installed.borrow().contains_key(&plugin.class_id)
+    fn is_installed(&self, plugin: &Device) -> bool {
+        identity(plugin).is_some_and(|id| self.installed.borrow().contains_key(&id))
     }
 
-    fn has_same_version(&self, plugin: &Plugin) -> bool {
+    fn has_same_version(&self, plugin: &Device) -> bool {
         let installed = self.installed.borrow();
-        let found = installed.get(&plugin.class_id);
-        found.is_some_and(|info| info.version == plugin.version)
+        identity(plugin)
+            .and_then(|id| installed.get(&id))
+            .is_some_and(|info| plugin.plugin().is_some_and(|p| info.version == p.version))
     }
 
     fn load(
         &self,
-        plugin: &Plugin,
+        plugin: &Device,
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
-        let info = self.installed.borrow().get(&plugin.class_id).cloned();
-        let name = plugin.name.clone();
+        let info = identity(plugin).and_then(|id| self.installed.borrow().get(&id).cloned());
+        let name = plugin.name().to_owned();
         Box::pin(async move {
             let info = info.ok_or_else(|| {
                 PluginError::NotStarted(format!("{name} is not installed on this Mac"))
@@ -216,4 +236,30 @@ impl PluginHost for SystemPlugins {
             Ok((Box::new(process) as Box<dyn LoadedPlugin>, processor))
         })
     }
+}
+
+#[test]
+fn take_over_requires_the_installed_format_even_when_name_and_class_match() {
+    let info = PluginInfo {
+        path: "Keys.vst3".into(),
+        class_id: *b"aumukeysMssT\0\0\0\0",
+        name: "Keys".into(),
+        vendor: "Test".into(),
+        version: "1".into(),
+        categories: "Instrument".into(),
+    };
+    let unit = PluginInfo {
+        path: "au:fixture".into(),
+        ..info.clone()
+    };
+    let vst = SystemPlugins::describe(&info);
+    let au = SystemPlugins::describe(&unit);
+    let host = SystemPlugins::default();
+    host.add([info]);
+    assert!(host.is_installed(&vst));
+    assert!(!host.is_installed(&au));
+    assert!(!host.has_same_version(&au));
+    host.refresh([unit]);
+    assert!(host.has_same_version(&au));
+    assert!(!host.is_installed(&vst));
 }

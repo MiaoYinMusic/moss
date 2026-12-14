@@ -75,6 +75,18 @@ fn groups(controller: &ComPtr<IEditController>) -> HashMap<i32, String> {
 }
 
 impl Catalog {
+    pub fn from_parameters(parameters: Vec<ParameterInfo>) -> Self {
+        let indices = parameters
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.id, i))
+            .collect();
+        Self {
+            parameters,
+            indices,
+        }
+    }
+
     pub fn read(controller: &ComPtr<IEditController>) -> Self {
         let mut catalog = Self::default();
         let groups = groups(controller);

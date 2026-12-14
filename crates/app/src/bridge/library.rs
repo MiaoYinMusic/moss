@@ -3,8 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{App, Entity, Subscription, prelude::*};
+use moss_host::PluginId;
 use moss_host::{PluginInfo, PluginLibrary};
-use moss_model::Plugin;
+use moss_model::Device;
 use moss_session::{SessionError, SystemPlugins};
 
 use crate::plugin_menu::{PluginCatalog, PluginChoice};
@@ -44,7 +45,12 @@ impl Library {
 }
 
 fn key(info: &PluginInfo) -> String {
-    format!("{:032x}", u128::from_be_bytes(info.class_id))
+    let prefix = if matches!(info.id(), PluginId::AudioUnit(_)) {
+        "au:"
+    } else {
+        ""
+    };
+    format!("{prefix}{:032x}", u128::from_be_bytes(info.class_id))
 }
 
 fn choice(info: &PluginInfo) -> PluginChoice {
@@ -69,6 +75,30 @@ fn choice(info: &PluginInfo) -> PluginChoice {
     }
 }
 
+fn choices(plugins: &[PluginInfo]) -> Vec<PluginChoice> {
+    let mut names = std::collections::HashMap::new();
+    for p in plugins {
+        let flag = if matches!(p.id(), PluginId::AudioUnit(_)) {
+            1
+        } else {
+            2
+        };
+        *names
+            .entry((p.name.to_lowercase(), p.is_instrument()))
+            .or_insert(0) |= flag;
+    }
+    plugins
+        .iter()
+        .map(|info| {
+            let mut item = choice(info);
+            if names[&(info.name.to_lowercase(), info.is_instrument())] == 3 {
+                item.name = format!("{} ({})", info.name, info.format_name());
+            }
+            item
+        })
+        .collect()
+}
+
 fn catalog_of(source: &PluginLibrary, system: &SystemPlugins) -> Rc<PluginCatalog> {
     let plugins = source.plugins();
     let progress = source.progress();
@@ -78,8 +108,8 @@ fn catalog_of(source: &PluginLibrary, system: &SystemPlugins) -> Rc<PluginCatalo
             .then_some((progress.done, progress.total)),
         ..PluginCatalog::default()
     };
-    catalog.choices.extend(plugins.iter().map(choice));
-    system.add(plugins);
+    catalog.choices.extend(choices(&plugins));
+    system.refresh(plugins);
     Rc::new(catalog)
 }
 
@@ -88,14 +118,20 @@ fn catalog_of(source: &PluginLibrary, system: &SystemPlugins) -> Rc<PluginCatalo
 pub(super) fn choose(
     choice: &PluginChoice,
     cx: &mut App,
-    insert: impl FnOnce(Plugin) -> Result<(), SessionError>,
+    insert: impl FnOnce(Device) -> Result<(), SessionError>,
 ) -> Result<(), String> {
     let unavailable =
         || "This plug-in is unavailable. Check Plug-ins in Settings and try again.".to_owned();
     let library = plugins_tab::library(cx).ok_or_else(unavailable)?;
-    let id = u128::from_str_radix(&choice.key, 16)
+    let au = choice.key.strip_prefix("au:");
+    let id = u128::from_str_radix(au.unwrap_or(&choice.key), 16)
         .map_err(|_| unavailable())?
         .to_be_bytes();
+    let id = if au.is_some() {
+        PluginId::AudioUnit(id)
+    } else {
+        PluginId::Vst3(id)
+    };
     let info = library
         .read(cx)
         .find(id)
@@ -152,6 +188,27 @@ mod tests {
             assert_eq!(rig.effect(slots[0].id), Some(Effect::Eq));
             assert!(catalog.recent.is_empty());
         });
+    }
+
+    #[test]
+    fn format_is_shown_only_when_both_formats_are_offered() {
+        let vst = PluginInfo {
+            path: "Keys.vst3".into(),
+            class_id: [0; 16],
+            name: "Keys".into(),
+            vendor: "Test".into(),
+            version: "1".into(),
+            categories: "Instrument".into(),
+        };
+        let au = PluginInfo {
+            path: "au:fixture".into(),
+            ..vst.clone()
+        };
+        assert_eq!(choices(std::slice::from_ref(&au))[0].name, "Keys");
+        let both = choices(&[au, vst]);
+        assert_ne!(both[0].key, both[1].key);
+        assert_eq!(both[0].name, "Keys (Audio Units)");
+        assert_eq!(both[1].name, "Keys (VST3)");
     }
 
     #[test]

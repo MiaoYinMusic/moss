@@ -92,7 +92,12 @@ impl Ensemble {
     /// As [`render_offline`](moss_engine::render_offline) wants them.
     pub fn take_processors(&mut self) -> Vec<(TrackKey, usize, Box<dyn AudioProcessor>)> {
         let members = self.members.iter_mut();
-        let take = |m: &mut Member| Some((m.part.track, m.part.place, m.processor.take()?));
+        let mut midi = super::seat::MidiTracks::default();
+        let take = |m: &mut Member| {
+            let processor = m.processor.take()?;
+            let link = midi.connect(m.part.track, &m.part.device);
+            Some((m.part.track, m.part.place, link.offline(processor)))
+        };
         members.filter_map(take).collect()
     }
 
@@ -115,7 +120,9 @@ impl Member {
     fn start(&mut self, core: &Core) -> Result<(), Problem> {
         self.since = Instant::now();
         self.step = match &self.part.device {
-            Device::Vst3(plugin) => Step::Starting(core.plugins.load(plugin, config(core), true)),
+            device @ (Device::Vst3(_) | Device::AudioUnit(_)) => {
+                Step::Starting(core.plugins.load(device, config(core), true))
+            }
             Device::BuiltIn(device) => {
                 let loaded = own::load(device, &self.part.knobs);
                 let ((plugin, processor), _) = loaded.map_err(Problem::Failed)?;
