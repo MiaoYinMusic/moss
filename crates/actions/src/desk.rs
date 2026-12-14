@@ -1,0 +1,207 @@
+//! Where requests come in.
+
+use std::collections::BTreeMap;
+
+use moss_model::{Agent, EditError, HistoryEntry};
+use moss_session::Session;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::names::Names;
+use crate::stage::{Pointing, Stage};
+use crate::{Problem, actions};
+
+/// More than this is no plan but a mistake.
+const MOST_ACTIONS: usize = 500;
+/// Answers that are kept for a request that comes a second time.
+const REMEMBERED: usize = 100;
+
+/// Several actions that are one step in the history.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct Request {
+    /// What the history says, such as "Swing the whole song". In the language of the person.
+    pub label: String,
+    /// Carried out in this order, all or none. Each is an object with "do" and the
+    /// parameters of that action. An action that makes something can give it a name with
+    /// "as", and later actions of the request can use that name.
+    pub actions: Vec<Value>,
+    /// A number of your own. A request that comes again with the same one is not carried
+    /// out twice.
+    pub id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Outcome {
+    /// "done" lists effects and omissions. Edits include a "step" for [`Desk::undo`].
+    /// Renders include a "job" for [`Desk::job`].
+    Done(Value),
+    /// Something is still being loaded or looked at. Nothing has changed. Call
+    /// [`Desk::perform`] again with the same request after the next ticks.
+    NotYet(String),
+}
+
+/// The place where one agent works on one project.
+pub struct Desk {
+    agent: String,
+    names: Names,
+    pub(crate) jobs: crate::jobs::Jobs,
+    answered: Vec<(String, Value)>,
+}
+
+impl Desk {
+    /// `agent` is the name that the history shows.
+    pub fn new(agent: impl Into<String>) -> Self {
+        Self {
+            agent: agent.into(),
+            names: Names::default(),
+            jobs: Default::default(),
+            answered: Vec::new(),
+        }
+    }
+
+    pub(crate) fn names(&mut self) -> &mut Names {
+        &mut self.names
+    }
+
+    /// Carries out all actions of a request, or none.
+    pub fn perform(
+        &mut self,
+        session: &mut Session,
+        pointing: &Pointing,
+        request: &Request,
+    ) -> Result<Outcome, Problem> {
+        let known = |id: &String| self.answered.iter().find(|(other, _)| other == id);
+        if let Some((_, answer)) = request.id.as_ref().and_then(known) {
+            return Ok(Outcome::Done(answer.clone()));
+        }
+        if request.actions.is_empty() || request.actions.len() > MOST_ACTIONS {
+            return Err(Problem::new(format!(
+                "a request has 1 to {MOST_ACTIONS} actions, not {}",
+                request.actions.len()
+            )));
+        }
+        let agent = Agent {
+            task: next_task(session),
+            name: self.agent.clone(),
+        };
+        let step = agent.task;
+        // What was named in a request that fails is not there.
+        let mut names = self.names.clone();
+        let mut new = BTreeMap::new();
+        let mut reports = Vec::with_capacity(request.actions.len());
+        let mut problem = None;
+        let catalog = if request.actions.iter().any(|a| {
+            matches!(
+                a.get("do").and_then(Value::as_str),
+                Some(
+                    "duplicate_track"
+                        | "add_effect"
+                        | "replace_effect"
+                        | "set_parameter"
+                        | "write_automation"
+                        | "delete_automation"
+                        | "thin_automation"
+                )
+            )
+        }) {
+            actions::effects::Catalog::read(session)
+        } else {
+            Default::default()
+        };
+        let mut work = None;
+        let result = session.edit_with_hits(|editor, hits| {
+            editor.set_agent(Some(agent));
+            let done = editor.group_within(moss_session::MAX_CHANGE, &request.label, |editor| {
+                for (number, action) in request.actions.iter().enumerate() {
+                    let mut stage = Stage {
+                        catalog: &catalog,
+                        work: &mut work,
+                        editor,
+                        names: &mut names,
+                        pointing,
+                        hits,
+                        new: &mut new,
+                        left_out: Vec::new(),
+                    };
+                    match actions::run(action, &mut stage) {
+                        Ok(mut report) => {
+                            if stage.work.is_some() && request.actions.len() != 1 {
+                                problem = Some(Problem::new(
+                                    "send a render or live parameter change alone",
+                                ));
+                                return Err(EditError::Impossible("separate the requests"));
+                            }
+                            if !stage.left_out.is_empty() {
+                                report["left_out"] = json!(stage.left_out);
+                            }
+                            reports.push(report);
+                        }
+                        Err(why) => {
+                            let text = format!("action {}: {}", number + 1, why.text);
+                            problem = Some(Problem { text, ..why });
+                            return Err(EditError::Impossible("an action has failed"));
+                        }
+                    }
+                }
+                Ok(())
+            });
+            editor.set_agent(None);
+            done
+        });
+        match (problem, result) {
+            (Some(problem), _) if problem.is_early => Ok(Outcome::NotYet(problem.text)),
+            (Some(problem), _) => Err(problem),
+            (None, Err(error)) => Err(error.into()),
+            (None, Ok(())) => {
+                let mut answer = json!({"done":reports,"names_are_data":true});
+                if let Some(work) = work {
+                    if let Some(number) = self.jobs.start(session, work)? {
+                        answer["job"] = json!(number);
+                    }
+                } else if session.history().iter().any(|entry| {
+                    entry.author.person == session.editor().me()
+                        && entry.author.agent.as_ref().is_some_and(|a| a.task == step)
+                }) {
+                    answer["step"] = json!(step);
+                }
+                self.names = names;
+                if let Some(id) = &request.id {
+                    self.answered.push((id.clone(), answer.clone()));
+                    let old = self.answered.len().saturating_sub(REMEMBERED);
+                    self.answered.drain(..old);
+                }
+                Ok(Outcome::Done(answer))
+            }
+        }
+    }
+
+    /// Takes back one request by this agent for the current person. Fails if somebody
+    /// else has built on it.
+    pub fn undo(&mut self, session: &mut Session, step: u64) -> Result<(), Problem> {
+        let me = session.editor().me();
+        let history = session.history();
+        let is_it = |entry: &&HistoryEntry| {
+            let agent = entry.author.agent.as_ref();
+            entry.author.person == me
+                && !entry.is_undone
+                && agent.is_some_and(|agent| agent.task == step && agent.name == self.agent)
+        };
+        let ids: Vec<_> = history.iter().filter(is_it).map(|entry| entry.id).collect();
+        if ids.is_empty() {
+            return Err(Problem::new(format!(
+                "there is no step {step} that could be undone. The history tells what there is"
+            )));
+        }
+        Ok(session.edit(|editor| editor.undo_changes(&ids))?)
+    }
+}
+
+/// Also after Moss has been opened again, no two requests of a person have the same one.
+fn next_task(session: &Session) -> u64 {
+    let me = session.editor().me();
+    let history = session.history().into_iter();
+    let mine = history.filter(|entry| entry.author.person == me);
+    let tasks = mine.filter_map(|entry| entry.author.agent.map(|agent| agent.task));
+    tasks.max().unwrap_or(0) + 1
+}

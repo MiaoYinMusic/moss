@@ -28,6 +28,11 @@ pub(crate) fn answer<T>(reply: &mut Reply<T>) -> Option<Result<T, PluginError>> 
 /// Finds and starts plugins. All calls come from the main thread and must not
 /// wait.
 pub trait PluginHost {
+    /// The cached scan only. Do not load a plug-in to answer this.
+    fn installed(&self) -> Vec<Plugin> {
+        Vec::new()
+    }
+
     /// Whether this computer has the plugin. May change while the search for
     /// plugins goes on.
     fn is_installed(&self, plugin: &Plugin) -> bool;
@@ -187,6 +192,14 @@ impl SystemPlugins {
 }
 
 impl PluginHost for SystemPlugins {
+    fn installed(&self) -> Vec<Plugin> {
+        self.installed
+            .borrow()
+            .values()
+            .map(Self::describe)
+            .collect()
+    }
+
     fn is_installed(&self, plugin: &Plugin) -> bool {
         self.installed.borrow().contains_key(&plugin.class_id)
     }

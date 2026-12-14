@@ -67,6 +67,23 @@ pub(crate) struct Import {
 }
 
 impl Session {
+    /// The local catalog, including installed devices known to the open project.
+    pub fn installed_plugins(&self) -> Vec<Plugin> {
+        let mut list = self.core.plugins.installed();
+        for track in self.project().strips_in_order() {
+            for slot in self.project().slots(track.id) {
+                if let Some(plugin) = slot.device.vst3()
+                    && !list.iter().any(|p| p.class_id == plugin.class_id)
+                    && self.core.plugins.is_installed(plugin)
+                {
+                    list.push(plugin.clone());
+                }
+            }
+        }
+        list.sort_by_key(|p| (p.name.clone(), p.class_id));
+        list
+    }
+
     // ---- plugins ----------------------------------------------------------
 
     /// Puts a plugin of mine into a track. `index` counts effects only, and `None`

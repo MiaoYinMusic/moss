@@ -8,7 +8,7 @@ use crate::takes::folder_of;
 use crate::value::Birth;
 use crate::{
     ChangeKind, Choice, Clip, ClipId, EditError, Editor, Field, FlexId, FlexMap, FlexMode,
-    FlexPoint, MAX_TIME, Recording, SourceId, Ticks, TrackId, TrackKind, Value,
+    FlexPoint, MAX_TIME, Recording, SourceId, SwingGrid, Ticks, TrackId, TrackKind, Value,
 };
 
 /// Quantizing stretches sound at most this much, and leaves out hits that would
@@ -16,7 +16,7 @@ use crate::{
 const MOST_STRETCH: f64 = 4.0;
 
 /// What an edit of the markers of one region needs to know.
-struct Flexing {
+pub(super) struct Flexing {
     clip: Clip,
     recording: Recording,
     map: FlexMap,
@@ -120,7 +120,14 @@ impl Editor {
             if strength == 0.0 {
                 return Ok(());
             }
-            let hits = editor.hits_on_grid(&flexing, transients, grid, strength);
+            let Some(lines) = SwingGrid::new(grid, SwingGrid::STRAIGHT) else {
+                return Err(EditError::OutOfRange("there is no such grid"));
+            };
+            let to_the_grid = |at: f64| {
+                let line = lines.nearest(editor.project.bars(), at);
+                at + (line - at) * strength
+            };
+            let hits = editor.hits_moved(&flexing, transients, &to_the_grid);
             if hits.is_empty() {
                 return Err(EditError::Impossible(
                     "Moss has found no hits in this region that it could move to the grid",
@@ -183,7 +190,7 @@ impl Editor {
         })
     }
 
-    fn flexing(&self, clip: ClipId) -> Result<Flexing, EditError> {
+    pub(super) fn flexing(&self, clip: ClipId) -> Result<Flexing, EditError> {
         let clip = self.find_clip(clip)?;
         check_one_recording(&clip)?;
         let (Some(recording), Some(edges)) = (
@@ -201,7 +208,11 @@ impl Editor {
     }
 
     /// Replaces all markers of the recording that the region shows.
-    fn put_flex(&mut self, flexing: &Flexing, points: &[FlexPoint]) -> Result<(), EditError> {
+    pub(super) fn put_flex(
+        &mut self,
+        flexing: &Flexing,
+        points: &[FlexPoint],
+    ) -> Result<(), EditError> {
         let clip = &flexing.clip;
         if points == flexing.map.points() {
             return Ok(());
@@ -290,13 +301,13 @@ impl Editor {
         Ok(copy)
     }
 
-    /// Where the hits of a region go, with how far that is from where they are.
-    fn hits_on_grid(
+    /// Where the hits of a region go, with how far that is from where they are. `to`
+    /// says it in ticks of the timeline.
+    pub(super) fn hits_moved(
         &self,
         flexing: &Flexing,
         transients: &[i64],
-        grid: Ticks,
-        strength: f64,
+        to: &dyn Fn(f64) -> f64,
     ) -> Vec<(FlexPoint, f64)> {
         let (first, last) = flexing.edges;
         let markers = flexing.map.points().iter().map(|point| point.frame);
@@ -307,18 +318,14 @@ impl Editor {
         frames.dedup();
         let mut hits: Vec<(FlexPoint, f64)> = Vec::new();
         for frame in frames {
-            let now = flexing.map.heard_at(frame as f64);
-            let tick = flexing.clip.tick_of_frame(&flexing.recording, now);
-            let bar = self.project.bars().at(tick.floor() as Ticks);
-            let steps = ((tick - bar.start as f64) / grid as f64).round();
-            let line = (bar.start as f64 + steps * grid as f64).min(bar.end as f64);
-            let wanted = tick + (line - tick) * strength;
+            let tick = flexing.tick_of(frame);
+            let wanted = to(tick);
             let heard_at = (flexing.clip.frame_of_tick(&flexing.recording, wanted)).round() as i64;
             // A hit does not leave its region. What was right before the end stays.
             if heard_at < first.heard_at || heard_at > last.heard_at - CLOSEST {
                 continue;
             }
-            let hit = (FlexPoint::new(frame, heard_at), (line - tick).abs());
+            let hit = (FlexPoint::new(frame, heard_at), (wanted - tick).abs());
             match hits.last_mut() {
                 // At partial strength two hits aiming for one line can both move.
                 Some(other) if other.0.heard_at == heard_at => {
@@ -345,9 +352,15 @@ fn check_one_recording(clip: &Clip) -> Result<(), EditError> {
 }
 
 impl Flexing {
+    /// When this frame of the file is heard on the timeline, in the first pass.
+    pub(super) fn tick_of(&self, frame: i64) -> f64 {
+        let heard_at = self.map.heard_at(frame as f64);
+        self.clip.tick_of_frame(&self.recording, heard_at)
+    }
+
     /// The markers of the recording once its hits are there, without those that
     /// would stretch the sound too much.
-    fn quantized(&self, hits: &[(FlexPoint, f64)]) -> Vec<FlexPoint> {
+    pub(super) fn quantized(&self, hits: &[(FlexPoint, f64)]) -> Vec<FlexPoint> {
         let (first, last) = self.edges;
         let held = [(first, f64::NEG_INFINITY)];
         let mut inside: Vec<(FlexPoint, f64)> = held.to_vec();
