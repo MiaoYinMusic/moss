@@ -24,6 +24,8 @@ pub struct Pointing {
 }
 
 pub(crate) struct Stage<'a> {
+    pub catalog: &'a crate::actions::effects::Catalog,
+    pub work: &'a mut Option<crate::jobs::Work>,
     pub editor: &'a mut Editor,
     pub names: &'a mut Names,
     pub pointing: &'a Pointing,
@@ -42,7 +44,7 @@ pub(crate) struct TrackRef(pub String);
 /// "all", "selected", a list of short names such as ["r3", "r4"], or every region on a
 /// track or in a part of the song.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub(crate) enum Regions {
     Word(String),
     Named(Vec<String>),
@@ -87,11 +89,13 @@ impl Stage<'_> {
         Ok(self.names.of(thing))
     }
 
-    fn find(&self, name: &str) -> Option<Thing> {
+    pub fn find(&self, name: &str) -> Option<Thing> {
         let is_there = |thing: &Thing| match thing {
             Thing::Track(id) => self.project().track(*id).is_some(),
             Thing::Region(id) => self.project().clip(*id).is_some(),
             Thing::Slot(id) => self.project().slot(*id).is_some(),
+            Thing::Marker(id) => self.project().markers().iter().any(|m| m.id == *id),
+            Thing::Section(id) => self.project().song_sections().iter().any(|s| s.id == *id),
             Thing::Send(id) => self.project().send(*id).is_some(),
         };
         let found = self
@@ -109,27 +113,48 @@ impl Stage<'_> {
         {
             return Ok(track.clone());
         }
-        let named = self.project().strips_in_order().into_iter();
-        let mut found: Vec<Track> = named
-            .filter(|track| track.name.eq_ignore_ascii_case(name))
-            .cloned()
-            .collect();
-        match found.len() {
-            1 => Ok(found.remove(0)),
-            0 => Err(Problem::new(format!(
-                "there is no track “{name}”. Look at the project again"
-            ))),
-            _ => {
-                let names: Vec<_> = found
-                    .iter()
-                    .map(|t| self.names.of(Thing::Track(t.id)))
-                    .collect();
-                Err(Problem::new(format!(
-                    "several tracks are called “{name}”: use {}",
-                    names.join(" or ")
-                )))
-            }
+        self.names.track(self.editor.project(), name)
+    }
+
+    pub fn tracks(&mut self, tracks: &[TrackRef]) -> Result<Vec<TrackId>, Problem> {
+        if tracks.is_empty() {
+            return Err(Problem::new("choose at least one track"));
         }
+        let mut seen = BTreeSet::new();
+        tracks
+            .iter()
+            .map(|t| {
+                let id = self.track(t)?.id;
+                if !seen.insert(id) {
+                    return Err(Problem::new("give each track only once"));
+                }
+                Ok(id)
+            })
+            .collect()
+    }
+
+    pub fn slot(&self, name: &str) -> Result<&moss_model::Slot, Problem> {
+        if let Some(Thing::Slot(id)) = self.find(name)
+            && let Some(slot) = self.project().slot(id)
+        {
+            return Ok(slot);
+        }
+        Err(Problem::new(
+            "choose a plug-in by its slot from look, such as s1",
+        ))
+    }
+
+    pub fn send(&self, name: &str) -> Result<moss_model::SendId, Problem> {
+        match self.find(name) {
+            Some(Thing::Send(id)) => Ok(id),
+            _ => Err(Problem::new("choose a send from look, such as b1")),
+        }
+    }
+
+    pub fn region_names(&mut self, ids: &[ClipId]) -> Vec<String> {
+        ids.iter()
+            .map(|id| self.name_of(Thing::Region(*id)))
+            .collect()
     }
 
     pub fn region(&self, name: &str) -> Result<Clip, Problem> {
@@ -167,12 +192,18 @@ impl Stage<'_> {
                     .collect::<Result<_, _>>()?
             }
             Regions::Where { track, from, to } => {
+                if track.is_none() && from.is_none() && to.is_none() {
+                    return Err(Problem::new("give a track or range, or say all"));
+                }
                 let track = track.as_ref().map(|track| self.track(track)).transpose()?;
                 let edge = |edge: &Option<Position>, other| match edge {
                     Some(edge) => edge.read(self.bars()),
                     None => Ok(other),
                 };
                 let (from, to) = (edge(from, 0)?, edge(to, Ticks::MAX)?);
+                if from >= to {
+                    return Err(Problem::new("choose an end after the start"));
+                }
                 let clips = self.project().clips();
                 let wanted = |clip: &&Clip| {
                     track.as_ref().is_none_or(|track| track.id == clip.track)
@@ -212,9 +243,8 @@ impl Stage<'_> {
         let mut regions = Vec::new();
         for clip in &chosen.clips {
             if clip.kind == TrackKind::Instrument {
-                let owner = self.editor.notes_locked_by(clip.source);
-                if let Some(owner) = owner.and_then(|owner| self.project().person(owner)) {
-                    let why = format!("the notes belong to {}", owner.name);
+                if let Some(owner) = self.editor.notes_locked_by(clip.source) {
+                    let why = format!("the notes belong to {}", self.editor.name_of(owner));
                     self.leave_out(chosen, clip, why)?;
                     continue;
                 }
@@ -250,5 +280,34 @@ impl Stage<'_> {
         Ok(hits
             .map(|hit| (hit.frame as i64, f64::from(hit.strength)))
             .collect())
+    }
+}
+
+impl Names {
+    pub fn track(&mut self, project: &Project, name: &str) -> Result<Track, Problem> {
+        let name = name.trim();
+        if let Some(Thing::Track(id)) = self.find(name)
+            && let Some(t) = project.track(id)
+        {
+            return Ok(t.clone());
+        }
+        let named = project.strips_in_order().into_iter();
+        let mut found: Vec<Track> = named
+            .filter(|track| track.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .collect();
+        match found.len() {
+            1 => Ok(found.remove(0)),
+            0 => Err(Problem::new(format!(
+                "there is no track “{name}”. Look at the project again"
+            ))),
+            _ => {
+                let names: Vec<_> = found.iter().map(|t| self.of(Thing::Track(t.id))).collect();
+                Err(Problem::new(format!(
+                    "several tracks are called “{name}”: use {}",
+                    names.join(" or ")
+                )))
+            }
+        }
     }
 }

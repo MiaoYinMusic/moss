@@ -2,14 +2,15 @@
 //!
 //! Every [`Action`] is a piece of data with a name, a description and parameters in
 //! the words of musicians. [`Desk::perform`] carries out several of them as one
-//! gesture: all or nothing, one step in the history, shared like any other edit. No
-//! window is needed. See `ACTIONS.md`.
+//! gesture, shared and undone as one edit. Renders are sent alone and polled
+//! with [`Desk::job`]. Live parameter requests also go alone. No window is needed. See `ACTIONS.md`.
 //!
 //! An action names its targets. What somebody has selected reaches it only as
 //! [`Pointing`], and only if the request says "selected".
 
 mod actions;
 mod desk;
+mod jobs;
 mod look;
 mod names;
 mod stage;

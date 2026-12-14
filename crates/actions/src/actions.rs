@@ -2,7 +2,12 @@
 //! and its fields are what agents read, so they say what it does in plain words, with
 //! units and limits.
 
+mod automation;
+pub(crate) mod effects;
+mod events;
 mod notes;
+mod regions;
+mod song;
 mod timing;
 mod tracks;
 
@@ -32,7 +37,11 @@ pub(crate) trait Act: DeserializeOwned + JsonSchema {
     fn act(self, stage: &mut Stage) -> Result<Value, Problem>;
 }
 
-const fn action<A: Act>(name: &'static str, group: &'static str, example: &'static str) -> Action {
+pub(crate) const fn action<A: Act>(
+    name: &'static str,
+    group: &'static str,
+    example: &'static str,
+) -> Action {
     Action {
         name,
         group,
@@ -77,7 +86,17 @@ impl Action {
 
 /// All of them, by group.
 pub fn all() -> &'static [Action] {
-    const ALL: &[&[Action]] = &[tracks::ACTIONS, notes::ACTIONS, timing::ACTIONS];
+    const ALL: &[&[Action]] = &[
+        tracks::ACTIONS,
+        notes::ACTIONS,
+        events::ACTIONS,
+        timing::ACTIONS,
+        regions::ACTIONS,
+        song::ACTIONS,
+        effects::ACTIONS,
+        automation::ACTIONS,
+        crate::jobs::ACTIONS,
+    ];
     static JOINED: OnceLock<Vec<Action>> = OnceLock::new();
     JOINED.get_or_init(|| {
         let copy = |action: &Action| Action { ..*action };
@@ -89,24 +108,105 @@ pub fn all() -> &'static [Action] {
 
 /// The actions that fit these words best, the best one first. All of them for no words.
 pub fn find(words: &str) -> Vec<&'static Action> {
-    let words: Vec<String> = (words.split(|c: char| !c.is_alphanumeric()))
-        .filter(|word| !word.is_empty())
-        .map(|word| stem(&word.to_lowercase()).to_owned())
-        .collect();
+    let query = words.trim().to_lowercase();
+    let words = terms(&query);
     let score = |action: &Action| -> usize {
-        let name = action.name.to_lowercase();
-        let about = format!("{} {}", action.group, action.about()).to_lowercase();
-        let of_word = |word: &String| match (name.contains(word), about.contains(word)) {
-            (true, _) => 3,
-            (_, true) => 1,
-            _ => 0,
-        };
-        words.iter().map(of_word).sum()
+        if query == action.name {
+            return usize::MAX;
+        }
+        let name = terms(action.name);
+        let text = action.about().to_lowercase();
+        let about = terms(&text);
+        let extra = terms(related(action.name));
+        words
+            .iter()
+            .map(|w| {
+                if name.contains(w) {
+                    6
+                } else if extra.contains(w) {
+                    5
+                } else if about.contains(w) {
+                    1
+                } else {
+                    0
+                }
+            })
+            .sum()
     };
     let mut found: Vec<_> = all().iter().map(|action| (score(action), action)).collect();
     found.retain(|(score, _)| words.is_empty() || *score > 0);
     found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
     found.into_iter().map(|(_, action)| action).collect()
+}
+
+fn terms(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| {
+            !matches!(
+                *w,
+                "" | "a"
+                    | "an"
+                    | "it"
+                    | "i"
+                    | "the"
+                    | "to"
+                    | "for"
+                    | "my"
+                    | "at"
+                    | "on"
+                    | "in"
+                    | "with"
+                    | "make"
+                    | "of"
+                    | "and"
+                    | "please"
+                    | "this"
+                    | "that"
+                    | "from"
+                    | "is"
+            )
+        })
+        .map(stem)
+        .collect()
+}
+
+/// Everyday names that need not be in parameter descriptions.
+fn related(action: &str) -> &'static str {
+    match action {
+        "set_strip" => "quieter louder balance left right silence fader rename colour output",
+        "group_into_bus" => "submix subgroup together route",
+        "add_send" => "aux parallel return",
+        "add_effect" => "insert compress compression echo verb equalizer",
+        "set_effect" => "threshold ratio bypass knob wet dry cutoff attack",
+        "write_automation" => "fade rise swell ride quieter louder chorus ramp",
+        "thin_automation" => "simplify smooth redundant",
+        "align" => "tighten lock sync kick bass drum together",
+        "quantize" => "snap grid straighten",
+        "humanize" => "loosen loose natural randomize robotic",
+        "swing" => "shuffle jazz",
+        "apply_groove" => "borrow pocket feel rhythm",
+        "add_notes" => "chord pattern snare hat drum beat",
+        "change_notes" => "velocity softer longer shorter",
+        "legato" => "connect gap sustain",
+        "transpose" => "octave higher lower key",
+        "change_speed" => "twice faster slower half double time",
+        "write_controller" => "bend sustain pedal modulation wheel",
+        "split_regions" => "cut scissors divide",
+        "join_regions" => "glue merge combine",
+        "set_region" => "fade gain loop colour mute rename",
+        "move_regions" => "nudge shift slide earlier later",
+        "slice_at_hits" => "chop transient slice",
+        "flatten_takes" => "commit comp",
+        "set_signature" => "meter waltz",
+        "write_tempo" => "accelerando ritardando ramp gradually",
+        "set_tempo" => "bpm",
+        "move_sections" => "bridge chorus verse before rearrange",
+        "copy_sections" => "repeat chorus verse",
+        "measure" => "level loudness spectrum peak frequency",
+        "export" => "stem wav mixdown",
+        "bounce_in_place" => "print render audio",
+        _ => "",
+    }
 }
 
 /// "notes" also finds what is said of a note.

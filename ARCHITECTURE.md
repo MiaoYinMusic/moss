@@ -7,6 +7,7 @@ Moss 是 macOS 上的 DAW，操作方式跟 Logic Pro 一样，多人可以同�
 ## Crate
 
 ```text
+actions ───┐
 app ──► session ──► host ──► engine ──► model
            ├──► media（音频文件、波形）    ▲
            ├──► midi（CoreMIDI 输入）      │
@@ -27,9 +28,16 @@ app ──► session ──► host ──► engine ──► model
 | `effects` | 自带的 EQ、压缩、混响、延迟、限制器和增益：声音、旋钮的单位和编号 | UI、工程 |
 | `sync` | 在 TCP 上分享工程：修改、文件、在线的人、一起播放 | 其他 crate |
 | `session` | 一个打开的工程，不含窗口：把上面几个接起来 | GPUI |
+| `actions` | 给 agent 和脚本的操作、查询和后台任务，依赖 session、model 和 effects | GPUI、具体插件格式 |
 | `app` | GPUI 界面 | |
 
 `engine` 只认识 `AudioProcessor` 这个 trait。以后加 CLAP，只要在 `host` 里多一个实现，`engine` 不用改。
+
+## 操作层
+
+每个 agent 在每个打开的工程有一个 `moss_actions::Desk`，保存短编号、请求答复和任务号。`all` 与 `find` 从同一组 Rust 类型取说明、JSON 格式和可执行例子。`look` 和 `read` 读取 Session 和窗口传入的 `Pointing`。插件信息只来自清单缓存和已运行的实例。
+
+同步编辑经 `Session::edit_with_hits` 和 `Editor::group_within` 写成一条带 agent 名字的修改，受同步大小限制。录音起音尚未算完就整组退出，等下次再试。并轨、导出和测量走 Session 的渲染队列，调用方每次 tick 后先按任务号取操作层的结果，再取界面的结果。测量在线程里分块读临时文件，音频线程不参与分析。接口和已知限制见 [ACTIONS.md](ACTIONS.md)。
 
 ## 数据模型
 

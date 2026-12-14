@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use moss_model::{ClipId, SendId, SlotId, TrackId};
+use moss_model::{ClipId, MarkerId, SendId, SlotId, SongSectionId, TrackId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Thing {
@@ -11,12 +11,15 @@ pub(crate) enum Thing {
     Region(ClipId),
     Slot(SlotId),
     Send(SendId),
+    Marker(MarkerId),
+    Section(SongSectionId),
 }
 
 /// They are given out when something is first mentioned, and stay as long as the
 /// project is open.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Names {
+    counts: BTreeMap<char, usize>,
     by_thing: BTreeMap<Thing, String>,
     by_name: BTreeMap<String, Thing>,
 }
@@ -31,13 +34,12 @@ impl Names {
             Thing::Region(_) => 'r',
             Thing::Slot(_) => 's',
             Thing::Send(_) => 'b',
+            Thing::Marker(_) => 'm',
+            Thing::Section(_) => 'a',
         };
-        let kind = std::mem::discriminant(&thing);
-        let others = self
-            .by_thing
-            .keys()
-            .filter(|other| std::mem::discriminant(*other) == kind);
-        let name = format!("{letter}{}", others.count() + 1);
+        let count = self.counts.entry(letter).or_default();
+        *count += 1;
+        let name = format!("{letter}{count}");
         self.by_thing.insert(thing, name.clone());
         self.by_name.insert(name.clone(), thing);
         name

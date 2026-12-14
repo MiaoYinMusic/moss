@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::{Act, Action, action};
 use crate::Problem;
 use crate::stage::{Regions, Stage};
-use crate::words::{self, Length};
+use crate::words::Length;
 
 const GROUP: &str = "Timing";
 
@@ -26,7 +26,7 @@ pub(super) const ACTIONS: &[Action] = &[
     action::<Align>(
         "align",
         GROUP,
-        r#"{"regions": "all", "to": "all", "within": "1/16", "strength": 100}"#,
+        r#"{"regions": "r1", "to": "r3", "within": "1/16", "strength": 100}"#,
     ),
     action::<ApplyGroove>(
         "apply_groove",
@@ -163,9 +163,12 @@ impl Act for Align {
         let reference: Vec<f64> = onsets(stage, &self.to)?.iter().map(|o| o.at).collect();
         let played: Vec<f64> = onsets(stage, &self.regions)?.iter().map(|o| o.at).collect();
         let anchors = Anchors::toward(&played, &reference, within);
-        let ways = anchors.pairs().iter().map(|(from, to)| (to - from).abs());
+        let tempo = stage.project().tempo();
+        let ways = anchors
+            .pairs()
+            .iter()
+            .map(|(from, to)| milliseconds(tempo, *from, *to).abs());
         let way = ways.sum::<f64>() / anchors.pairs().len().max(1) as f64;
-        let bpm = stage.project().bpm().get();
         let mut report = retime(stage, &self.regions, Moves::Beginnings, "Align", &|onset| {
             Onset {
                 at: onset.at + (anchors.place(onset.at) - onset.at) * strength,
@@ -174,7 +177,7 @@ impl Act for Align {
         })?;
         report["with_counterpart"] = json!(anchors.pairs().len());
         report["of"] = json!(played.len());
-        report["average_distance_before_ms"] = json!(words::milliseconds(way, bpm));
+        report["average_distance_before_ms"] = json!((way * 10.).round() / 10.);
         Ok(report)
     }
 }
@@ -206,14 +209,29 @@ impl Act for ApplyGroove {
                 }
             },
         )?;
-        let bpm = stage.project().bpm().get();
-        let steps = groove.steps().iter().map(|step| match step {
-            Some(step) => json!([
-                words::milliseconds(step.late, bpm),
-                (step.strength * 127.0).round()
-            ]),
-            None => Value::Null,
-        });
+        // Measure each offset at the bar where it was played, including ramps.
+        let tempo = stage.project().tempo();
+        let grid = SwingGrid::new(step, SwingGrid::STRAIGHT)
+            .ok_or_else(|| Problem::new("choose a grid"))?;
+        let mut offsets = vec![Vec::new(); groove.steps().len()];
+        for onset in &played {
+            let line = grid.nearest(&bars, onset.at);
+            let tick = line.round() as Ticks;
+            let bar = bars.at(tick);
+            let index = (bar.index % self.bars.unwrap_or(1)) * bar.signature.bar_length() / step
+                + (tick - bar.start) / step;
+            if let Some(list) = offsets.get_mut(index as usize) {
+                list.push(milliseconds(tempo, line, onset.at));
+            }
+        }
+        let steps = groove
+            .steps()
+            .iter()
+            .zip(offsets)
+            .map(|(step, mut ways)| match step {
+                Some(step) => json!([median_ms(&mut ways), (step.strength * 127.0).round()]),
+                None => Value::Null,
+            });
         // So that the agent can tell what it has found.
         report["groove_late_ms_and_velocity"] = steps.collect();
         Ok(report)
@@ -224,8 +242,8 @@ impl Act for Humanize {
     fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
         let timing = within("timing_ms", self.timing_ms, 0.0, 0.0, 50.0)?;
         let velocity = within("velocity", self.velocity, 0.0, 0.0, 60.0)?;
-        let bpm = stage.project().bpm().get();
-        let timing = timing * bpm / 60_000.0 * moss_model::TICKS_PER_QUARTER as f64;
+        let tempo = stage.project().tempo().clone();
+        let frames = timing * moss_model::SAMPLE_RATE / 1000.;
         let seed = self.seed.unwrap_or(0);
         retime(
             stage,
@@ -238,7 +256,9 @@ impl Act for Humanize {
                 let place = seed ^ onset.at.to_bits().rotate_left(17);
                 let by = [random(place), random(place ^ 0x9E37_79B9_7F4A_7C15)];
                 Onset {
-                    at: (onset.at + by[0] * timing).max(0.0),
+                    at: tempo
+                        .tick_at(tempo.frames_at(onset.at) + by[0] * frames)
+                        .max(0.0),
                     strength: (onset.strength + by[1] * velocity / 127.0).clamp(1.0 / 127.0, 1.0),
                 }
             },
@@ -263,8 +283,19 @@ fn retime(
 ) -> Result<Value, Problem> {
     let chosen = stage.regions(regions)?;
     let regions = stage.retimings(&chosen)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut shared = Vec::new();
+    for r in &regions {
+        if let Some(c) = stage.project().clip(r.clip)
+            && ((c.kind == moss_model::TrackKind::Instrument && !seen.insert(c.source))
+                || c.repeats_until > c.end())
+        {
+            shared.push(stage.name_of(crate::names::Thing::Region(r.clip)));
+        }
+    }
     let done = stage.editor.retime(&regions, moves, label, to)?;
     Ok(json!({
+        "shared_or_looped":shared,
         "regions": regions.len(),
         "notes_moved": done.notes,
         "hits_moved": done.hits,
@@ -313,4 +344,17 @@ fn within(
             "“{name}” must be from {low} to {high}, not {value}"
         )))
     }
+}
+
+fn milliseconds(tempo: &moss_model::TempoMap, from: f64, to: f64) -> f64 {
+    tempo.frames_between(from.round() as Ticks, to.round() as Ticks) * 1000.
+        / moss_model::SAMPLE_RATE
+}
+fn median_ms(values: &mut [f64]) -> f64 {
+    if values.is_empty() {
+        return 0.;
+    }
+    values.sort_unstable_by(f64::total_cmp);
+    let mid = (values[(values.len() - 1) / 2] + values[values.len() / 2]) / 2.;
+    (mid * 10.).round() / 10.
 }

@@ -1,7 +1,7 @@
 //! Positions, lengths and pitches as agents write and read them: in the words of the
 //! control bar and the piano roll, never in ticks.
 
-use moss_model::{Bars, MAX_TIME, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks};
+use moss_model::{Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -13,13 +13,13 @@ const SIXTEENTH: Ticks = TICKS_PER_WHOLE / 16;
 /// "17.3.2.120". A sixteenth has 240 ticks.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
-pub struct Position(String);
+pub struct Position(pub String);
 
 /// "2 bars", "3 beats", a note value such as "1/16", "1/8T" (triplet) or "1/4." (dotted),
 /// or "120 ticks" (960 to a quarter note).
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
-pub struct Length(String);
+pub struct Length(pub String);
 
 /// A pitch such as "C3" (the middle C), "F#2" or "Bb4", or a MIDI key number.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -142,7 +142,7 @@ impl Pitch {
         let key = octave
             .checked_add(2)
             .and_then(|octave| octave.checked_mul(12))
-            .map(|key| key + step + accidental);
+            .and_then(|key| key.checked_add(step)?.checked_add(accidental));
         let key = key.and_then(|key| u8::try_from(key).ok());
         key.filter(|key| *key < 128).ok_or_else(|| wrong(name))
     }
@@ -205,15 +205,29 @@ pub fn pitch(key: u8) -> String {
     )
 }
 
-/// Milliseconds, for telling how far something has moved.
-pub fn milliseconds(ticks: f64, bpm: f64) -> f64 {
-    (ticks / TICKS_PER_QUARTER as f64 * 60_000.0 / bpm * 10.0).round() / 10.0
+pub fn colour(text: &str) -> Result<Option<u32>, Problem> {
+    if text == "auto" {
+        return Ok(None);
+    }
+    let hex = text.trim_start_matches('#');
+    if hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Ok(u32::from_str_radix(hex, 16).ok());
+    }
+    Err(Problem::new("write a colour as #RRGGBB or auto"))
+}
+
+pub fn check(value: f64, low: f64, high: f64, name: &str) -> Result<f64, Problem> {
+    if (low..=high).contains(&value) {
+        Ok(value)
+    } else {
+        Err(Problem::new(format!("set {name} between {low} and {high}")))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moss_model::TimeSignature;
+    use moss_model::{TICKS_PER_QUARTER, TimeSignature};
 
     fn at(text: &str, bars: &Bars) -> Option<Ticks> {
         Position(text.into()).read(bars).ok()

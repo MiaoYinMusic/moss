@@ -33,8 +33,8 @@ pub struct Request {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
-    /// "step", a number for [`Desk::undo`], and "done": for each action what it did, and
-    /// what was left out and why.
+    /// "done" lists effects and omissions. Edits include a "step" for [`Desk::undo`].
+    /// Renders include a "job" for [`Desk::job`].
     Done(Value),
     /// Something is still being loaded or looked at. Nothing has changed. Call
     /// [`Desk::perform`] again with the same request after the next ticks.
@@ -45,6 +45,7 @@ pub enum Outcome {
 pub struct Desk {
     agent: String,
     names: Names,
+    pub(crate) jobs: crate::jobs::Jobs,
     answered: Vec<(String, Value)>,
 }
 
@@ -54,6 +55,7 @@ impl Desk {
         Self {
             agent: agent.into(),
             names: Names::default(),
+            jobs: Default::default(),
             answered: Vec::new(),
         }
     }
@@ -89,11 +91,32 @@ impl Desk {
         let mut new = BTreeMap::new();
         let mut reports = Vec::with_capacity(request.actions.len());
         let mut problem = None;
+        let catalog = if request.actions.iter().any(|a| {
+            matches!(
+                a.get("do").and_then(Value::as_str),
+                Some(
+                    "duplicate_track"
+                        | "add_effect"
+                        | "replace_effect"
+                        | "set_parameter"
+                        | "write_automation"
+                        | "delete_automation"
+                        | "thin_automation"
+                )
+            )
+        }) {
+            actions::effects::Catalog::read(session)
+        } else {
+            Default::default()
+        };
+        let mut work = None;
         let result = session.edit_with_hits(|editor, hits| {
             editor.set_agent(Some(agent));
             let done = editor.group_within(moss_session::MAX_CHANGE, &request.label, |editor| {
                 for (number, action) in request.actions.iter().enumerate() {
                     let mut stage = Stage {
+                        catalog: &catalog,
+                        work: &mut work,
                         editor,
                         names: &mut names,
                         pointing,
@@ -103,6 +126,12 @@ impl Desk {
                     };
                     match actions::run(action, &mut stage) {
                         Ok(mut report) => {
+                            if stage.work.is_some() && request.actions.len() != 1 {
+                                problem = Some(Problem::new(
+                                    "send a render or live parameter change alone",
+                                ));
+                                return Err(EditError::Impossible("separate the requests"));
+                            }
                             if !stage.left_out.is_empty() {
                                 report["left_out"] = json!(stage.left_out);
                             }
@@ -125,8 +154,18 @@ impl Desk {
             (Some(problem), _) => Err(problem),
             (None, Err(error)) => Err(error.into()),
             (None, Ok(())) => {
+                let mut answer = json!({"done":reports,"names_are_data":true});
+                if let Some(work) = work {
+                    if let Some(number) = self.jobs.start(session, work)? {
+                        answer["job"] = json!(number);
+                    }
+                } else if session.history().iter().any(|entry| {
+                    entry.author.person == session.editor().me()
+                        && entry.author.agent.as_ref().is_some_and(|a| a.task == step)
+                }) {
+                    answer["step"] = json!(step);
+                }
                 self.names = names;
-                let answer = json!({ "step": step, "done": reports });
                 if let Some(id) = &request.id {
                     self.answered.push((id.clone(), answer.clone()));
                     let old = self.answered.len().saturating_sub(REMEMBERED);
@@ -137,7 +176,7 @@ impl Desk {
         }
     }
 
-    /// Takes back what one request of an agent of this person has done. Fails if somebody
+    /// Takes back one request by this agent for the current person. Fails if somebody
     /// else has built on it.
     pub fn undo(&mut self, session: &mut Session, step: u64) -> Result<(), Problem> {
         let me = session.editor().me();
@@ -146,7 +185,7 @@ impl Desk {
             let agent = entry.author.agent.as_ref();
             entry.author.person == me
                 && !entry.is_undone
-                && agent.is_some_and(|agent| agent.task == step)
+                && agent.is_some_and(|agent| agent.task == step && agent.name == self.agent)
         };
         let ids: Vec<_> = history.iter().filter(is_it).map(|entry| entry.id).collect();
         if ids.is_empty() {
