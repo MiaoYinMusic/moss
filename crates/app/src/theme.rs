@@ -77,6 +77,11 @@ pub fn control() -> Hsla {
 pub fn control_hover() -> Hsla {
     rgb(0x44484b).into()
 }
+/// Behind a track that is selected together with the one in focus, which has the
+/// colour of [`control`].
+pub fn also_selected() -> Hsla {
+    rgb(0x2d3133).into()
+}
 /// Of a switch that is on, where its colour means nothing more than that.
 pub fn lit() -> Hsla {
     rgb(0x575c60).into()

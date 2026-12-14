@@ -125,6 +125,8 @@ actions!(
         TakeOver,
         PreviousTrack,
         NextTrack,
+        ExtendUp,
+        ExtendDown,
         MuteTrack,
         SoloTrack,
         ArmTrack,
@@ -195,12 +197,12 @@ pub const COMMANDS: &[Command] = &[
     command::<ImportAudio>("Import Audio File…", "cmd-shift-i"),
     command::<ImportMidi>("MIDI File…", "cmd-i"),
     command::<ExportMidi>("Selection as MIDI File…", "alt-cmd-e"),
-    command::<ExportTrack>("1 Track as Audio File…", "cmd-e"),
+    command::<ExportTrack>("Selected Tracks as Audio Files…", "cmd-e"),
     command::<ExportAllTracks>("All Tracks as Audio Files…", "cmd-shift-e"),
     command::<ExportRegions>("Regions as Audio Files…", ""),
     command::<Bounce>("Project or Section…", "cmd-b"),
     command::<BounceRegions>("Regions in Place…", "ctrl-b"),
-    command::<BounceTrack>("Track in Place…", "ctrl-cmd-b"),
+    command::<BounceTrack>("Selected Tracks in Place…", "ctrl-cmd-b"),
     command::<Minimize>("Minimize", "cmd-m"),
     command::<ToggleSnap>("Snap to Grid", "cmd-g"),
     command::<ToggleCatch>("Catch Playhead Position", "`"),
@@ -281,6 +283,8 @@ pub const COMMANDS: &[Command] = &[
     command::<TakeOver>("Take Over Instrument", ""),
     command::<PreviousTrack>("Select Previous Track", "up"),
     command::<NextTrack>("Select Next Track", "down"),
+    command::<ExtendUp>("Extend Track Selection Up", "shift-up"),
+    command::<ExtendDown>("Extend Track Selection Down", "shift-down"),
     command::<MuteTrack>("Toggle Channel Strip Mute", "m"),
     command::<SoloTrack>("Toggle Channel Strip Solo", "s"),
     command::<MonitorTrack>("Input Monitoring", "ctrl-i"),
@@ -346,6 +350,8 @@ impl Command {
                 | "right"
                 | "up"
                 | "down"
+                | "shift-up"
+                | "shift-down"
                 | "q"
                 | "alt-up"
                 | "alt-down"
@@ -612,6 +618,8 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             line(),
             item::<PreviousTrack>(),
             item::<NextTrack>(),
+            item::<ExtendUp>(),
+            item::<ExtendDown>(),
         ]),
         Menu::new("Navigate").items([
             item::<PlayOrStop>(),
@@ -749,7 +757,11 @@ mod tests {
         };
         assert!(contains("Import", "MIDI File…", &ImportMidi));
         assert!(contains("Export", "Selection as MIDI File…", &ExportMidi));
-        assert!(contains("Export", "1 Track as Audio File…", &ExportTrack));
+        assert!(contains(
+            "Export",
+            "Selected Tracks as Audio Files…",
+            &ExportTrack
+        ));
         assert!(contains(
             "Export",
             "All Tracks as Audio Files…",
@@ -761,7 +773,11 @@ mod tests {
             &ExportRegions
         ));
         assert!(contains("Bounce", "Regions in Place…", &BounceRegions));
-        assert!(contains("Bounce", "Track in Place…", &BounceTrack));
+        assert!(contains(
+            "Bounce",
+            "Selected Tracks in Place…",
+            &BounceTrack
+        ));
         assert_eq!(Command::of::<ExportTrack>().key_hint(), "⌘E");
         assert_eq!(Command::of::<ExportAllTracks>().key_hint(), "⇧⌘E");
         assert_eq!(Command::of::<BounceRegions>().key_hint(), "⌃B");

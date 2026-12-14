@@ -298,9 +298,10 @@ impl Mixing {
                 exclusive,
             } => {
                 if exclusive {
-                    session.disarm_tracks();
+                    session.arm_track_exclusively(track_id(track), armed);
+                } else {
+                    session.arm_track(track_id(track), armed);
                 }
-                session.arm_track(track_id(track), armed);
             }
             // The window opens them.
             SideChain { .. }
@@ -311,9 +312,10 @@ impl Mixing {
             SetInput { track, input } => session
                 .set_track_input(track_id(track), input)
                 .map_err(sentence)?,
-            Rename { track, ref name } => session
-                .edit(|e| e.rename_track(track_id(track), name))
-                .map_err(sentence)?,
+            Rename { track, ref name } => {
+                let tracks = session.selected_strips(track_id(track));
+                session.rename_tracks(&tracks, name).map_err(sentence)?
+            }
             SetFollowTempo { track, follow } => {
                 let clips: Vec<_> = self
                     .selection

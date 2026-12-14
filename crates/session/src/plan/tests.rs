@@ -394,7 +394,6 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
         velocity: 0.5,
     };
     let overlay = Overlay {
-        track,
         notes: [played].into(),
         controls: [].into(),
     };
@@ -403,7 +402,13 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
         ..Mix::default()
     };
     soloed.update_solo(editor.project());
-    let mut held = planner.plan(editor.project(), &material, &soloed, Some(&overlay), true);
+    let mut held = planner.plan(
+        editor.project(),
+        &material,
+        &soloed,
+        Some(&[(track, overlay)].into()),
+        true,
+    );
     held.tracks.pop().expect("the main output");
     assert_eq!(held.tempo.bpm_at(0.).get(), 120.0);
     assert_eq!(held.tracks.len(), 1);

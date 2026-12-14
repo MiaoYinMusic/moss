@@ -32,6 +32,14 @@ pub struct HeaderDrag {
     pressed: Pt,
     control: Control,
     moved: bool,
+    collapse: bool,
+    keep_regions: bool,
+}
+
+impl HeaderDrag {
+    pub fn ordering(&self) -> bool {
+        matches!(self.control, Control::Order(_))
+    }
 }
 
 struct Header {
@@ -150,7 +158,7 @@ impl Timeline {
             let hit = |b: Option<Rect>| b.filter(|b| b.contains(&p));
             let index = header.lane.index;
             let (popup, at) = if hit(header.triangle).is_some() {
-                self.toggle_automation_lanes(id, cx);
+                self.toggle_selected_lanes(id, cx);
                 return true;
             } else if hit(header.add).is_some() {
                 self.add_automation_lane(id, cx);
@@ -168,20 +176,44 @@ impl Timeline {
                 (Popup::AutomationMode(id), below(b))
             } else if header.lane.index > 0 && p.y >= header.lane.bounds.top() {
                 if p.y < header.lane.bounds.bottom() {
-                    self.document
-                        .update(cx, |w, cx| w.select(Some(id), vec![], cx));
+                    self.document.update(cx, |w, cx| w.select_for_menu(id, cx));
                     return true;
                 }
                 continue;
             } else {
                 continue;
             };
-            self.document
-                .update(cx, |w, cx| w.select(Some(id), vec![], cx));
+            self.document.update(cx, |w, cx| w.select_for_menu(id, cx));
             cx.emit(OpenMenu { popup, at });
             return true;
         }
         false
+    }
+
+    pub fn toggle_selected_lanes(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let ids = self.document.read(cx).session().selected_strips(track);
+        let show = !self.automation.is_shown || !self.automation.is_open(track);
+        for id in ids {
+            if !self.automation.is_shown || self.automation.is_open(id) != show {
+                self.toggle_automation_lanes(id, cx);
+            }
+        }
+    }
+
+    pub fn clear_selected_automation(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let w = self.document.read(cx);
+        let mut curves = Vec::new();
+        for track in w.session().selected_tracks() {
+            if visible {
+                let of = self.main_curve(track, cx);
+                if w.project().curve(of).is_some() {
+                    curves.push(of);
+                }
+            } else {
+                curves.extend(w.project().automated(track));
+            }
+        }
+        self.delete_curves(&curves, cx);
     }
 
     /// Moves a fader or a knob of a track, until `finished`.
@@ -249,6 +281,40 @@ impl Timeline {
         }
     }
 
+    pub fn extend_tracks(&mut self, step: isize, cx: &mut Context<Self>) {
+        let w = self.document.read(cx);
+        let Some(focus) = w.session().selected_track() else {
+            return;
+        };
+        let rows = w.project().tracks_in_order();
+        let Some(anchor) = rows.iter().position(|t| t.id == focus) else {
+            return;
+        };
+        let edge = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| w.session().strip_selected(t.id))
+            .max_by_key(|(i, _)| i.abs_diff(anchor))
+            .map_or(anchor, |(i, _)| i);
+        let Some(next) = edge.checked_add_signed(step).and_then(|i| rows.get(i)) else {
+            return;
+        };
+        let id = next.id;
+        self.globals.selected = Selected::Nothing;
+        self.document.update(cx, |w, cx| {
+            w.pick_track(
+                id,
+                gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                false,
+                cx,
+            )
+        });
+        self.reveal(id, cx);
+    }
+
     pub fn add_track(&mut self, kind: TrackKind, cx: &mut Context<Self>) {
         self.dialog = None;
         let after = self.document.read(cx).selection().track;
@@ -263,37 +329,22 @@ impl Timeline {
     }
 
     pub fn duplicate_track(&mut self, cx: &mut Context<Self>) {
-        let w = self.document.read(cx);
-        let Some(id) = w.selection().track else {
-            return;
-        };
-        // Until a catalog is attached, only copy devices we own.
-        let local: Vec<_> = w
-            .project()
-            .slots(id)
-            .iter()
-            .filter(|slot| slot.owner.is_none_or(|owner| owner == w.me()))
-            .map(|slot| slot.device.clone())
-            .collect();
-        let new = self.document.update(cx, |w, cx| {
-            w.edit(cx, |e| {
-                e.duplicate_track(id, |device| local.contains(device))
-            })
+        let first = self.document.update(cx, |w, cx| {
+            let ids = w.session().selected_tracks();
+            let copies = w.change(cx, |s| s.duplicate_tracks(&ids))?;
+            let first = *copies.first()?;
+            w.select_tracks(first, &copies, false, cx);
+            Some(first)
         });
-        if let Some(id) = new {
-            self.select(Some(id), vec![], cx);
+        if let Some(id) = first {
             self.reveal(id, cx);
         }
     }
 
-    /// Makes the sound that people without its instrument hear, once more.
     pub fn render_track(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            if let Some(id) = w.selection().track
-                && let Err(error) = w.session_mut().render_track(id)
-            {
-                w.complain(error.to_string(), cx);
-            }
+            let ids = w.session().selected_tracks();
+            w.change(cx, |s| s.render_tracks(&ids));
         });
     }
 
@@ -388,6 +439,7 @@ impl Timeline {
             }
             return;
         }
+        let mut collapse = false;
         let control = if !layout.compact && layout.volume.contains(&p) {
             let value = if alt { 0. } else { volume(p, layout.volume) };
             self.turn(Automated::Volume(id), value, false, cx);
@@ -401,10 +453,39 @@ impl Timeline {
             Control::Pan { initial, value }
         } else {
             self.globals.selected = Selected::Nothing;
-            self.document.update(cx, |w, cx| w.select_track(id, cx));
-            if event.click_count == 2 && layout.name.contains(&p) {
-                return self.rename_track(id, window, cx);
+            let m = event.modifiers;
+            if layout.name.contains(&p) && !m.shift && !m.platform {
+                let double = event.click_count == 2;
+                self.document
+                    .update(cx, |w, cx| w.name_click(id, double, cx));
+                if double {
+                    return self.rename_track(id, window, cx);
+                }
             }
+            let session = self.document.read(cx).session();
+            let group = session.strip_selected(id) && session.selected_tracks().len() > 1;
+            if group && !m.shift && !m.platform && p.x < layout.tile.left() {
+                let ids = session.selected_tracks();
+                self.document
+                    .update(cx, |w, cx| w.select_tracks(id, &ids, true, cx));
+                return;
+            }
+            collapse = group && !m.shift && !m.platform;
+            if !collapse {
+                self.document
+                    .update(cx, |w, cx| w.pick_track(id, m, false, cx));
+            }
+            let session = self.document.read(cx).session();
+            if !session.strip_selected(id) {
+                return;
+            }
+            self.moving_tracks = session
+                .project()
+                .tracks_in_order()
+                .into_iter()
+                .filter(|t| session.strip_selected(t.id))
+                .map(|t| t.id)
+                .collect();
             Control::Order(row)
         };
         self.gesture = Some(Gesture::Header(HeaderDrag {
@@ -412,6 +493,8 @@ impl Timeline {
             pressed: p,
             control,
             moved: false,
+            collapse,
+            keep_regions: alt,
         }));
     }
 
@@ -449,19 +532,39 @@ impl Timeline {
             Control::Pan { value, .. } => return self.turn(Automated::Pan(id), value, true, cx),
             Control::Order(_) => {}
         }
-        self.document.update(cx, |w, cx| match d.control {
-            Control::Order(i) if d.moved => {
-                let tracks = w.project().tracks_in_order();
-                let Some(old) = tracks.iter().position(|t| t.id == id) else {
-                    return;
-                };
-                if i == old || i == old + 1 {
-                    return;
+        let moving = std::mem::take(&mut self.moving_tracks);
+        self.document.update(cx, |w, cx| {
+            let Control::Order(i) = d.control else { return };
+            if !d.moved {
+                if d.collapse && moving.contains(&id) {
+                    w.select_tracks(id, &[id], d.keep_regions, cx);
                 }
-                let below = tracks.get(i).map(|t| t.id);
-                w.edit(cx, |e| e.move_tracks(&[id], below));
+                return;
             }
-            _ => {}
+            let rows = w.project().tracks_in_order();
+            let ids: Vec<_> = rows
+                .iter()
+                .filter(|t| moving.contains(&t.id))
+                .map(|t| t.id)
+                .collect();
+            if ids.is_empty() {
+                return;
+            }
+            let mut order: Vec<_> = rows
+                .iter()
+                .filter(|t| !moving.contains(&t.id))
+                .map(|t| t.id)
+                .collect();
+            let index = rows
+                .iter()
+                .take(i)
+                .filter(|t| !moving.contains(&t.id))
+                .count();
+            let below = order.get(index).copied();
+            order.splice(index..index, ids.iter().copied());
+            if order.into_iter().ne(rows.iter().map(|t| t.id)) {
+                w.edit(cx, |e| e.move_tracks(&ids, below));
+            }
         });
     }
 }
@@ -516,16 +619,23 @@ pub fn paint_header(
     let w = t.document.read(cx);
     let state = w.session().track_state(track.id);
     let ready =
-        w.session().live_track() == Some(track.id) && w.project().instrument(track.id).is_some();
+        w.session().live_tracks().contains(&track.id) && w.project().instrument(track.id).is_some();
     let recording = w.session().transport().recording
         && w.recording().iter().any(|take| take.track == track.id);
     let value = |of| w.session().value_of(of).unwrap_or_default();
     let muted = value(Automated::Mute(track.id)) >= 0.5;
-    let selected = w.selection().track == Some(track.id);
+    let selected = w.session().strip_selected(track.id);
     let color = colors(index, track.colour, false).wave;
     let visible = row.intersect(&headers);
     if selected {
-        p.rect(row, theme::control());
+        p.rect(
+            row,
+            if state.selected {
+                theme::control()
+            } else {
+                theme::also_selected()
+            },
+        );
     }
     let middle = layout.tile.center().y;
     let number = (index + 1).to_string();

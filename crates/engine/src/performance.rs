@@ -162,6 +162,11 @@ pub(crate) struct Performance {
     by_plan: u128,
     by_live: u128,
     keyboard: Keyboard,
+    listening: bool,
+    /// Keep collecting releases after the last route to this track goes away.
+    releasing: bool,
+    /// Do not send a new instrument a strike meant for its predecessor.
+    pub first_live: u64,
     arp: bool,
     midi_until: Option<Ticks>,
     running: bool,
@@ -197,6 +202,9 @@ impl Performance {
             held: [None; 128],
             by_plan: 0,
             by_live: 0,
+            listening: false,
+            releasing: false,
+            first_live: 0,
             keyboard: Keyboard {
                 down: 0,
                 held: Vec::with_capacity(128),
@@ -220,6 +228,100 @@ impl Performance {
             raw_controls: 0,
             events: Vec::with_capacity(MAX_EVENTS),
         }
+    }
+
+    pub fn listen(&mut self, on: bool) {
+        self.releasing = !on && (self.listening || self.releasing);
+        self.listening = on;
+    }
+
+    /// New keys follow R. A physical release goes only to the instruments
+    /// that got the press, even across a route change within this block.
+    pub fn route<'a>(
+        &mut self,
+        key: crate::TrackKey,
+        destinations: &crate::live::Destinations,
+        (events, numbers): (&'a [NoteEvent], &[u64]),
+        scratch: &'a mut Vec<NoteEvent>,
+    ) -> &'a [NoteEvent] {
+        let first = numbers.first().copied().unwrap_or(u64::MAX);
+        let current = destinations.since();
+        if !self.listening && !self.releasing && first >= current {
+            return &[];
+        }
+        let mut down = self.keyboard.down;
+        let mut pedal = self.keyboard.pedal > 0.;
+        if self.release_live {
+            down = 0;
+            pedal = false;
+        }
+        if self.releasing && down == 0 && !pedal {
+            // A latched arpeggio or a bend must not outlive its last key.
+            self.releasing = false;
+            if self.is_played_live() {
+                self.release_live();
+            }
+        }
+        if events.is_empty() {
+            return &[];
+        }
+        // With unchanged routing, all layers can borrow the very same
+        // block. Only releases may belong to a different set of tracks.
+        if self.listening
+            && first >= current.max(self.first_live)
+            && events.iter().all(|e| matches!(e.kind, NoteKind::On { .. }))
+        {
+            return events;
+        }
+        scratch.clear();
+        for (&event, &number) in events.iter().zip(numbers) {
+            if number < self.first_live {
+                continue;
+            }
+            let selected = if number >= current {
+                self.listening
+            } else {
+                destinations.received(key, number)
+            };
+            let bit = 1_u128 << event.key;
+            let send = match event.kind {
+                NoteKind::On { .. } if selected => {
+                    down |= bit;
+                    true
+                }
+                NoteKind::Off => {
+                    let held = down & bit != 0;
+                    down &= !bit;
+                    held
+                }
+                NoteKind::Control {
+                    controller: 64,
+                    value,
+                } => {
+                    let send = if value == 0. {
+                        pedal
+                    } else {
+                        selected || pedal
+                    };
+                    pedal = send && value > 0.;
+                    send
+                }
+                NoteKind::Control {
+                    controller: 120 | 123,
+                    ..
+                } => {
+                    let send = selected || down != 0 || pedal;
+                    down = 0;
+                    send
+                }
+                _ => selected,
+            };
+            if send {
+                scratch.push(event);
+            }
+        }
+        self.releasing |= !self.listening && !scratch.is_empty();
+        scratch
     }
 
     /// For a new instrument, which has heard nothing yet.

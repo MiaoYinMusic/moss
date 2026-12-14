@@ -130,6 +130,7 @@ struct Rig {
     renderer: Renderer,
     to_audio: Producer<Message>,
     garbage: Consumer<Garbage>,
+    destinations: Destinations,
     live: Arc<LiveQueue>,
     playhead: Playhead,
     log: Log,
@@ -159,6 +160,7 @@ impl Rig {
             to_audio,
             garbage,
             live,
+            destinations: Destinations::default(),
             playhead: Playhead::default(),
             log: Arc::default(),
             drops: Arc::default(),
@@ -188,6 +190,11 @@ impl Rig {
 
     fn insert(&mut self, slot: usize, processor: Option<Box<dyn AudioProcessor>>) {
         self.send(Message::Insert(TRACK, slot, processor));
+    }
+
+    fn listen(&mut self, tracks: &[TrackKey]) {
+        self.destinations.change(&self.live, tracks);
+        self.send(Message::LiveTracks(self.destinations.clone()));
     }
 
     fn send(&mut self, message: Message) {
@@ -439,7 +446,7 @@ fn stop_and_seek_release_held_notes() {
     let mut rig = Rig::with_notes(&[(0, 100 * BEAT, 60)]);
     rig.send(Message::Play);
     rig.run(1_000, 256);
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(2_000, 256);
     let log = rig.take_log();
     assert_eq!((log[0].2, log[1].2, log.len()), (true, false, 2));
@@ -459,7 +466,7 @@ fn stop_stays_where_it_was_pressed() {
     rig.send(Message::Play);
     rig.run(1_000, 250);
     let pressed_at = rig.renderer.position();
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(1_000, 250);
     assert_eq!(rig.renderer.state, State::Stopped);
     assert_eq!(rig.renderer.position(), pressed_at);
@@ -476,7 +483,7 @@ fn stopping_right_before_a_note_does_not_lose_it() {
     rig.send(Message::Play);
     rig.run(1_875 * 256, 256);
     assert_eq!(rig.take_log(), []);
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(1_000, 1);
     rig.send(Message::Play);
     rig.run(256, 256);
@@ -567,7 +574,7 @@ fn controllers_arrive_on_time_and_are_caught_up_with_after_a_jump() {
         ]
     );
     // Stopping lifts the pedal.
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(64, 64);
     assert_eq!(rig.take_events(), [(start + 64, 0, cc(64, 0.0))]);
 }
@@ -717,7 +724,7 @@ fn clips_keep_their_length_and_do_not_click_when_playback_jumps() {
         let mut out = rig.run_left(100_000, callback);
         for message in [
             Message::Seek(3 * BEAT),
-            Message::Stop,
+            Message::Stop(0),
             Message::Play,
             Message::Seek(BEAT / 2),
         ] {
@@ -768,7 +775,7 @@ fn a_clip_that_starts_where_playback_jumps_or_stops_is_not_heard() {
     rig.send(Message::Play);
     let out = rig.run_left(3 * FRAMES_PER_BEAT, FRAMES_PER_BEAT);
     assert_eq!(sounding(&out), [0, 1, 2].map(|lap| lap * FRAMES_PER_BEAT));
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     assert_eq!(sounding(&rig.run_left(1_000, 100)), []);
 }
 
@@ -1168,10 +1175,178 @@ const PEDAL_UP: NoteKind = NoteKind::Control {
     value: 0.0,
 };
 
+/// Unlike Recorder, this can be run under the allocator guard.
+struct Capture(Producer<Played>);
+type Played = (i64, u8, NoteKind);
+
+impl AudioProcessor for Capture {
+    fn process(
+        &mut self,
+        clock: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+        for e in notes {
+            self.0
+                .push((
+                    clock.continuous_samples + i64::from(e.offset),
+                    e.key,
+                    e.kind,
+                ))
+                .unwrap();
+        }
+    }
+}
+
+fn layers(keys: &[TrackKey]) -> (Rig, Vec<Consumer<Played>>) {
+    let tracks = keys
+        .iter()
+        .map(|&key| PlanTrack {
+            key,
+            ..instrument(&[])
+        })
+        .collect();
+    let mut rig = Rig::new(plan(125., tracks));
+    let logs = keys
+        .iter()
+        .map(|&key| {
+            let (send, read) = RingBuffer::new(256);
+            rig.send(Message::Insert(key, 0, Some(Box::new(Capture(send)))));
+            read
+        })
+        .collect();
+    rig.listen(keys);
+    (rig, logs)
+}
+
+#[test]
+fn every_layer_gets_the_full_block_at_the_same_sample_without_allocating() {
+    let before = crate::realtime::violations_on_this_thread();
+    for count in [2, 40] {
+        let keys: Vec<_> = (1..=count).collect();
+        for frames in [1, 7, 32, 127, 256, 511, 512, 1024] {
+            let (mut rig, logs) = layers(&keys);
+            let mut out = vec![0.; frames * 2];
+            let limit = crate::performance::MAX_LIVE as u8;
+            for key in 0..limit {
+                rig.play_live(HIT, key);
+            }
+            for key in 0..limit {
+                rig.play_live(NoteKind::Off, key);
+            }
+            for _ in 0..(4 + 48 / frames) {
+                let _guard = crate::AudioThreadGuard::enter();
+                rig.render(&mut out, 2);
+            }
+            let at = (frames + 48) as i64;
+            for mut log in logs {
+                for key in 0..limit {
+                    assert_eq!(log.pop().unwrap(), (at, key, HIT));
+                }
+                let off = log.pop().unwrap();
+                assert!(off.0 > at && off.1 == 0 && off.2 == NoteKind::Off);
+                for key in 1..limit {
+                    assert_eq!(log.pop().unwrap(), (off.0, key, NoteKind::Off));
+                }
+                assert!(log.pop().is_err());
+            }
+        }
+    }
+    assert_eq!(crate::realtime::violations_on_this_thread(), before);
+}
+
+#[test]
+fn a_release_lost_to_a_full_queue_cannot_leave_a_layer_sounding() {
+    let (mut rig, mut logs) = layers(&[1, 2]);
+    rig.play_live(HIT, 60);
+    rig.play_live(PEDAL, 0);
+    rig.run(256, 64);
+    while rig.live.push(0, HIT, 62) {}
+    assert!(!rig.live.push(0, NoteKind::Off, 60));
+    rig.run(2048, 64);
+    for log in &mut logs {
+        let heard: Vec<_> = std::iter::from_fn(|| log.pop().ok())
+            .map(|(_, k, kind)| (k, kind))
+            .collect();
+        assert_eq!(
+            heard,
+            [(60, HIT), (0, PEDAL), (60, NoteKind::Off), (0, PEDAL_UP)]
+        );
+    }
+}
+
+#[test]
+fn changing_layers_keeps_pending_strikes_and_releases_with_their_instruments() {
+    let (mut rig, mut logs) = layers(&[1, 2, 3]);
+    rig.listen(&[1, 2]);
+    rig.play_live(HIT, 60);
+    rig.play_live(PEDAL, 0);
+    // The first two messages are still waiting for their sample.
+    rig.listen(&[2, 3]);
+    rig.play_live(HIT, 61);
+    rig.run(600, 64);
+    rig.set_plan(rig.renderer.plan.plan.clone());
+    rig.listen(&[3]);
+    rig.play_live(NoteKind::Off, 60);
+    rig.play_live(NoteKind::Off, 61);
+    rig.play_live(PEDAL_UP, 0);
+    rig.run(600, 64);
+    let read = |log: &mut Consumer<_>| std::iter::from_fn(|| log.pop().ok()).collect::<Vec<_>>();
+    let a = read(&mut logs[0]);
+    let b = read(&mut logs[1]);
+    let c = read(&mut logs[2]);
+    assert_eq!(
+        a,
+        [
+            (112, 60, HIT),
+            (112, 0, PEDAL),
+            (712, 60, NoteKind::Off),
+            (712, 0, PEDAL_UP)
+        ]
+    );
+    assert_eq!(c, [(112, 61, HIT), (712, 61, NoteKind::Off)]);
+    assert_eq!(b, [a[0], a[1], c[0], a[2], c[1], a[3]]);
+}
+
+#[test]
+fn replacing_one_instrument_and_stopping_do_not_replay_pending_keys() {
+    let (mut rig, mut logs) = layers(&[1, 2]);
+    rig.play_live(HIT, 60);
+    rig.play_live(PEDAL, 0);
+    rig.run(256, 64);
+    rig.play_live(HIT, 61);
+    rig.send(Message::Instrument(
+        1,
+        rig.live.next(),
+        Some(rig.recorder()),
+    ));
+    rig.run(256, 64);
+    rig.play_live(HIT, 62);
+    rig.send(Message::Stop(rig.live.next()));
+    rig.run(256, 64);
+    assert!(rig.take_events().is_empty());
+    let second: Vec<_> = std::iter::from_fn(|| logs[1].pop().ok())
+        .map(|(_, k, kind)| (k, kind))
+        .collect();
+    assert_eq!(
+        second,
+        [
+            (60, HIT),
+            (0, PEDAL),
+            (61, HIT),
+            (60, NoteKind::Off),
+            (61, NoteKind::Off),
+            (0, PEDAL_UP)
+        ]
+    );
+}
+
 #[test]
 fn live_notes_sound_while_stopped_after_a_steady_delay() {
     let mut rig = Rig::with_notes(&[]);
-    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.listen(&[TRACK]);
     let mut played = Vec::new();
     for n in 0..20u64 {
         // At any moment, between two callbacks of 10 ms.
@@ -1194,7 +1369,7 @@ fn live_notes_sound_while_stopped_after_a_steady_delay() {
 #[test]
 fn live_events_of_the_same_moment_keep_their_order() {
     let mut rig = Rig::with_notes(&[]);
-    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.listen(&[TRACK]);
     rig.run(512, 256);
     // A drum pad presses and releases at once, and the pedal goes down just in time
     // to hold the second key.
@@ -1229,7 +1404,7 @@ fn render_at(rig: &mut Rig, now: u64, late: u64, frames: usize) {
 #[test]
 fn keys_that_were_pressed_while_there_was_no_audio_stay_silent() {
     let mut rig = Rig::with_notes(&[]);
-    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.listen(&[TRACK]);
     rig.live.push(0, HIT, 50);
     for now in [0, 10, 20] {
         render_at(&mut rig, now, 0, 480);
@@ -1267,13 +1442,13 @@ fn another_output_with_less_latency_shortens_the_live_delay_at_once() {
 #[test]
 fn stop_releases_live_keys_also_when_nothing_is_playing() {
     let mut rig = Rig::with_notes(&[]);
-    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.listen(&[TRACK]);
     rig.run(512, 256);
     rig.play_live(HIT, 60);
     rig.play_live(PEDAL, 0);
     rig.run(1_024, 256);
     rig.take_events();
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(256, 256);
     let heard: Vec<_> = (rig.take_events().iter()).map(|e| (e.1, e.2)).collect();
     assert_eq!(heard, [(60, NoteKind::Off), (0, PEDAL_UP)]);
@@ -1283,7 +1458,7 @@ fn stop_releases_live_keys_also_when_nothing_is_playing() {
 fn a_live_key_and_a_key_of_the_plan_share_a_note() {
     // Both hold key 60, and the live player holds it longer.
     let mut rig = Rig::with_notes(&[(10 * T, 100 * T, 60)]);
-    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.listen(&[TRACK]);
     rig.send(Message::Play);
     rig.play_live(HIT, 60);
     rig.run(2_400 + 1_200, 100);
@@ -1300,14 +1475,14 @@ fn a_live_key_and_a_key_of_the_plan_share_a_note() {
 }
 
 #[test]
-fn live_keys_outlast_the_cycle_but_not_a_stop_or_another_track() {
+fn live_keys_outlast_the_cycle_and_selection_but_not_a_stop() {
     let other = PlanTrack {
         key: 2,
         ..instrument(&[])
     };
     let mut rig = Rig::new(plan(125.0, vec![instrument(&[(0, BEAT, 50)]), other]));
     rig.insert(0, Some(rig.recorder()));
-    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.listen(&[TRACK]);
     rig.send(Message::Loop(Some((0, BEAT / 2))));
     rig.send(Message::Play);
     rig.run(100, 100);
@@ -1322,18 +1497,19 @@ fn live_keys_outlast_the_cycle_but_not_a_stop_or_another_track() {
     // Two laps have passed, and the pedal and the key are still down.
     assert_eq!(of_live(&rig), [(60, HIT), (0, PEDAL)]);
 
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(100, 100);
     assert_eq!(of_live(&rig), [(60, NoteKind::Off), (0, PEDAL_UP)]);
 
     rig.play_live(HIT, 61);
     rig.run(1_000, 100);
-    rig.send(Message::LiveTrack(Some(2)));
+    rig.listen(&[2]);
     rig.run(100, 100);
-    assert_eq!(of_live(&rig), [(61, HIT), (61, NoteKind::Off)]);
+    assert_eq!(of_live(&rig), [(61, HIT)]);
     rig.play_live(HIT, 62);
+    rig.play_live(NoteKind::Off, 61);
     rig.run(1_000, 100);
-    assert_eq!(of_live(&rig), []);
+    assert_eq!(of_live(&rig), [(61, NoteKind::Off)]);
 }
 
 #[test]
@@ -1350,7 +1526,7 @@ fn a_jump_leaves_a_controller_to_the_player_who_holds_it() {
     .into();
     let mut rig = Rig::new(plan(125.0, vec![track]));
     rig.insert(0, Some(rig.recorder()));
-    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.listen(&[TRACK]);
     rig.send(Message::Play);
     rig.run(200, 100);
     rig.play_live(wheel(1.0), 0);
@@ -1360,7 +1536,7 @@ fn a_jump_leaves_a_controller_to_the_player_who_holds_it() {
     let kinds: Vec<_> = rig.take_events().iter().map(|e| e.2).collect();
     assert_eq!(kinds, [wheel(0.5), wheel(1.0)]);
     // After a stop, the song has it again.
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.send(Message::Play);
     rig.run(200, 100);
     let kinds: Vec<_> = rig.take_events().iter().map(|e| e.2).collect();
@@ -1398,8 +1574,8 @@ fn processors_are_reset_when_playback_stops_jumps_or_loops() {
     assert_eq!(count(&mut rig, Message::Seek(BEAT), 100), 2);
     let lap = Some((BEAT, 2 * BEAT));
     assert_eq!(count(&mut rig, Message::Loop(lap), FRAMES_PER_BEAT), 2);
-    assert_eq!(count(&mut rig, Message::Stop, 100), 2);
-    assert_eq!(count(&mut rig, Message::Stop, 100), 0);
+    assert_eq!(count(&mut rig, Message::Stop(0), 100), 2);
+    assert_eq!(count(&mut rig, Message::Stop(0), 100), 0);
     // It will not be told what happens from now on.
     assert_eq!(count(&mut rig, Message::Bypass(TRACK, 0, true), 1_000), 1);
 }
@@ -1504,7 +1680,7 @@ fn the_metronome_is_silent_when_off_or_stopped() {
     rig.send(Message::Metronome(false));
     assert_eq!(clicks(&rig.run(2 * FRAMES_PER_BEAT, 512)), []);
     rig.send(Message::Metronome(true));
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     assert_eq!(clicks(&rig.run(2 * FRAMES_PER_BEAT, 512)), []);
 }
 
@@ -1544,7 +1720,7 @@ fn stopping_the_count_in_waits_at_the_place_to_record() {
     let mut rig = Rig::with_notes(&[(2 * BEAT, 3 * BEAT, 60)]);
     rig.send(Message::Record(2 * BEAT, 1));
     rig.run(1_000, 100);
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(100, 100);
     assert_eq!(rig.renderer.position(), (2 * BEAT) as f64);
     assert_eq!(rig.take_log(), []);
@@ -1609,7 +1785,7 @@ fn a_plugin_sees_stop_on_the_first_block() {
     rig.insert(1, Some(Box::new(TransportRecorder(Arc::clone(&seen)))));
     rig.send(Message::Play);
     rig.run(512, 512);
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(64, 64);
     let blocks = seen.lock().unwrap();
     assert!(blocks[0].playing && !blocks[1].playing);
@@ -1743,7 +1919,7 @@ fn busy_song(clips: usize, synths: usize) -> Rig {
 #[test]
 fn the_audio_thread_never_allocates() {
     let mut rig = busy_song(16, 16);
-    rig.send(Message::LiveTrack(Some(1)));
+    rig.listen(&[1]);
     rig.send(Message::Loop(Some((0, BEAT))));
     rig.send(Message::Metronome(true));
     let mut out = vec![0.0; 480 * 2];
@@ -1764,7 +1940,7 @@ fn the_audio_thread_never_allocates() {
         match n % 20 {
             0 => rig.send(Message::Play),
             2 => rig.send(Message::Bypass(3, 1, n % 40 == 2)),
-            4 => rig.send(Message::LiveTrack(Some(1 + n as TrackKey % 3))),
+            4 => rig.listen(&[1 + n as TrackKey % 3]),
             6 => plans
                 .pop()
                 .into_iter()
@@ -1776,7 +1952,7 @@ fn the_audio_thread_never_allocates() {
                 .for_each(|t| rig.send(Message::AddTrack(t))),
             12 => rig.send(Message::RemoveTrack(500 + n as TrackKey / 40)),
             14 => rig.send(Message::Record(BEAT, 1)),
-            16 => rig.send(Message::Stop),
+            16 => rig.send(Message::Stop(0)),
             _ => {}
         }
         rig.play_live(if n % 2 == 0 { HIT } else { NoteKind::Off }, 60);
@@ -2273,7 +2449,7 @@ fn midi_fx_steps_follow_tempo_and_signature_and_chase_across_loop() {
     rig.send(Message::Loop(Some((start, start + BEAT / 2))));
     rig.send(Message::Play);
     rig.run(2 * 11520 + 512, 311);
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(300, 100);
     let log = rig.take_log();
     for lap in [0, 11520, 23040] {
@@ -2288,7 +2464,7 @@ fn midi_fx_do_not_allocate_during_changes_loops_or_stopped_input() {
     let plan = midi_fx_plan();
     let mut rig = Rig::new(plan.clone());
     rig.insert(0, Some(Box::new(TestSynth::new(RATE))));
-    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.listen(&[TRACK]);
     let before = crate::realtime::violations_on_this_thread();
     let mut audio = [0.; 1024];
     let mut heard = false;
@@ -2303,7 +2479,7 @@ fn midi_fx_do_not_allocate_during_changes_loops_or_stopped_input() {
             90 => rig.send(Message::Plan(Compiled::new(notes_plan(&[]), RATE))),
             95 => rig.send(Message::Plan(Compiled::new(plan.clone(), RATE))),
             100 => rig.play_live(NoteKind::Off, 74),
-            110 => rig.send(Message::Stop),
+            110 => rig.send(Message::Stop(0)),
             _ => {}
         }
         {
@@ -2340,7 +2516,7 @@ fn wheel_is_chased_after_each_processor_reset() {
     rig.send(Message::Seek(20 * T));
     rig.run(64, 64);
     assert_eq!(rig.take_events(), [(64, 0, wheel)]);
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(64, 64);
     rig.send(Message::Play);
     rig.run(64, 64);
@@ -2393,7 +2569,7 @@ fn fx_plan(
 fn fx_rig(plan: Plan) -> Rig {
     let mut rig = Rig::new(plan);
     rig.insert(0, Some(rig.recorder()));
-    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.listen(&[TRACK]);
     rig
 }
 
@@ -2493,7 +2669,7 @@ fn midi_fx_repeater_strikes_once_per_key_and_tick() {
 }
 
 #[test]
-fn midi_fx_selecting_another_track_releases_only_the_keyboard() {
+fn midi_fx_the_old_track_still_gets_the_release() {
     let mut rig = fx_rig(fx_plan(
         moss_model::MidiEffect::Chord,
         &[],
@@ -2503,12 +2679,17 @@ fn midi_fx_selecting_another_track_releases_only_the_keyboard() {
     rig.play_live(HIT, 72);
     rig.run(1500, 100);
     assert_eq!(rig.take_log().len(), 6);
-    rig.send(Message::LiveTrack(None));
+    rig.listen(&[]);
     rig.run(100, 100);
-    assert_eq!(
-        rig.take_log(),
-        [(1500, 72, OFF), (1500, 76, OFF), (1500, 79, OFF)]
-    );
+    assert!(rig.take_log().is_empty());
+    rig.play_live(NoteKind::Off, 72);
+    rig.run(500, 100);
+    let released: Vec<_> = rig
+        .take_log()
+        .into_iter()
+        .map(|(_, k, on)| (k, on))
+        .collect();
+    assert_eq!(released, [(72, OFF), (76, OFF), (79, OFF)]);
 }
 
 #[test]
@@ -2556,7 +2737,12 @@ fn midi_fx_latch_and_pedal_survive_a_cycle_seek_and_knob_move() {
                 .collect();
             assert_eq!(strikes, [72, 60, 72, 60], "pass {i} latch {latch}");
         }
-        rig.send(Message::LiveTrack(None));
+        rig.listen(&[]);
+        rig.run(FRAMES_PER_BEAT, 256);
+        assert_eq!(rig.take_log().is_empty(), latch);
+        rig.play_live(PEDAL_UP, 0);
+        rig.run(FRAMES_PER_BEAT, 256);
+        rig.take_log();
         rig.run(FRAMES_PER_BEAT, 256);
         assert_eq!(rig.take_log(), []);
     }

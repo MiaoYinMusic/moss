@@ -366,6 +366,8 @@ impl Shell {
         let root = root.when(w.can_take_over(), |root| {
             root.on_action(in_shell::<TakeOver>(cx, Self::take_over))
         });
+        let selected = w.session().selected_tracks();
+        let audio_ids = w.session().audio_tracks(&selected);
         let root = root.when(audio::flex_track(w).is_some(), |root| {
             root.on_action(in_shell::<ToggleFlex>(cx, Self::toggle_flex))
         });
@@ -384,7 +386,7 @@ impl Shell {
         let root = root
             .on_action(in_timeline::<ToggleAutomationLanes>(cx, |t, cx| {
                 if let Some(track) = t.document.read(cx).selection().track {
-                    t.toggle_automation_lanes(track, cx);
+                    t.toggle_selected_lanes(track, cx);
                 }
             }))
             .on_action(in_timeline::<PointAtBorders>(cx, |t, cx| {
@@ -394,12 +396,25 @@ impl Shell {
                 t.points_at_borders(true, cx);
             }))
             .on_action(in_timeline::<DeleteVisibleAutomation>(cx, |t, cx| {
-                t.delete_automation(Extent::Visible, cx);
+                if t.document.read(cx).session().selected_tracks().len() > 1 {
+                    t.clear_selected_automation(true, cx);
+                } else {
+                    t.delete_automation(Extent::Visible, cx);
+                }
             }))
             .on_action(in_timeline::<DeleteTrackAutomation>(cx, |t, cx| {
-                t.delete_automation(Extent::Track, cx);
+                if t.document.read(cx).session().selected_tracks().len() > 1 {
+                    t.clear_selected_automation(false, cx);
+                } else {
+                    t.delete_automation(Extent::Track, cx);
+                }
             }));
-        if track.kind == TrackKind::Output {
+        let root = root
+            .on_action(in_timeline::<ExtendUp>(cx, |t, cx| t.extend_tracks(-1, cx)))
+            .on_action(in_timeline::<ExtendDown>(cx, |t, cx| {
+                t.extend_tracks(1, cx)
+            }));
+        if track.kind == TrackKind::Output && selected.len() == 1 {
             return root.on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)));
         }
         root.on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
@@ -417,12 +432,15 @@ impl Shell {
         .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
         .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
         .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
-        .when(track.kind == TrackKind::Audio, |root| {
+        .when(!audio_ids.is_empty(), |root| {
             root.on_action(in_timeline::<MonitorTrack>(cx, |t, cx| t.monitor_track(cx)))
         })
-        .when(track.kind.has_clips(), |root| {
-            root.on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx)))
-        })
+        .when(
+            selected
+                .iter()
+                .any(|&id| w.project().track(id).is_some_and(|t| t.kind.has_clips())),
+            |root| root.on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx))),
+        )
     }
 }
 

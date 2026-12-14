@@ -213,9 +213,8 @@ impl Hands {
             .automation_end(ride.of, at.tick as Ticks, false)
             .or_else(|| {
                 core.note_rides
-                    .as_ref()
-                    .filter(|r| r.track == ride.track)
-                    .map(|_| MAX_TIME)
+                    .contains_key(&ride.track)
+                    .then_some(MAX_TIME)
             });
         if let Some(value) = ride.value {
             // Rounding a release up must not start a ride in the next region.
@@ -248,8 +247,7 @@ impl Hands {
             if let Some(curve) = project.heard_curve(ride.of) {
                 self.returns.push((id, curve.at(core.engine.playhead())));
             }
-        } else if let Some(take) = &mut core.note_rides
-            && take.track == ride.track
+        } else if let Some(take) = core.note_rides.get_mut(&ride.track)
             && !ride.passes.is_empty()
         {
             take.finished.push(ride);

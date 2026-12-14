@@ -376,6 +376,9 @@ impl Track {
         processor: Option<Box<dyn AudioProcessor>>,
     ) -> Option<Box<dyn AudioProcessor>> {
         if slot == 0 {
+            if let Some(old) = &mut self.slots[0].processor {
+                old.silence();
+            }
             self.performance.forget();
         }
         let Some(place) = self.slots.get_mut(slot) else {
@@ -538,6 +541,7 @@ impl Track {
 
     /// The track is no longer in the plan. It fades out, and then it can go.
     pub fn leave(&mut self) {
+        self.performance.release_live();
         self.is_leaving = true;
         self.routes.leave();
     }

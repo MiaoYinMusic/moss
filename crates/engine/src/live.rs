@@ -5,13 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering::*};
 
 use crate::clock::nanos_from_host;
 use crate::performance::MAX_LIVE;
+use crate::plan::TrackKey;
 use crate::playhead::{Heard, Playhead};
 use crate::processor::{NoteEvent, NoteKind};
 
 /// Events that can wait for the next callback. A power of two.
 const CAPACITY: usize = 1024;
 
-/// Plays the live track. Make as many as needed with [`Clone`], for example one
+/// Plays the live tracks. Make as many as needed with [`Clone`], for example one
 /// for CoreMIDI's thread and one for a keyboard on the screen.
 ///
 /// Nothing here locks, allocates or waits.
@@ -26,8 +27,8 @@ impl LiveInput {
         Self { queue, playhead }
     }
 
-    /// Plays an event on the track that was chosen with
-    /// [`Engine::set_live_track`](crate::Engine::set_live_track), also while
+    /// Plays an event on the tracks chosen with
+    /// [`Engine::set_live_tracks`](crate::Engine::set_live_tracks), also while
     /// playback is stopped.
     ///
     /// `host_time` is when it happened, as CoreMIDI says it and
@@ -52,12 +53,58 @@ impl LiveInput {
     }
 }
 
+/// Route changes can overtake a key waiting for its sample. Keep the old
+/// destinations until all such keys have played. Only the main thread builds
+/// and drops these lists. Several changes between two events cost one entry.
+#[derive(Clone, Default)]
+pub(crate) struct Destinations(Vec<(u64, Arc<[TrackKey]>)>);
+
+impl Destinations {
+    pub fn change(&mut self, queue: &LiveQueue, tracks: &[TrackKey]) {
+        let first = queue.next();
+        let oldest = queue.oldest.load(Acquire);
+        let expired = self
+            .0
+            .partition_point(|(at, _)| *at <= oldest)
+            .saturating_sub(1);
+        self.0.drain(..expired);
+        if self.0.last().is_some_and(|(at, _)| *at == first) {
+            self.0.pop();
+        }
+        let mut tracks = tracks.to_vec();
+        tracks.sort_unstable();
+        tracks.dedup();
+        self.0.push((first, tracks.into()));
+    }
+
+    pub fn current(&self, key: TrackKey) -> bool {
+        self.0
+            .last()
+            .is_some_and(|(_, tracks)| tracks.binary_search(&key).is_ok())
+    }
+
+    pub fn since(&self) -> u64 {
+        self.0.last().map_or(0, |(at, _)| *at)
+    }
+
+    pub fn received(&self, key: TrackKey, number: u64) -> bool {
+        let end = self.0.partition_point(|(at, _)| *at <= number);
+        self.0[..end]
+            .last()
+            .is_some_and(|(_, tracks)| tracks.binary_search(&key).is_ok())
+    }
+}
+
 /// A bounded queue for many writers and one reader, after Dmitry Vyukov. Each slot
 /// has a number that says whose turn it is.
 pub(crate) struct LiveQueue {
     slots: [Slot; CAPACITY],
     tail: AtomicU64,
     head: AtomicU64,
+    /// Includes events already waiting in the reader for their sample.
+    oldest: AtomicU64,
+    /// If a release was lost, silence everything preceding that release.
+    overflow: AtomicU64,
 }
 
 #[derive(Default)]
@@ -77,11 +124,17 @@ impl Default for LiveQueue {
             }),
             tail: AtomicU64::new(0),
             head: AtomicU64::new(0),
+            oldest: AtomicU64::new(0),
+            overflow: AtomicU64::new(0),
         }
     }
 }
 
 impl LiveQueue {
+    pub fn next(&self) -> u64 {
+        self.tail.load(Acquire)
+    }
+
     pub fn push(&self, nanos: u64, kind: NoteKind, key: u8) -> bool {
         if let NoteKind::Parameter { .. } = kind {
             return false;
@@ -91,6 +144,9 @@ impl LiveQueue {
             let slot = &self.slots[n as usize % CAPACITY];
             let turn = slot.turn.load(Acquire);
             if turn < n {
+                if !matches!(kind, NoteKind::On { .. }) {
+                    self.overflow.fetch_max(n, Release);
+                }
                 return false;
             }
             if turn == n {
@@ -194,6 +250,7 @@ impl SteadyDelay {
 
 #[derive(Clone, Copy)]
 struct Pending {
+    number: u64,
     nanos: u64,
     kind: NoteKind,
     key: u8,
@@ -206,6 +263,8 @@ pub(crate) struct LiveReader {
     /// In the order of arrival. The capacity never changes.
     pending: Vec<Pending>,
     block: [NoteEvent; MAX_LIVE],
+    numbers: [u64; MAX_LIVE],
+    next: u64,
 }
 
 impl LiveReader {
@@ -214,6 +273,8 @@ impl LiveReader {
             queue,
             delay: SteadyDelay::default(),
             pending: Vec::with_capacity(CAPACITY),
+            numbers: [0; MAX_LIVE],
+            next: 0,
             block: [NoteEvent {
                 offset: 0,
                 key: 0,
@@ -222,20 +283,36 @@ impl LiveReader {
         }
     }
 
+    pub fn next(&self) -> u64 {
+        self.queue.next()
+    }
+
+    pub fn overflow(&self) -> u64 {
+        self.queue.overflow.load(Acquire)
+    }
+
     /// At the start of a callback at `now`, whose first frame is heard at
     /// `heard_at` and which lasts `length`. All in nanoseconds.
-    pub fn receive(&mut self, now: u64, heard_at: u64, length: u64) {
+    pub fn receive(&mut self, now: u64, heard_at: u64, length: u64, until: u64) {
         let until_heard = heard_at.saturating_sub(now);
         self.delay.update(now, until_heard + length);
-        while self.pending.len() < CAPACITY
+        while self.next < until
+            && self.pending.len() < CAPACITY
             && let Some((nanos, kind, key)) = self.queue.pop()
         {
+            let number = self.next;
+            self.next += 1;
             if matches!(kind, NoteKind::On { .. }) && now.saturating_sub(nanos) > FORGOTTEN {
                 continue;
             }
             // Nothing can have happened in the future.
             let nanos = nanos.min(now);
-            self.pending.push(Pending { nanos, kind, key });
+            self.pending.push(Pending {
+                number,
+                nanos,
+                kind,
+                key,
+            });
         }
     }
 
@@ -252,7 +329,7 @@ impl LiveReader {
         sample_rate: f64,
         from: usize,
         frames: usize,
-    ) -> &[NoteEvent] {
+    ) -> (&[NoteEvent], &[u64]) {
         let mut count = 0;
         let (block, delay) = (&mut self.block, self.delay.nanos);
         self.pending.retain(|event| {
@@ -261,6 +338,7 @@ impl LiveReader {
             if frame >= frames as f64 || count == MAX_LIVE {
                 return true;
             }
+            self.numbers[count] = event.number;
             block[count] = NoteEvent {
                 // Negative numbers become zero: better late than never.
                 offset: frame as u32,
@@ -270,7 +348,11 @@ impl LiveReader {
             count += 1;
             false
         });
-        &self.block[..count]
+        if count > 0 {
+            let oldest = self.pending.first().map_or(self.next, |p| p.number);
+            self.queue.oldest.store(oldest, Release);
+        }
+        (&self.block[..count], &self.numbers[..count])
     }
 
     pub fn delay_nanos(&self) -> u64 {
@@ -357,8 +439,8 @@ mod tests {
             let key_at = now - 3 * MS;
             played.push(key_at);
             queue.push(key_at, ON, 60);
-            reader.receive(now, start + 15 * MS, 10 * MS);
-            for event in reader.take(start + 15 * MS, 1_000.0, 0, 10) {
+            reader.receive(now, start + 15 * MS, 10 * MS, queue.next());
+            for event in reader.take(start + 15 * MS, 1_000.0, 0, 10).0 {
                 heard.push(start + 15 * MS + u64::from(event.offset) * MS);
             }
         }
