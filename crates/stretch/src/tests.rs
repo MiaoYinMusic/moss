@@ -25,6 +25,24 @@ fn check(x: &[f32], speed: f64) -> Arc<[f32]> {
 }
 
 #[test]
+fn transpose_keeps_the_file_clock_and_can_be_cancelled() {
+    let input: Vec<_> = (0..RATE + 1)
+        .flat_map(|i| [sine(i, 330.), sine(i, 440.)])
+        .collect();
+    assert!(transpose(&input, 0., |_| true).unwrap().as_ref() == input);
+    for semitones in [-25., 3.25, 25.] {
+        let output = transpose(&input, semitones, |_| true).unwrap();
+        assert_eq!(output.len(), input.len());
+        assert!(output.iter().all(|s| s.is_finite()));
+        assert!(power(&output) > 0.01);
+        assert!(transpose(&input, semitones, |p| p < 0.25).is_none());
+    }
+    for bad in [f32::NAN, -25.1, 25.1] {
+        assert!(transpose(&input, bad, |_| true).is_none());
+    }
+}
+
+#[test]
 fn two_pitches_stay_put() {
     let x: Vec<_> = (0..2 * RATE + 1)
         .flat_map(|i| [sine(i, 440.), sine(i, 660.)])

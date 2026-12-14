@@ -37,12 +37,12 @@ impl Editor {
             // Switched off, it is written as a negative number.
             let before = || Some(-now.flex.or(now.flex_before)?.number());
             let number = mode.map(FlexMode::number).or_else(before);
-            if now.flex.is_some() != mode.is_some() {
+            if FlexMode::allows_reverse(now.flex) != FlexMode::allows_reverse(mode) {
                 let anchors: Vec<_> = editor
                     .project
                     .clips_on(track)
                     .filter(|c| c.reverse && c.chosen.is_none())
-                    .map(|c| (c.id, c.placement_for(mode.is_none())))
+                    .map(|c| (c.id, c.placement_for(FlexMode::allows_reverse(mode))))
                     .collect();
                 for (id, placement) in anchors {
                     editor.put(id, Field::PLACEMENT, placement);
@@ -318,35 +318,13 @@ impl Editor {
         if points == flexing.map.points() {
             return Ok(());
         }
-        // From now on the region is different from its copies and from its other
-        // halves, so it needs a recording of its own. The file stays the same.
-        // A collaborator can bring a deleted region or its track back with Undo.
-        // The regions of a take folder all play its take, so they change together.
-        let take = match clip.chosen.map(|chosen| chosen.choice) {
-            Some(Choice::Take(take)) => Some(take.0),
-            _ => None,
-        };
-        let shares_takes = |record: &Record| {
-            let plays = record.object(Field::TAKE);
-            let folder = plays.and_then(|plays| folder_of(plays, &self.document));
-            folder.is_some() && folder == clip.chosen.map(|chosen| chosen.folder)
-        };
-        let is_shared = self.document.objects().any(|(id, record)| {
-            record.object(Field::SOURCE) == Some(clip.source.0)
-                && id != clip.id.0
-                && Some(id) != take
-                && !shares_takes(record)
-        });
-        if is_shared {
-            let source = self.copy_of_recording(clip.source)?;
-            for owner in take.into_iter().chain([clip.id.0]) {
-                self.put(owner, Field::SOURCE, Value::Object(source.0));
-            }
+        let source = self.unique_recording(clip)?;
+        if source == clip.source {
+            self.change_markers(source, points);
+        } else {
             for point in points {
                 self.put_marker(source, point);
             }
-        } else {
-            self.change_markers(clip.source, points);
         }
         // Who puts hits on the grid wants them to stay there.
         let is_first = flexing.map.is_empty() && !points.is_empty();
@@ -393,12 +371,13 @@ impl Editor {
         self.put(id, Field::BIRTH, birth);
     }
 
-    fn copy_of_recording(&mut self, source: SourceId) -> Result<SourceId, EditError> {
+    pub(super) fn copy_of_recording(&mut self, source: SourceId) -> Result<SourceId, EditError> {
         let birth = self.birth(source.0).cloned();
         let birth = birth.ok_or(EditError::NoSuchSource(source))?;
         let copy = SourceId(self.new_id());
         self.put(copy, Field::BIRTH, birth);
         self.copy_values(source.0, copy.0, &[Field::BIRTH]);
+        self.copy_pitches(source, copy);
         Ok(copy)
     }
 
@@ -533,5 +512,38 @@ impl Flexing {
         points.sort_unstable();
         points.dedup_by(|next, before| !next.follows(before));
         points
+    }
+}
+
+impl Editor {
+    pub(super) fn unique_recording(&mut self, clip: &Clip) -> Result<SourceId, EditError> {
+        // From now on the region is different from its copies and from its other
+        // halves, so it needs a recording of its own. The file stays the same.
+        // A collaborator can bring a deleted region or its track back with Undo.
+        // The regions of a take folder all play its take, so they change together.
+        let take = match clip.chosen.map(|chosen| chosen.choice) {
+            Some(Choice::Take(take)) => Some(take.0),
+            _ => None,
+        };
+        let shares_takes = |record: &Record| {
+            let plays = record.object(Field::TAKE);
+            let folder = plays.and_then(|plays| folder_of(plays, &self.document));
+            folder.is_some() && folder == clip.chosen.map(|chosen| chosen.folder)
+        };
+        let is_shared = self.document.objects().any(|(id, record)| {
+            record.object(Field::SOURCE) == Some(clip.source.0)
+                && id != clip.id.0
+                && Some(id) != take
+                && !shares_takes(record)
+        });
+        if is_shared {
+            let source = self.copy_of_recording(clip.source)?;
+            for owner in take.into_iter().chain([clip.id.0]) {
+                self.put(owner, Field::SOURCE, Value::Object(source.0));
+            }
+            Ok(source)
+        } else {
+            Ok(clip.source)
+        }
     }
 }

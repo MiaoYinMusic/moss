@@ -2,6 +2,9 @@
 //! move each hit. It owns the view and what is being dragged. The bridge applies
 //! the edits and supplies fresh content with `set_content`.
 
+mod pitch;
+pub use paint::mode_name;
+pub use pitch::PitchAction;
 #[path = "audio_editor_paint.rs"]
 mod paint;
 #[cfg(test)]
@@ -44,6 +47,7 @@ pub struct AudioRegion {
     pub flex: FlexMap,
     pub edges: (FlexPoint, FlexPoint),
     pub analysis: Option<Arc<Analysis>>,
+    pub pitches: Option<Arc<moss_session::Pitches>>,
     pub peaks: Option<Arc<Peaks>>,
     /// The file itself in interleaved stereo, for a close look.
     pub frames: Option<Arc<[f32]>>,
@@ -83,6 +87,11 @@ pub enum AudioEvent {
     /// Moves the hits of the selected regions.
     Quantize(Ticks),
     SelectAll,
+    Pitch {
+        clip: ClipId,
+        notes: Vec<moss_model::PitchNote>,
+        action: PitchAction,
+    },
     SetMode(FlexMode),
     GoTo(Ticks),
     Close,
@@ -236,11 +245,14 @@ struct Areas {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
+    Root,
+    Scale,
     Mode,
     Snap,
 }
 
 pub struct AudioEditor {
+    pitch: pitch::PitchState,
     focus: FocusHandle,
     content: Option<AudioContent>,
     selected: Vec<ClipId>,
@@ -265,6 +277,7 @@ pub struct AudioEditor {
 impl AudioEditor {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            pitch: Default::default(),
             focus: cx.focus_handle(),
             content: None,
             selected: Vec::new(),
@@ -296,7 +309,13 @@ impl AudioEditor {
         let track = |content: &Option<AudioContent>| content.as_ref().map(|c| c.track);
         let is_other = track(&self.content) != track(&content);
         let was_selected = std::mem::replace(&mut self.selected, selected);
+        let mode_changed = self.pitch_mode()
+            != content
+                .as_ref()
+                .is_some_and(|c| c.mode == Some(FlexMode::Pitch));
         self.content = content;
+        self.refresh_pitch(is_other || mode_changed);
+        self.fit_pending |= mode_changed;
         if is_other {
             self.fit_pending = true;
         } else if was_selected != self.selected && !self.fit_pending {
@@ -423,6 +442,12 @@ impl AudioEditor {
     }
 
     fn prepare(&mut self, bounds: Rect) {
+        let mut bounds = bounds;
+        if self.pitch_mode() {
+            let width = px(50.).min(bounds.size.width);
+            bounds.origin.x += width;
+            bounds.size.width -= width;
+        }
         let ruler = Rect::new(bounds.origin, size(bounds.size.width, px(RULER)));
         let lane = Rect::from_corners(ruler.bottom_left(), bounds.bottom_right());
         self.areas = Areas { ruler, lane };
@@ -568,6 +593,9 @@ impl AudioEditor {
         if !ui::wants_menu(event) || self.gesture.is_some() {
             return false;
         }
+        if self.pitch_mode() && self.pitch_press(at, event.modifiers, true, window, cx) {
+            return true;
+        }
         let Some(region) = self.region_at(at) else {
             return false;
         };
@@ -595,6 +623,10 @@ impl AudioEditor {
         self.focus.focus(window, cx);
         self.cancel(cx);
         let (p, m) = (event.position, event.modifiers);
+        if self.pitch_mode() && self.waves().contains(&p) {
+            self.pitch_press(p, m, false, window, cx);
+            return;
+        }
         let drag = if self.areas.ruler.contains(&p) {
             self.seek(p, m).map(Drag::Seek)
         } else if let Some(region) = self.region_at(p) {
@@ -643,6 +675,14 @@ impl AudioEditor {
     }
 
     fn moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.pitch.drag.is_some() {
+            if event.pressed_button == Some(MouseButton::Left) {
+                self.pitch_move(event, cx)
+            } else {
+                self.release(cx)
+            }
+            return;
+        }
         if event.pressed_button != Some(MouseButton::Left) && self.gesture.is_some() {
             self.release(cx);
         }
@@ -688,12 +728,16 @@ impl AudioEditor {
     }
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.pitch.drag = None;
         self.gesture = None;
         self.menu = None;
         cx.notify();
     }
 
     fn release(&mut self, cx: &mut Context<Self>) {
+        if self.pitch.drag.is_some() {
+            return self.pitch_release(cx);
+        }
         let Some(gesture) = self.gesture.take() else {
             return;
         };
@@ -740,6 +784,11 @@ impl AudioEditor {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pitch_mode() && self.pitch_key(&event.keystroke.key, event.keystroke.modifiers, cx)
+        {
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key == "escape" && (self.gesture.is_some() || self.menu.is_some()) {
             self.cancel(cx);
             cx.stop_propagation();
@@ -787,6 +836,10 @@ impl AudioEditor {
             let factor = (f64::from(f32::from(delta.y)) * 0.01).exp();
             self.zoom_at(event.position, factor, cx);
         } else {
+            if self.pitch_mode() {
+                self.pitch.centre =
+                    (self.pitch.centre - f32::from(delta.y) / self.pitch_height()).clamp(0., 127.);
+            }
             self.viewport.pan(delta.x.into(), 0.0, self.extent());
             cx.notify();
         }

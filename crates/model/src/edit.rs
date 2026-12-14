@@ -9,6 +9,8 @@ mod clips;
 mod flex;
 mod midifx;
 mod notes;
+mod pitch;
+pub use pitch::{PITCH_VERSION, PitchEdit, PitchNote, PitchScale};
 mod routing;
 mod slots;
 mod song;

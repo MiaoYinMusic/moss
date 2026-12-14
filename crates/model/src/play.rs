@@ -82,6 +82,7 @@ pub struct AudioSpan {
     /// How its flex markers bend it, before it is played faster. `None` if they
     /// do not.
     pub flex: Option<(FlexMode, FlexMap)>,
+    pub pitch: crate::RegionPitch,
 }
 
 /// A cut through continuous audio has no effect on samples, but its
@@ -986,7 +987,19 @@ impl Project {
             clip.fade_out_ms,
             clip.fade_out_after_ms + ms(end, pass_end),
         );
+        let mut pitch = crate::RegionPitch {
+            transpose: clip.transpose,
+            fine_tune: clip.fine_tune,
+            ..Default::default()
+        };
+        if self.track(clip.track)?.flex == Some(FlexMode::Pitch) {
+            pitch.notes = self.pitch_notes(section.source, &[]).into();
+        }
+        if pitch.active() {
+            pitch.version = crate::PITCH_VERSION;
+        }
         Some(AudioSpan {
+            pitch,
             clip: clip.id,
             cross_owner: (end == clip.repeats_until
                 && clip.fade_type != crate::FadeType::Out
@@ -1058,6 +1071,7 @@ impl AudioSpan {
             && self.reversed == next.reversed
             && self.dormant_reverse == next.dormant_reverse
             && self.stretch == next.stretch
+            && self.pitch == next.pitch
             && (end == high.first_frame
                 || (high.first_frame > low.first_frame && end.abs_diff(high.first_frame) == 1))
             && self.gain_db == next.gain_db

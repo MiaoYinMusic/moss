@@ -483,3 +483,201 @@ fn flex_remembers_how_it_was_while_it_is_off() {
     e.undo(UndoScope::Edits).unwrap();
     assert_eq!(modes(&e), (Some(FlexMode::Polyphonic), None));
 }
+
+use crate::{PitchEdit, PitchNote, PitchScale};
+
+fn voices() -> (Band, ClipId, PitchNote) {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let t = e.audio_track();
+    e.set_track_flex(t, Some(FlexMode::Pitch)).unwrap();
+    let c = e.add_recording(t, two_bars(7), 0, 0, "Voice").unwrap();
+    band.sync_all();
+    (band, c, PitchNote::new(24000, 48000, 6130))
+}
+
+fn changed(e: &Editor, c: ClipId) -> Vec<PitchNote> {
+    let p = e.project();
+    p.pitch_notes(p.clip(c).unwrap().source, &[])
+}
+
+#[test]
+fn simultaneous_first_edits_and_personal_undo() {
+    for (who, copy) in [(0, false), (1, false), (0, true), (1, true)] {
+        let (mut b, original, n) = voices();
+        let c = if copy {
+            let track = b.editors[0].project().clip(original).unwrap().track;
+            let copy = b.editors[0]
+                .copy_clips(
+                    &[ClipTarget {
+                        clip: original,
+                        track,
+                        start: 3 * BAR,
+                    }],
+                    false,
+                )
+                .unwrap()[0];
+            b.sync_all();
+            copy
+        } else {
+            original
+        };
+        b.editors[0]
+            .tune_notes(
+                c,
+                &[n],
+                PitchEdit {
+                    shift: Some(70),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        b.editors[1]
+            .tune_notes(
+                c,
+                &[n],
+                PitchEdit {
+                    gain: Some(-30),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        b.sync_all();
+        let both = PitchNote {
+            shift: 70,
+            gain: -30,
+            ..n
+        };
+        assert_eq!(changed(&b.editors[0], c), [both]);
+        if copy {
+            assert!(changed(&b.editors[0], original).is_empty());
+        }
+        b.editors[who].undo(UndoScope::Edits).unwrap();
+        b.sync_all();
+        let left = changed(&b.editors[0], c)[0];
+        assert_eq!(
+            (left.shift, left.gain),
+            if who == 0 { (0, -30) } else { (70, 0) }
+        );
+        b.editors[who].redo(UndoScope::Edits).unwrap();
+        b.sync_all();
+        assert_eq!(changed(&b.editors[0], c), [both]);
+    }
+}
+
+#[test]
+fn split_against_split_and_reset_against_tune() {
+    let (mut b, c, n) = voices();
+    b.editors[0].split_pitch_note(c, n, 32000).unwrap();
+    b.editors[1].split_pitch_note(c, n, 40000).unwrap();
+    b.sync_all();
+    let parts = changed(&b.editors[0], c);
+    assert_eq!(
+        parts.iter().map(|n| (n.from, n.to)).collect::<Vec<_>>(),
+        [(24000, 32000), (32000, 40000), (40000, 48000)]
+    );
+    b.editors[0].join_pitch_notes(c, &parts).unwrap();
+    b.sync_all();
+    assert_eq!(changed(&b.editors[1], c), [n]);
+    b.editors[0].reset_pitch(c, &[n]).unwrap();
+    b.editors[1]
+        .tune_notes(
+            c,
+            &[n],
+            PitchEdit {
+                shift: Some(10),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    b.sync_all();
+    assert!(changed(&b.editors[0], c).is_empty());
+    b.editors[0].undo(UndoScope::Edits).unwrap();
+    b.sync_all();
+    assert_eq!(changed(&b.editors[1], c)[0].shift, 10);
+}
+
+#[test]
+fn pitch_edits_stay_in_their_recording_and_midi_follows_the_markers() {
+    let (mut b, c, n) = voices();
+    let e = &mut b.editors[0];
+    let scale = PitchScale {
+        root: 0,
+        intervals: PitchScale::MAJOR,
+    };
+    assert!(e.correct_pitch(c, &[n], scale, f64::NAN).is_err());
+    assert!(e.split_pitch_note(c, n, n.to).is_err());
+    assert!(
+        e.tune_notes(
+            c,
+            &[n],
+            PitchEdit {
+                gain: Some(121),
+                ..Default::default()
+            }
+        )
+        .is_err()
+    );
+    assert!(changed(e, c).is_empty());
+    e.correct_pitch(c, &[n], scale, 0.5).unwrap();
+    let note = changed(e, c)[0];
+    assert_eq!(note.shift, 35);
+    e.split_pitch_note(c, note, 36000).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(changed(e, c), [note]);
+    let source = e.project().clip(c).unwrap().source;
+    let underlying = PitchNote::new(12000, 72000, 6070);
+    let displayed = e.project().pitch_notes(source, &[underlying]);
+    assert_eq!(
+        displayed,
+        [
+            PitchNote {
+                to: n.from,
+                ..underlying
+            },
+            note,
+            PitchNote {
+                from: n.to,
+                ..underlying
+            }
+        ]
+    );
+    let track = e.project().clip(c).unwrap().track;
+    let copy = e
+        .copy_clips(
+            &[ClipTarget {
+                clip: c,
+                track,
+                start: 3 * BAR,
+            }],
+            false,
+        )
+        .unwrap()[0];
+    e.move_pitch_notes(copy, &[note], &[note], 12000, 0)
+        .unwrap();
+    assert_eq!(changed(e, copy), [note]);
+    assert!(e.points(c).is_empty());
+    e.set_region_transpose(&[copy], 2).unwrap();
+    e.set_region_fine_tune(&[copy], -40).unwrap();
+    assert!(e.notes_from_audio(copy, &[note], Some(track)).is_err());
+    let midi = e
+        .notes_from_audio(
+            copy,
+            &[PitchNote {
+                level: -150,
+                ..note
+            }],
+            None,
+        )
+        .unwrap();
+    let region = e.project().clip(midi).unwrap();
+    let notes = e.project().notes(region.source);
+    assert_eq!((notes[0].key, notes[0].velocity), (63, 97));
+    assert_eq!((notes[0].start, notes[0].length), (BEAT * 3 / 2, BEAT / 2));
+    e.undo(UndoScope::Edits).unwrap();
+    assert!(e.project().clip(midi).is_none());
+    e.set_track_flex(track, Some(FlexMode::Polyphonic)).unwrap();
+    assert!(e.project().audio_spans(track)[0].pitch.notes.is_empty());
+    assert_eq!(changed(e, c), [note]);
+    check(e);
+}

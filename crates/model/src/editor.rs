@@ -70,6 +70,11 @@ impl Draft {
         let writes = self.change.writes.iter().zip(&self.before);
         undo.writes.extend(writes.map(|(write, before)| {
             let (field, value, origin) = match (write.field, before) {
+                (Field::BIRTH, Some(entry))
+                    if matches!(write.value, Value::Birth(Birth::PitchNote { .. })) =>
+                {
+                    (Field::BIRTH, entry.value.clone(), entry.origin)
+                }
                 (Field::BIRTH, _) => (Field::DELETED, Value::Flag(true), of),
                 (field, Some(entry)) => (field, entry.value.clone(), entry.origin),
                 (field, None) => (field, Value::Unset, ChangeId::NOBODY),

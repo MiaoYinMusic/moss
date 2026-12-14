@@ -1,5 +1,7 @@
 //! One canvas for the ruler, the waveforms, the hits and the flex markers.
+use super::pitch::{band, handles};
 use super::*;
+use crate::commands;
 use crate::commands::{
     DeleteSelection, Quantize, SelectAll, ToggleFlex, ToggleSnap, ZoomIn, ZoomOut, ZoomToFit,
     ZoomVerticalIn, ZoomVerticalOut, hint,
@@ -7,12 +9,14 @@ use crate::commands::{
 use crate::editor_paint::{label, paint_lines, paint_tag, rect, vertical};
 use crate::icons::Icon;
 use crate::musical_time::Position;
+use crate::piano_roll::key_name;
 use crate::theme;
 use gpui::{
     Action, ContentMask, CursorStyle, Div, FontWeight, HitboxBehavior, Hsla, MouseUpEvent,
     PinchEvent, Render, Stateful, canvas, div, fill,
 };
 use moss_model::SAMPLE_RATE;
+use moss_model::{PitchNote, PitchScale};
 
 /// One press of a zoom key, as in the tracks area.
 const ZOOM_STEP: f64 = 1.25;
@@ -25,6 +29,7 @@ pub fn mode_name(mode: FlexMode) -> &'static str {
     match mode {
         FlexMode::Slicing => "Slicing",
         FlexMode::Polyphonic => "Polyphonic",
+        FlexMode::Pitch => "Flex Pitch",
     }
 }
 
@@ -114,12 +119,58 @@ impl Render for AudioEditor {
             .focus(|s| s.border_color(theme::focus()))
             .on_key_down(cx.listener(Self::key_down))
             // Over a region, these are about the marker and the view in here.
-            .when(self.marker.is_some() && self.gesture.is_none(), |view| {
-                view.on_action(Self::on::<DeleteSelection>(cx, Self::delete_marker))
+            .when(self.pitch_mode(), |view| {
+                view.on_action(Self::on::<DeleteSelection>(cx, |e, cx| {
+                    e.pitch_command(PitchAction::Reset, cx)
+                }))
+                .on_action(Self::on::<commands::Join>(cx, |e, cx| {
+                    e.pitch_command(PitchAction::Join, cx)
+                }))
+                .on_action(Self::on::<commands::TransposeUp>(cx, |e, cx| {
+                    e.pitch_command(PitchAction::Shift(100), cx)
+                }))
+                .on_action(Self::on::<commands::TransposeDown>(cx, |e, cx| {
+                    e.pitch_command(PitchAction::Shift(-100), cx)
+                }))
+                .on_action(Self::on::<commands::NudgeLeft>(cx, |e, cx| {
+                    e.pitch_key(
+                        "left",
+                        Modifiers {
+                            alt: true,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                }))
+                .on_action(Self::on::<commands::NudgeRight>(cx, |e, cx| {
+                    e.pitch_key(
+                        "right",
+                        Modifiers {
+                            alt: true,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                }))
             })
+            .when(
+                !self.pitch_mode() && self.marker.is_some() && self.gesture.is_none(),
+                |view| view.on_action(Self::on::<DeleteSelection>(cx, Self::delete_marker)),
+            )
             .when(self.content.is_some(), |view| {
-                view.on_action(Self::on::<SelectAll>(cx, |_, cx| {
-                    cx.emit(AudioEvent::SelectAll);
+                view.on_action(Self::on::<SelectAll>(cx, |e, cx| {
+                    if e.pitch_mode() {
+                        e.pitch_key(
+                            "a",
+                            Modifiers {
+                                platform: true,
+                                ..Default::default()
+                            },
+                            cx,
+                        );
+                    } else {
+                        cx.emit(AudioEvent::SelectAll);
+                    }
                 }))
                 .on_action(Self::on::<ToggleFlex>(cx, |_, cx| {
                     cx.emit(AudioEvent::ToggleFlex);
@@ -146,7 +197,7 @@ impl Render for AudioEditor {
             .on_action(Self::on::<ZoomVerticalOut>(cx, |e, cx| {
                 e.zoom_waves_by(1.0 / ZOOM_STEP as f32, cx);
             }))
-            .child(self.toolbar(cx))
+            .child(self.toolbar(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -171,7 +222,7 @@ impl Render for AudioEditor {
 }
 
 impl AudioEditor {
-    fn toolbar(&self, cx: &Context<Self>) -> Div {
+    fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = self.content.as_ref();
         let region = self.selected_regions().next();
         let mut selected: Vec<_> = self.selected_regions().map(|r| r.clip.id).collect();
@@ -186,7 +237,7 @@ impl AudioEditor {
             (Some(c), count) => format!("{} · {count} regions selected", c.name),
         };
         let mode = c.and_then(|c| c.mode);
-        let modes = [FlexMode::Slicing, FlexMode::Polyphonic].map(|choice| {
+        let modes = [FlexMode::Slicing, FlexMode::Polyphonic, FlexMode::Pitch].map(|choice| {
             let name = mode_name(choice);
             let row = ui::menu_row(format!("flex-{name}"), name, mode == Some(choice));
             row.on_click(cx.listener(move |editor, _, _, cx| {
@@ -250,6 +301,9 @@ impl AudioEditor {
                     .child(caption.clone())
                     .tooltip(ui::tip(caption)),
             )
+            .when(self.pitch_mode(), |bar| {
+                bar.child(self.pitch_tools(window, cx))
+            })
             .when(c.is_some(), |bar| {
                 let mode = self.menu_button(Menu::Mode, "audio-mode", mode_name, modes, cx);
                 bar.child(ui::group().child(flex).child(mode))
@@ -289,6 +343,9 @@ impl AudioEditor {
 
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
+        if self.pitch_mode() {
+            return None;
+        }
         if self.gesture.is_some() {
             return Some(CursorStyle::ResizeLeftRight);
         }
@@ -306,6 +363,9 @@ impl AudioEditor {
         let Some(c) = &self.content else { return };
         let Areas { ruler, lane } = self.areas;
         rect(window, ruler, theme::bar());
+        if self.pitch_mode() {
+            self.keyboard(bounds, window, cx);
+        }
         let grid = (&self.viewport, &self.grid);
         paint_lines(ruler, lane.bottom(), grid.0, grid.1, &c.bars, window, cx);
         let pixel = px(1.0 / window.scale_factor());
@@ -321,7 +381,15 @@ impl AudioEditor {
             self.paint_region(region, window, cx);
             painted = right;
         }
-        if is_hovered && self.gesture.is_none() && self.menu.is_none() {
+        if self.pitch_mode() {
+            if let Some(d) = &self.pitch.drag {
+                if d.handle.is_none() {
+                    rect(window, band(d.start, d.now), theme::accent().opacity(0.25));
+                } else if d.action.is_some() {
+                    paint_tag(d.label.clone(), d.now, bounds, window, cx);
+                }
+            }
+        } else if is_hovered && self.gesture.is_none() && self.menu.is_none() {
             self.paint_hint(window);
         }
         let playhead = match self.gesture.as_ref().map(|g| &g.drag) {
@@ -363,17 +431,31 @@ impl AudioEditor {
                 if self.is_selected(clip.id) {
                     color.l += 0.04;
                 }
-                rect(window, body, color.opacity(strength));
-                self.paint_tints(region, &map, pass, body, window);
-                let ink = colors.wave.opacity(strength);
-                self.paint_wave(region, &map, pass, body, ink, window);
-                if period != clip.length {
-                    self.paint_title(region, start + pass, end + pass, window, cx);
-                }
-                if is_first {
-                    self.paint_hits(region, &map, body, window);
-                    if self.flex_is_on() {
-                        markers = region.markers(&map, self.heard(region, 0, body));
+                if self.pitch_mode() {
+                    window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
+                        self.paint_wave(
+                            region,
+                            &map,
+                            pass,
+                            body,
+                            colors.wave.opacity(0.23 * strength),
+                            window,
+                        );
+                        self.paint_pitches(region, body, pass, window, cx);
+                    });
+                } else {
+                    rect(window, body, color.opacity(strength));
+                    self.paint_tints(region, &map, pass, body, window);
+                    let ink = colors.wave.opacity(strength);
+                    self.paint_wave(region, &map, pass, body, ink, window);
+                    if period != clip.length {
+                        self.paint_title(region, start + pass, end + pass, window, cx);
+                    }
+                    if is_first {
+                        self.paint_hits(region, &map, body, window);
+                        if self.flex_is_on() {
+                            markers = region.markers(&map, self.heard(region, 0, body));
+                        }
                     }
                 }
             }
@@ -583,5 +665,310 @@ impl AudioEditor {
             Drag::Marker(_) => return,
         };
         paint_tag(text, gesture.now, bounds, window, cx);
+    }
+}
+
+impl AudioEditor {
+    fn pitch_tools(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        const ROOTS: [&str; 12] = [
+            "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
+        ];
+        const SCALES: [(&str, u16); 3] = [
+            ("Chromatic", 0xfff),
+            ("Major", PitchScale::MAJOR),
+            ("Minor", PitchScale::MINOR),
+        ];
+        let scale = self.pitch.scale;
+        let roots = std::array::from_fn::<_, 12, _>(|i| {
+            let name = ROOTS[i];
+            ui::menu_row(format!("pitch-root-{i}"), name, scale.root == i as u8).on_click(
+                cx.listener(move |e, _, _, cx| {
+                    e.menu = None;
+                    e.pitch.scale.root = i as u8;
+                    cx.notify();
+                }),
+            )
+        });
+        let scales = SCALES.map(|(name, mask)| {
+            ui::menu_row(format!("pitch-{name}"), name, scale.intervals == mask).on_click(
+                cx.listener(move |e, _, _, cx| {
+                    e.menu = None;
+                    e.pitch.scale.intervals = mask;
+                    cx.notify();
+                }),
+            )
+        });
+        let strength = self.pitch.strength;
+        let view = cx.entity();
+        let slider = ui::slider(
+            "pitch-strength",
+            f32::from(strength) / 100.,
+            window,
+            cx,
+            move |v, _, cx| {
+                view.update(cx, |e, cx| {
+                    e.pitch.strength = (v * 100.).round() as u8;
+                    cx.notify();
+                });
+            },
+        );
+        let name = SCALES
+            .iter()
+            .find(|(_, mask)| *mask == scale.intervals)
+            .map_or("Chromatic", |s| s.0);
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                ui::group().child(
+                    ui::icon_button(
+                        "pitch-scissors",
+                        "Scissors",
+                        Icon::Scissors,
+                        self.pitch.scissors,
+                    )
+                    .tooltip(ui::tip("Split pitch notes (I)"))
+                    .on_click(cx.listener(|e, _, _, cx| {
+                        e.pitch.scissors = !e.pitch.scissors;
+                        cx.notify();
+                    })),
+                ),
+            )
+            .child(
+                ui::button("pitch-time", "Quantize Time")
+                    .on_click(cx.listener(|e, _, _, cx| e.quantize(cx))),
+            )
+            .child("Scale Quantize")
+            .child(
+                ui::group()
+                    .child(self.menu_button(
+                        Menu::Root,
+                        "pitch-root",
+                        ROOTS[scale.root as usize],
+                        roots,
+                        cx,
+                    ))
+                    .child(self.menu_button(Menu::Scale, "pitch-scale", name, scales, cx)),
+            )
+            .child("Pitch Correction")
+            .child(slider)
+            .child(div().w(px(36.)).text_right().child(format!("{strength}%")))
+            .child(
+                ui::button("pitch-apply", "Apply").on_click(cx.listener(move |e, _, _, cx| {
+                    e.pitch_command(PitchAction::Correct(scale, strength), cx)
+                })),
+            )
+    }
+
+    fn keyboard(&self, bounds: Rect, window: &mut Window, cx: &mut App) {
+        let lane = self.waves();
+        let h = px(self.pitch_height());
+        let left = bounds.left();
+        let width = lane.left() - left;
+        let keys = Rect::new(point(left, lane.top()), size(width, lane.size.height));
+        rect(window, keys, theme::text());
+        let black = |k: i32| matches!(k.rem_euclid(12), 1 | 3 | 6 | 8 | 10);
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: Rect::from_corners(keys.origin, lane.bottom_right()),
+            }),
+            |window| {
+                for k in 0..=127 {
+                    let y = self.pitch_y(k as f32);
+                    if y + h < lane.top() || y - h > lane.bottom() {
+                        continue;
+                    }
+                    let top = y - h / 2.;
+                    let row = Rect::new(point(lane.left(), top), size(lane.size.width, h));
+                    rect(
+                        window,
+                        row,
+                        if black(k) {
+                            theme::lcd()
+                        } else {
+                            theme::lane()
+                        },
+                    );
+                    if black(k) {
+                        rect(
+                            window,
+                            Rect::new(point(left, top + px(0.5)), size(width * 0.62, h - px(1.))),
+                            theme::window(),
+                        );
+                    } else {
+                        let edge = if black(k - 1) { y + h } else { y + h / 2. };
+                        rect(
+                            window,
+                            Rect::new(point(left, edge), size(width, px(1.))),
+                            theme::text_dim(),
+                        );
+                    }
+                    if k % 12 == 0 {
+                        label(
+                            window,
+                            cx,
+                            key_name(k as u8),
+                            left + px(4.),
+                            y,
+                            theme::window(),
+                        );
+                        rect(
+                            window,
+                            Rect::new(
+                                point(row.left(), row.bottom() - px(1.)),
+                                size(row.size.width, px(1.)),
+                            ),
+                            theme::grid_bar(),
+                        );
+                    }
+                }
+            },
+        );
+    }
+
+    fn paint_pitches(
+        &self,
+        r: &AudioRegion,
+        body: Rect,
+        pass: Ticks,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(found) = r.pitches.as_ref() else {
+            label(
+                window,
+                cx,
+                "Analysing pitch…".into(),
+                body.left() + px(12.),
+                body.center().y,
+                theme::text(),
+            );
+            return;
+        };
+        if r.notes().next().is_none() {
+            label(
+                window,
+                cx,
+                "No notes found. Try a solo voice or bass, or transpose the whole region.".into(),
+                body.left() + px(12.),
+                body.center().y,
+                theme::text(),
+            );
+            return;
+        }
+        for (index, mut n) in r.notes().enumerate() {
+            let selected =
+                self.pitch.clip == Some(r.clip.id) && self.pitch.selected.contains(&n.from);
+            let mut offset = (0, 0);
+            if selected
+                && let Some(d) = &self.pitch.drag
+                && let Some(original) = d.notes.iter().find(|old| old.from == n.from)
+            {
+                n = *original;
+                match &d.action {
+                    Some(PitchAction::Shift(delta)) => n.shift += delta,
+                    Some(PitchAction::Tune(edit)) => {
+                        n.shift = edit.shift.unwrap_or(n.shift);
+                        n.drift_in = edit.drift_in.unwrap_or(n.drift_in);
+                        n.drift_out = edit.drift_out.unwrap_or(n.drift_out);
+                        n.vibrato = edit.vibrato.unwrap_or(n.vibrato);
+                    }
+                    Some(PitchAction::Move(a, b, _)) => offset = (*a, *b),
+                    _ => {}
+                }
+            }
+            let mut b = self.bar(r, n, pass);
+            if offset != (0, 0) {
+                let x = |f: u64, d: i64| {
+                    self.x(r
+                        .clip
+                        .tick_of_frame(&r.recording, r.flex.heard_at(f as f64) + d as f64)
+                        + pass as f64)
+                };
+                let (a, z) = (x(n.from, offset.0), x(n.to, offset.1));
+                b.origin.x = a.min(z);
+                b.size.width = (a - z).abs();
+            }
+            if !b.intersects(&body) {
+                continue;
+            }
+            let hover = b.dilate(px(6.)).contains(&window.mouse_position());
+            let color = if selected {
+                theme::selected(r.colors.wave)
+            } else {
+                r.colors.wave
+            };
+            let alpha = if pass == 0 { 0.87 } else { 0.46 };
+            window.paint_quad(fill(b, color.opacity(alpha)).corner_radii(px(3.)));
+            #[cfg(feature = "drive")]
+            if pass == 0 {
+                ui::note(
+                    format!("pitch-note-{index}").into(),
+                    "".into(),
+                    b,
+                    window,
+                    cx,
+                );
+            }
+            #[cfg(not(feature = "drive"))]
+            let _ = index;
+            self.pitch_curve(r, n, pass, &found.curve, window);
+            if pass == 0 && (selected || hover) {
+                for (handle, at) in handles(b) {
+                    let dot = Rect::new(at - point(px(3.), px(3.)), size(px(6.), px(6.)));
+                    window
+                        .paint_quad(fill(dot.dilate(px(1.)), theme::window()).corner_radii(px(4.)));
+                    window.paint_quad(fill(dot, theme::text()).corner_radii(px(3.)));
+                    #[cfg(feature = "drive")]
+                    ui::note(
+                        format!("pitch-{index}-{handle:?}").into(),
+                        "".into(),
+                        dot,
+                        window,
+                        cx,
+                    );
+                    #[cfg(not(feature = "drive"))]
+                    let _ = handle;
+                }
+            }
+        }
+    }
+
+    fn pitch_curve(
+        &self,
+        r: &AudioRegion,
+        n: PitchNote,
+        pass: Ticks,
+        curve: &[f32],
+        window: &mut Window,
+    ) {
+        let mut path = gpui::PathBuilder::stroke(px(1.6));
+        let mut pen = false;
+        let hop = moss_session::PITCH_HOP as u64;
+        for i in n.from.div_ceil(hop)..n.to.div_ceil(hop) {
+            let Some(&heard) = curve.get(i as usize).filter(|x| x.is_finite()) else {
+                pen = false;
+                continue;
+            };
+            let frame = i * hop;
+            let part = (frame - n.from) as f32 / (n.to - n.from) as f32;
+            let drift = n.drift_in as f32 * (1. - 2. * part).max(0.).powi(2)
+                + n.drift_out as f32 * (2. * part - 1.).max(0.).powi(2);
+            let cents =
+                n.cents() as f32 + drift + (heard - n.heard as f32) * n.vibrato as f32 / 100.;
+            let x = self.x(r.tick_of(&r.flex, frame as i64) + pass as f64);
+            let p = point(x, self.pitch_y(cents / 100.));
+            if pen {
+                path.line_to(p);
+            } else {
+                path.move_to(p);
+            }
+            pen = true;
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, theme::window());
+        }
     }
 }

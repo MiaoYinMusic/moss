@@ -173,7 +173,12 @@ impl Step {
     /// Objects that the change created.
     fn born(&self) -> HashSet<ObjectId> {
         let writes = self.change.writes.iter();
-        let births = writes.filter(|write| write.field == Field::BIRTH);
+        // A pitch row has a shared identity. Undo its individual fields,
+        // including a replacement after a split, never the shared identity.
+        let births = writes.filter(|write| {
+            write.field == Field::BIRTH
+                && !matches!(write.value, Value::Birth(Birth::PitchNote { .. }))
+        });
         births.map(|write| write.object).collect()
     }
 }
@@ -331,6 +336,11 @@ impl Editor {
                 let values = (step.change.writes.iter().zip(&step.before))
                     .filter_map(|(write, before)| {
                         let object = write.object;
+                        if matches!(write.value, Value::Birth(Birth::PitchNote { .. })) {
+                            let now = editor.document.entry(object, Field::BIRTH)?;
+                            return (now.origin == *id && before.is_some())
+                                .then(|| Restored::new(object, Field::BIRTH, before.as_ref()));
+                        }
                         if write.field == Field::BIRTH {
                             return Some(Restored {
                                 object,
@@ -491,6 +501,9 @@ impl Editor {
         let has_new_clips = born.iter().any(|o| self.birth(*o) == Some(&Birth::Clip));
         for write in &step.change.writes {
             let object = write.object;
+            if matches!(write.value, Value::Birth(Birth::PitchNote { .. })) {
+                continue;
+            }
             let is_clip = || self.birth(object) == Some(&Birth::Clip);
             if born.contains(&object) {
                 if write.field == Field::BIRTH {
@@ -512,6 +525,9 @@ impl Editor {
                 }
                 Some(Birth::Recording(_)) => {
                     let events = self.project.events.get(&SourceId(object));
+                    for from in events.into_iter().flat_map(|events| events.pitches.keys()) {
+                        check_all(ObjectId::pitch(SourceId(object), *from))?;
+                    }
                     let markers = events.iter().flat_map(|events| &events.flex);
                     markers
                         .into_iter()
@@ -721,6 +737,7 @@ impl Editor {
                 return "the notes".to_owned();
             }
             Some(Birth::Recording(_)) => return "the recording".to_owned(),
+            Some(Birth::PitchNote { .. }) => return "the pitch note".to_owned(),
             Some(Birth::FlexMarker { .. }) => return "the flex markers".to_owned(),
             Some(Birth::TakeFolder { .. }) => return "the take folder".to_owned(),
             Some(Birth::Take { .. }) => "the take",
