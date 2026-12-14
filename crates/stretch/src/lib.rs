@@ -4,8 +4,12 @@ use std::ffi::{c_int, c_void};
 use std::sync::Arc;
 
 mod detect;
+mod pitch;
+mod tune;
 mod warp;
 pub use detect::{Transient, method_for, transients};
+pub use pitch::{HOP, Pitch, Sung, pitch};
+pub use tune::{Tune, tune};
 pub use warp::{warp, warp_at};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -265,5 +269,7 @@ fn finish(output: &mut [f32], before: f64, progress: &mut impl FnMut(f32) -> boo
     Some(())
 }
 
+#[cfg(test)]
+mod pitch_tests;
 #[cfg(test)]
 mod tests;
