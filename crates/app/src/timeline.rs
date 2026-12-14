@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::automation_lanes::{Automation, CurveDrag};
 use crate::bench::Bench;
 use crate::frame_stats::FrameClock;
-use crate::globals::{Globals, Selected, TempoDrag, Visible};
+use crate::globals::{BoxDrag, Globals, Selected, TempoDrag, Visible};
 use crate::grid::Grid;
 use crate::menus::{OpenMenu, Popup};
 use crate::region_clipboard::Clipboard;
@@ -172,10 +172,14 @@ pub enum Gesture {
     Header(HeaderDrag),
     Cycle(CycleDrag),
     Signature(SignatureDrag),
+    /// Of a marker or a section.
+    Box(BoxDrag),
     Tempo(TempoDrag),
     Swipe(Swipe),
     Curve(CurveDrag),
-    Playhead { at: Ticks },
+    Playhead {
+        at: Ticks,
+    },
 }
 
 impl Timeline {
@@ -270,6 +274,7 @@ impl Timeline {
         let is_gone = |gesture: &Gesture| match gesture {
             Gesture::Region(drag) => project.clip(drag.id).is_none(),
             Gesture::Header(drag) => project.track(drag.track).is_none(),
+            Gesture::Box(drag) => !drag.is_in(project),
             Gesture::Swipe(swipe) => !swipe.is_current(project),
             Gesture::Curve(drag) => {
                 project.track(drag.lane.track).is_none()
@@ -549,7 +554,7 @@ impl Timeline {
             self.press_header(event, window, cx);
         } else if self.areas.lanes.contains(&position) {
             self.press_lane(event, window, cx);
-        } else if position.x < self.areas.lanes.left() {
+        } else if position.x < self.areas.lanes.left() && !self.press_global_header(position, cx) {
             self.press_tools(position, cx);
         }
         cx.notify();
@@ -615,7 +620,7 @@ impl Timeline {
     // A release after undo must not write the old preview over the restored curve.
     pub(crate) fn cancel_before_history(&mut self, cx: &mut Context<Self>) {
         match self.gesture {
-            Some(Gesture::Curve(_) | Gesture::Header(_) | Gesture::Tempo(_)) => {
+            Some(Gesture::Curve(_) | Gesture::Header(_) | Gesture::Tempo(_) | Gesture::Box(_)) => {
                 if let Some(Gesture::Header(drag)) = self.gesture.take() {
                     self.cancel_header(drag, cx);
                 }
@@ -666,6 +671,7 @@ impl Timeline {
             Gesture::Header(drag) => Gesture::Header(self.move_header(drag, event.position, cx)),
             Gesture::Cycle(drag) => Gesture::Cycle(self.move_cycle(drag, event, cx)),
             Gesture::Signature(drag) => Gesture::Signature(self.move_signature(drag, event, cx)),
+            Gesture::Box(drag) => Gesture::Box(self.move_box(drag, event)),
             Gesture::Tempo(drag) => Gesture::Tempo(self.move_tempo(drag, event)),
             Gesture::Swipe(swipe) => Gesture::Swipe(self.move_swipe(swipe, event)),
             Gesture::Curve(drag) => Gesture::Curve(self.move_curve(drag, event, cx)),
@@ -699,6 +705,7 @@ impl Timeline {
             Some(Gesture::Header(drag)) => self.release_header(drag, cx),
             Some(Gesture::Cycle(drag)) => self.release_cycle(drag, cx),
             Some(Gesture::Signature(drag)) => self.release_signature(drag, cx),
+            Some(Gesture::Box(drag)) => self.release_box(drag, cx),
             Some(Gesture::Tempo(drag)) => self.release_tempo(drag, cx),
             Some(Gesture::Swipe(swipe)) => self.release_swipe(swipe, cx),
             Some(Gesture::Curve(drag)) => self.release_curve(drag, cx),

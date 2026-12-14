@@ -29,7 +29,7 @@ use crate::commands::{self, plain_command};
 use crate::control_bar::NumberDrag;
 use crate::effect_panel::PanelEvent;
 use crate::entry::{Entry, Subject};
-use crate::globals::EditTempo;
+use crate::globals::{EditTempo, RenameGlobal};
 use crate::history_panel::{HistoryEvent, HistoryPanel};
 use crate::inspector::{Quantize, RegionEvent};
 use crate::layout::{CONTROL_BAR_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side};
@@ -183,6 +183,14 @@ impl Shell {
             let EditTempo(at) = *event;
             this.open_entry(Subject::Tempo { at }, true, window, cx);
         })
+        .detach();
+        cx.subscribe_in(
+            &timeline,
+            window,
+            |_, timeline, _: &RenameGlobal, window, cx| {
+                timeline.update(cx, |t, cx| t.rename_boxes(window, cx));
+            },
+        )
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, _: &OpenEditor, window, cx| {
             this.open_lower(Lower::Editor, window, cx);

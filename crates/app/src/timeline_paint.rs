@@ -127,6 +127,7 @@ impl Element for TimelineElement {
                 Some(Gesture::Swipe(swipe)) => window.set_window_cursor_style(swipe.cursor()),
                 Some(Gesture::Curve(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Tempo(drag)) => window.set_window_cursor_style(drag.cursor()),
+                Some(Gesture::Box(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Playhead { .. }) => {}
                 None => {
                     if let Some(cursor) = timeline.cursor {
@@ -1028,7 +1029,7 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
             ),
             308.,
         )
-    } else if let Some((at, text)) = t.tempo_tag(cx) {
+    } else if let Some((at, text)) = t.tempo_tag(cx).or_else(|| t.box_tag(cx)) {
         let width = 20.0 + 6.4 * text.chars().count() as f32;
         (at, text, width)
     } else if t.gesture.is_none()

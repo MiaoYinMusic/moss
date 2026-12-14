@@ -86,6 +86,12 @@ pub enum Popup {
     Knob(Automated),
     /// Which global tracks one sees.
     GlobalTracks,
+    /// The selected sections of the song.
+    Sections,
+    /// A place in the marker track, and the selected markers.
+    Markers {
+        at: Ticks,
+    },
     /// A place in the tempo track.
     Tempo {
         at: Ticks,
@@ -130,6 +136,8 @@ impl Popup {
                 | Self::Curve { .. }
                 | Self::Knob(_)
                 | Self::GlobalTracks
+                | Self::Sections
+                | Self::Markers { .. }
                 | Self::Tempo { .. }
                 | Self::Region
                 | Self::Takes { .. }
@@ -156,6 +164,8 @@ impl Popup {
             Self::Curve { .. } => "menu-curve",
             Self::Knob(_) => "menu-knob",
             Self::GlobalTracks => "menu-global-tracks",
+            Self::Sections => "menu-sections",
+            Self::Markers { .. } => "menu-markers",
             Self::Tempo { .. } => "menu-tempo",
             Self::Region => "menu-region",
             Self::Takes { .. } => "menu-takes",
@@ -605,6 +615,8 @@ impl Shell {
             Popup::Curve { track, of, at } => self.curve_items(track, of, at, cx),
             Popup::Knob(of) => self.knob_menu(of, cx),
             Popup::GlobalTracks => self.global_items(cx),
+            Popup::Sections => self.section_items(cx),
+            Popup::Markers { at } => self.marker_items(at, cx),
             Popup::Tempo { at } => self.tempo_items(at, cx),
             Popup::Region => self.region_items(cx),
             Popup::Takes { clip, take } => self.take_items(clip, take, cx),

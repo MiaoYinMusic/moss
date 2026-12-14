@@ -88,10 +88,11 @@ impl Timeline {
         );
     }
 
-    /// Cycles over the selected clip, or over the nearest whole bars.
+    /// Cycles over what is selected, or over the nearest whole bars.
     pub fn set_locators(&mut self, rounded: bool, cx: &mut Context<Self>) {
         let bars = self.document.read(cx).project().bars();
-        let Some((mut start, mut end)) = self.selection_range(cx) else {
+        let range = self.selected_boxes_range(cx);
+        let Some((mut start, mut end)) = range.or_else(|| self.selection_range(cx)) else {
             return;
         };
 

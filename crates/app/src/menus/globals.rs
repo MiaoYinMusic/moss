@@ -5,9 +5,10 @@ use moss_model::Ticks;
 
 use super::{Item, choice, command};
 use crate::commands::{
-    ConfigureGlobalTracks, Copy, Cut, DeleteSelection, Paste, ToggleGlobalTracks,
+    ConfigureGlobalTracks, Copy, Cut, DeleteSelection, Paste, SetLocators, Split,
+    ToggleGlobalTracks,
 };
-use crate::globals::{EditTempo, GlobalTrack, Selected};
+use crate::globals::{EditTempo, GlobalTrack, RenameGlobal, Selected, USUAL_NAMES};
 use crate::shell::Shell;
 
 impl Shell {
@@ -23,6 +24,60 @@ impl Shell {
             tracks.into(),
             vec![command::<ToggleGlobalTracks>(globals.is_shown)],
         ]
+    }
+
+    pub(super) fn section_items(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let new = choice("New Section at the End", false, |shell, cx| {
+            let track = GlobalTrack::Arrangement;
+            (shell.timeline).update(cx, |t, cx| t.add_to_global(track, cx));
+        });
+        let mut items = vec![vec![new, command::<ConfigureGlobalTracks>(false)]];
+        let Selected::Sections(selected) = &self.timeline.read(cx).globals.selected else {
+            return items;
+        };
+        let sections = self.document.read(cx).project().song_sections().iter();
+        let selected: Vec<_> = sections.filter(|it| selected.contains(&it.id)).collect();
+        if selected.is_empty() {
+            return items;
+        }
+        let name = |name: &'static str| {
+            let is_named = selected.iter().all(|it| it.name == name);
+            choice(name, is_named, move |shell, cx| {
+                (shell.timeline).update(cx, |t, cx| t.name_boxes(name, cx));
+            })
+        };
+        let mut names: Vec<_> = USUAL_NAMES.map(name).into();
+        names.push(rename());
+        items.splice(
+            0..0,
+            [
+                names,
+                vec![
+                    command::<SetLocators>(false),
+                    command::<Split>(false),
+                    command::<DeleteSelection>(false),
+                ],
+            ],
+        );
+        items
+    }
+
+    pub(super) fn marker_items(&self, at: Ticks, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let create = choice("Create Marker Here", false, move |shell, cx| {
+            shell.timeline.update(cx, |t, cx| t.add_marker(at, "", cx));
+        });
+        let mut items = vec![vec![create, command::<ConfigureGlobalTracks>(false)]];
+        if self.timeline.read(cx).globals.has_boxes_selected() {
+            items.insert(
+                0,
+                vec![
+                    rename(),
+                    command::<SetLocators>(false),
+                    command::<DeleteSelection>(false),
+                ],
+            );
+        }
+        items
     }
 
     pub(super) fn tempo_items(&self, at: Ticks, cx: &Context<Self>) -> Vec<Vec<Item>> {
@@ -66,4 +121,10 @@ impl Shell {
             vec![command::<ConfigureGlobalTracks>(false)],
         ]
     }
+}
+
+fn rename() -> Item {
+    choice("Rename…", false, |shell, cx| {
+        shell.timeline.update(cx, |_, cx| cx.emit(RenameGlobal));
+    })
 }

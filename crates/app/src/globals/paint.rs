@@ -5,6 +5,7 @@ use moss_model::TempoPoint;
 
 use super::tempo::{TempoLane, way};
 use super::{GlobalTrack, Selected};
+use crate::icons::Icon;
 use crate::musical_time::bpm_text;
 use crate::ruler::marker_width;
 use crate::theme;
@@ -22,6 +23,7 @@ pub fn rows(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
     for (track, area) in t.global_rows() {
         p.rect(area, theme::bar());
         match track {
+            GlobalTrack::Arrangement | GlobalTrack::Marker => boxes(t, track, area, p, cx),
             GlobalTrack::Signature => signatures(t, area, p, cx),
             GlobalTrack::Tempo => {
                 if let Some(lane) = t.tempo_lane(cx) {
@@ -43,7 +45,7 @@ pub fn headers(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
         );
         let top = match track {
             GlobalTrack::Tempo => px(8.0),
-            GlobalTrack::Signature => px(3.0),
+            _ => px(3.0),
         };
         let origin = row.origin + point(px(14.0), top);
         p.label(track.name(), origin, row, theme::text_dim());
@@ -55,6 +57,10 @@ pub fn headers(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
                 p.label(text, at, row, theme::text_dim().opacity(0.7));
             }
         }
+        if let Some(button) = t.add_button(track, area) {
+            p.rounded(button, 5.0, theme::control());
+            p.icon(Icon::Plus, button.center(), 12.0, button, theme::text());
+        }
         border_below(row, p);
     }
 }
@@ -62,6 +68,56 @@ pub fn headers(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
 fn border_below(row: Bounds<Pixels>, p: &mut Painter) {
     let y = row.bottom() - px(p.device_pixel);
     p.horizontal_line(y, row.left(), row.right(), theme::border());
+}
+
+fn boxes(
+    t: &Timeline,
+    track: GlobalTrack,
+    area: Bounds<Pixels>,
+    p: &mut Painter,
+    cx: &Context<Timeline>,
+) {
+    let shown = t.shown_boxes(track, cx);
+    // Sections with one name have one colour.
+    let mut names: Vec<&str> = Vec::new();
+    for it in &shown {
+        let hue = names.iter().position(|name| *name == it.name);
+        let hue = hue.unwrap_or_else(|| {
+            names.push(&it.name);
+            names.len() - 1
+        });
+        let colour = match (t.is_box_selected(it.id), track) {
+            (true, _) => theme::accent(),
+            (false, GlobalTrack::Arrangement) => theme::track(hue).title,
+            (false, _) => theme::control_hover(),
+        };
+        let mut bounds = t.box_bounds(it, area);
+        bounds.origin.y += px(2.0);
+        bounds.size.height -= px(5.0);
+        // A line of the background between two of them.
+        bounds.size.width = (bounds.size.width - px(1.0)).max(px(1.0));
+        if bounds.right() > area.left() && bounds.left() < area.right() {
+            // The name of one that begins further to the left can still be read.
+            let start = bounds.left().max(area.left() - px(4.0));
+            let end = bounds.right().min(area.right() + px(4.0));
+            bounds = Bounds::from_corners(
+                point(start, bounds.top()),
+                point(end.max(start + px(1.0)), bounds.bottom()),
+            );
+            tile(it.name.clone(), bounds, area, colour, p);
+        }
+    }
+    if track == GlobalTrack::Arrangement
+        && let Some(at) = t.section_insertion(cx)
+    {
+        let x = area.left() + px(t.viewport.x_of(at as f64));
+        let bottom = t.areas.lanes.bottom();
+        if (area.left()..area.right()).contains(&x) {
+            let line =
+                Bounds::from_corners(point(x - px(1.0), area.top()), point(x + px(1.0), bottom));
+            p.rect(line, theme::accent());
+        }
+    }
 }
 
 fn signatures(t: &Timeline, area: Bounds<Pixels>, p: &mut Painter, cx: &Context<Timeline>) {

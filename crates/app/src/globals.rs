@@ -6,32 +6,44 @@ use std::collections::BTreeSet;
 use gpui::{
     Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, point, px, size,
 };
-use moss_model::{Bpm, PointId, Ticks};
+use moss_model::{Bpm, MarkerId, PointId, SongSectionId, Ticks};
 use serde::{Deserialize, Serialize};
 
 use crate::menus::{OpenMenu, Popup};
 use crate::musical_time::Position;
 use crate::timeline::Timeline;
 
+mod arrange;
 pub mod paint;
 mod tempo;
 
+pub use arrange::{BoxDrag, RenameGlobal, USUAL_NAMES};
 pub use tempo::{EditTempo, TempoDrag};
 
 type Pt = Point<Pixels>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlobalTrack {
+    /// The sections of the song.
+    Arrangement,
+    Marker,
     Signature,
     Tempo,
 }
 
 impl GlobalTrack {
     /// From top to bottom.
-    pub const ALL: [Self; 2] = [Self::Signature, Self::Tempo];
+    pub const ALL: [Self; 4] = [
+        Self::Arrangement,
+        Self::Marker,
+        Self::Signature,
+        Self::Tempo,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Arrangement => "Arrangement",
+            Self::Marker => "Marker",
             Self::Signature => "Signature",
             Self::Tempo => "Tempo",
         }
@@ -39,7 +51,7 @@ impl GlobalTrack {
 
     fn height(self) -> f32 {
         match self {
-            Self::Signature => 22.0,
+            Self::Arrangement | Self::Marker | Self::Signature => 22.0,
             // Room for a curve.
             Self::Tempo => 66.0,
         }
@@ -48,7 +60,10 @@ impl GlobalTrack {
 
 /// Which of them one sees while the global tracks are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Visible {
+    arrangement: bool,
+    marker: bool,
     signature: bool,
     tempo: bool,
 }
@@ -56,6 +71,8 @@ pub struct Visible {
 impl Default for Visible {
     fn default() -> Self {
         Self {
+            arrangement: true,
+            marker: true,
             signature: true,
             tempo: true,
         }
@@ -65,6 +82,8 @@ impl Default for Visible {
 impl Visible {
     fn of(&mut self, track: GlobalTrack) -> &mut bool {
         match track {
+            GlobalTrack::Arrangement => &mut self.arrangement,
+            GlobalTrack::Marker => &mut self.marker,
             GlobalTrack::Signature => &mut self.signature,
             GlobalTrack::Tempo => &mut self.tempo,
         }
@@ -80,6 +99,8 @@ impl Visible {
 pub enum Selected {
     #[default]
     Nothing,
+    Sections(BTreeSet<SongSectionId>),
+    Markers(BTreeSet<MarkerId>),
     /// The time signature that starts here.
     Signature(Ticks),
     /// Points of the tempo. `None` is the one at the start of the song.
@@ -121,10 +142,21 @@ impl Globals {
         matches!(&self.selected, Selected::Tempo(points) if !points.is_empty())
     }
 
+    /// Markers or sections.
+    pub fn has_boxes_selected(&self) -> bool {
+        match &self.selected {
+            Selected::Sections(ids) => !ids.is_empty(),
+            Selected::Markers(ids) => !ids.is_empty(),
+            _ => false,
+        }
+    }
+
     /// Whether there is something that one could delete.
     pub fn has_selection(&self) -> bool {
         match &self.selected {
             Selected::Nothing => false,
+            Selected::Sections(ids) => !ids.is_empty(),
+            Selected::Markers(ids) => !ids.is_empty(),
             // What is at the start of the song can only be changed.
             Selected::Signature(start) => *start > 0,
             Selected::Tempo(points) => points.iter().any(Option::is_some),
@@ -184,14 +216,43 @@ impl Timeline {
 
     pub fn press_global(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         match self.global_under(event.position) {
+            Some((track @ (GlobalTrack::Arrangement | GlobalTrack::Marker), _)) => {
+                self.press_box(track, event, cx);
+            }
             Some((GlobalTrack::Signature, _)) => self.press_signature(event, cx),
             Some((GlobalTrack::Tempo, _)) => self.press_tempo(event, cx),
             None => {}
         }
     }
 
+    /// The button that adds something to a track, at the right end of its header.
+    pub fn add_button(&self, track: GlobalTrack, row: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        let has_one = matches!(track, GlobalTrack::Arrangement | GlobalTrack::Marker);
+        has_one.then(|| {
+            let width = row.size.height - px(4.0);
+            let origin = point(row.left() - width - px(10.0), row.top() + px(1.5));
+            Bounds::new(origin, size(width, width))
+        })
+    }
+
+    /// Returns false if `p` is not in the header of a global track.
+    pub fn press_global_header(&mut self, p: Pt, cx: &mut Context<Self>) -> bool {
+        let globals = self.areas.globals;
+        let pressed = self.global_rows().find(|(track, row)| {
+            let button = self.add_button(*track, *row);
+            button.is_some_and(|button| button.contains(&p))
+        });
+        if let Some((track, _)) = pressed {
+            self.add_to_global(track, cx);
+        }
+        p.x < globals.left() && (globals.top()..globals.bottom()).contains(&p.y)
+    }
+
     pub fn global_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
         match self.global_under(p)?.0 {
+            track @ (GlobalTrack::Arrangement | GlobalTrack::Marker) => {
+                self.box_cursor(track, p, cx)
+            }
             GlobalTrack::Signature => self.signature_cursor(p, cx),
             GlobalTrack::Tempo => self.tempo_cursor(p, cx),
         }
@@ -205,6 +266,9 @@ impl Timeline {
             return Some(Popup::GlobalTracks);
         }
         match self.global_under(p)?.0 {
+            track @ (GlobalTrack::Arrangement | GlobalTrack::Marker) => {
+                Some(self.box_popup(track, p, cx))
+            }
             GlobalTrack::Signature => None,
             GlobalTrack::Tempo => Some(self.tempo_popup(p, cx)),
         }
@@ -214,6 +278,8 @@ impl Timeline {
     pub fn delete_selected_global(&mut self, cx: &mut Context<Self>) -> bool {
         match std::mem::take(&mut self.globals.selected) {
             Selected::Nothing => return false,
+            Selected::Sections(ids) => self.delete_sections(&ids, cx),
+            Selected::Markers(ids) => self.delete_markers(&ids, cx),
             Selected::Signature(start) => self.delete_signature(start, cx),
             Selected::Tempo(points) => self.delete_tempo(&points, cx),
         }
@@ -225,6 +291,15 @@ impl Timeline {
         let project = self.document.read(cx).project();
         match &mut self.globals.selected {
             Selected::Nothing => {}
+            Selected::Sections(ids) => {
+                let sections = project.song_sections().iter();
+                let there: BTreeSet<_> = sections.map(|section| section.id).collect();
+                ids.retain(|id| there.contains(id));
+            }
+            Selected::Markers(ids) => {
+                let there: BTreeSet<_> = project.markers().iter().map(|it| it.id).collect();
+                ids.retain(|id| there.contains(id));
+            }
             Selected::Signature(selected) => {
                 let mut signatures = project.bars().signatures();
                 if !signatures.any(|(start, _)| start == *selected) {
@@ -250,6 +325,8 @@ impl Timeline {
 }
 
 const NOTHING: Visible = Visible {
+    arrangement: false,
+    marker: false,
     signature: false,
     tempo: false,
 };
