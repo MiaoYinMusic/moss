@@ -8,6 +8,8 @@ mod automation;
 mod clips;
 mod flex;
 mod notes;
+mod pitch;
+pub use pitch::{PITCH_VERSION, PitchEdit, PitchNote, PitchScale};
 mod routing;
 mod slots;
 mod song;

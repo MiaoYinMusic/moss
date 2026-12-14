@@ -125,6 +125,9 @@ fn write_track(
         let name = session.name_of(of).unwrap_or_default();
         writeln!(out, "  curve {name:?} {}", points.join(", "))?;
     }
+    if let Some(mode) = track.flex {
+        writeln!(out, "  flex {mode:?}")?;
+    }
     if track.ignores_automation {
         writeln!(out, "  automation off")?;
     }
@@ -174,6 +177,13 @@ fn write_track(
         if clip.gain_db != 0. {
             write!(extra, " gain {:.3}", clip.gain_db)?;
         }
+        if clip.transpose != 0 || clip.fine_tune != 0 {
+            write!(
+                extra,
+                " transpose {} fine {}",
+                clip.transpose, clip.fine_tune
+            )?;
+        }
         if clip.reverse {
             extra += " reverse";
         }
@@ -202,6 +212,26 @@ fn write_track(
             "  region {:?} start {} length {} source {}..{}{extra}",
             clip.name, clip.start, clip.length, clip.source_start, clip.source_end
         )?;
+        if track.flex == Some(moss_model::FlexMode::Pitch) {
+            for n in project.pitch_notes(clip.source, &[]) {
+                writeln!(
+                    out,
+                    "    pitch {}..{} heard {} shift {} drift {} {} vibrato {} gain {} formant {}",
+                    n.from,
+                    n.to,
+                    n.heard,
+                    n.shift,
+                    n.drift_in,
+                    n.drift_out,
+                    n.vibrato,
+                    n.gain,
+                    n.formant
+                )?;
+            }
+            if let Some(found) = session.pitches_for(clip.source) {
+                writeln!(out, "    here pitch notes {}", found.notes.len())?;
+            }
+        }
         let notes: Vec<_> = project
             .notes(clip.source)
             .iter()

@@ -18,15 +18,44 @@ pub enum FlexMode {
     Slicing,
     /// Stretched without a change of pitch.
     Polyphonic,
+    Pitch,
+}
+
+/// Inputs to the pitch stage, shared by the player and effect prints.
+#[derive(Default, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RegionPitch {
+    pub transpose: i8,
+    pub fine_tune: i8,
+    pub notes: Arc<[crate::PitchNote]>,
+    pub version: u8,
+}
+impl RegionPitch {
+    pub fn active(&self) -> bool {
+        self.transpose != 0 || self.fine_tune != 0 || !self.notes.is_empty()
+    }
+    pub fn within(&self, from: u64, to: u64) -> Self {
+        let first = self.notes.partition_point(|n| n.to <= from);
+        let last = self.notes.partition_point(|n| n.from < to);
+        let mut out = self.clone();
+        if first > 0 || last < self.notes.len() {
+            out.notes = self.notes[first.min(last)..last].into();
+        }
+        out
+    }
 }
 
 impl FlexMode {
+    pub fn allows_reverse(mode: Option<Self>) -> bool {
+        matches!(mode, None | Some(Self::Pitch))
+    }
+
     /// As it is written in the file, which must never change. The negative number is
     /// a mode that is switched off.
     pub(crate) fn number(self) -> i64 {
         match self {
             Self::Slicing => 1,
             Self::Polyphonic => 2,
+            Self::Pitch => 3,
         }
     }
 
@@ -35,7 +64,8 @@ impl FlexMode {
         match number {
             i64::MIN..=0 => None,
             1 => Some(Self::Slicing),
-            2.. => Some(Self::Polyphonic),
+            3 => Some(Self::Pitch),
+            _ => Some(Self::Polyphonic),
         }
     }
 }

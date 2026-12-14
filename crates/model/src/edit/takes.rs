@@ -910,6 +910,7 @@ impl Editor {
             author: recording.author,
         });
         self.put_tempo(copy, tempo);
+        self.copy_pitches(source, copy);
         for point in self.project.flex(source).points() {
             self.put_marker(copy, point);
         }

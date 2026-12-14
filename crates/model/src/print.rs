@@ -1142,6 +1142,20 @@ fn motion_number(motion: Motion) -> u8 {
 
 // Nothing is appended for old projects. Store the controls, never computed gains.
 fn hash_region(hash: &mut Sha256, span: &AudioSpan) -> bool {
+    let pitch = &span.pitch;
+    if pitch.active() {
+        hash.update(b"pitch");
+        hash.update([pitch.version, pitch.transpose as u8, pitch.fine_tune as u8]);
+        hash.update((pitch.notes.len() as u64).to_le_bytes());
+        for n in pitch.notes.iter() {
+            hash.update(n.from.to_le_bytes());
+            hash.update(n.to.to_le_bytes());
+            hash.update(n.heard.to_le_bytes());
+            for v in n.values() {
+                hash.update(v.to_le_bytes());
+            }
+        }
+    }
     let settings = [
         u8::from(span.reversed) + 2 * u8::from(span.dormant_reverse),
         span.fade_type as u8,
@@ -1151,7 +1165,7 @@ fn hash_region(hash: &mut Sha256, span: &AudioSpan) -> bool {
         span.cross_out as u8,
     ];
     if settings == [0; 6] && span.stretch == 1. && span.joined.is_empty() {
-        return false;
+        return pitch.active();
     }
     hash.update(b"region settings 1");
     hash.update(settings);

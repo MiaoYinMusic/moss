@@ -166,6 +166,21 @@ impl Project {
                 Some(Birth::Point { of, .. }) => {
                     points.entry(*of).or_default().push(PointId(id));
                 }
+                Some(Birth::PitchNote {
+                    source,
+                    from,
+                    to,
+                    heard,
+                }) => {
+                    if ObjectId::pitch(*source, *from) == id {
+                        let rows = &mut self.events.entry(*source).or_default().pitches;
+                        rows.remove(from);
+                        if let Some(note) = crate::PitchNote::read(*from, *to, *heard, record) {
+                            rows.insert(*from, note);
+                        }
+                        sources.insert(*source);
+                    }
+                }
                 Some(Birth::FlexMarker { source, .. }) => {
                     markers.entry(*source).or_default().push(FlexId(id));
                 }
@@ -562,7 +577,9 @@ impl Project {
         };
         time.scale = (stretch != 1.).then_some(stretch);
         let reverse = kind == TrackKind::Audio && record.flag(Field::REVERSE);
-        let reversed = reverse && takes.is_none() && self.track(placement.track)?.flex.is_none();
+        let reversed = reverse
+            && takes.is_none()
+            && FlexMode::allows_reverse(self.track(placement.track)?.flex);
         let (whole_start, whole_end) = takes.map_or((source.start, source.end), |(_, folder)| {
             (folder.start, folder.end)
         });
@@ -671,6 +688,11 @@ impl Project {
             colour: record.colour(),
             muted: record.flag(Field::MUTED),
             gain_db: gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB),
+            transpose: record.integer(Field::TRANSPOSE).unwrap_or(0).clamp(-24, 24) as i8,
+            fine_tune: record
+                .integer(Field::FINE_TUNE)
+                .unwrap_or(0)
+                .clamp(-100, 100) as i8,
             reverse,
             reversed,
             stretch,

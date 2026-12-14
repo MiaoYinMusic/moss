@@ -178,6 +178,33 @@ impl Session {
         self.sounds.analysis(file)
     }
 
+    /// Request detection if necessary. Poll after Changed.files. When copies
+    /// differ, prefer the first Flex Pitch region. Use pitches_for to disambiguate.
+    pub fn pitches(&mut self, file: FileHash) -> Option<super::Pitches> {
+        self.sounds.files.request_pitch(file);
+        let p = self.project();
+        let source = p
+            .clips()
+            .filter(|c| p.recording(c.source).is_some_and(|r| r.file == file))
+            .min_by_key(|c| {
+                (
+                    p.track(c.track)
+                        .is_none_or(|t| t.flex != Some(moss_model::FlexMode::Pitch)),
+                    c.start,
+                    c.id,
+                )
+            })
+            .map(|c| c.source);
+        self.sounds.files.pitches(p, file, source)
+    }
+
+    pub fn pitches_for(&self, source: moss_model::SourceId) -> Option<super::Pitches> {
+        let p = self.project();
+        self.sounds
+            .files
+            .pitches(p, p.recording(source)?.file, Some(source))
+    }
+
     pub fn file_state(&self, file: FileHash) -> FileState {
         match self.sounds.file_state(file) {
             FileState::Missing => (self.sharing.progress(file)).unwrap_or_default(),

@@ -53,6 +53,8 @@ pub enum Popup {
     // What the right button opens, at the pointer. Each is about what is selected.
     /// The selected track.
     Track,
+    FlexMode(TrackId),
+    Pitch,
     /// What an audio track records from, and how many inputs there are.
     Inputs {
         track: TrackId,
@@ -132,6 +134,8 @@ impl Popup {
         matches!(
             self,
             Self::Track
+                | Self::Pitch
+                | Self::FlexMode(_)
                 | Self::Inputs { .. }
                 | Self::Sends { .. }
                 | Self::SideChain(_)
@@ -165,6 +169,8 @@ impl Popup {
             Self::Division => "menu-division",
             Self::Display => "menu-display",
             Self::Track => "menu-track",
+            Self::Pitch => "menu-pitch",
+            Self::FlexMode(_) => "menu-flex",
             Self::Inputs { .. } => "menu-inputs",
             Self::Sends { .. } => "menu-sends",
             Self::SideChain(_) => "menu-side-chain",
@@ -642,6 +648,52 @@ impl Shell {
                     command::<ZoomVerticalOut>(false),
                 ],
             ],
+            Popup::FlexMode(id) => {
+                use moss_model::FlexMode::*;
+                let active = self
+                    .document
+                    .read(cx)
+                    .project()
+                    .track(id)
+                    .and_then(|t| t.flex);
+                vec![
+                    [None, Some(Slicing), Some(Polyphonic), Some(Pitch)]
+                        .into_iter()
+                        .map(|mode| {
+                            choice(
+                                mode.map_or("Flex Off", crate::audio_editor::mode_name),
+                                active == mode,
+                                move |s, cx| {
+                                    s.document.update(cx, |w, cx| {
+                                        w.edit(cx, |e| e.set_track_flex(id, mode));
+                                    });
+                                    s.show_audio(cx);
+                                },
+                            )
+                        })
+                        .collect(),
+                ]
+            }
+            Popup::Pitch => {
+                use crate::audio_editor::PitchAction::*;
+                vec![
+                    [
+                        ("Set to Perfect Pitch", Perfect),
+                        ("Set to Original Pitch", Original),
+                        ("Set Vibrato to 0", Straight),
+                        ("Reset All", Reset),
+                        ("Create MIDI Track from Flex Pitch Data", Midi),
+                    ]
+                    .into_iter()
+                    .map(|(name, action)| {
+                        choice(name, false, move |s, cx| {
+                            s.audio
+                                .update(cx, |editor, cx| editor.pitch_command(action.clone(), cx));
+                        })
+                    })
+                    .collect(),
+                ]
+            }
             Popup::Track => self.track_items(cx),
             Popup::Inputs { track, channels } => self.input_items(track, channels, cx),
             Popup::Sends { track, send } => self.send_items(track, send, cx),

@@ -26,7 +26,13 @@ pub struct Point {
 }
 
 unsafe extern "C" {
-    fn moss_seek(data: *const f32, frames: usize, speed: f64, ahead: *mut c_int) -> *mut c_void;
+    fn moss_seek(
+        data: *const f32,
+        frames: usize,
+        speed: f64,
+        semitones: f32,
+        ahead: *mut c_int,
+    ) -> *mut c_void;
     fn moss_process(
         state: *mut c_void,
         data: *const f32,
@@ -84,6 +90,27 @@ fn allocate(
 pub fn stretch(
     samples: &[f32],
     speed: f64,
+    progress: impl FnMut(f32) -> bool,
+) -> Option<Arc<[f32]>> {
+    process(samples, speed, 0., progress)
+}
+
+/// Shift any recording, keeping its length and compensating formants.
+pub fn transpose(
+    samples: &[f32],
+    semitones: f32,
+    progress: impl FnMut(f32) -> bool,
+) -> Option<Arc<[f32]>> {
+    if !(-25.0..=25.0).contains(&semitones) {
+        return None;
+    }
+    process(samples, 1., semitones, progress)
+}
+
+fn process(
+    samples: &[f32],
+    speed: f64,
+    semitones: f32,
     mut progress: impl FnMut(f32) -> bool,
 ) -> Option<Arc<[f32]>> {
     if !(0.25..=4.0).contains(&speed) || !samples.len().is_multiple_of(2) || !progress(0.0) {
@@ -94,13 +121,13 @@ pub fn stretch(
     if length == 0 {
         return progress(1.0).then(Arc::default);
     }
-    if speed == 1. {
+    if speed == 1. && semitones == 0. {
         return allocate(length, samples, &mut progress);
     }
     let mut ahead = 0;
     // SAFETY: The input spans frames stereo pairs. The call writes ahead
     // and copies its lookahead without retaining either pointer.
-    let state = unsafe { moss_seek(samples.as_ptr(), frames, speed, &mut ahead) };
+    let state = unsafe { moss_seek(samples.as_ptr(), frames, speed, semitones, &mut ahead) };
     if state.is_null() {
         return None;
     }

@@ -244,7 +244,7 @@ fn band(x: &[f32], middle: f64) -> f64 {
     let mut sum = 0.0;
     for bin in -17..=17 {
         let f = middle + f64::from(bin) * RATE / SIZE as f64;
-        for part in x.as_chunks::<2>().0.chunks_exact(SIZE) {
+        for part in x.as_chunks::<2>().0.as_chunks::<SIZE>().0 {
             let (mut re, mut im) = (0.0, 0.0);
             for (i, frame) in part.iter().enumerate() {
                 let window = 0.5 - 0.5 * (TAU * i as f64 / SIZE as f64).cos();

@@ -125,6 +125,8 @@ Turn on **Follow Tempo** to keep audio on the beat through tempo changes. An emp
 
 To fix the timing of a recording, select it and press `E`. Moss marks the hits it hears in the waveform. Press `⌃F` to turn on Flex, then drag a hit to where it belongs, or press `Q` to move all of them to the grid. **Slice at Transient Markers** in the **Functions** menu cuts a loop into its hits. The recording itself never changes, and the person you share the project with hears the same result.
 
+For a solo voice or instrument, press `E` and choose **Flex Pitch**. Drag a note vertically to transpose it or horizontally to move it. Use the six handles for drift at either end, fine pitch, gain, vibrato and formant. Choose a root and scale and apply **Pitch Correction**, or right-click to create an instrument track from the notes. **Transpose** and **Fine Tune** in the region inspector also work on chords and with Flex off.
+
 Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, gate, reverb, delay, limiter and gain, alongside Audio Units and VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
 
 Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV.
@@ -192,7 +194,7 @@ Moss is written in Rust with GPUI. Each Audio Unit or VST3 instance runs in its 
 | `moss-host` | Audio Unit discovery, VST3 scanning, processes, editors and saved settings |
 | `moss-media` | Audio files, waveform data and storage by content hash |
 | `moss-midi` | CoreMIDI keyboard and controller input |
-| `moss-stretch` | Time stretching without changing pitch, flex markers and finding hits |
+| `moss-stretch` | Time stretching without changing pitch, flex markers, transient detection, pitch analysis and tuning |
 | `moss-effects` | The built-in EQ, compressor, gate, reverb, delay, limiter and gain |
 | `moss-sync` | Project edits, file transfers, presence and shared playback over TCP |
 

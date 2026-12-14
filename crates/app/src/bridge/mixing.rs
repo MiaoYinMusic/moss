@@ -683,7 +683,8 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
         muted: clip.muted,
         looped: clip.looped != Loop::Off,
         quantize: Some(Quantize::Off),
-        transpose: (!audio).then_some(0),
+        transpose: Some(clip.transpose),
+        fine_tune: audio.then_some(clip.fine_tune),
         velocity: (!audio).then_some(0),
         gain_db: Some(clip.gain_db as f32),
         colour: clip.colour,
@@ -693,7 +694,7 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
         } else if session
             .project()
             .track(clip.track)
-            .is_some_and(|t| t.flex.is_some())
+            .is_some_and(|t| !moss_model::FlexMode::allows_reverse(t.flex))
         {
             Some("Turn off Flex to use Reverse.")
         } else {
@@ -752,7 +753,15 @@ fn edit_regions(e: &mut Editor, event: &RegionEvent) -> Result<(), EditError> {
         }
         // It needs to know more than the editor does.
         SetQuantize { .. } => Ok(()),
+        FineTune { regions, cents } => e.set_region_fine_tune(&ids(regions), i32::from(*cents)),
         SetTranspose { regions, semitones } => {
+            if regions
+                .first()
+                .and_then(|id| e.project().clip(ClipId::from_raw(*id)))
+                .is_some_and(|c| c.kind == TrackKind::Audio)
+            {
+                return e.set_region_transpose(&ids(regions), i32::from(*semitones));
+            }
             edit_notes(e, &ids(regions), "Transpose Notes", |e, source, notes| {
                 e.move_notes(source, notes, 0, (*semitones).into())
             })

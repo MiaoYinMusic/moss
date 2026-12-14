@@ -136,6 +136,7 @@ pub(crate) mod examples {
             looped: true,
             quantize: Some(Quantize::Sixteenth),
             transpose: Some(-2),
+            fine_tune: None,
             velocity: Some(12),
             gain_db: Some(-1.5),
             colour: None,

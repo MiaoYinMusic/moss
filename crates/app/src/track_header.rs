@@ -69,6 +69,10 @@ fn rect(at: Pt, x: f32, y: f32, width: f32, height: f32) -> Rect {
 }
 
 impl Header {
+    fn flex(&self) -> Rect {
+        rect(self.name.top_right(), -86., 0., 86., 18.)
+    }
+
     fn new(t: &Timeline, index: usize) -> Self {
         let headers = t.areas.headers;
         let at = headers.origin + point(px(0.), px(t.y_of_row(index)));
@@ -361,6 +365,16 @@ impl Timeline {
         let layout = Header::new(self, row);
         let alt = event.modifiers.alt;
         let track = self.document.read(cx).project().track(id);
+        if !layout.compact
+            && track.is_some_and(|t| t.kind == TrackKind::Audio)
+            && layout.flex().contains(&p)
+        {
+            cx.emit(OpenMenu {
+                popup: Popup::FlexMode(id),
+                at: p,
+            });
+            return;
+        }
         let has_regions = track.is_some_and(|track| track.kind.has_clips());
         if let Some(i) = layout.buttons.iter().position(|b| b.contains(&p))
             && (i != 2 || has_regions)
@@ -534,7 +548,25 @@ pub fn paint_header(
         .project()
         .instrument(track.id)
         .is_some_and(|s| s.owner.is_some_and(|id| id != w.me()));
-    let name = layout.name;
+    let mut name = layout.name;
+    if !layout.compact && track.kind == TrackKind::Audio {
+        let b = layout.flex();
+        name.size.width -= b.size.width;
+        p.rounded(b, 4., theme::control());
+        let mode = track
+            .flex
+            .map_or("Flex Off", crate::audio_editor::mode_name);
+        p.label(
+            format!("{mode}  ▾"),
+            b.origin + point(px(5.), px(2.)),
+            b.intersect(&headers),
+            if track.flex.is_some() {
+                theme::text()
+            } else {
+                theme::text_dim()
+            },
+        );
+    }
     p.label(
         track.name.clone(),
         name.origin + point(px(0.), px(2.)),

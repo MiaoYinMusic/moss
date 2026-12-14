@@ -24,6 +24,7 @@ pub struct RegionData {
     pub looped: bool,
     pub quantize: Option<Quantize>,
     pub transpose: Option<i8>,
+    pub fine_tune: Option<i8>,
     pub velocity: Option<i8>,
     pub gain_db: Option<f32>,
     pub colour: Option<u32>,
@@ -118,6 +119,10 @@ pub enum RegionEvent {
         regions: Vec<u128>,
         quantize: Quantize,
     },
+    FineTune {
+        regions: Vec<u128>,
+        cents: i8,
+    },
     SetTranspose {
         regions: Vec<u128>,
         semitones: i8,
@@ -170,6 +175,7 @@ pub enum RegionEvent {
 enum Property {
     RegionName,
     TrackName,
+    FineTune,
     Transpose,
     Velocity,
     Gain,
@@ -290,6 +296,12 @@ impl Inspector {
                 regions,
                 name: text.into(),
             },
+            Property::FineTune => {
+                let Ok(cents @ -100..=100) = text.parse::<i8>() else {
+                    return false;
+                };
+                RegionEvent::FineTune { regions, cents }
+            }
             Property::Transpose | Property::Velocity => {
                 let Ok(value @ -127..=127) = text.parse::<i8>() else {
                     return false;
@@ -498,11 +510,22 @@ impl Inspector {
                     .rounded(px(5.)),
             )
         };
-        if regions.iter().all(|r| r.transpose.is_some()) {
+        if regions.iter().all(|r| {
+            r.transpose.is_some() && r.fine_tune.is_some() == regions[0].fine_tune.is_some()
+        }) {
             panel = panel.child(number(
                 "Transpose",
                 Property::Transpose,
                 common(regions, |r| r.transpose)
+                    .flatten()
+                    .map(|n| format!("{n:+}")),
+            ));
+        }
+        if regions.iter().all(|r| r.fine_tune.is_some()) {
+            panel = panel.child(number(
+                "Fine Tune",
+                Property::FineTune,
+                common(regions, |r| r.fine_tune)
                     .flatten()
                     .map(|n| format!("{n:+}")),
             ));

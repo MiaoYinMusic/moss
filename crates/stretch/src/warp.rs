@@ -214,7 +214,7 @@ impl Vocoder {
             .copy_from_slice(&samples[2 * (input - left)..2 * (input + right)]);
         let mut ahead = 0;
         // SAFETY: seek copies BLOCK stereo pairs and writes the lookahead.
-        let ptr = unsafe { moss_seek(lead.as_ptr(), BLOCK, 1., &mut ahead) };
+        let ptr = unsafe { moss_seek(lead.as_ptr(), BLOCK, 1., 0., &mut ahead) };
         if ptr.is_null() {
             return None;
         }

@@ -46,7 +46,7 @@ pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileImport,
     FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
-    LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, PluginHost, RegionLevels,
+    LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, Pitches, PluginHost, RegionLevels,
     RenderOptions, Reply, SampleTarget, SliceAt, SlotState, SlotStatus, SourceAction,
     SystemPlugins,
 };
@@ -65,7 +65,7 @@ pub use moss_host::{
 };
 pub use moss_media::{Format, Peaks};
 pub use moss_midi::{InputId, InputInfo, MidiEvent};
-pub use moss_stretch::Transient;
+pub use moss_stretch::{HOP as PITCH_HOP, Transient};
 
 /// The rate at which everything is played, rendered and bounced: that of the
 /// project. The device may have another one.

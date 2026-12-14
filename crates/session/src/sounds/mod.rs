@@ -47,7 +47,7 @@ use moss_media::Peaks;
 use moss_model::{Dirty, FileHash, PersonId, Project, SlotId, TrackId};
 
 pub use api::{BounceRange, FileState, SlotState, SlotStatus};
-pub use files::Analysis;
+pub use files::{Analysis, Pitches};
 pub use levels::*;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
 pub(crate) use rides::RecordedRides;
@@ -120,6 +120,21 @@ impl Sounds {
     pub fn tick(&mut self, core: &mut Core, around: &Surroundings) -> News {
         let has_edits = !around.dirty.tracks.is_empty();
 
+        let project = core.editor.project();
+        for &track in &around.dirty.tracks {
+            if project
+                .track(track)
+                .is_some_and(|t| t.flex == Some(moss_model::FlexMode::Pitch))
+            {
+                for clip in project.clips_on(track) {
+                    for section in project.sections(clip) {
+                        if let Some(rec) = project.recording(section.source) {
+                            self.files.request_pitch(rec.file);
+                        }
+                    }
+                }
+            }
+        }
         let mut files = Vec::new();
         if let Some((file, sound)) = self.imports.tick(core) {
             self.files.insert(file, sound);

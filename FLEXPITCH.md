@@ -1,6 +1,6 @@
 # Flex Pitch：改录音里每个音的音高
 
-**状态**：设计定稿（2026-12-14），声音部分先做。
+**状态**：模型、后台分析与渲染、编辑器、片段移调和双人脚本已接入（2026-12-14）。拖动时显示数值，松开才提交，尚无拖动试听。agent 可复用以下接口，moss-actions 尚未注册。
 
 ## 1. 用起来是什么样
 
@@ -54,12 +54,15 @@
 | --- | --- |
 | `Session::pitches(file)` | 读：音（起止、音高、偏了多少音分）和曲线 |
 | `Editor::tune_notes(clip, 音, 改动)` | 移动、微调、颤音、头尾、音量、共振峰 |
+| `Editor::move_pitch_notes(clip, 所选音, 全部音, 左端偏移, 右端偏移)` | 按听到的帧数移动或伸缩 |
 | `Editor::correct_pitch(clip, 音, 音阶, 强度)` | 靠向最近的半音或音阶里的音 |
 | `Editor::split_pitch_note`、`join_pitch_notes`、`reset_pitch` | 切开、合并、还原 |
-| `Editor::notes_from_audio(clip, 音)` | 把录音里的音写成一个 MIDI 片段 |
+| `Editor::notes_from_audio(clip, 音, 可选乐器轨道)` | 把录音里的音写成一个 MIDI 片段 |
 
 都要求写清楚是哪个片段、哪些音，一次操作历史里一行。
 
+同一个文件有多份录音时用 `Session::pitches_for(source)` 读指定录音。给 Editor 传 PitchNote，包含文件帧 from、to 和音分 heard。PitchEdit 只填写要改的项，颤音用百分数，增益用 0.1 dB，其他项用音分。成组相对移调用 `Editor::shift_pitch(clip, 音, 音分)`。
+
 ## 6. 整段移调
 
-音频片段的 Transpose（半音）和 Fine Tune（音分），对任何声音都有效，用现有的拉伸引擎（它能保住共振峰）。和 Flex Pitch 可以一起用。
+音频片段的 Transpose（半音）和 Fine Tune（音分），对任何声音都有效，用现有的拉伸引擎（它能保住共振峰）。和 Flex Pitch 可以一起用。用 `Editor::set_region_transpose`（±24 半音）和 `Editor::set_region_fine_tune`（±100 音分），都给出片段编号列表。
