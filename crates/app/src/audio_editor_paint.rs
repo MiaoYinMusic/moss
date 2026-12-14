@@ -882,6 +882,10 @@ impl AudioEditor {
             let mut b = self.bar(r, n, pass);
             if offset != (0, 0) {
                 let x = |f: u64, d: i64| {
+                    let visible = (f as i64).clamp(r.edges.0.frame, r.edges.1.frame);
+                    if visible != f as i64 {
+                        return self.x(r.tick_of(&r.flex, visible) + pass as f64);
+                    }
                     self.x(r
                         .clip
                         .tick_of_frame(&r.recording, r.flex.heard_at(f as f64) + d as f64)
@@ -889,7 +893,7 @@ impl AudioEditor {
                 };
                 let (a, z) = (x(n.from, offset.0), x(n.to, offset.1));
                 b.origin.x = a.min(z);
-                b.size.width = (a - z).abs();
+                b.size.width = ((a - z).abs() - px(1.)).max(px(2.));
             }
             if !b.intersects(&body) {
                 continue;

@@ -735,6 +735,8 @@ fn a_copied_region_can_be_pasted_after_it_is_gone() {
     let a = e.take(clip, 0);
     let choice = e.comp(clip, &[stroke(1.0, 2.0, Some(a))]).unwrap();
     e.trim_right(&[(clip, 3 * BAR)]).unwrap();
+    e.set_region_transpose(&[clip], -3).unwrap();
+    e.set_region_fine_tune(&[clip], 18).unwrap();
     let heard = e.heard(track);
     let copied = e.project().clip(clip).unwrap().clone();
     let parts = e.takes(clip).parts(choice);
@@ -743,6 +745,8 @@ fn a_copied_region_can_be_pasted_after_it_is_gone() {
     e.delete_clips(&[clip]).unwrap();
     let pasted = e.paste_takes(&copied, &parts, track, 0).unwrap();
     assert_eq!(e.heard(track), heard);
+    let c = e.project().clip(pasted).unwrap();
+    assert_eq!((c.transpose, c.fine_tune), (-3, 18));
     assert_eq!(e.takes(pasted).takes.len(), 2);
     e.trim_right(&[(pasted, 9 * BAR)]).unwrap();
     assert_eq!(e.span(pasted), (0, 4 * BAR));

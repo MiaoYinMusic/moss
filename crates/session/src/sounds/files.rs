@@ -855,8 +855,8 @@ struct Detected {
     energy: Vec<f64>,
 }
 impl Detected {
-    /// A bend can move the rest of the same breath by a fraction of a
-    /// period. Cut only in unvoiced gaps of at least 100 ms and never
+    /// Pulse detection uses the whole voiced run. Cut only in
+    /// unvoiced gaps of at least 100 ms and never
     /// through a joined note. Boundaries are on the detector's clock.
     fn tuned(
         &self,

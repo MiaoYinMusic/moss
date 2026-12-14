@@ -681,3 +681,222 @@ fn pitch_edits_stay_in_their_recording_and_midi_follows_the_markers() {
     assert_eq!(changed(e, c), [note]);
     check(e);
 }
+
+#[test]
+fn join_and_pack_refuse_different_region_pitches() {
+    for pack in [false, true] {
+        for fine in [false, true] {
+            let (mut b, c, _) = voices();
+            let e = &mut b.editors[0];
+            let right = e.split_clips(&[c], BAR).unwrap()[0];
+            if fine {
+                e.set_region_fine_tune(&[right], -15).unwrap();
+            } else {
+                e.set_region_transpose(&[right], 5).unwrap();
+            }
+            let ids = [c, right];
+            let result = if pack {
+                e.pack_takes(&ids)
+            } else {
+                e.join_clips(&ids)
+            };
+            assert!(
+                matches!(result,Err(EditError::Impossible(message)) if message.contains("Transpose") && message.contains("Fine Tune")),
+                "{pack} {fine} {result:?}"
+            );
+            assert!(e.project().clip(right).is_some());
+        }
+    }
+}
+
+#[test]
+fn clipped_notes_move_only_the_edge_inside_the_region() {
+    for left in [true, false] {
+        for body in [true, false] {
+            let (mut b, c, n) = voices();
+            let e = &mut b.editors[0];
+            let cut = BEAT * 3 / 2;
+            if left {
+                e.trim_left(&[(c, cut)]).unwrap();
+            } else {
+                e.trim_right(&[(c, cut)]).unwrap();
+            }
+            let delta = if left { 2000 } else { -2000 };
+            e.move_pitch_notes(
+                c,
+                &[n],
+                &[n],
+                if !left || body { delta } else { 0 },
+                if left || body { delta } else { 0 },
+            )
+            .unwrap();
+            let edge = if left { 48000 } else { 24000 };
+            assert!(e.points(c).contains(&at(edge, edge + delta)));
+            assert!(e.points(c).contains(&at(36000, 36000)));
+            assert!(e.move_pitch_notes(c, &[n], &[n], -40000, -40000).is_err());
+        }
+    }
+}
+
+#[test]
+fn splitting_keeps_drift_only_on_the_outer_edges() {
+    let (mut b, c, n) = voices();
+    let e = &mut b.editors[0];
+    e.tune_notes(
+        c,
+        &[n],
+        PitchEdit {
+            drift_in: Some(-200),
+            drift_out: Some(150),
+            gain: Some(-200),
+            shift: Some(30),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let tuned = changed(e, c)[0];
+    e.split_pitch_note(c, tuned, 36000).unwrap();
+    assert_eq!(
+        changed(e, c),
+        [
+            PitchNote {
+                to: 36000,
+                drift_out: 0,
+                ..tuned
+            },
+            PitchNote {
+                from: 36000,
+                drift_in: 0,
+                ..tuned
+            }
+        ]
+    );
+}
+
+#[test]
+fn editing_the_tail_of_a_join_preserves_other_controls() {
+    let (mut b, c, n) = voices();
+    let middle = PitchNote::new(48000, 72000, 6200);
+    let last = PitchNote::new(72000, 96000, 6300);
+    b.editors[0]
+        .tune_notes(
+            c,
+            &[n],
+            PitchEdit {
+                shift: Some(100),
+                gain: Some(-120),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    b.sync_all();
+    let first = changed(&b.editors[0], c)[0];
+    b.editors[0]
+        .join_pitch_notes(c, &[first, middle, last])
+        .unwrap();
+    b.editors[1].shift_pitch(c, &[middle], 300).unwrap();
+    b.sync_all();
+    let tail = PitchNote {
+        from: last.from,
+        to: last.to,
+        ..first
+    };
+    let e = &mut b.editors[0];
+    let original = changed(e, c);
+    assert_eq!(original[2], tail);
+    e.reset_pitch(c, &[tail]).unwrap();
+    assert_eq!(
+        changed(e, c)[2],
+        PitchNote::new(tail.from, tail.to, tail.heard)
+    );
+    e.undo(UndoScope::Edits).unwrap();
+    e.tune_notes(
+        c,
+        &[tail],
+        PitchEdit {
+            shift: Some(0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(changed(e, c)[2], PitchNote { shift: 0, ..tail });
+    e.undo(UndoScope::Edits).unwrap();
+    e.shift_pitch(c, &[tail], 10).unwrap();
+    b.sync_all();
+    for e in &b.editors {
+        let notes = changed(e, c);
+        assert_eq!(notes[..2], original[..2]);
+        assert_eq!(notes[2], PitchNote { shift: 110, ..tail });
+    }
+}
+
+#[test]
+fn audio_copies_and_unpacked_takes_keep_both_kinds_of_pitch() {
+    let (mut b, c, n) = voices();
+    let e = &mut b.editors[0];
+    let track = e.project().clip(c).unwrap().track;
+    e.shift_pitch(c, &[n], 75).unwrap();
+    e.set_region_fine_tune(&[c], -15).unwrap();
+    e.set_region_transpose(&[c], 3).unwrap();
+    let notes = changed(e, c);
+    for alias in [true, false] {
+        let copy = e
+            .copy_clips(
+                &[ClipTarget {
+                    clip: c,
+                    track,
+                    start: 2 * BAR,
+                }],
+                alias,
+            )
+            .unwrap()[0];
+        let right = e.split_clips(&[copy], 3 * BAR).unwrap()[0];
+        assert_eq!(changed(e, right), notes);
+        e.join_clips(&[copy, right]).unwrap();
+        assert_eq!(
+            e.project().audio_spans(track)[1].pitch,
+            e.project().audio_spans(track)[0].pitch
+        );
+        e.delete_clips(&[copy]).unwrap();
+    }
+    let copy = e
+        .copy_clips(
+            &[ClipTarget {
+                clip: c,
+                track,
+                start: 2 * BAR,
+            }],
+            false,
+        )
+        .unwrap()[0];
+    let folder = e.pack_takes(&[c, copy]).unwrap();
+    let ids = e.unpack_takes(folder, true).unwrap();
+    assert_eq!(ids.len(), 4);
+    for id in ids {
+        let clip = e.project().clip(id).unwrap();
+        assert_eq!((clip.transpose, clip.fine_tune), (3, -15));
+        assert_eq!(changed(e, id), notes);
+        assert_eq!(
+            e.project().track(clip.track).unwrap().flex,
+            Some(FlexMode::Pitch)
+        );
+    }
+}
+
+#[test]
+fn restoring_boundaries_validates_the_whole_recording() {
+    let (mut b, c, n) = voices();
+    let e = &mut b.editors[0];
+    let track = e.project().clip(c).unwrap().track;
+    e.set_track_flex(track, None).unwrap();
+    e.trim_left(&[(c, 3 * BEAT)]).unwrap();
+    assert!(e.restore_pitch(c, &[n, n]).is_err());
+    assert!(
+        e.restore_pitch(c, &[n, PitchNote::new(n.to, 300000, n.heard)])
+            .is_err()
+    );
+    assert!(changed(e, c).is_empty());
+    e.restore_pitch(c, &[n]).unwrap();
+    assert_eq!(changed(e, c), [n]);
+    assert!(e.restore_pitch(c, &[n]).is_err());
+}

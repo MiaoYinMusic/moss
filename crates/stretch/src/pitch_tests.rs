@@ -217,24 +217,13 @@ fn a_note_moves_to_another_pitch_and_the_others_stay() {
             assert!(off.abs() < 5.0, "note {i} at {shift}: {off} cents off");
             assert!(new.from.abs_diff(old.from) <= 2400, "{shift}: {after:?}");
         }
-        let start = notes[1].from as usize * 2 - 2 * 2400;
-        assert_eq!(x[..start], y[..start], "{shift}");
-        // What comes after a breath is the same again.
-        let rest = notes[3].from as usize * 2 - 2 * 4800;
-        assert_eq!(x[rest..], y[rest..], "{shift}");
+        let start = notes[1].from as usize * 2;
+        let end = notes[1].to as usize * 2;
+        assert!(x[..start] == y[..start], "{shift}");
+        assert!(x[end..] == y[end..], "{shift}");
         let part = notes[1].from as usize * 2..notes[1].to as usize * 2;
         let db = 10.0 * (power(&y[part.clone()]) / power(&x[part])).log10();
         assert!(db.abs() < 1.5, "{shift}: {db} dB");
-        // One breath, so the next one is the same sound, moved a little.
-        let next = notes[2].from as usize + 2400..notes[2].to as usize - 4800;
-        let best = (-200isize..=200)
-            .map(|by| {
-                let off = |i: usize| y[2 * i] - x[2 * (i as isize + by) as usize];
-                let rest: Vec<_> = next.clone().map(off).collect();
-                10.0 * (power(&rest) / power(&x[2 * next.start..2 * next.end])).log10()
-            })
-            .fold(f64::INFINITY, f64::min);
-        assert!(best < -60.0, "{shift}: the next note differs by {best} dB");
     }
 }
 
@@ -373,5 +362,156 @@ fn wrong_arguments_and_cancellation_give_nothing() {
             calls <= most
         };
         assert!(tune(&x, &pitch.curve, &[fine], stop).is_none());
+    }
+}
+
+fn largest_step(samples: &[f32]) -> f32 {
+    samples
+        .windows(3)
+        .map(|w| (w[2] - w[0]).abs())
+        .fold(0., f32::max)
+}
+
+#[test]
+fn touching_gains_have_no_swell_at_the_cut() {
+    let x = sing(&[(1., Some(5535.), 0.)]);
+    let curve = found(&x).curve;
+    let quiet = Tune {
+        gain: -20.,
+        ..Tune::new(0, 48000)
+    };
+    let whole = tune(&x, &curve, &[quiet], |_| true).unwrap();
+    // A cut within the fade must not restart or shorten it.
+    for cut in [1, 120, 47950] {
+        let split = tune(
+            &x,
+            &curve,
+            &[Tune { to: cut, ..quiet }, Tune { from: cut, ..quiet }],
+            |_| true,
+        )
+        .unwrap();
+        assert!(split == whole, "cut at {cut}");
+    }
+    let cut = 24017;
+    for gain in [-20., -14., 0.] {
+        let y = tune(
+            &x,
+            &curve,
+            &[
+                Tune { to: cut, ..quiet },
+                Tune {
+                    from: cut,
+                    gain,
+                    ..quiet
+                },
+            ],
+            |_| true,
+        )
+        .unwrap();
+        let edge = cut as usize;
+        let near = 2 * (edge - HOP)..2 * (edge + HOP);
+        assert!(largest_step(&y[near.clone()]) <= largest_step(&x[near]) * 1.1);
+        for i in [edge - HOP, edge - HOP / 2, edge] {
+            let w = 2 * i..2 * (i + HOP);
+            let db = 10. * (power(&y[w.clone()]) / power(&x[w])).log10();
+            assert!(
+                (-20.01..=f64::from(gain) + 0.01).contains(&db),
+                "{gain}, {i}: {db} dB"
+            );
+        }
+        if gain == -20. {
+            assert!(whole == y);
+        }
+        if gain == 0. {
+            assert!(y[2 * edge..] == x[2 * edge..]);
+        }
+    }
+}
+
+#[test]
+fn touching_pitch_edits_leave_dry_samples_in_place() {
+    let x = sing(&[(1., Some(5535.), 0.)]);
+    let curve = found(&x).curve;
+    let edge = 24017;
+    let left = Tune::new(0, edge as u64);
+    let right = Tune::new(edge as u64, 48000);
+    for pair in [
+        [
+            Tune {
+                shift: 175.,
+                ..left
+            },
+            right,
+        ],
+        [
+            left,
+            Tune {
+                shift: -180.,
+                ..right
+            },
+        ],
+        [
+            Tune {
+                drift_out: 150.,
+                ..left
+            },
+            right,
+        ],
+        [
+            left,
+            Tune {
+                drift_in: -200.,
+                ..right
+            },
+        ],
+        [
+            Tune {
+                drift_in: -200.,
+                ..left
+            },
+            Tune {
+                drift_out: 150.,
+                ..right
+            },
+        ],
+        [
+            Tune {
+                shift: 120.,
+                ..left
+            },
+            Tune {
+                shift: -100.,
+                ..right
+            },
+        ],
+    ] {
+        let y = tune(&x, &curve, &pair, |_| true).unwrap();
+        let near = 2 * (edge - 4 * HOP)..2 * (edge + 4 * HOP);
+        let ratio = largest_step(&y[near.clone()]) / largest_step(&x[near]);
+        let measured = found(&y).curve;
+        let border = edge / HOP;
+        let jump = measured[border - 5..=border + 5]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0., f32::max);
+        assert!(
+            jump < 85.
+                && measured[border - 5..=border + 5]
+                    .iter()
+                    .all(|v| v.is_finite()),
+            "{pair:?}, pitch step {jump}"
+        );
+        assert!(ratio < 1.4, "{pair:?}, step ratio {ratio}");
+        for i in (edge - 4 * HOP..=edge + 3 * HOP).step_by(HOP / 2) {
+            let w = 2 * i..2 * (i + HOP);
+            let db = 10. * (power(&y[w.clone()]) / power(&x[w])).log10();
+            assert!(db.abs() < 2.5, "{pair:?}, {i}: {db} dB");
+        }
+        if pair[0] == left {
+            assert!(x[..2 * edge] == y[..2 * edge]);
+        }
+        if pair[1] == right {
+            assert!(x[2 * edge..] == y[2 * edge..]);
+        }
     }
 }

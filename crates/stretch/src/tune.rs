@@ -73,8 +73,7 @@ impl Tune {
 /// [`pitch`](super::pitch) has found in the same samples; `tunes` are sorted and
 /// do not overlap. Returns None on cancellation or if an argument is wrong.
 ///
-/// Frames outside of the notes stay as they are, except that what is sung in
-/// one breath with a changed note comes up to half a period earlier or later.
+/// Frames outside edited notes stay at their original positions and levels.
 pub fn tune(
     samples: &[f32],
     curve: &[f32],
@@ -97,32 +96,75 @@ pub fn tune(
         let kernel = Kernel::new();
         let bends = Bends::new(curve, tunes);
         let all = runs(curve);
+        let mut regions: Vec<Range<usize>> = Vec::new();
+        for note in tunes.iter().filter(|n| n.bends()) {
+            if let Some(last) = regions.last_mut()
+                && last.end == note.from as usize
+            {
+                last.end = note.to as usize;
+            } else {
+                regions.push(note.from as usize..note.to as usize);
+            }
+        }
         for (i, run) in all.iter().enumerate() {
             if !progress(0.1 + 0.85 * i as f32 / all.len() as f32) {
                 return None;
             }
             if run.clone().any(|hop| bends.is_bent(hop)) {
                 let marks = marks(&mono, curve, run);
-                bend(samples, out, &marks, run, &bends, &kernel);
+                // Only touching edits share a pulse train. A dry neighbour
+                // must start on its original sample, even in a single breath.
+                let first = regions.partition_point(|r| r.end <= run.start * HOP);
+                for r in regions[first..]
+                    .iter()
+                    .take_while(|r| r.start < run.end * HOP)
+                {
+                    let begin = marks.partition_point(|&m| m < r.start as f64);
+                    let end = marks.partition_point(|&m| m < r.end as f64);
+                    bend(samples, out, &marks[begin..end], run, &bends, &kernel);
+                }
             }
         }
     }
-    for tune in tunes.iter().filter(|tune| tune.gain != 0.0) {
-        let gain = 10f32.powf(tune.gain / 20.0) - 1.0;
-        let part = &mut out[2 * tune.from as usize..2 * tune.to as usize];
-        let length = part.len() / 2;
-        let ramp = (5 * MS).min(length / 2).max(1) as f32;
-        for (i, frame) in part.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let edge = (i.min(length - 1 - i) as f32 / ramp).min(1.0);
-            for x in frame {
-                *x *= 1.0 + gain * edge;
+    for group in tunes.chunk_by(|a, b| a.to == b.from && a.gain != 0. && b.gain != 0.) {
+        if group[0].gain != 0. {
+            apply_gain(out, group);
+            if !progress(0.97) {
+                return None;
             }
-        }
-        if !progress(0.97) {
-            return None;
         }
     }
     progress(1.0).then_some(result)
+}
+
+// Smooth the gain over 5 ms on either side of a cut. A moving average
+// also covers several very short notes without introducing extra steps.
+fn apply_gain(out: &mut [f32], group: &[Tune]) {
+    const RADIUS: usize = 5 * MS;
+    const WIDTH: usize = 2 * RADIUS + 1;
+    let first = &group[0];
+    let last = &group[group.len() - 1];
+    let factor = |note: &Tune| 10f64.powf(f64::from(note.gain) / 20.);
+    let levels = group
+        .iter()
+        .flat_map(|n| std::iter::repeat_n(factor(n), (n.to - n.from) as usize));
+    let mut window = std::iter::repeat_n(factor(first), RADIUS)
+        .chain(levels)
+        .chain(std::iter::repeat(factor(last)));
+    let leaving = window.clone();
+    let mut sum = window.by_ref().take(WIDTH).sum::<f64>();
+    let part = &mut out[2 * first.from as usize..2 * last.to as usize];
+    let end = part.len() / 2 - 1;
+    let frames = part.as_chunks_mut::<2>().0;
+    for (i, (frame, (old, new))) in frames.iter_mut().zip(leaving.zip(window)).enumerate() {
+        // Fade to unity entirely inside the edited interval.
+        let mix = i.min(end - i).min(RADIUS) as f64 / RADIUS as f64;
+        let gain = (1. + (sum / WIDTH as f64 - 1.) * mix) as f32;
+        for x in frame {
+            *x *= gain;
+        }
+        sum += new - old;
+    }
 }
 
 /// For every value of the curve: what changes there, in cents.
@@ -300,7 +342,8 @@ fn follow(mono: &[f32], mark: f64, step: f64) -> f64 {
     exact + (mark - from as f64)
 }
 
-/// Lays the grains of one run down again, from just before the first change on.
+/// Keep the first and last pulse in phase with the recording. Simply
+/// crossfading to a dry note can cancel a voice half a period out of phase.
 fn bend(
     samples: &[f32],
     out: &mut [f32],
@@ -312,67 +355,56 @@ fn bend(
     if marks.len() < 3 {
         return;
     }
-    let first = run.clone().find(|&hop| bends.is_bent(hop));
-    let first = (first.unwrap_or(run.start).saturating_sub(1) * HOP) as f64;
-    let begin = marks.partition_point(|m| *m < first).saturating_sub(1);
-    let start = marks[begin];
-    let frames = out.len() / 2;
+    let start = marks[0];
     let end = marks[marks.len() - 1];
-    let gap = |i: usize| {
-        let i = i.min(marks.len() - 2);
-        marks[i + 1] - marks[i]
+    let settings = |at: f64| {
+        let (cents, formant) = bends.at(at, run).unwrap_or_default();
+        let distance = (at - start).min(end - at);
+        let amount = 1. - f64::from(fade(distance / (20 * MS) as f64));
+        (
+            (amount * cents / 1200.).exp2(),
+            (amount * formant / 1200.).exp2(),
+        )
     };
-    // Nothing is left of the old sound between the first grain and the last.
-    let stop = ((end + gap(marks.len() - 2)).ceil() as usize + 1).min(frames);
-    let clear = (start.ceil() as usize).min(stop)..stop;
-    out[2 * clear.start..2 * clear.end].fill(0.0);
-
-    let mut near = begin;
+    let mut pulses = vec![start];
     let mut at = start;
-    let mut is_first = true;
     loop {
+        let next = at + period_at(marks, at) / settings(at).0;
+        if next >= end {
+            if next - end < end - at {
+                pulses.push(next);
+            }
+            break;
+        }
+        pulses.push(next);
+        at = next;
+    }
+    if pulses.len() < 3 {
+        return;
+    }
+    // Distribute the fractional period over the phrase. The slope of
+    // the correction vanishes at both ends, so the pitch meets the dry voice.
+    let last = pulses[pulses.len() - 1];
+    let range = start.ceil() as usize..end.ceil() as usize;
+    out[2 * range.start..2 * range.end].fill(0.);
+    let mut near = 0;
+    for at in pulses {
+        let t = (at - start) / (last - start);
+        let at = at + (end - last) * t * t * (3. - 2. * t);
         while near + 1 < marks.len() && marks[near + 1] - at <= at - marks[near] {
             near += 1;
         }
-        let left = if near > 0 { gap(near - 1) } else { gap(0) };
-        let right = gap(near);
-        let bent = bends.at(at, run);
-        let (cents, formant) = bent.unwrap_or_default();
-        let ratio = (cents / 1200.0).exp2();
-        let next = if bent.is_some() {
-            at + period_at(marks, at) / ratio
-        } else {
-            // Not changed: the sound goes on as it is, moved by whole frames.
-            marks[(near + 1).min(marks.len() - 1)] + (at - marks[near]).round()
-        };
-        let is_last = next > end || next <= at;
+        let gap = |i: usize| marks[i + 1] - marks[i];
+        let (ratio, speed) = settings(at);
         let grain = Grain {
             from: marks[near],
             to: at,
-            left: if is_first { 0.0 } else { left },
-            right,
-            // As many decibels as before, though there are more pulses or fewer.
-            gain: if bent.is_some() {
-                ratio.sqrt().recip() as f32
-            } else {
-                1.0
-            },
-            speed: (formant / 1200.0).exp2(),
+            left: gap(near.saturating_sub(1)),
+            right: gap(near.min(marks.len() - 2)),
+            gain: ratio.sqrt().recip() as f32,
+            speed,
         };
-        grain.add(samples, out, kernel);
-        if is_last {
-            // The sound as it was comes in while the last grain goes.
-            let from = (at.floor() as usize + 1).max(clear.start);
-            for i in from..stop {
-                let dry = 1.0 - fade((i as f64 - at) / right);
-                for channel in 0..2 {
-                    out[2 * i + channel] += dry * finite(samples[2 * i + channel]);
-                }
-            }
-            return;
-        }
-        is_first = false;
-        at = next;
+        grain.add(samples, out, kernel, &range);
     }
 }
 
@@ -409,13 +441,12 @@ struct Grain {
 }
 
 impl Grain {
-    fn add(&self, samples: &[f32], out: &mut [f32], kernel: &Kernel) {
-        let frames = out.len() / 2;
+    fn add(&self, samples: &[f32], out: &mut [f32], kernel: &Kernel, range: &Range<usize>) {
         // Shorter by as much as it plays faster, so that it stays two periods.
         let (left, right) = (self.left / self.speed, self.right / self.speed);
         let first = (self.to - left).ceil().max(0.0) as usize;
-        let last = ((self.to + right).floor() as usize).min(frames - 1);
-        for i in first..=last {
+        let last = ((self.to + right).floor() as usize).min(range.end - 1);
+        for i in first.max(range.start)..=last {
             let t = i as f64 - self.to;
             let x = if t < 0.0 { -t / left } else { t / right };
             let gain = self.gain * fade(x);

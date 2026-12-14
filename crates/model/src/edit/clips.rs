@@ -794,6 +794,15 @@ impl Editor {
                     "only regions on the same track can be joined",
                 ));
             }
+            if first.kind == TrackKind::Audio
+                && others
+                    .iter()
+                    .any(|c| (c.transpose, c.fine_tune) != (first.transpose, first.fine_tune))
+            {
+                return Err(EditError::Impossible(
+                    "match Transpose and Fine Tune before joining, or use Bounce in Place",
+                ));
+            }
             let continues = |pair: &[Clip]| {
                 (pair[0].source, pair[0].chosen) == (pair[1].source, pair[1].chosen)
                     && pair[0].sound_from == pair[1].sound_from
