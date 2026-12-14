@@ -1,0 +1,307 @@
+//! Positions, lengths and pitches as agents write and read them: in the words of the
+//! control bar and the piano roll, never in ticks.
+
+use moss_model::{Bars, MAX_TIME, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks};
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use crate::Problem;
+
+const SIXTEENTH: Ticks = TICKS_PER_WHOLE / 16;
+
+/// A place in the song as bar.beat.sixteenth.tick, all counted from 1: "17", "17.3" or
+/// "17.3.2.120". A sixteenth has 240 ticks.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct Position(pub String);
+
+/// "2 bars", "3 beats", a note value such as "1/16", "1/8T" (triplet) or "1/4." (dotted),
+/// or "120 ticks" (960 to a quarter note).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct Length(pub String);
+
+/// A pitch such as "C3" (the middle C), "F#2" or "Bb4", or a MIDI key number.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Pitch {
+    Name(String),
+    Key(u8),
+}
+
+impl Position {
+    pub fn read(&self, bars: &Bars) -> Result<Ticks, Problem> {
+        let wrong = || {
+            Problem::new(format!(
+                "“{}” is no position. Write bar.beat.sixteenth.tick counted from 1, such as “17” or “17.3.2.120”",
+                self.0
+            ))
+        };
+        let parts = self
+            .0
+            .trim()
+            .split(['.', ' '])
+            .filter(|part| !part.is_empty());
+        let numbers: Option<Vec<i64>> = parts
+            .map(|part| part.parse().ok().filter(|n| (1..=MAX_TIME).contains(n)))
+            .collect();
+        let numbers = numbers
+            .filter(|n| (1..=4).contains(&n.len()))
+            .ok_or_else(wrong)?;
+        let part = |i: usize| numbers.get(i).map_or(0, |n| n - 1);
+        let bar = bars.get(part(0));
+        let tick = bar.start
+            + part(1) * bar.signature.beat_length()
+            + part(2) * SIXTEENTH
+            + part(3) * TICKS_PER_SHOWN_TICK;
+        if tick > MAX_TIME {
+            Err(wrong())
+        } else {
+            Ok(tick)
+        }
+    }
+}
+
+impl Length {
+    /// `at` is where it begins, because bars and beats can be of several lengths.
+    pub fn read(&self, at: Ticks, bars: &Bars) -> Result<Ticks, Problem> {
+        let wrong = || {
+            Problem::new(format!(
+                "“{}” is no length. Write “2 bars”, “3 beats”, “1/16”, “1/8T”, “1/4.” or “120 ticks”",
+                self.0
+            ))
+        };
+        let text = self.0.trim();
+        let digits = text.trim_start_matches(|c: char| c.is_ascii_digit() || ".,/".contains(c));
+        let (number, unit) = text.split_at(text.len() - digits.len());
+        let bar = bars.at(at);
+        let one = match unit.trim().trim_end_matches('s') {
+            "bar" => bar.signature.bar_length(),
+            "beat" => bar.signature.beat_length(),
+            "tick" => TICKS_PER_SHOWN_TICK,
+            "" | "T" | "t" if number.contains('/') => {
+                let value = number.trim_end_matches('.');
+                let (over, under) = value.split_once('/').ok_or_else(wrong)?;
+                let over: Ticks = over.parse().map_err(|_| wrong())?;
+                let under: Ticks = under.parse().map_err(|_| wrong())?;
+                if !(1..=64).contains(&over) || !(1..=128).contains(&under) {
+                    return Err(wrong());
+                }
+                let length = over * TICKS_PER_WHOLE / under;
+                return Ok(match (unit.trim(), number.ends_with('.')) {
+                    ("", false) => length,
+                    ("", true) => length * 3 / 2,
+                    (_, false) => length * 2 / 3,
+                    _ => return Err(wrong()),
+                });
+            }
+            _ => return Err(wrong()),
+        };
+        let number: f64 = number.parse().map_err(|_| wrong())?;
+        let length = (number * one as f64).round() as Ticks;
+        if (1..=MAX_TIME).contains(&length) {
+            Ok(length)
+        } else {
+            Err(wrong())
+        }
+    }
+}
+
+impl Pitch {
+    pub fn read(&self) -> Result<u8, Problem> {
+        let wrong = |text: &str| {
+            Problem::new(format!(
+                "“{text}” is no pitch. Write “C3” for the middle C, or 0 to 127"
+            ))
+        };
+        let name = match self {
+            Self::Key(key) if *key < 128 => return Ok(*key),
+            Self::Key(key) => return Err(wrong(&key.to_string())),
+            Self::Name(name) => name,
+        };
+        let mut letters = name.trim().chars();
+        let step = match letters.next().map(|letter| letter.to_ascii_uppercase()) {
+            Some('C') => 0,
+            Some('D') => 2,
+            Some('E') => 4,
+            Some('F') => 5,
+            Some('G') => 7,
+            Some('A') => 9,
+            Some('B') => 11,
+            _ => return Err(wrong(name)),
+        };
+        let mut rest = letters.as_str();
+        let mut accidental = 0;
+        for (signs, by) in [(['#', '♯'], 1), (['b', '♭'], -1)] {
+            while let Some(after) = rest.strip_prefix(signs) {
+                accidental += by;
+                rest = after;
+            }
+        }
+        let octave: i32 = rest.parse().map_err(|_| wrong(name))?;
+        let key = octave
+            .checked_add(2)
+            .and_then(|octave| octave.checked_mul(12))
+            .and_then(|key| key.checked_add(step)?.checked_add(accidental));
+        let key = key.and_then(|key| u8::try_from(key).ok());
+        key.filter(|key| *key < 128).ok_or_else(|| wrong(name))
+    }
+}
+
+/// As [`Position`] reads it, without what is 1 at the end.
+pub fn position(tick: Ticks, bars: &Bars) -> String {
+    let tick = tick.max(0) + TICKS_PER_SHOWN_TICK / 2;
+    let bar = bars.at(tick);
+    let beat = bar.signature.beat_length();
+    let in_beat = (tick - bar.start) % beat;
+    let parts = [
+        bar.index,
+        (tick - bar.start) / beat,
+        in_beat / SIXTEENTH,
+        in_beat % SIXTEENTH / TICKS_PER_SHOWN_TICK,
+    ];
+    let shown = parts
+        .iter()
+        .rposition(|part| *part != 0)
+        .map_or(1, |last| last + 1);
+    let parts: Vec<_> = parts[..shown]
+        .iter()
+        .map(|part| (part + 1).to_string())
+        .collect();
+    parts.join(".")
+}
+
+/// As [`Length`] reads it.
+pub fn length(ticks: Ticks, at: Ticks, bars: &Bars) -> String {
+    let signature = bars.at(at).signature;
+    let (bar, beat) = (signature.bar_length(), signature.beat_length());
+    let count = |n: Ticks, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    if ticks > 0 && ticks % bar == 0 {
+        return count(ticks / bar, "bar");
+    }
+    if ticks > 0 && ticks % beat == 0 {
+        return count(ticks / beat, "beat");
+    }
+    for under in [2, 4, 8, 16, 32, 64] {
+        let value = TICKS_PER_WHOLE / under;
+        for (length, sign) in [(value, ""), (value * 3 / 2, "."), (value * 2 / 3, "T")] {
+            if ticks == length {
+                return format!("1/{under}{sign}");
+            }
+        }
+    }
+    let shown = (ticks as f64 / TICKS_PER_SHOWN_TICK as f64).round() as Ticks;
+    count(shown.max(1), "tick")
+}
+
+pub fn pitch(key: u8) -> String {
+    let names = [
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+    ];
+    format!(
+        "{}{}",
+        names[usize::from(key % 12)],
+        i16::from(key) / 12 - 2
+    )
+}
+
+pub fn colour(text: &str) -> Result<Option<u32>, Problem> {
+    if text == "auto" {
+        return Ok(None);
+    }
+    let hex = text.trim_start_matches('#');
+    if hex.len() == 6 && hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Ok(u32::from_str_radix(hex, 16).ok());
+    }
+    Err(Problem::new("write a colour as #RRGGBB or auto"))
+}
+
+pub fn check(value: f64, low: f64, high: f64, name: &str) -> Result<f64, Problem> {
+    if (low..=high).contains(&value) {
+        Ok(value)
+    } else {
+        Err(Problem::new(format!("set {name} between {low} and {high}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moss_model::{TICKS_PER_QUARTER, TimeSignature};
+
+    fn at(text: &str, bars: &Bars) -> Option<Ticks> {
+        Position(text.into()).read(bars).ok()
+    }
+
+    fn long(text: &str, bars: &Bars) -> Option<Ticks> {
+        Length(text.into()).read(0, bars).ok()
+    }
+
+    #[test]
+    fn positions_are_those_of_the_control_bar() {
+        let mut bars = Bars::default();
+        bars.set(4 * TICKS_PER_WHOLE, TimeSignature::new(6, 8));
+        for (text, tick) in [
+            ("1", 0),
+            ("2.3", TICKS_PER_WHOLE * 3 / 2),
+            ("1.1.2.121", SIXTEENTH + 120 * TICKS_PER_SHOWN_TICK),
+            ("6.4", 4 * TICKS_PER_WHOLE + 9 * TICKS_PER_WHOLE / 8),
+        ] {
+            assert_eq!(at(text, &bars), Some(tick), "{text}");
+            assert_eq!(position(tick, &bars), text);
+        }
+        for wrong in [
+            "",
+            "0",
+            "1.0",
+            "one",
+            "1.2.3.4.5",
+            "-3",
+            "99999999999999999999",
+        ] {
+            assert_eq!(at(wrong, &bars), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn lengths_have_words_for_what_musicians_say() {
+        let bars = Bars::default();
+        for (text, ticks) in [
+            ("2 bars", 2 * TICKS_PER_WHOLE),
+            ("1 beat", TICKS_PER_QUARTER),
+            ("1/16", SIXTEENTH),
+            ("1/8T", TICKS_PER_QUARTER / 3),
+            ("1/4.", TICKS_PER_QUARTER * 3 / 2),
+            ("7 ticks", 7 * TICKS_PER_SHOWN_TICK),
+        ] {
+            assert_eq!(long(text, &bars), Some(ticks), "{text}");
+            assert_eq!(length(ticks, 0, &bars), text);
+        }
+        assert_eq!(long("1.5 beats", &bars), Some(TICKS_PER_QUARTER * 3 / 2));
+        assert_eq!(long("3/16", &bars), Some(3 * SIXTEENTH));
+        for wrong in ["", "4", "1/0", "0 bars", "-1 bar", "1/8.T", "a bar", "1//2"] {
+            assert_eq!(long(wrong, &bars), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_middle_c_is_c3() {
+        let read = |name: &str| Pitch::Name(name.into()).read().ok();
+        assert_eq!(
+            (read("C3"), read("c-2"), read("G8")),
+            (Some(60), Some(0), Some(127))
+        );
+        assert_eq!(
+            (read("Bb2"), read("F#3"), read("B♯2")),
+            (Some(58), Some(66), Some(60))
+        );
+        assert_eq!(
+            (read("H3"), read("C"), read("G#8"), read("")),
+            (None, None, None, None)
+        );
+        for key in 0..128 {
+            assert_eq!(read(&pitch(key)), Some(key));
+        }
+        assert!(Pitch::Key(128).read().is_err());
+    }
+}

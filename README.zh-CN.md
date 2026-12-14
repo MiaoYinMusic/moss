@@ -84,6 +84,12 @@ scripts/bundle.sh --open
 
 第二个 Moss 里的用户名默认是 **Second**，可以在 **Settings → General** 里改。
 
+## 连接 Claude Code 或 Codex
+
+打开工程，在 **Settings → Agents** 勾选 **Let agents on this Mac work in Moss**。复制对应客户端的命令，在终端运行，再重启客户端。命令里有这份 Moss 的实际路径和配置文件夹。
+
+只给自己刚启动的客户端点 **Allow**。它能读取工程、编曲和导入文件，导入的文件会分享给合作者。可以在钢琴卷帘里选几个音符，让它把这几个音弹轻些。点分享按钮旁的 **AI** 可以断开连接。用 **History** 撤销它的修改，⌘Z 仍只撤销自己的操作。见[操作清单](ACTIONS.md)。
+
 ## 报告问题
 
 选 **Moss → Report a Problem**，浏览器会打开一个新的 [issue](https://github.com/MiaoYinMusic/moss/issues)，Moss 和 macOS 的版本已经填好。不只是崩溃，用着不顺手的地方也可以写。

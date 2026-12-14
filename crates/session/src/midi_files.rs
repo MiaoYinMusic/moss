@@ -28,7 +28,16 @@ impl Session {
         if !(0..MAX_TIME).contains(&at) {
             return Err(TOO_LONG.into());
         }
-        let mut song = midi_file::read(path)?;
+        self.place_midi(path, at, midi_file::read(path)?, None)
+    }
+
+    pub(crate) fn place_midi(
+        &mut self,
+        path: &Path,
+        at: Ticks,
+        mut song: Song,
+        by: Option<&crate::AgentEdit>,
+    ) -> Result<Vec<ClipId>, SessionError> {
         let mut skipped = Vec::new();
         let mut limited = 0;
         let before = song.tracks.len();
@@ -59,7 +68,7 @@ impl Session {
             division: song.division,
         };
         let clips = self.edit(|editor| {
-            editor.group_within(MAX_CHANGE, STEP, |editor| {
+            crate::session::job_edit(editor, by, STEP, |editor| {
                 if empty {
                     limited = conductor(editor, &song, time, &mut skipped)?;
                 }

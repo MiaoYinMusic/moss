@@ -59,6 +59,7 @@ use api::Import;
 use bounce::Bouncing;
 pub use export::*;
 use files::Files;
+pub use import::FileImport;
 use import::Imports;
 use render::Renders;
 use slots::Slots;

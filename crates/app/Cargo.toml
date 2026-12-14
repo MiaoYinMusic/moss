@@ -22,6 +22,8 @@ offscreen = [
 ]
 
 [dependencies]
+moss-actions.workspace = true
+serde_json.workspace = true
 moss-model.workspace = true
 moss-engine.workspace = true
 moss-effects.workspace = true

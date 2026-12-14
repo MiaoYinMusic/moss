@@ -2,21 +2,22 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use moss_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media::Store;
 use moss_model::{
-    Dirty, EditError, Editor, HistoryEntry, Project, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind,
-    UndoScope,
+    Dirty, EditError, Editor, FileHash, HistoryEntry, Project, TICKS_PER_WHOLE, Ticks, TrackId,
+    TrackKind, UndoScope,
 };
 
 use crate::automation::Automation;
 use crate::plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
 use crate::sharing::Sharing;
-use crate::sounds::{News, Sounds, Surroundings};
+use crate::sounds::{Analysis, News, Sounds, Surroundings};
 use crate::state::{Changed, Core, Mix, Output, Preferences, Setup, TrackState, key_of};
 use crate::{SAMPLE_RATE, SessionError, Transport};
 
@@ -42,10 +43,61 @@ pub struct Session {
     unplanned: (Dirty, News),
     /// Where the files of a project are that is not on disk.
     temporary: Option<PathBuf>,
+    last_agent_task: u64,
+    agent_seen: Option<u64>,
     is_closed: bool,
 }
 
+/// Kept with a job until its one edit is ready to commit.
+#[derive(Clone)]
+pub struct AgentEdit {
+    pub agent: moss_model::Agent,
+    pub label: String,
+}
+
+pub(crate) fn job_edit<R>(
+    editor: &mut Editor,
+    by: Option<&AgentEdit>,
+    label: &str,
+    edit: impl FnOnce(&mut Editor) -> Result<R, EditError>,
+) -> Result<R, EditError> {
+    let Some(by) = by else {
+        return editor.group_within(moss_sync::MAX_CHANGE, label, edit);
+    };
+    editor.set_agent(Some(by.agent.clone()));
+    let result = editor.group_within(moss_sync::MAX_CHANGE, &by.label, edit);
+    editor.set_agent(None);
+    result
+}
+
 impl Session {
+    /// Reserve before starting work. Two queued jobs can finish in either order.
+    pub fn agent_edit(&mut self, name: &str, label: &str) -> AgentEdit {
+        // Only opening or receiving shared history can bring in another task.
+        // Retrying while a file loads should not copy and sort the whole history.
+        let seen = self.editor().seen();
+        if self.agent_seen != Some(seen) {
+            let me = self.editor().me();
+            let last = self
+                .history()
+                .into_iter()
+                .filter(|h| h.author.person == me)
+                .filter_map(|h| h.author.agent.map(|a| a.task))
+                .max()
+                .unwrap_or(0);
+            self.last_agent_task = self.last_agent_task.max(last);
+            self.agent_seen = Some(seen);
+        }
+        self.last_agent_task = self.last_agent_task.wrapping_add(1);
+        AgentEdit {
+            agent: moss_model::Agent {
+                name: name.into(),
+                task: self.last_agent_task,
+            },
+            label: label.into(),
+        }
+    }
+
     // ---- life -------------------------------------------------------------
 
     /// Makes a project in a new folder, such as `Song.moss`, which gives it its
@@ -132,6 +184,8 @@ impl Session {
             unseen: everything,
             unplanned: Default::default(),
             temporary,
+            last_agent_task: 0,
+            agent_seen: None,
             is_closed: false,
         };
         session.recording.open(&mut session.core);
@@ -300,6 +354,20 @@ impl Session {
         gesture: impl FnOnce(&mut Editor) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
         gesture(&mut self.core.editor)
+    }
+
+    /// The same for gestures that depend on the hits in recordings. The second
+    /// argument tells them, or `None` while a file is not here or is still being
+    /// looked at: then fail, and try again after some ticks.
+    pub fn edit_with_hits<R>(
+        &mut self,
+        gesture: impl FnOnce(
+            &mut Editor,
+            &dyn Fn(FileHash) -> Option<Arc<Analysis>>,
+        ) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        let sounds = &self.sounds;
+        gesture(&mut self.core.editor, &|file| sounds.analysis(file))
     }
 
     /// For questions such as `slot_locked_by`, `undo_label`, `conflicts`, `me` and

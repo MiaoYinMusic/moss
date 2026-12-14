@@ -3048,6 +3048,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "moss-actions",
  "moss-effects",
  "moss-engine",
  "moss-host",
@@ -3059,8 +3060,24 @@ dependencies = [
  "postcard",
  "raw-window-handle",
  "serde",
+ "serde_json",
  "sha2",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "moss-actions"
+version = "0.2.1"
+dependencies = [
+ "moss-effects",
+ "moss-engine",
+ "moss-host",
+ "moss-media",
+ "moss-model",
+ "moss-session",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

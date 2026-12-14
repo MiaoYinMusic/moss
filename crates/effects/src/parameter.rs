@@ -364,6 +364,11 @@ impl Parameter {
     }
 
     pub fn parse(&self, text: &str) -> Option<f64> {
+        self.parse_unclamped(text).map(|value| self.clamp(value))
+    }
+
+    /// Like parse, but lets a caller point out a value outside the range.
+    pub fn parse_unclamped(&self, text: &str) -> Option<f64> {
         let text = text.trim().to_ascii_lowercase().replace('−', "-");
         let mut value = text.as_str();
         let mut scale = 1.;
@@ -412,6 +417,6 @@ impl Parameter {
             }
         }
         let v = value.trim().parse::<f64>().ok()? * scale;
-        v.is_finite().then(|| self.clamp(v))
+        v.is_finite().then_some(v)
     }
 }

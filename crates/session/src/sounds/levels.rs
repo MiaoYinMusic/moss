@@ -57,6 +57,7 @@ pub(super) struct Measurements {
 
 struct Request {
     id: JobId,
+    by: Option<crate::AgentEdit>,
     clips: Vec<Clip>,
     spans: Vec<AudioSpan>,
     needs: Vec<Need>,
@@ -66,7 +67,7 @@ struct Request {
 
 impl Session {
     pub fn levels(&mut self, clip: ClipId) -> Result<JobId, SessionError> {
-        self.measure(&[clip], None)
+        self.measure(&[clip], None, None)
     }
 
     pub fn normalize_regions(
@@ -74,10 +75,19 @@ impl Session {
         clips: &[ClipId],
         target: GainTarget,
     ) -> Result<JobId, SessionError> {
+        self.normalize_regions_for(clips, target, None)
+    }
+
+    pub fn normalize_regions_for(
+        &mut self,
+        clips: &[ClipId],
+        target: GainTarget,
+        by: Option<crate::AgentEdit>,
+    ) -> Result<JobId, SessionError> {
         if !target.level.is_finite() {
             return Err(SessionError::say("Enter a finite target level."));
         }
-        self.measure(clips, Some(target))
+        self.measure(clips, Some(target), by)
     }
 
     /// Read after tick reports changed jobs. Includes failed and cancelled requests.
@@ -85,10 +95,28 @@ impl Session {
         std::mem::take(&mut self.sounds.measurements.done)
     }
 
+    pub fn take_level_job(&mut self, id: JobId) -> Option<Result<LevelResult, String>> {
+        let done = &mut self.sounds.measurements.done;
+        let i = done.iter().position(|v| v.0 == id)?;
+        Some(done.remove(i).1)
+    }
+
+    pub fn level_progress(&self, id: JobId) -> Option<f32> {
+        self.sounds
+            .measurements
+            .queue
+            .iter()
+            .find(|r| r.id == id)?
+            .task
+            .as_ref()
+            .map(Task::progress)
+    }
+
     fn measure(
         &mut self,
         ids: &[ClipId],
         target: Option<GainTarget>,
+        by: Option<crate::AgentEdit>,
     ) -> Result<JobId, SessionError> {
         let p = self.project();
         let mut clips: Vec<_> = ids
@@ -106,6 +134,7 @@ impl Session {
         let id = JobId(self.sounds.next_job);
         self.sounds.measurements.queue.push_back(Request {
             id,
+            by,
             clips,
             spans,
             needs,
@@ -182,7 +211,7 @@ impl Request {
             let mut result = result?;
             if let Some(target) = self.target {
                 self.check_windows(core)?;
-                apply(core, &self.clips, target, &mut result)?;
+                apply(core, &self.clips, target, &mut result, self.by.as_ref())?;
             }
             return Ok(Some(result));
         }
@@ -248,6 +277,7 @@ fn apply(
     clips: &[Clip],
     target: GainTarget,
     result: &mut LevelResult,
+    by: Option<&crate::AgentEdit>,
 ) -> Result<(), SessionError> {
     let group = |c: &Clip| match target.process {
         GainProcess::Individually => (None, Some(c.id)),
@@ -266,21 +296,20 @@ fn apply(
         let max = highest.entry(group(c)).or_insert(f64::NEG_INFINITY);
         *max = max.max(level(c));
     }
-    core.editor
-        .group_within(moss_sync::MAX_CHANGE, "Normalize Region Gain", |e| {
-            for c in clips {
-                if !level(c).is_finite() {
-                    result.skipped.push(c.id);
-                    continue;
-                }
-                let db = target.level - highest[&group(c)];
-                if db.abs() > MAX_CLIP_GAIN_DB {
-                    result.limited.push(c.id);
-                }
-                e.set_clip_gain(&[c.id], db)?;
+    crate::session::job_edit(&mut core.editor, by, "Normalize Region Gain", |e| {
+        for c in clips {
+            if !level(c).is_finite() {
+                result.skipped.push(c.id);
+                continue;
             }
-            Ok(())
-        })?;
+            let db = target.level - highest[&group(c)];
+            if db.abs() > MAX_CLIP_GAIN_DB {
+                result.limited.push(c.id);
+            }
+            e.set_clip_gain(&[c.id], db)?;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -297,7 +326,7 @@ impl Biquad {
 }
 
 #[derive(Default)]
-struct Meter {
+pub struct Meter {
     filters: [[Biquad; 2]; 2],
     peak: f64,
     energy: f64,
@@ -308,7 +337,7 @@ struct Meter {
 
 const STEP: usize = 4800;
 impl Meter {
-    fn add(&mut self, l: f64, r: f64) {
+    pub fn add(&mut self, l: f64, r: f64) {
         let slot = self.frames / STEP % 4;
         if self.frames.is_multiple_of(STEP) {
             self.quarters[slot] = 0.;
@@ -333,7 +362,7 @@ impl Meter {
         }
     }
 
-    fn finish(self) -> RegionLevels {
+    pub fn finish(self) -> RegionLevels {
         let mean = |threshold| {
             let mut n = 0usize;
             let mut sum = 0.;

@@ -351,6 +351,7 @@ fn a_channel_change_and_a_stall_fade_without_replaying_the_queue() {
 /// `send` Lead also goes to an effect (6) that is slow itself.
 fn band(send: bool, has_lead: bool) -> (Engine, crate::AudioInput, crate::OfflineInput) {
     let clip = |start: i64, hz: f32| crate::PlanClip {
+        reversed: false,
         start,
         end: 40 * moss_model::TICKS_PER_QUARTER,
         // It begins at full level, like a drum.

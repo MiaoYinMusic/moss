@@ -146,8 +146,14 @@ impl Piece {
 pub(super) enum Purpose {
     Mix,
     Export,
-    Place(InPlaceOptions, bool),
+    Place(Placement),
     Sample(super::SampleTarget, Option<super::SliceAt>, ClipId),
+}
+
+pub(super) struct Placement {
+    pub options: InPlaceOptions,
+    pub tracks: bool,
+    pub by: Option<crate::AgentEdit>,
 }
 
 pub(super) struct Request {
@@ -292,6 +298,15 @@ impl Session {
         source: BounceSource,
         options: InPlaceOptions,
     ) -> Result<JobId, SessionError> {
+        self.bounce_in_place_for(source, options, None)
+    }
+
+    pub fn bounce_in_place_for(
+        &mut self,
+        source: BounceSource,
+        options: InPlaceOptions,
+        by: Option<crate::AgentEdit>,
+    ) -> Result<JobId, SessionError> {
         let tracks = matches!(source, BounceSource::Tracks(_));
         let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files)?;
         for (index, piece) in pieces.iter_mut().enumerate() {
@@ -306,7 +321,11 @@ impl Session {
             skipped_muted,
             render: options.render,
             format: Format::Float32,
-            purpose: Purpose::Place(options, tracks),
+            purpose: Purpose::Place(Placement {
+                options,
+                tracks,
+                by,
+            }),
         })
     }
 
@@ -483,6 +502,24 @@ impl Session {
     /// request, including errors and cancellations.
     pub fn take_finished(&mut self) -> Vec<(JobId, Result<BounceResult, String>)> {
         std::mem::take(&mut self.sounds.finished)
+    }
+
+    /// Read a rendered stereo file in chunks on a worker thread.
+    pub fn read_render(
+        path: &Path,
+        consume: impl FnMut(&[f32], f64) -> bool,
+    ) -> Result<(), String> {
+        moss_media::read_chunks(path, crate::SAMPLE_RATE, consume).map_err(|e| e.to_string())
+    }
+
+    /// Read just this answer, leaving other callers’ results in the queue.
+    pub fn take_finished_job(&mut self, id: JobId) -> Option<Result<BounceResult, String>> {
+        let index = self
+            .sounds
+            .finished
+            .iter()
+            .position(|(other, _)| *other == id)?;
+        Some(self.sounds.finished.remove(index).1)
     }
 
     pub fn cancel_bounce(&mut self) {

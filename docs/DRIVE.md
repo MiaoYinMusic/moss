@@ -55,6 +55,14 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前工程：前半部分是速度点、标记、段落、轨道（最后是总线和总输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、region、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、分享状态和邀请、在线的人、正在做的事和最近的提示。两个人打开同一个工程时，前半部分只有以 `here` 标出的内容可以不同。`clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 单独检查窄面板可用 `target/release/moss --mute --show controls --capture controls.png 0`。
 
+## 通过 MCP 编曲
+
+```sh
+scripts/drive-agent.py target/agent
+```
+
+复用下面的双人脚本。Python 扮演客户端，向 Anna 的 `moss mcp --profile …` 发请求，不启动外部 agent。检查超长和损坏的消息、默认关闭、拒绝和允许、取消、同名连接之间的撤销限制、编曲、测量、撤销、两份并轨和断开。声音来自临时生成的脉冲文件，不录麦克风。运行目录的 `anna/` 有 `agents.png`、`question.png`、`connected.png`、`working.png`、`clients.png`。也可以用 `scripts/drive-pair.sh target/agent scripts/drive-agent.py`。
+
 ## 虚拟 MIDI 键盘
 
 ```sh

@@ -134,6 +134,15 @@ impl Session {
             .group("Load Instrument Preset", |e| e.turn_knobs(slot, &knobs))?)
     }
 
+    /// Initial knob settings for the routing in this snapshot.
+    pub fn effect_defaults(
+        project: &Project,
+        track: TrackId,
+        effect: Effect,
+    ) -> Vec<(u16, Option<f64>)> {
+        fitting(project, track, effect)
+    }
+
     /// Puts one of Moss's own effects into a strip. `index` counts the effects
     /// there, and `None` is behind the last one.
     pub fn insert_effect(

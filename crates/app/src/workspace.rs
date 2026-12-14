@@ -46,6 +46,7 @@ const CYCLE_BARS: i64 = 4;
 pub struct Workspace {
     /// `None` only after [`close`](Self::close), when the window goes as well.
     session: Option<Session>,
+    pub(crate) agents: crate::bridge::agents::Agents,
     selection: Selection,
     selected: HashSet<ClipId>,
     pub notices: Notices,
@@ -134,6 +135,7 @@ impl Workspace {
         }
         let mut this = Self {
             session: Some(session),
+            agents: Default::default(),
             selection: Selection::default(),
             selected: HashSet::new(),
             notices: Notices::default(),
@@ -183,6 +185,12 @@ impl Workspace {
             .expect("the window goes when its project is closed")
     }
 
+    pub(crate) fn agent_access(&mut self, id: u64, allow: bool) {
+        if let Some(s) = self.session.as_mut() {
+            self.agents.access(s, id, allow);
+        }
+    }
+
     pub fn is_closed(&self) -> bool {
         self.session.is_none()
     }
@@ -190,12 +198,21 @@ impl Workspace {
     /// Ends a recording and keeps it, and closes the plugins. Can take a second.
     /// Nothing else may be asked afterwards.
     pub fn close(&mut self) -> Result<(), SessionError> {
+        if let Some(s) = self.session.as_mut() {
+            self.agents.stop(s);
+        }
         self.session.take().map_or(Ok(()), Session::close)
     }
 
     /// Carries on with everything that takes time, about 100 times a second.
     pub fn tick(&mut self, cx: &mut Context<Self>) -> Changed {
+        if let Some(session) = self.session.as_mut() {
+            self.agents.tick(session, &self.selection, cx);
+        }
         let changed = self.session_mut().tick();
+        if let Some(session) = self.session.as_mut() {
+            self.agents.collect(session);
+        }
         // Follow a replacement before refresh falls back to the first track.
         if changed.jobs {
             // The session reports normalization limits and failures as notices.

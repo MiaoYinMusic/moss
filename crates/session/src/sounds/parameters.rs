@@ -366,6 +366,15 @@ impl Session {
         self.running_plugin(slot)?.parameters.list.clone()
     }
 
+    /// Latest known normalized value, without requesting a read.
+    pub fn cached_parameter(&self, slot: SlotId, id: u32) -> Option<f64> {
+        self.running_plugin(slot)?
+            .parameters
+            .values
+            .get(&id)
+            .copied()
+    }
+
     /// Asking keeps this value in the next second's batched reads.
     pub fn plugin_parameter(&self, slot: SlotId, id: u32) -> Option<f64> {
         let p = &self.running_plugin(slot)?.parameters;

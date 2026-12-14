@@ -180,13 +180,33 @@ fn disabled_ids(settings: &Settings) -> Vec<InputId> {
     settings.disabled_midi.keys().copied().collect()
 }
 
+pub(crate) fn agent_profile(cx: &App) -> Option<&std::path::Path> {
+    let prefs = cx.try_global::<Preferences>()?;
+    prefs
+        .current
+        .read(cx)
+        .agents
+        .then_some(prefs.folder.as_deref())?
+}
+
 pub fn open(cx: &mut App) {
+    open_tab(cx, None);
+}
+pub(crate) fn open_agents(cx: &mut App) {
+    open_tab(cx, Some(Tab::Agents));
+}
+fn open_tab(cx: &mut App, tab: Option<Tab>) {
     if let Some(handle) = cx
         .windows()
         .iter()
         .find_map(|w| w.downcast::<SettingsWindow>())
     {
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        let _ = handle.update(cx, |view, window, cx| {
+            if let Some(tab) = tab {
+                view.select(tab, window, cx);
+            }
+            window.activate_window()
+        });
         return;
     }
     // GPUI creates the window asynchronously. Two commands may arrive first.
@@ -205,9 +225,15 @@ pub fn open(cx: &mut App) {
         }),
         ..Default::default()
     };
-    let opening = cx.open_window(options, |window, cx| {
+    let opening = cx.open_window(options, move |window, cx| {
         crate::macos::colour_title_bar(window, theme::window());
-        cx.new(|cx| SettingsWindow::new(window, cx))
+        cx.new(|cx| {
+            let mut view = SettingsWindow::new(window, cx);
+            if let Some(tab) = tab {
+                view.select(tab, window, cx);
+            }
+            view
+        })
     });
     cx.spawn(async move |cx| {
         let result = opening.await;
@@ -225,6 +251,7 @@ enum Tab {
     Audio,
     Midi,
     Plugins,
+    Agents,
 }
 
 impl Tab {
@@ -234,6 +261,7 @@ impl Tab {
             Self::Audio => 564.0,
             Self::Midi => 328.0,
             Self::Plugins => 504.0,
+            Self::Agents => 464.,
         }
     }
 }
@@ -428,6 +456,11 @@ impl SettingsWindow {
     fn refresh(&mut self, slow: bool, cx: &mut Context<Self>) {
         match self.tab {
             Tab::General | Tab::Plugins => {}
+            Tab::Agents => {
+                if slow {
+                    cx.notify();
+                }
+            }
             Tab::Midi => self.refresh_midi(cx),
             Tab::Audio => {
                 if slow {
@@ -967,6 +1000,7 @@ impl Render for SettingsWindow {
                 (Tab::Audio, "Audio"),
                 (Tab::Midi, "MIDI"),
                 (Tab::Plugins, "Plug-ins"),
+                (Tab::Agents, "Agents"),
             ],
             self.tab,
             cx.listener(|this, tab, window, cx| this.select(*tab, window, cx)),
@@ -976,6 +1010,7 @@ impl Render for SettingsWindow {
             Tab::Audio => self.audio(cx),
             Tab::Midi => self.midi(cx),
             Tab::Plugins => div().child(self.plugins.clone()),
+            Tab::Agents => self.agents(cx),
         };
         let notice = cx
             .global::<Preferences>()
@@ -1139,6 +1174,7 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
     let tab = match tab {
         "library" | "library-empty" | "library-narrow" => Tab::Plugins,
         "general" => Tab::General,
+        "agents" => Tab::Agents,
         "midi" => Tab::Midi,
         _ => Tab::Audio,
     };
@@ -1186,6 +1222,105 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
             eprintln!("Cannot capture Settings. {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn quoted(path: &std::path::Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+impl SettingsWindow {
+    fn agents(&self, cx: &Context<Self>) -> Div {
+        let on = self.current.read(cx).agents;
+        let status = cx
+            .try_global::<crate::bridge::agents::Status>()
+            .cloned()
+            .unwrap_or_default();
+        let toggle = ui::checkbox("allow-agents", on)
+            .child("Let agents on this Mac work in Moss")
+            .on_click(cx.listener(|this, _, _, cx| this.change(cx, |s| s.agents = !s.agents)));
+        let mut page = section("Project Access")
+            .child(toggle)
+            .child(hint(
+                "Moss asks once per client name in this project. Undo agent edits in History.",
+            ))
+            .child(section("Connect a Client").mt_3())
+            .child(hint(
+                "Run one command in Terminal, then restart the client.",
+            ));
+        if let Ok(path) = std::env::current_exe() {
+            let profile = cx
+                .global::<Preferences>()
+                .folder
+                .as_deref()
+                .map(|p| format!(" --profile {}", quoted(p)))
+                .unwrap_or_default();
+            for (client, prefix, id) in [
+                (
+                    "Claude Code",
+                    "claude mcp add --transport stdio moss --",
+                    "claude",
+                ),
+                ("Codex", "codex mcp add moss --", "codex"),
+            ] {
+                let command = format!("{prefix} {} mcp{profile}", quoted(&path));
+                page = page.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .py_1()
+                        .child(div().w(px(90.)).flex_none().child(client))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme::text_dim())
+                                .text_ellipsis()
+                                .child(command.clone()),
+                        )
+                        .child(
+                            ui::button(format!("copy-{id}"), "Copy")
+                                .tooltip(ui::tip(command.clone()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        command.clone(),
+                                    ));
+                                    this.message =
+                                        Some(format!("Copied the command for {client}."));
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+        } else {
+            page = page.child(hint("Reopen Moss to find its path."));
+        }
+        page = page.child(section("Connected Now").mt_3());
+        if let Some(reason) = status.problem {
+            page = page.child(hint(reason));
+        }
+        if status.connected.is_empty() {
+            page = page.child(hint("No agents connected."));
+        }
+        for (id, name) in status.connected {
+            page = page.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(ui::text("agent-name", name))
+                    .child(
+                        ui::button(format!("disconnect-{id}"), "Disconnect").on_click(cx.listener(
+                            move |_, _, _, cx| {
+                                crate::bridge::agents::access(cx, id, false);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            );
+        }
+        page
     }
 }
 

@@ -68,6 +68,13 @@ impl Core {
     }
 }
 
+pub enum Audition {
+    Play(Option<Ticks>),
+    Stop,
+    Seek(Ticks),
+    Cycle(Option<(Ticks, Ticks)>),
+}
+
 impl Session {
     pub fn transport(&self) -> &Transport {
         &self.core.transport
@@ -77,6 +84,27 @@ impl Session {
     /// first bar.
     pub fn playhead(&self) -> f64 {
         self.core.engine.playhead()
+    }
+
+    /// Local audition never sends room commands or punches out a recording.
+    pub fn local_transport(&mut self, command: Audition) -> Result<(), SessionError> {
+        if self.transport().recording || self.follow_state().is_following {
+            return Err(SessionError::say(
+                "Wait for recording or shared playback to end before using local transport.",
+            ));
+        }
+        match command {
+            Audition::Play(at) => self.core.play_from(
+                at.or_else(|| self.transport().active_cycle().map(|c| c.0))
+                    .unwrap_or_else(|| self.playhead().max(0.) as Ticks),
+            ),
+            Audition::Stop => self.core.stop_playing(),
+            Audition::Seek(at) => self.core.seek(at),
+            Audition::Cycle(range) => self
+                .core
+                .set_cycle(range.or(self.transport().cycle), range.is_some()),
+        }
+        Ok(())
     }
 
     /// Plays from the playhead, or from the start of the cycle if it is on.
