@@ -8,6 +8,7 @@ use crate::automation_lanes::Extent;
 use crate::bridge::audio::{self, Cuts};
 use crate::commands::*;
 use crate::entry::Subject;
+use crate::globals::GlobalTrack;
 use crate::layout::{Lower, Side};
 use crate::shell::Shell;
 use crate::timeline::Timeline;
@@ -101,6 +102,13 @@ impl Shell {
                 cx,
                 Timeline::toggle_globals,
             ))
+            .on_action(in_timeline::<ConfigureGlobalTracks>(
+                cx,
+                Timeline::configure_globals,
+            ))
+            .on_action(in_timeline::<ToggleTempoTrack>(cx, |t, cx| {
+                t.toggle_global_track(GlobalTrack::Tempo, cx);
+            }))
             .on_action(in_timeline::<ZoomToFit>(cx, Timeline::zoom_to_fit))
             .on_action(in_timeline::<ZoomIn>(cx, |t, cx| t.zoom_by(ZOOM_STEP, cx)))
             .on_action(in_timeline::<ZoomOut>(cx, |t, cx| {
@@ -145,11 +153,11 @@ impl Shell {
         let ids = &w.selection().regions;
         // Each view owns its snapshot. A note copy supersedes any saved regions.
         let can_paste = !self.roll.read(cx).has_clipboard()
-            && !(t.clipboard.is_empty() && t.automation.copied.is_empty())
-            && w.selection().track.is_some();
-        let has_points = t.automation.has_selection();
-        let can_delete =
-            !ids.is_empty() || has_points || t.selected_signature.is_some_and(|at| at > 0);
+            && (!t.globals.copied.is_empty()
+                || !(t.clipboard.is_empty() && t.automation.copied.is_empty())
+                    && w.selection().track.is_some());
+        let has_points = t.automation.has_selection() || t.globals.has_tempo_selected();
+        let can_delete = !ids.is_empty() || has_points || t.globals.has_selection();
         let root = root
             .when(can_paste, |root| {
                 root.on_action(in_timeline::<Paste>(cx, |t, cx| t.paste(cx)))
@@ -267,7 +275,8 @@ impl Shell {
     }
 
     fn copy_regions(&mut self, cut: bool, cx: &mut Context<Self>) {
-        let has_points = self.timeline.read(cx).automation.has_selection();
+        let t = self.timeline.read(cx);
+        let has_points = t.automation.has_selection() || t.globals.has_tempo_selected();
         if has_points || !self.document.read(cx).selection().regions.is_empty() {
             self.timeline.update(cx, |t, cx| t.copy(cut, cx));
             self.roll

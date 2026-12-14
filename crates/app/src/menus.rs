@@ -25,6 +25,7 @@ use crate::ui::Floating;
 use crate::viewport::ZoomLevels;
 use crate::{theme, ui};
 
+mod globals;
 mod mixing;
 
 /// What is typed to find one of many parameters, while their menu is open.
@@ -83,6 +84,12 @@ pub enum Popup {
     },
     /// A knob, for its automation.
     Knob(Automated),
+    /// Which global tracks one sees.
+    GlobalTracks,
+    /// A place in the tempo track.
+    Tempo {
+        at: Ticks,
+    },
     /// The selected regions.
     Region,
     /// The takes of a region, and the one under the pointer.
@@ -122,6 +129,8 @@ impl Popup {
                 | Self::Knobs { .. }
                 | Self::Curve { .. }
                 | Self::Knob(_)
+                | Self::GlobalTracks
+                | Self::Tempo { .. }
                 | Self::Region
                 | Self::Takes { .. }
                 | Self::Lane(_)
@@ -146,6 +155,8 @@ impl Popup {
             Self::Parameters { .. } | Self::Knobs { .. } => "menu-parameters",
             Self::Curve { .. } => "menu-curve",
             Self::Knob(_) => "menu-knob",
+            Self::GlobalTracks => "menu-global-tracks",
+            Self::Tempo { .. } => "menu-tempo",
             Self::Region => "menu-region",
             Self::Takes { .. } => "menu-takes",
             Self::Lane(_) => "menu-lane",
@@ -572,7 +583,8 @@ impl Shell {
             Popup::View => vec![
                 vec![
                     command::<ToggleCatch>(timeline.catch),
-                    command::<ToggleGlobalTracks>(timeline.shows_globals),
+                    command::<ToggleGlobalTracks>(timeline.globals.is_shown),
+                    command::<ConfigureGlobalTracks>(false),
                     command::<ToggleAutomation>(timeline.automation.is_shown),
                 ],
                 vec![
@@ -592,6 +604,8 @@ impl Shell {
             Popup::Knobs { track, lane, slot } => self.knob_items(track, lane, slot, cx),
             Popup::Curve { track, of, at } => self.curve_items(track, of, at, cx),
             Popup::Knob(of) => self.knob_menu(of, cx),
+            Popup::GlobalTracks => self.global_items(cx),
+            Popup::Tempo { at } => self.tempo_items(at, cx),
             Popup::Region => self.region_items(cx),
             Popup::Takes { clip, take } => self.take_items(clip, take, cx),
             Popup::Lane(place) => self.lane_items(place, cx),

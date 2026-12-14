@@ -620,7 +620,7 @@ impl Shell {
     }
 
     fn render_tempo(&self, cx: &mut Context<Self>) -> Div {
-        if let Some(field) = self.lcd_field(|s| s == Subject::Tempo, 64.0) {
+        if let Some(field) = self.lcd_field(|s| matches!(s, Subject::Tempo { .. }), 64.0) {
             return field;
         }
         let tempo = Digits::new(format!("{:.2}", self.shown_tempo(cx).get()), 0, false);
@@ -759,7 +759,7 @@ impl Shell {
         let subject = match number {
             Number::Bar | Number::Beat | Number::Division | Number::Tick => Subject::Position,
             Number::Hours | Number::Minutes | Number::Seconds | Number::Millis => Subject::Time,
-            Number::Tempo => Subject::Tempo,
+            Number::Tempo => Subject::Tempo { at: playhead },
             Number::SignatureBeats | Number::SignatureUnit => Subject::Signature {
                 start: self.signature_at(playhead, cx).0,
             },
@@ -802,9 +802,8 @@ impl Shell {
     fn command_of(&self, drag: NumberDrag, cx: &Context<Self>) -> Option<workspace::Command> {
         match drag.number {
             Number::Tempo => {
-                let bpm = self.shown_tempo(cx);
-                let changed = bpm != self.document.read(cx).project().bpm();
-                changed.then_some(workspace::Command::SetTempo(bpm))
+                let (at, bpm) = (drag.from, self.shown_tempo(cx));
+                (drag.steps != 0).then_some(workspace::Command::SetTempo { at, bpm })
             }
             Number::SignatureBeats | Number::SignatureUnit => {
                 let (start, old) = self.signature_at(drag.from, cx);
@@ -818,13 +817,17 @@ impl Shell {
         }
     }
 
-    /// Including a change that is still being dragged.
+    /// The tempo at the playhead, or what a drag makes of it.
     fn shown_tempo(&self, cx: &Context<Self>) -> Bpm {
-        let bpm = self.document.read(cx).project().bpm();
-        self.number_drag
-            .filter(|drag| drag.number == Number::Tempo && drag.steps != 0)
-            .and_then(|drag| Bpm::new(bpm.get() + drag.steps as f64))
-            .unwrap_or(bpm)
+        let project = self.document.read(cx).project();
+        let drag = self.number_drag;
+        let drag = drag.filter(|drag| drag.number == Number::Tempo && drag.steps != 0);
+        // In a ramp, one changes the tempo with which it begins.
+        drag.and_then(|drag| {
+            let before = project.tempo_point_at(drag.from).bpm;
+            Bpm::new(before.get() + drag.steps as f64)
+        })
+        .unwrap_or_else(|| project.tempo().bpm_at(self.status.playhead))
     }
 
     /// The signature at the playhead, including a change that is still being

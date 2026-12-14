@@ -547,7 +547,7 @@ fn view_keys_toggle_and_do_not_fire_while_typing(cx: &mut TestAppContext) {
             [
                 rig.document.read(cx).session().transport().metronome,
                 shell.layout.inspector,
-                timeline.shows_globals,
+                timeline.globals.is_shown,
                 timeline.catch,
                 timeline.grid.is_on,
             ]

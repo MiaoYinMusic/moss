@@ -107,10 +107,14 @@ impl SoundMark {
     }
 }
 
-/// Commands shared with the LCD and the signature lane.
+/// Commands shared with the LCD and the global tracks.
 #[derive(Clone, Debug)]
 pub enum Command {
-    SetTempo(Bpm),
+    /// The one in effect at this time.
+    SetTempo {
+        at: Ticks,
+        bpm: Bpm,
+    },
     SetSignature {
         start: Ticks,
         signature: Option<TimeSignature>,
@@ -484,7 +488,7 @@ impl Workspace {
 
     pub fn perform(&mut self, command: Command, cx: &mut Context<Self>) {
         self.edit(cx, |editor| match command {
-            Command::SetTempo(bpm) => editor.set_bpm(bpm),
+            Command::SetTempo { at, bpm } => editor.set_tempo_at(at, bpm),
             Command::SetSignature { start, signature } => editor.set_signature(start, signature),
             Command::MoveSignature { from, to } => editor.move_signature(from, to),
         });

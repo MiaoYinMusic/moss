@@ -23,6 +23,7 @@ mod editor_paint;
 pub mod effect_panel;
 mod entry;
 mod frame_stats;
+mod globals;
 mod grid;
 pub mod history_panel;
 mod icons;

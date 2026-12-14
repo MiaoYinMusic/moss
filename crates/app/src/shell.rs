@@ -29,6 +29,7 @@ use crate::commands::{self, plain_command};
 use crate::control_bar::NumberDrag;
 use crate::effect_panel::PanelEvent;
 use crate::entry::{Entry, Subject};
+use crate::globals::EditTempo;
 use crate::history_panel::{HistoryEvent, HistoryPanel};
 use crate::inspector::{Quantize, RegionEvent};
 use crate::layout::{CONTROL_BAR_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side};
@@ -176,6 +177,11 @@ impl Shell {
         cx.subscribe_in(&timeline, window, |this, _, event, window, cx| {
             let EditSignature(start) = *event;
             this.open_entry(Subject::Signature { start }, true, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&timeline, window, |this, _, event, window, cx| {
+            let EditTempo(at) = *event;
+            this.open_entry(Subject::Tempo { at }, true, window, cx);
         })
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, _: &OpenEditor, window, cx| {

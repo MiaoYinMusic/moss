@@ -3,6 +3,7 @@
 use crate::automation_lanes::{LANE_HEIGHT, Lane};
 use crate::automation_paint;
 use crate::bridge::mixing::turn;
+use crate::globals::Selected;
 use crate::icons::Icon;
 use crate::menus::{OpenMenu, Popup};
 use crate::mixer::Levels;
@@ -238,7 +239,7 @@ impl Timeline {
             && let Some(t) = w.project().tracks_in_order().get(i)
         {
             let id = t.id;
-            self.selected_signature = None;
+            self.globals.selected = Selected::Nothing;
             self.document.update(cx, |w, cx| w.select_track(id, cx));
             self.reveal(id, cx);
         }
@@ -375,7 +376,7 @@ impl Timeline {
             self.turn(of, value, false, cx);
             Control::Pan { initial, value }
         } else {
-            self.selected_signature = None;
+            self.globals.selected = Selected::Nothing;
             self.document.update(cx, |w, cx| w.select_track(id, cx));
             if event.click_count == 2 && layout.name.contains(&p) {
                 return self.rename_track(id, window, cx);

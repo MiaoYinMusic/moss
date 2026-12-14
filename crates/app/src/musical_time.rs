@@ -110,6 +110,12 @@ pub fn time_text(tick: f64, tempo: &TempoMap) -> String {
     )
 }
 
+/// With as many digits after the point as it has, but at most two.
+pub fn bpm_text(bpm: Bpm) -> String {
+    let text = format!("{:.2}", bpm.get());
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 pub fn parse_tempo(text: &str) -> Option<Bpm> {
     let bpm: f64 = text.trim().replace('。', ".").parse().ok()?;
     // `Bpm` would silently take the nearest tempo it allows.
