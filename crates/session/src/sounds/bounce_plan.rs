@@ -8,7 +8,7 @@ use crate::SAMPLE_RATE;
 use crate::effects::knobs_of;
 use crate::plan::{Material, Need, Planner, RegionSound, Samples, Shape, region_sound};
 use crate::state::{Core, Mix, key_of};
-use moss_engine::{MAX_SLOTS, Plan};
+use moss_engine::{MAX_SLOTS, Plan, TrackKey};
 use moss_model::{Automated, Clip, ClipId, FileHash, Project, SlotId, TempoMap, Ticks, TrackId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -123,41 +123,48 @@ impl Snapshot {
             })
     }
 
-    fn input<'a>(
+    /// What goes into the file, and then what only steers effects in it. A track can
+    /// be in both: the file has the chosen regions, but an effect hears all of them.
+    fn inputs<'a>(
         &'a self,
         sounds: &'a Sounds,
         piece: &'a Piece,
         options: RenderOptions,
-    ) -> Input<'a> {
-        Input {
+    ) -> Vec<Input<'a>> {
+        let mix = piece.tracks.is_empty();
+        let input = |tracks, role| Input {
             sounds,
             snapshot: self,
-            sources: if options.bypass_effects {
-                BTreeSet::new()
-            } else {
-                self.project.upstream(
-                    piece
-                        .tracks
-                        .iter()
-                        .flat_map(|id| self.project.slots(*id))
-                        .filter(|s| !s.bypassed)
-                        .filter_map(|s| s.side_chain),
-                )
-            },
+            tracks,
+            role,
             piece,
-            mix: piece.tracks.is_empty(),
-            keep_mutes: piece.tracks.is_empty()
-                || (piece.combined() && !piece.all_muted(&self.project)),
+            keep_mutes: role != Role::File || (piece.combined() && !piece.all_muted(&self.project)),
             bypass: options.bypass_effects,
+        };
+        if mix {
+            return vec![input(BTreeSet::new(), Role::Mix)];
         }
+        let mut inputs = vec![input(piece.tracks.iter().copied().collect(), Role::File)];
+        if !options.bypass_effects {
+            let slots = piece.tracks.iter().flat_map(|id| self.project.slots(*id));
+            let keys = slots.filter(|s| !s.bypassed).filter_map(|s| s.side_chain);
+            let keys = self.project.upstream(keys);
+            if !keys.is_empty() {
+                inputs.push(input(keys, Role::Key));
+            }
+        }
+        inputs
     }
 
     pub fn needs(&self, sounds: &Sounds, piece: &Piece, options: RenderOptions) -> Vec<Need> {
-        let input = self.input(sounds, piece, options);
-        let mut planner = Planner::for_bounce();
-        planner.plan(&self.project, &input, &self.mix, None, false);
         let (start, end) = piece.range;
-        let mut needs = planner.needs(start);
+        let inputs = self.inputs(sounds, piece, options);
+        let needs = inputs.iter().flat_map(|input| {
+            let mut planner = Planner::for_bounce();
+            planner.plan(&self.project, input, &self.mix, None, false);
+            planner.needs(start)
+        });
+        let mut needs = Need::together(needs);
         needs.retain(|need| need.start < end && need.end > start);
         needs
     }
@@ -170,30 +177,36 @@ impl Snapshot {
         notes: &mut Vec<String>,
         multiple: bool,
     ) -> (Plan, Vec<Part>, Ticks) {
-        let input = self.input(sounds, piece, options);
-        let mut planner = Planner::for_bounce();
-        let mut plan = planner.plan(&self.project, &input, &self.mix, None, false);
-        notes.extend(remarks(
-            &self.project,
-            &self.mix,
-            &input,
-            &planner,
-            multiple,
-        ));
-        if !input.mix {
+        let inputs = self.inputs(sounds, piece, options);
+        let planned: Vec<_> = (inputs.iter())
+            .map(|input| {
+                let mut planner = Planner::for_bounce();
+                let plan = planner.plan(&self.project, input, &self.mix, None, false);
+                (plan, planner)
+            })
+            .collect();
+        let all = inputs
+            .iter()
+            .zip(planned.iter().map(|(_, planner)| planner));
+        let file = multiple.then(|| piece.output_name());
+        notes.extend(remarks(&self.project, &self.mix, all, file));
+        let keys = inputs.iter().find(|input| input.role == Role::Key);
+        let is_key =
+            |key| keys.is_some_and(|input| input.tracks.iter().any(|&id| key_of(id) == key));
+        let is_piece = |key| piece.tracks.iter().any(|&id| key_of(id) == key);
+        // A track that is in the file and steers an effect has two strips.
+        let key_strip = |key: TrackKey| match is_piece(key) && is_key(key) {
+            true => !key,
+            false => key,
+        };
+        let mut plans = planned.into_iter().map(|(plan, _)| plan);
+        let mut plan = plans.next().unwrap_or_default();
+        if inputs.iter().all(|input| input.role != Role::Mix) {
             for track in &mut plan.tracks {
-                if !piece.tracks.iter().any(|&id| key_of(id) == track.key) {
-                    let needed = |key| input.sources.iter().any(|&id| key_of(id) == key);
-                    track.output_is_off |= !track.output.is_some_and(needed);
-                    for send in std::sync::Arc::make_mut(&mut track.sends) {
-                        send.is_off |= !needed(send.to);
-                    }
-                    continue;
-                }
                 track.output_is_off = false;
                 track.output = None;
                 track.sends = Default::default();
-                track.muted &= input.keep_mutes;
+                track.muted &= inputs[0].keep_mutes;
                 if !piece.combined() && !options.include_volume_pan {
                     track.gain = 1.0;
                     track.pan = 0.0;
@@ -203,14 +216,32 @@ impl Snapshot {
                 }
             }
         }
+        for mut track in plans.flat_map(|plan| plan.tracks) {
+            track.output_is_off |= !track.output.is_some_and(is_key);
+            for send in std::sync::Arc::make_mut(&mut track.sends) {
+                send.is_off |= !is_key(send.to);
+            }
+            track.key = key_strip(track.key);
+            if let Some((from, _)) = &mut track.input {
+                *from = key_strip(*from);
+            }
+            plan.tracks.push(track);
+        }
+        for track in &mut plan.tracks {
+            for source in track.side_chains.iter_mut().flatten() {
+                *source = key_strip(*source);
+            }
+        }
         let mut parts = Vec::new();
         for track in self.project.strips_in_order() {
             let key = key_of(track.id);
-            if !plan
-                .tracks
-                .iter()
-                .any(|t| (t.key == key && !t.muted) || t.input.is_some_and(|(from, _)| from == key))
-            {
+            let strips = [key, !key].into_iter().filter(|key| {
+                plan.tracks.iter().any(|t| {
+                    (t.key == *key && !t.muted) || t.input.is_some_and(|(from, _)| from == *key)
+                })
+            });
+            let strips: Vec<_> = strips.collect();
+            if strips.is_empty() {
                 continue;
             }
             let embedded = if self.live.contains(&track.id) {
@@ -218,7 +249,7 @@ impl Snapshot {
             } else {
                 self.project.first_segment(track.id)
             };
-            if input.bypass
+            if options.bypass_effects
                 && embedded
                     .iter()
                     .any(|s| !s.device.is_instrument() && !s.bypassed)
@@ -230,12 +261,13 @@ impl Snapshot {
                     continue;
                 };
                 if slot.bypassed
-                    || (place != 0 && (input.bypass || embedded.iter().any(|s| s.id == slot.id)))
+                    || (place != 0
+                        && (options.bypass_effects || embedded.iter().any(|s| s.id == slot.id)))
                 {
                     continue;
                 }
-                parts.push(Part {
-                    track: key,
+                parts.extend(strips.iter().map(|&track_key| Part {
+                    track: track_key,
                     place,
                     device: slot.device.clone(),
                     side_chain: slot.side_chain.is_some(),
@@ -247,13 +279,13 @@ impl Snapshot {
                     settings: self.settings.get(&slot.id).copied().or(slot.state),
                     knobs: knobs_of(slot),
                     zones: self.project.zones(slot.id).map(|(_, z)| *z).collect(),
-                });
+                }));
             }
         }
         let mut end = piece.range.1;
         if options.include_tail
             && (end >= self.project.end()
-                || (!input.mix
+                || (!piece.tracks.is_empty()
                     && piece
                         .clips
                         .iter()
@@ -293,34 +325,44 @@ fn with_file_tails(plan: &Plan, tempo: &TempoMap, end: Ticks) -> Ticks {
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// The whole song.
+    Mix,
+    /// The chosen regions, for the file.
+    File,
+    /// Tracks that steer effects. They are heard by those only.
+    Key,
+}
+
 struct Input<'a> {
     sounds: &'a Sounds,
     snapshot: &'a Snapshot,
-    sources: BTreeSet<TrackId>,
+    /// Empty for the whole song.
+    tracks: BTreeSet<TrackId>,
+    role: Role,
     piece: &'a Piece,
-    mix: bool,
     keep_mutes: bool,
     bypass: bool,
 }
 
 impl Material for Input<'_> {
     fn is_selection(&self) -> bool {
-        !self.mix
+        self.role == Role::File
     }
     fn includes_track(&self, id: TrackId) -> bool {
-        self.mix || self.piece.tracks.contains(&id) || self.sources.contains(&id)
+        self.role == Role::Mix || self.tracks.contains(&id)
     }
     fn includes_clip(&self, id: ClipId) -> bool {
-        self.mix
-            || self.piece.clips.contains(&id)
-            || self
-                .snapshot
-                .project
-                .clip(id)
-                .is_some_and(|c| self.sources.contains(&c.track))
+        let clip = || self.snapshot.project.clip(id);
+        match self.role {
+            Role::Mix => true,
+            Role::File => self.piece.clips.contains(&id),
+            Role::Key => clip().is_some_and(|clip| self.tracks.contains(&clip.track)),
+        }
     }
     fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<moss_model::AudioSpan> {
-        if self.mix || self.sources.contains(&track) {
+        if self.role != Role::File {
             project.audio_spans(track)
         } else {
             project.render_spans(
@@ -354,52 +396,53 @@ impl Material for Input<'_> {
 }
 
 /// What is in the project and will be missing in the bounce.
-fn remarks(
+fn remarks<'a>(
     project: &Project,
     mix: &Mix,
-    sounds: &Input,
-    planner: &Planner,
-    multiple: bool,
+    inputs: impl IntoIterator<Item = (&'a Input<'a>, &'a Planner)>,
+    // One of several.
+    file: Option<&str>,
 ) -> Vec<String> {
-    let (start, end) = sounds.piece.range;
-    let is_heard = |track: TrackId| {
-        let has_curve = project.heard_curve(Automated::Mute(track)).is_some();
-        let is_muted = project.track(track).is_none_or(|track| track.muted);
-        sounds.includes_track(track)
-            && (!sounds.keep_mutes || !is_muted || has_curve)
-            && !mix.solo.can_skip(track)
-    };
-    let is_heard_in_it = |clip: &&Clip| {
-        sounds.includes_clip(clip.id)
-            && is_heard(clip.track)
-            && !clip.muted
-            && clip.start < end
-            && clip.repeats_until > start
-    };
     let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
-    for clip in project.clips().filter(is_heard_in_it) {
-        let behind = planner.behind(clip);
-        let silent = behind.into_iter().flat_map(|behind| &behind.missing);
-        let silent = silent.filter_map(|slot| project.slot(*slot));
-        effects.extend(silent.map(|slot| slot.device.name()));
-        let name = if clip.name.trim().is_empty() {
-            project
-                .track(clip.track)
-                .map_or("Untitled", |t| t.name.as_str())
-        } else {
-            &clip.name
+    for (sounds, planner) in inputs {
+        let (start, end) = sounds.piece.range;
+        let is_heard = |track: TrackId| {
+            let has_curve = project.heard_curve(Automated::Mute(track)).is_some();
+            let is_muted = project.track(track).is_none_or(|track| track.muted);
+            sounds.includes_track(track)
+                && (!sounds.keep_mutes || !is_muted || has_curve)
+                && !mix.solo.can_skip(track)
         };
-        match region_sound(project, sounds, clip, behind) {
-            RegionSound::NoSound | RegionSound::Loading => missing.push(name),
-            RegionSound::Older => older.push(name),
-            RegionSound::UpToDate | RegionSound::Pinned | RegionSound::WithoutEffects => {}
+        let is_heard_in_it = |clip: &&Clip| {
+            sounds.includes_clip(clip.id)
+                && is_heard(clip.track)
+                && !clip.muted
+                && clip.start < end
+                && clip.repeats_until > start
+        };
+        for clip in project.clips().filter(is_heard_in_it) {
+            let behind = planner.behind(clip);
+            let silent = behind.into_iter().flat_map(|behind| &behind.missing);
+            let silent = silent.filter_map(|slot| project.slot(*slot));
+            effects.extend(silent.map(|slot| slot.device.name()));
+            let name = if clip.name.trim().is_empty() {
+                project
+                    .track(clip.track)
+                    .map_or("Untitled", |t| t.name.as_str())
+            } else {
+                &clip.name
+            };
+            match region_sound(project, sounds, clip, behind) {
+                RegionSound::NoSound | RegionSound::Loading => missing.push(name),
+                RegionSound::Older => older.push(name),
+                RegionSound::UpToDate | RegionSound::Pinned | RegionSound::WithoutEffects => {}
+            }
+        }
+        if !sounds.bypass {
+            effects.extend(silent_effects(project, sounds, is_heard));
         }
     }
-    if !sounds.bypass {
-        effects.extend(silent_effects(project, sounds, is_heard));
-    }
-    if multiple {
-        let file = sounds.piece.output_name();
+    if let Some(file) = file {
         let mut notes = Vec::new();
         if !missing.is_empty() {
             notes.push(format!("“{file}” is missing audio for {}.", list(missing)));

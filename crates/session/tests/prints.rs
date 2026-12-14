@@ -4,6 +4,7 @@
 mod support;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use moss_media::{Sound, Store, write_wav};
 use moss_model::{
@@ -1745,6 +1746,235 @@ fn side_chain_effect_after_an_instrument_is_printed_separately() {
     let mut ben = share(&mut anna);
     let sound = hear_the_same(&mut anna, &mut ben);
     assert!(peak(&sound) > 0.1);
+}
+
+#[test]
+fn side_chains_and_output_pairs_are_heard_while_playing() {
+    let mut anna = Rig::new("Anna");
+    anna.plugins
+        .outputs
+        .replace(vec!["Main".into(), "Room".into()]);
+    let (kit, slot) = anna.add_instrument("Kit");
+    anna.until("output names", |s| {
+        s.project()
+            .slot(slot)
+            .is_some_and(|s| s.output_names.len() == 2)
+    });
+    let room = anna.edit(|e| e.add_output_bus(kit)).unwrap();
+    play_notes(&mut anna, kit, 0, &[60; 4]);
+    let (voice, _) = sing(&mut anna, 1);
+    let second = Duration::from_secs(1);
+    let listen = |rig: &mut Rig| {
+        // The faders of the last change have come to rest.
+        rig.play_for(second);
+        rig.seek(0);
+        rig.play();
+        let heard = rig.play_for(second);
+        rig.stop();
+        peak(&heard)
+    };
+    anna.solo_tracks(&[kit], true);
+    let main = listen(&mut anna);
+    assert!(main > 0.05);
+    anna.solo_nothing();
+    anna.solo_tracks(&[room], true);
+    let pair = listen(&mut anna);
+    assert!((pair - 0.25 * main).abs() < 0.005, "{pair} of {main}");
+    anna.solo_nothing();
+    anna.solo_tracks(&[voice], true);
+    assert!((listen(&mut anna) - 0.4).abs() < 0.005);
+    let gain = add_effect(&mut anna, voice, effect(), 0);
+    anna.edit(|e| e.set_side_chain(&[gain], Some(room)))
+        .unwrap();
+    let keyed = listen(&mut anna);
+    assert!(keyed > 0.2 * 0.25 * main && keyed < 0.41 * 0.25 * main);
+}
+
+#[test]
+fn a_built_in_instrument_steers_an_owned_effect_for_everybody() {
+    use moss_session::Instrument;
+    for (kind, level) in [(Instrument::Synth, 2014), (Instrument::Drums, 2103)] {
+        let mut anna = Rig::new("Anna");
+        let (voice, _) = sing(&mut anna, 1);
+        let key = anna
+            .edit(|e| e.add_track(TrackKind::Instrument, "Key", None))
+            .unwrap();
+        let slot = anna.insert_instrument(key, kind).unwrap();
+        let clip = play_notes(&mut anna, key, 0, &[36, 36]);
+        let gain = add_effect(&mut anna, voice, effect(), 0);
+        anna.edit(|e| {
+            e.set_output(&[key], None)?;
+            e.set_side_chain(&[gain], Some(key))
+        })
+        .unwrap();
+        let mut ben = share(&mut anna);
+        let sound = hear_the_same(&mut anna, &mut ben);
+        assert!(loudness(&sound, 0, 1) > 0.01);
+        let printed = |s: &Session| {
+            let p = s.project();
+            let print = p.exact_print(&p.passages(voice)[0], &p.segments(voice)[0]);
+            print.unwrap().id
+        };
+        let first = printed(&ben);
+        // Ben plays the trigger, too: its notes and its knobs are his as well.
+        let source = ben.project().clip(clip).unwrap().source;
+        let note = NewNote {
+            start: 3 * BEAT,
+            length: BEAT / 2,
+            key: 36,
+            velocity: 127,
+        };
+        ben.edit(|e| e.add_notes(source, &[note])).unwrap();
+        agree(&mut anna, &mut ben);
+        let more = hear_the_same(&mut anna, &mut ben);
+        let second = printed(&ben);
+        assert_ne!(first, second);
+        assert!(loudness(&more, 3, 4) > 2. * loudness(&sound, 3, 4) + 0.001);
+        ben.turn_knobs(slot, &[(level, Some(-30.))]).unwrap();
+        agree(&mut anna, &mut ben);
+        let quiet = hear_the_same(&mut anna, &mut ben);
+        assert_ne!(printed(&ben), second);
+        assert!(peak(&quiet) < 0.5 * peak(&more));
+    }
+}
+
+#[test]
+fn a_sampler_steers_an_owned_effect_only_when_its_samples_are_there() {
+    use moss_model::Zone;
+    use moss_session::Instrument;
+    let mut anna = Rig::new("Anna");
+    let (voice, clip) = sing(&mut anna, 1);
+    let recording = anna.project().clip(clip).unwrap().source;
+    let recording = anna.project().recording(recording).unwrap();
+    let (file, frames) = (recording.file, recording.frames);
+    let key = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Key", None))
+        .unwrap();
+    let slot = anna.insert_instrument(key, Instrument::Sampler).unwrap();
+    anna.add_zone(slot, Zone::new(file, frames)).unwrap();
+    play_notes(&mut anna, key, 0, &[60, 62]);
+    let gain = add_effect(&mut anna, voice, effect(), 0);
+    anna.edit(|e| {
+        e.set_output(&[key], None)?;
+        e.set_side_chain(&[gain], Some(key))
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(loudness(&sound, 1, 2) > 0.01);
+    // A sample that nobody has must not become silence in a print.
+    let missing = Zone::new(FileHash([9; 32]), frames);
+    anna.add_zone(slot, missing).unwrap();
+    agree(&mut anna, &mut ben);
+    anna.play_for(Duration::from_secs(8));
+    let p = anna.project();
+    assert!(
+        p.exact_print(&p.passages(voice)[0], &p.segments(voice)[0])
+            .is_none()
+    );
+}
+
+#[test]
+fn a_built_in_instrument_goes_through_a_steered_effect() {
+    use moss_session::Instrument;
+    let mut anna = Rig::new("Anna");
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Pad", None))
+        .unwrap();
+    anna.insert_instrument(track, Instrument::Synth).unwrap();
+    play_notes(&mut anna, track, 0, &[60, 62, 64, 65]);
+    let (key, voice) = sing(&mut anna, 1);
+    // The key is there in the second half only.
+    anna.edit(|e| e.move_clips(&[to(voice, key, 2 * BEAT)]))
+        .unwrap();
+    let gain = add_effect(&mut anna, track, effect(), 0);
+    anna.edit(|e| {
+        e.set_output(&[key], None)?;
+        e.set_side_chain(&[gain], Some(key))
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(loudness(&sound, 0, 2) < 1e-4);
+    assert!(loudness(&sound, 2, 4) > 0.01);
+}
+
+#[test]
+fn nobody_prints_what_is_steered_through_an_effect_that_is_missing() {
+    let mut anna = Rig::new("Anna");
+    let (voice, _) = sing(&mut anna, 1);
+    let (key, _) = sing(&mut anna, 1);
+    let bus = anna
+        .edit(|e| {
+            let bus = e.add_track(TrackKind::Bus, "Keys", None)?;
+            e.set_output(&[key], Some(bus))?;
+            Ok(bus)
+        })
+        .unwrap();
+    let gain = add_effect(&mut anna, voice, effect(), 0);
+    let other = add_effect(&mut anna, bus, bens_effect(), 0);
+    anna.edit(|e| {
+        e.set_output(&[bus], None)?;
+        e.set_side_chain(&[gain], Some(bus))
+    })
+    .unwrap();
+    anna.plugins.uninstall(&bens_effect());
+    let mut ben = share(&mut anna);
+    until([&mut anna, &mut ben], "Anna is told", |[anna, ben]| {
+        have_the_same(anna, ben) && anna.jobs().is_empty()
+    });
+    let end = Instant::now() + Duration::from_secs(4);
+    until([&mut anna, &mut ben], "time passes", |_| {
+        Instant::now() > end
+    });
+    let p = anna.project();
+    let has_print = |p: &Project| {
+        p.exact_print(&p.passages(voice)[0], &p.segments(voice)[0])
+            .is_some()
+    };
+    assert!(!has_print(p));
+    let told = anna.notices();
+    let told: Vec<_> = told.iter().filter(|n| n.contains("Ben's Gain")).collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    anna.edit(|e| e.bypass_slot(other, true)).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(peak(&hear_the_same(&mut anna, &mut ben)) > 0.1);
+}
+
+#[test]
+fn bounced_regions_hear_all_of_the_track_that_steers_them() {
+    for through_a_bus in [false, true] {
+        let mut rig = Rig::new("Anna");
+        let (voice, long) = sing(&mut rig, 2);
+        let (key, first) = sing(&mut rig, 1);
+        let gate = rig.insert_effect(voice, Effect::Gate, None).unwrap();
+        rig.edit(|e| {
+            e.copy_clips(&[to(first, key, BAR)], false)?;
+            let mut source = key;
+            if through_a_bus {
+                source = e.add_track(TrackKind::Bus, "Keys", None)?;
+                e.set_output(&[key], Some(source))?;
+                e.set_output(&[source], None)?;
+            }
+            e.set_side_chain(&[gate], Some(source))
+        })
+        .unwrap();
+        rig.bounce_in_place(
+            BounceSource::Regions(vec![long, first]),
+            InPlaceOptions::default(),
+        )
+        .unwrap();
+        done(&mut rig);
+        let result = rig.take_finished().pop().unwrap().1.unwrap();
+        let clip = rig.project().clip(result.regions[0]).unwrap();
+        let file = rig.project().recording(clip.source).unwrap().file;
+        let path = rig.song().join("files").join(format!("{file}.wav"));
+        let sound = read(&path);
+        // Both begin with the same wave. Then the voice goes on alone, while the
+        // region of the key that was not chosen keeps the gate open.
+        assert_loud(&sound, 1, 3, 0.8);
+        assert_loud(&sound, 5, 7, 0.4);
+    }
 }
 
 #[test]

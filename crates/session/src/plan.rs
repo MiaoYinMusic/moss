@@ -386,7 +386,7 @@ pub(crate) fn sample_needs(project: &Project, track: TrackId) -> Vec<Need> {
 
 impl Need {
     /// Keep the first use in play order and include the other tracks and copies.
-    fn together(needs: impl Iterator<Item = Need>) -> Vec<Need> {
+    pub(crate) fn together(needs: impl Iterator<Item = Need>) -> Vec<Need> {
         let mut known = HashMap::new();
         let mut merged: Vec<Need> = Vec::new();
         for need in needs {

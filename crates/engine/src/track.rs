@@ -491,6 +491,9 @@ impl Track {
         detector.fed = true;
         let [l, r] = &mut *self.dry;
         let (l, r) = (&mut l[..frames], &mut r[..frames]);
+        // The history need not have this block if nothing has to wait.
+        l.copy_from_slice(&source.signal[0][..frames]);
+        r.copy_from_slice(&source.signal[1][..frames]);
         source.delay.tap(delay, delay, l, r);
         for i in 0..frames {
             let muted = track.muted

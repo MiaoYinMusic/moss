@@ -9,7 +9,7 @@
 //! The strip is cut into [`Segment`]s, neighbouring plug-ins of one owner. The
 //! computer of each owner prints what it makes of the print before.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -517,15 +517,17 @@ impl Project {
             .collect()
     }
 
-    pub fn detector_tracks(&self, job: &PrintJob) -> Vec<TrackId> {
-        let slots = &job.segment.through[job.segment.before..];
+    /// The strips that steer the effects of a segment, with all that plays into them.
+    pub fn detector_tracks(&self, segment: &Segment) -> BTreeSet<TrackId> {
+        let slots = &segment.through[segment.before..];
         self.upstream(slots.iter().filter_map(|s| self.slot(*s)?.side_chain))
-            .into_iter()
-            .collect()
     }
 
     /// The very files used by the recipe. Never substitute an older print
     /// or render while making a permanent file for somebody else.
+    ///
+    /// An instrument of Moss plays its own notes. Those that sound at `start`
+    /// already are struck there, as at the left edge of a region.
     pub fn detector_passages(
         &self,
         id: TrackId,
@@ -549,6 +551,11 @@ impl Project {
         for clip in self.clips_on(id).filter(|c| {
             !c.muted && c.kind == TrackKind::Instrument && c.start < end && c.repeats_until > start
         }) {
+            // Every computer plays the instruments of Moss, and nobody makes a file of
+            // a track without an instrument.
+            if clip.pinned.is_none() && self.first_segment(clip.sound_from).is_empty() {
+                continue;
+            }
             for (a, _) in clip.passes().filter(|(a, b)| *a < end && *b > start) {
                 if !matches!(self.version_at(clip, a)?.1, Fit::Exact | Fit::Pinned) {
                     return None;
@@ -556,7 +563,7 @@ impl Project {
             }
         }
         let mut found = Vec::new();
-        for p in self.passages(id).into_iter().filter(|p| p.start < end) {
+        for mut p in self.passages(id).into_iter().filter(|p| p.start < end) {
             let print = segments.last().and_then(|s| self.exact_print(&p, s));
             let mut last = p.end;
             if let Some(print) = print {
@@ -581,6 +588,9 @@ impl Project {
                 return None;
             }
             let placed = print.map(|print| self.placed(&p, print));
+            if placed.is_none() && matches!(p.sound, PassageSound::Live { .. }) {
+                p.start = p.start.max(start);
+            }
             found.push((p, placed));
         }
         Some(found)
@@ -866,6 +876,11 @@ impl Project {
             (segment.owner).is_none_or(|owner| owner == me || !is_online(owner))
                 && (segment.through[segment.before..].iter())
                     .all(|id| self.slot(*id).is_some_and(|slot| can_run(&slot.device)))
+                && (self.detector_tracks(segment).into_iter()).all(|id| {
+                    self.detector_effects(id)
+                        .iter()
+                        .all(|slot| can_run(&slot.device))
+                })
         };
         let mut jobs: Vec<PrintJob> = Vec::new();
         let mut planned = HashSet::new();

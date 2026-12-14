@@ -326,9 +326,35 @@ impl PrintPlan {
         Some(clips)
     }
 
+    /// The first place of these slots in the engine. The instrument has place 0.
+    pub fn first_place(project: &Project, slots: &[SlotId]) -> usize {
+        let first = slots.first().and_then(|slot| project.slot(*slot));
+        usize::from(!first.is_some_and(|slot| slot.device.is_instrument()))
+    }
+
+    /// What an instrument of Moss plays in these passages.
+    fn play<'a>(
+        project: &Project,
+        passages: impl IntoIterator<Item = &'a Passage>,
+        track: &mut PlanTrack,
+    ) {
+        let mut music = moss_model::Performance::default();
+        for passage in passages {
+            if let Some(part) = project.live_performance(passage) {
+                music.notes.extend(part.notes);
+                music.controls.extend(part.controls);
+            }
+        }
+        music.controls.sort_by_key(|control| control.tick);
+        track.notes = super::plan_notes(&music);
+        track.controls = super::plan_controls(&music);
+    }
+
     fn inserts(project: &Project, id: TrackId, own: &[SlotId], track: &mut PlanTrack) {
+        let first = Self::first_place(project, own);
+        track.is_instrument = first == 0;
         track.side_chains.fill(None);
-        for (place, slot) in track.side_chains.iter_mut().skip(1).zip(own) {
+        for (place, slot) in track.side_chains.iter_mut().skip(first).zip(own) {
             *place = project.slot(*slot).and_then(|s| s.side_chain).map(key_of);
         }
         let mut parameters: Vec<_> = project
@@ -341,7 +367,7 @@ impl PrintPlan {
                     _ => return None,
                 };
                 Some(PlanParameter {
-                    slot: own.iter().position(|s| *s == slot)? + 1,
+                    slot: own.iter().position(|s| *s == slot)? + first,
                     parameter,
                     curve: project.heard_curve(of)?.clone(),
                 })
@@ -354,7 +380,7 @@ impl PrintPlan {
     /// The files that go in.
     pub fn needs(project: &Project, job: &PrintJob) -> Vec<Need> {
         let mut needs = Self::passage_needs(project, &job.passage, job.input);
-        for id in project.detector_tracks(job) {
+        for id in project.detector_tracks(&job.segment) {
             if let Some(inputs) = project.detector_passages(id, job.passage.start, job.passage.end)
             {
                 for (p, print) in inputs {
@@ -386,7 +412,7 @@ impl PrintPlan {
     /// `None` if something is not there any more. The needs must be in memory.
     pub fn new(project: &Project, material: &impl Material, job: &PrintJob) -> Option<Self> {
         let passage = &job.passage;
-        let sources = project.detector_tracks(job);
+        let sources = project.detector_tracks(&job.segment);
         let mut clips = Self::passage_clips(project, material, passage, job.input)?;
         let own = &job.segment.through[job.segment.before..];
         if !sources.is_empty() {
@@ -396,7 +422,10 @@ impl PrintPlan {
             for &id in &sources {
                 let mut track = mixer.strip(project, material, id, &[]);
                 let mut audio = Vec::new();
-                for (p, print) in project.detector_passages(id, passage.start, passage.end)? {
+                let inputs = project.detector_passages(id, passage.start, passage.end)?;
+                let live = inputs.iter().filter(|(_, print)| print.is_none());
+                Self::play(project, live.map(|(passage, _)| passage), &mut track);
+                for (p, print) in inputs {
                     audio.extend(Self::passage_clips(
                         project,
                         material,
@@ -415,12 +444,15 @@ impl PrintPlan {
                 Self::inserts(project, id, &effects, &mut track);
                 tracks.push(track);
             }
-            let end = clips.iter().map(|c| c.end).max()?.max(passage.end);
+            let end = (clips.iter().map(|c| c.end)).fold(passage.end, Ticks::max);
             let mut main = PlanTrack {
                 key: key_of(passage.track),
                 clips: clips.into(),
                 ..Default::default()
             };
+            if job.plays_instrument() {
+                Self::play(project, [passage], &mut main);
+            }
             Self::inserts(project, passage.track, own, &mut main);
             tracks.push(main);
             return Some(Self {
@@ -456,6 +488,7 @@ impl PrintPlan {
                 bars.set(start - first.start, Some(signature));
             }
         }
+        let first_place = Self::first_place(project, own);
         let parameters = project
             .automated(passage.track)
             .into_iter()
@@ -470,7 +503,7 @@ impl PrintPlan {
                 let points = curve.points().iter();
                 let points = points.map(|(tick, value)| (tick - first.start, *value));
                 Some(PlanParameter {
-                    slot: index + usize::from(!job.plays_instrument()),
+                    slot: index + first_place,
                     parameter,
                     curve: Curve::new(curve.motion(), points)?,
                 })
@@ -500,7 +533,7 @@ impl PrintPlan {
             plan: Plan {
                 tracks: vec![PlanTrack {
                     key: key_of(passage.track),
-                    is_instrument: job.plays_instrument(),
+                    is_instrument: first_place == 0,
                     notes: super::plan_notes(&music),
                     controls: super::plan_controls(&music),
                     gain: 1.0,

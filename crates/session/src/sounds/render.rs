@@ -145,6 +145,20 @@ impl Renders {
                 continue;
             }
             for segment in project.segments(strip.id) {
+                if segment.owner.is_none_or(|owner| owner == core.editor.me()) {
+                    for id in project.detector_tracks(&segment) {
+                        let Some(track) = project.track(id) else {
+                            continue;
+                        };
+                        let effects = project.detector_effects(id).into_iter();
+                        for slot in effects.filter(|slot| !runs_here(core, &slot.device)) {
+                            missing.insert(format!(
+                                "“{}” on “{}” does not run on this Mac, so others hear “{}” without its side chain effects. Bypass it or install it.",
+                                slot.device.name(), track.name, strip.name
+                            ));
+                        }
+                    }
+                }
                 for source in segment.through[segment.before..]
                     .iter()
                     .filter_map(|id| project.slot(*id)?.side_chain)
@@ -169,7 +183,7 @@ impl Renders {
         }
         for work in &self.queue {
             if let Work::Effects(job) = &work.job
-                && !project.detector_tracks(job).is_empty()
+                && !project.detector_tracks(&job.segment).is_empty()
                 && PrintPlan::needs(project, job)
                     .iter()
                     .any(|n| !sounds.files.is_here(n.file))
@@ -276,11 +290,7 @@ impl Renders {
     /// those who are not there.
     fn jobs_to_do(&self, core: &Core) -> Vec<Work> {
         let (project, me) = (core.editor.project(), core.editor.me());
-        let is_installed = |device: &Device| match device {
-            Device::Vst3(_) | Device::AudioUnit(_) => core.plugins.is_installed(device),
-            Device::BuiltIn(effect) => effect_of(effect).is_some(),
-            Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
-        };
+        let is_installed = |device: &Device| runs_here(core, device);
         let has_same_version = |device: &Device| match device {
             Device::Vst3(_) | Device::AudioUnit(_) => core.plugins.has_same_version(device),
             Device::BuiltIn(effect) => effect_of(effect).is_some(),
@@ -330,7 +340,7 @@ impl Renders {
                     let needs = PrintPlan::needs(project, job);
                     let is_here = |need: &Need| sounds.files.is_here(need.file);
                     let saved = project
-                        .detector_tracks(job)
+                        .detector_tracks(&job.segment)
                         .iter()
                         .all(|id| !sounds.slots.is_unsaved(*id));
                     (REST_OF_EFFECTS, saved && needs.iter().all(is_here))
@@ -676,9 +686,9 @@ impl Render {
                 )
             }
             Work::Effects(job) => {
-                let slots = job.segment.through[job.segment.before..].iter();
+                let slots = &job.segment.through[job.segment.before..];
                 (
-                    (usize::from(!job.plays_instrument())..MAX_SLOTS)
+                    (PrintPlan::first_place(project, slots)..MAX_SLOTS)
                         .zip(slots)
                         .map(part)
                         .collect(),
@@ -688,9 +698,11 @@ impl Render {
         };
         let mut parts: Vec<_> = parts?;
         if let Work::Effects(job) = &work.job {
-            for id in project.detector_tracks(job) {
-                for (place, s) in (1..MAX_SLOTS).zip(project.detector_effects(id)) {
-                    let mut source = part((place, &s.id))?;
+            for id in project.detector_tracks(&job.segment) {
+                let slots: Vec<_> = project.detector_effects(id).iter().map(|s| s.id).collect();
+                let first = PrintPlan::first_place(project, &slots);
+                for place_and_slot in (first..MAX_SLOTS).zip(&slots) {
+                    let mut source = part(place_and_slot)?;
                     source.track = key_of(id);
                     parts.push(source);
                 }
@@ -719,12 +731,15 @@ impl Render {
                 };
                 // A local bounce may omit a missing layer. Publishing that
                 // silence would keep it in the recipe even after the file arrives.
-                if job.plays_instrument()
-                    && let Some(need) = needs
-                        .iter()
-                        .find(|n| sounds.files.state(n.file) != crate::FileState::Ready)
-                {
-                    return Err(Problem::Missing(need.file));
+                for need in needs.iter() {
+                    match sounds.files.state(need.file) {
+                        crate::FileState::Ready => {}
+                        crate::FileState::Damaged => {
+                            let why = "One of its audio files is damaged.";
+                            return Err(Problem::Failed(why.to_owned()));
+                        }
+                        _ => return Err(Problem::Missing(need.file)),
+                    }
                 }
                 let found = PrintPlan::new(core.editor.project(), sounds, job);
                 let PrintPlan { plan, range } = found.ok_or_else(|| {
@@ -778,6 +793,14 @@ fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
         })
         .filter(|job| !asked.done.contains(&job.recipe.full))
         .collect()
+}
+
+fn runs_here(core: &Core, device: &Device) -> bool {
+    match device {
+        Device::Vst3(_) | Device::AudioUnit(_) => core.plugins.is_installed(device),
+        Device::BuiltIn(effect) => effect_of(effect).is_some(),
+        Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
+    }
 }
 
 fn failed(error: SessionError) -> Problem {
