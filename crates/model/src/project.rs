@@ -436,6 +436,23 @@ impl Project {
         before.last().expect("there is a tempo at zero")
     }
 
+    /// Each ramp, as the point where it begins and the one where it ends.
+    fn tempo_ramps(&self) -> impl Iterator<Item = (TempoPoint, TempoPoint)> + '_ {
+        let pairs = self.tempo_points().zip(self.tempo_points().skip(1));
+        pairs.filter(|(from, _)| from.bend.is_some())
+    }
+
+    pub(crate) fn has_tempo_ramp(&self, range: &std::ops::Range<Ticks>) -> bool {
+        self.tempo_ramps()
+            .any(|(from, to)| from.tick < range.end && to.tick >= range.start)
+    }
+
+    /// Without these points a ramp would be gone or lead to somewhere else.
+    pub(crate) fn ends_of_tempo_ramps(&self) -> Vec<PointId> {
+        let ends = self.tempo_ramps().flat_map(|(from, to)| [from.id, to.id]);
+        ends.flatten().collect()
+    }
+
     pub fn bpm(&self) -> Bpm {
         self.bpm
     }

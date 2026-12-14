@@ -1260,3 +1260,44 @@ fn a_passage_of_tempo_replaces_what_was_there_and_can_start_with_the_song() {
     assert!(e.write_tempo(&[]).unwrap().is_empty());
     assert_eq!(*e.project(), before);
 }
+
+#[test]
+fn thinning_and_rides_leave_the_ramps_of_the_tempo_alone() {
+    let mut e = editor(0);
+    let lane = Automated::Tempo;
+    let bpm = |value| crate::Bpm::new(value).unwrap();
+    e.set_bpm(bpm(120.)).unwrap();
+    // A ramp that comes back to where it was, then two points without effect.
+    e.write_tempo(&[
+        (4 * BAR, bpm(120.), Some(0.)),
+        (6 * BAR, bpm(90.), None),
+        (8 * BAR, bpm(90.), Some(0.5)),
+        (9 * BAR, bpm(90.), Some(0.)),
+        (10 * BAR, bpm(140.), None),
+        (12 * BAR, bpm(140.), None),
+        (14 * BAR, bpm(140.), None),
+    ])
+    .unwrap();
+    let before = e.project().tempo().clone();
+    assert_eq!(e.thin_automation(&[lane], 0.01).unwrap(), 2);
+    assert_eq!(*e.project().tempo(), before);
+    assert_eq!(e.project().points(lane).len(), 5);
+
+    // Only the part without a ramp can be written like a fader.
+    let ride = |e: &mut Editor, from: Ticks| {
+        e.write_automation(lane, from..from + BEAT, &[(from, 100.)], 120.)
+    };
+    for tick in [5 * BAR, 6 * BAR, 8 * BAR - BEAT / 2, 10 * BAR] {
+        assert!(
+            ride(&mut e, tick)
+                .unwrap_err()
+                .to_string()
+                .contains("ramps")
+        );
+    }
+    assert_eq!(*e.project().tempo(), before);
+    ride(&mut e, 7 * BAR).unwrap();
+    ride(&mut e, 12 * BAR).unwrap();
+    assert_eq!(e.project().tempo().bpm_at((12 * BAR) as f64).get(), 100.);
+    assert_eq!(e.project().tempo().bpm_at((13 * BAR) as f64).get(), 140.);
+}

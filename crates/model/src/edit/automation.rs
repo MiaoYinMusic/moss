@@ -265,6 +265,11 @@ impl Editor {
             if let Some(lane) = lane {
                 return lane.write(editor, pass, range, new, fixed, release);
             }
+            if of == Automated::Tempo && editor.project.has_tempo_ramp(&range) {
+                return Err(EditError::WrongKind(
+                    "the tempo has ramps here. Write it together with its ramps",
+                ));
+            }
             let list = editor.project.points(of);
             let list = pass.before_write(editor, &range, list.iter().copied());
             let old = Curve::new(of.motion(), list.iter().map(|p| (p.tick, p.value)));
@@ -322,7 +327,12 @@ impl Editor {
                     let place = (point.tick, point.value);
                     kept.next_if(|next| *next == place).is_none()
                 });
-                let goes: BTreeSet<_> = goes.map(|point| point.id).collect();
+                let mut goes: BTreeSet<_> = goes.map(|point| point.id).collect();
+                if *of == Automated::Tempo {
+                    for end in editor.project.ends_of_tempo_ramps() {
+                        goes.remove(&end);
+                    }
+                }
                 dropped += goes.len();
                 editor.drop_points(*of, |point| goes.contains(&point.id));
             }
