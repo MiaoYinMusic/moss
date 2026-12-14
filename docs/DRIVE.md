@@ -59,6 +59,12 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前工程：前半部分是速度点、标记、段落、轨道（最后是总线和总输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、region、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、分享状态和邀请、在线的人、正在做的事和最近的提示。两个人打开同一个工程时，前半部分只有以 `here` 标出的内容可以不同。`clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 单独检查窄面板可用 `target/release/moss --mute --show controls --capture controls.png 0`。
 
+## 通道条编组
+
+在仓库根目录运行 `scripts/drive-pair.sh target/groups scripts/drive-groups.py`。两份隐藏静音的 Moss 使用 1440×900 的工程窗口。Anna 连选通道条，建组并改名。Ben 拖推子时 Anna 加入另一条轨道。点一个片段时 Ben 选中两个，Anna 按 ⇧G 后只选中一个。最后逐采样比较两份 WAV。脚本只导入合成的测试音。
+
+用 `text strips.txt` 查每个 `#group-slot` 的文字和位置。菜单里有 `#new-group`、`#group-settings` 和 `#groups-active`。设置面板中 `#group-member-0` 是第一条通道条，`#group-send-0` 是发送 1，`#close-groups` 关闭面板。图片在本次运行的 anna 和 ben 文件夹里。
+
 ## 虚拟 MIDI 键盘
 
 ```sh

@@ -1,5 +1,8 @@
 //! Where the sound of tracks goes: outputs, buses and sends.
 
+#[path = "groups.rs"]
+mod groups;
+
 use super::{finite, title};
 use crate::value::Birth;
 use crate::{
@@ -156,6 +159,49 @@ impl Editor {
         })
     }
 
+    // Link the same numbered slot, even when it feeds a different bus.
+    // A missing slot is left alone. Adding a send can fill the next free
+    // slot on another strip, but must never overwrite an existing send.
+    fn send_partners(&self, track: TrackId, slot: usize) -> Vec<TrackId> {
+        let Some(&field) = Field::GROUP_SENDS.get(slot) else {
+            return Vec::new();
+        };
+        let Some(gesture) = &self.project.main_output.1.gesture else {
+            return Vec::new();
+        };
+        if !gesture.active {
+            return Vec::new();
+        }
+        let mut tracks = self.project.linked_tracks(track, field);
+        if gesture.selection.contains(&track) {
+            tracks.extend(&gesture.selection);
+        }
+        tracks.remove(&track);
+        tracks.remove(&TrackId::OUTPUT);
+        tracks
+            .into_iter()
+            .filter(|&t| self.project.track(t).is_some())
+            .collect()
+    }
+
+    fn linked_sends(&self, id: SendId) -> Result<Vec<BusSend>, EditError> {
+        let send = self.find_send(id)?;
+        let mut sends = vec![send];
+        if let Some(slot) = self
+            .project
+            .sends(send.track)
+            .iter()
+            .position(|s| s.id == id)
+        {
+            sends.extend(
+                self.send_partners(send.track, slot)
+                    .into_iter()
+                    .filter_map(|t| self.project.sends(t).get(slot).copied()),
+            );
+        }
+        Ok(sends)
+    }
+
     /// Adds a send to a bus, which is silent until somebody turns it up, as in
     /// Logic Pro.
     pub fn add_send(&mut self, track: TrackId, to: TrackId) -> Result<SendId, EditError> {
@@ -172,11 +218,22 @@ impl Editor {
             if to == TrackId::OUTPUT {
                 return Err(EditError::WrongKind("a send goes to a bus"));
             }
-            editor.check_way(track, to)?;
-            let send = SendId(editor.new_id());
-            editor.put(send, Field::BIRTH, Birth::Send { track, to });
+            let slot = editor.project.sends(track).len();
+            let send = editor.add_one_send(track, to)?;
+            for other in editor.send_partners(track, slot) {
+                if editor.project.sends(other).len() == slot {
+                    editor.add_one_send(other, to)?;
+                }
+            }
             Ok(send)
         })
+    }
+
+    fn add_one_send(&mut self, track: TrackId, to: TrackId) -> Result<SendId, EditError> {
+        self.check_way(track, to)?;
+        let send = SendId(self.new_id());
+        self.put(send, Field::BIRTH, Birth::Send { track, to });
+        Ok(send)
     }
 
     /// The same, to a bus that does not exist yet.
@@ -193,12 +250,13 @@ impl Editor {
 
     pub fn set_send_target(&mut self, send: SendId, to: TrackId) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Change Send", |editor| {
-            let old = editor.find_send(send)?;
             if to == TrackId::OUTPUT {
                 return Err(EditError::WrongKind("a send goes to a bus"));
             }
-            editor.check_way(old.track, to)?;
-            editor.put(send, Field::SEND_TO, Value::Object(to.0));
+            for old in editor.linked_sends(send)? {
+                editor.check_way(old.track, to)?;
+                editor.put(old.id, Field::SEND_TO, Value::Object(to.0));
+            }
             Ok(())
         })
     }
@@ -219,25 +277,28 @@ impl Editor {
 
     pub fn set_send_tap(&mut self, send: SendId, tap: Tap) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Change Send", |editor| {
-            editor.find_send(send)?;
             let value = (tap != Tap::PostPan).then(|| tap.number());
-            editor.put(send, Field::TAP, value);
+            for old in editor.linked_sends(send)? {
+                editor.put(old.id, Field::TAP, value);
+            }
             Ok(())
         })
     }
 
     pub fn bypass_send(&mut self, send: SendId, bypassed: bool) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Bypass Send", |editor| {
-            editor.find_send(send)?;
-            editor.put(send, Field::BYPASSED, bypassed);
+            for old in editor.linked_sends(send)? {
+                editor.put(old.id, Field::BYPASSED, bypassed);
+            }
             Ok(())
         })
     }
 
     pub fn remove_send(&mut self, send: SendId) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Remove Send", |editor| {
-            editor.find_send(send)?;
-            editor.put(send, Field::DELETED, true);
+            for old in editor.linked_sends(send)? {
+                editor.put(old.id, Field::DELETED, true);
+            }
             Ok(())
         })
     }

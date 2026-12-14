@@ -110,6 +110,27 @@ impl Field {
     pub const REVERSE: Self = Self(82);
     pub const STRETCH: Self = Self(83);
 
+    // Mixer group settings. Each switch is its own mergeable value.
+    pub const GROUP_VOLUME: Self = Self(84);
+    pub const GROUP_MUTE: Self = Self(85);
+    pub const GROUP_PAN: Self = Self(86);
+    pub const GROUP_SENDS: [Self; 8] = [
+        Self(87),
+        Self(88),
+        Self(89),
+        Self(90),
+        Self(91),
+        Self(92),
+        Self(93),
+        Self(94),
+    ];
+    pub const GROUP_COLOUR: Self = Self(95);
+    pub const GROUP_REGION_SELECTION: Self = Self(96);
+    pub const GROUP_QUANTIZE_LOCKED: Self = Self(97);
+    pub const GROUP_SOLO: Self = Self(98);
+    pub const GROUP_RECORD_ENABLE: Self = Self(99);
+    pub const GROUP_AUTOMATION_MODE: Self = Self(100);
+
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people
@@ -148,6 +169,12 @@ pub enum Value {
         left: Ticks,
         right: Ticks,
         ticks: Ticks,
+    },
+    /// Mixer objects use Field::BIRTH, with an independent row for each pair.
+    Group,
+    Membership {
+        group: ObjectId,
+        track: TrackId,
     },
     /// Bytes of a newer version of Moss.
     #[serde(skip)]

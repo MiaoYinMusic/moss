@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::flex::FlexMarker;
-use crate::mixing::{MainOutput, send};
+use crate::mixing::{Group, send};
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::table::Record;
 use crate::takes::folder_of;
@@ -73,7 +73,7 @@ impl Project {
                 continue;
             }
             if id == TrackId::OUTPUT.0 {
-                self.main_output = MainOutput(main_output(Some(record)));
+                self.main_output.0 = main_output(Some(record));
                 dirty.tracks.insert(TrackId::OUTPUT);
                 continue;
             }
@@ -215,8 +215,32 @@ impl Project {
                     self.people.insert(person.id, person);
                     dirty.other = true;
                 }
-                // Something that only a newer Moss knows.
-                None => {}
+                None => match document.value(id, Field::BIRTH) {
+                    Value::Group => {
+                        if record.is_deleted() {
+                            self.main_output.1.groups.remove(&id);
+                        } else {
+                            self.main_output
+                                .1
+                                .groups
+                                .insert(id, Group::read(id, record));
+                        }
+                        dirty.other = true;
+                    }
+                    Value::Membership { group, track }
+                        if id == ObjectId::membership(*group, *track) =>
+                    {
+                        let pair = (*group, *track);
+                        if record.is_deleted() {
+                            self.main_output.1.memberships.remove(&pair);
+                        } else {
+                            self.main_output.1.memberships.insert(pair);
+                        }
+                        dirty.other = true;
+                    }
+                    // Something that only a newer Moss knows.
+                    _ => {}
+                },
             }
         }
 

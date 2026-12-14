@@ -11,6 +11,93 @@ use crate::{
     PointId, Project, SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
 };
 
+impl ObjectId {
+    /// SHA-256 of the two little-endian ids, truncated to the size of an id.
+    pub fn membership(group: ObjectId, track: TrackId) -> Self {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::new()
+            .chain_update(group.raw().to_le_bytes())
+            .chain_update(track.raw().to_le_bytes())
+            .finalize();
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        Self::from_raw(u128::from_le_bytes(bytes))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub id: ObjectId,
+    pub name: String,
+    /// 0xRRGGBB, as for a track.
+    pub colour: u32,
+    switches: BTreeMap<Field, bool>,
+}
+
+impl Group {
+    pub fn links(&self, setting: Field) -> bool {
+        self.switches.get(&setting).copied().unwrap_or({
+            matches!(
+                setting,
+                Field::GROUP_VOLUME | Field::GROUP_MUTE | Field::GROUP_REGION_SELECTION
+            )
+        })
+    }
+
+    pub(crate) fn read(id: ObjectId, record: &Record) -> Self {
+        let switches = record
+            .entries()
+            .filter_map(|(field, entry)| match entry.value {
+                Value::Flag(on) => Some((field, on)),
+                _ => None,
+            })
+            .collect();
+        Self {
+            id,
+            name: record.text(Field::NAME).to_owned(),
+            colour: record.colour().unwrap_or_default(),
+            switches,
+        }
+    }
+}
+
+impl Project {
+    pub fn groups(&self) -> impl Iterator<Item = &Group> {
+        self.main_output.1.groups.values()
+    }
+
+    pub fn group(&self, id: ObjectId) -> Option<&Group> {
+        self.main_output.1.groups.get(&id)
+    }
+
+    pub fn groups_of(&self, track: TrackId) -> impl Iterator<Item = &Group> {
+        self.groups().filter(move |g| {
+            self.main_output.1.memberships.contains(&(g.id, track)) && self.track(track).is_some()
+        })
+    }
+
+    pub fn group_members(&self, id: ObjectId) -> impl Iterator<Item = TrackId> + '_ {
+        self.main_output
+            .1
+            .memberships
+            .range((id, TrackId::from_raw(0))..=(id, TrackId::from_raw(u128::MAX)))
+            .filter_map(move |&(_, track)| {
+                (self.main_output.1.groups.contains_key(&id) && self.track(track).is_some())
+                    .then_some(track)
+            })
+    }
+
+    /// Direct memberships only. A shared member must not relay the gesture into
+    /// a second group that the strip under the pointer does not belong to.
+    pub fn linked_tracks(&self, track: TrackId, setting: Field) -> BTreeSet<TrackId> {
+        self.groups_of(track)
+            .filter(|g| g.links(setting))
+            .flat_map(|g| self.group_members(g.id))
+            .chain([track])
+            .collect()
+    }
+}
+
 /// A copy of the signal of a track that goes into a bus.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BusSend {
@@ -43,13 +130,29 @@ pub(crate) struct Points {
     pub curve: Curve,
 }
 
-/// The main output, also in a project that says nothing about it.
+/// Mixer-wide state survives removal of every individual strip.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Groups {
+    pub groups: BTreeMap<ObjectId, Group>,
+    pub gesture: Option<GroupGesture>,
+    pub memberships: BTreeSet<(ObjectId, TrackId)>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct MainOutput(pub Track);
+pub(crate) struct GroupGesture {
+    pub active: bool,
+    pub selection: BTreeSet<TrackId>,
+    /// While applying a selection, only use the first set of hits per pass.
+    pub done: BTreeSet<crate::ClipId>,
+}
+
+/// The main output and the shared group index.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MainOutput(pub Track, pub Groups);
 
 impl Default for MainOutput {
     fn default() -> Self {
-        Self(crate::refresh::main_output(None))
+        Self(crate::refresh::main_output(None), Groups::default())
     }
 }
 

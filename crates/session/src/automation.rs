@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use moss_model::{
-    Automated, AutomationPass, ClipId, MAX_TIME, MIN_VOLUME_DB, Motion, PointId, Project, SlotId,
-    TempoMap, Ticks, TrackId, TrackKind,
+    Automated, AutomationPass, ClipId, EditError, Editor, Field, MAX_TIME, MIN_VOLUME_DB, Motion,
+    PointId, Project, SlotId, TempoMap, Ticks, TrackId, TrackKind,
 };
 
 use moss_host::ParameterInfo;
@@ -42,11 +42,17 @@ pub(crate) const RAMP: f64 = 0.2;
 #[derive(Default)]
 pub(crate) struct Automation {
     rides: BTreeMap<Automated, Ride>,
+    // Capture both membership and the heard values once, even if the
+    // collaborator changes a group or a curve during the drag.
+    gestures: BTreeMap<Automated, Vec<(Automated, f64)>>,
     /// The last of [`Core::jumps`] that was seen.
     jumps: u64,
 }
 
 struct Ride {
+    // Latch can continue after the drag ends. Cancelling the lead should
+    // also stop its remaining rides, even if the group has changed.
+    lead: Automated,
     /// Otherwise it goes on with its last value.
     is_held: bool,
     /// `None` while nothing is written.
@@ -133,6 +139,15 @@ impl Automation {
     pub fn tick(&mut self, core: &mut Core) {
         let has_jumped = std::mem::replace(&mut self.jumps, core.jumps) != core.jumps;
         let project = core.editor.project();
+        self.gestures.retain(|lead, members| {
+            if is_there(project, *lead) {
+                return true;
+            }
+            for (of, _) in members {
+                self.rides.remove(of);
+            }
+            false
+        });
         self.rides.retain(|of, _| is_there(project, *of));
         self.finish(core, |core, of| {
             has_jumped || !core.transport.playing || !core.mix.writes(core.editor.project(), of)
@@ -174,6 +189,7 @@ impl Automation {
                 core.mix.held.insert(of, value.unwrap_or_default());
                 core.mix.is_new = true;
                 let ride = Ride {
+                    lead: of,
                     is_held: false,
                     pass: None,
                 };
@@ -236,16 +252,18 @@ impl Automation {
         self.rides.clear();
     }
 
-    fn hold(&mut self, core: &mut Core, of: Automated, value: f64, is_held: bool) {
+    fn hold(&mut self, core: &mut Core, lead: Automated, of: Automated, value: f64, is_held: bool) {
         // A click can arrive after Play or Seek but before the next tick.
         if self.jumps != core.jumps {
             self.tick(core);
         }
         let here = core.engine.playhead();
         let ride = self.rides.entry(of).or_insert(Ride {
+            lead,
             is_held,
             pass: None,
         });
+        ride.lead = lead;
         ride.is_held = is_held;
         let value = of.limit(value);
         if core.transport.playing
@@ -302,9 +320,48 @@ fn write(core: &mut Core, finished: Vec<(Automated, Pass, End)>) {
     if finished.is_empty() {
         return;
     }
-    let tempo = core.editor.project().tempo().clone();
+    if let Err(error) = commit(core, finished, Vec::new()) {
+        core.notice(SessionError::from(error).to_string());
+    }
+}
+
+fn commit(
+    core: &mut Core,
+    finished: Vec<(Automated, Pass, End)>,
+    values: Vec<(Automated, f64)>,
+) -> Result<(), EditError> {
+    let project = core.editor.project();
+    let mut fixed = Vec::new();
+    let mut points = Vec::new();
+    for (of, value) in values {
+        if !is_there(project, of) {
+            continue;
+        }
+        if project.heard_curve(of).is_none() {
+            fixed.push((of, value));
+        } else if core.mix.writes(project, of) {
+            points.push((of, value));
+        }
+    }
+    let here = core.engine.playhead().max(0.0) as Ticks;
+    if finished.is_empty() && points.is_empty() {
+        match fixed.as_slice() {
+            [] => return Ok(()),
+            [(of, value)] => return set(&mut core.editor, *of, *value),
+            _ => {}
+        }
+    }
+    let tempo = project.tempo().clone();
     let cycle = core.transport.active_cycle();
-    let result = core.editor.group("Write Automation", |editor| {
+    let automation = !finished.is_empty() || !points.is_empty();
+    let first = fixed.first().map(|(of, _)| *of);
+    let change = |editor: &mut Editor| {
+        for (of, value) in fixed {
+            set(editor, of, value)?;
+        }
+        for (of, value) in points {
+            editor.write_automation_point(of, here, value)?;
+        }
         for (of, pass, end) in finished {
             let Some(fixed) = standing_at(editor.project(), of) else {
                 continue;
@@ -318,9 +375,13 @@ fn write(core: &mut Core, finished: Vec<(Automated, Pass, End)>) {
             editor.write_automation_since(pass.began, of, range, &pass.points, fixed)?;
         }
         Ok(())
-    });
-    if let Err(error) = result {
-        core.notice(SessionError::from(error).to_string());
+    };
+    match (automation, first) {
+        (true, _) => core.editor.group("Write Automation", change),
+        (_, Some(Automated::Level(_))) => core.editor.group("Change Send Levels", change),
+        (_, Some(Automated::Pan(_))) => core.editor.group_for_mixer("Change Pan", change),
+        (_, Some(Automated::Mute(_))) => core.editor.group_for_mixer("Change Mute", change),
+        _ => core.editor.group_for_mixer("Change Volume", change),
     }
 }
 
@@ -510,93 +571,182 @@ impl Session {
         Some(&pass.points)
     }
 
-    /// Moves a fader, a knob or a send that somebody holds. It is heard at once, for
-    /// this person only, and is in no project until [`release`](Self::release).
-    /// `value` is in the units of [`Automated`].
-    pub fn hold(&mut self, of: Automated, value: f64) {
-        if let Automated::Parameter(slot, id) = of {
-            if value.is_finite()
-                && let Err(error) = self.hold_parameter(slot, id, of.limit(value))
-            {
-                self.core.notice(error.to_string());
-            }
-            return;
-        }
-        if value.is_finite() && is_there(self.core.editor.project(), of) {
-            self.automation.hold(&mut self.core, of, value, true);
-        }
-    }
-
-    /// Lets go of it. What that does is up to the curve and the mode of the track:
-    ///
-    /// * Without a curve, it stays where it is, for everybody.
-    /// * While something plays, Touch, Latch and Write make a curve of its moves.
-    /// * Otherwise they put one point at the playhead.
-    /// * In Read, it goes back to the curve.
-    pub fn release(&mut self, of: Automated) -> Result<(), SessionError> {
-        if let Automated::Parameter(slot, id) = of {
-            self.release_parameter(slot, id, false);
-            return Ok(());
-        }
-        let Some((value, pass)) = self.automation.release(&mut self.core, of, false) else {
-            return Ok(());
+    fn starting_values(&self, of: Automated, take_along: bool) -> Vec<(Automated, f64)> {
+        let Some(start) = self.value_of(of) else {
+            return Vec::new();
         };
-        if let Some(pass) = pass {
-            // A seek moves the display immediately, before tick ends this pass.
-            let here = if self.automation.jumps == self.core.jumps {
-                self.core.engine.playhead() as Ticks
-            } else {
-                pass.last()
+        let mut values = vec![(of, start)];
+        if !take_along {
+            return values;
+        }
+        let project = self.project();
+        let Some(lead) = project.track_of(of) else {
+            return values;
+        };
+        let (setting, send_slot) = match of {
+            Automated::Volume(_) => (Field::GROUP_VOLUME, None),
+            Automated::Pan(_) => (Field::GROUP_PAN, None),
+            Automated::Mute(_) => (Field::GROUP_MUTE, None),
+            Automated::Level(id) => {
+                let Some(index) = project.sends(lead).iter().position(|s| s.id == id) else {
+                    return values;
+                };
+                let Some(&setting) = Field::GROUP_SENDS.get(index) else {
+                    return values;
+                };
+                (setting, Some(index))
+            }
+            _ => return values,
+        };
+        for track in self.linked(lead, setting) {
+            if track == lead {
+                continue;
+            }
+            let other = match of {
+                Automated::Volume(_) => Automated::Volume(track),
+                Automated::Pan(_) => Automated::Pan(track),
+                Automated::Mute(_) => Automated::Mute(track),
+                Automated::Level(_) => {
+                    let Some(send) = send_slot.and_then(|i| project.sends(track).get(i)) else {
+                        continue;
+                    };
+                    Automated::Level(send.id)
+                }
+                _ => continue,
             };
-            let end = End::At(here.max(pass.last()));
-            write(&mut self.core, vec![(of, pass, end)]);
-            return Ok(());
+            if let Some(value) = self.value_of(other) {
+                values.push((other, value));
+            }
         }
-        self.put(of, value)
+        values
     }
 
-    /// Lets go of it as if nobody had touched it. What it has written stays.
+    /// One move from the mixer or an agent, in the control's own units.
+    /// Send finished=false for previews, then true on release. A single true
+    /// is a typed value or click. The returned tracks include the lead.
+    pub fn move_faders(
+        &mut self,
+        of: Automated,
+        value: f64,
+        take_along: bool,
+        finished: bool,
+    ) -> Result<Vec<TrackId>, SessionError> {
+        if finished && let Automated::Parameter(slot, id) = of {
+            self.set_plugin_parameter(slot, id, value)?;
+            return Ok(self.project().track_of(of).into_iter().collect());
+        }
+        let value = match of {
+            Automated::Volume(_) | Automated::Level(_) if value == f64::NEG_INFINITY => {
+                MIN_VOLUME_DB
+            }
+            _ if !value.is_finite() => return Err(SessionError::say("Enter a finite value.")),
+            _ => of.limit(value),
+        };
+        if let Automated::Parameter(slot, id) = of {
+            self.hold_parameter(slot, id, value)?;
+            return Ok(self.project().track_of(of).into_iter().collect());
+        }
+        let existing = self.automation.gestures.remove(&of);
+        let click = finished && existing.is_none();
+        let starts = existing.unwrap_or_else(|| self.starting_values(of, take_along));
+        let Some(&(_, start)) = starts.first() else {
+            return Err(SessionError::say("This control has been removed."));
+        };
+        let mut tracks = Vec::new();
+        let mut fixed = Vec::new();
+        for &(target, initial) in &starts {
+            if !is_there(self.project(), target) {
+                continue;
+            }
+            let next = if target == of
+                || matches!(of, Automated::Mute(_))
+                || value == MIN_VOLUME_DB && start > MIN_VOLUME_DB
+            {
+                value
+            } else {
+                target.limit(initial + (value - start))
+            };
+            let writing = self.core.mix.writes(self.project(), target);
+            if click && !writing && self.project().heard_curve(target).is_some() {
+                continue;
+            }
+            tracks.extend(self.project().track_of(target));
+            if click && !(self.core.transport.playing && writing) {
+                fixed.push((target, next));
+            } else {
+                self.automation
+                    .hold(&mut self.core, of, target, next, !click);
+            }
+        }
+        if click {
+            commit(&mut self.core, Vec::new(), fixed)?;
+        } else {
+            self.automation.gestures.insert(of, starts);
+            if finished {
+                self.release(of)?;
+            }
+        }
+        Ok(tracks)
+    }
+
+    /// While held, preview locally. Release makes one shared edit.
+    pub fn hold(&mut self, of: Automated, value: f64) {
+        if (is_there(self.project(), of) || matches!(of, Automated::Parameter(..)))
+            && let Err(error) = self.move_faders(of, value, true, false)
+        {
+            self.core.notice(error.to_string());
+        }
+    }
+
+    pub fn release(&mut self, of: Automated) -> Result<(), SessionError> {
+        self.end_move(of, false)
+    }
+
+    fn end_move(&mut self, of: Automated, cancel: bool) -> Result<(), SessionError> {
+        if let Automated::Parameter(slot, id) = of {
+            self.release_parameter(slot, id, cancel);
+            return Ok(());
+        }
+        self.automation.gestures.remove(&of);
+        let targets: Vec<_> = self
+            .automation
+            .rides
+            .iter()
+            .filter_map(|(&target, ride)| (ride.lead == of || target == of).then_some(target))
+            .collect();
+        let mut finished = Vec::new();
+        let mut fixed = Vec::new();
+        for target in targets {
+            let Some((value, pass)) = self.automation.release(&mut self.core, target, cancel)
+            else {
+                continue;
+            };
+            if let Some(pass) = pass {
+                let here = if !cancel && self.automation.jumps == self.core.jumps {
+                    self.core.engine.playhead() as Ticks
+                } else {
+                    pass.last()
+                };
+                let end = End::At(here.max(pass.last()));
+                finished.push((target, pass, end));
+            } else if !cancel {
+                fixed.push((target, value));
+            }
+        }
+        Ok(commit(&mut self.core, finished, fixed)?)
+    }
+
+    /// Lets go as if nobody had touched it. What it has written stays.
     pub fn cancel_hold(&mut self, of: Automated) {
-        if let Automated::Parameter(slot, id) = of {
-            self.release_parameter(slot, id, true);
-            return;
-        }
-        if let Some((_, Some(pass))) = self.automation.release(&mut self.core, of, true) {
-            let end = End::At(pass.last());
-            write(&mut self.core, vec![(of, pass, end)]);
+        if let Err(error) = self.end_move(of, true) {
+            self.core.notice(error.to_string());
         }
     }
 
-    /// A click on a switch, or a value that was typed in: like
-    /// [`hold`](Self::hold) and [`release`](Self::release) in one. A switch stays as
-    /// it is until the next click, also in Touch.
+    /// A click or a typed value. A switch stays as it is until the next click,
+    /// also in Touch.
     pub fn set_value(&mut self, of: Automated, value: f64) -> Result<(), SessionError> {
-        let project = self.core.editor.project();
-        if let Automated::Parameter(slot, id) = of {
-            return self.set_plugin_parameter(slot, id, value);
-        }
-        if !value.is_finite() || !is_there(project, of) {
-            return Err(SessionError::say("This has been removed."));
-        }
-        if self.core.transport.playing && self.core.mix.writes(project, of) {
-            self.automation.hold(&mut self.core, of, value, false);
-            return Ok(());
-        }
-        self.put(of, of.limit(value))
-    }
-
-    /// While nothing is being written.
-    fn put(&mut self, of: Automated, value: f64) -> Result<(), SessionError> {
-        let project = self.core.editor.project();
-        if project.heard_curve(of).is_none() {
-            return Ok(set(&mut self.core.editor, of, value)?);
-        }
-        if !self.core.mix.writes(project, of) {
-            return Ok(());
-        }
-        let here = self.core.engine.playhead().max(0.0) as Ticks;
-        self.core.editor.write_automation_point(of, here, value)?;
-        Ok(())
+        self.move_faders(of, value, true, true).map(drop)
     }
 
     /// Where it is heard now: in the hand, on its curve at the playhead, or where it
@@ -728,7 +878,10 @@ impl Session {
 
     /// Only for this computer. What was being written on these tracks ends.
     pub fn set_automation_mode(&mut self, tracks: &[TrackId], mode: AutomationMode) {
-        let tracks: BTreeSet<_> = tracks.iter().copied().collect();
+        let tracks: BTreeSet<_> = tracks
+            .iter()
+            .flat_map(|&t| self.linked(t, Field::GROUP_AUTOMATION_MODE))
+            .collect();
         let is_of_them = |core: &Core, of: Automated| {
             let track = core.editor.project().track_of(of);
             track.is_some_and(|track| tracks.contains(&track))
