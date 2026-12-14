@@ -78,7 +78,11 @@ fn the_inputs_of_tracks_stay_on_this_computer() {
     let inputs = BTreeMap::from([(voice, input(7, false)), (piano, input(0, true))]);
     let folder = e.folder_mut().unwrap();
     folder
-        .update_local(|local| (local.inputs, local.window) = (inputs.clone(), vec![4]))
+        .update_local(|local| {
+            local.inputs = inputs.clone();
+            local.window = vec![4];
+            local.window_extra = vec![9];
+        })
         .unwrap();
     assert_eq!(e.unsent().count(), count, "the others do not get them");
     drop(e);
@@ -86,17 +90,26 @@ fn the_inputs_of_tracks_stay_on_this_computer() {
     assert_eq!(e.folder().unwrap().local().inputs, inputs);
     let copy = scratch.0.join("Copy.moss");
     e.save_as(&copy).unwrap();
+    assert_eq!(e.folder().unwrap().local().window_extra, [9]);
     assert_eq!(e.folder().unwrap().local().inputs, inputs);
     drop(e);
 
-    // Version 0.2.1 writes none, and knows nothing about what comes at the end.
-    let file = path.join("local");
-    let bytes = fs::read(&file).unwrap();
-    let length = postcard::to_stdvec(&inputs).unwrap().len();
-    fs::write(&file, &bytes[..bytes.len() - length]).unwrap();
+    // 0.2.1 opens the project and writes only the prefix it knows.
     let e = open(&path);
     let local = e.folder().unwrap().local();
-    assert_eq!((local.inputs.len(), &*local.window), (0, &[4][..]));
+    let mut old = b"MOSSLOC\x01".to_vec();
+    old = postcard::to_extend(
+        &(local.person, local.sessions + 1, vec![5u8], &local.invite),
+        old,
+    )
+    .unwrap();
+    drop(e);
+    fs::write(path.join("local"), old).unwrap();
+    let e = open(&path);
+    let local = e.folder().unwrap().local();
+    assert_eq!(local.window, [5]);
+    assert_eq!(local.window_extra, [9]);
+    assert_eq!(local.inputs, inputs);
 }
 
 #[test]
@@ -180,6 +193,52 @@ fn damaged_local_settings_do_not_lock_anybody_out() {
     assert_eq!(e.me(), person(1).id);
     assert_eq!(e.project().name(), "Song");
     assert_eq!(e.project().people().len(), 2);
+}
+
+#[test]
+fn only_the_first_incompatible_gesture_makes_0_2_1_stop_reading() {
+    use crate::{Automated, BuiltIn, FlexMode};
+
+    let scratch = Scratch::new("change-format");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let track = e.audio_track();
+    e.set_track_flex(track, Some(FlexMode::Polyphonic)).unwrap();
+    e.set_pan(track, -0.5).unwrap();
+    e.save().unwrap();
+    let old = e.take_outgoing();
+    assert!(old.iter().all(|change| change.to_bytes()[0] == 1));
+    let prefix = fs::read(path.join("changes.log")).unwrap();
+
+    // Any of these could be the first new feature. Some use only old
+    // fields and value types, including a plain number for Stereo Out.
+    let bus = e.add_track(TrackKind::Bus, "Room", None).unwrap();
+    e.add_send(track, bus).unwrap();
+    e.set_output(&[track], None).unwrap();
+    e.set_volume(TrackId::OUTPUT, -3.).unwrap();
+    e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+    e.add_points(Automated::Pan(track), &[(0, 0.5)]).unwrap();
+    let gain = Device::BuiltIn(BuiltIn {
+        effect: 0,
+        name: "Gain".into(),
+    });
+    e.add_slot(track, gain, None, None).unwrap();
+    let changes = e.take_outgoing();
+    assert_eq!(changes.len(), 7);
+    for change in changes {
+        let bytes = change.to_bytes();
+        assert_eq!(bytes[0], 2, "{}", change.label);
+        assert_eq!(Change::from_bytes(&bytes).unwrap(), change);
+    }
+
+    let project = e.project().clone();
+    drop(e);
+    let bytes = fs::read(path.join("changes.log")).unwrap();
+    assert!(bytes.starts_with(&prefix));
+    // Length, checksum and record kind stay the same. 0.2.1 checks
+    // the change version before reading any part of the gesture.
+    assert_eq!(&bytes[prefix.len() + 8..][..2], &[0, 2]);
+    assert_eq!(open(&path).project(), &project);
 }
 
 #[test]

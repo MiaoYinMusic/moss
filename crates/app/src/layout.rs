@@ -127,19 +127,57 @@ pub struct SavedWindow {
 impl SavedWindow {
     pub fn read(bytes: &[u8]) -> Option<Self> {
         let (&version, rest) = bytes.split_first()?;
-        (version == VERSION)
-            .then(|| postcard::from_bytes(rest).ok())
-            .flatten()
+        if version != VERSION {
+            return None;
+        }
+        postcard::from_bytes(rest).ok()
+    }
+
+    pub fn with_extra(mut self, extra: &[u8]) -> Self {
+        if let Ok((automation, globals)) = postcard::from_bytes(extra) {
+            self.view.shows_automation = automation;
+            self.view.globals = globals;
+        }
+        self
     }
 
     pub fn write(&self) -> Vec<u8> {
+        // Postcard is positional. Adding fields inside View would consume
+        // the cycle and everything that follows it in a 0.2.1 window.
         postcard::to_extend(self, vec![VERSION]).expect("plain values in memory")
+    }
+
+    pub fn write_extra(&self) -> Vec<u8> {
+        postcard::to_stdvec(&(self.view.shows_automation, self.view.globals))
+            .expect("only visibility flags")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_from_0_2_1_keeps_its_cycle_and_monitor_level() {
+        let bytes = include_bytes!("../../session/tests/fixtures/0.2.1/local");
+        let local: moss_model::Local = postcard::from_bytes(&bytes[8..]).unwrap();
+        let mut saved = SavedWindow::read(&local.window).unwrap();
+        assert_eq!(saved.layout.lower, Some(Lower::Mixer));
+        assert_eq!(saved.layout.side, Some(Side::History));
+        assert_eq!(saved.view, View::default());
+        assert_eq!(saved.cycle, Some((0, moss_model::TICKS_PER_QUARTER)));
+        assert!(saved.cycle_is_on && saved.metronome);
+        assert_eq!(saved.master_db, -7.);
+        assert_eq!(saved.bounds, Some([5., 10., 960., 640.]));
+
+        saved.view.shows_automation = true;
+        let new = saved.write();
+        assert_eq!(new, local.window);
+        let reopened = SavedWindow::read(&new)
+            .unwrap()
+            .with_extra(&saved.write_extra());
+        assert_eq!(reopened, saved);
+    }
 
     #[test]
     fn a_window_comes_back_as_it_was_and_damage_does_no_harm() {

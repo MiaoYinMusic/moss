@@ -299,6 +299,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn settings_from_0_2_1_keep_the_input_and_disabled_keyboards() {
+        let old = include_str!("../../session/tests/fixtures/0.2.1/settings.txt");
+        let settings = Settings::parse(old).unwrap();
+        assert_eq!(settings.name, "Nova");
+        assert_eq!(settings.audio.input_channel, 6);
+        assert!(settings.audio.input_is_stereo);
+        assert_eq!(settings.recording_delay, -371);
+        assert_eq!(settings.disabled_midi[&-18], "Stage");
+        assert!(!settings.update_by_itself && !settings.agents);
+        assert!(settings.software_monitoring && settings.auto_input_monitoring);
+    }
+
+    #[test]
     fn round_trip_keeps_unknown_keys_and_device_names() {
         let dir = std::env::temp_dir().join(format!("moss-settings-{}", unique_suffix()));
         let (mut settings, warning) = Settings::load(&dir).unwrap();

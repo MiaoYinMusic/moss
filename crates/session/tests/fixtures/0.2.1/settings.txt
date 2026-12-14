@@ -1,0 +1,12 @@
+audio.output = system
+audio.input = system
+audio.buffer_frames = 128
+audio.input_channel = 6
+audio.input_is_stereo = true
+recording.input_quantize = 0
+recording.count_in_bars = 1
+recording.metronome = true
+recording.delay = -371
+me.name = "Nova"
+updates.automatic = false
+midi.disabled.-18 = "Stage"

@@ -1,0 +1,3 @@
+me.id = 01a275bbee9392d4bec71c5a8c918ded
+me.name = Nova
+me.colour = 123456

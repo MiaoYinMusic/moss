@@ -98,10 +98,11 @@ pub struct View {
     grid: Grid,
     catch: bool,
     shows_globals: bool,
-    #[serde(default)]
-    shows_automation: bool,
-    #[serde(default)]
-    globals: Visible,
+    // Saved separately so 0.2.1 can still change the window layout.
+    #[serde(skip)]
+    pub(crate) shows_automation: bool,
+    #[serde(skip)]
+    pub(crate) globals: Visible,
 }
 
 impl Default for View {
