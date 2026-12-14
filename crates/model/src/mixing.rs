@@ -316,6 +316,7 @@ impl Project {
 
     pub(crate) fn refresh_region_points(&mut self, track: TrackId) {
         self.region_points.remove(&track);
+        self.controllers.remove(&track);
         if self
             .track(track)
             .is_none_or(|t| t.kind != TrackKind::Instrument)
@@ -325,8 +326,9 @@ impl Project {
         }
         let clips = || {
             self.clips_on(track)
-                .filter(|c| !c.muted && c.sound_from == track)
+                .filter(|c| !c.muted && c.pinned.is_none() && c.sound_from == track)
         };
+        let controllers = self.persistent_controllers(clips());
         let mut visible = BTreeMap::<_, Vec<_>>::new();
         for clip in clips() {
             for c in self.controls(clip.source).iter() {
@@ -364,6 +366,9 @@ impl Project {
                     curve,
                 },
             );
+        }
+        if !controllers.is_empty() {
+            self.controllers.insert(track, controllers);
         }
         if !lanes.is_empty() {
             self.region_points.insert(track, lanes);

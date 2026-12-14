@@ -97,7 +97,7 @@ impl Editor {
     fn render(&mut self, clip: ClipId) -> Option<VersionId> {
         let project = self.project();
         let clip = project.clip(clip)?;
-        let recipe = project.recipe(clip.source, clip.sound_from)?;
+        let recipe = project.recipe_for(clip)?;
         let slots = project.first_segment(clip.sound_from);
         let version = NewVersion {
             source: clip.source,

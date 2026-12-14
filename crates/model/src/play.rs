@@ -142,6 +142,32 @@ impl Project {
         performance
     }
 
+    pub(crate) fn persistent_controllers<'a>(
+        &self,
+        clips: impl Iterator<Item = &'a Clip>,
+    ) -> BTreeMap<ControlKind, Curve> {
+        let persists = |kind: ControlKind| kind.motion() == Motion::Step && !kind.is_held();
+        let clips = clips.filter(|c| self.controls(c.source).iter().any(|c| persists(c.kind)));
+        let mut played = Vec::new();
+        let mut releases = Vec::new();
+        for window in Self::windows(clips) {
+            self.play_controls(window, &mut played, &mut releases);
+        }
+        let mut lanes = BTreeMap::<_, Vec<_>>::new();
+        for event in played.into_iter().filter(|c| persists(c.kind)) {
+            lanes
+                .entry(event.kind)
+                .or_default()
+                .push((event.tick, f64::from(event.amount)));
+        }
+        lanes
+            .into_iter()
+            .filter_map(|(kind, points)| {
+                Curve::new(Motion::Step, points).map(|curve| (kind, curve))
+            })
+            .collect()
+    }
+
     pub(crate) fn parameters_of<'a>(
         &self,
         clips: impl Iterator<Item = &'a Clip>,

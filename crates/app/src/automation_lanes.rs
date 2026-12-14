@@ -185,7 +185,7 @@ enum Kind {
     /// Selects the points in a range.
     Range { extend: bool },
     /// Draws a new course.
-    Draw,
+    Draw(moss_model::AutomationPass),
 }
 
 impl CurveDrag {
@@ -193,7 +193,7 @@ impl CurveDrag {
         match self.kind {
             Kind::Points { .. } | Kind::New { .. } => CursorStyle::ClosedHand,
             Kind::Range { .. } => CursorStyle::IBeam,
-            Kind::Draw => CursorStyle::Crosshair,
+            Kind::Draw(_) => CursorStyle::Crosshair,
         }
     }
 }
@@ -499,7 +499,7 @@ impl Timeline {
             _ if self.tool == Tool::Pencil => {
                 self.automation.select(of, []);
                 self.automation.drawn.clear();
-                Kind::Draw
+                Kind::Draw(self.document.read(cx).session().editor().begin_automation())
             }
             // A double-click on the line only makes a point.
             Under::Point(id) if event.click_count == 2 && made != Some(id) => {
@@ -551,7 +551,7 @@ impl Timeline {
             has_moved: false,
             kind,
         };
-        if matches!(kind, Kind::Draw) {
+        if matches!(kind, Kind::Draw(_)) {
             drag.has_moved = true;
             self.draw(&drag, p, cx);
         }
@@ -579,7 +579,7 @@ impl Timeline {
                     false => Axis::Vertical,
                 });
             }
-            Kind::Draw => self.draw(&drag, before, cx),
+            Kind::Draw(_) => self.draw(&drag, before, cx),
             _ => {}
         }
         drag
@@ -736,7 +736,7 @@ impl Timeline {
                 shown.grabbed = Some(new);
                 shown.points.push(new);
             }
-            Kind::Draw => {
+            Kind::Draw(_) => {
                 let drawn = &self.automation.drawn;
                 let ends = drawn.keys().next().zip(drawn.keys().next_back());
                 if let Some((first, last)) = ends {
@@ -842,7 +842,7 @@ impl Timeline {
                     }
                 }
             }
-            Kind::Draw => {
+            Kind::Draw(pass) => {
                 let drawn = std::mem::take(&mut self.automation.drawn);
                 let course: Vec<_> = drawn.into_iter().collect();
                 let ends = course.first().zip(course.last()).map(|(a, b)| a.0..b.0 + 1);
@@ -850,7 +850,9 @@ impl Timeline {
                     let fixed = w.session().value_of(of);
                     if let (Some(range), Some(fixed)) = (ends, fixed) {
                         let course = of.thinned(&course, TOLERANCE);
-                        w.edit(cx, |e| e.write_automation(of, range, &course, fixed));
+                        w.edit(cx, |e| {
+                            e.write_automation_since(pass, of, range, &course, fixed)
+                        });
                     }
                 });
             }

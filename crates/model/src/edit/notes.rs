@@ -402,6 +402,18 @@ impl Editor {
         points: &[(Ticks, f64)],
         fixed: f64,
     ) -> Result<(), EditError> {
+        self.write_controls_since(self.begin_automation(), source, kind, range, points, fixed)
+    }
+
+    pub(super) fn write_controls_since(
+        &mut self,
+        pass: crate::AutomationPass,
+        source: SourceId,
+        kind: ControlKind,
+        range: Range<Ticks>,
+        points: &[(Ticks, f64)],
+        fixed: f64,
+    ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Write Automation", |editor| {
             editor.find_notes(source)?;
             check_amount(kind, fixed)?;
@@ -418,7 +430,17 @@ impl Editor {
                 }
                 check_amount(kind, value)?;
             }
-            let old = editor.project.parameter_curve(source, kind);
+            let controls = editor.project.controls(source);
+            let events = controls
+                .iter()
+                .filter(|c| c.kind == kind)
+                .map(|c| crate::Point {
+                    id: crate::PointId(c.id.0),
+                    tick: c.tick,
+                    value: f64::from(c.amount),
+                });
+            let lane = pass.before_write(editor, &range, events);
+            let old = crate::Curve::new(kind.motion(), lane.iter().map(|p| (p.tick, p.value)));
             if old.is_none() && points.is_empty() {
                 return Ok(());
             }
@@ -428,20 +450,18 @@ impl Editor {
                     .filter(|curve| !step || tick >= curve.points()[0].0)
                     .map_or(fixed, |curve| curve.at(tick as f64))
             };
-            let list = editor.project.controls(source);
-            let lane = list.iter().filter(|c| c.kind == kind);
             let (left, right) = (range.start - 1, range.end);
             let mut new: BTreeMap<_, _> = points.iter().copied().collect();
             // Guard both slopes, even when the new point has the same height
             // as the cut. Steps have no incoming slope.
-            if !step && left >= 0 && !lane.clone().any(|c| c.tick == left) {
+            if !step && left >= 0 && !lane.iter().any(|c| c.tick == left) {
                 new.insert(left, was(left));
             }
-            if !lane.clone().any(|c| c.tick == right) {
+            if !lane.iter().any(|c| c.tick == right) {
                 new.insert(right, was(right));
             }
-            for c in lane.filter(|c| range.contains(&c.tick)) {
-                editor.put(c.id, Field::DELETED, true);
+            for point in lane.iter().filter(|p| range.contains(&p.tick)) {
+                editor.put(point.id, Field::DELETED, true);
             }
             for (tick, value) in new {
                 editor.put_control(

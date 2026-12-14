@@ -8,7 +8,7 @@ use moss_model::{
     UndoScope,
 };
 use moss_session::{
-    AutomationMode,
+    AutomationMode, LiveEvent,
     ParameterEdit::{Moved, Released, Touched},
 };
 use std::time::Duration;
@@ -555,4 +555,160 @@ fn releasing_on_the_last_fraction_of_a_tick_leaves_the_next_region_alone() {
     rig.tick();
     assert_eq!(at(&rig, first, BEAT - 1), 0.5);
     assert!(rig.project().controls(second).is_empty());
+}
+
+#[test]
+fn a_released_ride_lands_with_the_recorded_notes() {
+    for mode in [
+        AutomationMode::Touch,
+        AutomationMode::Latch,
+        AutomationMode::Write,
+    ] {
+        let (mut rig, track, _) = recording(mode);
+        rig.play_live(LiveEvent::NoteOn {
+            key: 60,
+            velocity: 90,
+        });
+        rig.play_for(Duration::from_millis(300));
+        let p = rig.plugin();
+        p.gesture(100_000_000, Touched(7));
+        p.gesture(100_000_000, Moved(7, 0.75));
+        p.gesture(250_000_000, Released(7));
+        rig.tick();
+        assert!(rig.project().clips_on(track).next().is_none());
+        rig.stop();
+        rig.tick();
+        let source = rig.project().clips_on(track).next().unwrap().source;
+        assert!(!rig.project().notes(source).is_empty());
+        assert!(
+            rig.project()
+                .controls(source)
+                .iter()
+                .any(|c| c.kind == KNOB && c.amount == 0.75),
+            "{mode:?}"
+        );
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+        assert!(rig.project().clips_on(track).next().is_none());
+    }
+}
+
+fn recording(mode: AutomationMode) -> (Rig, TrackId, SlotId) {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = rig.add_instrument("Organ");
+    rig.select_track(Some(track));
+    rig.set_automation_mode(&[track], mode);
+    rig.tick();
+    rig.play();
+    rig.play_for(Duration::from_millis(50));
+    rig.record().unwrap();
+    (rig, track, slot)
+}
+
+#[test]
+fn cancelling_one_take_leaves_no_ride_for_the_next() {
+    let (mut rig, track, slot) = recording(AutomationMode::Touch);
+    let p = rig.plugin();
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 90,
+    });
+    rig.play_for(Duration::from_millis(250));
+    p.gesture(100_000_000, Moved(7, 0.75));
+    p.gesture(150_000_000, Released(7));
+    rig.tick();
+    p.gesture(200_000_000, Touched(7));
+    p.gesture(200_000_000, Moved(7, 0.25));
+    rig.cancel_recording();
+    rig.tick();
+    assert!(!rig.is_writing(moss_model::Automated::Parameter(slot, 7)));
+    assert_eq!(rig.project().clips_on(track).count(), 0);
+    rig.play_from(0);
+    rig.play_for(Duration::from_millis(50));
+    rig.record().unwrap();
+    rig.play_live(LiveEvent::NoteOn {
+        key: 62,
+        velocity: 90,
+    });
+    rig.play_for(Duration::from_millis(300));
+    rig.stop();
+    let clip = rig.project().clips_on(track).next().unwrap();
+    assert!(rig.project().controls(clip.source).is_empty());
+}
+
+#[test]
+fn an_empty_take_warns_and_does_not_create_a_region_for_the_ride() {
+    let (mut rig, track, _) = recording(AutomationMode::Touch);
+    rig.play_for(Duration::from_millis(300));
+    let p = rig.plugin();
+    p.gesture(100_000_000, Moved(7, 0.75));
+    p.gesture(250_000_000, Released(7));
+    rig.stop();
+    rig.tick();
+    assert_eq!(rig.project().clips_on(track).count(), 0);
+    assert!(rig.notices().iter().any(|s| s.contains("no MIDI region")));
+}
+
+#[test]
+fn cycle_recording_merges_both_plugins_and_keeps_the_last_pass_on_close() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    rig.insert_plugin(track, support::effect(), None).unwrap();
+    rig.select_track(Some(track));
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.set_cycle(Some((0, BEAT)), true);
+    rig.play();
+    rig.play_for(Duration::from_millis(50));
+    rig.record().unwrap();
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 90,
+    });
+    rig.play_for(Duration::from_millis(300));
+    let plugins = rig.plugins.running();
+    assert_eq!(plugins.len(), 2);
+    for p in &plugins {
+        p.gesture(120_000_000, Moved(7, 0.25));
+        p.gesture(230_000_000, Released(7));
+    }
+    rig.tick();
+    rig.play_for(Duration::from_millis(500));
+    let organ = plugins.iter().find(|p| p.plugin.is_instrument).unwrap();
+    organ.gesture(600_000_000, Moved(7, 0.75));
+    organ.gesture(750_000_000, Released(7));
+    rig.tick();
+    organ.crash();
+    rig.tick();
+    rig.open();
+    let played = rig.project().performance(track);
+    assert!(!played.notes.is_empty());
+    let gain = ControlKind::Parameter {
+        device: [2; 16],
+        nth: 0,
+        parameter: 7,
+    };
+    assert_eq!(played.parameters[&KNOB].at((BEAT / 3) as f64), 0.75);
+    assert_eq!(played.parameters[&gain].at((BEAT / 3) as f64), 0.25);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert!(rig.project().clips_on(track).next().is_none());
+}
+
+#[test]
+fn deleting_the_recording_track_rescues_only_the_notes() {
+    let (mut rig, track, _) = recording(AutomationMode::Touch);
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 90,
+    });
+    rig.play_for(Duration::from_millis(300));
+    let p = rig.plugin();
+    p.gesture(100_000_000, Moved(7, 0.75));
+    p.gesture(250_000_000, Released(7));
+    rig.tick();
+    rig.edit(|e| e.delete_tracks(&[track])).unwrap();
+    rig.tick();
+    rig.stop();
+    let rescued = rig.project().clips().next().unwrap();
+    assert_ne!(rescued.track, track);
+    assert!(!rig.project().notes(rescued.source).is_empty());
+    assert!(rig.project().controls(rescued.source).is_empty());
 }

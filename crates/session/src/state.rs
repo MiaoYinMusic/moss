@@ -151,6 +151,7 @@ pub(crate) struct Core {
     pub plugins: Rc<dyn PluginHost>,
     pub keyboards: Rc<Keyboards>,
     pub preferences: Preferences,
+    pub note_rides: Option<crate::sounds::RecordedRides>,
     pub transport: Transport,
     pub mix: Mix,
     /// Goes up whenever the playhead starts, stops or goes somewhere else by a

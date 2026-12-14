@@ -41,7 +41,8 @@ pub use bars::{Bar, Bars, Beat};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
 pub use edit::{
-    ClipTarget, MAX_SENDS, NewControl, NewNote, NewRecording, NewTake, NewTakes, NewVersion, Stroke,
+    AutomationPass, ClipTarget, MAX_SENDS, NewControl, NewNote, NewRecording, NewTake, NewTakes,
+    NewVersion, Stroke,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use flex::{FlexMap, FlexMode, FlexPoint, flex_room};

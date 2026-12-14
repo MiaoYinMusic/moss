@@ -203,3 +203,106 @@ fn a_new_version_marks_every_track_that_can_play_it() {
     assert_eq!(heard(&e, copy), Some((1, Fit::Exact)));
     assert_eq!(e.take_dirty().tracks, [track, twin].into());
 }
+
+#[test]
+fn ignored_parameters_use_the_original_file() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, 0, BAR);
+    let source = e.project().clip(clip).unwrap().source;
+    let original = e.project().recipe(source, track).unwrap();
+    // Moss recipe 2, before region automation.
+    assert_eq!(
+        original.full,
+        [
+            149, 125, 82, 251, 61, 164, 88, 56, 152, 44, 231, 8, 146, 232, 62, 217, 145, 22, 102,
+            60, 159, 136, 31, 186, 16, 15, 36, 128, 39, 201, 185, 15
+        ]
+    );
+    render(&mut e, 1);
+    let of = crate::Automated::Parameter(e.project().instrument(track).unwrap().id, 7);
+    e.add_points(of, &[(BEAT, 0.25)]).unwrap();
+    assert_eq!(heard(&e, clip), Some((1, Fit::Outdated)));
+    e.ignore_automation(&[track], true).unwrap();
+    assert_eq!(heard(&e, clip), Some((1, Fit::Exact)));
+    let point = e.project().points(of)[0];
+    e.move_points(
+        of,
+        &[crate::Point {
+            tick: 2 * BEAT,
+            ..point
+        }],
+    )
+    .unwrap();
+    assert_eq!(e.project().recipe(source, track), Some(original));
+    assert!(render(&mut e, 2).is_empty());
+}
+
+#[test]
+fn aliases_inherit_the_parameter_at_each_start() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, 0, BAR);
+    let alias = e
+        .copy_clips(
+            &[ClipTarget {
+                clip,
+                track,
+                start: 2 * BAR,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    let of = crate::Automated::Parameter(e.project().instrument(track).unwrap().id, 7);
+    e.chords(track, BAR, BAR);
+    e.add_points(of, &[(BAR, 0.25), (BAR + BEAT, 0.75)])
+        .unwrap();
+    let jobs = e.project().render_jobs(e.me(), ANYTHING, |_| true);
+    assert_eq!(jobs.len(), 3);
+    for (file, job) in (1..).zip(&jobs) {
+        e.publish_version(finished(&e, job, file)).unwrap();
+    }
+    assert_eq!(heard(&e, clip), Some((1, Fit::Exact)));
+    assert_eq!(heard(&e, alias), Some((3, Fit::Exact)));
+    e.set_bpm(Bpm::new(90.0).unwrap()).unwrap();
+    assert_eq!(heard(&e, alias), Some((3, Fit::OtherTempo)));
+    e.add_points(of, &[(BAR + 2 * BEAT, 0.5)]).unwrap();
+    assert_eq!(heard(&e, alias), Some((3, Fit::Outdated)));
+    e.ignore_automation(&[track], true).unwrap();
+    assert_eq!(heard(&e, alias), Some((1, Fit::OtherTempo)));
+}
+
+#[test]
+fn a_borrowed_instrument_supplies_its_own_lanes_and_invalidates_the_borrower() {
+    let mut band = Band::new(2);
+    let a = &mut band.editors[0];
+    let track = a.synth_track("Keys");
+    let knob = crate::Automated::Parameter(a.project().instrument(track).unwrap().id, 7);
+    a.chords(track, 0, BAR);
+    let clip = a.chords(track, BAR, BAR);
+    a.add_points(knob, &[(0, 0.25)]).unwrap();
+    let other = band.editors[1].synth_track("Organ");
+    band.sync_all();
+    band.editors[1]
+        .move_clips(&[ClipTarget {
+            clip,
+            track: other,
+            start: BAR,
+        }])
+        .unwrap();
+    band.sync_all();
+    let a = &mut band.editors[0];
+    let job = |e: &Editor| {
+        e.project()
+            .render_job(e.project().clip(clip).unwrap())
+            .unwrap()
+    };
+    let first = job(a);
+    assert_eq!(first.sound_from, track);
+    assert_eq!(first.initial.values().copied().collect::<Vec<_>>(), [0.25]);
+    a.take_dirty();
+    a.add_points(knob, &[(BEAT, 0.5)]).unwrap();
+    assert_ne!(job(a).recipe, first.recipe);
+    assert!(a.take_dirty().tracks.contains(&other));
+    band.sync_all();
+}

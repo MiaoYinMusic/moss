@@ -577,7 +577,15 @@ fn an_audio_effect_follows_the_curve_on_the_same_frame_live_and_in_a_bounce() {
     let check_step = |sound: &[f32]| {
         let first_silent = (1000..sound.len() / 2).find(|i| sound[2 * i] == 0.0);
         assert_eq!(first_silent, Some(24_000));
-        assert!((sound[2 * 23_999] - LEVEL).abs() < 1e-6);
+        // A tick spans 1.5625 frames. The last frame before the beat is
+        // 36% into the ramp. The fake effect rounds its knob to a byte.
+        assert!((sound[2 * 23_998] - LEVEL).abs() < 1e-6);
+        let gain = 1.0 - (0.36_f32 * 255.0).round() / 255.0;
+        assert!(
+            (sound[2 * 23_999] - LEVEL * gain).abs() < 1e-6,
+            "{}",
+            sound[2 * 23_999]
+        );
     };
     rig.play_from(0);
     rig.tick();
@@ -751,4 +759,76 @@ fn a_release_just_after_wrap_writes_both_sides_without_an_intervening_tick() {
     assert_eq!(at(&rig, pan, BAR), 0.5);
     assert_eq!(at(&rig, pan, BAR - 1), 0.0);
     assert_eq!(at(&rig, pan, 2 * BAR), 0.0);
+}
+
+#[test]
+fn overlapping_rides_survive_either_release_order_and_each_undo() {
+    let (mut a, mut b, voice) = together();
+    overlapping_rides(voice, Automated::Pan(voice), &mut a, &mut b);
+    overlapping_rides(voice, Automated::Pan(voice), &mut b, &mut a);
+}
+
+fn overlapping_rides(track: TrackId, of: Automated, first: &mut Rig, second: &mut Rig) {
+    for (rig, value) in [(&mut *first, -0.5), (&mut *second, 0.5)] {
+        rig.set_automation_mode(&[track], AutomationMode::Touch);
+        rig.play_from(0);
+        rig.play_for(Duration::from_millis(100));
+        rig.hold(of, value);
+        rig.play_for(Duration::from_millis(300));
+    }
+    first.release(of).unwrap();
+    first.stop();
+    agree(first, second);
+    let theirs = first.project().points(of);
+    assert!(theirs.iter().any(|p| p.value == -0.5));
+    second.play_for(Duration::from_millis(400));
+    second.release(of).unwrap();
+    second.stop();
+    agree(first, second);
+    let both = first.project().points(of);
+    assert!(theirs.iter().all(|p| both.contains(p)), "{both:?}");
+    assert!(both.iter().any(|p| p.value == 0.5));
+    first.undo(UndoScope::Edits).unwrap();
+    agree(first, second);
+    let ours = second.project().points(of);
+    assert!(ours.iter().all(|p| !theirs.contains(p)));
+    assert_eq!(at(second, of, 0), 0.0);
+    first.redo(UndoScope::Edits).unwrap();
+    agree(first, second);
+    assert_eq!(second.project().points(of), both);
+    second.undo(UndoScope::Edits).unwrap();
+    agree(first, second);
+    assert_eq!(first.project().points(of), theirs);
+    first.undo(UndoScope::Edits).unwrap();
+    agree(first, second);
+    assert!(first.project().points(of).is_empty());
+}
+
+#[test]
+fn a_plugin_ride_preserves_a_partners_drawing_on_the_same_strip() {
+    let (mut a, mut b, voice) = together();
+    let slot = a.insert_plugin(voice, support::effect(), None).unwrap();
+    let of = Automated::Parameter(slot, 7);
+    agree(&mut a, &mut b);
+    a.set_automation_mode(&[voice], AutomationMode::Latch);
+    a.play_from(0);
+    a.play_for(Duration::from_millis(100));
+    a.hold(of, 0.75);
+    a.play_for(Duration::from_millis(100));
+    a.release(of).unwrap();
+    assert!(a.is_writing(of));
+    b.edit(|e| e.write_automation(of, BEAT..BEAT + 100, &[(BEAT, 0.25)], 0.0))
+        .unwrap();
+    agree(&mut a, &mut b);
+    let drawing = a.project().points(of);
+    a.play_for(Duration::from_millis(600));
+    a.stop();
+    a.tick();
+    agree(&mut a, &mut b);
+    let written = b.project().points(of);
+    assert!(written.iter().any(|p| p.value == 0.75));
+    assert!(drawing.iter().all(|p| written.contains(p)));
+    a.undo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(b.project().points(of), drawing);
 }

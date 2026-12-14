@@ -288,6 +288,9 @@ impl Project {
         }
         if !clips.is_empty() {
             self.refresh_clips(&clips, document, &mut dirty);
+            // Moving a region can change the values inherited by a clip
+            // that borrows the instrument on another track.
+            sounds.extend(&dirty.tracks);
         }
         // A built-in effect with automation can change where the rendered
         // segment ends, also for clips that borrow this instrument.
