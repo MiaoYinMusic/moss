@@ -3,6 +3,24 @@
 use std::ffi::{c_int, c_void};
 use std::sync::Arc;
 
+mod detect;
+mod warp;
+pub use detect::{Transient, method_for, transients};
+pub use warp::{warp, warp_at};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Method {
+    Slicing,
+    Polyphonic,
+}
+
+/// A frame of the file and its position before applying the global speed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Point {
+    pub frame: i64,
+    pub heard_at: i64,
+}
+
 unsafe extern "C" {
     fn moss_seek(data: *const f32, frames: usize, speed: f64, ahead: *mut c_int) -> *mut c_void;
     fn moss_process(
@@ -28,6 +46,34 @@ impl Drop for Stretch {
 const BLOCK: usize = 4096;
 const MS: usize = 48;
 
+// Initialize in blocks so even allocating a long silent file can be cancelled.
+fn allocate(
+    length: usize,
+    source: &[f32],
+    progress: &mut impl FnMut(f32) -> bool,
+) -> Option<Arc<[f32]>> {
+    let mut result = Arc::new_uninit_slice(length.checked_mul(2)?);
+    let mut done = 0;
+    for block in Arc::get_mut(&mut result)?.chunks_mut(2 * BLOCK) {
+        let n = block.len();
+        if source.is_empty() {
+            for x in block.iter_mut() {
+                x.write(0.);
+            }
+        } else {
+            for (out, &x) in block.iter_mut().zip(&source[done..done + n]) {
+                out.write(finite(x));
+            }
+        }
+        done += block.len();
+        if !progress(done as f32 / (2 * length) as f32) {
+            return None;
+        }
+    }
+    // SAFETY: Both paths write each element of every block.
+    Some(unsafe { result.assume_init() })
+}
+
 /// Interleaved stereo at 48 kHz. Returns exactly round(frames / speed) frames.
 /// Returns None on cancellation (progress returns false), incomplete stereo
 /// frames, speeds outside 0.25..=4.0, or a failure in Signalsmith.
@@ -43,6 +89,9 @@ pub fn stretch(
     let length = (frames as f64 / speed).round() as usize;
     if length == 0 {
         return progress(1.0).then(Arc::default);
+    }
+    if speed == 1. {
+        return allocate(length, samples, &mut progress);
     }
     let mut ahead = 0;
     // SAFETY: The input spans frames stereo pairs. The call writes ahead
@@ -85,7 +134,10 @@ pub fn stretch(
     // SAFETY: Every block above was completely initialized.
     let mut result = unsafe { result.assume_init() };
     let output = Arc::get_mut(&mut result)?;
-    let before = attacks(samples, output, speed, &mut progress)?;
+    let frame = |i: usize| (i as f64 / speed).round() as usize;
+    let before = attacks(samples, output, frame, true, &mut |p| {
+        progress(0.95 + 0.02 * p)
+    })?;
     finish(output, before, &mut progress)?;
     Some(result)
 }
@@ -96,14 +148,14 @@ pub fn stretch(
 fn attacks(
     input: &[f32],
     output: &mut [f32],
-    speed: f64,
+    frame: impl Fn(usize) -> usize,
+    fade_edges: bool,
     progress: &mut impl FnMut(f32) -> bool,
 ) -> Option<f64> {
     let mut energy = 0.0;
     let mut quiet = 0;
     let mut index = 0;
     let mut after_attack = 0;
-    let frame = |i: usize| (i as f64 / speed).round() as usize;
     for block in input.chunks(2 * BLOCK) {
         for pair in block.as_chunks::<2>().0 {
             let [l, r] = [finite(pair[0]), finite(pair[1])];
@@ -111,15 +163,19 @@ fn attacks(
             if l.abs().max(r.abs()) < 1e-6 {
                 quiet += 1;
             } else {
-                if quiet >= 10 * MS || index == quiet {
+                if quiet >= 10 * MS || (index == quiet && fade_edges) {
                     // A one-frame impulse precisely at either edge would
                     // disappear in the fade. Move it just inside instead.
                     let dry = &input[index * 2..];
                     let mut at = frame(index);
-                    if at < MS && dry.iter().skip(2).take(2 * MS).all(|s| s.abs() < 1e-6) {
+                    if fade_edges
+                        && at < MS
+                        && dry.iter().skip(2).take(2 * MS).all(|s| s.abs() < 1e-6)
+                    {
                         at = MS;
                     }
-                    at = at.min((output.len() / 2).saturating_sub(MS + 1));
+                    let margin = if fade_edges { MS + 1 } else { 1 };
+                    at = at.min((output.len() / 2).saturating_sub(margin));
                     let from = frame(index - quiet).max(after_attack).min(at);
                     silence(&mut output[from * 2..at * 2]);
                     attack(dry, &mut output[at * 2..]);
@@ -129,11 +185,19 @@ fn attacks(
             }
             index += 1;
         }
-        if !progress(0.95 + 0.02 * (2 * index) as f32 / input.len() as f32) {
+        if !progress((2 * index) as f32 / input.len() as f32) {
             return None;
         }
     }
-    if quiet >= 10 * MS {
+    if !fade_edges && quiet == index {
+        // Even a silent span can pick up its neighbour through the window.
+        for block in output.chunks_mut(2 * BLOCK) {
+            block.fill(0.);
+            if !progress(1.) {
+                return None;
+            }
+        }
+    } else if quiet >= 10 * MS {
         silence(&mut output[frame(index - quiet).max(after_attack) * 2..]);
     }
     Some(energy / input.len() as f64)
@@ -155,7 +219,7 @@ fn silence(gap: &mut [f32]) {
 fn attack(source: &[f32], output: &mut [f32]) {
     for (i, (x, dry)) in output.iter_mut().zip(source).take(2 * 10 * MS).enumerate() {
         let wet = (i / 2).saturating_sub(5 * MS) as f32 / (5 * MS) as f32;
-        *x = wet * *x + (1. - wet) * finite(*dry);
+        *x = finite(wet * *x + (1. - wet) * finite(*dry));
     }
 }
 

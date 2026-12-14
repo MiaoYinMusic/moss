@@ -234,3 +234,401 @@ fn musical_envelopes() {
         }
     }
 }
+
+const METHODS: [Method; 2] = [Method::Slicing, Method::Polyphonic];
+
+fn point(frame: i64, heard_at: i64) -> Point {
+    Point { frame, heard_at }
+}
+
+fn render(audio: &[f32], points: &[Point], speed: f64, method: Method) -> Arc<[f32]> {
+    let mut last = 0.;
+    let y = warp(audio, points, speed, method, |p| {
+        assert!((last..=1.).contains(&p), "{last} -> {p}");
+        last = p;
+        true
+    })
+    .unwrap();
+    assert_eq!(last, 1.);
+    assert_eq!(
+        y.len(),
+        2 * ((audio.len() / 2) as f64 / speed).round() as usize
+    );
+    assert!(y.iter().all(|x| x.is_finite()));
+    y
+}
+
+fn same(a: &[f32], b: &[f32]) {
+    assert_eq!(a.len(), b.len());
+    assert!(a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits()));
+}
+
+#[test]
+fn unchanged_and_shifted_frames_are_exact() {
+    let mut next = noise();
+    let mut audio: Vec<_> = (0..2 * RATE).map(|_| next()).collect();
+    audio[1] = -0.;
+    for method in METHODS {
+        for points in [
+            &[][..],
+            &[point(1, 1), point(17000, 17000)],
+            &[point(i64::MIN, i64::MIN), point(i64::MAX, i64::MAX)],
+        ] {
+            same(&audio, &render(&audio, points, 1., method));
+        }
+        for marker in [point(-5, 2), point(100000, 100007)] {
+            let y = render(&audio, &[marker], 1., method);
+            same(&y[..14], &[0.; 14]);
+            same(&y[14..], &audio[..audio.len() - 14]);
+        }
+        let y = render(&audio, &[point(900, 897)], 1., method);
+        same(&y[..y.len() - 6], &audio[6..]);
+        same(&y[y.len() - 6..], &[0.; 6]);
+        let y = render(
+            &audio,
+            &[
+                point(4000, 4000),
+                point(8000, 9000),
+                point(16000, 17000),
+                point(19000, 19000),
+            ],
+            1.,
+            method,
+        );
+        same(&y[..8000], &audio[..8000]);
+        same(&y[18000..34000], &audio[16000..32000]);
+        same(&y[38000..], &audio[38000..]);
+    }
+    for speed in [1., 1.17] {
+        same(
+            &stretch(&audio, speed, |_| true).unwrap(),
+            &render(&audio, &[], speed, Method::Polyphonic),
+        );
+    }
+}
+
+#[test]
+fn no_sound_and_short_files() {
+    for method in METHODS {
+        for frames in [0, 1, 2, 47, 49, 11512] {
+            let x = vec![0.; 2 * frames];
+            assert!(transients(&x, |_| true).unwrap().is_empty());
+            for speed in [0.25, 1., 4.] {
+                let y = render(&x, &[point(-12, -2), point(10, 16)], speed, method);
+                assert!(y.iter().all(|&v| v == 0.));
+            }
+        }
+        for p in [point(i64::MIN, i64::MAX), point(i64::MAX, i64::MIN)] {
+            let y = render(&[1., -1.], &[p], 1., method);
+            assert_eq!(&*y, &[0., 0.]);
+        }
+        let x = [f32::INFINITY, 0.5, f32::NAN, -0.5].repeat(7000);
+        render(
+            &x,
+            &[point(500, 200), point(600, 7200), point(13000, 7201)],
+            1.,
+            method,
+        );
+    }
+}
+
+#[test]
+fn invalid_and_cancelled() {
+    let x = vec![0.1; 2 * RATE];
+    assert!(transients(&x[1..], |_| true).is_none());
+    for method in METHODS {
+        for speed in [0., -1., 0.2, 4.1, f64::INFINITY, f64::NAN] {
+            assert!(warp(&x, &[point(0, 0)], speed, method, |_| true).is_none());
+        }
+        assert!(warp(&x[1..], &[], 1., method, |_| true).is_none());
+        for p in [point(0, 3), point(2, 0), point(2, -1), point(-1, 1)] {
+            assert!(warp(&x, &[point(0, 0), p], 1., method, |_| true).is_none());
+        }
+        for stop in [0., 0.02, 0.25, 0.7, 0.95, 1.] {
+            let mut stopped = false;
+            let mut cancel = |p| {
+                assert!(!stopped);
+                stopped = p >= stop;
+                !stopped
+            };
+            assert!(
+                warp(
+                    &x,
+                    &[point(5000, 15000), point(40000, 40000)],
+                    0.9,
+                    method,
+                    &mut cancel
+                )
+                .is_none()
+            );
+            assert!(stopped);
+            assert!(transients(&x, |p| p < stop).is_none());
+        }
+    }
+}
+
+#[test]
+fn random_short_maps_and_extreme_ratios_finish() {
+    let mut seed = 7u32;
+    let mut draw = |n| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed % n) as i64
+    };
+    let time = Instant::now();
+    for i in 0..256 {
+        let frames = draw(2000) + 1;
+        let x: Vec<_> = (0..frames)
+            .flat_map(|j| [sine(j as usize, 415.); 2])
+            .collect();
+        let mut a = -draw(200);
+        let mut b = -draw(200);
+        let mut map = vec![point(a, b)];
+        for _ in 0..9 {
+            a += 1 + draw(450);
+            b += 1 + draw(if i % 3 == 0 { 3 } else { 500 });
+            map.push(point(a, b));
+        }
+        for method in METHODS {
+            render(&x, &map, SPEEDS[i % SPEEDS.len()], method);
+        }
+    }
+    for method in METHODS {
+        let x = vec![0.3; RATE * 2];
+        for map in [
+            [point(0, 0), point(1, 47000), point(48000, 47001)],
+            [point(0, i64::MIN), point(10000, 10), point(11000, i64::MAX)],
+            [point(0, 0), point(45000, 1), point(48000, 48000)],
+        ] {
+            render(&x, &map, 1., method);
+        }
+    }
+    assert!(time.elapsed() < Duration::from_secs(12));
+}
+
+#[test]
+fn stronger_attack_wins_and_quiet_hits_survive() {
+    let mut x = vec![0.; 2 * RATE];
+    for (at, amp) in [
+        (0, 0.45),
+        (2200, 0.1),
+        (2800, 0.9),
+        (4240, 0.2),
+        (16532, 0.09),
+        (RATE - 1, 0.8),
+    ] {
+        x[2 * at] = amp;
+        x[2 * at + 1] = -amp;
+    }
+    let hits = transients(&x, |_| true).unwrap();
+    assert_eq!(
+        hits.iter().map(|h| h.frame).collect::<Vec<_>>(),
+        [0, 2800, 4240, 16532, 47999]
+    );
+    assert_eq!(hits[1].strength, 1.);
+    assert!(hits.iter().all(|h| h.strength > 0. && h.strength <= 1.));
+    assert!(hits[2].strength > hits[3].strength);
+}
+
+#[test]
+fn drums_pad_voice_and_mix() {
+    let mut next = noise();
+    let mut voice = Vec::new();
+    let mut pad = Vec::new();
+    let mut drums = Vec::new();
+    let mut mix = Vec::new();
+    for i in 0..2 * RATE {
+        let t = (i % 12000) as f32 / RATE as f32;
+        let hit = 0.45 * next() * (-60. * t).exp();
+        let bed = 0.2 * sine(i, 110.) + 0.15 * sine(i, 277.);
+        let vowel =
+            (TAU * i as f64 * 220. / RATE as f64 + 0.4 * f64::from(sine(i, 5.))).sin() as f32;
+        drums.extend([hit; 2]);
+        pad.extend([bed; 2]);
+        voice.extend([vowel * 0.2; 2]);
+        mix.extend([hit + bed; 2]);
+    }
+    for (x, expected, max) in [
+        (drums, Method::Slicing, 8),
+        (pad, Method::Polyphonic, 1),
+        (voice, Method::Polyphonic, 1),
+        (mix, Method::Polyphonic, 9),
+    ] {
+        let marks = transients(&x, |_| true).unwrap();
+        assert!(
+            marks.len() <= max,
+            "{} markers for {expected:?}",
+            marks.len()
+        );
+        assert_eq!(method_for(&x, &marks), expected);
+    }
+}
+
+#[test]
+fn moved_attack_lands_on_the_marker_only_its_neighbours_change() {
+    let mut x: Vec<_> = (0..RATE).flat_map(|i| [0.05 * sine(i, 217.); 2]).collect();
+    x[2 * 21000] = 1.;
+    let map = [
+        point(12000, 12000),
+        point(21000, 23880),
+        point(32000, 32000),
+    ];
+    for method in METHODS {
+        for speed in [1., 0.75, 1.6] {
+            let y = render(&x, &map, speed, method);
+            let at = (23880. / speed).round() as usize;
+            let peak = (0..y.len() / 2)
+                .max_by(|a, b| y[2 * a].abs().total_cmp(&y[2 * b].abs()))
+                .unwrap();
+            assert!(
+                peak.abs_diff(at) <= 2 * MS,
+                "{method:?} {speed} {peak} vs {at}"
+            );
+            assert!(y[2 * peak] > 0.7);
+            if speed == 1. {
+                same(&x[..24000], &y[..24000]);
+                same(&x[64000..], &y[64000..]);
+            }
+            same(&y, &render(&x, &map, speed, method));
+        }
+    }
+}
+
+#[test]
+fn slicing_moves_unmarked_hits_and_extends_only_the_tail() {
+    let mut x = vec![0.; 2 * RATE];
+    for at in [2400, 14400] {
+        x[2 * at] = 1.;
+        for i in 1..12000 {
+            x[2 * (at + i)] = 0.08 * sine(i, 270.);
+        }
+    }
+    let y = render(&x, &[], 0.75, Method::Slicing);
+    assert_eq!(y[6400], 1.);
+    assert_eq!(y[38400], 1.);
+    same(&x[4800..6800], &y[6400..8400]);
+    let gap = &y[30400..37800];
+    assert!(power(gap) > 0.00001);
+    assert!(power(&gap[..1000]) > 3. * power(&gap[5000..6000]));
+    assert!(gap.iter().all(|v| v.abs() <= 0.08));
+    let fast = render(&x, &[], 2., Method::Slicing);
+    assert_eq!(fast[14400], 1.);
+}
+
+fn largest_step(x: &[f32]) -> f32 {
+    x.windows(3)
+        .step_by(2)
+        .map(|v| (v[2] - v[0]).abs())
+        .fold(0., f32::max)
+}
+
+#[test]
+fn sustained_pitch_stereo_and_joins() {
+    let map = [
+        point(12000, 12000),
+        point(60000, 73531),
+        point(120000, 120000),
+    ];
+    for hz in [110., 440.] {
+        let x: Vec<_> = (0..3 * RATE).flat_map(|i| [sine(i, hz); 2]).collect();
+        for method in METHODS {
+            let y = render(&x, &map, 1., method);
+            assert!(
+                y.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .all(|p| (p[0] - p[1]).abs() < 1e-4)
+            );
+            let step = largest_step(&y) / largest_step(&x);
+            eprintln!("{method:?} {hz} Hz step {step}");
+            assert!(step < 1.6);
+            for (start, end) in [(18000, 54000), (80000, 110000)] {
+                let crossings: Vec<_> = (start..end)
+                    .filter(|i| y[2 * i - 2] < 0. && y[2 * i] >= 0.)
+                    .collect();
+                let period = (crossings.last().unwrap() - crossings[0]) as f64
+                    / (crossings.len() - 1) as f64;
+                let cents = 1200. * (RATE as f64 / period / hz).log2();
+                assert!(cents.abs() < 5., "{method:?} {hz} Hz {cents} cents");
+            }
+            for i in [12000, 120000] {
+                let rms = power(&y[2 * (i - 240)..2 * (i + 240)]).sqrt();
+                assert!((0.55..0.85).contains(&rms));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "five minutes of stereo"]
+fn sparse_edit_progress() {
+    let n = 300 * RATE;
+    let x = vec![0.1; 2 * n];
+    let at = (n / 2) as i64;
+    let map = [
+        point(at - 9000, at - 9000),
+        point(at, at + 2880),
+        point(at + 9000, at + 9000),
+    ];
+    for method in METHODS {
+        let start = Instant::now();
+        let mut last = start;
+        let mut gap = Duration::ZERO;
+        let y = warp(&x, &map, 1., method, |_| {
+            let now = Instant::now();
+            gap = gap.max(now - last);
+            last = now;
+            true
+        })
+        .unwrap();
+        eprintln!("{method:?} {:?}, max interval {gap:?}", start.elapsed());
+        assert!(gap < Duration::from_millis(100));
+        same(&x[..n - 18000], &y[..n - 18000]);
+        same(&x[n + 18000..], &y[n + 18000..]);
+    }
+}
+
+#[test]
+fn an_attack_at_a_marker_survives_steep_changes() {
+    let mut x = vec![0.; 2 * RATE];
+    x[2 * 22000] = 1.;
+    for method in METHODS {
+        for (before, after) in [
+            (16000, 1000),
+            (1000, 16000),
+            (96, 672),
+            (672, 96),
+            (32, 4),
+            (4, 32),
+        ] {
+            let map = [
+                point(22000 - before, 21000 - after),
+                point(22000, 21000),
+                point(22000 + before, 21000 + after),
+            ];
+            let y = render(&x, &map, 1., method);
+            let at = (0..RATE)
+                .max_by(|a, b| y[2 * a].abs().total_cmp(&y[2 * b].abs()))
+                .unwrap();
+            assert!(
+                at.abs_diff(21000) <= 2 * MS && y[42000] > 0.6,
+                "{method:?} {before}/{after}, peak at {at}, marker {}",
+                y[42000]
+            );
+            assert!(y.iter().skip(1).step_by(2).all(|&v| v == 0.));
+        }
+    }
+}
+
+#[test]
+fn isolated_unmarked_impulse_survives_compression() {
+    let mut x = vec![0.; 2 * RATE];
+    x[40000] = 1.;
+    let y = render(
+        &x,
+        &[point(4000, 4000), point(36000, 8000)],
+        1.,
+        Method::Polyphonic,
+    );
+    assert_eq!(y[12000], 1.);
+    assert!(y[10000..12000].iter().all(|v| v.abs() < 0.01));
+}
