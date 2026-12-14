@@ -1343,11 +1343,19 @@ fn track_export_and_bounce_capture_all_sources(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.pick(1, Default::default());
     r.press("shift-down", false);
-    for (key, in_place) in [("cmd-e", false), ("ctrl-cmd-b", true)] {
+    for key in ["cmd-e", "ctrl-cmd-b"] {
         r.press(key, false);
         r.frames();
-        assert!(r.timeline(|t| matches!(&t.dialog, Some(crate::track_dialogs::Dialog::Audio {tracks,place,..}) if *place==in_place && tracks.len()==2)), "{key}");
+        let title = if key == "cmd-e" {
+            "Export 2 Tracks as Audio Files"
+        } else {
+            "Bounce 2 Tracks in Place"
+        };
+        assert!(r.cx.debug_bounds("audio-ok").is_some(), "{key}");
+        assert!(r.cx.debug_bounds(title).is_some(), "{key}");
         r.press("escape", false);
+        r.frames();
+        assert!(r.cx.debug_bounds("audio-ok").is_none(), "{key}");
     }
 }
 

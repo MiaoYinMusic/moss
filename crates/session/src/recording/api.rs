@@ -90,19 +90,11 @@ impl Session {
         self.core.mix.selected
     }
 
-    /// Record on one instrument and any number of audio inputs. Arming another
-    /// instrument or the same audio input moves only that part of the recording.
-    /// Changes during a recording apply to the next one.
+    /// Arm or disarm this track and linked strips. Changes during a recording
+    /// apply to the next one. The clicked track wins ties for an audio input.
     pub fn arm_track(&mut self, track: TrackId, on: bool) {
         let mut tracks = self.linked(track, moss_model::Field::GROUP_RECORD_ENABLE);
-        // When two strips use one input, the one clicked wins.
         tracks.remove(&track);
-        // An instrument that cannot be played here must not take the place of
-        // the one that is armed.
-        tracks.retain(|&other| {
-            let instrument = self.project().instrument(other);
-            !on || instrument.is_none_or(|s| self.core.editor.slot_locked_by(s.id).is_none())
-        });
         let mut changed = false;
         for other in tracks.into_iter().chain([track]) {
             changed |= self.arm_one(other, on);
@@ -113,13 +105,41 @@ impl Session {
         }
     }
 
+    /// Option-click bypasses both groups and the temporary strip selection.
+    pub fn arm_track_exclusively(&mut self, track: TrackId, on: bool) {
+        if !self.can_arm(track) {
+            return;
+        }
+        self.core.mix.armed_instruments.clear();
+        self.core.mix.armed.clear();
+        self.arm_one(track, on);
+        self.core.changed.tracks = true;
+        self.recording.track_changed(&mut self.core);
+    }
+
+    pub(crate) fn can_arm(&self, track: TrackId) -> bool {
+        self.core
+            .track_kind(track)
+            .is_some_and(TrackKind::has_clips)
+            && self
+                .project()
+                .instrument(track)
+                .is_none_or(|s| self.core.editor.slot_locked_by(s.id).is_none())
+    }
+
     fn arm_one(&mut self, track: TrackId, on: bool) -> bool {
-        if self.track_state(track).armed == on {
+        if (on && !self.can_arm(track)) || self.track_state(track).armed == on {
             return false;
         }
         self.recording.listen_again();
         match self.core.track_kind(track) {
-            Some(TrackKind::Instrument) => self.core.mix.armed_instrument = on.then_some(track),
+            Some(TrackKind::Instrument) => {
+                if on {
+                    self.core.mix.armed_instruments.insert(track);
+                } else {
+                    self.core.mix.armed_instruments.remove(&track);
+                }
+            }
             Some(TrackKind::Audio) if on => {
                 self.recording.lost = None;
                 self.arm_alone(track);
@@ -132,15 +152,21 @@ impl Session {
         true
     }
 
-    /// The track the engine routes the keyboard to. This follows selection
-    /// unless an instrument is armed or a note recording is in progress.
+    /// All keyboard destinations, in track ID order. While recording they
+    /// stay on the takes that were started at punch-in.
+    pub fn live_tracks(&self) -> &[TrackId] {
+        &self.recording.live_tracks
+    }
+
+    /// The first keyboard destination, for callers that show just one.
     pub fn live_track(&self) -> Option<TrackId> {
-        self.recording.keyboard_track(&self.core)
+        self.live_tracks().first().copied()
     }
 
     pub fn disarm_tracks(&mut self) {
         let mix = &mut self.core.mix;
-        if mix.armed_instrument.take().is_some() || !mix.armed.is_empty() {
+        if !mix.armed_instruments.is_empty() || !mix.armed.is_empty() {
+            mix.armed_instruments.clear();
             mix.armed.clear();
             self.core.changed.tracks = true;
             self.recording.track_changed(&mut self.core);
@@ -194,7 +220,7 @@ impl Session {
         self.core.remember_inputs()
     }
 
-    /// Plays the live instrument from the keyboard of the computer. Every key that
+    /// Plays the live instruments from the keyboard of the computer. Every key that
     /// goes down must come up, also when the window loses the focus.
     pub fn play_live(&mut self, event: LiveEvent) {
         self.recording.play_live(&mut self.core, event);

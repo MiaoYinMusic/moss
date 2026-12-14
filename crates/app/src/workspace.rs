@@ -617,8 +617,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Any number of audio tracks and one instrument are armed. Without one, the
-    /// selected instrument records. `exclusive` disarms all other tracks.
+    /// Without an armed instrument, the selected instrument records.
     pub fn toggle_arm(&mut self, track: TrackId, exclusive: bool, cx: &mut Context<Self>) {
         let mut tracks = if exclusive {
             vec![track]

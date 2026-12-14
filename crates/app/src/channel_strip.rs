@@ -593,18 +593,6 @@ impl Controls {
                         if text.is_empty() {
                             return false;
                         }
-                        if let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade()) {
-                            let ids = doc
-                                .read(cx)
-                                .session()
-                                .selected_strips(moss_model::TrackId::from_raw(track));
-                            if ids.len() > 1 {
-                                doc.update(cx, |w, cx| {
-                                    w.change(cx, |s| s.rename_tracks(&ids, text))
-                                });
-                                return true;
-                            }
-                        }
                         if text != this.data.name {
                             cx.emit(StripEvent::Rename {
                                 track,
@@ -964,6 +952,9 @@ impl Controls {
                 let record = button("R", armed, theme::alarm()).ml(px(4.));
                 let record = record.when(d.kind == StripKind::Audio, |d| d.rounded_r_none());
                 let record = record.when(!armed, |d| d.text_color(theme::alarm()));
+                let record = record.tooltip(ui::tip(
+                    "Record Enable (⌃R) · ⌥-click to disarm other tracks",
+                ));
                 switches = switches.child(record.on_click(cx.listener(
                     move |_, event: &ClickEvent, _, cx| {
                         cx.emit(StripEvent::SetArmed {

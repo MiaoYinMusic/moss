@@ -202,21 +202,16 @@ impl Sounds {
     /// Drain edits before the take lands or is discarded. A late answer
     /// must not start another ride after the recording has gone away.
     pub(crate) fn end_note_rides(&mut self, core: &mut Core) {
-        if let Some(take) = &core.note_rides {
-            self.poll_parameters(core, false, Some(take.track));
+        if !core.note_rides.is_empty() {
+            self.poll_parameters(core, false, true);
         }
     }
 
     pub(super) fn tick_parameters(&mut self, core: &mut Core, closing: bool) {
-        self.poll_parameters(core, closing, None);
+        self.poll_parameters(core, closing, false);
     }
 
-    fn poll_parameters(
-        &mut self,
-        core: &mut Core,
-        closing: bool,
-        ending: Option<moss_model::TrackId>,
-    ) {
+    fn poll_parameters(&mut self, core: &mut Core, closing: bool, ending_notes: bool) {
         let mut held = BTreeSet::new();
         let mut touched = None;
         let playing = &self.slots.playing;
@@ -229,8 +224,9 @@ impl Sounds {
             };
             let (slot, plugin, p) = (live.slot, &*running.plugin, &mut running.parameters);
             p.poll(plugin, core, slot);
-            let closing = closing || ending == Some(live.track);
-            if ending == Some(live.track) {
+            let ending = ending_notes && core.note_rides.contains_key(&live.track);
+            let closing = closing || ending;
+            if ending {
                 for request in &mut p.setting {
                     request.gesture = None;
                     request.release = None;

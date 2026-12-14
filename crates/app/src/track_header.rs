@@ -190,48 +190,6 @@ impl Timeline {
         false
     }
 
-    pub fn toggle_tracks_flex(&mut self, cx: &mut Context<Self>) {
-        self.document.update(cx, |w, cx| {
-            let s = w.session();
-            let tracks = s.audio_tracks(&s.selected_tracks());
-            let lead = s
-                .selected_track()
-                .filter(|t| tracks.contains(t))
-                .or_else(|| tracks.first().copied());
-            let off = lead
-                .and_then(|id| s.project().track(id))
-                .is_some_and(|t| t.flex.is_some());
-            let modes: Vec<_> = tracks
-                .into_iter()
-                .filter_map(|id| {
-                    let track = s.project().track(id)?;
-                    if off {
-                        return Some((id, None));
-                    }
-                    let mode = track.flex.or(track.flex_before).or_else(|| {
-                        let mut clips = s.project().clips_on(id).peekable();
-                        if clips.peek().is_none() {
-                            return Some(moss_model::FlexMode::Polyphonic);
-                        }
-                        clips.find_map(|c| {
-                            s.analysis(s.project().recording(c.source)?.file)
-                                .map(|a| a.mode)
-                        })
-                    })?;
-                    Some((id, Some(mode)))
-                })
-                .collect();
-            if modes.is_empty() {
-                w.complain(
-                    "Wait for the recordings to be available and analysed, then try Flex again.",
-                    cx,
-                );
-            } else {
-                w.change(cx, |s| s.set_flex_modes(&modes));
-            }
-        });
-    }
-
     pub fn toggle_selected_lanes(&mut self, track: TrackId, cx: &mut Context<Self>) {
         let ids = self.document.read(cx).session().selected_strips(track);
         let show = !self.automation.is_shown || !self.automation.is_open(track);
@@ -661,7 +619,7 @@ pub fn paint_header(
     let w = t.document.read(cx);
     let state = w.session().track_state(track.id);
     let ready =
-        w.session().live_track() == Some(track.id) && w.project().instrument(track.id).is_some();
+        w.session().live_tracks().contains(&track.id) && w.project().instrument(track.id).is_some();
     let recording = w.session().transport().recording
         && w.recording().iter().any(|take| take.track == track.id);
     let value = |of| w.session().value_of(of).unwrap_or_default();

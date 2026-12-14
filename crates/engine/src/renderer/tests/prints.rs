@@ -81,7 +81,7 @@ fn a_bus_live_key_clips_and_prints_meet_on_the_instrument_track() {
     rig.insert(0, half(63));
     rig.insert(1, half(153));
     rig.insert(5, half(19));
-    rig.send(Message::LiveTrack(Some(TRACK)));
+    rig.listen(&[TRACK]);
     rig.play_live(HIT, 62);
     rig.send(Message::Play);
     let out = rig.run_left(1200, 96);
@@ -181,7 +181,7 @@ fn prints_follow_clips_through_seams_the_cycle_a_seek_and_a_stop() {
         rig.send(Message::Loop(Some((10 * T, 90 * T))));
         rig.send(Message::Play);
         let mut out = rig.run(6000, 127);
-        for command in [Message::Seek(40 * T), Message::Stop, Message::Play] {
+        for command in [Message::Seek(40 * T), Message::Stop(0), Message::Play] {
             rig.send(command);
             out.extend(rig.run(1300, 91));
         }

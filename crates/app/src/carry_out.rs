@@ -368,23 +368,9 @@ impl Shell {
         });
         let selected = w.session().selected_tracks();
         let audio_ids = w.session().audio_tracks(&selected);
-        let root = root.when(selected.len() > 1, |root| {
-            root.capture_action(cx.listener(|shell, _: &ExportTrack, _, cx| {
-                cx.stop_propagation();
-                shell.timeline.update(cx, |t, cx| t.audio_tracks(false, cx));
-            }))
-            .capture_action(cx.listener(|shell, _: &BounceTrack, _, cx| {
-                cx.stop_propagation();
-                shell.timeline.update(cx, |t, cx| t.audio_tracks(true, cx));
-            }))
+        let root = root.when(audio::flex_track(w).is_some(), |root| {
+            root.on_action(in_shell::<ToggleFlex>(cx, Self::toggle_flex))
         });
-        let root = if selected.len() > 1 && !audio_ids.is_empty() {
-            root.on_action(in_timeline::<ToggleFlex>(cx, Timeline::toggle_tracks_flex))
-        } else {
-            root.when(audio::flex_track(w).is_some(), |root| {
-                root.on_action(in_shell::<ToggleFlex>(cx, Self::toggle_flex))
-            })
-        };
         let root = root
             .on_action(in_timeline::<ToggleAutomation>(
                 cx,
