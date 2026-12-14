@@ -357,25 +357,8 @@ impl Workspace {
         TrackState {
             soloed: state.soloed,
             silenced: state.silenced_by_solo,
-            armed: self.records_on(track),
+            armed: state.armed,
         }
-    }
-
-    /// Whether the key R records on this track: on all armed audio tracks, or else on
-    /// the selected instrument track.
-    fn records_on(&self, track: TrackId) -> bool {
-        let (session, project) = (self.session(), self.project());
-        if session.track_state(track).armed {
-            return true;
-        }
-        let is_mine = || {
-            let slot = project.instrument(track);
-            slot.is_none_or(|slot| session.editor().slot_locked_by(slot.id).is_none())
-        };
-        self.selection.track == Some(track)
-            && (project.track(track)).is_some_and(|track| track.kind == TrackKind::Instrument)
-            && !self.has_armed_track()
-            && is_mine()
     }
 
     fn has_armed_track(&self) -> bool {
@@ -459,35 +442,36 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Only audio tracks are armed, as many as there are inputs. An instrument track
-    /// records when it is selected and no audio track is armed.
-    pub fn toggle_arm(&mut self, track: TrackId, cx: &mut Context<Self>) {
-        let project = self.project();
-        let Some(kind) = project.track(track).map(|track| track.kind) else {
+    /// Any number of audio tracks and one instrument are armed. Without one, the
+    /// selected instrument records. `exclusive` disarms all other tracks.
+    pub fn toggle_arm(&mut self, track: TrackId, exclusive: bool, cx: &mut Context<Self>) {
+        let kind = self.project().track(track).map(|track| track.kind);
+        let Some(kind) = kind.filter(|kind| kind.has_clips()) else {
             return;
         };
-        if kind == TrackKind::Instrument {
-            let editor = self.session().editor();
-            let is_locked = (project.instrument(track))
-                .is_some_and(|slot| editor.slot_locked_by(slot.id).is_some());
-            if is_locked {
-                self.notices
-                    .complain("Choose an instrument of your own to record MIDI.");
-                return cx.notify();
+        let on = !self.session().track_state(track).armed;
+        if on && self.is_foreign(track) {
+            self.complain(
+                "This instrument belongs to somebody else. Choose one of your own to record \
+                 notes, or use Take Over.",
+                cx,
+            );
+            return;
+        }
+        let arm = move |this: &mut Self, cx: &mut Context<Self>| {
+            let session = this.session_mut();
+            if exclusive {
+                session.disarm_tracks();
             }
-            self.session_mut().disarm_tracks();
-            return self.select_track(track, cx);
-        }
-        if self.session().track_state(track).armed {
-            self.session_mut().arm_track(track, false);
-            return cx.notify();
-        }
-        self.with_microphone(cx, move |this, cx| {
-            this.session_mut().arm_track(track, true);
+            session.arm_track(track, on);
             // Now it is the choice of the user.
-            this.armed_by_key = this.armed_by_key.filter(|id| *id != track);
+            this.armed_by_key = this.armed_by_key.filter(|id| *id != track && !exclusive);
             cx.notify();
-        });
+        };
+        match on && kind == TrackKind::Audio {
+            true => self.with_microphone(cx, arm),
+            false => arm(self, cx),
+        }
     }
 
     pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
@@ -685,11 +669,20 @@ impl Workspace {
         self.selected_regions().any(is_locked) || self.foreign_instrument().is_some()
     }
 
+    /// Somebody else owns the instrument.
+    fn is_foreign(&self, track: TrackId) -> bool {
+        let slot = self.project().instrument(track);
+        let editor = self.session().editor();
+        slot.is_some_and(|slot| editor.slot_locked_by(slot.id).is_some())
+    }
+
     /// The instrument of the selected track, if it is somebody else's.
     fn foreign_instrument(&self) -> Option<&Slot> {
-        let slot = self.project().instrument(self.selection.track?)?;
-        let owner = self.session().editor().slot_locked_by(slot.id);
-        owner.map(|_| slot)
+        let track = self
+            .selection
+            .track
+            .filter(|track| self.is_foreign(*track))?;
+        self.project().instrument(track)
     }
 
     pub fn colour_of(&self, id: PersonId) -> Option<Hsla> {

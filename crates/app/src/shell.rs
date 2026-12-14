@@ -545,10 +545,14 @@ impl Shell {
                 });
             }
             StripEvent::OpenPlugin { slot } => self.open_plugin(SlotId::from_raw(slot), cx),
-            StripEvent::SetArmed { track, armed } => self.document.update(cx, |w, cx| {
+            StripEvent::SetArmed {
+                track,
+                armed,
+                exclusive,
+            } => self.document.update(cx, |w, cx| {
                 let track = TrackId::from_raw(track);
                 if w.session().track_state(track).armed != armed {
-                    w.toggle_arm(track, cx);
+                    w.toggle_arm(track, exclusive, cx);
                 }
             }),
             // Nothing in the project changes before the button is released.

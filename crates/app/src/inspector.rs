@@ -865,7 +865,8 @@ mod tests {
             events.try_recv().unwrap(),
             StripEvent::SetArmed {
                 track: 1,
-                armed: false
+                armed: false,
+                exclusive: false,
             }
         );
         view.update(cx, |v, cx| v.set_data(vec![], None, strip(7), None, cx));

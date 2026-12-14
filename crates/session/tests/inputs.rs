@@ -531,9 +531,16 @@ fn an_untitled_pass_and_its_choices_survive_save_as() {
 #[test]
 fn one_failed_writer_keeps_its_file_and_the_others_land_together() {
     let mut band = Band::new();
+    let (keys, _) = band.rig.add_instrument("Organ");
+    band.rig.arm_track(keys, true);
     band.rig.set_cycle(Some((0, BAR)), true);
     band.rig.record().unwrap();
-    band.play(BAR_TIME + BAR_TIME / 2);
+    band.play(BAR_TIME);
+    band.rig.play_live(moss_session::LiveEvent::NoteOn {
+        key: 64,
+        velocity: 80,
+    });
+    band.play(BAR_TIME / 2);
     let folder = band.rig.song().join("unfinished");
     let note = std::fs::read_dir(&folder)
         .unwrap()
@@ -560,7 +567,8 @@ fn one_failed_writer_keeps_its_file_and_the_others_land_together() {
     assert_eq!(band.rig.interrupted_recordings().len(), 1);
     assert_eq!(band.rig.interrupted_recordings()[0].path, file);
     assert!(band.clips(band.voice).is_empty());
-    assert_eq!(band.rig.project().clips().len(), 2);
+    assert_eq!(band.rig.project().performance(keys).notes[0].key, 64);
+    assert_eq!(band.rig.project().clips().len(), 3);
     assert_eq!(band.rig.undo(UndoScope::Edits).unwrap(), "Record");
     assert_eq!(band.rig.project().clips().len(), 0);
     band.rig.open();

@@ -1475,6 +1475,7 @@ fn the_record_button_of_a_strip_arms_and_disarms(cx: &mut TestAppContext) {
         let event = crate::channel_strip::StripEvent::SetArmed {
             track: track.raw(),
             armed,
+            exclusive: false,
         };
         r.cx.update(|_, cx| shell.update(cx, |shell, cx| shell.strip_event(&event, cx)));
         r.cx.run_until_parked();
@@ -1522,7 +1523,8 @@ fn each_audio_track_chooses_its_input_in_its_strip(cx: &mut TestAppContext) {
 
     // Both at once. The second stays armed although another one is selected.
     for track in [first, second] {
-        r.document.update(r.cx, |w, cx| w.toggle_arm(track, cx));
+        r.document
+            .update(r.cx, |w, cx| w.toggle_arm(track, false, cx));
     }
     assert!(r.state(first).armed && r.state(second).armed);
     let before: Vec<_> = r.project(|p| p.clips().map(|clip| clip.id).collect());
@@ -1619,7 +1621,8 @@ fn the_key_r_records_on_the_selected_audio_track(cx: &mut TestAppContext) {
     r.press("r", false);
     r.press("cmd-.", false);
     for armed in [false, true] {
-        r.document.update(r.cx, |w, cx| w.toggle_arm(second, cx));
+        r.document
+            .update(r.cx, |w, cx| w.toggle_arm(second, false, cx));
         assert_eq!(r.state(second).armed, armed);
     }
     select(&mut r, first);

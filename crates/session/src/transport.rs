@@ -146,8 +146,8 @@ impl Session {
         self.core.changed.transport = true;
     }
 
-    /// The record button, and the key R. Records on the armed audio track, or else
-    /// on the selected instrument track, after the count-in. While something
+    /// The record button, and the key R. Records the armed audio tracks together
+    /// with the armed or selected instrument, after the count-in. While something
     /// plays, the recording begins at once. During a recording, it ends that and
     /// goes on playing.
     pub fn record(&mut self) -> Result<(), SessionError> {
