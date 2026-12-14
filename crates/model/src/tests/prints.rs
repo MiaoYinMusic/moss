@@ -17,7 +17,7 @@ fn equalizer() -> Device {
 
 fn jobs(editor: &Editor) -> Vec<PrintJob> {
     let project = editor.project();
-    project.print_jobs(editor.me(), ANYTHING, |_| true)
+    project.print_jobs(editor.me(), ANYTHING, |_| true, |_, _| false)
 }
 
 /// Prints everything that this person should, into files with the number `file`,
@@ -104,8 +104,17 @@ fn the_owner_of_an_effect_prints_the_recordings_of_others() {
     let ben = band.editors[1].me();
     let project = band.editors[0].project();
     let me = band.editors[0].me();
-    assert_eq!(project.print_jobs(me, ANYTHING, |it| it != ben).len(), 1);
-    assert!(project.print_jobs(me, |_| false, |it| it != ben).is_empty());
+    assert_eq!(
+        project
+            .print_jobs(me, ANYTHING, |it| it != ben, |_, _| false)
+            .len(),
+        1
+    );
+    assert!(
+        project
+            .print_jobs(me, |_| false, |it| it != ben, |_, _| false)
+            .is_empty()
+    );
 }
 
 #[test]

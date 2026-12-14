@@ -32,7 +32,7 @@ pub struct Session {
     pub(crate) sounds: Sounds,
     pub(crate) recording: Recording,
     pub(crate) sharing: Sharing,
-    planner: Planner,
+    pub(crate) planner: Planner,
     /// See [`Planner::needs`], and the playhead for which it was computed.
     needs: (Vec<Need>, Ticks),
     overlay: Option<Overlay>,

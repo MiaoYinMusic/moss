@@ -21,6 +21,7 @@ struct Fake {
     /// On the disk, and not loaded.
     here: HashSet<FileHash>,
     places: HashMap<SlotId, usize>,
+    in_hand: HashSet<SlotId>,
     asked: Cell<usize>,
 }
 
@@ -64,6 +65,10 @@ impl Material for Fake {
     fn place_of(&self, slot: SlotId) -> Option<usize> {
         self.places.get(&slot).copied()
     }
+
+    fn is_in_hand(&self, slot: SlotId) -> bool {
+        self.in_hand.contains(&slot)
+    }
 }
 
 fn editor() -> Editor {
@@ -73,6 +78,16 @@ fn editor() -> Editor {
         colour: None,
     };
     Editor::with_session(me, 1, Clock::fixed(1_000))
+}
+
+struct Audio {
+    clips: Arc<[PlanClip]>,
+}
+
+/// What goes into the first effect of an audio track.
+fn audio(project: &Project, material: &impl Material, track: TrackId) -> Audio {
+    let (_, clips) = Planned::of_audio(project, material, track).clips.remove(0);
+    Audio { clips }
 }
 
 fn file(number: u8) -> FileHash {
@@ -145,7 +160,8 @@ fn plan(planner: &mut Planner, editor: &Editor, material: &Fake) -> Plan {
 fn notes_play_live_or_from_their_file() {
     let mut editor = editor();
     let (track, clip) = notes(&mut editor);
-    let sound = |editor: &Editor, material: &Fake| region_sound(editor.project(), material, &clip);
+    let sound =
+        |editor: &Editor, material: &Fake| region_sound(editor.project(), material, &clip, None);
     let mut material = Fake::default();
     assert_eq!(sound(&editor, &material), RegionSound::NoSound);
     let file = publish(&mut editor, track, &clip);
@@ -201,7 +217,7 @@ fn a_new_note_makes_the_file_older() {
     let file = publish(&mut editor, track, &clip);
     let material = Fake::default().with_file(file, 100 + 3 * FRAMES_PER_BAR);
     add_note(&mut editor, &clip, 64);
-    let sound = region_sound(editor.project(), &material, &clip);
+    let sound = region_sound(editor.project(), &material, &clip, None);
     assert_eq!(sound, RegionSound::Older);
     let played = plan(&mut Planner::default(), &editor, &material);
     assert_eq!(played.tracks[0].clips.len(), 1, "better than silence");
@@ -229,7 +245,7 @@ fn the_old_file_plays_until_the_new_one_is_here() {
         });
         let mut needs = planner.needs(0);
         needs.sort_by_key(|need| need.file);
-        let sound = region_sound(editor.project(), material, &clip);
+        let sound = region_sound(editor.project(), material, &clip, None);
         let needs = needs.into_iter().map(|need| need.file);
         (file.collect::<Vec<_>>(), needs.collect::<Vec<_>>(), sound)
     };
@@ -271,7 +287,7 @@ fn a_copy_plays_what_it_was_copied_from_until_its_own_file_is_here() {
     add_note(&mut editor, &copy, 70);
     publish_as(&mut editor, track, &copy, file(2));
     let material = Fake::default().with_file(original, frames);
-    let sound = region_sound(editor.project(), &material, &copy);
+    let sound = region_sound(editor.project(), &material, &copy, None);
     assert_eq!(sound, RegionSound::Older);
     let played = plan(&mut Planner::default(), &editor, &material);
     assert_eq!(played.tracks[0].clips.len(), 2);
@@ -428,7 +444,7 @@ fn a_trimmed_loop_rounds_its_start_only_after_the_tempo_change() {
             .samples(span.file, &shape)
             .is_some_and(|samples| samples.speed == 0.75)
     });
-    let plan = Planned::of_audio(rig.project(), &rig.sounds, clip.track);
+    let plan = audio(rig.project(), &rig.sounds, clip.track);
     assert_eq!(plan.clips.len(), 3);
     for pass in plan.clips.iter() {
         // 17 ticks at 90 BPM is 35.42 frames. Rounding at 120 first gives 36.
@@ -465,7 +481,7 @@ fn a_trimmed_flex_loop_keeps_its_offset_and_fades_through_a_bounce() {
     let heard = moss_media::Sound::load(path, SAMPLE_RATE, |_| true)
         .unwrap()
         .samples;
-    let plan = Planned::of_audio(rig.project(), &rig.sounds, clip.track);
+    let plan = audio(rig.project(), &rig.sounds, clip.track);
     assert_eq!(plan.clips.len(), 2);
     for (i, pass) in plan.clips.iter().enumerate() {
         assert_eq!(pass.first_frame, 16_000);
@@ -513,7 +529,7 @@ fn a_comp_plays_parts_of_several_files_that_fade_into_each_other() {
     let region = editor.project().clip(clip).unwrap();
     let only_first = Fake::default().with_file(file(1), FRAMES_PER_BAR);
     assert_eq!(
-        region_sound(editor.project(), &only_first, region),
+        region_sound(editor.project(), &only_first, region, None),
         RegionSound::Loading
     );
     let needs = Planned::of_audio(editor.project(), &fake, track).needs;
@@ -521,7 +537,7 @@ fn a_comp_plays_parts_of_several_files_that_fade_into_each_other() {
         assert!(needs.iter().any(|need| need.file == file(number)));
     }
     fake.add(file(1), 8 * FRAMES_PER_BAR);
-    let clips = Planned::of_audio(editor.project(), &fake, track).clips;
+    let clips = audio(editor.project(), &fake, track).clips;
     let places: Vec<_> = (clips.iter())
         .map(|clip| (clip.start, clip.end, clip.first_frame))
         .collect();
@@ -610,7 +626,7 @@ fn a_region_starting_past_the_available_audio_is_silent() {
     let id = editor.project().clips_on(track).next().unwrap().id;
     editor.trim_left(&[(id, BAR / 2)]).unwrap();
     let material = Fake::default().with_file(file(1), 37);
-    let plan = Planned::of_audio(editor.project(), &material, track);
+    let plan = audio(editor.project(), &material, track);
     assert_eq!(plan.clips[0].first_frame, 37);
 }
 
@@ -631,7 +647,7 @@ fn a_plain_split_through_a_flexed_tone_reuses_the_vocoder_run() {
         e.set_bpm(Bpm::new(90.).unwrap())
     })
     .unwrap();
-    let plan = |s: &crate::Session| Planned::of_audio(s.project(), &s.sounds, clip.track);
+    let plan = |s: &crate::Session| audio(s.project(), &s.sounds, clip.track);
     rig.until("stretch", |s| plan(s).clips[0].first_frame == 16_000);
     let before = plan(&rig);
     assert_eq!(before.clips[0].samples.len(), 2 * 288_000);

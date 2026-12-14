@@ -132,11 +132,14 @@ impl Bouncing {
                 if !sounds.files.is_settled(needs)? {
                     return Ok(None);
                 }
-                self.remarks = remarks(core, sounds, (start, end));
+                self.remarks = remarks(core, sounds, &planner, (start, end));
                 if end >= project.end() {
                     // A live plug-in dies away after the range. A file stops with it, so
                     // the range has to hold the tail that is in the file.
-                    let clips = plan.tracks.iter().flat_map(|track| &*track.clips);
+                    let clips = plan.tracks.iter().flat_map(|track| {
+                        let prints = track.prints.iter().flat_map(|prints| &*prints.clips);
+                        track.clips.iter().chain(prints)
+                    });
                     let last = clips.map(|clip| clip.end).max();
                     self.bounce.range.1 = last.map_or(end, |last| last.max(end));
                 }
@@ -216,7 +219,12 @@ impl Bouncing {
 }
 
 /// What is in the project and will be missing in the bounce.
-fn remarks(core: &Core, sounds: &Sounds, (start, end): (i64, i64)) -> Vec<String> {
+fn remarks(
+    core: &Core,
+    sounds: &Sounds,
+    planner: &Planner,
+    (start, end): (i64, i64),
+) -> Vec<String> {
     let project = core.editor.project();
     let is_heard = |track: TrackId| {
         let has_curve = project.heard_curve(Automated::Mute(track)).is_some();
@@ -226,15 +234,19 @@ fn remarks(core: &Core, sounds: &Sounds, (start, end): (i64, i64)) -> Vec<String
     let is_heard_in_it = |clip: &&Clip| {
         is_heard(clip.track) && !clip.muted && clip.start < end && clip.repeats_until > start
     };
-    let (mut missing, mut older) = (Vec::new(), Vec::new());
+    let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
     for clip in project.clips().filter(is_heard_in_it) {
-        match region_sound(project, sounds, clip) {
+        let behind = planner.behind(clip);
+        let silent = behind.into_iter().flat_map(|behind| &behind.missing);
+        let silent = silent.filter_map(|slot| project.slot(*slot));
+        effects.extend(silent.map(|slot| slot.device.name()));
+        match region_sound(project, sounds, clip, behind) {
             RegionSound::NoSound | RegionSound::Loading => missing.push(&*clip.name),
             RegionSound::Older => older.push(&*clip.name),
-            RegionSound::UpToDate | RegionSound::Pinned => {}
+            RegionSound::UpToDate | RegionSound::Pinned | RegionSound::WithoutEffects => {}
         }
     }
-    let effects = silent_effects(project, sounds, is_heard);
+    effects.extend(silent_effects(project, sounds, is_heard));
     let remarks = [
         (missing, "Not in it, because the sound is missing here"),
         (
@@ -248,7 +260,7 @@ fn remarks(core: &Core, sounds: &Sounds, (start, end): (i64, i64)) -> Vec<String
 }
 
 /// Effects that are switched on, and neither run here nor are in the file of their
-/// track.
+/// track. The planner knows about those that other people print.
 fn silent_effects<'a>(
     project: &'a Project,
     sounds: &Sounds,
@@ -263,8 +275,11 @@ fn silent_effects<'a>(
             true => Vec::new(),
             false => project.first_segment(track.id),
         };
+        let segments = project.segments(track.id);
+        let printed = segments.last().map_or(&[][..], |last| &last.through);
         let effects = project.slots(track.id).iter().filter(|slot| {
             !slot.bypassed
+                && !printed.contains(&slot.id)
                 && !slot.device.is_instrument()
                 && !sounds.slots.is_playing(slot.id)
                 && !in_file.iter().any(|other| other.id == slot.id)

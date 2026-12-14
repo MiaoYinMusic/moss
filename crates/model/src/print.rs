@@ -521,12 +521,14 @@ impl Project {
     /// the result with [`Editor::publish_print`](crate::Editor::publish_print).
     ///
     /// These are my own effects, and those of people who are offline if `can_run`
-    /// says that all of them work here.
+    /// says that all of them work here. What is printed already comes again if it
+    /// `is_wanted_again`.
     pub fn print_jobs(
         &self,
         me: PersonId,
         can_run: impl Fn(&Device) -> bool,
         is_online: impl Fn(PersonId) -> bool,
+        is_wanted_again: impl Fn(TrackId, &PrintRecipe) -> bool,
     ) -> Vec<PrintJob> {
         let is_mine = |segment: &Segment| {
             (segment.owner).is_none_or(|owner| owner == me || !is_online(owner))
@@ -549,7 +551,10 @@ impl Project {
                     let Some((recipe, effects)) = self.print_hashes(&passage, segment) else {
                         break;
                     };
-                    if let Some(print) = self.prints.by_recipe.get(&recipe) {
+                    let is_again = is_mine(segment) && is_wanted_again(*track, &recipe);
+                    if let Some(print) = self.prints.by_recipe.get(&recipe)
+                        && !is_again
+                    {
                         input = Some(*print);
                         continue;
                     }

@@ -1,0 +1,379 @@
+//! Effects that do not run here: which regions play a file that has their sound, and
+//! what has to be played to make such a file.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
+
+use moss_engine::{Fade, Plan, PlanAutomation, PlanClip, PlanParameter, PlanTrack};
+use moss_model::{
+    AudioSpan, Automated, Bars, ClipId, Curve, FileHash, Fit, Passage, PassageSound, PrintJob,
+    Printed, Project, SAMPLE_RATE, Segment, SlotId, Ticks, TrackId,
+};
+
+use super::{
+    FileWindow, Group, Material, Need, RegionSound, Shape, audio_clip, fade_frames, need_of,
+};
+use crate::state::key_of;
+
+/// How a region is heard behind effects of which some do not run here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Behind {
+    pub state: RegionSound,
+    /// Effects that are not heard.
+    pub missing: Vec<SlotId>,
+    /// Whether it plays a file that has the sound of effects.
+    pub is_printed: bool,
+}
+
+/// What is known about the regions of a track with effects that do not run here.
+pub(super) struct Prints {
+    passages: Vec<(Passage, Choice)>,
+    pub groups: Vec<Group>,
+    pub needs: Vec<Need>,
+    pub behind: HashMap<ClipId, Behind>,
+}
+
+/// What is played for a passage.
+struct Choice {
+    /// The slots whose sound is in the files, and the files. `None`: what goes into the
+    /// first effect.
+    print: Option<(Vec<SlotId>, Vec<Printed>)>,
+    /// Of `print`, or of what is missing in it.
+    state: RegionSound,
+}
+
+impl Prints {
+    /// `None` if all effects of the track run here.
+    pub fn new(project: &Project, material: &impl Material, track: TrackId) -> Option<Self> {
+        let segments = project.segments(track);
+        if segments.iter().all(|segment| runs(segment, material)) {
+            return None;
+        }
+        let in_files: Vec<_> = (project.first_segment(track).iter())
+            .map(|slot| slot.id)
+            .collect();
+        // What the user plays with now has to be heard.
+        let is_live = material.plays_live(track);
+        let is_in_hand = is_live && in_files.iter().any(|slot| material.is_in_hand(*slot));
+        let mut needs = Vec::new();
+        let passages = project.passages(track).into_iter().map(|passage| {
+            let is_right = match passage.sound {
+                PassageSound::Notes { fit, .. } => matches!(fit, Fit::Exact | Fit::Pinned),
+                PassageSound::Audio(_) => true,
+            };
+            let mut choice = match is_live && (is_in_hand || !is_right) {
+                // The file would be of older notes or settings.
+                true => Choice::nothing(),
+                false => Choice::new(project, material, &passage, &segments, &mut needs),
+            };
+            if !is_right && choice.state == RegionSound::UpToDate {
+                choice.state = RegionSound::Older;
+            }
+            (passage, choice)
+        });
+        let mut passages: Vec<_> = passages.collect();
+        if passages.iter().any(|(passage, _)| !is_audio(passage)) {
+            all_or_none(&mut passages);
+        }
+
+        let mut groups: BTreeMap<Vec<SlotId>, Vec<PlanClip>> = BTreeMap::new();
+        let mut behind: HashMap<ClipId, Behind> = HashMap::new();
+        for (passage, choice) in &passages {
+            for clip in &passage.clips {
+                let all = behind.entry(*clip).or_insert_with(|| Behind {
+                    state: choice.state,
+                    missing: Vec::new(),
+                    is_printed: true,
+                });
+                all.is_printed &= choice.print.is_some();
+                if badness(choice.state) > badness(all.state) {
+                    all.state = choice.state;
+                }
+                let print = choice.print.as_ref();
+                let heard = print.map_or(&[][..], |(through, _)| through);
+                let missing = segments.iter().flat_map(|it| &it.through[it.before..]);
+                let missing = missing.filter(|slot| {
+                    !heard.contains(slot)
+                        && !all.missing.contains(slot)
+                        && material.place_of(**slot).is_none()
+                });
+                let missing: Vec<_> = missing.copied().collect();
+                all.missing.extend(missing);
+            }
+            if let Some((through, parts)) = &choice.print {
+                let through = in_files.iter().chain(through).copied().collect();
+                let clips = parts
+                    .iter()
+                    .filter_map(|part| clip_of(project, material, part));
+                groups.entry(through).or_default().extend(clips);
+            }
+        }
+        let groups = groups.into_iter().map(|(through, mut clips)| {
+            clips.sort_by_key(|clip| clip.start);
+            (through, clips.into())
+        });
+        Some(Self {
+            groups: groups.collect(),
+            passages,
+            needs,
+            behind,
+        })
+    }
+
+    /// Whether this region of notes comes from prints.
+    pub fn have(&self, clip: ClipId) -> bool {
+        self.behind.get(&clip).is_some_and(|found| found.is_printed)
+    }
+
+    /// What has to go through the effects that run here.
+    pub fn unprinted_spans(&self) -> Vec<AudioSpan> {
+        let passages = self.passages.iter();
+        let passages = passages.filter(|(_, choice)| choice.print.is_none());
+        let spans = passages.flat_map(|(passage, _)| match &passage.sound {
+            PassageSound::Audio(spans) => spans.as_slice(),
+            PassageSound::Notes { .. } => &[],
+        });
+        spans.cloned().collect()
+    }
+}
+
+impl Choice {
+    fn nothing() -> Self {
+        Self {
+            print: None,
+            state: RegionSound::WithoutEffects,
+        }
+    }
+
+    /// The file with the most of the effects that do not run here. Effects that do
+    /// run here may be in it only if they are set as they are now.
+    fn new(
+        project: &Project,
+        material: &impl Material,
+        passage: &Passage,
+        segments: &[Segment],
+        needs: &mut Vec<Need>,
+    ) -> Self {
+        let is_loaded = |file| material.samples(file, &Shape::faster(1.0)).is_some();
+        let missing = segments.iter().enumerate().rev();
+        let mut missing = missing.filter(|(_, segment)| !runs(segment, material));
+        let last = missing.clone().next().map(|(index, _)| index);
+        let found = missing.find_map(|(index, segment)| {
+            if (segment.through.iter()).any(|slot| material.is_in_hand(*slot)) {
+                return None;
+            }
+            let is_complete = Some(index) == last;
+            if let Some(print) = project.exact_print(passage, segment) {
+                let placed = project.placed(passage, print);
+                needs.push(need_for(&placed));
+                if is_loaded(print.file) {
+                    let state = match is_complete {
+                        true => RegionSound::UpToDate,
+                        false => RegionSound::WithoutEffects,
+                    };
+                    return Some((segment, vec![placed], state));
+                }
+            }
+            let must_fit = |slot| material.place_of(slot).is_some();
+            let older = |is_there: &dyn Fn(FileHash) -> bool| {
+                project.older_print(passage, segment, must_fit, is_there)
+            };
+            let parts = older(&is_loaded).or_else(|| older(&|file| material.is_here(file)))?;
+            needs.extend(parts.iter().map(need_for));
+            let state = match is_complete {
+                true => RegionSound::Older,
+                false => RegionSound::WithoutEffects,
+            };
+            let is_ready = parts.iter().all(|part| is_loaded(part.file));
+            is_ready.then_some((segment, parts, state))
+        });
+        match found {
+            Some((segment, parts, state)) => Self {
+                print: Some((segment.through.clone(), parts)),
+                state,
+            },
+            None => Self::nothing(),
+        }
+    }
+}
+
+/// Whether this computer plays what its owner has put there.
+fn runs(segment: &Segment, material: &impl Material) -> bool {
+    let own = &segment.through[segment.before..];
+    own.iter().all(|slot| material.place_of(*slot).is_some())
+}
+
+fn is_audio(passage: &Passage) -> bool {
+    matches!(passage.sound, PassageSound::Audio(_))
+}
+
+fn badness(state: RegionSound) -> u8 {
+    match state {
+        RegionSound::UpToDate | RegionSound::Pinned => 0,
+        RegionSound::Older => 1,
+        _ => 2,
+    }
+}
+
+/// An instrument plays a region in all of its passes or not at all, and so do the
+/// regions that go on in each other.
+fn all_or_none(passages: &mut [(Passage, Choice)]) {
+    let mut open = BTreeSet::new();
+    loop {
+        let before = open.len();
+        for (passage, choice) in passages.iter_mut() {
+            if choice.print.is_none() || passage.clips.iter().any(|clip| open.contains(clip)) {
+                open.extend(passage.clips.iter().copied());
+                *choice = Choice::nothing();
+            }
+        }
+        if open.len() == before {
+            return;
+        }
+    }
+}
+
+fn need_for(part: &Printed) -> Need {
+    Need {
+        file: part.file,
+        shape: Shape::faster(1.0),
+        start: part.start,
+        end: part.end,
+    }
+}
+
+fn clip_of(project: &Project, material: &impl Material, part: &Printed) -> Option<PlanClip> {
+    let samples = material.samples(part.file, &Shape::faster(1.0))?;
+    let per_tick = project.bpm().samples_per_tick(SAMPLE_RATE);
+    // Behind the passage, the effects die away.
+    let tail = part.last_frame.filter(|_| part.fade_out_ms == 0.0);
+    let tail = tail.map(|last| last.saturating_sub(part.first_frame) as f64 / per_tick);
+    let end = tail.map_or(part.end, |tail| part.start + tail.ceil() as Ticks);
+    let fade = |ms| Fade {
+        frames: fade_frames(ms),
+        ..Fade::default()
+    };
+    Some(PlanClip {
+        start: part.start,
+        end: part.end.max(end),
+        first_frame: part.first_frame.min(samples.data.len() as u64 / 2),
+        samples: samples.data,
+        gain: part.gain as f32,
+        fade_in: fade(part.fade_in_ms),
+        fade_out: fade(part.fade_out_ms),
+    })
+}
+
+/// What has to be played to print a passage.
+pub(crate) struct PrintPlan {
+    pub plan: Plan,
+    /// From the passage, until the files that go in have died away.
+    pub range: Range<Ticks>,
+}
+
+impl PrintPlan {
+    /// The files that go in.
+    pub fn needs(project: &Project, job: &PrintJob) -> Vec<Need> {
+        if let Some(print) = job.input.and_then(|input| project.print(input)) {
+            return vec![need_for(&project.placed(&job.passage, print))];
+        }
+        match &job.passage.sound {
+            PassageSound::Audio(spans) => spans.iter().map(|span| need_of(project, span)).collect(),
+            PassageSound::Notes { .. } => {
+                let window = window_of(project, &job.passage);
+                window.into_iter().map(|window| window.need).collect()
+            }
+        }
+    }
+
+    /// `None` if something is not there any more. The needs must be in memory.
+    pub fn new(project: &Project, material: &impl Material, job: &PrintJob) -> Option<Self> {
+        let passage = &job.passage;
+        let mut clips: Vec<_> = if let Some(input) = job.input {
+            let placed = project.placed(passage, project.print(input)?);
+            vec![clip_of(project, material, &placed)?]
+        } else {
+            match &passage.sound {
+                PassageSound::Audio(spans) => {
+                    let clips = spans
+                        .iter()
+                        .map(|span| audio_clip(project, material, span, &need_of(project, span)));
+                    clips.collect::<Option<_>>()?
+                }
+                PassageSound::Notes { .. } => {
+                    vec![window_of(project, passage)?.clip(material)?]
+                }
+            }
+        };
+        // It begins in the first bar, wherever it is, so that a copy sounds the same.
+        let first = project.bars().at(passage.start);
+        for clip in &mut clips {
+            (clip.start, clip.end) = (clip.start - first.start, clip.end - first.start);
+        }
+        let mut bars = Bars::default();
+        bars.set(0, Some(first.signature));
+        for (start, signature) in project.bars().signatures() {
+            if (passage.start + 1..passage.end).contains(&start) {
+                bars.set(start - first.start, Some(signature));
+            }
+        }
+        let own = &job.segment.through[job.segment.before..];
+        let parameters = project
+            .automated(passage.track)
+            .into_iter()
+            .filter_map(|of| {
+                let (slot, parameter) = match of {
+                    Automated::Knob(slot, knob) => (slot, u32::from(knob)),
+                    Automated::Parameter(slot, id) => (slot, id),
+                    _ => return None,
+                };
+                let index = own.iter().position(|own| *own == slot)?;
+                let curve = project.heard_curve(of)?;
+                let points = curve.points().iter();
+                let points = points.map(|(tick, value)| (tick - first.start, *value));
+                Some(PlanParameter {
+                    slot: index + 1,
+                    parameter,
+                    curve: Curve::new(curve.motion(), points)?,
+                })
+            });
+        let mut parameters: Vec<_> = parameters.collect();
+        parameters.sort_by_key(|it| (it.slot, it.parameter));
+        let start = passage.start - first.start;
+        let end = clips.iter().map(|clip| clip.end).max()?;
+        let end = end.max(passage.end - first.start);
+        Some(Self {
+            plan: Plan {
+                tracks: vec![PlanTrack {
+                    key: key_of(passage.track),
+                    gain: 1.0,
+                    clips: clips.into(),
+                    automation: PlanAutomation {
+                        parameters: parameters.into(),
+                        ..PlanAutomation::default()
+                    },
+                    ..PlanTrack::default()
+                }],
+                bpm: project.bpm(),
+                bars,
+                master_gain: 1.0,
+            },
+            range: start..end,
+        })
+    }
+}
+
+fn window_of(project: &Project, passage: &Passage) -> Option<FileWindow> {
+    let PassageSound::Notes {
+        version,
+        zero,
+        gain_db,
+        ..
+    } = passage.sound
+    else {
+        return None;
+    };
+    let version = project.version(version)?;
+    let place = (passage.start, passage.end);
+    Some(FileWindow::new(project, version, zero, place, gain_db))
+}

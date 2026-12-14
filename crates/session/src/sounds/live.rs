@@ -26,6 +26,8 @@ pub(super) struct Live {
     pub device: Device,
     pub track: TrackId,
     pub track_name: String,
+    /// Otherwise it only follows the settings of its owner.
+    pub is_mine: bool,
     /// `None` if the track has too many effects.
     pub place: Option<usize>,
     pub bypassed: bool,
@@ -113,6 +115,7 @@ impl Live {
             device: device.clone(),
             track,
             track_name: String::new(),
+            is_mine: true,
             place: None,
             bypassed: false,
             is_in_files: false,
@@ -315,7 +318,7 @@ impl Live {
         let Phase::Running(running) = &mut self.phase else {
             return None;
         };
-        let keeper = running.keeper.as_mut()?;
+        let keeper = running.keeper.as_mut().filter(|_| self.is_mine)?;
         match keeper.tick(&*running.plugin, store, now)? {
             // What has come from the project meanwhile counts.
             Ok(_) if running.settings != self.settings => None,
@@ -337,14 +340,26 @@ impl Live {
         }
     }
 
+    /// `None` if nothing has to be saved.
     pub fn keeper(&self) -> Option<&Keeper> {
-        self.running()?.keeper.as_ref()
+        let running = self.running().filter(|_| self.is_mine)?;
+        running.keeper.as_ref()
+    }
+
+    /// Whether it sounds in another way than the project says, or is about to: its
+    /// window is open, or what the user has changed is not saved yet.
+    pub fn is_in_hand(&self) -> bool {
+        self.keeper().is_some_and(Keeper::is_unsaved)
+            || self.running().is_some_and(|running| {
+                running.plugin.is_editor_open() || running.parameters.is_setting()
+            })
     }
 
     /// See [`Keeper::hurry`].
     pub fn hurry(&mut self, now: Instant) {
         if let Phase::Running(running) = &mut self.phase
             && let Some(keeper) = &mut running.keeper
+            && self.is_mine
         {
             running.parameters.hurry_when_set = running.parameters.is_setting();
             keeper.hurry(&*running.plugin, now);
