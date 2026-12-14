@@ -1,0 +1,453 @@
+//! Built-in effects. The parameter tables, knob laws and DSP are part of the song format.
+//! Values are plain except for normalized engine events. Meters show block peaks in
+//! linear units and the greatest gain reduction in dB during that block.
+
+mod delay;
+mod dynamics;
+mod eq;
+mod parameter;
+mod reverb;
+
+pub use dynamics::compressor_curve;
+pub use eq::eq_response;
+pub use parameter::{Effect, Kind, Parameter, Unit};
+
+use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use std::sync::{
+    Arc,
+    atomic::{
+        AtomicBool, AtomicU32, AtomicU64,
+        Ordering::{Acquire, Relaxed, Release},
+    },
+};
+use std::time::Instant;
+
+#[derive(Clone)]
+pub struct Controls(Arc<Shared>);
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Meters {
+    pub input: [f32; 2],
+    pub output: [f32; 2],
+    /// dB, positive for attenuation.
+    pub reduction: f32,
+}
+
+struct Knob {
+    manual: AtomicU64,
+    revision: AtomicU64,
+    heard: AtomicU64,
+}
+
+const HISTORY: usize = 16384;
+// Keep a whole unpublished block outside the reader's window.
+const RING: usize = HISTORY + moss_engine::MAX_BLOCK;
+
+struct Shared {
+    effect: Effect,
+    knobs: Box<[Knob]>,
+    peaks: [AtomicU32; 5],
+    requested: AtomicBool,
+    history: Box<[AtomicU32]>,
+    written: AtomicU64,
+}
+
+impl Controls {
+    fn knob(&self, id: u16) -> Option<&Knob> {
+        self.0
+            .effect
+            .parameters()
+            .iter()
+            .position(|p| p.id == id)
+            .map(|i| &self.0.knobs[i])
+    }
+    /// A write, even of the previous value, takes this parameter out of automation.
+    pub fn set(&self, parameter: u16, plain: f64) {
+        if let Some(k) = self.knob(parameter) {
+            let Some(p) = self.0.effect.parameter(parameter) else {
+                return;
+            };
+            k.manual.store(p.clamp(plain).to_bits(), Relaxed);
+            k.revision.fetch_add(1, Release);
+        }
+    }
+    pub fn get(&self, parameter: u16) -> f64 {
+        self.knob(parameter)
+            .map_or(0., |k| f64::from_bits(k.manual.load(Relaxed)))
+    }
+    /// Effective target at the last event, before de-zippering.
+    pub fn heard(&self, parameter: u16) -> f64 {
+        self.knob(parameter)
+            .map_or(0., |k| f64::from_bits(k.heard.load(Relaxed)))
+    }
+    pub fn meters(&self) -> Meters {
+        let [l, r, a, b, reduction] = self
+            .0
+            .peaks
+            .each_ref()
+            .map(|v| f32::from_bits(v.load(Relaxed)));
+        Meters {
+            input: [l, r],
+            output: [a, b],
+            reduction,
+        }
+    }
+    /// Request one second of capture and read the latest available mono frames, oldest first.
+    /// The first request after inactivity may return zero. A slow reader can miss a block.
+    pub fn recent(&self, into: &mut [f32]) -> usize {
+        self.0.requested.store(true, Relaxed);
+        let end = self.0.written.load(Acquire);
+        let n = into.len().min(HISTORY).min(end as usize);
+        for (i, out) in into[..n].iter_mut().enumerate() {
+            *out = f32::from_bits(self.0.history[(end as usize - n + i) % RING].load(Relaxed));
+        }
+        if self.0.written.load(Acquire) != end {
+            0
+        } else {
+            n
+        }
+    }
+}
+
+type Frame = [f64; 2];
+
+/// Allocate all state on the control thread. Last occurrence of a known ID wins.
+pub fn create(
+    effect: Effect,
+    sample_rate: f64,
+    values: &[(u16, f64)],
+) -> (Box<dyn AudioProcessor>, Controls) {
+    let rate = sample_rate_or_default(sample_rate);
+    let knobs = effect
+        .parameters()
+        .iter()
+        .map(|p| {
+            let value = values
+                .iter()
+                .rev()
+                .find(|(id, _)| *id == p.id)
+                .map_or(p.default, |v| p.clamp(v.1))
+                .to_bits();
+            Knob {
+                manual: AtomicU64::new(value),
+                revision: AtomicU64::new(0),
+                heard: AtomicU64::new(value),
+            }
+        })
+        .collect();
+    let shared = Arc::new(Shared {
+        effect,
+        knobs,
+        peaks: Default::default(),
+        requested: AtomicBool::new(false),
+        history: (0..RING).map(|_| AtomicU32::new(0)).collect(),
+        written: AtomicU64::new(0),
+    });
+    let processor = match effect {
+        Effect::Gain => processor(&shared, rate, Gain::default()),
+        Effect::Eq => processor(&shared, rate, eq::Eq::default()),
+        Effect::Compressor => processor(&shared, rate, dynamics::Compressor::default()),
+        Effect::Reverb => processor(&shared, rate, reverb::Reverb::new(rate)),
+        Effect::Delay => processor(&shared, rate, delay::Delay::new(rate)),
+        Effect::Limiter => processor(&shared, rate, dynamics::Limiter::new(rate)),
+    };
+    (processor, Controls(shared))
+}
+
+fn sample_rate_or_default(rate: f64) -> f64 {
+    if rate.is_finite() && (8000.0..=384000.).contains(&rate) {
+        rate
+    } else {
+        48000.
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Settings {
+    rate: f64,
+    bpm: f64,
+    /// Zero means initialise immediately, including after a transport reset.
+    glide: usize,
+}
+
+trait Dsp: Send {
+    fn configure(&mut self, v: &[f64], s: Settings);
+    fn tick(&mut self, x: Frame) -> Frame;
+    fn reset(&mut self);
+    /// Called only after at least 1024 consecutive zero inputs.
+    fn at_rest(&self) -> bool {
+        true
+    }
+    fn latency(&self) -> u32 {
+        0
+    }
+    fn reduction(&self) -> f32 {
+        0.
+    }
+}
+
+struct Processor<D> {
+    shared: Arc<Shared>,
+    values: Box<[f64]>,
+    revisions: Box<[u64]>,
+    settings: Settings,
+    capture: usize,
+    quiet: usize,
+    dsp: D,
+}
+
+fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<dyn AudioProcessor> {
+    Box::new(Processor {
+        shared: shared.clone(),
+        values: shared
+            .knobs
+            .iter()
+            .map(|k| f64::from_bits(k.manual.load(Relaxed)))
+            .collect(),
+        revisions: vec![0; shared.knobs.len()].into_boxed_slice(),
+        settings: Settings {
+            rate,
+            bpm: 0.,
+            glide: 0,
+        },
+        capture: 0,
+        quiet: 0,
+        dsp,
+    })
+}
+
+impl<D: Dsp> Processor<D> {
+    fn update(&mut self, bpm: f64) -> bool {
+        let bpm = if bpm.is_finite() {
+            bpm.clamp(20., 400.)
+        } else {
+            120.
+        };
+        let mut change = self.settings.glide == 0
+            || (self.shared.effect == Effect::Delay && self.settings.bpm != bpm);
+        self.settings.bpm = bpm;
+        for (i, k) in self.shared.knobs.iter().enumerate() {
+            let revision = k.revision.load(Acquire);
+            if revision != self.revisions[i] {
+                self.revisions[i] = revision;
+                let value = k.manual.load(Relaxed);
+                k.heard.store(value, Relaxed);
+                change |= self.values[i] != f64::from_bits(value);
+                self.values[i] = f64::from_bits(value);
+            }
+        }
+        change
+    }
+
+    fn automate(&mut self, note: &NoteEvent) -> bool {
+        let NoteKind::Parameter { id, value } = note.kind else {
+            return false;
+        };
+        let params = self.shared.effect.parameters();
+        let Some(i) = params.iter().position(|p| u32::from(p.id) == id) else {
+            return false;
+        };
+        let v = params[i].from_unit(value.into());
+        if v == self.values[i] {
+            return false;
+        }
+        self.values[i] = v;
+        self.shared.knobs[i].heard.store(v.to_bits(), Relaxed);
+        true
+    }
+
+    fn capture(&mut self, l: &[f32], r: &[f32]) {
+        if self.shared.requested.swap(false, Relaxed) {
+            self.capture = self.settings.rate as usize;
+        }
+        if self.capture == 0 {
+            return;
+        }
+        let n = l.len().min(self.capture);
+        let start = self.shared.written.load(Relaxed) as usize;
+        for i in 0..n {
+            self.shared.history[(start + i) % RING]
+                .store((l[i] * 0.5 + r[i] * 0.5).to_bits(), Relaxed);
+        }
+        self.capture -= n;
+        self.shared.written.store(
+            if self.capture == 0 {
+                0
+            } else {
+                (start + n) as u64
+            },
+            Release,
+        );
+    }
+}
+
+impl<D: Dsp> AudioProcessor for Processor<D> {
+    fn latency(&self) -> u32 {
+        self.dsp.latency()
+    }
+    fn reset(&mut self) {
+        self.dsp.reset();
+        self.settings.glide = 0;
+        self.quiet = 0;
+        self.shared.written.store(0, Release);
+        for peak in &self.shared.peaks {
+            peak.store(0, Relaxed);
+        }
+        for (i, k) in self.shared.knobs.iter().enumerate() {
+            self.revisions[i] = k.revision.load(Acquire);
+            let manual = k.manual.load(Relaxed);
+            self.values[i] = f64::from_bits(manual);
+            k.heard.store(manual, Relaxed);
+        }
+    }
+
+    fn process(
+        &mut self,
+        t: &Transport,
+        mut notes: &[NoteEvent],
+        _: Instant,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        let mut dirty = self.update(t.bpm);
+        let mut peaks = [0f32; 5];
+        for i in 0..l.len() {
+            while let Some((note, rest)) = notes.split_first() {
+                if note.offset as usize > i {
+                    break;
+                }
+                dirty |= self.automate(note);
+                notes = rest;
+            }
+            if dirty {
+                self.dsp.configure(&self.values, self.settings);
+                self.settings.glide = (self.settings.rate * 0.020).round() as usize;
+                self.quiet = 0;
+                dirty = false;
+            }
+            let x = [clean(l[i]), clean(r[i])];
+            // Check at fixed sample intervals, independent of callback size.
+            // Allow two complete tap fades before pausing a silent processor.
+            if x == [0.; 2] {
+                if self.quiet == usize::MAX {
+                    l[i] = 0.;
+                    r[i] = 0.;
+                    continue;
+                }
+                self.quiet += 1;
+                if self.quiet.is_multiple_of(1024)
+                    && self.quiet >= 2 * self.settings.glide
+                    && self.dsp.at_rest()
+                {
+                    self.quiet = usize::MAX;
+                }
+            } else {
+                self.quiet = 0;
+            }
+            let y = self.dsp.tick(x.map(f64::from)).map(|v| clean(v as f32));
+            l[i] = y[0];
+            r[i] = y[1];
+            peaks[0] = peaks[0].max(x[0].abs());
+            peaks[1] = peaks[1].max(x[1].abs());
+            peaks[2] = peaks[2].max(y[0].abs());
+            peaks[3] = peaks[3].max(y[1].abs());
+            peaks[4] = peaks[4].max(self.dsp.reduction());
+        }
+        for (p, v) in self.shared.peaks.iter().zip(peaks) {
+            p.store(v.to_bits(), Relaxed);
+        }
+        self.capture(l, r);
+    }
+}
+
+fn clean(x: f32) -> f32 {
+    if x.is_finite() && x.abs() > 1e-25 {
+        x
+    } else {
+        0.
+    }
+}
+fn flush(x: f64) -> f64 {
+    if x.abs() > 1e-30 { x } else { 0. }
+}
+fn db(x: f64) -> f64 {
+    (x * std::f64::consts::LOG2_10 / 20.).exp2()
+}
+fn pole(hz: f64, rate: f64) -> f64 {
+    1. - (-std::f64::consts::TAU * hz / rate).exp()
+}
+
+/// Interpolate in the DSP's working units. The last step lands exactly on target.
+struct Ramp<const N: usize> {
+    value: [f64; N],
+    target: [f64; N],
+    step: [f64; N],
+    left: usize,
+}
+
+impl<const N: usize> Default for Ramp<N> {
+    fn default() -> Self {
+        Self {
+            value: [0.; N],
+            target: [0.; N],
+            step: [0.; N],
+            left: 0,
+        }
+    }
+}
+impl<const N: usize> Ramp<N> {
+    fn set(&mut self, target: [f64; N], frames: usize) {
+        if frames == 0 {
+            self.value = target;
+        } else if self.target == target {
+            return;
+        } else {
+            self.step = std::array::from_fn(|i| (target[i] - self.value[i]) / frames as f64);
+        }
+        self.target = target;
+        self.left = frames;
+    }
+    fn next(&mut self) -> &[f64; N] {
+        if self.left != 0 {
+            self.left -= 1;
+            if self.left == 0 {
+                self.value = self.target;
+            } else {
+                for i in 0..N {
+                    self.value[i] += self.step[i];
+                }
+            }
+        }
+        &self.value
+    }
+}
+
+#[derive(Default)]
+struct Gain(Ramp<4>);
+
+impl Dsp for Gain {
+    fn reset(&mut self) {}
+    fn configure(&mut self, v: &[f64], s: Settings) {
+        let gain = if v[0] <= -96. { 0. } else { db(v[0]) };
+        let balance = v[1] * 0.01;
+        let width = v[2] * 0.01 * (1. - v[3]) * (1. - 2. * v[6]);
+        let l = gain * (1. - balance.max(0.)) * (1. - 2. * v[4]) * 0.5;
+        let r = gain * (1. + balance.min(0.)) * (1. - 2. * v[5]) * 0.5;
+        self.0.set(
+            [
+                l * (1. + width),
+                l * (1. - width),
+                r * (1. - width),
+                r * (1. + width),
+            ],
+            s.glide,
+        );
+    }
+    fn tick(&mut self, [l, r]: Frame) -> Frame {
+        let &[a, b, c, d] = self.0.next();
+        [a * l + b * r, c * l + d * r]
+    }
+}
+
+#[cfg(test)]
+mod tests;

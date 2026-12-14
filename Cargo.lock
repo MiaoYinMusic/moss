@@ -3063,6 +3063,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "moss-effects"
+version = "0.2.1"
+dependencies = [
+ "moss-engine",
+]
+
+[[package]]
 name = "moss-engine"
 version = "0.2.1"
 dependencies = [
