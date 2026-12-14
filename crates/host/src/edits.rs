@@ -13,6 +13,7 @@ pub struct Edit {
     pub id: ParamID,
     pub value: ParamValue,
     generation: u32,
+    pub from_app: bool,
 }
 
 /// Edits that are not in the ring yet, at most one per parameter.
@@ -21,14 +22,43 @@ pub struct Edit {
 /// ring, for example because there is no audio device.
 #[derive(Default)]
 pub struct PendingEdits {
-    /// A mutex, although edits belong to the main thread: some plugins call
-    /// `performEdit` from other threads. The audio thread never takes it on our
-    /// side.
+    /// Only the main thread accesses the map. The processor reads the generation.
     newest: Mutex<BTreeMap<ParamID, ParamValue>>,
     generation: AtomicU32,
+    /// The server handles one app request at a time.
+    app: AtomicU32,
 }
 
+const WAITING: u32 = 1;
+const REFUSED: u32 = 2;
+
 impl PendingEdits {
+    pub fn waiting(&self) -> bool {
+        self.app.load(Ordering::Acquire) == WAITING
+    }
+
+    pub fn finish(&self, accepted: bool) {
+        self.app
+            .store(if accepted { 0 } else { REFUSED }, Ordering::Release);
+    }
+
+    pub fn take_refusal(&self) -> bool {
+        self.app
+            .compare_exchange(REFUSED, 0, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    pub fn app_edit(&self, id: u32, value: f64) -> Edit {
+        self.newest().remove(&id);
+        self.app.store(WAITING, Ordering::Release);
+        Edit {
+            id,
+            value,
+            generation: self.generation.load(Ordering::Relaxed),
+            from_app: true,
+        }
+    }
+
     pub fn record(&self, id: ParamID, value: ParamValue) {
         self.newest().insert(id, value);
     }
@@ -45,6 +75,7 @@ impl PendingEdits {
                 id,
                 value,
                 generation,
+                from_app: false,
             };
             // Cannot fail, only this function pushes.
             let _ = ring.push(edit);
