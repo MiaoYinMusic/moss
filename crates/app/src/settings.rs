@@ -39,6 +39,8 @@ impl Default for AudioSettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub audio: AudioSettings,
+    pub software_monitoring: bool,
+    pub auto_input_monitoring: bool,
     pub count_in_bars: u8,
     pub input_quantize: Option<moss_model::Ticks>,
     pub metronome_while_recording: bool,
@@ -56,6 +58,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             audio: AudioSettings::default(),
+            software_monitoring: true,
+            auto_input_monitoring: true,
             count_in_bars: 1,
             input_quantize: None,
             metronome_while_recording: true,
@@ -177,6 +181,11 @@ impl Settings {
                 "recording.input_quantize = {}",
                 self.input_quantize.unwrap_or(0)
             ),
+            format!("audio.software_monitoring = {}", self.software_monitoring),
+            format!(
+                "recording.auto_input_monitoring = {}",
+                self.auto_input_monitoring
+            ),
             format!("recording.count_in_bars = {}", self.count_in_bars),
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
@@ -212,6 +221,10 @@ impl Settings {
                     } else {
                         settings.audio.input = id;
                     }
+                }
+                "audio.software_monitoring" => settings.software_monitoring = value.parse().ok()?,
+                "recording.auto_input_monitoring" => {
+                    settings.auto_input_monitoring = value.parse().ok()?
                 }
                 "audio.buffer_frames" => settings.audio.buffer_frames = value.parse().ok()?,
                 "audio.input_channel" => settings.audio.input_channel = value.parse().ok()?,
@@ -288,6 +301,9 @@ mod tests {
         assert_eq!(warning, None);
         assert_eq!(settings.audio.buffer_frames, 128);
         assert_eq!(settings.count_in_bars, 1);
+        assert!(settings.software_monitoring && settings.auto_input_monitoring);
+        settings.software_monitoring = false;
+        settings.auto_input_monitoring = false;
         assert!(settings.metronome_while_recording);
         assert_eq!(settings.recording_delay, 0);
         settings.audio.output = Some("system".into());

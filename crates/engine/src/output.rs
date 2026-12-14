@@ -62,6 +62,9 @@ impl Shared {
             heard_at: at_hardware + self.latency_after_timestamp.load(Relaxed),
             deadline: started + Duration::from_nanos((available * DEADLINE * 1e9) as u64),
         };
+        if self.device_changed.load(Relaxed) {
+            renderer.reset_input();
+        }
         renderer.render(output, channels, timing, &self.playhead);
         self.meter.raise(renderer.take_peaks());
         self.plugin_latency

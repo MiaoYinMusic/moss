@@ -290,6 +290,7 @@ impl Engine {
         if let Driver::Offline { .. } = self.driver {
             return Ok(());
         }
+        self.send(Message::ResetInput);
         self.close_output();
         let old_frames = std::mem::replace(&mut self.wanted_frames, buffer_frames);
         let result = self.try_output(device.as_deref());
@@ -533,6 +534,36 @@ impl Engine {
         Duration::from_nanos(self.shared.live_delay.load(Relaxed))
     }
 
+    /// Only for a real input. No device is opened by these property reads.
+    pub fn feedback_risk(&self, input: &AudioInput) -> bool {
+        input.reader_is_real() && crate::latency::feedback_risk(&input.info().id, &self.output.id)
+    }
+
+    /// Connect this input to the mixer once. A replacement retires on the
+    /// main thread, like a processor. Dropping the input also stops listening.
+    pub fn listen_to(&mut self, input: &mut AudioInput) {
+        if let Some(reader) = input.reader.take() {
+            self.send(Message::Input(reader));
+        }
+    }
+
+    /// Select the source before the strip's inserts. `stopped_only` implements
+    /// auto input monitoring during ordinary playback.
+    pub fn monitor(
+        &mut self,
+        track: TrackKey,
+        source: Option<(&AudioInput, moss_model::InputChannels)>,
+        stopped_only: bool,
+    ) {
+        self.know_track(track);
+        let selection = source.map(|(input, channels)| crate::monitor::Selection {
+            channels,
+            stopped_only,
+            since: input.monitor.written.load(Relaxed),
+        });
+        self.send(Message::Monitor(track, selection));
+    }
+
     // ---- recording --------------------------------------------------------
 
     /// Opens an audio input, some 10 to 100 ms, and starts to measure its
@@ -587,6 +618,7 @@ impl Engine {
     pub fn poll(&mut self) -> Vec<Box<dyn AudioProcessor>> {
         self.flush();
         if self.shared.failed.swap(false, Relaxed) {
+            self.send(Message::ResetInput);
             self.close_output();
             self.open_output();
         }
@@ -602,6 +634,7 @@ impl Engine {
             && let Driver::Device { stream, .. } = &self.driver
         {
             output::follow_default(stream, &mut self.output, &self.shared);
+            self.send(Message::ResetInput);
         }
         let mut retired = Vec::new();
         while let Ok(garbage) = self.garbage.pop() {

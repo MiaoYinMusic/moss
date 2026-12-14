@@ -71,6 +71,11 @@ pub struct InterruptedRecording {
 }
 
 impl Session {
+    /// A synthetic input never requires microphone permission.
+    pub fn has_offline_input(&self) -> bool {
+        self.recording.input_is_fed || self.core.is_offline
+    }
+
     /// Selects the live instrument unless one is explicitly armed.
     pub fn select_track(&mut self, track: Option<TrackId>) {
         if self.core.mix.selected != track {
@@ -91,9 +96,13 @@ impl Session {
         if self.track_state(track).armed == on {
             return;
         }
+        self.recording.listen_again();
         match self.core.track_kind(track) {
             Some(TrackKind::Instrument) => self.core.mix.armed_instrument = on.then_some(track),
-            Some(TrackKind::Audio) if on => self.arm_alone(track),
+            Some(TrackKind::Audio) if on => {
+                self.recording.lost = None;
+                self.arm_alone(track);
+            }
             Some(TrackKind::Audio) => {
                 self.core.mix.armed.remove(&track);
             }

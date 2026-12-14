@@ -48,6 +48,7 @@ pub struct StripData {
     pub soloed: bool,
     pub silenced_by_solo: bool,
     pub armed: Option<bool>,
+    pub monitoring: bool,
     /// What an audio track records from.
     pub input: Option<InputChannels>,
     /// Linear amplitudes, with 1.0 at 0 dBFS.
@@ -154,6 +155,10 @@ pub enum StripEvent {
         soloed: bool,
     },
     ClearSolo,
+    SetMonitoring {
+        track: u128,
+        on: bool,
+    },
     SetArmed {
         track: u128,
         armed: bool,
@@ -849,7 +854,7 @@ impl Controls {
         let track = d.track;
         let button = |label: &'static str, on, lit| {
             ui::toggle_in(lit, label, label, on)
-                .w(px(28.))
+                .w(px(if d.kind == StripKind::Audio { 23. } else { 28. }))
                 .h(px(20.))
                 .px_0()
                 .rounded_full()
@@ -909,6 +914,7 @@ impl Controls {
                 );
             } else if let Some(armed) = d.armed {
                 let record = button("R", armed, theme::alarm()).ml(px(4.));
+                let record = record.when(d.kind == StripKind::Audio, |d| d.rounded_r_none());
                 let record = record.when(!armed, |d| d.text_color(theme::alarm()));
                 switches = switches.child(record.on_click(cx.listener(
                     move |_, event: &ClickEvent, _, cx| {
@@ -920,6 +926,17 @@ impl Controls {
                     },
                 )));
             }
+        }
+        if d.kind == StripKind::Audio {
+            let on = !d.monitoring;
+            let monitor =
+                button("I", !on, theme::cycle())
+                    .rounded_l_none()
+                    .tooltip(ui::tip("Input Monitoring (⌃I)"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(StripEvent::SetMonitoring { track, on })
+                    }));
+            switches = switches.child(monitor);
         }
         switches
     }

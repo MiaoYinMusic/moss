@@ -577,6 +577,12 @@ impl Shell {
                 });
             }
             StripEvent::OpenPlugin { slot } => self.open_plugin(SlotId::from_raw(slot), cx),
+            StripEvent::SetMonitoring { track, on } => self.document.update(cx, |w, cx| {
+                let track = TrackId::from_raw(track);
+                if w.session().track_state(track).monitoring != on {
+                    w.toggle_monitor(track, cx);
+                }
+            }),
             StripEvent::SetArmed {
                 track,
                 armed,
@@ -749,6 +755,29 @@ impl Shell {
                 session.set_metronome(!session.transport().metronome);
             });
         });
+    }
+
+    pub fn toggle_auto_input(&mut self, cx: &mut Context<Self>) {
+        let on = !self
+            .document
+            .read(cx)
+            .session()
+            .preferences()
+            .auto_input_monitoring;
+        if let Err(problem) =
+            crate::settings_window::change_settings(cx, |s| s.auto_input_monitoring = on)
+        {
+            self.complain(problem, cx);
+        } else {
+            self.document.update(cx, |w, cx| {
+                w.notices.tell(if on {
+                    "Auto Input Monitoring on"
+                } else {
+                    "Auto Input Monitoring off"
+                });
+                cx.notify();
+            });
+        }
     }
 
     pub fn toggle_count_in(&mut self, cx: &mut Context<Self>) {
@@ -1262,6 +1291,20 @@ impl Shell {
         cx.notify();
     }
 
+    pub(crate) fn monitor_anyway_button(
+        id: &'static str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        ui::button(id, "Monitor Anyway")
+            .flex_none()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.document.update(cx, |w, cx| {
+                    w.session_mut().monitor_anyway();
+                    w.dismiss_notice(cx);
+                });
+            }))
+    }
+
     /// Lies over the first track, below the global tracks. Nothing moves for it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let notice = self.document.read(cx).notices.banner()?;
@@ -1279,6 +1322,11 @@ impl Shell {
             .floating()
             .when(notice.is_problem, |d| d.border_color(theme::alarm()))
             .child(ui::text("notice-text", notice.text.clone()).py(px(2.0)))
+            .when(
+                self.document.read(cx).session().monitoring_blocked()
+                    && notice.text.as_ref() == moss_session::MONITORING_NOTICE,
+                |d| d.child(Self::monitor_anyway_button("monitor-anyway", cx)),
+            )
             .child(
                 ui::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {
                     this.document.update(cx, Workspace::dismiss_notice);

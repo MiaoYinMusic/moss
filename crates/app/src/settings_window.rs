@@ -49,6 +49,9 @@ pub trait Devices {
     fn outputs(&self) -> Vec<DeviceInfo>;
     fn inputs(&self) -> Vec<DeviceInfo>;
     fn output_latency_ms(&self, cx: &App) -> Option<f64>;
+    fn roundtrip_ms(&self, _: &App) -> Option<f64> {
+        None
+    }
     /// Keep the old configuration on error. Selecting an input must not open it.
     fn apply_audio(&self, audio: &AudioSettings, cx: &mut App) -> Result<(), String>;
     /// Only stop the test. A recording track may still need the microphone.
@@ -228,7 +231,7 @@ impl Tab {
     fn height(self) -> f32 {
         match self {
             Self::General => 344.0,
-            Self::Audio => 504.0,
+            Self::Audio => 564.0,
             Self::Midi => 328.0,
             Self::Plugins => 504.0,
         }
@@ -248,6 +251,7 @@ pub(crate) struct SettingsWindow {
     outputs: Vec<DeviceInfo>,
     inputs: Vec<DeviceInfo>,
     latency: Option<f64>,
+    roundtrip: Option<f64>,
     output_problem: Option<String>,
     access: MicrophoneAccess,
     testing: bool,
@@ -313,6 +317,7 @@ impl SettingsWindow {
             outputs: Vec::new(),
             inputs: Vec::new(),
             latency: None,
+            roundtrip: None,
             output_problem: None,
             access: MicrophoneAccess::Unknown,
             testing: false,
@@ -450,17 +455,20 @@ impl SettingsWindow {
         let outputs = self.devices.outputs();
         let inputs = self.devices.inputs();
         let latency = self.devices.output_latency_ms(cx);
+        let roundtrip = self.devices.roundtrip_ms(cx);
         let problem = self.devices.output_problem(cx);
         let access = self.devices.microphone();
         if outputs != self.outputs
             || inputs != self.inputs
             || problem != self.output_problem
             || latency != self.latency
+            || roundtrip != self.roundtrip
             || access != self.access
         {
             self.outputs = outputs;
             self.inputs = inputs;
             self.latency = latency;
+            self.roundtrip = roundtrip;
             self.output_problem = problem;
             self.access = access;
             if access == MicrophoneAccess::Denied {
@@ -675,7 +683,10 @@ impl SettingsWindow {
         {
             details.push(format!("{} kHz", device.sample_rate / 1000.0));
         }
-        if output && let Some(ms) = self.latency {
+        if output
+            && self.roundtrip.is_none()
+            && let Some(ms) = self.latency
+        {
             details.push(format!("{ms:.1} ms"));
         }
         row(label)
@@ -825,6 +836,16 @@ impl SettingsWindow {
             cx,
             |this, n, cx| this.change(cx, |s| s.count_in_bars = n),
         );
+        let monitoring = ui::checkbox("software-monitoring", settings.software_monitoring)
+            .child("Software Monitoring")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.change(cx, |s| s.software_monitoring = !s.software_monitoring);
+            }));
+        let trip = self.roundtrip.zip(self.latency).map(|(ms, output)| {
+            row("").child(hint(format!(
+                "Roundtrip {ms:.1} ms ({output:.1} ms output)"
+            )))
+        });
         let click = ui::checkbox("metronome", settings.metronome_while_recording)
             .child("Metronome while recording")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -868,7 +889,9 @@ impl SettingsWindow {
                             .child(div().w(px(150.)).child(input))
                             .child(hint("Tracks choose their own in the channel strip.")),
                     )
-                    .child(row("I/O Buffer Size").child(div().w(px(150.0)).child(buffer))),
+                    .child(row("I/O Buffer Size").child(div().w(px(150.0)).child(buffer)))
+                    .children(trip)
+                    .child(row("").child(monitoring)),
             )
             .child(
                 section("Recording")

@@ -430,6 +430,9 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
+        if self.session().has_offline_input() {
+            return then(self, cx);
+        }
         if macos::microphone() == MicrophoneAccess::Denied {
             return self.complain(macos::MICROPHONE_DENIED, cx);
         }
@@ -446,6 +449,20 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    pub fn toggle_monitor(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let on = !self.session().track_state(track).monitoring;
+        let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
+            if let Err(error) = this.with_session(cx, |s| s.set_monitoring(track, on)) {
+                this.complain(error.to_string(), cx);
+            }
+        };
+        if on {
+            self.with_microphone(cx, toggle);
+        } else {
+            toggle(self, cx);
+        }
     }
 
     pub fn toggle_solo(&mut self, track: TrackId, clear_all: bool, cx: &mut Context<Self>) {

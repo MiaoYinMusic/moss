@@ -209,6 +209,8 @@ fn recording_keeps_the_clicks_and_the_clock_across_the_ramp() {
     let track = rig
         .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
         .unwrap();
+    // What is heard goes back into the input here.
+    rig.set_software_monitoring(false);
     let mut input = rig.use_offline_input(1);
     rig.arm_track(track, true);
     rig.tick();
