@@ -65,6 +65,24 @@ pub fn marker_width(signature: TimeSignature) -> f32 {
     12.0 + 7.0 * signature.to_string().len() as f32
 }
 
+fn signature_span(x: f32, width: f32, previous_end: f32, next: f32) -> std::ops::Range<f32> {
+    // Use free space just before a short bar, keeping the change inside
+    // its own box. Never extend over the next change.
+    let left = (next - width - 1.).max(previous_end + 1.).max(0.).min(x);
+    left..(left + width).min(next)
+}
+
+#[test]
+fn a_single_short_bar_leaves_room_for_both_signatures() {
+    let width = marker_width(TimeSignature::new(3, 4).unwrap());
+    let short = signature_span(800., width, 33., 811.);
+    assert_eq!(short.end - short.start, width);
+    assert!(short.contains(&800.) && short.end <= 811.);
+    let crowded = signature_span(800., width, 798., 811.);
+    assert!(crowded.start >= 798. && crowded.end <= 811.);
+    assert_eq!(signature_span(0., width, f32::NEG_INFINITY, 11.), 0.0..11.);
+}
+
 impl Timeline {
     // ---- cycle -----------------------------------------------------------
 
@@ -198,16 +216,44 @@ impl Timeline {
 
     // ---- time signatures -------------------------------------------------
 
+    /// Drawing and hit testing must agree even at song-wide zoom.
+    pub fn signature_boxes(
+        &self,
+        cx: &Context<Self>,
+    ) -> impl Iterator<Item = (Ticks, TimeSignature, std::ops::Range<f32>)> {
+        let bars = self.document.read(cx).project().bars();
+        let mut markers = bars
+            .signatures()
+            .map(|(start, signature)| {
+                let tick = match self.gesture {
+                    Some(Gesture::Signature(drag)) if drag.start == start => drag.shown,
+                    _ => start,
+                };
+                (start, signature, self.viewport.x_of(tick as f64))
+            })
+            .peekable();
+        let mut right = f32::NEG_INFINITY;
+        std::iter::from_fn(move || {
+            let (start, signature, x) = markers.next()?;
+            let next = markers.peek().map_or(f32::INFINITY, |m| m.2);
+            // A dragged marker may cross neighbours in either direction.
+            let width = marker_width(signature);
+            let span = if matches!(self.gesture, Some(Gesture::Signature(d)) if d.moving) {
+                x..x + width
+            } else {
+                signature_span(x, width, right, next)
+            };
+            right = span.end;
+            Some((start, signature, span))
+        })
+    }
+
     /// The start of the signature whose box is under the pointer.
     fn signature_under(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<Ticks> {
         let x = f32::from(position.x - self.areas.globals.left());
-        let bars = self.document.read(cx).project().bars();
-        bars.signatures()
-            .filter(|(start, signature)| {
-                let left = self.viewport.x_of(*start as f64);
-                (left..left + marker_width(*signature)).contains(&x)
-            })
-            .map(|(start, _)| start)
+        self.signature_boxes(cx)
+            .filter(|(_, _, span)| span.contains(&x))
+            .map(|(start, _, _)| start)
             .last()
     }
 

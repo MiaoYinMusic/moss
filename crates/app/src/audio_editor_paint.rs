@@ -267,6 +267,9 @@ impl AudioEditor {
             }));
         let mode_name = mode.map_or("Off", mode_name);
         ui::toolbar()
+            // Keep related controls together when the inspector or a side
+            // panel leaves too little room for one row.
+            .when(self.pitch_mode(), |bar| bar.h_auto().py(px(5.)).flex_wrap())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|editor, _, window, cx| editor.focus.focus(window, cx)),
@@ -294,15 +297,16 @@ impl AudioEditor {
             .child(
                 div()
                     .id("audio-caption")
+                    .debug_selector(|| "audio-caption".into())
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(64.))
                     .truncate()
                     .text_color(theme::text_dim())
                     .child(caption.clone())
                     .tooltip(ui::tip(caption)),
             )
             .when(self.pitch_mode(), |bar| {
-                bar.child(self.pitch_tools(window, cx))
+                bar.children(self.pitch_tools(window, cx))
             })
             .when(c.is_some(), |bar| {
                 let mode = self.menu_button(Menu::Mode, "audio-mode", mode_name, modes, cx);
@@ -669,7 +673,7 @@ impl AudioEditor {
 }
 
 impl AudioEditor {
-    fn pitch_tools(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn pitch_tools(&self, window: &mut Window, cx: &mut Context<Self>) -> [Div; 2] {
         const ROOTS: [&str; 12] = [
             "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "A♭", "A", "B♭", "B",
         ];
@@ -716,11 +720,8 @@ impl AudioEditor {
             .iter()
             .find(|(_, mask)| *mask == scale.intervals)
             .map_or("Chromatic", |s| s.0);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(8.))
+        let group = || div().flex().flex_none().items_center().gap(px(8.));
+        let quantize = group()
             .child(
                 ui::group().child(
                     ui::icon_button(
@@ -751,15 +752,16 @@ impl AudioEditor {
                         cx,
                     ))
                     .child(self.menu_button(Menu::Scale, "pitch-scale", name, scales, cx)),
-            )
-            .child("Pitch Correction")
-            .child(slider)
-            .child(div().w(px(36.)).text_right().child(format!("{strength}%")))
-            .child(
-                ui::button("pitch-apply", "Apply").on_click(cx.listener(move |e, _, _, cx| {
-                    e.pitch_command(PitchAction::Correct(scale, strength), cx)
-                })),
-            )
+            );
+        let correction =
+            group()
+                .child("Pitch Correction")
+                .child(slider)
+                .child(div().w(px(36.)).text_right().child(format!("{strength}%")))
+                .child(ui::button("pitch-apply", "Apply").on_click(cx.listener(
+                    move |e, _, _, cx| e.pitch_command(PitchAction::Correct(scale, strength), cx),
+                )));
+        [quantize, correction]
     }
 
     fn keyboard(&self, bounds: Rect, window: &mut Window, cx: &mut App) {

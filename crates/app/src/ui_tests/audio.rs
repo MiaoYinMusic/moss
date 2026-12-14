@@ -72,6 +72,44 @@ impl Rig<'_> {
 }
 
 #[gpui::test]
+fn flex_pitch_keeps_snap_in_reach_at_minimum_width(cx: &mut TestAppContext) {
+    let (mut rig, _) = drums(cx);
+    rig.press("e", false);
+    rig.click_widget("audio-mode");
+    rig.click_widget("flex-Flex Pitch");
+    assert_eq!(rig.flex_mode(), Some(FlexMode::Pitch));
+    rig.cx.simulate_resize(size(px(1120.), px(480.)));
+    for side in [false, true] {
+        if side {
+            rig.click_widget("side-people");
+        }
+        rig.frames();
+        let lane = rig.cx.debug_bounds("audio-editor").unwrap();
+        assert!(rig.cx.debug_bounds("audio-caption").unwrap().size.width >= px(64.));
+        let controls = [
+            "pitch-scissors",
+            "pitch-time",
+            "pitch-root",
+            "pitch-scale",
+            "pitch-apply",
+            "audio-flex",
+            "audio-mode",
+            "audio-snap",
+            "audio-menu",
+        ];
+        lie_apart(&mut rig, lane.right().into(), &controls);
+        for id in controls {
+            assert!(
+                rig.cx.debug_bounds(id).unwrap().bottom() <= lane.top(),
+                "{id}"
+            );
+        }
+        rig.click_widget("audio-menu");
+        rig.click_widget("audio-Smart");
+    }
+}
+
+#[gpui::test]
 fn e_opens_the_editor_that_suits_the_region(cx: &mut TestAppContext) {
     let (mut rig, _) = drums(cx);
     rig.press("e", false);
