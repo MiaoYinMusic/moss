@@ -105,3 +105,19 @@ after = expect('"Bass_bip" Audio')
 assert '"Drums_bip" Audio' in after and after.count(" muted") == 2
 anna.do("key cmd-z")
 assert "_bip" not in agree()
+
+print("5  Arm two instruments at once and record both with one keyboard")
+anna.do("key enter", "click 267,159", "key cmd-d", "wait-idle",
+        "click 267,159", "click 267,243 shift", "key ctrl-r", "shot armed.png")
+silent = agree()
+assert len(re.findall(r'^track \d+ "Synth" Instrument', silent, re.M)) == 2, silent
+anna.do("key cmd-k", "key r")
+anna.until("recording true")
+anna.do("wait 2.6", "keydown a", "wait 0.2", "keyup a", "key space", "key cmd-k")
+anna.until("recording false")
+played = agree()
+assert played.count("    note ") == silent.count("    note ") + 2, played
+ben.do("shot layers.png")
+bounce("layers.wav")
+anna.do("key cmd-z")
+assert agree().count("    note ") == silent.count("    note ")

@@ -593,12 +593,12 @@ impl Controls {
                         if text.is_empty() {
                             return false;
                         }
-                        if text != this.data.name {
-                            cx.emit(StripEvent::Rename {
-                                track,
-                                name: text.into(),
-                            });
-                        }
+                        // Also if it has the name already: the other selected tracks
+                        // get it, too.
+                        cx.emit(StripEvent::Rename {
+                            track,
+                            name: text.into(),
+                        });
                     }
                     Field::Volume | Field::Send(_) => {
                         let Ok(db) = text.parse::<f32>() else {

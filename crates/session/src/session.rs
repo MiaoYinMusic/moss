@@ -1362,6 +1362,38 @@ mod group_tests {
     }
 
     #[test]
+    fn selected_instruments_are_armed_together_and_a_name_they_have_is_no_step() {
+        let (mut s, _, a, _) = kit();
+        let mut instrument = |name| {
+            s.edit(|e| e.add_track(TrackKind::Instrument, name, None))
+                .unwrap()
+        };
+        let [keys, pad, bass] = ["Keys", "Pad", "Bass"].map(&mut instrument);
+        s.select_tracks(Some(pad), &[a, keys, pad]);
+        s.set_groups_active(false);
+        s.arm_for_recording(&[a, keys, pad], pad, true, false)
+            .unwrap();
+        assert!([a, keys, pad].iter().all(|&t| s.track_state(t).armed));
+        assert!(!s.track_state(bass).armed);
+        let mut both = [keys, pad];
+        both.sort();
+        assert_eq!(s.live_tracks(), both);
+        assert_eq!(s.selected_tracks(), [a, keys, pad], "still selected");
+
+        s.arm_for_recording(&[bass], bass, true, true).unwrap();
+        assert_eq!(s.live_tracks(), [bass]);
+        assert!(!s.track_state(a).armed);
+        assert_eq!(s.selected_tracks(), [a, keys, pad]);
+
+        let n = s.history().len();
+        s.rename_tracks(&[keys], "Keys").unwrap();
+        assert_eq!(s.history().len(), n);
+        s.rename_tracks(&[keys, pad], "Keys").unwrap();
+        assert_eq!(s.history().len(), n + 1);
+        assert_eq!(s.project().track(pad).unwrap().name, "Keys");
+    }
+
+    #[test]
     fn consecutive_inputs_are_checked_before_any_change() {
         let (mut s, _, a, b) = kit();
         let _input = s.use_offline_input(5);
