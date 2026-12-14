@@ -452,7 +452,9 @@ impl Editor {
         check_range(target.start, clip.length)?;
         let destination = self.find_track(target.track)?;
         check_kind(destination, clip.kind)?;
-        let reversed = clip.reverse && clip.chosen.is_none() && destination.flex.is_none();
+        let reversed = clip.reverse
+            && clip.chosen.is_none()
+            && crate::FlexMode::allows_reverse(destination.flex);
         let placement = Placement {
             track: target.track,
             sound_from: self.sound_after_move(clip, target.track),
@@ -516,7 +518,20 @@ impl Editor {
             for target in targets {
                 let clip = editor.find_clip(target.clip)?;
                 let source = match clip.kind {
-                    // Nothing changes a recording, so a copy needs no other one.
+                    // Give both collaborators the same source for their
+                    // first concurrent edits of a copied melody.
+                    TrackKind::Audio
+                        if !alias
+                            && clip.chosen.is_none()
+                            && editor.find_track(target.track)?.flex
+                                == Some(crate::FlexMode::Pitch) =>
+                    {
+                        let copy = editor.copy_of_recording(clip.source)?;
+                        for marker in editor.project.flex(clip.source).points() {
+                            editor.put_marker(copy, marker);
+                        }
+                        copy
+                    }
                     TrackKind::Instrument if !alias => {
                         editor.copy_of_source(clip.source, &mut sources)?
                     }
@@ -992,7 +1007,7 @@ impl Editor {
                         "flatten the takes before reversing a region",
                     ));
                 }
-                if e.find_track(c.track)?.flex.is_some() {
+                if !crate::FlexMode::allows_reverse(e.find_track(c.track)?.flex) {
                     return Err(EditError::Impossible(
                         "turn off Flex on this track before reversing audio",
                     ));
@@ -1019,12 +1034,15 @@ impl Editor {
             e.put(id, Field::FADE_IN_CURVE, i64::from(c.fade_in_curve));
             e.put(id, Field::FADE_OUT_CURVE, i64::from(c.fade_out_curve));
             e.put(id, Field::FADE_TYPE, c.fade_type as i64);
-            let reversed =
-                c.reverse && shown.chosen.is_none() && e.find_track(shown.track)?.flex.is_none();
+            let reversed = c.reverse
+                && shown.chosen.is_none()
+                && crate::FlexMode::allows_reverse(e.find_track(shown.track)?.flex);
             e.put(id, Field::PLACEMENT, shown.placement_for(reversed));
             e.put(id, Field::PASS_LENGTH, Value::Unset);
             e.put(id, Field::REVERSE, c.reverse);
             e.put(id, Field::STRETCH, c.stretch);
+            e.put(id, Field::TRANSPOSE, i64::from(c.transpose));
+            e.put(id, Field::FINE_TUNE, i64::from(c.fine_tune));
             for (field, cut) in [Field::LEFT_FRACTION, Field::RIGHT_FRACTION]
                 .into_iter()
                 .zip(c.time.cuts)

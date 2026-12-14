@@ -101,6 +101,7 @@ type Group = (Vec<SlotId>, Arc<[PlanClip]>);
 /// What is made of a file before it plays.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Shape {
+    pub pitch: moss_model::RegionPitch,
     /// How much faster it runs, without a change of pitch.
     pub speed: f64,
     /// How its flex markers move what is in it. That comes before `speed`.
@@ -169,6 +170,7 @@ pub(crate) struct Need {
 impl Shape {
     pub fn faster(speed: f64) -> Self {
         Self {
+            pitch: Default::default(),
             speed,
             flex: None,
             part: Part::WHOLE,
@@ -178,6 +180,7 @@ impl Shape {
     /// A change of trim can reuse a render of the same key.
     pub fn key(&self, file: FileHash) -> ShapeKey {
         ShapeKey {
+            pitch: self.pitch.clone(),
             file,
             flex: self.flex.clone(),
             speed: self.speed.to_bits(),
@@ -189,6 +192,7 @@ impl Shape {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct ShapeKey {
     pub file: FileHash,
+    pub pitch: moss_model::RegionPitch,
     pub flex: Option<(FlexMode, FlexMap)>,
     pub speed: u64,
 }
@@ -930,10 +934,15 @@ fn stand_in<'a>(
     })
 }
 
-fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
-    let Some((mode, map)) = &span.flex else {
-        return Shape::faster(span.speed);
-    };
+pub(crate) fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
+    let identity = (FlexMode::Pitch, FlexMap::default());
+    if span.flex.is_none() && span.pitch.notes.is_empty() {
+        return Shape {
+            pitch: span.pitch.clone(),
+            ..Shape::faster(span.speed)
+        };
+    }
+    let (mode, map) = span.flex.as_ref().unwrap_or(&identity);
     let edges = (project.clip(span.clip)).and_then(|clip| project.span_edges(clip, span));
     let part = edges.map_or(Part::WHOLE, |(first, last)| {
         // audio_spans can join several contiguous regions. Its clip is the
@@ -973,7 +982,19 @@ fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
     } else {
         map.clone()
     };
+    let range = part
+        .padded(
+            project
+                .recording(span.source)
+                .map_or(0, |r| r.frames as usize),
+        )
+        .surroundings(usize::MAX);
+    let pitch = span.pitch.within(range.start as u64, range.end as u64);
+    if !pitch.active() && span.flex.is_none() {
+        return Shape::faster(span.speed);
+    }
     Shape {
+        pitch,
         speed: span.speed,
         flex: Some((*mode, map)),
         part,

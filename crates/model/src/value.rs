@@ -110,7 +110,19 @@ impl Field {
     pub const REVERSE: Self = Self(82);
     pub const STRETCH: Self = Self(83);
 
+    pub const TRANSPOSE: Self = Self(84);
+    pub const FINE_TUNE: Self = Self(85);
     pub const ZONE: Self = Self(90);
+    /// Of a note in a recording, see [`PitchNote`](crate::PitchNote).
+    pub const SHIFT: Self = Self(91);
+    pub const DRIFT_IN: Self = Self(92);
+    pub const DRIFT_OUT: Self = Self(93);
+    pub const VIBRATO: Self = Self(94);
+    pub const NOTE_GAIN: Self = Self(95);
+    pub const FORMANT: Self = Self(96);
+    // A split or joined note exists even with all controls at their defaults.
+    pub const PITCH_PART: Self = Self(97);
+
     /// Of a mixer group. Each switch is a value of its own.
     pub const GROUP_VOLUME: Self = Self(100);
     pub const GROUP_MUTE: Self = Self(101);
@@ -131,7 +143,6 @@ impl Field {
     pub const GROUP_SOLO: Self = Self(114);
     pub const GROUP_RECORD_ENABLE: Self = Self(115);
     pub const GROUP_AUTOMATION_MODE: Self = Self(116);
-
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people
@@ -278,6 +289,12 @@ pub enum Birth {
         length: Ticks,
     },
     Zone(SlotId),
+    PitchNote {
+        source: SourceId,
+        from: u64,
+        to: u64,
+        heard: i32,
+    },
     /// Of channel strips, in the mixer.
     Group,
     /// Its id is made of both, so that two people who add the same track to a group
@@ -740,6 +757,38 @@ mod tests {
         bytes[tag] += 1;
         assert_eq!(Value::from_bytes(&bytes), Value::Raw(bytes.clone().into()));
         assert_eq!(Value::from_bytes(&bytes).to_bytes(), bytes);
+    }
+
+    #[test]
+    fn old_readers_keep_the_new_birth_and_stretch_mode_three() {
+        let birth = Value::Birth(Birth::PitchNote {
+            source: SourceId::from_raw(7),
+            from: 1,
+            to: 2,
+            heard: 6000,
+        });
+        let bytes = birth.to_bytes();
+        assert_eq!(bytes, [11, 20, 0, 7, 1, 2, 224, 93]);
+        // Simulate the last released tag (Zone, 19) being the end.
+        let old = if bytes[0] == 11 && bytes[1] > 19 {
+            Value::Raw(bytes.into())
+        } else {
+            Value::from_bytes(&bytes)
+        };
+        assert_eq!(Value::from_bytes(&old.to_bytes()), birth);
+        let mode = Value::Integer(crate::FlexMode::Pitch.number()).to_bytes();
+        assert_eq!(mode, [2, 6]);
+        let old_mode = match Value::from_bytes(&mode) {
+            Value::Integer(1) => Some(crate::FlexMode::Slicing),
+            Value::Integer(2..) => Some(crate::FlexMode::Polyphonic),
+            _ => None,
+        };
+        assert_eq!(old_mode, Some(crate::FlexMode::Polyphonic));
+        assert_eq!(crate::FlexMode::from_number(4), old_mode);
+        assert_eq!(
+            crate::FlexMode::from_number(3),
+            Some(crate::FlexMode::Pitch)
+        );
     }
 
     #[test]

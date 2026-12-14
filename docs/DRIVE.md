@@ -17,6 +17,8 @@ scripts/drive.sh target/a a.txt --demo
 
 在仓库根目录运行 `scripts/drive-pair.sh target/chain scripts/drive-chain.py`。两份隐藏静音的 Moss 导入合成的底鼓和贝斯，比较 No Output、侧链压缩、独奏和 Gate 的 WAV。面板菜单用 `click #side-chain`。状态里的 `side chain` 后面是源轨名。两个人的文件和截图在各自的子目录里。
 
+`scripts/drive-pair.sh target/flexpitch scripts/drive-flexpitch.py` 用合成的单声部旋律测试两人同时改音高和增益、撤销、六个把手、移动、修剪、切开接合、校音、转 MIDI 和整段移调，最后逐采样比较两份 WAV。等 `here pitch notes 8` 后用 `#pitch-note-2` 和 `#pitch-2-Gain` 操作第 3 个音。各自目录下的 `editor.png` 显示选中的音和把手。Anna 的 `menu.png` 显示右键菜单，`tracks.png` 显示轨道拉高后的音符和片段检查器。
+
 多路乐器的按钮是 `#add-output-bus` 和 `#remove-output-bus`。总线状态的 `input "Kit" pair 2` 表示乐器 Kit 的第二对输出。无需安装插件的双人测试可用 `cargo test --offline -p moss-session --test prints output_pairs`。
 
 ## 示例

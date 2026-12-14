@@ -113,6 +113,11 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
             period,
             flex: project.flex(clip.source),
             edges: project.flex_edges(&clip)?,
+            pitches: if track.flex == Some(FlexMode::Pitch) {
+                session.pitches_for(clip.source).map(Arc::new)
+            } else {
+                None
+            },
             analysis: session.analysis(recording.file),
             peaks: w.peaks(recording.file),
             frames: session.frames(recording.file),
@@ -161,6 +166,11 @@ pub fn edit(
     event: &AudioEvent,
 ) -> Result<(), SessionError> {
     match event {
+        AudioEvent::Pitch {
+            clip,
+            notes,
+            action,
+        } => session.edit(|e| action.apply(e, *clip, notes)),
         AudioEvent::Flex {
             clip,
             points,

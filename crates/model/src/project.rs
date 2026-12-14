@@ -152,6 +152,7 @@ pub(crate) struct Events {
     /// Of a recording, sorted by frame and id. [`Project::flex`] has those that
     /// make sense together.
     pub flex: Vec<FlexMarker>,
+    pub pitches: BTreeMap<u64, crate::PitchNote>,
 }
 
 /// The drag mode belongs to this window. Only the resulting edits travel.
@@ -230,6 +231,9 @@ pub struct Clip {
     pub fade_in_curve: i8,
     pub fade_out_curve: i8,
     pub fade_type: FadeType,
+    /// Audio region controls, in semitones and cents respectively.
+    pub transpose: i8,
+    pub fine_tune: i8,
     /// Stored even while Flex is on.
     pub reverse: bool,
     pub reversed: bool,

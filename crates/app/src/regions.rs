@@ -103,6 +103,7 @@ impl Band {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
+    Pitch(moss_model::PitchNote),
     Move,
     Left,
     Right,
@@ -141,9 +142,17 @@ impl RegionDrag {
         }
     }
 
+    pub fn pitch_offset(self, clip: ClipId, n: moss_model::PitchNote) -> i32 {
+        if self.id != clip || !matches!(self.part, Part::Pitch(p) if p.from == n.from) {
+            return 0;
+        }
+        let delta = (f32::from(self.pressed.y - self.now.y) / 12.).round() as i32 * 100;
+        (n.shift + delta).clamp(-2400, 2400) - n.shift
+    }
+
     pub fn cursor(self) -> CursorStyle {
         match self.part {
-            Part::Curve { .. } => CursorStyle::ResizeUpDown,
+            Part::Curve { .. } | Part::Pitch(_) => CursorStyle::ResizeUpDown,
             Part::Move => CursorStyle::ClosedHand,
             Part::Loop => CursorStyle::PointingHand,
             _ => CursorStyle::ResizeLeftRight,
@@ -152,6 +161,7 @@ impl RegionDrag {
 
     pub fn label(self) -> &'static str {
         match self.part {
+            Part::Pitch(_) => "Pitch",
             Part::Move if self.alias => "Alias",
             Part::Move if self.copy => "Copy",
             Part::Move => "Move",
@@ -483,6 +493,14 @@ impl Timeline {
                 falling,
             };
         }
+        if let Some(row) = self.row_of(c.track, cx)
+            && let Some((note, _)) = self
+                .pitch_bars(self.document.read(cx), c, row, c.start)
+                .into_iter()
+                .find(|(_, b)| b.contains(&p))
+        {
+            return Part::Pitch(note);
+        }
         Part::Move
     }
 
@@ -493,7 +511,7 @@ impl Timeline {
         }
         Some(match self.part(c, p, Modifiers::default(), cx) {
             Part::Loop => CursorStyle::PointingHand,
-            Part::Curve { .. } => CursorStyle::ResizeUpDown,
+            Part::Curve { .. } | Part::Pitch(_) => CursorStyle::ResizeUpDown,
             Part::Move => CursorStyle::OpenHand,
             _ => CursorStyle::ResizeLeftRight,
         })
@@ -640,6 +658,9 @@ impl Timeline {
             return drag;
         };
         drag.now = event.position;
+        if matches!(drag.part, Part::Pitch(_)) {
+            return drag;
+        }
         drag.copy = drag.part == Part::Move && event.modifiers.alt;
         drag.alias = drag.copy && event.modifiers.shift;
         let at = match drag.part {
@@ -705,6 +726,7 @@ impl Timeline {
             }
             let mut shown = c.clone();
             match drag.part {
+                Part::Pitch(_) => return drag,
                 Part::Move => {
                     if let Some(i) = index(c.track).and_then(|i| i.checked_add_signed(rows)) {
                         shown.track = tracks[i].id;
@@ -806,6 +828,15 @@ impl Timeline {
 
     pub fn release_region(&mut self, drag: RegionDrag, cx: &mut Context<Self>) {
         let preview = std::mem::take(&mut self.preview);
+        if let Part::Pitch(n) = drag.part {
+            let delta = drag.pitch_offset(drag.id, n);
+            if delta != 0 {
+                self.document.update(cx, |w, cx| {
+                    w.edit(cx, |e| e.shift_pitch(drag.id, &[n], delta));
+                });
+            }
+            return;
+        }
         if drag.part == Part::Move
             && passed_threshold(drag.pressed, drag.now)
             && self
@@ -861,6 +892,7 @@ impl Timeline {
                 return;
             };
             match drag.part {
+                Part::Pitch(_) => (),
                 Part::Move => {
                     let targets: Vec<_> = preview
                         .iter()

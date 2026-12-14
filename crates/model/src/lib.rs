@@ -53,11 +53,12 @@ pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
 pub use edit::{
     AutomationPass, ClipTarget, MAX_SENDS, Moves, NewControl, NewNote, NewRecording, NewTake,
-    NewTakes, NewVersion, QuantizeOptions, Retimed, Retiming, Stroke, passed_controls,
+    NewTakes, NewVersion, PITCH_VERSION, PitchEdit, PitchNote, PitchScale, QuantizeOptions,
+    Retimed, Retiming, Stroke, passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use feel::{Anchors, Groove, GrooveStep, Onset, SwingGrid};
-pub use flex::{FlexMap, FlexMode, FlexPoint, flex_room};
+pub use flex::{FlexMap, FlexMode, FlexPoint, RegionPitch, flex_room};
 pub use folder::{FolderError, InputChannels, Local, ProjectFolder};
 pub use history::{HistoryEntry, UndoScope};
 pub use id::{

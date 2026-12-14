@@ -1,11 +1,11 @@
 //! The audio files of the project in memory.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use moss_media::{MediaError, Peaks, Sound, Store};
-use moss_model::{FileHash, FlexMode, Project, TrackKind};
+use moss_model::{FileHash, FlexMode, PITCH_VERSION, PitchNote, Project, SourceId, TrackKind};
 use moss_stretch::{Method, Point, Transient};
 
 use super::FileState;
@@ -34,7 +34,7 @@ const BATCH: usize = 32;
 
 /// `None` if the file plays as it is.
 fn key(file: FileHash, shape: &Shape) -> Option<Key> {
-    let is_bent = shape.flex.is_some() || !is_natural(shape.speed);
+    let is_bent = shape.pitch.active() || shape.flex.is_some() || !is_natural(shape.speed);
     is_bent.then(|| shape.key(file))
 }
 
@@ -69,6 +69,7 @@ struct Batch {
 }
 
 struct Work {
+    detected: Option<Arc<Detected>>,
     key: Key,
     part: Part,
     input: Arc<[f32]>,
@@ -98,8 +99,30 @@ impl Batch {
 }
 
 impl Work {
-    fn run(self, report: impl FnMut(f32) -> bool) -> Option<Arc<[f32]>> {
+    fn run(mut self, mut progress: impl FnMut(f32) -> bool) -> Option<Arc<[f32]>> {
+        let pitch = &self.key.pitch;
+        let mut done = 0.;
+        if !pitch.notes.is_empty() {
+            self.input = self
+                .detected
+                .as_ref()?
+                .tuned(&self.input, &pitch.notes, |p| progress(0.4 * p))?;
+            done = 0.4;
+        }
+        let shift = f32::from(pitch.transpose) + f32::from(pitch.fine_tune) / 100.;
+        if shift != 0. {
+            self.input = moss_stretch::transpose(&self.input, shift, |p| progress(done + 0.3 * p))?;
+            done += 0.3;
+        }
+        let report = |p| progress(done + (1. - done) * p);
         let speed = f64::from_bits(self.key.speed);
+        if is_natural(speed) && self.key.flex.as_ref().is_none_or(|(_, m)| m.is_empty()) {
+            let kept = self.part;
+            if kept.start == 0 && kept.end == self.input.len() / 2 {
+                return Some(self.input);
+            }
+            return Some(self.input.get(2 * kept.start..2 * kept.end)?.into());
+        }
         let Some((mode, map)) = self.key.flex else {
             return moss_stretch::stretch(&self.input, speed, report);
         };
@@ -167,13 +190,15 @@ pub(super) struct Files {
     stretches: BTreeMap<Key, Stretch>,
     batches: Vec<Batch>,
     progress: Option<f32>,
-    analyses: Vec<(FileHash, Task<Analysis>)>,
+    analyses: Vec<(FileHash, Task<Findings>)>,
+    requests: BTreeSet<FileHash>,
 }
 
 struct File {
     content: Content,
     /// Once it has been made.
     analysis: Option<Arc<Analysis>>,
+    detected: Option<Arc<Detected>>,
     /// The last generation that wanted it.
     wanted_in: u64,
 }
@@ -207,8 +232,16 @@ impl Files {
             if seen.insert(need.file) {
                 wanted.push(need.file);
             }
+            if !need.shape.pitch.notes.is_empty() {
+                self.request_pitch(need.file);
+            }
             if let Some(key) = key(need.file, &need.shape) {
                 speeds.push((key, need.shape.part));
+            }
+        }
+        for &file in &self.requests {
+            if seen.insert(file) {
+                wanted.push(file);
             }
         }
         if wanted != self.wanted {
@@ -310,7 +343,8 @@ impl Files {
                 Ok(Some(sound)) => {
                     come.push(*hash);
                     self.here.insert(*hash);
-                    self.analyses.push((*hash, analyse(&sound)));
+                    self.analyses
+                        .push((*hash, analyse(&sound, None, self.requests.contains(hash))));
                     Content::Ready(sound)
                 }
                 Ok(None) => Content::Missing,
@@ -353,6 +387,7 @@ impl Files {
             let file = File {
                 content: Content::Loading(task, name),
                 analysis: None,
+                detected: None,
                 wanted_in: self.generation,
             };
             self.files.insert(hash, file);
@@ -362,13 +397,43 @@ impl Files {
     /// Puts a file there that is in memory already.
     pub fn insert(&mut self, hash: FileHash, sound: Sound) {
         self.here.insert(hash);
-        self.analyses.push((hash, analyse(&sound)));
+        self.analyses
+            .push((hash, analyse(&sound, None, self.requests.contains(&hash))));
         let file = File {
             content: Content::Ready(sound),
             analysis: None,
+            detected: None,
             wanted_in: self.generation,
         };
         self.files.insert(hash, file);
+    }
+
+    pub fn request_pitch(&mut self, hash: FileHash) {
+        if self.files.get(&hash).is_none_or(|f| f.detected.is_none()) {
+            self.requests.insert(hash);
+        }
+    }
+
+    pub fn pitches(
+        &self,
+        project: &Project,
+        hash: FileHash,
+        source: Option<SourceId>,
+    ) -> Option<Pitches> {
+        let detected = self.files.get(&hash)?.detected.as_ref()?;
+        let mut notes = source.map_or_else(
+            || detected.notes.clone(),
+            |s| project.pitch_notes(s, &detected.notes),
+        );
+        for n in &mut notes {
+            n.level = detected.level(n.from, n.to);
+        }
+        Some(Pitches {
+            source,
+            notes,
+            curve: detected.curve.clone(),
+            version: PITCH_VERSION,
+        })
     }
 
     fn collect_analyses(&mut self, core: &mut Core) {
@@ -379,15 +444,38 @@ impl Files {
             let Some(result) = task.poll() else {
                 return true;
             };
-            // It can only fail if there is no thread for it.
-            let nothing = |_| Analysis {
-                transients: Vec::new(),
-                mode: FlexMode::Polyphonic,
-            };
-            file.analysis = Some(Arc::new(result.unwrap_or_else(nothing)));
+            match result {
+                Ok((analysis, pitch)) => {
+                    file.analysis = Some(analysis);
+                    if let Some(pitch) = pitch {
+                        file.detected = Some(Arc::new(pitch));
+                        self.requests.remove(hash);
+                    }
+                }
+                Err(error) => {
+                    self.requests.remove(hash);
+                    core.notice(error.to_string());
+                }
+            }
             core.changed.files.insert(*hash);
             false
         });
+        for hash in &self.requests {
+            if self.analyses.len() >= READERS {
+                break;
+            }
+            if let Some(File {
+                content: Content::Ready(sound),
+                analysis: Some(analysis),
+                detected: None,
+                ..
+            }) = self.files.get(hash)
+                && !self.analyses.iter().any(|(f, _)| f == hash)
+            {
+                self.analyses
+                    .push((*hash, analyse(sound, Some(analysis.clone()), true)));
+            }
+        }
     }
 
     /// Wanted, but not in the store. The most urgent first.
@@ -457,7 +545,12 @@ impl Files {
                 continue;
             }
             if let Some(sound) = self.sound(key.file) {
+                let detected = self.files.get(&key.file).and_then(|f| f.detected.clone());
+                if !key.pitch.notes.is_empty() && detected.is_none() {
+                    continue;
+                }
                 work.push(Work {
+                    detected,
                     key: key.clone(),
                     part,
                     input: sound.samples.clone(),
@@ -491,10 +584,11 @@ impl Files {
         if let Some(ready) = old.as_ref().and_then(|old| self.ready.get_mut(old)) {
             ready.last = now;
         }
-        key.flex.is_some()
-            && (is_natural(f64::from_bits(key.speed))
-                || self.ready.contains_key(key)
-                || old.is_some_and(|old| old.speed == key.speed))
+        key.pitch.active()
+            || key.flex.is_some()
+                && (is_natural(f64::from_bits(key.speed))
+                    || self.ready.contains_key(key)
+                    || old.is_some_and(|old| old.speed == key.speed))
     }
 
     fn evict_stretches(&mut self, now: Instant) {
@@ -641,12 +735,16 @@ impl Files {
         {
             return Some((key, ready));
         }
-        let (_, wanted) = key.flex.as_ref()?;
+        if key.flex.is_none() && !key.pitch.active() {
+            return None;
+        }
+        let wanted = key.flex.as_ref().map(|(_, map)| map);
         // Marker lists sort by file position. Bound the search on either
         // side so a thousand pending cuts don't each scan a thousand maps.
         let before = self.ready.range(..key).rev().take(8);
         let after = self.ready.range(key..).take(8);
         let plain = Key {
+            pitch: Default::default(),
             file: key.file,
             flex: None,
             speed: key.speed,
@@ -663,7 +761,7 @@ impl Files {
             let common = other.flex.as_ref().map_or(0, |(_, map)| {
                 let mut points = map.points().iter().peekable();
                 wanted
-                    .points()
+                    .map_or(&[][..], |map| map.points())
                     .iter()
                     .filter(|p| {
                         while points.next_if(|other| other < p).is_some() {}
@@ -734,23 +832,185 @@ impl Files {
     }
 }
 
-fn analyse(sound: &Sound) -> Task<Analysis> {
+/// A recording-specific view of file analysis. Curve samples are cents at
+/// 5 ms intervals, with NaN in unvoiced passages.
+#[derive(Clone, Debug)]
+pub struct Pitches {
+    pub source: Option<SourceId>,
+    pub notes: Vec<PitchNote>,
+    pub curve: Arc<[f32]>,
+    pub version: u8,
+}
+
+struct Phrase {
+    notes: Vec<PitchNote>,
+    audio: Arc<[f32]>,
+}
+
+struct Detected {
+    // Shared only between render workers. One recent version per phrase.
+    phrases: Mutex<BTreeMap<usize, Phrase>>,
+    notes: Vec<PitchNote>,
+    curve: Arc<[f32]>,
+    energy: Vec<f64>,
+}
+impl Detected {
+    /// A bend can move the rest of the same breath by a fraction of a
+    /// period. Cut only in unvoiced gaps of at least 100 ms and never
+    /// through a joined note. Boundaries are on the detector's clock.
+    fn tuned(
+        &self,
+        input: &[f32],
+        notes: &[PitchNote],
+        mut progress: impl FnMut(f32) -> bool,
+    ) -> Option<Arc<[f32]>> {
+        let hop = moss_stretch::HOP;
+        let frames = input.len() / 2;
+        let mut out: Arc<[f32]> = input.into();
+        let data = Arc::get_mut(&mut out)?;
+        let mut start = 0;
+        let mut gap = 0;
+        let mut pending = notes;
+        for i in 0..=self.curve.len() {
+            let end = if i == self.curve.len() {
+                frames
+            } else if self.curve[i].is_nan() {
+                gap += 1;
+                continue;
+            } else {
+                let silence = std::mem::take(&mut gap);
+                if silence < 20 {
+                    continue;
+                }
+                (i - silence / 2) * hop
+            };
+            let count = pending.partition_point(|n| n.to <= end as u64);
+            if pending.get(count).is_some_and(|n| n.from < end as u64) {
+                continue;
+            }
+            let (part, rest) = pending.split_at(count);
+            if !part.is_empty() {
+                if !progress(start as f32 / frames as f32) {
+                    return None;
+                }
+                let range = 2 * start..2 * end;
+                let audio = self.tune_phrase(input, start, end, part, |p| {
+                    progress((start as f32 + p * (end - start) as f32) / frames as f32)
+                })?;
+                data[range].copy_from_slice(&audio);
+            }
+            pending = rest;
+            if pending.is_empty() {
+                break;
+            }
+            start = end;
+        }
+        (pending.is_empty() && progress(1.)).then_some(out)
+    }
+
+    fn tune_phrase(
+        &self,
+        input: &[f32],
+        start: usize,
+        end: usize,
+        notes: &[PitchNote],
+        progress: impl FnMut(f32) -> bool,
+    ) -> Option<Arc<[f32]>> {
+        if let Some(phrase) = self.phrases.lock().ok()?.get(&start)
+            && phrase.notes == notes
+            && phrase.audio.len() == 2 * (end - start)
+        {
+            return Some(phrase.audio.clone());
+        }
+        // Do the signal processing outside the cache lock.
+        let hop = moss_stretch::HOP;
+        let tunes: Vec<_> = notes
+            .iter()
+            .map(|n| moss_stretch::Tune {
+                from: n.from - start as u64,
+                to: n.to - start as u64,
+                shift: n.shift as f32,
+                drift_in: n.drift_in as f32,
+                drift_out: n.drift_out as f32,
+                vibrato: n.vibrato as f32 / 100.,
+                gain: n.gain as f32 / 10.,
+                formant: n.formant as f32,
+            })
+            .collect();
+        let sound = moss_stretch::tune(
+            &input[2 * start..2 * end],
+            &self.curve[start / hop..end / hop],
+            &tunes,
+            progress,
+        )?;
+        let mut phrases = self.phrases.lock().ok()?;
+        phrases.retain(|&at, old| at >= end || at + old.audio.len() / 2 <= start);
+        phrases.insert(
+            start,
+            Phrase {
+                notes: notes.to_vec(),
+                audio: sound.clone(),
+            },
+        );
+        Some(sound)
+    }
+
+    fn level(&self, from: u64, to: u64) -> i32 {
+        let hop = moss_stretch::HOP;
+        let a = (from as usize / hop).min(self.energy.len() - 1);
+        let b = (to as usize).div_ceil(hop).min(self.energy.len() - 1);
+        let mean = (self.energy[b] - self.energy[a]) / ((b - a).max(1) * hop * 2) as f64;
+        (100. * mean.max(1e-10).log10()).round() as i32
+    }
+}
+
+type Findings = (Arc<Analysis>, Option<Detected>);
+fn analyse(sound: &Sound, previous: Option<Arc<Analysis>>, pitch: bool) -> Task<Findings> {
     let samples = sound.samples.clone();
     Task::start(move |signals| {
-        let transients = moss_stretch::transients(&samples, |progress| signals.report(progress));
-        let transients = transients.unwrap_or_default();
-        let mode = match moss_stretch::method_for(&samples, &transients) {
-            Method::Slicing => FlexMode::Slicing,
-            Method::Polyphonic => FlexMode::Polyphonic,
-        };
-        Ok(Analysis { transients, mode })
+        let analysis = previous.unwrap_or_else(|| {
+            let transients = moss_stretch::transients(&samples, |progress| {
+                signals.report(if pitch { progress * 0.1 } else { progress })
+            });
+            let transients = transients.unwrap_or_default();
+            let mode = match moss_stretch::method_for(&samples, &transients) {
+                Method::Slicing => FlexMode::Slicing,
+                Method::Polyphonic => FlexMode::Polyphonic,
+            };
+            Arc::new(Analysis { transients, mode })
+        });
+        if !pitch {
+            return Ok((analysis, None));
+        }
+        let found = moss_stretch::pitch(&samples, |p| signals.report(0.1 + p * 0.9))
+            .ok_or_else(|| SessionError::say("Try analysing this recording again."))?;
+        let notes = found
+            .notes
+            .iter()
+            .map(|n| PitchNote::new(n.from, n.to, n.cents.round() as i32))
+            .collect();
+        let mut energy = vec![0.];
+        let mut sum = 0.;
+        for block in samples.chunks(2 * moss_stretch::HOP) {
+            sum += block.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
+            energy.push(sum);
+        }
+        Ok((
+            analysis,
+            Some(Detected {
+                phrases: Mutex::default(),
+                notes,
+                curve: found.curve,
+                energy,
+            }),
+        ))
     })
 }
 
 fn method(mode: FlexMode) -> Method {
     match mode {
         FlexMode::Slicing => Method::Slicing,
-        FlexMode::Polyphonic => Method::Polyphonic,
+        FlexMode::Polyphonic | FlexMode::Pitch => Method::Polyphonic,
     }
 }
 
@@ -771,6 +1031,42 @@ mod tests {
     use super::*;
     use crate::support::Rig;
     use moss_model::{FlexMap, FlexPoint};
+
+    #[test]
+    fn tuning_another_breath_reuses_the_first_and_matches_a_cold_render() {
+        let mut curve = vec![5700.; 400];
+        curve[180..220].fill(f32::NAN);
+        let detected = Detected {
+            curve: curve.into(),
+            notes: vec![],
+            energy: vec![],
+            phrases: Mutex::default(),
+        };
+        let data: Vec<_> = (0..96_000)
+            .flat_map(|i| {
+                let x = (i as f32 * std::f32::consts::TAU * 220. / 48000.).sin();
+                [x, x]
+            })
+            .collect();
+        let mut notes = [
+            PitchNote::new(2400, 36000, 5700),
+            PitchNote::new(54000, 90000, 5700),
+        ];
+        notes[0].shift = 100;
+        notes[1].gain = -30;
+        let first = detected.tuned(&data, &notes, |_| true).unwrap();
+        let phrase = detected.phrases.lock().unwrap()[&0].audio.clone();
+        notes[1].shift = -125;
+        let warm = detected.tuned(&data, &notes, |_| true).unwrap();
+        assert!(Arc::ptr_eq(
+            &phrase,
+            &detected.phrases.lock().unwrap()[&0].audio
+        ));
+        assert!(first[..96000] == warm[..96000] && first[96000..] != warm[96000..]);
+        detected.phrases.lock().unwrap().clear();
+        let cold = detected.tuned(&data, &notes, |_| true).unwrap();
+        assert!(warm == cold);
+    }
 
     fn ready(data: Arc<[f32]>, last: Instant) -> Ready {
         Ready {
@@ -847,6 +1143,7 @@ mod tests {
             .with((held(0), held(2000)), &[point])
             .unwrap();
         Key {
+            pitch: Default::default(),
             file,
             speed: 0.75f64.to_bits(),
             flex: Some((FlexMode::Slicing, map)),
@@ -910,6 +1207,7 @@ mod tests {
         let need = Need {
             file,
             shape: Shape {
+                pitch: Default::default(),
                 speed: 1.,
                 part: Part::WHOLE,
                 flex: Some((FlexMode::Slicing, map)),
@@ -953,6 +1251,7 @@ mod tests {
         load(&mut files, file);
         let old = moved(file, 100);
         let shape = Shape {
+            pitch: Default::default(),
             speed: 1.25,
             flex: old.flex.clone(),
             part: Part::WHOLE,
@@ -975,6 +1274,7 @@ mod tests {
             .map(|by| Need {
                 file,
                 shape: Shape {
+                    pitch: Default::default(),
                     speed: 1.,
                     flex: moved(file, by).flex,
                     part: Part::WHOLE,
@@ -1023,6 +1323,7 @@ mod tests {
         let need = |start, end| Need {
             file,
             shape: Shape {
+                pitch: Default::default(),
                 flex: moved(file, 100).flex,
                 speed: 1.,
                 part: Part { start, end },
@@ -1089,7 +1390,9 @@ mod tests {
                 end: 168_000,
             };
             let work = Work {
+                detected: None,
                 key: Key {
+                    pitch: Default::default(),
                     file: FileHash([1; 32]),
                     flex: Some((FlexMode::Slicing, map)),
                     speed: 1f64.to_bits(),
@@ -1136,11 +1439,13 @@ mod tests {
             let output = |frame: usize| (frame as f64 / speed).round() as usize;
             for mode in [FlexMode::Slicing, FlexMode::Polyphonic] {
                 let key = Key {
+                    pitch: Default::default(),
                     file: FileHash([1; 32]),
                     flex: Some((mode, map.clone())),
                     speed: speed.to_bits(),
                 };
                 let work = Work {
+                    detected: None,
                     key,
                     part,
                     input: input.clone(),

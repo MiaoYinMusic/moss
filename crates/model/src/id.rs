@@ -60,6 +60,20 @@ impl ObjectId {
         }
     }
 
+    /// Same FNV-1a as take folders. A note can be edited independently on
+    /// two computers before either has seen its birth.
+    pub(crate) fn pitch(source: crate::SourceId, from: u64) -> Self {
+        let parts = [source.0.session, source.0.number, from];
+        let bytes = parts.into_iter().flat_map(u64::to_le_bytes);
+        let number = bytes.fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        Self {
+            session: u64::MAX - 4,
+            number,
+        }
+    }
+
     /// The take in such a folder that the region had before.
     pub(crate) fn original_take(folder: Self) -> Self {
         Self {
@@ -90,10 +104,10 @@ impl fmt::Debug for ObjectId {
     }
 }
 
-/// Random bits for a session number. Zero and the largest four numbers have a
+/// Random bits for a session number. Zero and the largest five numbers have a
 /// meaning of their own.
 pub(crate) fn random_session() -> u64 {
-    (Ulid::generate().random() as u64).clamp(1, u64::MAX - 4)
+    (Ulid::generate().random() as u64).clamp(1, u64::MAX - 5)
 }
 
 macro_rules! entity_id {
