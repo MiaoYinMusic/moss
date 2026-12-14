@@ -163,8 +163,7 @@ impl Editor {
     pub fn quantize_partners(&self, id: ClipId) -> Result<Vec<ClipId>, EditError> {
         let clip = self.find_clip(id)?;
         let project = self.project();
-        let created = |source: SourceId| self.document.record(source.0).map(Record::created);
-        if created(clip.source).is_none() {
+        if self.document.record(clip.source.0).is_none() {
             return Err(EditError::NoSuchSource(clip.source));
         }
         let Some(reference) = project.recording(clip.source) else {
@@ -178,6 +177,7 @@ impl Editor {
             for c in project.clips_on(track) {
                 if (clip.start, clip.length, clip.source_start, clip.source_end)
                     != (c.start, c.length, c.source_start, c.source_end)
+                    || c.repeats_until != clip.repeats_until
                     || c.stretch != clip.stretch
                     || c.follow_tempo != clip.follow_tempo
                 {
@@ -187,7 +187,7 @@ impl Editor {
                     && (r.frames, r.beat_zero, &r.tempo)
                         == (reference.frames, reference.beat_zero, &reference.tempo)
                 {
-                    others.push((c.id, c.source, r.file));
+                    others.push((c.id, r.file));
                 }
             }
         }
@@ -204,8 +204,8 @@ impl Editor {
                 *pass = record.created().min(*pass);
             }
         }
-        let (pass, now) = (passes.get(&reference.file), created(clip.source));
-        others.retain(|(_, source, file)| created(*source) == now || passes.get(file) == pass);
+        let pass = passes.get(&reference.file);
+        others.retain(|(_, file)| passes.get(file) == pass);
         Ok(others.into_iter().map(|(id, ..)| id).collect())
     }
 
@@ -271,10 +271,13 @@ impl Editor {
             if scope.is_some_and(|s| s.done.contains(&clip)) {
                 return Ok(done);
             }
-            let others = match scope {
+            let mut others = match scope {
                 Some(s) if !s.active => Vec::new(),
                 _ => editor.quantize_partners(clip)?,
             };
+            if let Some(scope) = scope {
+                others.retain(|id| !scope.done.contains(id));
+            }
             let flexing = editor.flexing(clip)?;
             if options.strength == 0.0 {
                 return Ok(done);
@@ -300,13 +303,14 @@ impl Editor {
             }
             if others.is_empty() {
                 editor.put_flex(&flexing, &points)?;
-                return Ok(done);
+            } else {
+                let regions: Vec<_> = std::iter::once(clip).chain(others).collect();
+                editor.put_flex_together(&regions, &points)?;
+                done.together.extend(&regions[1..]);
             }
-            let regions: Vec<_> = std::iter::once(clip).chain(others).collect();
-            editor.put_flex_together(&regions, &points)?;
-            done.together.extend(&regions[1..]);
             if let Some(scope) = &mut editor.gesture {
-                scope.done.extend(regions);
+                scope.done.insert(clip);
+                scope.done.extend(&done.together);
             }
             Ok(done)
         })
@@ -588,6 +592,151 @@ impl Editor {
             Ok(source)
         } else {
             Ok(clip.source)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Clock, Loop, Moves, Onset, Person, PersonId, Retiming, TICKS_PER_QUARTER as BEAT};
+
+    fn kit() -> (Editor, [ClipId; 3]) {
+        let person = Person {
+            id: PersonId::from_raw(1),
+            name: "Anna".into(),
+            colour: None,
+        };
+        let mut e = Editor::with_session(person, 1, Clock::fixed(1000));
+        let tracks =
+            ["Kick", "Room", "Snare"].map(|n| e.add_track(TrackKind::Audio, n, None).unwrap());
+        let clips = e
+            .group("Record", |e| {
+                let mut mic = |i: usize| {
+                    let recording = crate::NewRecording {
+                        file: FileHash([i as u8; 32]),
+                        frames: 96000,
+                        beat_zero: 0,
+                        bpm: None,
+                        follow_tempo: true,
+                    };
+                    e.add_recording(tracks[i], recording, 0, 0, "")
+                };
+                Ok([mic(0)?, mic(1)?, mic(2)?])
+            })
+            .unwrap();
+        for pair in tracks.windows(2) {
+            let g = e.add_group("Pair", 1, pair).unwrap();
+            e.set_group_setting(g, Field::GROUP_QUANTIZE_LOCKED, true)
+                .unwrap();
+        }
+        (e, clips)
+    }
+
+    fn map(e: &Editor, c: ClipId) -> FlexMap {
+        e.project().flex(e.project().clip(c).unwrap().source)
+    }
+
+    #[test]
+    fn partners_must_cover_the_same_repeats_and_trims() {
+        let (mut e, [x, y, _]) = kit();
+        e.loop_clips(&[y], Loop::Until(8 * BEAT)).unwrap();
+        assert!(e.quantize_partners(x).unwrap().is_empty());
+        e.loop_clips(&[x], Loop::Until(8 * BEAT)).unwrap();
+        assert_eq!(e.quantize_partners(x).unwrap(), [y]);
+        e.trim_left(&[(x, BEAT)]).unwrap();
+        assert!(e.quantize_partners(x).unwrap().is_empty());
+    }
+
+    #[test]
+    fn copying_different_performances_together_does_not_make_them_one_pass() {
+        let (mut e, [x, y, _]) = kit();
+        let tracks = [x, y].map(|id| e.project().clip(id).unwrap().track);
+        let recording = crate::NewRecording {
+            file: FileHash([10; 32]),
+            frames: 96000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: true,
+        };
+        let later = e.add_recording(tracks[1], recording, 0, 0, "").unwrap();
+        for track in tracks {
+            e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+        }
+        let copies = [x, later].map(|clip| crate::ClipTarget {
+            clip,
+            track: e.project().clip(clip).unwrap().track,
+            start: 8 * BEAT,
+        });
+        let copies = e.copy_clips(&copies, false).unwrap();
+        assert!(e.quantize_partners(copies[0]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_shared_microphone_only_follows_the_first_reference() {
+        let (mut e, [x, y, z]) = kit();
+        e.with_groups(true, &Default::default(), |e| {
+            e.group("Quantize", |e| {
+                e.quantize_audio(x, &[22000], BEAT, 0.5)?;
+                e.quantize_audio(z, &[22100], BEAT, 0.5)
+            })
+        })
+        .unwrap();
+        assert_eq!(map(&e, x), map(&e, y));
+        assert_eq!(map(&e, x).heard_at(22000.), 23000.);
+        assert_eq!(map(&e, z).heard_at(22100.), 23050.);
+    }
+
+    #[test]
+    fn retiming_respects_groups_off() {
+        let (mut e, [x, y, _]) = kit();
+        let region = Retiming {
+            clip: x,
+            transients: vec![22000],
+            mode: Some(FlexMode::Polyphonic),
+        };
+        e.with_groups(false, &Default::default(), |e| {
+            e.retime(&[region], Moves::Time, "Move", &|onset| Onset {
+                at: onset.at + 500.,
+                ..onset
+            })
+        })
+        .unwrap();
+        assert!(!map(&e, x).is_empty());
+        assert!(map(&e, y).is_empty());
+    }
+
+    #[test]
+    fn another_grid_moves_the_same_markers_only_once() {
+        let (mut e, [x, y, _]) = kit();
+        let empty = e.document().clone();
+        assert!(e.quantize_audio(x, &[], BEAT, 1.).is_err());
+        let mode = FlexMode::Polyphonic;
+        let zero = QuantizeOptions {
+            strength: 0.,
+            ..Default::default()
+        };
+        e.quantize_recording_with(x, &[11000], BEAT, mode, zero)
+            .unwrap();
+        assert_eq!(e.document(), &empty);
+        for (step, strength, swing, wanted) in [
+            (BEAT / 2, 0.5, 0.5, 11500.),
+            (BEAT / 2, 1., 0.6, 14400.),
+            (BEAT / 4, 0.5, 0.5, 13200.),
+        ] {
+            let options = QuantizeOptions {
+                swing,
+                strength,
+                range: 0,
+            };
+            e.with_groups(true, &Default::default(), |e| {
+                for (clip, hit) in [(x, 11000), (y, 11090)] {
+                    e.quantize_recording_with(clip, &[hit], step, mode, options)
+                        .unwrap();
+                }
+            });
+            assert_eq!(map(&e, x), map(&e, y));
+            assert_eq!(map(&e, y).heard_at(11000.), wanted);
         }
     }
 }

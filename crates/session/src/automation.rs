@@ -691,6 +691,13 @@ impl Session {
             if !is_there(self.project(), target) {
                 continue;
             }
+            // A member that cannot follow must keep reading its curve, even
+            // in Touch mode. Holding its current value would write a flat line.
+            if matches!(of, Automated::Volume(_) | Automated::Level(_))
+                && (start <= MIN_VOLUME_DB) != (initial <= MIN_VOLUME_DB)
+            {
+                continue;
+            }
             let next = Self::linked_value(of, target, start, initial, value);
             let writing = self.core.mix.writes(self.project(), target);
             if click && !writing && self.project().heard_curve(target).is_some() {
@@ -921,4 +928,28 @@ impl Session {
         }
         self.core.changed.tracks = true;
     }
+}
+
+#[test]
+fn a_fader_that_cannot_follow_does_not_write_over_automation() {
+    use crate::{AutomationMode, support::Rig};
+    use moss_model::{Automated::Volume, TrackKind};
+    let mut s = Rig::new("Anna");
+    let [a, b] = ["Voice", "Room"].map(|name| {
+        s.edit(|e| e.add_track(TrackKind::Audio, name, None))
+            .unwrap()
+    });
+    s.edit(|e| e.add_group("Pair", 1, &[a, b])).unwrap();
+    s.edit(|e| e.set_volume(a, MIN_VOLUME_DB)).unwrap();
+    s.edit(|e| e.add_points(Volume(b), &[(0, -12.), (20000, -2.)]))
+        .unwrap();
+    s.set_automation_mode(&[b], AutomationMode::Touch);
+    let before = s.project().points(Volume(b)).to_vec();
+    s.play();
+    s.play_for(std::time::Duration::from_millis(100));
+    s.hold(Volume(a), -30.);
+    s.play_for(std::time::Duration::from_millis(100));
+    s.release(Volume(a)).unwrap();
+    s.stop();
+    assert_eq!(&*s.project().points(Volume(b)), before.as_slice());
 }

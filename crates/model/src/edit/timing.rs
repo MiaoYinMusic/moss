@@ -154,7 +154,11 @@ impl Editor {
         let source = clip.source;
         // The other half of a region that has been split shows the same notes.
         let windows: Vec<Clip> = (self.project.clips())
-            .filter(|other| other.source == source)
+            .filter(|other| {
+                other.source == source
+                    && other.track == clip.track
+                    && other.start - other.source_start == clip.start - clip.source_start
+            })
             .cloned()
             .collect();
         let is_shown = |tick: Ticks| windows.iter().any(|window| window.shows(tick));
@@ -227,7 +231,11 @@ impl Editor {
         if done.together.contains(&region.clip) {
             return Ok(());
         }
-        let others = self.quantize_partners(region.clip)?;
+        let mut others = match &self.gesture {
+            Some(scope) if !scope.active => Vec::new(),
+            _ => self.quantize_partners(region.clip)?,
+        };
+        others.retain(|id| !done.together.contains(id));
         let flexing = self.flexing(region.clip)?;
         let place = |frame, at: f64| {
             if done.hits.contains(&(clip.source, frame)) {
@@ -272,6 +280,7 @@ impl Editor {
                 done.hits
                     .extend(hits.iter().map(|(p, _)| (source, p.frame)));
             }
+            done.together.insert(region.clip);
             done.together.extend(others);
         }
         Ok(())

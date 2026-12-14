@@ -819,3 +819,29 @@ pub fn person_colour(project: &Project, id: PersonId, chosen: Option<u32>) -> Hs
     }
     theme::track(wish(id)).wave
 }
+
+#[gpui::test]
+fn a_click_does_not_relay_through_a_shared_group_member(cx: &mut gpui::TestAppContext) {
+    use crate::bridge::support::Rig;
+    use gpui::AppContext;
+    let rig = Rig::without_project("groups");
+    let mut e = Editor::in_memory(rig.profile.me().clone());
+    let tracks =
+        ["A", "B", "C"].map(|name| e.add_track(TrackKind::Instrument, name, None).unwrap());
+    let [a, b, c] = tracks.map(|track| e.add_midi_clip(track, 0, 15360, "").unwrap());
+    for pair in tracks.windows(2) {
+        e.add_group("Pair", 1, pair).unwrap();
+    }
+    let doc = cx.new(|_| Workspace::new(Session::with_editor(e, rig.setup()).unwrap()));
+    doc.update(cx, |w, cx| {
+        w.select_track(tracks[0], cx);
+        assert_eq!(w.selection().regions, [a, b]);
+        assert!(w.toggled(a).is_empty());
+        assert_eq!(w.with_partners([a, c]), [a, b, c]);
+        w.select(Some(tracks[2]), w.toggled(c), cx);
+        assert_eq!(w.selection().regions, [a, b, c]);
+        assert_eq!(w.toggled(c), [a]);
+        w.session_mut().set_groups_active(false);
+        assert_eq!(w.toggled(a), [b, c]);
+    });
+}

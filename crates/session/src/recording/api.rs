@@ -100,8 +100,11 @@ impl Session {
         // An instrument that cannot be played here must not take the place of
         // the one that is armed.
         tracks.retain(|&other| {
-            let instrument = self.project().instrument(other);
-            !on || instrument.is_none_or(|s| self.core.editor.slot_locked_by(s.id).is_none())
+            !on || self.core.track_kind(other) != Some(TrackKind::Instrument)
+                || self
+                    .project()
+                    .instrument(other)
+                    .is_some_and(|s| self.core.editor.slot_locked_by(s.id).is_none())
         });
         let mut changed = false;
         for other in tracks.into_iter().chain([track]) {
@@ -257,4 +260,24 @@ impl Session {
     pub fn use_offline_input(&mut self, channels: u16) -> OfflineInput {
         self.recording.use_offline_input(&mut self.core, channels)
     }
+}
+
+#[test]
+fn an_empty_group_member_does_not_replace_the_armed_instrument() {
+    let mut s = crate::support::Rig::new("Anna");
+    let (keys, _) = s.add_instrument("Keys");
+    let mic = s
+        .edit(|e| e.add_track(TrackKind::Audio, "Mic", None))
+        .unwrap();
+    let empty = s
+        .edit(|e| e.add_track(TrackKind::Instrument, "Empty", None))
+        .unwrap();
+    let group = s.edit(|e| e.add_group("Pair", 1, &[mic, empty])).unwrap();
+    s.edit(|e| e.set_group_setting(group, moss_model::Field::GROUP_RECORD_ENABLE, true))
+        .unwrap();
+    s.arm_track(keys, true);
+    s.arm_track(mic, true);
+    assert!(s.track_state(mic).armed);
+    assert!(s.track_state(keys).armed);
+    assert!(!s.track_state(empty).armed);
 }

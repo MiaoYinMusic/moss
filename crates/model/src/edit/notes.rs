@@ -295,18 +295,21 @@ impl Editor {
             .collect::<Vec<_>>();
         windows.sort_by_key(|c| (c.start, c.track, c.id));
         let quantized = self.changed(source, ids, |note| {
-            let visible = |tick| {
-                windows
-                    .iter()
-                    .any(|c| (c.source_start..c.source_end).contains(&tick))
-            };
             let clip = windows
                 .iter()
                 .find(|c| (c.source_start..c.source_end).contains(&note.start));
             let at = clip.map_or(note.start, |c| c.to_timeline(note.start));
             let tick = options.place(lines, self.project.bars(), at as f64).round() as Ticks;
             let start = clip.map_or(tick, |c| c.to_source(tick));
-            if clip.is_some() && !visible(start) {
+            // A note can cross a split if the other half still plays it here.
+            // An alias elsewhere does not make it audible here.
+            if let Some(clip) = clip
+                && !windows.iter().any(|c| {
+                    c.track == clip.track
+                        && (c.source_start..c.source_end).contains(&start)
+                        && c.to_timeline(start) == tick
+                })
+            {
                 return *note;
             }
             Note {
@@ -773,4 +776,85 @@ fn check_amount(kind: ControlKind, amount: f64) -> Result<(), EditError> {
         }));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ClipTarget, Clock, Loop, Person, PersonId, TICKS_PER_QUARTER as BEAT, TimeSignature,
+        TrackKind,
+    };
+
+    fn editor() -> Editor {
+        let person = Person {
+            id: PersonId::from_raw(1),
+            name: "Anna".into(),
+            colour: None,
+        };
+        Editor::with_session(person, 1, Clock::fixed(1000))
+    }
+
+    #[test]
+    fn a_distant_alias_does_not_let_a_note_disappear_behind_a_trim() {
+        let mut e = editor();
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.add_midi_clip(track, 0, 4 * BEAT, "").unwrap();
+        let source = e.project().clip(clip).unwrap().source;
+        let note = NewNote {
+            start: 200,
+            length: 80,
+            key: 60,
+            velocity: 90,
+        };
+        let ids = e.add_notes(source, &[note]).unwrap();
+        e.copy_clips(
+            &[ClipTarget {
+                clip,
+                track,
+                start: 8 * BEAT,
+            }],
+            true,
+        )
+        .unwrap();
+        e.trim_left(&[(clip, 100)]).unwrap();
+        e.quantize_notes(source, &ids, BEAT, 1.).unwrap();
+        assert_eq!(e.project().notes(source)[0].start, 200);
+        let region = crate::Retiming {
+            clip,
+            transients: vec![],
+            mode: None,
+        };
+        let done = e
+            .retime(&[region], crate::Moves::Beginnings, "Quantize", &|onset| {
+                crate::Onset { at: 0., ..onset }
+            })
+            .unwrap();
+        assert_eq!((done.notes, done.stayed), (0, 1));
+    }
+
+    #[test]
+    fn looped_notes_use_the_first_pass_and_restart_swing_at_each_bar() {
+        let mut e = editor();
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        e.set_signature(4 * BEAT, TimeSignature::new(3, 4)).unwrap();
+        let c = e.add_midi_clip(track, 0, 10 * BEAT, "").unwrap();
+        let source = e.project().clip(c).unwrap().source;
+        let notes = [1, 5, 8].map(|i| NewNote {
+            start: i * BEAT,
+            length: 80,
+            key: 60,
+            velocity: 90,
+        });
+        let ids = e.add_notes(source, &notes).unwrap();
+        e.trim_left(&[(c, BEAT / 2)]).unwrap();
+        e.loop_clips(&[c], Loop::Until(30 * BEAT)).unwrap();
+        let options = QuantizeOptions {
+            swing: 0.625,
+            ..Default::default()
+        };
+        e.quantize_notes_with(source, &ids, BEAT, options).unwrap();
+        let starts: Vec<_> = e.project().notes(source).iter().map(|n| n.start).collect();
+        assert_eq!(starts, [1, 5, 8].map(|i| i * BEAT + BEAT / 4));
+    }
 }
