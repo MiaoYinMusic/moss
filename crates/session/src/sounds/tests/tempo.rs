@@ -85,13 +85,19 @@ fn fourth_beat_follows_tempo_only_when_asked() {
     for bpm in [90., 140.] {
         tempo(&mut rig, bpm);
         let speed = bpm / 120.;
-        assert_eq!(rig.sounds.samples(file, speed).unwrap().speed, 1.);
+        assert_eq!(
+            rig.sounds
+                .samples(file, &Shape::faster(speed))
+                .unwrap()
+                .speed,
+            1.
+        );
         let expected = (72000. / speed).round() as usize;
         if bpm == 90. {
             click_at(&bounce_now(&mut rig), expected);
         } else {
             rig.until("the stretched file", |s| {
-                s.sounds.samples(file, speed).unwrap().speed == speed
+                s.sounds.samples(file, &Shape::faster(speed)).unwrap().speed == speed
             });
         }
         click_at(&play(&mut rig), expected);
@@ -110,7 +116,7 @@ fn a_cut_through_a_stretched_tone_is_inaudible() {
     rig.edit(|e| e.set_follow_tempo(&[clip], true)).unwrap();
     tempo(&mut rig, 90.);
     rig.until("the stretched take", |s| {
-        s.sounds.samples(file, 0.75).unwrap().speed == 0.75
+        s.sounds.samples(file, &Shape::faster(0.75)).unwrap().speed == 0.75
     });
     let before = play(&mut rig);
     assert!(peak(&before[127000..129000]) > 0.04);
@@ -146,7 +152,7 @@ fn a_render_plays_at_the_new_tempo_without_the_instrument() {
     tempo(&mut rig, 90.);
     rig.until("the version at 90", |s| {
         s.sounds
-            .samples(file, 0.75)
+            .samples(file, &Shape::faster(0.75))
             .is_some_and(|x| x.speed == 0.75)
     });
     assert_eq!(rig.slot_state(slot).status, SlotStatus::NotInstalled);
@@ -172,5 +178,11 @@ fn unsupported_tempo_reports_the_problem_and_stops_the_bounce() {
             .iter()
             .any(|n| n.contains("not bounced") && n.contains("tempo"))
     );
-    assert_eq!(rig.sounds.samples(file, 20. / 120.).unwrap().speed, 1.);
+    assert_eq!(
+        rig.sounds
+            .samples(file, &Shape::faster(20. / 120.))
+            .unwrap()
+            .speed,
+        1.
+    );
 }
