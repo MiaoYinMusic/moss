@@ -1,6 +1,7 @@
 //! One offline render at a time. Keep completed files private until the
 //! session accepts the whole job, so cancellation cannot publish late work.
 
+use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -30,6 +31,8 @@ pub(super) struct Bouncing {
     step: Step,
     written: Vec<Written>,
     result: BounceResult,
+    // Dropping a completed or cancelled job removes its reminder.
+    reminder: Option<TemporaryFile>,
 }
 
 enum Step {
@@ -47,6 +50,59 @@ pub(super) struct Written {
     hits: Vec<u64>,
 }
 
+const REMINDER: &str = "MOSSBOUNCE1\n";
+
+// Keep only a display name. A project from another computer must never
+// instruct us to resume a write to an arbitrary destination on this one.
+fn reminder(core: &Core, request: &Request) -> Option<TemporaryFile> {
+    if matches!(request.purpose, Purpose::Measure) {
+        return None;
+    }
+    let folder = core.unfinished_folder()?;
+    let name = request.pieces.first()?.output_name();
+    // A read-only project can still be bounced to a writable destination.
+    fs::create_dir_all(&folder).ok()?;
+    let file = TemporaryFile::with_extension(&folder.join("job"), "bounce").ok()?;
+    let name: String = name.chars().filter(|c| !c.is_control()).take(255).collect();
+    fs::write(file.path(), format!("{REMINDER}{name}")).ok()?;
+    Some(file)
+}
+
+pub(super) fn report_interrupted(core: &mut Core) {
+    let Some(folder) = core.unfinished_folder() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_name().as_encoded_bytes().starts_with(b".moss-")
+            || path.extension().is_none_or(|ext| ext != "bounce")
+            || !entry
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= 2048)
+        {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Some(name) = text.strip_prefix(REMINDER) else {
+            continue;
+        };
+        let name = if name.trim().is_empty() {
+            "the project"
+        } else {
+            name
+        };
+        core.notice(format!(
+            "Rendering “{name}” was interrupted. Check the result before starting it again."
+        ));
+        let _ = fs::remove_file(path);
+    }
+}
+
 impl Bouncing {
     pub fn new(id: JobId, core: &Core, sounds: &Sounds, request: Request) -> Self {
         let snapshot = Snapshot::new(
@@ -56,6 +112,7 @@ impl Bouncing {
         );
         Self {
             id,
+            reminder: reminder(core, &request),
             request,
             snapshot,
             since: Instant::now(),
@@ -67,7 +124,8 @@ impl Bouncing {
 
     /// Save As can finish while the worker is still adding a recording
     /// to the original store. Restart from the same snapshot in the new one.
-    pub fn store_changed(&mut self) {
+    pub fn store_changed(&mut self, core: &Core) {
+        self.reminder = reminder(core, &self.request);
         if matches!(
             self.request.purpose,
             Purpose::Place(..) | Purpose::Sample(..)

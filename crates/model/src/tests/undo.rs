@@ -389,6 +389,26 @@ fn the_history_has_one_order_for_everybody() {
 }
 
 #[test]
+fn the_redone_edit_looks_active_even_if_redo_arrives_first() {
+    let (mut band, _, clip) = pair();
+    let [anna, ben] = band.editors.as_mut_slice() else {
+        unreachable!()
+    };
+    anna.rename_clips(&[clip], "Verse").unwrap();
+    let id = anna.history().last().unwrap().id;
+    undo(anna).unwrap();
+    redo(anna).unwrap();
+
+    let next = ben.seen() + 1;
+    let changes = anna.take_outgoing().into_iter().enumerate().rev();
+    ben.receive(changes.map(|(i, change)| (next + i as u64, change)))
+        .unwrap();
+    assert_eq!(ben.project(), anna.project());
+    let entry = ben.history().into_iter().find(|h| h.id == id).unwrap();
+    assert!(!entry.is_undone);
+}
+
+#[test]
 fn the_history_marks_what_two_people_changed_at_once() {
     let (mut band, track, clip) = pair();
     let last = |e: &Editor| e.history().last().unwrap().id;

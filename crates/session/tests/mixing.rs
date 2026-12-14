@@ -410,6 +410,25 @@ fn knobs_are_heard_at_once_and_can_move_by_themselves() {
     assert_heard(&mut rig, gain_of(-6.0));
 }
 
+#[test]
+fn moving_an_effect_back_mid_fade_does_not_leave_it_bypassed() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let guitar = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Guitar", None))
+        .unwrap();
+    let gain = rig.insert_effect(voice, Effect::Gain, None).unwrap();
+    rig.turn_knobs(gain, &[(0, Some(-6.0))]).unwrap();
+    rig.play_from(0);
+    assert_heard(&mut rig, gain_of(-6.0));
+
+    rig.move_plugin(gain, guitar, 0).unwrap();
+    rig.tick();
+    // Restore the original position before the next tick can detach it.
+    rig.move_plugin(gain, voice, 0).unwrap();
+    assert_heard(&mut rig, gain_of(-6.0));
+}
+
 /// The tracks that send to it are heard already.
 #[test]
 fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {

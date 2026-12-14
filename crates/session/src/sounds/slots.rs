@@ -258,13 +258,11 @@ impl Slots {
     /// Brings processors to where they belong.
     fn seat(&mut self, engine: &mut Engine, now: Instant) {
         self.leaving.retain_mut(|(seat, _)| {
-            seat.leave(engine, now);
+            seat.leave_if_needed(None, engine, now);
             seat.place().is_some()
         });
         for live in &mut self.live {
-            if live.seat.place() != live.wanted_place() {
-                live.seat.leave(engine, now);
-            }
+            live.seat.leave_if_needed(live.wanted_place(), engine, now);
         }
         let leaving = self.leaving.iter().map(|(seat, _)| seat);
         let seats = leaving.chain(self.live.iter().map(|live| &live.seat));
