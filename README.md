@@ -23,9 +23,40 @@
 
 ## Why Moss?
 
-You write the chords on a synth your collaborator doesn't own. You send a bounce so they can cut the verse. Then you change a chord, and they have to line up a new file.
+You, your collaborator and an AI rarely have the same plug-ins. So you pass bounces around, and the notes and sounds behind them stay on one computer. Moss is being built so that **a song stays editable while it moves between you**.
 
-In a shared Moss project, **your Mac renders the synth and both of you can edit the audio**. Your collaborator can split a region and move half of it into the chorus. When you change that chord, Moss updates the sound and keeps the cuts.
+Today Moss records MIDI and microphone, runs VST3 plug-ins (not Audio Units), arranges, mixes and bounces to WAV. Each part below says how far it is.
+
+### Work on one song together
+
+*Works today as a trial, with two copies of Moss on the same Mac. Two Macs come next.*
+
+You write the chords on a synth your collaborator doesn't own. You send a bounce, and they chop it up for the verse. Then you change a chord, and they have to line up a new file.
+
+In a shared Moss project, **your Mac turns the synth into audio and both of you can edit that audio**. Your collaborator can split a region and move half of it into the chorus. When you change that chord, Moss updates the sound and keeps the cuts.
+
+### Bring the AI you already use
+
+*A draft design. Not built yet.*
+
+Moss will support [MCP](https://modelcontextprotocol.io), a standard way for AI apps to use other programs. Claude, Codex and others will then be able to work in your open project: read the tracks, change the arrangement, add a part. They will be able to change what you can change, and nothing else. Each job will be one step in History, and you can undo it there.
+
+Suno is still only an idea. AI apps can already [make songs in Suno](https://suno.com/mcp), and we'd like yours to put the result on a Moss track, where you cut it, move it and play over it. Whether Suno hands over the audio isn't clear yet. Today you can export the stems from Suno, if your plan has them, and import them with `⇧⌘I`.
+
+### Make your own plug-ins
+
+*A draft design. Not built yet.*
+
+You'll describe what you need, such as "a filter that opens with the beat". Your AI will write it, and Moss will test it and put it on the track with controls you can turn. If you can program, you can write one yourself.
+
+These plug-ins are called extensions. They will run only in Moss, not in other DAWs. In return they are saved inside the project, so your collaborator will hear them and can change them without installing anything. See the [design](EXTENSIONS.md) (in Chinese).
+
+### Find sounds and share them
+
+*Ideas. No design yet.*
+
+- **A public plug-in store.** You could try what others have made for Moss in your own song, change it and publish your version.
+- **AI sound matching.** You could describe a sound or pick a recording of one. Moss would look for similar sounds in the plug-ins you own and in the store, and play each one with your own notes.
 
 ## Quick start
 
@@ -152,8 +183,9 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 | Current limits | One tempo per song, one audio track recorded at a time, no software input monitoring |
 | Next | Sharing across Macs and rendering effects added by a second person |
 | Planned | Volume and pan automation, sends and built-in effects on the main output |
-| Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
-| Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
+| Draft design, not built | AI apps such as Claude working in your project over MCP, and plug-ins that they or you write for Moss ([design](EXTENSIONS.md) in Chinese) |
+| Ideas, no design yet | Parts from Suno through your AI app, a public store for Moss plug-ins, and AI sound matching |
+| Not planned | Live jamming over the internet, Dolby Atmos, a built-in sound library or stem separation |
 
 ## Under the hood
 
