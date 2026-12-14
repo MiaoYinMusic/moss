@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, Context, Div, Focusable, MouseButton, Pixels, Point, SharedString, Stateful, Window,
-    anchored, deferred, div, point, prelude::*, px,
+    Action, Context, Div, Entity, FocusHandle, Focusable, MouseButton, Pixels, Point, SharedString,
+    Stateful, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use moss_model::{
     Automated, Choice, ClipId, InputChannels, Loop, SendId, SlotId, TakeId, Ticks, TrackId,
@@ -19,12 +19,20 @@ use crate::grid::{DIVISIONS, Snap};
 use crate::icons::{Icon, icon};
 use crate::layout::Lower;
 use crate::shell::Shell;
+use crate::text_field::TextField;
 use crate::timeline::Tool;
 use crate::ui::Floating;
 use crate::viewport::ZoomLevels;
 use crate::{theme, ui};
 
 mod mixing;
+
+/// What is typed to find one of many parameters, while their menu is open.
+pub struct Search {
+    field: Entity<TextField>,
+    /// What gets the keys afterwards.
+    back: Option<FocusHandle>,
+}
 
 gpui::actions!(daw, [ForceLegato, RemoveOverlaps]);
 
@@ -442,7 +450,7 @@ impl Shell {
                     .w(px(10_000.0))
                     .h(px(10_000.0))
                     .on_any_mouse_down(cx.listener(|this, event, window, cx| {
-                        this.close_popup(cx);
+                        this.close_popup(window, cx);
                         // As everywhere on the Mac, the next menu opens at once.
                         let is_done = this
                             .timeline
@@ -467,7 +475,7 @@ impl Shell {
             .floating()
             .when_some(search, |list, search| {
                 list.min_w(px(260.0))
-                    .child(div().p_1().pb_0().child(search.clone()))
+                    .child(div().p_1().pb_0().child(search.field.clone()))
             })
             .child(list);
         let list = match popup.is_at_pointer() {
@@ -482,10 +490,21 @@ impl Shell {
             .child(deferred(list).priority(2))
     }
 
-    pub fn close_popup(&mut self, cx: &mut Context<Self>) {
+    pub fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_popup = None;
-        self.parameter_search = None;
+        if let Some(Search {
+            back: Some(back), ..
+        }) = self.parameter_search.take()
+        {
+            back.focus(window, cx);
+        }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn labels(&self, popup: Popup, window: &Window, cx: &Context<Self>) -> Vec<String> {
+        let items = self.popup_items(popup, window, cx).into_iter().flatten();
+        items.map(|item| item.label.to_string()).collect()
     }
 
     /// The items of a menu, in sections.
@@ -952,7 +971,7 @@ fn popup_row(item: Item, window: &Window, cx: &Context<Shell>) -> impl IntoEleme
             row.cursor_pointer()
                 .hover(|style| style.bg(theme::accent_soft()))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.close_popup(cx);
+                    this.close_popup(window, cx);
                     run(this, window, cx);
                 }))
         });

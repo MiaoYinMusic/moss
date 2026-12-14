@@ -32,26 +32,7 @@ impl Shell {
     fn with_transport(&self, root: Div, cx: &Context<Self>) -> Div {
         root.on_action(in_shell::<PlayOrStop>(cx, Self::play_or_stop))
             .on_action(in_shell::<PlayFromSelection>(cx, Self::play_from_selection))
-            .on_action(in_shell::<Record>(cx, |this, cx| {
-                let w = this.document.read(cx);
-                let selected = w.selection().track.and_then(|id| w.project().track(id));
-                // R can still stop a pass or start one on armed audio tracks.
-                if selected.is_some_and(|track| !track.kind.has_clips())
-                    && !w.session().transport().recording
-                    && !w
-                        .project()
-                        .tracks_in_order()
-                        .iter()
-                        .any(|t| w.track_state(t.id).armed)
-                {
-                    this.complain(
-                        "Select an audio or software instrument track to record.",
-                        cx,
-                    );
-                } else {
-                    this.record(cx);
-                }
-            }))
+            .on_action(in_shell::<Record>(cx, Self::record))
             .when(
                 self.document.read(cx).session().transport().recording,
                 |root| root.on_action(in_shell::<DiscardRecording>(cx, Self::discard_recording)),

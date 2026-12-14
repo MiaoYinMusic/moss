@@ -408,6 +408,15 @@ impl Session {
 
     /// What it is called on its track. `None` for what is not there.
     pub fn name_of(&self, of: Automated) -> Option<String> {
+        let (effect, name) = self.names_of(of)?;
+        Some(match effect {
+            Some(effect) => format!("{effect} {name}"),
+            None => name,
+        })
+    }
+
+    /// The effect that it belongs to, if any, and what it is called there.
+    pub fn names_of(&self, of: Automated) -> Option<(Option<String>, String)> {
         let project = self.project();
         let track = project.track_of(of)?;
         // A plug-in can have thousands, and lanes ask for each frame.
@@ -417,15 +426,14 @@ impl Session {
             let list = self.plugin_parameters(slot);
             let info = (list.as_ref()).and_then(|list| list.iter().find(|info| info.id == id));
             let name = info.map_or_else(|| format!("Parameter {id}"), title);
-            return Some(format!("{} {} {name}", place + 1, plugin.name));
+            return Some((Some(format!("{} {}", place + 1, plugin.name)), name));
         }
-        let groups = self.movables(track);
-        groups.iter().find_map(|group| {
-            let (_, name) = group.items.iter().find(|(item, _)| *item == of)?;
+        self.movables(track).into_iter().find_map(|group| {
+            let (_, name) = group.items.into_iter().find(|(item, _)| *item == of)?;
             Some(match of {
-                Automated::Level(_) => format!("Send to {name}"),
-                Automated::Knob(..) => format!("{} {name}", group.group),
-                _ => name.clone(),
+                Automated::Level(_) => (None, format!("Send to {name}")),
+                Automated::Knob(..) => (Some(group.group), name),
+                _ => (None, name),
             })
         })
     }

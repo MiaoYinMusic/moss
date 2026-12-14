@@ -33,12 +33,11 @@ use crate::history_panel::{HistoryEvent, HistoryPanel};
 use crate::inspector::{Quantize, RegionEvent};
 use crate::layout::{CONTROL_BAR_HEIGHT, INSPECTOR_WIDTH, Layout, Lower, SavedWindow, Side};
 use crate::macos::Awake;
-use crate::menus::{OpenMenu, Popup};
+use crate::menus::{OpenMenu, Popup, Search};
 use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::people_panel::{PeopleEvent, PeoplePanel};
 use crate::piano_roll::{PianoRoll, RollEvent};
 use crate::share_dialog::{ShareDialog, ShareEvent};
-use crate::text_field::TextField;
 use crate::timeline::{EditSignature, OpenEditor, Timeline};
 use crate::ui::Floating;
 use crate::workspace::{Command, Workspace};
@@ -94,8 +93,7 @@ pub struct Shell {
     pub open_popup: Option<Popup>,
     /// Where the pointer was, for a menu that the right button has opened.
     pub popup_at: Point<Pixels>,
-    /// What is typed to find one of many parameters, while their menu is open.
-    pub parameter_search: Option<Entity<TextField>>,
+    pub parameter_search: Option<Search>,
     /// While the edge above the lower part is dragged: where the lower part ends,
     /// as far as the pointer is concerned.
     splitter: Option<Pixels>,
@@ -1015,7 +1013,7 @@ impl Shell {
             return;
         }
         if self.open_popup.is_some() && event.keystroke.key == "escape" {
-            self.close_popup(cx);
+            self.close_popup(window, cx);
             return cx.stop_propagation();
         }
         if event.keystroke.key == "escape" {

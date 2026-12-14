@@ -4,7 +4,7 @@ use moss_model::{Automated, SendId, SlotId, Tap};
 use moss_session::AutomationMode;
 
 use super::*;
-use crate::text_field::{TextField, TextFieldEvent};
+use crate::text_field::TextFieldEvent;
 
 // Nothing carries it out, so that its line is dimmed.
 gpui::actions!(daw, [MoreToFind]);
@@ -228,25 +228,26 @@ impl Shell {
 
     /// Opens a list that is too long to look through, with a field to type into.
     fn search(&mut self, popup: Popup, window: &mut Window, cx: &mut Context<Self>) {
+        let back = window.focused(cx);
         let field = cx.new(|cx| TextField::new("Search Parameters", cx));
         field.focus_handle(cx).focus(window, cx);
         cx.subscribe_in(
             &field,
             window,
             move |shell, _, event, window, cx| match event {
-                TextFieldEvent::Cancelled => shell.close_popup(cx),
+                TextFieldEvent::Cancelled => shell.close_popup(window, cx),
                 TextFieldEvent::Changed => cx.notify(),
                 TextFieldEvent::Confirmed => {
                     let first = shell.popup_items(popup, window, cx).into_iter().flatten();
                     if let Some(item) = { first }.next() {
-                        shell.close_popup(cx);
+                        shell.close_popup(window, cx);
                         (item.run)(shell, window, cx);
                     }
                 }
             },
         )
         .detach();
-        self.parameter_search = Some(field);
+        self.parameter_search = Some(Search { field, back });
         self.open_popup = Some(popup);
         cx.notify();
     }
@@ -262,7 +263,7 @@ impl Shell {
         let group = groups.into_iter().find(|group| group.slot == Some(slot));
         let items = group.into_iter().flat_map(|group| group.items);
         let item = |(of, name)| self.show_item((track, lane), of, name, cx);
-        let Some(field) = &self.parameter_search else {
+        let Some(Search { field, .. }) = &self.parameter_search else {
             return vec![items.map(item).collect()];
         };
         let query = field.read(cx).text().to_lowercase();
@@ -297,7 +298,7 @@ impl Shell {
         let w = self.document.read(cx);
         let project = w.project();
         let t = self.timeline.read(cx);
-        let name = t.automation.name_of(of).to_owned();
+        let (name, _) = t.automation.name_of(of);
         let has_curve = project.curve(of).is_some();
         let is_off = (project.track(track)).is_some_and(|track| track.ignores_automation);
         let add = choice("Create Automation Point", false, move |shell, cx| {

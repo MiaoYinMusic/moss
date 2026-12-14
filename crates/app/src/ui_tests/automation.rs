@@ -95,6 +95,12 @@ impl Rig<'_> {
         assert_eq!(self.shell(|s| s.open_popup), Some(popup));
     }
 
+    fn labels(&mut self, popup: Popup) -> Vec<String> {
+        let shell = self.shell.clone();
+        self.cx
+            .update(|window, cx| shell.update(cx, |shell, cx| shell.labels(popup, window, cx)))
+    }
+
     fn choose(&mut self, popup: Popup, label: &'static str) {
         self.open_menu(popup);
         self.click_widget(label);
@@ -1133,4 +1139,54 @@ fn dropping_an_audio_file_on_a_bus_imports_on_a_new_audio_track(cx: &mut TestApp
         assert_eq!(clip.start, BEAT);
         assert_ne!(clip.track, bus);
     });
+}
+
+/// An effect with many knobs, and more so a plug-in, has a field to find one.
+#[gpui::test]
+fn one_of_many_knobs_is_found_by_typing(cx: &mut TestAppContext) {
+    use moss_session::Effect;
+    let mut r = Rig::new(cx);
+    let eq = r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |session| {
+            session.insert_effect(FIRST, Effect::Eq, None).unwrap()
+        })
+    });
+    let knob = |name: &str| {
+        let mut knobs = Effect::Eq.parameters().iter();
+        let found = knobs.find(|p| format!("{} {}", p.group, p.name) == name);
+        Automated::Knob(eq, found.unwrap().id)
+    };
+    r.add_points(knob("Band 5 Gain"), &[(0, 0.5)]);
+    r.press("a", false);
+    let parameters = Popup::Parameters {
+        track: FIRST,
+        lane: 0,
+    };
+    let names = |r: &mut Rig| {
+        let popup = r.shell(|s| s.open_popup).unwrap();
+        r.labels(popup)
+    };
+    r.choose(parameters, "1 EQ");
+    r.frames();
+    assert!(r.shell(|s| s.parameter_search.is_some()));
+    assert_eq!(names(&mut r).len(), Effect::Eq.parameters().len());
+    r.cx.simulate_input("GAIN 5");
+    r.frames();
+    assert_eq!(names(&mut r), ["Band 5 Gain ●"]);
+    r.cx.simulate_keystrokes("backspace 4 enter");
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    assert!(r.shell(|s| s.parameter_search.is_none()));
+    assert_eq!(r.lanes(0)[0].of, knob("Band 4 Gain"));
+    // The keys belong to the tracks area again.
+    r.press("a", false);
+    assert!(r.lanes(0).is_empty());
+
+    r.press("a", false);
+    r.choose(parameters, "1 EQ");
+    r.frames();
+    r.cx.simulate_keystrokes("escape");
+    r.frames();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    assert_eq!(r.lanes(0)[0].of, knob("Band 4 Gain"));
 }

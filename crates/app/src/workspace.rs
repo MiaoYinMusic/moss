@@ -392,11 +392,18 @@ impl Workspace {
         if !self.session().transport().recording {
             self.before_recording = self.playhead() as Ticks;
         }
+        let selected = (self.selection.track).and_then(|id| self.project().track(id));
+        let is_free = !self.has_armed_track() && !self.session().transport().recording;
+        if is_free && selected.is_some_and(|track| !track.kind.has_clips()) {
+            self.complain(
+                "Select an audio or software instrument track to record.",
+                cx,
+            );
+            return;
+        }
         // As in Logic, an audio track need not be armed if it is selected.
-        let selected = (self.selection.track)
-            .and_then(|id| self.project().track(id))
-            .filter(|track| track.kind == TrackKind::Audio)
-            .map(|track| track.id);
+        let selected = selected.filter(|track| track.kind == TrackKind::Audio);
+        let selected = selected.map(|track| track.id);
         let Some(selected) = selected.filter(|_| !self.has_armed_track()) else {
             self.change(cx, Session::record);
             return;

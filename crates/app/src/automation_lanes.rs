@@ -49,7 +49,8 @@ pub struct Automation {
     drawn: BTreeMap<Ticks, f64>,
     /// Times from the first copied point, and heights.
     pub copied: Vec<(Ticks, f64)>,
-    names: HashMap<Automated, String>,
+    /// The effect, if it belongs to one, and the name there.
+    names: HashMap<Automated, (Option<String>, String)>,
 }
 
 impl Automation {
@@ -83,8 +84,10 @@ impl Automation {
         (self.selected.as_ref()).is_some_and(|(it, ids)| *it == of && ids.contains(&id))
     }
 
-    pub fn name_of(&self, of: Automated) -> &str {
-        self.names.get(&of).map_or("", String::as_str)
+    /// What a lane is called, and the effect that it belongs to.
+    pub fn name_of(&self, of: Automated) -> (&str, Option<&str>) {
+        let name = self.names.get(&of);
+        name.map_or(("", None), |(effect, name)| (name, effect.as_deref()))
     }
 
     pub fn deselect(&mut self) {
@@ -274,7 +277,7 @@ impl Timeline {
             let over = self.automation.over(track.id, project);
             let below: Vec<_> = self.automation.below(track.id, project).collect();
             for of in std::iter::once(over).chain(below) {
-                if let Some(name) = w.session().name_of(of) {
+                if let Some(name) = w.session().names_of(of) {
                     self.automation.names.insert(of, name);
                 }
             }

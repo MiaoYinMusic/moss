@@ -625,10 +625,11 @@ fn paint_lane_header(
         None => theme::text_dim(),
     };
     p.rounded(rect(b.origin, 6., 6.5, 6., 6.), 3., colour);
-    let mut text = t.automation.name_of(of).to_owned();
-    if let Some(value) = session.value_of(of) {
-        text = format!("{text}  {}", session.text_of(of, value));
-    }
+    let (name, effect) = t.automation.name_of(of);
+    let value = session.value_of(of).map(|value| session.text_of(of, value));
+    // There is seldom room for all of it. The name of the effect comes last.
+    let parts = [Some(name), value.as_deref(), effect];
+    let text = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
     let mut room = visible(b);
     room.size.width -= px(16.);
     p.label(
