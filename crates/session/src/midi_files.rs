@@ -30,6 +30,7 @@ impl Session {
         }
         let mut song = midi_file::read(path)?;
         let mut skipped = Vec::new();
+        let mut limited = 0;
         let before = song.tracks.len();
         song.tracks.retain(|track| !track.notes.is_empty());
         if song.tracks.is_empty() {
@@ -60,7 +61,7 @@ impl Session {
         let clips = self.edit(|editor| {
             editor.group_within(MAX_CHANGE, STEP, |editor| {
                 if empty {
-                    conductor(editor, &song, time, &mut skipped)?;
+                    limited = conductor(editor, &song, time, &mut skipped)?;
                 }
                 song.tracks
                     .iter()
@@ -68,6 +69,11 @@ impl Session {
                     .collect()
             })
         })?;
+        if limited > 0 {
+            self.core.notice(format!(
+                "MIDI import adjusted tempos outside 20 to 400 BPM ({limited})."
+            ));
+        }
         let tempos = if empty { 0 } else { song.tempos.len() };
         for (count, what) in [
             (tempos, "tempo events"),
@@ -143,14 +149,18 @@ impl FileTime {
     }
 }
 
-fn midi_bpm(micros: u32) -> Result<Bpm, EditError> {
+fn midi_bpm(micros: u32, first: bool, limited: &mut usize) -> Result<Bpm, EditError> {
     let micros = f64::from(micros);
     let bpm = 60_000_000.0 / micros;
     let invalid = EditError::OutOfRange(
-        "each MIDI tempo must be between 20 and 400 BPM. Adjust it before importing",
+        "the first MIDI tempo must be between 20 and 400 BPM. Adjust it before importing",
     );
     if !(Bpm::MIN..=Bpm::MAX).contains(&bpm) {
-        return Err(invalid);
+        if first {
+            return Err(invalid);
+        }
+        *limited += 1;
+        return Bpm::new(bpm).ok_or(invalid);
     }
     // Only discard precision if the file would store exactly the same tempo.
     let rounded = (bpm * 1000.0).round() / 1000.0;
@@ -167,12 +177,16 @@ fn conductor(
     song: &Song,
     time: FileTime,
     skipped: &mut Vec<String>,
-) -> Result<(), EditError> {
+) -> Result<usize, EditError> {
+    let mut limited = 0;
     let mut tempos = BTreeMap::new();
     for (index, &(tick, micros)) in song.tempos.iter().enumerate() {
         // Some files write the first one a little late. It counts from the start.
         let tick = if index == 0 { 0 } else { tick };
-        tempos.insert(time.tick(tick)?, midi_bpm(micros)?);
+        tempos.insert(
+            time.tick(tick)?,
+            midi_bpm(micros, index == 0, &mut limited)?,
+        );
     }
     // What a short file does not say stays as it was set in the project.
     if !tempos.is_empty() {
@@ -203,7 +217,7 @@ fn conductor(
         skipped.push(format!("unsupported time signatures ({unsupported})"));
     }
     if changes.is_empty() {
-        return Ok(());
+        return Ok(limited);
     }
     // Deleting the last region leaves the old signature map in place.
     // Replace it from file tick zero, keeping any bars before the import.
@@ -223,7 +237,7 @@ fn conductor(
     for (at, signature) in changes {
         editor.set_signature(at, Some(signature))?;
     }
-    Ok(())
+    Ok(limited)
 }
 
 fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<ClipId, EditError> {
@@ -549,6 +563,28 @@ mod tests {
         assert_eq!(heard, [100.0, 120.0, 80.0, 150.0, 150.0]);
         r.undo(UndoScope::Edits).unwrap();
         assert_eq!(*r.project().tempo(), before);
+    }
+
+    #[test]
+    fn only_an_invalid_opening_tempo_stops_import() {
+        let mut r = Rig::new("Mo");
+        let path = r.folder().join("slow.mid");
+        let mut song = Song {
+            tempos: vec![(0, 4_000_000)],
+            ..example()
+        };
+        midi_file::write(&path, &song).unwrap();
+        assert!(r.import_midi_file(&path, 0).is_err());
+        assert!(r.project().clips().next().is_none());
+        song.tempos = vec![(0, 600_000), (7, 4_000_000), (14, 100_000)];
+        midi_file::write(&path, &song).unwrap();
+        assert_eq!(r.import_midi_file(&path, 0).unwrap().len(), 2);
+        let tempo = r.project().tempo();
+        assert_eq!(
+            [0, Q, 2 * Q].map(|t| tempo.bpm_at(t as f64).get()),
+            [100., 20., 400.]
+        );
+        assert!(r.tick().notices.join(" ").contains("20 to 400 BPM (2)"));
     }
 
     #[test]

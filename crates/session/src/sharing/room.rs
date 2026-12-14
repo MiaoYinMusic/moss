@@ -52,6 +52,7 @@ pub(super) struct Room {
     /// The tempo that somebody else has set. They tell the room about it.
     tempo_of_others: Option<TempoMap>,
     playing_tempo: Option<TempoMap>,
+    needs_anchor: bool,
 }
 
 /// Playing begins at `tick` when the clock of the server is at `at`.
@@ -201,7 +202,17 @@ impl Room {
     }
 
     /// Changes of others have arrived, and with them this tempo.
-    pub fn others_have_set(&mut self, tempo: TempoMap) {
+    pub fn others_have_set(&mut self, old: &TempoMap, tempo: TempoMap, now: Option<i64>) {
+        // A change ahead of us is harmless. An edit behind us can move
+        // the room clock even when the command's opening BPM still fits.
+        if let (Some(command), Some(now)) = (self.command, now)
+            && self.is_in_step
+            && command.playing
+            && now > command.server_time_us
+            && ahead(&command, position(&command, now, old), now, &tempo).abs() > NOW as f64
+        {
+            self.needs_anchor = true;
+        }
         self.tempo_of_others = Some(tempo);
     }
 
@@ -246,6 +257,7 @@ impl Room {
 
     fn obey(&mut self, core: &mut Core, now: i64) {
         let Some(command) = self.command else { return };
+        self.needs_anchor = false;
         self.playing_tempo = Some(core.editor.project().tempo().clone());
         (self.is_in_step, self.wrong_since) = (true, None);
         let own = (core.transport.cycle, core.transport.cycle_is_on);
@@ -309,13 +321,9 @@ impl Room {
             return;
         };
         let heard = now + lead(core);
-        let has_tempo = core
-            .editor
-            .project()
-            .tempo()
-            .bpm_at(ticks(command.beat) as f64)
-            .get()
-            == command.bpm;
+        let tempo = core.editor.project().tempo();
+        let has_tempo =
+            !self.needs_anchor && tempo.bpm_at(ticks(command.beat) as f64).get() == command.bpm;
         if let Some(start) = self.start
             && has_tempo
         {
@@ -580,6 +588,43 @@ mod tests {
         assert_eq!(seam(&playing(None), 10.5), start(8.0, 12.0));
         assert_eq!(seam(&playing(Some((3.0, 6.0))), 10.5), start(3.0, 11.0));
         assert_eq!(seam(&playing(Some((3.0, 6.0))), 10.95), start(3.0, 12.5));
+    }
+
+    #[test]
+    fn an_outside_tempo_edit_behind_the_playhead_waits_for_the_leader() {
+        let mut rig = crate::support::Rig::new("Ben");
+        let command = Command {
+            beat: 0.,
+            ..playing(None)
+        };
+        let mut room = Room {
+            command: Some(command),
+            is_in_step: true,
+            ..Room::default()
+        };
+        let now = command.server_time_us + 32 * SECOND;
+        rig.core.play_from(ticks(64.));
+        rig.edit(|e| e.add_points(moss_model::Automated::Tempo, &[(ticks(16.), 60.)]))
+            .unwrap();
+        room.others_have_set(
+            &TempoMap::default(),
+            rig.project().tempo().clone(),
+            Some(now),
+        );
+        room.wrong_since = Some(Instant::now() - Duration::from_millis(300));
+        room.tick_at(&mut rig.core, now, None);
+        assert_eq!(rig.playhead(), 64. * BEAT);
+        assert!(room.needs_anchor);
+        room.obey(&mut rig.core, command.server_time_us);
+        assert!(!room.needs_anchor);
+        for elapsed in [-AHEAD, SECOND] {
+            room.others_have_set(
+                &TempoMap::default(),
+                rig.project().tempo().clone(),
+                Some(command.server_time_us + elapsed),
+            );
+            assert!(!room.needs_anchor);
+        }
     }
 
     #[test]

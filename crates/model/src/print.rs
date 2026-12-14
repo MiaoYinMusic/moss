@@ -354,7 +354,7 @@ impl Project {
                     ]
                     .map(f64::to_bits),
                     seams: [span.seam_before, span.seam_after],
-                    flex: flex_hash(span),
+                    flex: self.recipe_flex(span),
                 })
                 .collect(),
             PassageSound::Notes {
@@ -382,6 +382,43 @@ impl Project {
                 }]
             }
         })
+    }
+
+    // A trim uses the same stretch as the whole file, but its recipe
+    // depends only on the clocks inside it and the user's Flex markers.
+    fn recipe_flex(&self, span: &AudioSpan) -> Option<[u8; 32]> {
+        let (mode, map) = span.flex.as_ref()?;
+        if !map.changes_tempo() {
+            return flex_hash(span);
+        }
+        let clip = self.clip(span.clip)?;
+        let recording = self.recording(span.source)?;
+        let tick = |frame: u64| recording.tick_of(frame as f64).round() as Ticks;
+        let start = tick(span.first_frame);
+        let end = tick(span.first_frame + span.frames);
+        let mut hash = Sha256::new();
+        hash.update(b"retimed audio");
+        hash.update(mode.number().to_le_bytes());
+        hash.update([u8::from(clip.follow_tempo)]);
+        let mut clock = |tempo: &crate::TempoMap| {
+            let part = tempo.from(start, end);
+            hash.update(part.first().get().to_le_bytes());
+            hash.update((part.changes().count() as u64).to_le_bytes());
+            part.hash_changes(&mut hash);
+        };
+        clock(&recording.tempo);
+        // A take can follow the folder instead of the song. The song
+        // clock is already part of the passage recipe.
+        if !clip.follow_tempo {
+            clock(&clip.time.source);
+        }
+        if self.track(clip.track)?.flex.is_some() {
+            for point in self.flex(span.source).points() {
+                hash.update(point.frame.to_le_bytes());
+                hash.update(point.heard_at.to_le_bytes());
+            }
+        }
+        Some(hash.finalize().into())
     }
 
     /// How an effect is set, and how its knobs move by themselves in this time.
@@ -474,8 +511,8 @@ impl Project {
                     .all(|(id, hash)| now.get(id).is_none_or(|now| now == hash));
             (fits && is_here(print.file)).then_some(())?;
             let mut parts: Vec<Printed> = Vec::new();
-            for piece in &pieces {
-                let part = print.part(piece, passage.start)?;
+            for (index, piece) in pieces.iter().enumerate() {
+                let part = print.part(self, passage, index, piece)?;
                 match parts.last_mut() {
                     Some(last) if last.goes_on_in(&part, print, self.tempo()) => {
                         last.end = part.end;
@@ -623,9 +660,56 @@ impl Passage {
 }
 
 impl Print {
+    // A stretched version may have a different speed at the trim than
+    // at the start of the print. Compare only the part that will play.
+    fn note_offset(&self, project: &Project, passage: &Passage, own: &PrintPiece) -> Option<f64> {
+        let PassageSound::Notes { version, zero, .. } = passage.sound else {
+            return None;
+        };
+        let version = project.version(version)?;
+        let old = version
+            .tempo
+            .tick_at(own.first_frame as f64 - version.beat_zero as f64);
+        let start = own.start + (passage.start - zero - old.round() as Ticks).max(0);
+        let song = project.tempo();
+        let length = passage.end - passage.start;
+        let mut at = 0;
+        loop {
+            let difference = self.tempo.frames_between(start, start + at)
+                - song.frames_between(passage.start, passage.start + at);
+            // The file offset in the print was rounded to a frame.
+            if difference.abs() > 2. {
+                return None;
+            }
+            if at == length {
+                return Some(self.tempo.frames_between(own.start, start));
+            }
+            let next = |tempo: &crate::TempoMap, from: Ticks| {
+                tempo
+                    .next_change((from + at) as f64)
+                    .map_or(length, |t| (t - from).min(length))
+            };
+            at = next(&self.tempo, start).min(next(song, passage.start));
+        }
+    }
+
     /// Where the sound of `piece` is in this file, if it has all of it.
-    fn part(&self, piece: &PrintPiece, passage: Ticks) -> Option<Printed> {
-        let ms = |frames: i64| frames as f64 / piece.speed / SAMPLE_RATE * 1000.0;
+    fn part(
+        &self,
+        project: &Project,
+        passage: &Passage,
+        index: usize,
+        piece: &PrintPiece,
+    ) -> Option<Printed> {
+        let map = match &passage.sound {
+            PassageSound::Audio(spans) => spans[index].flex.as_ref().map(|(_, map)| map),
+            PassageSound::Notes { .. } => None,
+        };
+        let output = |f: i64| map.map_or(f as f64, |map| map.output_frame(f as f64));
+        let elapsed = |a, b| (output(b) - output(a)) / piece.speed;
+        let ms = |a, b| elapsed(a, b) / SAMPLE_RATE * 1000.0;
+        let check_notes = matches!(passage.sound, PassageSound::Notes { .. })
+            && (self.tempo.constant().is_none() || project.tempo().constant().is_none());
         let (first, last) = (piece.first_frame, piece.first_frame + piece.frames as i64);
         let mut own = self.pieces.iter().enumerate();
         let (index, own) = own.find(|(_, own)| {
@@ -634,13 +718,13 @@ impl Print {
             let covers = own_first <= first + 1 && own_last >= last - 1;
             // What is faded out already cannot come back.
             let has_start = own.fade_in_ms == 0.0
-                || ms(first - own_first) >= own.fade_in_ms
+                || ms(own_first, first) >= own.fade_in_ms
                 || (first.abs_diff(own_first) <= 1 && piece.fade_in_ms == own.fade_in_ms);
             let has_end = own.fade_out_ms == 0.0
-                || ms(own_last - last) >= own.fade_out_ms
+                || ms(last, own_last) >= own.fade_out_ms
                 || (last.abs_diff(own_last) <= 1 && piece.fade_out_ms == own.fade_out_ms);
             (own.file, own.flex) == (piece.file, piece.flex)
-                && (own.speed / piece.speed - 1.0).abs() < 1e-9
+                && (check_notes || (own.speed / piece.speed - 1.0).abs() < 1e-9)
                 && covers
                 && has_start
                 && has_end
@@ -649,13 +733,17 @@ impl Print {
         let starts = first.abs_diff(own_first) <= 1;
         let ends = last.abs_diff(own_last) <= 1;
         let begin = self.tempo.frames_at(own.start as f64);
-        let offset = (first - own_first).max(0) as f64 / piece.speed;
+        let offset = if check_notes {
+            self.note_offset(project, passage, own)?
+        } else {
+            elapsed(own_first, first).max(0.)
+        };
         let is_last = index + 1 == self.pieces.len();
         Some(Printed {
             print: self.id,
             file: self.file,
-            start: passage + piece.start,
-            end: passage + piece.end,
+            start: passage.start + piece.start,
+            end: passage.start + piece.end,
             first_frame: (begin + offset).round().max(0.0) as u64,
             gain: self.gain * 10f64.powf((piece.gain_db - own.gain_db) / 20.0),
             fade_in_ms: if starts && own.fade_in_ms == piece.fade_in_ms {
@@ -781,4 +869,151 @@ fn flex_hash(span: &AudioSpan) -> Option<[u8; 32]> {
         hash.update(point.heard_at.to_le_bytes());
     }
     Some(hash.finalize().into())
+}
+
+#[cfg(test)]
+mod tempo_tests {
+    use super::*;
+    use crate::{
+        Clock, Editor, NewRecording, NewVersion, Person, Plugin, Recipe, TICKS_PER_QUARTER as Q,
+    };
+
+    fn song(kind: TrackKind) -> (Editor, TrackId, Segment) {
+        let person = Person {
+            id: PersonId::from_raw(1),
+            name: "Anna".into(),
+            colour: None,
+        };
+        let mut e = Editor::with_session(person, 1, Clock::fixed(1));
+        let track = e.add_track(kind, "", None).unwrap();
+        let effect = Plugin {
+            class_id: [1; 16],
+            name: "Echo".into(),
+            vendor: "Test".into(),
+            version: "1".into(),
+            is_instrument: false,
+        };
+        e.add_slot(track, Device::Vst3(effect), None, None).unwrap();
+        let segment = e.project().segments(track).remove(0);
+        (e, track, segment)
+    }
+
+    fn print(e: &mut Editor) {
+        let job = e
+            .project()
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+            .remove(0);
+        e.publish_print(&NewPrint {
+            bpm: job.tempo.bpm_at(0.),
+            frames: job
+                .tempo
+                .frames_at((job.passage.end - job.passage.start) as f64) as u64,
+            job,
+            file: FileHash([9; 32]),
+            gain: 1.,
+        })
+        .unwrap();
+    }
+
+    fn audio(matching: bool) -> (Editor, TrackId, ClipId, Segment) {
+        let (mut e, track, segment) = song(TrackKind::Audio);
+        e.set_bpm(Bpm::new(60.).unwrap()).unwrap();
+        e.add_points(Automated::Tempo, &[(8 * Q, 120.)]).unwrap();
+        let recording = NewRecording {
+            file: FileHash([2; 32]),
+            frames: 400 * 24_000,
+            beat_zero: 0,
+            bpm: Some(Bpm::default()),
+            follow_tempo: true,
+        };
+        let tempo = if matching {
+            e.project().tempo().clone()
+        } else {
+            crate::TempoMap::default()
+        };
+        let clip = e
+            .add_recording_with_tempo(track, recording, 0, 0, "", &tempo)
+            .unwrap();
+        e.trim_right(&[(clip, 16 * Q)]).unwrap();
+        e.set_clip_fades(&[clip], 3000., 0.).unwrap();
+        print(&mut e);
+        (e, track, clip, segment)
+    }
+
+    #[test]
+    fn trimmed_audio_reads_the_print_on_the_output_clock() {
+        let (mut e, track, clip, segment) = audio(false);
+        e.trim_left(&[(clip, 4 * Q)]).unwrap();
+        let p = e.project();
+        let passage = &p.passages(track)[0];
+        let older = p
+            .older_print(passage, &segment, |_| false, |_| true)
+            .unwrap();
+        assert_eq!(
+            (older[0].first_frame, older[0].last_frame),
+            (192_000, Some(576_000))
+        );
+    }
+
+    #[test]
+    fn a_later_change_outside_the_trim_keeps_the_exact_print() {
+        let (mut e, track, _, segment) = audio(false);
+        let exact = |p: &Project| p.exact_print(&p.passages(track)[0], &segment).is_some();
+        e.add_points(Automated::Tempo, &[(236 * Q, 90.)]).unwrap();
+        assert!(exact(e.project()));
+        e.add_points(Automated::Tempo, &[(12 * Q, 90.)]).unwrap();
+        assert!(!exact(e.project()));
+    }
+
+    #[test]
+    fn a_later_change_does_not_stretch_a_matching_recording() {
+        let (mut e, track, _, segment) = audio(true);
+        e.add_points(Automated::Tempo, &[(236 * Q, 90.)]).unwrap();
+        let p = e.project();
+        assert!(p.audio_spans(track)[0].flex.is_none());
+        assert!(p.exact_print(&p.passages(track)[0], &segment).is_some());
+    }
+
+    #[test]
+    fn a_note_print_must_follow_changes_inside_the_passage() {
+        let (mut e, track, segment) = song(TrackKind::Instrument);
+        let clip = e.add_midi_clip(track, 0, 16 * Q, "").unwrap();
+        let version = e
+            .publish_version(NewVersion {
+                source: e.project().clip(clip).unwrap().source,
+                slots: vec![],
+                recipe: Recipe {
+                    full: [2; 32],
+                    without_tempo: [3; 32],
+                },
+                file: FileHash([4; 32]),
+                gain: 1.,
+                bpm: Bpm::default(),
+                beat_zero: 0,
+                frames: 384_000,
+                length: 16 * Q,
+            })
+            .unwrap();
+        e.pin_version(clip, Some(version)).unwrap();
+        print(&mut e);
+        let mut passage = e.project().passages(track).remove(0);
+        e.add_points(Automated::Tempo, &[(8 * Q, 60.)]).unwrap();
+        let older = |p: &Passage| e.project().older_print(p, &segment, |_| false, |_| true);
+        assert!(older(&passage).is_none());
+        passage.end = 8 * Q;
+        assert!(older(&passage).is_some());
+
+        // A print made from a stretched version still fits when trimmed.
+        passage.end = 16 * Q;
+        print(&mut e);
+        passage.start = 10 * Q;
+        let trimmed = e
+            .project()
+            .older_print(&passage, &segment, |_| false, |_| true)
+            .unwrap();
+        assert_eq!(
+            (trimmed[0].file, trimmed[0].first_frame),
+            (FileHash([9; 32]), 288_000)
+        );
+    }
 }

@@ -456,7 +456,9 @@ impl Project {
         let map = self.flex(source);
         let target = if clip.follow_tempo {
             let zero = pass - clip.source_start;
-            self.tempo.from(zero, zero + self.source(source)?.end)
+            let source = self.source(source)?;
+            self.tempo
+                .recording(zero, zero + source.start, zero + source.end)
         } else {
             clip.time.source.clone()
         };
@@ -465,7 +467,7 @@ impl Project {
         Some(if let (Some(a), Some(b)) = (a, b) {
             let speed = b.get() / a.get();
             (speed, track.bend(&map, speed))
-        } else if recording.tempo == target {
+        } else if recording.tempo.same_between(&target, start, end) {
             (1., track.bend(&map, 1.))
         } else {
             let map = if track.flex.is_some() {
