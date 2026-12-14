@@ -146,7 +146,13 @@ impl Piece {
 pub(super) enum Purpose {
     Mix,
     Export,
-    Place(InPlaceOptions, bool),
+    Place(Placement),
+}
+
+pub(super) struct Placement {
+    pub options: InPlaceOptions,
+    pub tracks: bool,
+    pub by: Option<crate::AgentEdit>,
 }
 
 pub(super) struct Request {
@@ -291,6 +297,15 @@ impl Session {
         source: BounceSource,
         options: InPlaceOptions,
     ) -> Result<JobId, SessionError> {
+        self.bounce_in_place_for(source, options, None)
+    }
+
+    pub fn bounce_in_place_for(
+        &mut self,
+        source: BounceSource,
+        options: InPlaceOptions,
+        by: Option<crate::AgentEdit>,
+    ) -> Result<JobId, SessionError> {
         let tracks = matches!(source, BounceSource::Tracks(_));
         let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files)?;
         for (index, piece) in pieces.iter_mut().enumerate() {
@@ -305,7 +320,11 @@ impl Session {
             skipped_muted,
             render: options.render,
             format: Format::Float32,
-            purpose: Purpose::Place(options, tracks),
+            purpose: Purpose::Place(Placement {
+                options,
+                tracks,
+                by,
+            }),
         })
     }
 

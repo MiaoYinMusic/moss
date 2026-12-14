@@ -86,11 +86,7 @@ fn edit(
             continue;
         }
         if let Some(owner) = s.editor.notes_locked_by(c.source) {
-            let name = s
-                .project()
-                .person(owner)
-                .map_or("another person", |p| &p.name);
-            s.leave_out(&chosen, c, format!("the notes belong to {name}"))?;
+            s.locked_notes(&chosen, c, owner)?;
             continue;
         }
         let notes = s.project().notes(c.source);

@@ -40,16 +40,16 @@ pub use profile::Profile;
 pub use recording::{
     InterruptedRecording, Keyboards, LiveEvent, MONITORING_NOTICE, PreviousPass, RecordingPreview,
 };
-pub use session::Session;
+pub use session::{AgentEdit, Session};
 pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
 pub use sounds::{
-    Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileState,
-    FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId, LevelResult,
-    LoadedPlugin, Normalize, PluginHost, RegionLevels, RenderOptions, Reply, SlotState, SlotStatus,
-    SourceAction, SystemPlugins,
+    Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileImport,
+    FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
+    LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, PluginHost, RegionLevels,
+    RenderOptions, Reply, SlotState, SlotStatus, SourceAction, SystemPlugins,
 };
 pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
-pub use transport::Transport;
+pub use transport::{Audition, Transport};
 
 // What the window needs from the crates below, so that it can name it.
 pub use moss_effects::{

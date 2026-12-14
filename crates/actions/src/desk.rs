@@ -1,8 +1,8 @@
 //! Where requests come in.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use moss_model::{Agent, EditError, HistoryEntry};
+use moss_model::{EditError, HistoryEntry};
 use moss_session::Session;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -19,6 +19,7 @@ const REMEMBERED: usize = 100;
 
 /// Several actions that are one step in the history.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Request {
     /// What the history says, such as "Swing the whole song". In the language of the person.
     pub label: String,
@@ -47,6 +48,8 @@ pub struct Desk {
     names: Names,
     pub(crate) jobs: crate::jobs::Jobs,
     answered: Vec<(String, Value)>,
+    // Two clients can give the same display name. Each can undo only its own work.
+    steps: BTreeSet<u64>,
 }
 
 impl Desk {
@@ -57,6 +60,7 @@ impl Desk {
             names: Names::default(),
             jobs: Default::default(),
             answered: Vec::new(),
+            steps: BTreeSet::new(),
         }
     }
 
@@ -81,11 +85,16 @@ impl Desk {
                 request.actions.len()
             )));
         }
-        let agent = Agent {
-            task: next_task(session),
-            name: self.agent.clone(),
-        };
-        let step = agent.task;
+        if request.label.trim().is_empty()
+            || request.label.chars().count() > 160
+            || request.label.contains(char::is_control)
+        {
+            return Err(Problem::new(
+                "Give a short, single-line history label (1–160 characters).",
+            ));
+        }
+        let by = session.agent_edit(&self.agent, &request.label);
+        let step = by.agent.task;
         // What was named in a request that fails is not there.
         let mut names = self.names.clone();
         let mut new = BTreeMap::new();
@@ -111,7 +120,7 @@ impl Desk {
         };
         let mut work = None;
         let result = session.edit_with_hits(|editor, hits| {
-            editor.set_agent(Some(agent));
+            editor.set_agent(Some(by.agent.clone()));
             let done = editor.group_within(moss_session::MAX_CHANGE, &request.label, |editor| {
                 for (number, action) in request.actions.iter().enumerate() {
                     let mut stage = Stage {
@@ -156,14 +165,17 @@ impl Desk {
             (None, Ok(())) => {
                 let mut answer = json!({"done":reports,"names_are_data":true});
                 if let Some(work) = work {
-                    if let Some(number) = self.jobs.start(session, work)? {
+                    if let Some(number) = self.jobs.start(session, work, by)? {
                         answer["job"] = json!(number);
                     }
-                } else if session.history().iter().any(|entry| {
+                } else if session.editor().unsent().any(|entry| {
                     entry.author.person == session.editor().me()
                         && entry.author.agent.as_ref().is_some_and(|a| a.task == step)
                 }) {
                     answer["step"] = json!(step);
+                }
+                if answer.get("step").is_some() || answer.get("job").is_some() {
+                    self.steps.insert(step);
                 }
                 self.names = names;
                 if let Some(id) = &request.id {
@@ -179,6 +191,9 @@ impl Desk {
     /// Takes back one request by this agent for the current person. Fails if somebody
     /// else has built on it.
     pub fn undo(&mut self, session: &mut Session, step: u64) -> Result<(), Problem> {
+        if !self.steps.contains(&step) {
+            return Err(Problem::new("Choose a step made on this connection."));
+        }
         let me = session.editor().me();
         let history = session.history();
         let is_it = |entry: &&HistoryEntry| {
@@ -195,13 +210,4 @@ impl Desk {
         }
         Ok(session.edit(|editor| editor.undo_changes(&ids))?)
     }
-}
-
-/// Also after Moss has been opened again, no two requests of a person have the same one.
-fn next_task(session: &Session) -> u64 {
-    let me = session.editor().me();
-    let history = session.history().into_iter();
-    let mine = history.filter(|entry| entry.author.person == me);
-    let tasks = mine.filter_map(|entry| entry.author.agent.map(|agent| agent.task));
-    tasks.max().unwrap_or(0) + 1
 }

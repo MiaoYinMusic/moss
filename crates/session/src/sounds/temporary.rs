@@ -16,10 +16,14 @@ impl TemporaryFile {
 
     /// Keep an export on its destination volume so it can be published atomically.
     pub fn beside(path: &Path) -> std::io::Result<Self> {
+        Self::with_extension(path, "part")
+    }
+
+    pub fn with_extension(path: &Path, extension: &str) -> std::io::Result<Self> {
         loop {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
-            let name = format!(".moss-{}-{number}.part", std::process::id());
+            let name = format!(".moss-{}-{number}.{extension}", std::process::id());
             let path = path.with_file_name(name);
             match std::fs::File::create_new(&path) {
                 Ok(_) => return Ok(Self(path)),

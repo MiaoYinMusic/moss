@@ -84,6 +84,12 @@ Sharing has only been tried with two copies on one Mac. Invites currently work o
 
 The second profile starts out as **Second**. Change its name in **Settings → General**.
 
+## Connect Claude Code or Codex
+
+Open a project. In **Settings → Agents**, turn on **Let agents on this Mac work in Moss**. Copy the command for your client, run it in Terminal and restart the client. The command uses this copy of Moss and its profile.
+
+Choose **Allow** in the project window only for a client you started. It can read the project, edit the song and import files that will be shared with collaborators. Try selecting notes and asking it to soften them. Click **AI** beside Share to disconnect. Use **History** to undo an agent edit. ⌘Z still undoes your own work. [Available actions](ACTIONS.md)
+
 ## Report a problem
 
 Choose **Moss → Report a Problem**. Your browser opens a new [issue](https://github.com/MiaoYinMusic/moss/issues) with the versions of Moss and macOS filled in. Anything that feels wrong counts, not only crashes.

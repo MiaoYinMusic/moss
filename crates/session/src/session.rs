@@ -43,10 +43,61 @@ pub struct Session {
     unplanned: (Dirty, News),
     /// Where the files of a project are that is not on disk.
     temporary: Option<PathBuf>,
+    last_agent_task: u64,
+    agent_seen: Option<u64>,
     is_closed: bool,
 }
 
+/// Kept with a job until its one edit is ready to commit.
+#[derive(Clone)]
+pub struct AgentEdit {
+    pub agent: moss_model::Agent,
+    pub label: String,
+}
+
+pub(crate) fn job_edit<R>(
+    editor: &mut Editor,
+    by: Option<&AgentEdit>,
+    label: &str,
+    edit: impl FnOnce(&mut Editor) -> Result<R, EditError>,
+) -> Result<R, EditError> {
+    let Some(by) = by else {
+        return editor.group_within(moss_sync::MAX_CHANGE, label, edit);
+    };
+    editor.set_agent(Some(by.agent.clone()));
+    let result = editor.group_within(moss_sync::MAX_CHANGE, &by.label, edit);
+    editor.set_agent(None);
+    result
+}
+
 impl Session {
+    /// Reserve before starting work. Two queued jobs can finish in either order.
+    pub fn agent_edit(&mut self, name: &str, label: &str) -> AgentEdit {
+        // Only opening or receiving shared history can bring in another task.
+        // Retrying while a file loads should not copy and sort the whole history.
+        let seen = self.editor().seen();
+        if self.agent_seen != Some(seen) {
+            let me = self.editor().me();
+            let last = self
+                .history()
+                .into_iter()
+                .filter(|h| h.author.person == me)
+                .filter_map(|h| h.author.agent.map(|a| a.task))
+                .max()
+                .unwrap_or(0);
+            self.last_agent_task = self.last_agent_task.max(last);
+            self.agent_seen = Some(seen);
+        }
+        self.last_agent_task = self.last_agent_task.wrapping_add(1);
+        AgentEdit {
+            agent: moss_model::Agent {
+                name: name.into(),
+                task: self.last_agent_task,
+            },
+            label: label.into(),
+        }
+    }
+
     // ---- life -------------------------------------------------------------
 
     /// Makes a project in a new folder, such as `Song.moss`, which gives it its
@@ -133,6 +184,8 @@ impl Session {
             unseen: everything,
             unplanned: Default::default(),
             temporary,
+            last_agent_task: 0,
+            agent_seen: None,
             is_closed: false,
         };
         session.recording.open(&mut session.core);

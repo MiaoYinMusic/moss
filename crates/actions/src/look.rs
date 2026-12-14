@@ -35,6 +35,69 @@ impl Desk {
             .collect();
         let signatures = bars.signatures();
         let cycle = pointing.cycle.map(|(from, to)| [place(from), place(to)]);
+        let mut selected = Vec::new();
+        let mut numbers = Vec::new();
+        let mut region_id = None;
+        if let Some((id, ids)) = &pointing.notes
+            && let Some(c) = project.clip(*id)
+        {
+            let notes = project.notes(c.source);
+            let picked: std::collections::BTreeSet<_> = ids.iter().collect();
+            numbers = notes
+                .iter()
+                .filter(|n| (c.source_start..c.source_end).contains(&n.start))
+                .enumerate()
+                .filter_map(|(i, n)| picked.contains(&n.id).then_some(i + 1))
+                .collect();
+            if !numbers.is_empty() {
+                let region = names.of(Thing::Region(*id));
+                selected.push(format!(
+                    "{} note{} in {region}",
+                    numbers.len(),
+                    if numbers.len() == 1 { "" } else { "s" }
+                ));
+                region_id = Some(region);
+            }
+        }
+        let mut curve = Value::Null;
+        if let Some((of, ids)) = &pointing.automation
+            && let Some(t) = project.track_of(*of)
+        {
+            let points = project.points(*of);
+            let picked: std::collections::BTreeSet<_> = ids.iter().collect();
+            let places = points
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| picked.contains(&p.id))
+                .map(|(i, p)| json!({"number":i+1,"at":place(p.tick)}))
+                .collect::<Vec<_>>();
+            if !places.is_empty() {
+                let track = names.of(Thing::Track(t));
+                selected.push(format!(
+                    "{} automation point{} on {track}",
+                    places.len(),
+                    if places.len() == 1 { "" } else { "s" }
+                ));
+                curve = json!({"target":target(session,names,&track,*of),"points":places});
+            }
+        }
+        if selected.is_empty() {
+            if !pointing.regions.is_empty() {
+                selected.push(format!(
+                    "{} region{}",
+                    pointing.regions.len(),
+                    if pointing.regions.len() == 1 { "" } else { "s" }
+                ));
+            }
+            for id in &pointing.tracks {
+                selected.push(names.of(Thing::Track(*id)));
+            }
+        }
+        let summary = if selected.is_empty() {
+            "nothing".into()
+        } else {
+            selected.join(", ")
+        };
         let mut of = |thing| names.of(thing);
         json!({
             "name": project.name(),
@@ -51,6 +114,11 @@ impl Desk {
             "pointing": {
                 "regions": pointing.regions.iter().map(|id| of(Thing::Region(*id))).collect::<Value>(),
                 "tracks": pointing.tracks.iter().map(|id| of(Thing::Track(*id))).collect::<Value>(),
+                "summary":format!("selected: {summary}"),
+                "notes":region_id.map(|region|json!({"region":region,"numbers":numbers})),
+                "automation":curve,
+                "playing":session.transport().playing,
+                "cycle_is_on":pointing.cycle_is_on,
                 "playhead": place(pointing.playhead),
                 "cycle": cycle,
             },
@@ -302,6 +370,9 @@ fn details(session: &Session, names: &mut Names, c: &Clip) -> Value {
         "gain_db":rounded(c.gain_db),
         "fade_in_ms":rounded(c.fade_in_ms),
         "fade_out_ms":rounded(c.fade_out_ms),
+        "fade_in_curve":c.fade_in_curve,"fade_out_curve":c.fade_out_curve,
+        "fade_type": match c.fade_type {moss_model::FadeType::Out=>"out",moss_model::FadeType::X=>"crossfade",moss_model::FadeType::EqP=>"equal_power",moss_model::FadeType::XS=>"s_curve"},
+        "reverse":c.reverse,"reversed":c.reversed,"stretch_percent":rounded(c.stretch*100.),
         "follow_tempo":c.follow_tempo,
         "loop_until":loop_until,
         "sound":session.region_sound(c.id).map(|sound|format!("{sound:?}")),
@@ -510,6 +581,21 @@ fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
     Ok(json!({"items":items,"more":list.len().saturating_sub(skip.saturating_add(MOST))}))
 }
 
+fn target(s: &Session, names: &mut Names, track: &str, of: Automated) -> Value {
+    match of {
+        Automated::Volume(_) => json!({"track":track,"control":"volume"}),
+        Automated::Pan(_) => json!({"track":track,"control":"pan"}),
+        Automated::Mute(_) => json!({"track":track,"control":"mute"}),
+        Automated::Level(id) => json!({"send":names.of(Thing::Send(id))}),
+        Automated::Knob(id, k) => {
+            let knob = s.effect(id).and_then(|e| e.parameter(k)).map(title);
+            json!({"slot":names.of(Thing::Slot(id)),"knob":knob})
+        }
+        Automated::Parameter(id, k) => json!({"slot":names.of(Thing::Slot(id)),"parameter":k}),
+        Automated::Tempo => json!({"control":"tempo"}),
+    }
+}
+
 fn automation(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
     let mut items = vec![];
     let mut total = 0;
@@ -517,18 +603,7 @@ fn automation(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
     let track = names.of(Thing::Track(t.id));
     for of in p.automated(t.id) {
         let points = p.points(of);
-        let target = match of {
-            Automated::Volume(_) => json!({"track":track,"control":"volume"}),
-            Automated::Pan(_) => json!({"track":track,"control":"pan"}),
-            Automated::Mute(_) => json!({"track":track,"control":"mute"}),
-            Automated::Level(id) => json!({"send":names.of(Thing::Send(id))}),
-            Automated::Knob(id, k) => {
-                let knob = s.effect(id).and_then(|e| e.parameter(k)).map(title);
-                json!({"slot":names.of(Thing::Slot(id)),"knob":knob})
-            }
-            Automated::Parameter(id, k) => json!({"slot":names.of(Thing::Slot(id)),"parameter":k}),
-            Automated::Tempo => continue,
-        };
+        let target = target(s, names, &track, of);
         for point in points
             .iter()
             .skip(skip.saturating_sub(total))

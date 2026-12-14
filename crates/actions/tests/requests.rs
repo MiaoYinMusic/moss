@@ -110,8 +110,10 @@ fn the_whole_song_swings_and_what_belongs_to_somebody_else_is_told() {
         (&json!(2), &json!(8))
     );
     assert_eq!(done["hits_moved"], 8, "{done}");
-    let left = done["left_out"][0].as_str().unwrap();
-    assert!(left.contains("“Theirs”: the notes belong to Ben"), "{left}");
+    let left = &done["left_out"][0];
+    assert_eq!(left["name"], "Theirs");
+    assert_eq!(left["owner"], "Ben");
+    assert!(!left["reason"].as_str().unwrap().contains("Ben"));
     let history = anna.history();
     assert_eq!(history.len(), steps + 1);
     let last = history.last().unwrap();
@@ -343,6 +345,20 @@ fn run_every_example_twice_and_restore_the_song() {
         // The live parameter belongs to a running instance. Keep its later state
         // save out of the history of the following examples.
         let mut example: Value = serde_json::from_str(action.example).unwrap();
+        if action.name == "import_audio" {
+            example["path"] = json!(rig.folder().join("Clicks.wav"));
+        }
+        if action.name == "import_midi" {
+            let path = rig.folder().join("Keys.mid");
+            let clip = rig
+                .project()
+                .clips()
+                .find(|c| c.kind == moss_model::TrackKind::Instrument)
+                .unwrap()
+                .id;
+            rig.export_midi_file(&[clip], &path).unwrap();
+            example["path"] = json!(path);
+        }
         example["do"] = json!(action.name);
         let request = request(json!([example]));
         for _ in 0..2 {
@@ -360,9 +376,15 @@ fn run_every_example_twice_and_restore_the_song() {
                         std::path::Path::new(output["files"][0].as_str().unwrap())
                             .starts_with(rig.path().unwrap())
                     ),
-                    "bounce_in_place" => {
-                        assert_eq!(output["regions"].as_array().unwrap().len(), 1);
-                        rig.undo(moss_model::UndoScope::Everything).unwrap();
+                    "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi" => {
+                        if action.name != "normalize_regions" {
+                            assert_eq!(output["regions"].as_array().unwrap().len(), 1);
+                        }
+                        let step = output["step"].as_u64().unwrap();
+                        let h = rig.history().pop().unwrap();
+                        assert_eq!(h.author.agent.unwrap().name, "Band");
+                        assert_eq!(h.label, request.label);
+                        d.undo(&mut rig, step).unwrap();
                     }
                     _ => panic!(),
                 }
@@ -437,6 +459,8 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "delete_automation" => ("from", json!("1")),
             "thin_automation" => ("tolerance", json!(105)),
             "bounce_in_place" => ("regions", json!("r999")),
+            "normalize_regions" => ("regions", json!("r1")),
+            "import_audio" | "import_midi" => ("path", json!("hidden.wav")),
             "export" | "measure" => ("to", json!("1")),
             _ => panic!("add a failure for {}", action.name),
         };
@@ -655,7 +679,7 @@ fn concurrent_partner_keeps_his_notes_and_edits() {
         json!({"do":"write_automation","target":{"slot":slot,"parameter":7},"from":"1","to":"2","hold":0.6}),
     ] {
         let why = perform(&mut d, &mut anna, &request(json!([action]))).unwrap_err();
-        assert!(why.text.contains("Ben"), "{why}");
+        assert_eq!(why.owner.as_deref(), Some("Ben"), "{why}");
     }
     let answer = perform(
         &mut d,
@@ -663,12 +687,7 @@ fn concurrent_partner_keeps_his_notes_and_edits() {
         &request(json!([{"do":"transpose","regions":"all","semitones":12}])),
     )
     .unwrap();
-    assert!(
-        answer["done"][0]["left_out"][0]
-            .as_str()
-            .unwrap()
-            .contains("Ben")
-    );
+    assert_eq!(answer["done"][0]["left_out"][0]["owner"], "Ben");
     ben.edit(|e| e.rename_track(piano, "Ben changed this"))
         .unwrap();
     agree(&mut anna, &mut ben);
@@ -857,6 +876,8 @@ fn job_cancellation_and_measurement_leave_the_other_callers_answer() {
     );
     let answer = finish(&mut d, &mut rig, n);
     assert_eq!(answer["result"]["frames"], 24_000, "{answer}");
+    let lufs = answer["result"]["loudness_lufs"].as_f64().unwrap();
+    assert!((lufs + 20.3).abs() < 0.1, "{answer}");
     assert!(answer["result"]["peak_dbfs"].as_f64().unwrap() > -10.);
     assert_eq!(answer["result"]["bands_dbfs"].as_array().unwrap().len(), 5);
     assert!(rig.take_finished_job(other).unwrap().is_ok());
@@ -945,4 +966,149 @@ fn joining_a_selection_by_track_leaves_out_unrelated_recordings() {
     desk.undo(&mut rig, answer["step"].as_u64().unwrap())
         .unwrap();
     same_song(&before, rig.project(), "join_regions");
+}
+
+#[test]
+fn audio_settings_round_trip_and_undo_as_one() {
+    let (mut d, mut s) = prepare();
+    let old = s.project().clone();
+    let req = request(
+        json!([{"do":"set_region","regions":"r3","fade_in_curve":-42,"fade_out_curve":55,
+        "fade_type":"equal_power","fade_out_ms":123,"reverse":true,"stretch_percent":150}]),
+    );
+    let answer = perform(&mut d, &mut s, &req).unwrap();
+    let details = d
+        .read(
+            &s,
+            &Pointing::default(),
+            json!({"kind":"details","region":"r3"}),
+        )
+        .unwrap();
+    for key in ["fade_in_curve", "fade_out_curve", "fade_type", "reverse"] {
+        assert_eq!(details[key], req.actions[0][key], "{key}");
+    }
+    assert_eq!(details["fade_out_ms"], 123.);
+    assert_eq!(details["stretch_percent"], 150.);
+    d.undo(&mut s, answer["step"].as_u64().unwrap()).unwrap();
+    for (key, v) in [
+        ("fade_in_curve", json!(100)),
+        ("fade_type", json!("oops")),
+        ("stretch_percent", json!(401)),
+        ("regions", json!("r1")),
+    ] {
+        let mut bad = req.clone();
+        bad.actions[0][key] = v;
+        assert!(perform(&mut d, &mut s, &bad).is_err());
+    }
+    same_song(&old, s.project(), "set_region");
+}
+
+#[test]
+fn hidden_import_targets_folders_and_cancelled_imports_make_no_edit() {
+    let (mut d, mut s) = prepare();
+    let hidden = s.folder().join(".hidden");
+    std::fs::create_dir(&hidden).unwrap();
+    let path = s.folder().join("Clicks.wav");
+    std::fs::copy(&path, hidden.join("Song.wav")).unwrap();
+    let link = s.folder().join("Visible.wav");
+    std::os::unix::fs::symlink(hidden.join("Song.wav"), &link).unwrap();
+    let before = s.editor().document().clone();
+    for file in [link, s.folder().to_path_buf(), path.clone()] {
+        let req = request(json!([{"do":"import_audio","path":file,"at":"1"}]));
+        let id = perform(&mut d, &mut s, &req).unwrap()["job"]
+            .as_u64()
+            .unwrap();
+        if file == path {
+            assert!(d.cancel(&mut s, id));
+        }
+        let job = finish(&mut d, &mut s, id);
+        assert!(job["error"].is_string(), "{job}");
+        assert_eq!(s.editor().document(), &before);
+    }
+}
+
+#[test]
+fn pointing_numbers_match_read_and_include_the_selected_curve() {
+    let (mut d, s) = prepare();
+    let clip = s
+        .project()
+        .clips()
+        .find(|c| s.project().notes(c.source).len() == 3)
+        .unwrap();
+    let notes = s.project().notes(clip.source);
+    let lane = moss_model::Automated::Pan(clip.track);
+    let points = s.project().points(lane);
+    let p = Pointing {
+        tracks: vec![clip.track],
+        regions: vec![clip.id],
+        notes: Some((clip.id, vec![notes[2].id, notes[0].id])),
+        automation: Some((lane, vec![points[1].id, points[2].id])),
+        playhead: BEAT,
+        cycle: Some((0, 4 * BEAT)),
+        cycle_is_on: true,
+    };
+    let selected = &d.look(&s, &p)["pointing"];
+    assert_eq!(selected["notes"], json!({"region":"r1","numbers":[1,3]}));
+    assert_eq!(selected["playhead"], "1.2");
+    assert_eq!(selected["cycle"], json!(["1", "2"]));
+    assert_eq!(
+        selected["automation"]["target"],
+        json!({"track":"t1","control":"pan"})
+    );
+    assert_eq!(selected["automation"]["points"][0]["number"], 2);
+    assert!(
+        selected["summary"]
+            .as_str()
+            .unwrap()
+            .contains("2 notes in r1")
+    );
+}
+
+#[test]
+fn pending_bounce_reserves_a_step_before_another_desk_edits() {
+    let (mut d, mut s) = prepare();
+    let job = perform(
+        &mut d,
+        &mut s,
+        &request(json!([{"do":"bounce_in_place","regions":"r3"}])),
+    )
+    .unwrap();
+    let other = perform(
+        &mut Desk::new("Second"),
+        &mut s,
+        &request(json!([{"do":"add_marker","at":"2","name":"Keep"}])),
+    )
+    .unwrap();
+    let done = finish(&mut d, &mut s, job["job"].as_u64().unwrap());
+    let step = done["result"]["step"].as_u64().unwrap();
+    assert_ne!(other["step"], step);
+    assert!(Desk::new("Second").undo(&mut s, step).is_err());
+    assert!(Desk::new("Band").undo(&mut s, step).is_err());
+    d.undo(&mut s, step).unwrap();
+    assert!(s.project().markers().iter().any(|m| m.name == "Keep"));
+}
+
+#[test]
+fn measuring_one_region_returns_its_levels_without_an_edit() {
+    let (mut d, mut rig) = prepare();
+    let before = rig.editor().document().clone();
+    for bad in [
+        json!({"do":"measure","region":"r1"}),
+        json!({"do":"measure","region":"r3","from":"2"}),
+        json!({"do":"measure","region":"r3","track":"Clicks"}),
+    ] {
+        assert!(perform(&mut d, &mut rig, &request(json!([bad]))).is_err());
+    }
+    let req = request(json!([{"do":"measure","region":"r3"}]));
+    let n = perform(&mut d, &mut rig, &req).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let job = finish(&mut d, &mut rig, n);
+    assert!(job["error"].is_null(), "{job}");
+    let result = &job["result"];
+    assert_eq!(result["region"], "r3");
+    let peak = result["peak_dbfs"].as_f64().unwrap();
+    assert!(result["rms_dbfs"].as_f64().unwrap() < peak);
+    assert!(result["loudness_lufs"].as_f64().unwrap() < peak);
+    assert_eq!(rig.editor().document(), &before);
 }

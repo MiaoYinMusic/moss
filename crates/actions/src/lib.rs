@@ -21,11 +21,14 @@ use std::fmt;
 pub use actions::{Action, all, find};
 pub use desk::{Desk, Outcome, Request};
 pub use stage::Pointing;
+pub use words::Position;
 
 /// Why nothing was done, and what to do instead. For the one who sent the request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
     pub text: String,
+    /// Kept separate from advice because this is project text.
+    pub owner: Option<String>,
     /// Only something that takes time is missing. Ask again after some ticks.
     pub is_early: bool,
 }
@@ -34,6 +37,7 @@ impl Problem {
     pub fn new(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
+            owner: None,
             is_early: false,
         }
     }

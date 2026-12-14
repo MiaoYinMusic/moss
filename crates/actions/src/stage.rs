@@ -19,6 +19,9 @@ use crate::words::Position;
 pub struct Pointing {
     pub regions: Vec<ClipId>,
     pub tracks: Vec<TrackId>,
+    pub notes: Option<(ClipId, Vec<moss_model::NoteId>)>,
+    pub automation: Option<(moss_model::Automated, Vec<moss_model::PointId>)>,
+    pub cycle_is_on: bool,
     pub playhead: Ticks,
     pub cycle: Option<(Ticks, Ticks)>,
 }
@@ -32,7 +35,7 @@ pub(crate) struct Stage<'a> {
     pub hits: &'a dyn Fn(FileHash) -> Option<Arc<Analysis>>,
     /// Named by earlier actions of the same request.
     pub new: &'a mut BTreeMap<String, Thing>,
-    pub left_out: Vec<String>,
+    pub left_out: Vec<serde_json::Value>,
 }
 
 /// A track by its short name such as "t3", by its name in the project, or by the name
@@ -229,12 +232,40 @@ impl Stage<'_> {
 
     /// A region is left out of many for this reason, or the request fails.
     pub fn leave_out(&mut self, chosen: &Chosen, clip: &Clip, why: String) -> Result<(), Problem> {
-        let name = self.names.of(Thing::Region(clip.id));
-        let why = format!("{name} “{}”: {why}", clip.name);
+        self.omit(chosen, clip, &why, None)
+    }
+
+    pub fn locked_notes(
+        &mut self,
+        chosen: &Chosen,
+        clip: &Clip,
+        owner: moss_model::PersonId,
+    ) -> Result<(), Problem> {
+        let who = self.editor.name_of(owner);
+        self.omit(
+            chosen,
+            clip,
+            "Ask the owner to edit these notes.",
+            Some(who),
+        )
+    }
+
+    fn omit(
+        &mut self,
+        chosen: &Chosen,
+        clip: &Clip,
+        reason: &str,
+        owner: Option<String>,
+    ) -> Result<(), Problem> {
+        let id = self.names.of(Thing::Region(clip.id));
         if chosen.is_named {
-            return Err(Problem::new(why));
+            return Err(Problem {
+                owner,
+                ..Problem::new(format!("{id}: {reason}"))
+            });
         }
-        self.left_out.push(why);
+        self.left_out
+            .push(serde_json::json!({"region":id,"name":clip.name,"reason":reason,"owner":owner}));
         Ok(())
     }
 
@@ -244,8 +275,7 @@ impl Stage<'_> {
         for clip in &chosen.clips {
             if clip.kind == TrackKind::Instrument {
                 if let Some(owner) = self.editor.notes_locked_by(clip.source) {
-                    let why = format!("the notes belong to {}", self.editor.name_of(owner));
-                    self.leave_out(chosen, clip, why)?;
+                    self.locked_notes(chosen, clip, owner)?;
                     continue;
                 }
             } else if matches!(
@@ -270,12 +300,8 @@ impl Stage<'_> {
         let Some(recording) = self.project().recording(clip.source) else {
             return Ok(Vec::new());
         };
-        let found = (self.hits)(recording.file).ok_or_else(|| {
-            Problem::early(format!(
-                "Moss is still looking for the hits in “{}”",
-                clip.name
-            ))
-        })?;
+        let found = (self.hits)(recording.file)
+            .ok_or_else(|| Problem::early("Moss is still looking for hits in the recording."))?;
         let hits = found.transients.iter();
         Ok(hits
             .map(|hit| (hit.frame as i64, f64::from(hit.strength)))

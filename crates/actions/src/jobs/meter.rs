@@ -10,8 +10,7 @@ const N: usize = 2048;
 const EDGES: [usize; 6] = [0, 120, 500, 2000, 8000, 24000];
 
 struct Meter {
-    peak: f64,
-    squares: f64,
+    levels: moss_session::LevelMeter,
     count: usize,
     block: Vec<(f64, f64)>,
     bands: [f64; 5],
@@ -23,8 +22,7 @@ impl Meter {
             .map(|i| (-TAU * i as f64 / N as f64).sin_cos())
             .collect();
         Self {
-            peak: 0.,
-            squares: 0.,
+            levels: Default::default(),
             count: 0,
             block: Vec::with_capacity(N),
             bands: [0.; 5],
@@ -34,8 +32,7 @@ impl Meter {
     fn add(&mut self, samples: &[f32]) {
         for pair in samples.as_chunks::<2>().0 {
             let (l, r) = (f64::from(pair[0]), f64::from(pair[1]));
-            self.peak = self.peak.max(l.abs()).max(r.abs());
-            self.squares += l * l + r * r;
+            self.levels.add(l, r);
             self.count += 1;
             self.block.push((l, r));
             if self.block.len() == N {
@@ -76,8 +73,11 @@ impl Meter {
         }
         let db = |x: f64| (x > 0.).then(|| (200. * x.log10()).round() / 10.);
         let rms = |e: f64| db((e / (2 * self.count.max(1)) as f64).sqrt());
+        let levels = self.levels.finish();
+        let round = |v: f64| v.is_finite().then(|| (v * 10.).round() / 10.);
         json!({
-            "frames":self.count, "peak_dbfs":db(self.peak), "rms_dbfs":rms(self.squares),
+            "frames":self.count, "peak_dbfs":round(levels.peak_dbfs), "rms_dbfs":db(levels.rms),
+            "loudness_lufs": round(levels.loudness_lufs),
             "band_edges_hz":EDGES, "bands_dbfs":self.bands.map(rms)
         })
     }

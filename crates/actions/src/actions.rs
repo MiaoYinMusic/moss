@@ -193,7 +193,7 @@ fn related(action: &str) -> &'static str {
         "write_controller" => "bend sustain pedal modulation wheel",
         "split_regions" => "cut scissors divide",
         "join_regions" => "glue merge combine",
-        "set_region" => "fade gain loop colour mute rename",
+        "set_region" => "fade gain loop colour mute rename curve curves reverse stretch crossfades",
         "move_regions" => "nudge shift slide earlier later",
         "slice_at_hits" => "chop transient slice",
         "flatten_takes" => "commit comp",
@@ -225,6 +225,9 @@ pub(crate) fn run(request: &Value, stage: &mut Stage) -> Result<Value, Problem> 
             "each action is an object with “do”, the name of the action, and its parameters",
         ));
     };
+    if name.len() > 128 {
+        return Err(Problem::new("Choose an action name from find_actions."));
+    }
     let Some(action) = all().iter().find(|action| action.name == name) else {
         let near: Vec<_> = find(&name).into_iter().take(3).map(|a| a.name).collect();
         let hint = match near.is_empty() {

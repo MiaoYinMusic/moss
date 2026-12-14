@@ -3048,6 +3048,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "moss-actions",
  "moss-effects",
  "moss-engine",
  "moss-host",
@@ -3059,6 +3060,7 @@ dependencies = [
  "postcard",
  "raw-window-handle",
  "serde",
+ "serde_json",
  "sha2",
  "unicode-segmentation",
 ]

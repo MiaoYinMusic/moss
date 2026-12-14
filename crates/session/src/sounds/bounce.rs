@@ -298,14 +298,13 @@ impl Bouncing {
                 .remarks
                 .push("Muted regions were skipped.".into());
         }
-        if let Purpose::Place(options, tracks) = &self.request.purpose {
+        if let Purpose::Place(placement) = &self.request.purpose {
             return in_place::place(
                 core,
                 &self.snapshot,
                 &self.request.pieces,
                 &mut self.written,
-                options,
-                *tracks,
+                placement,
                 &mut self.result,
             );
         }

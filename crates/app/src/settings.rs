@@ -50,6 +50,7 @@ pub struct Settings {
     pub name: String,
     /// Without one, everybody in a project gets a different colour.
     pub color: Option<usize>,
+    pub agents: bool,
     pub update_by_itself: bool,
     unknown: Vec<String>,
 }
@@ -67,6 +68,7 @@ impl Default for Settings {
             disabled_midi: BTreeMap::new(),
             name: first_name(),
             color: None,
+            agents: false,
             update_by_itself: true,
             unknown: Vec::new(),
         }
@@ -190,6 +192,7 @@ impl Settings {
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
             format!("me.name = {}", quote(&self.name)),
+            format!("agents.enabled = {}", self.agents),
             format!("updates.automatic = {}", self.update_by_itself),
         ];
         lines.extend(self.color.map(|color| format!("me.color = {color}")));
@@ -237,6 +240,7 @@ impl Settings {
                 "recording.metronome" => settings.metronome_while_recording = value.parse().ok()?,
                 "recording.delay" => settings.recording_delay = value.parse().ok()?,
                 "me.name" => settings.name = unquote(value)?,
+                "agents.enabled" => settings.agents = value.parse().ok()?,
                 "updates.automatic" => settings.update_by_itself = value.parse().ok()?,
                 "me.color" => settings.color = Some(value.parse().ok()?),
                 _ => {

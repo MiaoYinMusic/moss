@@ -195,10 +195,9 @@ impl Act for DuplicateTrack {
         };
         for slot in s.editor.project().slots(id) {
             if !installed(&slot.device) {
-                s.left_out.push(format!(
-                    "{} is not installed here",
-                    s.names.of(Thing::Slot(slot.id))
-                ));
+                s.left_out.push(json!({
+                    "slot":s.names.of(Thing::Slot(slot.id)), "reason":"Plug-in unavailable on this Mac."
+                }));
             }
         }
         let track = s.editor.duplicate_track(id, installed)?;

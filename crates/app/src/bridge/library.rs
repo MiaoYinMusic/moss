@@ -79,7 +79,7 @@ fn catalog_of(source: &PluginLibrary, system: &SystemPlugins) -> Rc<PluginCatalo
         ..PluginCatalog::default()
     };
     catalog.choices.extend(plugins.iter().map(choice));
-    system.add(plugins);
+    system.set_available(plugins);
     Rc::new(catalog)
 }
 

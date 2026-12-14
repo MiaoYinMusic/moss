@@ -173,6 +173,12 @@ pub struct SystemPlugins {
 }
 
 impl SystemPlugins {
+    /// A new scan can also remove a bundle the person has switched off.
+    pub fn set_available(&self, found: impl IntoIterator<Item = PluginInfo>) {
+        self.installed.borrow_mut().clear();
+        self.add(found);
+    }
+
     /// Adds what a bundle contains. A plugin that is known already is replaced.
     pub fn add(&self, found: impl IntoIterator<Item = PluginInfo>) {
         let found = found.into_iter().map(|info| (info.class_id, info));

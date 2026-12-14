@@ -317,7 +317,16 @@ impl Act for Trim {
     }
 }
 
-/// Rename, colour, mute, loop or change region gain, fades and Follow Tempo.
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Fade {
+    Out,
+    Crossfade,
+    EqualPower,
+    SCurve,
+}
+
+/// Rename, colour, mute, loop or change region gain, fades, crossfade, reverse, stretch and Follow Tempo.
 /// A live instrument cannot follow region gain.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -332,6 +341,15 @@ struct Set {
     gain_db: Option<f64>,
     fade_in_ms: Option<f64>,
     fade_out_ms: Option<f64>,
+    /// -99 to 99. Zero is straight.
+    fade_in_curve: Option<i8>,
+    /// -99 to 99. Zero is straight.
+    fade_out_curve: Option<i8>,
+    /// Crossfade into the next touching region using fade_out_ms.
+    fade_type: Option<Fade>,
+    reverse: Option<bool>,
+    /// Audio duration, 25 to 400 percent of original.
+    stretch_percent: Option<f64>,
     follow_tempo: Option<bool>,
 }
 impl Act for Set {
@@ -349,8 +367,23 @@ impl Act for Set {
         for v in [self.fade_in_ms, self.fade_out_ms].into_iter().flatten() {
             check(v, 0., MAX_FADE_MS, "fade in ms")?;
         }
+        for v in [self.fade_in_curve, self.fade_out_curve]
+            .into_iter()
+            .flatten()
+        {
+            check(v.into(), -99., 99., "fade curve")?;
+        }
+        if let Some(v) = self.stretch_percent {
+            check(v, 25., 400., "stretch_percent")?;
+        }
+        let audio = self.follow_tempo.is_some()
+            || self.fade_type.is_some()
+            || self.reverse.is_some()
+            || self.stretch_percent.is_some()
+            || self.fade_in_curve.is_some()
+            || self.fade_out_curve.is_some();
         each(s, &self.regions, |s, c| {
-            if self.follow_tempo.is_some() && c.kind != TrackKind::Audio {
+            if audio && c.kind != TrackKind::Audio {
                 return Err(wrong_kind());
             }
             if matches!(looped,Some(Loop::Until(t)) if t<=c.end()) {
@@ -379,6 +412,30 @@ impl Act for Set {
                         self.fade_in_ms.unwrap_or(c.fade_in_ms),
                         self.fade_out_ms.unwrap_or(c.fade_out_ms),
                     )?;
+                }
+                for (incoming, curve) in [(true, self.fade_in_curve), (false, self.fade_out_curve)]
+                {
+                    if let Some(v) = curve {
+                        e.set_fade_curve(ids, incoming, v)?;
+                    }
+                }
+                if let Some(v) = self.fade_type {
+                    use moss_model::FadeType;
+                    e.set_fade_type(
+                        ids,
+                        match v {
+                            Fade::Out => FadeType::Out,
+                            Fade::Crossfade => FadeType::X,
+                            Fade::EqualPower => FadeType::EqP,
+                            Fade::SCurve => FadeType::XS,
+                        },
+                    )?;
+                }
+                if let Some(v) = self.reverse {
+                    e.set_region_reverse(ids, v)?;
+                }
+                if let Some(v) = self.stretch_percent {
+                    e.set_region_stretch(ids, v)?;
                 }
                 if let Some(v) = self.follow_tempo {
                     e.set_follow_tempo(ids, v)?;

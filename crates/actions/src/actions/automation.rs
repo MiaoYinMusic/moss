@@ -97,9 +97,10 @@ impl Target {
                         .and_then(|i| s.editor.slot_locked_by(i.id))
                 {
                     let who = project.person(owner).map_or("another person", |p| &p.name);
-                    return Err(Problem::new(format!(
-                        "parameter curves on this instrument track belong to {who}. Ask the instrument owner to edit them"
-                    )));
+                    return Err(Problem {
+                        owner: Some(who.to_owned()),
+                        ..Problem::new("Ask the instrument owner to edit its parameter curves.")
+                    });
                 }
                 let p = parameter.resolve(s, slot.id)?;
                 if !p.can_automate {

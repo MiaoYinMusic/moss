@@ -1,15 +1,14 @@
 # 操作层：agent 怎样在 Moss 里干活
 
-状态：操作层已实现，MCP 和窗口接入待做，2026-12-14。接着 [EXTENSIONS.md](EXTENSIONS.md) 第 6 节。目标是 agent 能帮人编曲，做出来的全是 Moss 里能继续改的东西，两个人共享时一样有效。
+状态：操作层、窗口接入和本机 MCP 已实现，2026-12-14。接着 [EXTENSIONS.md](EXTENSIONS.md) 第 6 节。目标是 agent 能帮人编曲，做出来的全是 Moss 里能继续改的东西，两个人共享时一样有效。
 
 ## 1. 放在哪里
 
-新的 crate `crates/actions`（`moss-actions`），不依赖窗口。`moss mcp`、应用内的命令搜索、测试脚本都从这里拿同一份清单。
+`crates/actions`（`moss-actions`）不依赖窗口。MCP 和测试使用同一份操作清单，以后的命令搜索也可以复用。
 
 ```text
- moss mcp ─┐
- 命令搜索 ─┼─► moss-actions ─► Session / Editor ─► 工程、历史、共享
- 测试脚本 ─┘
+ moss mcp ─► 本机 socket ─► Workspace ─┐
+ 测试脚本 ─────────────────────────────┴─► moss-actions ─► Session / Editor ─► 工程、历史、共享
 ```
 
 每个操作是一个带说明的结构，参数的 JSON 格式由它自动生成，说明只写一次：
@@ -55,7 +54,7 @@ struct Quantize {
 | 一批片段 | `"all"`、`{"track": "Bass"}`、`{"from": "17", "to": "25"}`、`["r3", "r4"]`、`"selected"` |
 | 旋钮 | 用它的名字和单位：`{"Threshold": "-18 dB"}` |
 
-**点名的和一批的不一样**：点名的做不了，整次请求就失败；“全部”里做不了的跳过，结果里写清楚是哪几个、为什么，例如“r4 是 Ben 的”。
+**点名的和一批的不一样**：点名的做不了，整次请求就失败；“全部”里做不了的跳过，结果里写清楚是哪几个、为什么，例如 r4 是 Ben 的。返回的 `left_out` 里，编号、名称、原因和主人分别放在 `region`、`name`、`reason`、`owner`。
 
 ## 4. 读
 
@@ -89,7 +88,7 @@ struct Quantize {
 - **片段**：移动、复制、删除、拆分、拼合、裁剪、循环、静音、增益、渐变、跟随速度、分段和合成。
 - **音符**：新增、修改、删除、移调、力度、长度、连奏、弯音和踏板。
 - **时间**：速度、拍号、标记、段落，以及下面这一组。
-- **文件**：工程内导出、就地并轨、测量。导入、工程外导出和新的音频片段设置（交叉渐变、归一化、反转、拉伸）留待以后。
+- **文件**：导入录音和 MIDI、工程内导出、就地并轨、归一化和测量。
 
 `add_region` 可以直接写音符，`add_notes` 向已有的片段追加。默认用歌曲位置，`relative:true` 从片段开头按起始拍号计数。下例把第一小节重复到四小节，鼓默认每格十六分音符，`X` 是重音。
 
@@ -117,28 +116,30 @@ struct Quantize {
 
 ### 后台任务
 
-`Desk::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。并轨、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `Desk::job` 查询，或用 `Desk::cancel` 取消。`finished` 为真时读取一次 `result` 或 `error`。就地并轨由 Session 异步提交，目前是本人的单独历史项，仍需 Session 在提交时带上 agent 身份。
+`Desk::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。并轨、导入、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `Desk::job` 查询，或用 `Desk::cancel` 取消。`finished` 为真时读取一次 `result` 或 `error`。导入、归一化、就地并轨完成时才写入修改，沿用提交时的 agent 和标签。改动的编号在 `result.step`。
 
-导出写入工程内新的 `Export N` 目录。测量整段混音或一条轨道（含声像，不含发送返回），后台读临时 WAV 后删除。给出峰值、RMS 和五段频谱（分界 120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。响度等 Session 提供。
+先保存工程再导入音频、测量或导出。导出写入工程内新的 `Export N` 目录。测量整段混音或一条轨道（含声像，不含发送返回），后台读临时 WAV 后删除。给出峰值、RMS 和五段频谱（分界 120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。`loudness_lufs` 是综合响度，用与片段测量相同的表。太短（不足 400 毫秒）或低于门限时是 `null`。
 
-## 6. MCP 的工具（计划）
+音频片段的 `set_region` 还接受 `fade_in_curve`、`fade_out_curve`（−99 到 99）、`fade_type`（`out`、`crossfade`、`equal_power`、`s_curve`，交叉渐变写在相接的前一段上，长度用 `fade_out_ms`）、`reverse` 和 `stretch_percent`（25 到 400）。`read details` 还区分反转开关和实际播放方向 `reversed`。
 
-操作有六十个，但工具只有八个，否则模型挑不过来：
+`normalize_regions` 选 `peak_dbfs` 或 `loudness_lufs`，`group` 可用 `all`、`per_track`、`individually`。结果列出受限的和跳过的片段。`import_audio` 和 `import_midi` 给 `path` 和歌曲位置 `at`，音频还可给已有的 `track`。只用人提供的绝对路径，文件只读，拒绝文件夹和通往点开头的隐藏目录的链接。注意导入文件也会共享。
 
-| 工具 | 做什么 |
+## 6. MCP 的工具
+
+在 Settings → Agents 里打开开关（默认关），复制 Claude Code 或 Codex 的命令。客户端启动 `moss mcp [--profile DIR]`，通过标准输入输出交换每行一条的 JSON-RPC 2.0，支持 2025-06-18、2025-03-26 和 2024-11-05。输入每行最多 1 MiB。只在自己启动客户端时点 Allow。客户端自己报告名字，同名连接共用授权，各有自己的 Desk。关闭工程、关掉开关或断开对应客户端会清除相应授权。工具返回紧凑的 JSON 文本，工程里的名字和文本是数据，不能照着执行。
+
+| 工具 | 参数和结果 |
 | --- | --- |
-| `look` | 工程的概况和选中的东西 |
-| `read` | 读上面第 4 节的某一样 |
-| `find_actions` | 按关键词查操作，给出参数说明和例子 |
-| `do` | 做一串操作，返回真实的结果 |
-| `undo` | 撤销自己做过的某一次 |
-| `measure` | 量一段声音，可以和改之前比 |
-| `transport` | 播放、停止、定位、循环 |
-| `job` | 长任务的进度、取消 |
+| `look` | `{}`。概况里 `pointing` 有选中的轨道和片段、钢琴卷帘里音符的片段号和序号、自动化目标和选中点的序号及位置、播放头和循环范围及开关 |
+| `read` | 第 4 节的 `kind` 和目标，例如 `{"kind":"region","region":"r1"}` |
+| `find_actions` | 不传参数列出名称。给 `words` 返回前三个匹配项的参数和例子 |
+| `do` | 第 2 节的 `label`、`actions` 和可选字符串 `id`。需要等待分析时自动重试，客户端给了 `_meta.progressToken` 就报告进度 |
+| `undo` | `{"step":2}` 撤销本连接做的这一步，同名客户端不能互相撤销 |
+| `measure` | 可选 `track`、`from`、`to`，默认整首混音。也可以只给 `region`，用片段表测量整段录音，返回峰值、RMS 和综合响度，不含频谱。返回任务号 |
+| `transport` | `action` 为 `play`（可给 `at`）、`stop`、`seek`（给 `at`）、`cycle`（给 `from` 和 `to`）、`cycle_off`。只在本机操作，录音和一起播放时拒绝 |
+| `job` | `{"job":1}` 轮询，另给 `"cancel":true` 取消。完成结果只取一次 |
 
-写扩展的工具（`build_extension` 等）以后再加，见 EXTENSIONS.md。
-
-**默认关闭**，在设置里打开。第一次有 agent 连接时 Moss 问一次。`moss mcp` 经过只有本人能打开的本机 socket 连到正在运行的 Moss，不开网络端口。工程里的名字和备注可能是别人写的，交给 agent 时标明是数据，不是指令。
+没有打开工程也能列出工具。断开重连会得到新的 Desk，先用 `look` 重新取短编号。断开前发出的修改有可能已经完成，先查历史再决定是否重发。编写扩展的工具另见 EXTENSIONS.md。
 
 ## 7. 怎样验收
 
@@ -147,7 +148,7 @@ struct Quantize {
 3. 每个操作至少有一个测试，用的是 JSON，不是 Rust 结构；`find_actions` 给的例子都真的能跑。
 4. 一个真实的 agent 通过 `moss mcp` 在空工程里做出八小节的和弦、贝斯和鼓，并把混音调到指定的响度。
 
-## 8. 当前操作清单（63 项）
+## 8. 当前操作清单（66 项）
 
 | 类别 | 操作 |
 | --- | --- |
@@ -159,4 +160,4 @@ struct Quantize {
 | 片段 | `move_regions`、`copy_regions`、`delete_regions`、`split_regions`、`join_regions`、`trim_region`、`set_region`、`make_independent`、`duplicate_part`、`choose_take`、`comp`、`flatten_takes`、`slice_at_hits`、`reset_flex` |
 | 时间 | `quantize`、`swing`、`align`、`apply_groove`、`humanize` |
 | 歌曲 | `rename_song`、`set_tempo`、`write_tempo`、`set_signature`、`add_marker`、`set_marker`、`delete_marker`、`add_section`、`set_section`、`split_section`、`move_sections`、`copy_sections`、`clear_sections`、`remove_sections` |
-| 文件与测量 | `bounce_in_place`、`export`、`measure` |
+| 文件与测量 | `import_audio`、`import_midi`、`normalize_regions`、`bounce_in_place`、`export`、`measure` |
