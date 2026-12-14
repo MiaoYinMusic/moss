@@ -70,7 +70,7 @@ impl TempoMap {
 ## 7. 段落和标记
 
 - 标记用 `Birth::Marker { tick, author }`，改位置写 `START`。按时间排列，同一时刻按编号排。名字写在 `NAME`，留空就按现在的顺序显示 “Marker 1”、“Marker 2” 等，有名字的也算在内。
-- 段落用 `Birth::SongSection { length }`，改长度写 `LENGTH`，名字和顺序用 `NAME`、`ORDER`。空名字按顺序显示 “Section 1” 等。第一段从零开始，每一段接着上一段。拖边界只改两边的长度，最后一段的右边界只改它自己。拆分也只改框，右半沿用原名。
+- 段落用 `Birth::SongSection { length }`，右边界离开出生处多远写 `RIGHT`，左边界写 `LEFT`，长度是出生长度加 `RIGHT` 减 `LEFT`，名字和顺序用 `NAME`、`ORDER`。两个人同时拖一段的左右两条边界，两次都算数。空名字按顺序显示 “Section 1” 等。第一段从零开始，每一段接着上一段。拖边界只改两边的长度，最后一段的右边界只改它自己。拆分也只改框，右半沿用原名；没起过名的段落和标记，复制和拆出来的也没有名字，仍按顺序编号。
 - 第一次按 Delete 清掉选中段落里的片段，包括静音的和循环出来的部分，框、标记、速度、拍号和轨道自动化都留在原地。段落里已经没有片段时，再按 Delete 才把这段时间整个拿掉。
 - 移动、复制、移除共用 `rearrange`。按新顺序列出原曲的时间范围，最后接上段落以后的全部内容。左端算在里面，右端属于下一块。原来相邻、现在还相邻的先合起来再切，拖回原位不写历史。多选按歌里的先后顺序插入。
 - 切口两边共用声源。循环从中间切开时，先放完这一遍，再接上完整的循环。不跟随速度的录音从原来的时间表算出切口，在新位置从切口开始放。切口落在声源的两个 tick 之间时，另存相差的帧数。循环中途变速时，保留每遍之间的拍数。渐变跨过切口时记下已经走过的毫秒数。复制和 ⌥ 拖片段一样，音符和合成可以单独改，配方相同就用原来的渲染。
@@ -81,10 +81,12 @@ impl TempoMap {
 
 | 操作 | 做什么 |
 | --- | --- |
-| `set_bpm(bpm)`，`set_tempo_at(tick, bpm)` | 开头的速度，某一处的速度 |
+| `set_bpm(bpm)`，`set_tempo_at(tick, bpm)`，`set_tempo_of(id, bpm)` | 开头的速度，某一处起作用的速度，指定的那个速度点 |
+| `add_tempo_point(tick, bpm)` | 新的速度点。落在渐变中间时，渐变照原来的弧线穿过它；`bpm` 是 `None` 就不改变听到的速度 |
+| `clear_tempo_from(tick)` | 拿掉这里以后的速度变化，前面听起来不变 |
 | `add_points(Automated::Tempo, …)` 等 | 加、改、移、删速度点 |
 | `bend_points(of, ids, bend)`、`bend_tempo_start(bend)` | 渐变或者跳变，后一个管开头的速度 |
-| `write_tempo(changes)` | 一次写好一段速度，每处有时间、BPM、渐变，代替那段时间里原来的点。0 是开头的速度 |
+| `write_tempo(changes)` | 一次写好一段速度，每处有时间、BPM、渐变，代替那段时间里原来的点。0 是开头的速度。`write_automation` 不接受速度，会指到这里 |
 | `Project::tempo_points()`、`tempo_point_at(tick)` | 读速度点，包括开头 |
 | `Project::markers()`、`Project::song_sections()` | 按时间读标记和段落 |
 | `add_marker(tick, name)`、`rename_marker(id, name)`、`move_markers(ids, by)`、`delete_markers(ids)` | 标记，移动量是有正负的 tick 数 |

@@ -8,8 +8,8 @@ use std::sync::Arc;
 use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
 use moss_media::Peaks;
 use moss_model::{
-    Bpm, Clip, ClipId, EditError, Editor, FileHash, PersonId, Project, Slot, SlotId, SourceId,
-    Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
+    Bpm, Clip, ClipId, EditError, Editor, FileHash, PersonId, PointId, Project, Slot, SlotId,
+    SourceId, Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
 };
 use moss_session::{Changed, RecordingPreview, RegionSound, Session, SessionError};
 
@@ -110,9 +110,9 @@ impl SoundMark {
 /// Commands shared with the LCD and the global tracks.
 #[derive(Clone, Debug)]
 pub enum Command {
-    /// The one in effect at this time.
+    /// Where the tempo changes, or `None` for the start of the song.
     SetTempo {
-        at: Ticks,
+        point: Option<PointId>,
         bpm: Bpm,
     },
     SetSignature {
@@ -519,7 +519,7 @@ impl Workspace {
 
     pub fn perform(&mut self, command: Command, cx: &mut Context<Self>) {
         self.edit(cx, |editor| match command {
-            Command::SetTempo { at, bpm } => editor.set_tempo_at(at, bpm),
+            Command::SetTempo { point, bpm } => editor.set_tempo_of(point, bpm),
             Command::SetSignature { start, signature } => editor.set_signature(start, signature),
             Command::MoveSignature { from, to } => editor.move_signature(from, to),
         });

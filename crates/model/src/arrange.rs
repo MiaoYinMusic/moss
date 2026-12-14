@@ -1,8 +1,11 @@
 //! The two named lanes above the tracks. A section's position follows from
-//! its neighbours, so concurrent resizes cannot leave a gap.
+//! its neighbours, so concurrent resizes cannot leave a gap. A border that is
+//! dragged is written down on both of its sides, as the way that it has gone. So
+//! two people can drag the two borders of one section at the same time.
 
 use std::collections::BTreeSet;
 
+use crate::table::Record;
 use crate::value::Birth;
 use crate::{
     Document, Field, MAX_TIME, MarkerId, ObjectId, PersonId, Project, SongSectionId, Ticks,
@@ -23,6 +26,13 @@ pub struct SongSection {
     pub start: Ticks,
     pub length: Ticks,
     pub name: String,
+}
+
+/// What is written down. Not possible as it is if two people have made one section
+/// shorter from both sides.
+pub(crate) fn length_of(record: &Record, first: Ticks) -> Ticks {
+    let way = |field| record.integer(field).unwrap_or_default();
+    (first.saturating_add(way(Field::RIGHT))).saturating_sub(way(Field::LEFT))
 }
 
 impl Project {
@@ -66,10 +76,7 @@ impl Project {
                 }),
                 Some(Birth::SongSection { length }) => {
                     let order = r.integer(Field::ORDER).unwrap_or_default();
-                    let length = r
-                        .integer(Field::LENGTH)
-                        .unwrap_or(*length)
-                        .clamp(1, MAX_TIME);
+                    let length = length_of(r, *length).clamp(1, MAX_TIME);
                     sections.push((order, SongSectionId(id), length, name));
                 }
                 _ => {}

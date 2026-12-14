@@ -398,3 +398,257 @@ fn each_global_track_can_be_hidden(cx: &mut TestAppContext) {
     rig.click_widget("Arrangement");
     assert_eq!(rows(&mut rig), GlobalTrack::ALL);
 }
+
+const SHIFT: Modifiers = Modifiers {
+    alt: false,
+    control: false,
+    shift: true,
+    platform: false,
+    function: false,
+};
+
+impl Rig<'_> {
+    fn edit(&mut self, edit: impl FnOnce(&mut moss_model::Editor)) {
+        self.document.update(self.cx, |w, cx| {
+            w.edit(cx, |e| {
+                edit(e);
+                Ok(())
+            })
+            .unwrap();
+        });
+        self.cx.run_until_parked();
+        self.tick();
+    }
+
+    fn what_is_selected(&mut self) -> Selected {
+        self.timeline(|t| t.globals.selected.clone())
+    }
+}
+
+#[gpui::test]
+fn one_can_cycle_over_the_last_marker_behind_all_music(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.press("g", false);
+    let at = rig.project(|p| (p.end() / BAR + 4) * BAR);
+    rig.edit(|e| {
+        e.add_marker(at, "Later").unwrap();
+    });
+    // One can also scroll there.
+    let lanes = rig.timeline(|t| t.areas.lanes);
+    let far = point(px(-1e6), px(0.0));
+    rig.scroll(lanes.center(), far, Modifiers::default());
+    rig.frames();
+    let marker = rig.global(Marker, at + BEAT / 2);
+    assert!(lanes.left() < marker.x && marker.x < lanes.right());
+    rig.click(marker);
+    rig.keys("u");
+    assert_eq!(rig.cycle(), (at, at + BAR, true));
+}
+
+#[gpui::test]
+fn split_cuts_the_selected_section_or_nothing(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.press("g", false);
+    rig.edit(|e| {
+        e.add_song_section("Verse", 2 * BAR).unwrap();
+        e.add_song_section("Chorus", 2 * BAR).unwrap();
+        e.add_marker(0, "Here").unwrap();
+    });
+    let count = rig.project(|p| p.clips().len());
+    let playhead = rig.project(|p| {
+        let clip = p.clips().find(|c| c.start == 0 && c.length > BEAT);
+        clip.unwrap().start + BEAT / 2
+    });
+    rig.go_to(playhead);
+    // The playhead is in the first one, and the second one is selected.
+    let second = rig.global(Arrangement, 3 * BAR);
+    rig.click(second);
+    rig.keys("cmd-t");
+    let marker = rig.global(Marker, 3 * BAR);
+    rig.click(marker);
+    rig.keys("cmd-t");
+    assert_eq!(rig.project(|p| p.clips().len()), count);
+    assert_eq!(rig.sections().len(), 2);
+}
+
+#[gpui::test]
+fn shift_on_a_selected_section_takes_it_out_unless_it_is_dragged(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.press("g", false);
+    rig.edit(|e| {
+        for name in ["A", "B", "C"] {
+            e.add_song_section(name, 2 * BAR).unwrap();
+        }
+    });
+    let [a, b, c] = [0, 1, 2].map(|i| rig.global(Arrangement, (2 * i + 1) * BAR));
+    let names = |rig: &mut Rig| -> Vec<_> { rig.sections().into_iter().map(|s| s.2).collect() };
+    let count = |rig: &mut Rig| match rig.what_is_selected() {
+        Selected::Sections(ids) => ids.len(),
+        _ => 0,
+    };
+    rig.click(a);
+    rig.cx.simulate_click(b, SHIFT);
+    assert_eq!(count(&mut rig), 2);
+    // Both go together, whichever one is held.
+    rig.drag_with(b, rig_end(c), SHIFT);
+    assert_eq!(names(&mut rig), ["C", "A", "B"]);
+    rig.keys("cmd-z");
+    rig.click(a);
+    rig.cx.simulate_click(b, SHIFT);
+    rig.cx.simulate_click(b, SHIFT);
+    assert_eq!(count(&mut rig), 1);
+    rig.cx.simulate_click(a, SHIFT);
+    assert_eq!(rig.what_is_selected(), Selected::Nothing);
+}
+
+#[gpui::test]
+fn markers_can_be_set_while_one_works_on_a_region(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let region = rig.at(BEAT, 0);
+    rig.click(region);
+    let selected = rig.selected();
+    assert_eq!(selected.len(), 1);
+    rig.keys("ctrl-alt-'");
+    assert_eq!(rig.named_markers().len(), 1);
+    assert_eq!(rig.selected(), selected);
+}
+
+#[gpui::test]
+fn the_commands_for_markers_find_the_one_at_the_playhead(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.press("g", false);
+    rig.edit(|e| {
+        for tick in [0, 2 * BAR, 2 * BAR, 4 * BAR] {
+            e.add_marker(tick, "").unwrap();
+        }
+    });
+    // Somebody else deletes the selected one.
+    let marker = rig.global(Marker, 5 * BAR);
+    rig.click(marker);
+    rig.edit(|e| {
+        let last = e.project().markers().last().unwrap().id;
+        e.delete_markers(&[last]).unwrap();
+    });
+    assert_eq!(rig.what_is_selected(), Selected::Nothing);
+    rig.go_to(0);
+    rig.keys("shift-'");
+    rig.frames();
+    rig.keys("cmd-a");
+    rig.enter_text("Intro");
+    assert_eq!(rig.named_markers()[0].1, "Intro");
+
+    // Two in one place do not hold it up.
+    rig.go_to(3 * BAR);
+    rig.keys("alt-,");
+    rig.tick();
+    assert_eq!(rig.playhead(), 0.0);
+    rig.keys("alt-.");
+    rig.tick();
+    assert_eq!(rig.playhead(), (2 * BAR) as f64);
+    rig.keys("alt-,");
+    rig.tick();
+    assert_eq!(rig.playhead(), 0.0);
+}
+
+#[gpui::test]
+fn two_clicks_with_the_pencil_make_one_marker(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.press("g", false);
+    let timeline = rig.timeline.clone();
+    timeline.update(rig.cx, |t, _| t.tool = crate::timeline::Tool::Pencil);
+    for (track, tick) in [(Marker, 2 * BAR), (Arrangement, 5 * BAR)] {
+        let at = rig.global(track, tick);
+        rig.double_click(at);
+        rig.frames();
+        rig.keys("escape");
+    }
+    assert_eq!(rig.named_markers().len(), 1);
+    assert_eq!(rig.sections().len(), 1);
+}
+
+#[gpui::test]
+fn typing_a_tempo_changes_the_one_that_was_there(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.edit(|e| {
+        (e.add_points(Automated::Tempo, &[(2 * BAR, 90.0)])).unwrap();
+    });
+    let first = rig.tempo()[0].1;
+    let id = rig.project(|p| p.points(Automated::Tempo)[0].id);
+    let place = |tick, value| moss_model::Point { id, tick, value };
+    rig.go_to(3 * BAR);
+    // Somebody else changes it meanwhile. Return alone leaves that as it is.
+    rig.edit_tempo();
+    rig.edit(|e| {
+        (e.change_points(Automated::Tempo, &[place(2 * BAR, 100.0)], "Change Tempo")).unwrap();
+    });
+    rig.keys("enter");
+    assert_eq!(rig.tempo(), [(0, first, None), (2 * BAR, 100.0, None)]);
+    // Or takes it somewhere else.
+    rig.edit_tempo();
+    rig.edit(|e| {
+        e.move_points(Automated::Tempo, &[place(5 * BAR, 100.0)])
+            .unwrap()
+    });
+    rig.enter_text("110");
+    assert_eq!(rig.tempo(), [(0, first, None), (5 * BAR, 110.0, None)]);
+    // Or deletes it.
+    rig.go_to(6 * BAR);
+    rig.edit_tempo();
+    rig.edit(|e| e.delete_points(Automated::Tempo, &[id]).unwrap());
+    rig.enter_text("120.5");
+    assert_eq!(rig.tempo(), [(0, first, None)]);
+}
+
+#[gpui::test]
+fn the_menu_of_the_tempo_means_what_was_clicked_on(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.press("g", false);
+    let bpm = |value| Bpm::new(value).unwrap();
+    rig.edit(|e| {
+        let steps = [(0, 100.0), (2 * BAR, 140.0), (4 * BAR, 100.0)];
+        let steps = steps.map(|(tick, tempo)| (tick, bpm(tempo), Some(0.0)));
+        e.write_tempo(&steps).unwrap();
+    });
+    let bends = |rig: &mut Rig| rig.tempo().iter().map(|it| it.2).collect::<Vec<_>>();
+    // The handle of the first ramp selects both of its ends.
+    let handle = rig.on_tempo(BAR, 120.0);
+    rig.click(handle);
+    rig.right_click(handle);
+    rig.click_widget("Ramp to Next Tempo");
+    assert_eq!(bends(&mut rig)[..2], [None, Some(0.0)]);
+
+    // All are selected, and one wants to change the second.
+    let [first, second] = [(0, 100.0), (2 * BAR, 140.0)].map(|(t, bpm)| rig.on_tempo(t, bpm));
+    rig.click(first);
+    rig.cx.simulate_click(second, SHIFT);
+    rig.right_click(second);
+    rig.click_widget("Enter Tempo…");
+    rig.frames();
+    rig.keys("cmd-a");
+    rig.enter_text("150");
+    let tempos: Vec<_> = rig.tempo().iter().map(|it| it.1).collect();
+    assert_eq!(tempos, [100.0, 150.0, 100.0]);
+}
+
+#[gpui::test]
+fn a_new_tempo_point_keeps_a_curved_ramp(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.press("g", false);
+    let bpm = |value| Bpm::new(value).unwrap();
+    rig.edit(|e| {
+        let steps = [(0, bpm(60.0), Some(0.8)), (4 * BAR, bpm(140.0), None)];
+        e.write_tempo(&steps).unwrap();
+    });
+    let heard = |rig: &mut Rig| {
+        rig.project(|p| [1, 5, 9, 13].map(|beat| p.tempo().bpm_at((beat * BEAT) as f64).get()))
+    };
+    let before = heard(&mut rig);
+    let there = rig.project(|p| p.tempo().bpm_at((2 * BAR) as f64).get());
+    let line = rig.on_tempo(2 * BAR, there);
+    rig.right_click(line);
+    rig.click_widget("Create Tempo Point");
+    assert_eq!(rig.tempo().len(), 3);
+    for (old, new) in before.into_iter().zip(heard(&mut rig)) {
+        assert!((old - new).abs() < 1e-9, "{old} {new}");
+    }
+}
