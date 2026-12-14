@@ -36,16 +36,35 @@ pub enum Request {
 /// The result, which is empty for most requests, or why it did not work.
 pub type Reply = Result<Vec<u8>, String>;
 
-impl Request {
-    pub fn reply_limit(&self) -> u64 {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyLength {
+    Exact(u64),
+    AtMost(u64),
+}
+
+impl ReplyLength {
+    fn accepts(self, length: u64) -> bool {
         match self {
-            Self::Parameters => (MAX_PARAMETERS * (17 + 4 * (2 + MAX_TEXT))) as u64,
-            Self::Values(ids) => ids.len() as u64 * 8,
-            Self::TextOf(..) => MAX_TEXT as u64,
-            Self::ValueOf(..) => 8,
-            Self::Load(..) | Self::SetParameter(..) => 0,
-            Self::SaveState => MAX_STATE,
-            Self::OpenEditor | Self::CloseEditor | Self::LoadState(_) => 0,
+            Self::Exact(size) => length == size,
+            Self::AtMost(limit) => length <= limit,
+        }
+    }
+}
+
+impl Request {
+    pub fn reply_limit(&self) -> ReplyLength {
+        use ReplyLength::{AtMost, Exact};
+        match self {
+            Self::Parameters => AtMost((MAX_PARAMETERS * (17 + 4 * (2 + MAX_TEXT))) as u64),
+            Self::Values(ids) => Exact(ids.len() as u64 * 8),
+            Self::TextOf(..) => AtMost(MAX_TEXT as u64),
+            Self::ValueOf(..) => Exact(8),
+            Self::SaveState => AtMost(MAX_STATE),
+            Self::Load(..)
+            | Self::SetParameter(..)
+            | Self::OpenEditor
+            | Self::CloseEditor
+            | Self::LoadState(_) => Exact(0),
         }
     }
 
@@ -83,8 +102,16 @@ impl Request {
 
     pub fn read(from: &mut impl Read) -> io::Result<Self> {
         let (tag, length) = read_header(from)?;
-        if tag >= 6 && length > (4 * MAX_PARAMETERS) as u64 {
-            return Err(damaged());
+        // Reject impossible headers before waiting for a body that may never come.
+        match tag {
+            // Sample rate, block size, class id and five field lengths.
+            0 | 5 if length >= 8 + 4 + 16 + 5 * 8 => {}
+            1..=3 | 6 if length == 0 => {}
+            4 if length <= MAX_STATE => {}
+            7 if length.is_multiple_of(4) && length <= (4 * MAX_PARAMETERS) as u64 => {}
+            8 | 10 if length == 12 => {}
+            9 if (4..=4 + MAX_TEXT as u64).contains(&length) => {}
+            _ => return Err(damaged()),
         }
         let body = read_body(from, length)?;
         Ok(match tag {
@@ -96,8 +123,8 @@ impl Request {
             2 => Request::CloseEditor,
             3 => Request::SaveState,
             4 => Request::LoadState(body),
-            6 if body.is_empty() => Request::Parameters,
-            7 if body.len().is_multiple_of(4) => Request::Values(
+            6 => Request::Parameters,
+            7 => Request::Values(
                 body.as_chunks()
                     .0
                     .iter()
@@ -105,7 +132,7 @@ impl Request {
                     .map(u32::from_le_bytes)
                     .collect(),
             ),
-            8 | 10 if length == 12 => {
+            8 | 10 => {
                 let (id, rest) = body.split_first_chunk().ok_or_else(damaged)?;
                 let id = u32::from_le_bytes(*id);
                 let value = decode_value(rest).ok_or_else(damaged)?;
@@ -115,7 +142,7 @@ impl Request {
                     Request::SetParameter(id, value)
                 }
             }
-            9 if body.len() <= MAX_TEXT + 4 => {
+            9 => {
                 let (id, rest) = body.split_first_chunk().ok_or_else(damaged)?;
                 Request::ValueOf(
                     u32::from_le_bytes(*id),
@@ -134,12 +161,15 @@ pub fn write_reply(reply: &Reply, to: &mut impl Write) -> io::Result<()> {
     }
 }
 
-pub fn read_reply(from: &mut impl Read, limit: impl FnOnce() -> Option<u64>) -> io::Result<Reply> {
+pub fn read_reply(
+    from: &mut impl Read,
+    limit: impl FnOnce() -> Option<ReplyLength>,
+) -> io::Result<Reply> {
     let (tag, length) = read_header(from)?;
     // The request may have arrived while we waited for the header.
     let limit = limit().ok_or_else(damaged)?;
     match tag {
-        0 if length <= limit => Ok(Ok(read_body(from, length)?)),
+        0 if limit.accepts(length) => Ok(Ok(read_body(from, length)?)),
         1 if length <= MAX_ERROR => {
             let body = read_body(from, length)?;
             Ok(Err(String::from_utf8_lossy(&body).into_owned()))
@@ -331,6 +361,29 @@ mod tests {
     }
 
     #[test]
+    fn refuses_impossible_request_lengths_without_waiting_for_a_body() {
+        for (tag, len) in [
+            (0, 67u64),
+            (1, 1),
+            (2, 2),
+            (3, 1),
+            (4, MAX_STATE + 1),
+            (6, 1),
+            (7, 3),
+            (8, 11),
+            (9, 3),
+            (9, 389),
+            (10, 13),
+            (11, 8),
+        ] {
+            let mut header = vec![tag];
+            header.extend_from_slice(&len.to_le_bytes());
+            let error = Request::read(&mut header.as_slice()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "tag {tag}");
+        }
+    }
+
+    #[test]
     fn rejects_damaged_parameter_replies() {
         assert_eq!(decode_value(&f64::NAN.to_le_bytes()), None);
         assert_eq!(decode_value(&1.1f64.to_le_bytes()), None);
@@ -359,11 +412,13 @@ mod tests {
             false,
         );
         let save = Some(Request::SaveState.reply_limit());
-        assert_eq!(save, Some((2u64 << 30) + 44));
+        assert_eq!(save, Some(ReplyLength::AtMost((2u64 << 30) + 44)));
         for (limit, tag, length) in [
             (save, 0, MAX_STATE + 1),
             (save, 1, 65_537),
             (save, 9, 1),
+            (Some(Request::ValueOf(7, String::new()).reply_limit()), 0, 7),
+            (Some(Request::Values(vec![1, 2]).reply_limit()), 0, 8),
             (Some(load.reply_limit()), 0, 1),
             (Some(Request::CloseEditor.reply_limit()), 0, 1),
             (None, 0, 1),
@@ -384,7 +439,7 @@ mod tests {
             let mut bytes = Vec::new();
             write_reply(&reply, &mut bytes).unwrap();
             assert_eq!(
-                read_reply(&mut &bytes[..], || Some(MAX_STATE)).unwrap(),
+                read_reply(&mut &bytes[..], || Some(ReplyLength::AtMost(MAX_STATE))).unwrap(),
                 reply
             );
         }
@@ -404,13 +459,14 @@ mod tests {
         for end in 0..body.len() {
             assert!(decode_load(&body[..end]).is_none(), "{end}");
         }
-        assert!(read_reply(&mut &[9, 0, 0, 0, 0, 0, 0, 0, 0][..], || Some(MAX_STATE)).is_err());
+        let limit = || Some(Request::SaveState.reply_limit());
+        assert!(read_reply(&mut &[9, 0, 0, 0, 0, 0, 0, 0, 0][..], limit).is_err());
         // An absurd length must not reserve memory.
-        assert!(read_reply(&mut &[0xff; 20][..], || Some(MAX_STATE)).is_err());
+        assert!(read_reply(&mut &[0xff; 20][..], limit).is_err());
         assert!(
             read_reply(
                 &mut &[0, 255, 255, 255, 255, 255, 255, 255, 255, 1][..],
-                || Some(MAX_STATE)
+                limit
             )
             .is_err()
         );

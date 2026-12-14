@@ -598,3 +598,157 @@ fn an_audio_effect_follows_the_curve_on_the_same_frame_live_and_in_a_bounce() {
     rig.until("the bounce", |s| s.jobs().is_empty());
     check_step(&samples(&path));
 }
+
+#[test]
+fn releasing_before_the_next_tick_keeps_the_last_move() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let pan = Automated::Pan(track);
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play();
+    rig.tick();
+    rig.hold(pan, 0.25);
+    rig.play_for(10 * TICK);
+    let end = rig.playhead() as Ticks;
+    rig.hold(pan, 0.75);
+    rig.release(pan).unwrap();
+    assert_eq!(at(&rig, pan, end), 0.75);
+    assert_eq!(at(&rig, pan, 0), 0.25);
+}
+
+#[test]
+fn a_seek_between_the_last_move_and_release_leaves_the_gap_alone() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let pan = Automated::Pan(track);
+    rig.edit(|e| e.add_points(pan, &[(0, 0.0), (BAR, -1.0)]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play();
+    rig.tick();
+    rig.hold(pan, 0.5);
+    rig.play_for(10 * TICK);
+    rig.seek(2 * BAR);
+    rig.release(pan).unwrap();
+    assert_eq!(at(&rig, pan, 0), 0.5);
+    assert_eq!(at(&rig, pan, BAR), -1.0);
+}
+
+#[test]
+fn a_ride_ending_beyond_the_last_tick_keeps_what_fits() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let pan = Automated::Pan(track);
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play_from(moss_model::MAX_TIME - 100);
+    rig.tick();
+    rig.hold(pan, 0.5);
+    rig.play_for(2 * TICK);
+    rig.release(pan).unwrap();
+    assert_eq!(at(&rig, pan, moss_model::MAX_TIME - 1), 0.5);
+}
+
+#[test]
+fn write_at_the_end_of_the_song_does_not_change_earlier_points() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let pan = Automated::Pan(track);
+    rig.edit(|e| e.add_points(pan, &[(0, 0.5)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.play_from(moss_model::MAX_TIME);
+    rig.play_for(TICK);
+    rig.stop();
+    rig.tick();
+    assert_eq!(values(&rig, pan), [0.5]);
+}
+
+#[test]
+fn turning_automation_off_ends_a_latched_ride() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let pan = Automated::Pan(track);
+    rig.edit(|e| e.add_points(pan, &[(0, 0.0), (BAR, -1.0)]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play();
+    rig.tick();
+    rig.hold(pan, 0.5);
+    rig.release(pan).unwrap();
+    rig.play_for(10 * TICK);
+    rig.edit(|e| e.ignore_automation(&[track], true)).unwrap();
+    rig.play_for(2 * BAR_TIME);
+    assert_eq!(rig.value_of(pan), Some(0.0));
+    rig.stop();
+    rig.tick();
+    assert_eq!(at(&rig, pan, BAR), -1.0);
+    assert_eq!(at(&rig, pan, 0), 0.5);
+}
+
+#[test]
+fn clearing_latch_releases_the_fader_immediately() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let pan = Automated::Pan(track);
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play();
+    rig.tick();
+    rig.hold(pan, 0.5);
+    rig.release(pan).unwrap();
+    rig.play_for(10 * TICK);
+    rig.cancel_hold(pan);
+    assert!(!rig.is_writing(pan));
+    assert!(!rig.held_tracks().contains(&track));
+    assert_eq!(at(&rig, pan, 0), 0.5);
+}
+
+#[test]
+fn a_touch_near_the_cycle_end_leaves_the_next_bar_alone() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let pan = Automated::Pan(track);
+    rig.edit(|e| e.add_points(pan, &[(0, 0.0), (BAR + 1, -1.0)]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.set_cycle(Some((0, BAR)), true);
+    rig.play_from(BAR - BEAT / 4);
+    rig.tick();
+    rig.hold(pan, 0.5);
+    rig.play_for(5 * TICK);
+    rig.release(pan).unwrap();
+    assert_eq!(at(&rig, pan, BAR + 1), -1.0);
+}
+
+#[test]
+fn a_switch_can_be_written_as_soon_as_play_is_pressed() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let mute = Automated::Mute(track);
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play_from(BEAT);
+    rig.set_value(mute, 1.0).unwrap();
+    rig.play_for(10 * TICK);
+    rig.stop();
+    rig.tick();
+    assert_eq!(at(&rig, mute, BEAT), 1.0);
+    assert_eq!(at(&rig, mute, 0), 0.0);
+}
+
+#[test]
+fn a_release_just_after_wrap_writes_both_sides_without_an_intervening_tick() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let pan = Automated::Pan(track);
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.play_from(2 * BAR - BEAT / 4);
+    rig.tick();
+    rig.hold(pan, 0.5);
+    rig.play_for(12 * TICK);
+    rig.advance(2 * TICK);
+    assert!((BAR..BAR + BEAT / 8).contains(&(rig.playhead() as Ticks)));
+    rig.release(pan).unwrap();
+    assert_eq!(at(&rig, pan, 2 * BAR - 1), 0.5);
+    assert_eq!(at(&rig, pan, BAR), 0.5);
+    assert_eq!(at(&rig, pan, BAR - 1), 0.0);
+    assert_eq!(at(&rig, pan, 2 * BAR), 0.0);
+}

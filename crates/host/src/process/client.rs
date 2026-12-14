@@ -19,7 +19,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSRunningApplication};
 
 use super::program;
-use super::protocol::{self, Reply, Request};
+use super::protocol::{self, Reply, ReplyLength, Request};
 use super::remote::{RemoteProcessor, Timing, TimingCounters};
 use super::shared::{QUIT, SharedMemory};
 use super::{CLOSING_TIME, KeyPress, VARIABLE};
@@ -231,7 +231,12 @@ impl PluginProcess {
 
     /// Editor callbacks since the last poll. A move can arrive without a touch.
     pub fn take_edits(&self) -> Vec<TimedEdit> {
-        self.link.process.shared.edits.take()
+        let edits = self.link.process.shared.edits.take();
+        if edits.is_empty() || self.is_live() {
+            edits
+        } else {
+            Vec::new()
+        }
     }
 
     /// The first 20,000 parameter slots, omitting unusable or repeated ids.
@@ -537,7 +542,7 @@ pub struct Process {
     pub timing: TimingCounters,
     child: Mutex<Child>,
     /// Who waits for the next replies, in order.
-    pending: Mutex<VecDeque<(u64, oneshot::Sender<Reply>)>>,
+    pending: Mutex<VecDeque<(ReplyLength, oneshot::Sender<Reply>)>>,
     killed: AtomicBool,
     /// The app has closed the connection.
     closed: AtomicBool,
@@ -563,7 +568,7 @@ impl Process {
         self.ended.get().is_some()
     }
 
-    fn pending(&self) -> MutexGuard<'_, VecDeque<(u64, oneshot::Sender<Reply>)>> {
+    fn pending(&self) -> MutexGuard<'_, VecDeque<(ReplyLength, oneshot::Sender<Reply>)>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -815,6 +820,19 @@ mod tests {
             io::Error::last_os_error().raw_os_error(),
             Some(libc::ECHILD)
         );
+    }
+
+    #[test]
+    fn an_exited_child_cannot_start_a_parameter_ride() {
+        let plugin = plugin();
+        let process = &plugin.link.process;
+        let edit = crate::ParameterEdit::Moved(7, 0.75);
+        process.shared.edits.record(edit);
+        assert_eq!(plugin.take_edits()[0].edit, edit);
+        process.child().kill().unwrap();
+        process.child().wait().unwrap();
+        process.shared.edits.record(edit);
+        assert!(plugin.take_edits().is_empty());
     }
 
     #[test]

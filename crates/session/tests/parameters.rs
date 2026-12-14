@@ -434,3 +434,125 @@ fn lane_names_follow_the_catalog_and_text_arrives_on_the_next_tick() {
     assert_eq!(rig.text_of(of(19), 0.75), "75 Hz");
     assert!(rig.set_value(of(12), 0.5).is_err());
 }
+
+#[test]
+fn a_crash_preserves_the_accepted_part_of_a_ride_and_ends_it() {
+    let (mut rig, _, slot, source) = song(AutomationMode::Touch, 4 * BEAT);
+    let of = moss_model::Automated::Parameter(slot, 7);
+    rig.play();
+    rig.play_for(Duration::from_millis(100));
+    rig.hold(of, 0.75);
+    rig.play_for(Duration::from_millis(200));
+    assert!(rig.is_writing(of));
+    let plugin = rig.plugin();
+    plugin.delay_set.set(true);
+    rig.hold(of, 0.25);
+    plugin.crash();
+    rig.tick();
+    assert!(!rig.is_held(of) && !rig.is_writing(of));
+    assert_eq!(at(&rig, source, BEAT / 3), 0.75);
+    rig.restart_plugin(slot).unwrap();
+    plugin.delay_set.set(false);
+    rig.until("the instrument restarts", |s| {
+        s.plugin_parameters(slot).is_some()
+    });
+    assert!(!rig.is_held(of));
+    rig.undo(UndoScope::Edits).unwrap();
+    assert!(rig.project().controls(source).is_empty());
+}
+
+#[test]
+fn cancelling_a_touch_on_a_curve_while_stopped_restores_the_plugin() {
+    let (mut rig, _, slot, source) = song(AutomationMode::Touch, 3 * BEAT);
+    ramp(&mut rig, source);
+    let of = moss_model::Automated::Parameter(slot, 7);
+    rig.seek(BEAT);
+    rig.play_for(Duration::from_millis(100));
+    rig.hold(of, 1.0);
+    rig.cancel_hold(of);
+    rig.tick();
+    assert_eq!(rig.value_of(of), Some(0.5));
+    assert_eq!(rig.plugin().knob(), 128);
+    assert_eq!(rig.project().controls(source).len(), 2);
+}
+
+#[test]
+fn a_seek_just_before_releasing_a_plugin_does_not_write_across_the_gap() {
+    let (mut rig, _, slot, source) = song(AutomationMode::Touch, 8 * BEAT);
+    ramp(&mut rig, source);
+    let of = moss_model::Automated::Parameter(slot, 7);
+    rig.play();
+    rig.play_for(Duration::from_millis(100));
+    rig.hold(of, 0.25);
+    rig.play_for(Duration::from_millis(100));
+    rig.seek(4 * BEAT);
+    rig.advance(Duration::from_millis(20));
+    rig.release(of).unwrap();
+    rig.tick();
+    assert_eq!(at(&rig, source, BEAT / 3), 0.25);
+    assert_eq!(at(&rig, source, 2 * BEAT), 1.0);
+}
+
+#[test]
+fn the_last_playable_tick_keeps_the_parameter_ride() {
+    use moss_model::{Automated, MAX_TIME};
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_plugin(track, support::effect(), None).unwrap();
+    let of = Automated::Parameter(slot, 7);
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play_from(MAX_TIME - BEAT);
+    rig.play_for(Duration::from_millis(100));
+    rig.hold(of, 0.75);
+    rig.play_for(Duration::from_millis(500));
+    rig.release(of).unwrap();
+    let curve = rig.project().curve(of).unwrap();
+    assert_eq!(curve.at((MAX_TIME - 1) as f64), 0.75);
+}
+
+#[test]
+fn disabling_automation_preserves_the_ride_up_to_that_moment() {
+    let (mut rig, track, slot, source) = song(AutomationMode::Latch, 4 * BEAT);
+    let of = moss_model::Automated::Parameter(slot, 7);
+    rig.play();
+    rig.play_for(Duration::from_millis(100));
+    rig.hold(of, 0.75);
+    rig.release(of).unwrap();
+    rig.play_for(Duration::from_millis(200));
+    rig.edit(|e| e.ignore_automation(&[track], true)).unwrap();
+    rig.play_for(Duration::from_millis(500));
+    assert!(!rig.is_writing(of));
+    assert_eq!(at(&rig, source, BEAT / 3), 0.75);
+    assert_eq!(at(&rig, source, BEAT), 0.0);
+}
+
+#[test]
+fn touch_does_not_erase_plugin_points_after_the_cycle() {
+    let (mut rig, _, slot, source) = song(AutomationMode::Touch, 4 * BEAT);
+    let of = moss_model::Automated::Parameter(slot, 7);
+    rig.edit(|e| e.add_points(of, &[(0, 0.0), (BEAT + 1, 1.0)]))
+        .unwrap();
+    rig.set_cycle(Some((0, BEAT)), true);
+    rig.play();
+    rig.play_for(Duration::from_millis(400));
+    rig.hold(of, 0.25);
+    rig.play_for(Duration::from_millis(50));
+    rig.release(of).unwrap();
+    assert_eq!(at(&rig, source, BEAT + 1), 1.0);
+}
+
+#[test]
+fn releasing_on_the_last_fraction_of_a_tick_leaves_the_next_region_alone() {
+    let (mut rig, track, _, first) = song(AutomationMode::Touch, BEAT);
+    let second = region(&mut rig, track, BEAT, BEAT);
+    rig.play();
+    rig.tick();
+    rig.advance(Duration::from_millis(600));
+    let p = rig.plugin();
+    p.gesture(300_000_000, Touched(7));
+    p.gesture(300_000_000, Moved(7, 0.5));
+    p.gesture(499_999_000, Released(7));
+    rig.tick();
+    assert_eq!(at(&rig, first, BEAT - 1), 0.5);
+    assert!(rig.project().controls(second).is_empty());
+}

@@ -88,7 +88,8 @@ impl EditQueue {
                     let merge = self.written.load(Acquire) == end
                         && last.kind.load(Relaxed) == 2
                         && last.id.load(Relaxed) == id
-                        && event.host_nanos.saturating_sub(last.time.load(Relaxed)) < INTERVAL;
+                        // Comparing only neighbours would collapse a whole fast turn.
+                        && event.host_nanos / INTERVAL == last.time.load(Relaxed) / INTERVAL;
                     if merge {
                         last.value.store(value.to_bits(), Relaxed);
                         last.time.store(event.host_nanos, Relaxed);
@@ -188,6 +189,21 @@ mod tests {
             Moved(3, 0.75),
             Moved(2, 0.25)
         ]));
+    }
+
+    #[test]
+    fn a_fast_continuous_turn_keeps_moves_across_intervals() {
+        let queue = EditQueue::default();
+        for i in 0..=20 {
+            assert!(queue.push(TimedEdit {
+                host_nanos: i * INTERVAL / 2,
+                edit: Moved(7, i as f64 / 20.0),
+            }));
+        }
+        let edits = queue.take();
+        assert_eq!(edits.len(), 11);
+        assert_eq!(edits.last().unwrap().edit, Moved(7, 1.0));
+        assert!(edits[0].host_nanos < INTERVAL);
     }
 
     #[test]

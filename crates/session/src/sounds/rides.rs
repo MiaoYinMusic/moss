@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use moss_engine::{Heard, host_time_from_nanos};
 use moss_host::ParameterEdit;
-use moss_model::{Automated, EditError, SlotId, TICKS_PER_QUARTER, Ticks, TrackId};
+use moss_model::{Automated, EditError, MAX_TIME, SlotId, TICKS_PER_QUARTER, Ticks, TrackId};
 
 use crate::automation::{Pass, RAMP, TOLERANCE};
 use crate::state::Core;
@@ -74,11 +74,14 @@ impl Hands {
         }
         if let Some(ride) = self.rides.get_mut(&id) {
             ride.stopped = None;
-            if ride.passes.is_empty()
-                && core.editor.project().heard_curve(ride.of).is_none()
-                && let Some(fixed) = ride.fixed
-            {
-                self.returns.push((id, fixed));
+            if ride.passes.is_empty() {
+                // Cancelling a stopped touch also returns to the curve in writing modes.
+                ride.mode = AutomationMode::Read;
+                if core.editor.project().heard_curve(ride.of).is_none()
+                    && let Some(fixed) = ride.fixed
+                {
+                    self.returns.push((id, fixed));
+                }
             }
         }
         self.finish(core, id);
@@ -154,15 +157,21 @@ impl Hands {
         let Some(ride) = self.rides.get_mut(&id) else {
             return;
         };
+        let end = core
+            .editor
+            .project()
+            .automation_end(ride.of, at.tick as Ticks, false);
         if let Some(value) = ride.value {
-            ride.note(core, at, value);
+            // Rounding a release up must not start a ride in the next region.
+            let mut release = at;
+            if end == Some(at.tick.round() as Ticks) {
+                release.tick = at.tick.floor();
+            }
+            ride.note(core, release, value);
         }
         if !ride.passes.is_empty()
             && matches!(ride.mode, AutomationMode::Latch | AutomationMode::Write)
-            && let Some(end) =
-                core.editor
-                    .project()
-                    .automation_end(ride.of, at.tick as Ticks, false)
+            && let Some(end) = end
         {
             ride.deadline = None;
             ride.latched_until = Some(end);
@@ -176,11 +185,7 @@ impl Hands {
             return;
         };
         let project = core.editor.project();
-        if project.track_of(ride.of) != Some(ride.track)
-            || project
-                .track(ride.track)
-                .is_none_or(|t| t.ignores_automation)
-        {
+        if project.track_of(ride.of) != Some(ride.track) {
             return;
         }
         if ride.mode == AutomationMode::Read {
@@ -271,7 +276,11 @@ impl Hands {
 
 impl Ride {
     fn note(&mut self, core: &Core, at: Heard, value: f64) {
-        if !at.playing || self.mode == AutomationMode::Read || at.tick < 0.0 {
+        if !at.playing
+            || self.mode == AutomationMode::Read
+            || at.tick < 0.0
+            || (self.jumps != core.jumps && core.transport.playing)
+        {
             return;
         }
         let mut tick = at.tick.round() as Ticks;
@@ -282,6 +291,9 @@ impl Ride {
         }
         if let Some(end) = self.latched_until {
             tick = tick.min(end - 1);
+        }
+        if tick >= MAX_TIME && self.passes.is_empty() {
+            return;
         }
         if at.pass > self.pass
             && let Some((start, end)) = core.transport.active_cycle()
@@ -320,6 +332,7 @@ impl Ride {
             return Ok(());
         };
         let mut owner = None;
+        let cycle = core.transport.active_cycle();
         let result = core.editor.group("Write Automation", |editor| {
             let Some(first) = self.passes.first() else {
                 if let Some(tick) = self.stopped {
@@ -332,7 +345,12 @@ impl Ride {
                 (RAMP * editor.project().bpm().get() / 60.0 * TICKS_PER_QUARTER as f64) as Ticks;
             for (i, pass) in self.passes.iter().enumerate() {
                 let return_time = match self.mode {
-                    AutomationMode::Touch if i + 1 == self.passes.len() => ramp,
+                    AutomationMode::Touch if i + 1 == self.passes.len() => {
+                        let last = pass.last();
+                        cycle
+                            .filter(|(_, end)| last < *end)
+                            .map_or(ramp, |(_, end)| ramp.min(end - last))
+                    }
                     _ => 1,
                 };
                 let points = self.of.thinned(&pass.points, TOLERANCE);
