@@ -96,7 +96,7 @@ flowchart LR
     C -->|Sync| D["Editable audio on the other Mac"]
 ```
 
-Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. Effects added by the other person still play only where installed.
+Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. For now, any other effect is heard only on the Mac of the person who added it. That includes effects on audio tracks.
 
 MIDI regions follow the latest sound by default. To keep an earlier version for just one region, select it and choose **Version** in the Inspector. To render again, choose **Track → Render Track for Others**.
 
@@ -112,7 +112,7 @@ The person who adds a plug-in owns that slot. Both people can see the notes.
 | Bypassing or removing an effect | Either person |
 | Solo and record enable | Each person independently |
 
-If you have the same plug-in, you can **take over** the instrument. Right-click the track and choose **Take Over**, or use the button in the Piano Roll. From then on your Mac makes the sound and you can edit the notes. Moss tells the previous owner, History records it, and `⌘Z` gives it back.
+If you have the same plug-in, you can **take over** the instrument. Right-click the track and choose **Take Over**, or use the button in the Piano Roll. From then on your Mac makes the sound and you can edit the notes. The owner's effects right behind the instrument come with it, so you need those too. While the owner is recording on the track, you have to wait. Moss tells the previous owner, History records it, and `⌘Z` gives it back.
 
 ## Status and roadmap
 
