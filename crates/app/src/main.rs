@@ -6,6 +6,7 @@ pub mod audio_editor;
 mod bench;
 mod bounce_dialog;
 pub mod bridge;
+mod busy;
 mod carry_out;
 pub mod channel_strip;
 mod commands;
