@@ -189,11 +189,18 @@ impl Notes {
                 session.seek(tick);
                 self.frame(session, roll, cx);
             }
-            RollEvent::PreviewOn { key, velocity } => self
-                .live
-                .preview(Some((key, velocity)), |e| session.play_live(e)),
+            RollEvent::PreviewOn { key, velocity } => {
+                // With the sound of the region, not with that of an armed track.
+                let clip = self.region.and_then(|(id, _)| session.project().clip(id));
+                let track = clip.map(|clip| clip.sound_from);
+                if session.audition(track) {
+                    let key = Some((key, velocity));
+                    self.live.preview(key, |e| session.play_live(e));
+                }
+            }
             RollEvent::Close | RollEvent::PreviewOff { .. } => {
-                self.live.preview(None, |e| session.play_live(e))
+                self.live.preview(None, |e| session.play_live(e));
+                session.audition(None);
             }
             _ => {
                 let clip = self
@@ -259,6 +266,7 @@ impl Notes {
         cx: &mut App,
     ) {
         self.live.release(|e| session.play_live(e));
+        session.audition(None);
         roll.update(cx, |r, cx| r.cancel(cx));
         if let Some(panel) = typing {
             panel.update(cx, |p, cx| p.release_all(cx));

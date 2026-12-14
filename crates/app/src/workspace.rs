@@ -464,8 +464,10 @@ impl Workspace {
                 session.disarm_tracks();
             }
             session.arm_track(track, on);
-            // Now it is the choice of the user.
-            this.armed_by_key = this.armed_by_key.filter(|id| *id != track && !exclusive);
+            // Now it is the choice of the user, also to record both together.
+            this.armed_by_key = this
+                .armed_by_key
+                .filter(|id| !on && *id != track && !exclusive);
             cx.notify();
         };
         match on && kind == TrackKind::Audio {

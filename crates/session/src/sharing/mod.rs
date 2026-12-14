@@ -293,9 +293,10 @@ impl Sharing {
 
     // ---- what goes out ------------------------------------------------------
 
-    /// The track on which I am recording, for the others to see.
-    pub fn show_recording(&mut self, track: Option<TrackId>) {
-        self.people.recording = track;
+    /// The tracks of the instrument and the voice that I am recording, for the others to
+    /// see.
+    pub fn show_recording(&mut self, tracks: [Option<TrackId>; 2]) {
+        self.people.recording = tracks;
     }
 
     /// Last in each tick: the changes of this computer since the last call, files

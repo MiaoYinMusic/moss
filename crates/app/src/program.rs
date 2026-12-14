@@ -1222,6 +1222,7 @@ mod tests {
             is_online,
             selected_track: None,
             recording: None,
+            also_recording: None,
             is_playing: false,
             is_following: false,
             playhead: None,

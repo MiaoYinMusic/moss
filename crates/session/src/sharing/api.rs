@@ -44,8 +44,10 @@ pub struct PersonState {
     pub is_online: bool,
     /// The rest is only known of people who are online.
     pub selected_track: Option<TrackId>,
-    /// The track they are recording on.
+    /// The track they are recording on. The instrument, if there is one.
     pub recording: Option<TrackId>,
+    /// An audio track that they are recording at the same time.
+    pub also_recording: Option<TrackId>,
     pub is_playing: bool,
     /// Plays together with the others who do.
     pub is_following: bool,
