@@ -422,7 +422,8 @@ fn missing_samples(project: &Project, sounds: &Input, clip: &Clip) -> bool {
         return false;
     }
     let (start, end) = sounds.piece.range;
-    let played = project.performance_alone(&[clip]);
+    let mut played = project.performance_of([clip]);
+    project.process_midi(clip.track, &mut played, [clip]);
     missing.any(|(_, z)| {
         played.notes.iter().any(|n| {
             n.start < end
