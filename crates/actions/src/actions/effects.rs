@@ -297,7 +297,9 @@ fn index(
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Add {
-    track: TrackRef,
+    /// Give one track or a list of tracks.
+    track: Option<TrackRef>,
+    tracks: Option<Vec<TrackRef>>,
     effect: String,
     /// Count from 1 separately for MIDI and audio effects. Omit to append.
     position: Option<usize>,
@@ -309,15 +311,34 @@ struct Add {
 }
 impl Act for Add {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let t = s.track(&self.track)?.id;
-        let d = s.catalog.device(&self.effect)?;
-        let at = self
-            .position
-            .map(|n| index(s, t, n, None, d.midi_effect().is_some()))
-            .transpose()?;
-        let id = s.editor.add_slot(t, d, at, None)?;
-        apply(s, id, self.preset, self.knobs, true)?;
-        Ok(json!({"slot":s.made(Thing::Slot(id),self.r#as.as_deref())?}))
+        let tracks = s.targets(self.track, self.tracks)?;
+        let device = s.catalog.device(&self.effect)?;
+        if let Some(n) = self.position {
+            for &track in &tracks {
+                index(s, track, n, None, device.midi_effect().is_some())?;
+            }
+        }
+        let at = self.position.map(|n| n - 1);
+        let slots = if device.is_instrument() {
+            tracks
+                .iter()
+                .map(|&track| s.editor.add_slot(track, device.clone(), at, None))
+                .collect::<Result<Vec<_>, _>>()?
+        } else {
+            Session::insert_effects_in(s.editor, &tracks, device, at)?
+        };
+        if slots.len() != tracks.len() {
+            return Err(Problem::new(
+                "Choose compatible, unlocked tracks with room for the effect.",
+            ));
+        }
+        let mut names = vec![];
+        for &id in &slots {
+            apply(s, id, self.preset.clone(), self.knobs.clone(), false)?;
+            names.push(s.name_of(Thing::Slot(id)));
+        }
+        let name = s.made(Thing::Slot(slots[0]), self.r#as.as_deref())?;
+        Ok(json!({"slot":name,"slots":names}))
     }
 }
 

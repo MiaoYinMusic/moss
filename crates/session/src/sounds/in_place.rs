@@ -246,7 +246,7 @@ fn current_track(editor: &Editor, track: TrackId) -> Option<TrackId> {
     editor.project().track(track).map(|t| t.id)
 }
 
-fn same_clip(before: &Project, now: &Project, clip: &Clip) -> bool {
+pub(super) fn same_clip(before: &Project, now: &Project, clip: &Clip) -> bool {
     let source = clip.source;
     let Some(mut old) = before.clip(clip.id).cloned() else {
         return false;

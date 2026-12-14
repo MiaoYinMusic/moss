@@ -579,14 +579,30 @@ impl Desk {
                     "length": length(a.length,a.start,p.bars())
                 })
             })),
-            "history" => page(skip,s.history().into_iter().rev().map(|h| {
-                json!({
-                    "label": h.label, "person": s.editor().name_of(h.author.person),
-                    "agent": h.author.agent.as_ref().map(|a| &a.name),
-                    "step": h.author.agent.map(|a| a.task),
-                    "undone": h.is_undone, "unix_ms": h.unix_ms
-                })
-            })),
+            "history" => {
+                let history=s.history();
+                let saved=history.iter().filter(|h|h.author.person==s.editor().me())
+                    .filter_map(|h|h.author.agent.as_ref().map(|a|a.task))
+                    .collect::<std::collections::BTreeSet<_>>();
+                let mut result=page(skip,history.into_iter().rev().map(|h| {
+                    json!({
+                        "label": h.label, "person": s.editor().name_of(h.author.person),
+                        "agent": h.author.agent.as_ref().map(|a| &a.name),
+                        "step": h.author.agent.map(|a| a.task),
+                        "undone": h.is_undone, "unix_ms": h.unix_ms
+                    })
+                }));
+                result["parameter_steps"]=self.parameter_steps.iter().rev().skip(skip).take(MOST).map(|(&task,&slot)| {
+                    if saved.contains(&task) {
+                        json!({"pending_step":task,"finished":true,"step":task})
+                    } else if s.parameter_edit_pending(slot, task) {
+                        json!({"pending_step":task,"finished":false})
+                    } else {
+                        json!({"pending_step":task,"finished":true,"step":null,"reason":"No separate agent state was saved. Check the plug-in and history before retrying."})
+                    }
+                }).collect();
+                result
+            },
             "plugins" => page(skip,s.installed_plugins().iter().filter_map(|device| {
                 let v = device.plugin()?;
                 let format = if device.is_audio_unit() { "AU" } else { "VST3" };
@@ -655,6 +671,13 @@ fn mixer(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
     value["mode"] = json!(format!("{:?}", s.automation_mode(t.id)));
     value["shown"] = json!(t.is_shown);
     value["solo"] = json!(s.track_state(t.id).soloed);
+    if t.kind.has_clips() {
+        value["armed"] = json!(s.track_state(t.id).armed);
+    }
+    if t.kind == TrackKind::Audio {
+        let input = s.track_input(t.id);
+        value["input"] = json!({"first":input.first+1,"stereo":input.stereo});
+    }
     value["heard"] = json!({
         "volume_db": s.value_of(Automated::Volume(t.id)).map(rounded),
         "pan": s.value_of(Automated::Pan(t.id)).map(|p|(p*100.).round()),

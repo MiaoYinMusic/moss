@@ -50,6 +50,66 @@ pub(crate) const ACTIONS: &[Action] = &[
     action::<Export>("export", "Files", r#"{"from":"1","to":"2"}"#),
     action::<Measure>("measure", "Files", r#"{"from":"1","to":"2"}"#),
 ];
+pub(crate) enum Local {
+    Arm { on: bool, linked: bool },
+    Inputs(moss_model::InputChannels),
+}
+
+impl Local {
+    pub fn apply(
+        self,
+        s: &mut Session,
+        tracks: &[TrackId],
+        names: &mut crate::names::Names,
+        report: &mut Value,
+    ) -> Result<(), Problem> {
+        let armed = |session: &Session| {
+            session
+                .project()
+                .strips_in_order()
+                .into_iter()
+                .filter(|t| session.track_state(t.id).armed)
+                .map(|t| t.id)
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let before = armed(s);
+        match self {
+            Self::Arm { on, linked } => {
+                let active = s.groups_active();
+                s.set_groups_active(linked);
+                let result = s.arm_for_recording(tracks, tracks[0], on, false);
+                s.set_groups_active(active);
+                result
+            }
+            Self::Inputs(input) => s.set_track_inputs(tracks, input),
+        }
+        .map_err(|e| Problem::new(e.to_string()))?;
+        let after = armed(s);
+        report["tracks"] = tracks
+            .iter()
+            .map(|&id| {
+                let mut state =
+                    json!({"track":names.of(Thing::Track(id)),"armed":after.contains(&id)});
+                if s.project()
+                    .track(id)
+                    .is_some_and(|t| t.kind == TrackKind::Audio)
+                {
+                    let input = s.track_input(id);
+                    state["first"] = json!(input.first + 1);
+                    state["stereo"] = json!(input.stereo);
+                }
+                state
+            })
+            .collect();
+        report["moved_with"] = before
+            .symmetric_difference(&after)
+            .filter(|id| !tracks.contains(id))
+            .map(|&id| json!({"track":names.of(Thing::Track(id)),"armed":after.contains(&id)}))
+            .collect();
+        Ok(())
+    }
+}
+
 pub(crate) enum Work {
     Slice(ClipId, moss_session::SliceAt),
     Sample(PathBuf, SlotId),
@@ -57,6 +117,7 @@ pub(crate) enum Work {
     Normalize(Vec<ClipId>, GainTarget),
     Levels(ClipId),
     Parameter(SlotId, u32, f64),
+    Local(Vec<TrackId>, Local),
     Place(BounceSource, InPlaceOptions),
     Export(Option<BounceSource>, BounceRange),
     Measure(Option<TrackId>, BounceRange, usize),
@@ -404,11 +465,17 @@ impl Jobs {
         s: &mut Session,
         work: Work,
         by: AgentEdit,
+        names: &mut crate::names::Names,
+        report: &mut Value,
     ) -> Result<Option<u64>, Problem> {
         let step = by.agent.task;
         let mut place = None;
         let mut temporary = None;
         let job = match work {
+            Work::Local(tracks, action) => {
+                action.apply(s, &tracks, names, report)?;
+                return Ok(None);
+            }
             Work::Parameter(id, p, v) => {
                 s.set_plugin_parameter_for(id, p, v, by)
                     .map_err(|e| Problem::new(e.to_string()))?;

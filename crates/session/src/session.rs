@@ -21,6 +21,8 @@ use crate::sounds::{Analysis, News, Sounds, Surroundings};
 use crate::state::{Changed, Core, Mix, Output, Preferences, Setup, TrackState, key_of};
 use crate::{SAMPLE_RATE, SessionError, Transport};
 
+type AddedSends = (TrackId, Vec<(TrackId, moss_model::SendId)>);
+
 /// Fold state belongs to this window, never to shared history.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StackView {
@@ -703,25 +705,32 @@ impl Session {
     }
 
     pub fn rename_tracks(&mut self, tracks: &[TrackId], name: &str) -> Result<(), EditError> {
-        self.edit(|e| {
-            let label = if tracks.len() == 1 {
-                "Rename Track"
-            } else {
-                "Rename Tracks"
-            };
-            e.group_within(moss_sync::MAX_CHANGE, label, |e| {
-                let mut found = false;
-                for &id in tracks {
-                    if id != TrackId::OUTPUT && e.project().track(id).is_some() {
-                        e.rename_track(id, name)?;
-                        found = true;
-                    }
+        self.edit(|e| Self::rename_tracks_in(e, tracks, name))
+    }
+
+    /// Also used inside a larger agent edit, where names refer to the draft.
+    pub fn rename_tracks_in(
+        e: &mut Editor,
+        tracks: &[TrackId],
+        name: &str,
+    ) -> Result<(), EditError> {
+        let label = if tracks.len() == 1 {
+            "Rename Track"
+        } else {
+            "Rename Tracks"
+        };
+        e.group_within(moss_sync::MAX_CHANGE, label, |e| {
+            let mut found = false;
+            for &id in tracks {
+                if id != TrackId::OUTPUT && e.project().track(id).is_some() {
+                    e.rename_track(id, name)?;
+                    found = true;
                 }
-                if !found {
-                    return Err(EditError::WrongKind("select a track to rename"));
-                }
-                Ok(())
-            })
+            }
+            if !found {
+                return Err(EditError::WrongKind("select a track to rename"));
+            }
+            Ok(())
         })
     }
 
@@ -732,14 +741,26 @@ impl Session {
             .copied()
             .filter(|&t| t != TrackId::OUTPUT && self.project().track(t).is_some())
             .collect();
-        let mut roots = self.project().track_roots(&tracks);
+        self.edit(|e| {
+            Self::duplicate_tracks_in(e, &tracks, |editor, slot| {
+                editor.slot_locked_by(slot.id).is_none()
+            })
+        })
+    }
+
+    pub fn duplicate_tracks_in(
+        e: &mut Editor,
+        tracks: &[TrackId],
+        available: impl Fn(&Editor, &moss_model::Slot) -> bool,
+    ) -> Result<Vec<TrackId>, EditError> {
+        // A stack takes its subtracks along.
+        let mut roots = e.project().track_roots(tracks);
         roots.sort_by_key(|id| tracks.iter().position(|t| t == id));
-        let tracks = roots;
-        let Some(&last) = tracks.last() else {
+        let Some(&last) = roots.last() else {
             return Err(EditError::WrongKind("select a track to duplicate"));
         };
-        let parent = self.project().track(last).and_then(|t| t.stack);
-        let below = self
+        let parent = e.project().track(last).and_then(|t| t.stack);
+        let below = e
             .project()
             .track_order()
             .into_iter()
@@ -747,30 +768,28 @@ impl Session {
             .skip(1)
             .find(|t| t.stack == parent && t.id != TrackId::OUTPUT)
             .map(|t| t.id);
-        self.edit(|e| {
-            let label = if tracks.len() == 1 {
-                "Duplicate Track"
-            } else {
-                "Duplicate Tracks"
-            };
-            e.group_within(moss_sync::MAX_CHANGE, label, |e| {
-                let mut copies = Vec::new();
-                for &id in &tracks {
-                    let local: Vec<_> = e
-                        .project()
-                        .with_subtracks(&[id])
-                        .into_iter()
-                        .flat_map(|t| e.project().slots(t))
-                        .filter(|s| e.slot_locked_by(s.id).is_none())
-                        .map(|s| s.device.clone())
-                        .collect();
-                    copies.push(e.duplicate_track(id, |d| local.contains(d))?);
-                }
-                if copies.len() > 1 {
-                    e.move_tracks_to(&copies, parent, below)?;
-                }
-                Ok(copies)
-            })
+        let label = if roots.len() == 1 {
+            "Duplicate Track"
+        } else {
+            "Duplicate Tracks"
+        };
+        e.group_within(moss_sync::MAX_CHANGE, label, |e| {
+            let mut copies = Vec::new();
+            for &id in &roots {
+                let local: Vec<_> = e
+                    .project()
+                    .with_subtracks(&[id])
+                    .into_iter()
+                    .flat_map(|t| e.project().slots(t))
+                    .filter(|s| available(e, s))
+                    .map(|s| s.device.clone())
+                    .collect();
+                copies.push(e.duplicate_track(id, |d| local.contains(d))?);
+            }
+            if copies.len() > 1 {
+                e.move_tracks_to(&copies, parent, below)?;
+            }
+            Ok(copies)
         })
     }
 
@@ -902,25 +921,30 @@ impl Session {
         &mut self,
         tracks: &[(TrackId, Option<moss_model::FlexMode>)],
     ) -> Result<(), EditError> {
-        self.edit(|e| {
-            e.group("Change Flex Mode", |e| {
-                let mut found = false;
-                for &(id, mode) in tracks {
-                    if e.project()
-                        .track(id)
-                        .is_some_and(|t| t.kind == TrackKind::Audio)
-                    {
-                        e.set_track_flex(id, mode)?;
-                        found = true;
-                    }
+        self.edit(|e| Self::set_flex_modes_in(e, tracks))
+    }
+
+    pub fn set_flex_modes_in(
+        e: &mut Editor,
+        tracks: &[(TrackId, Option<moss_model::FlexMode>)],
+    ) -> Result<(), EditError> {
+        e.group("Change Flex Mode", |e| {
+            let mut found = false;
+            for &(id, mode) in tracks {
+                if e.project()
+                    .track(id)
+                    .is_some_and(|t| t.kind == TrackKind::Audio)
+                {
+                    e.set_track_flex(id, mode)?;
+                    found = true;
                 }
-                if !found {
-                    return Err(EditError::WrongKind(
-                        "select an audio track to change Flex mode",
-                    ));
-                }
-                Ok(())
-            })
+            }
+            if !found {
+                return Err(EditError::WrongKind(
+                    "select an audio track to change Flex mode",
+                ));
+            }
+            Ok(())
         })
     }
 
@@ -932,58 +956,65 @@ impl Session {
         device: Device,
         index: Option<usize>,
     ) -> Result<Vec<SlotId>, EditError> {
+        self.edit(|e| Self::insert_effects_in(e, tracks, device, index))
+    }
+
+    pub fn insert_effects_in(
+        e: &mut Editor,
+        tracks: &[TrackId],
+        device: Device,
+        index: Option<usize>,
+    ) -> Result<Vec<SlotId>, EditError> {
         if device.is_instrument() {
             return Err(EditError::WrongKind("choose an effect"));
         }
         let defaults = match (&device, tracks.first()) {
             (Device::BuiltIn(d), Some(&track)) => crate::effects::effect_of(d)
-                .map(|effect| Self::effect_defaults(self.project(), track, effect))
+                .map(|effect| Self::effect_defaults(e.project(), track, effect))
                 .unwrap_or_default(),
             _ => Vec::new(),
         };
         let label = format!("Add {}", device.name());
-        self.edit(|e| {
-            e.group_for_plugins(&label, |e| {
-                let mut slots = Vec::new();
-                for &id in tracks {
-                    let Some(track) = e.project().track(id) else {
-                        continue;
-                    };
-                    if track.kind == TrackKind::Folder {
-                        continue;
-                    }
-                    if device.midi_effect().is_some() {
-                        if track.kind != TrackKind::Instrument
-                            || e.project().midi_slots(id).len() >= moss_model::MAX_MIDI_FX
-                            || e.project()
-                                .instrument(id)
-                                .is_some_and(|s| e.slot_locked_by(s.id).is_some())
-                        {
-                            continue;
-                        }
-                    } else if e
-                        .project()
-                        .slots(id)
-                        .iter()
-                        .filter(|s| !s.device.is_instrument())
-                        .count()
-                        >= moss_engine::MAX_SLOTS - 1
+        e.group_for_plugins(&label, |e| {
+            let mut slots = Vec::new();
+            for &id in tracks {
+                let Some(track) = e.project().track(id) else {
+                    continue;
+                };
+                if track.kind == TrackKind::Folder {
+                    continue;
+                }
+                if device.midi_effect().is_some() {
+                    if track.kind != TrackKind::Instrument
+                        || e.project().midi_slots(id).len() >= moss_model::MAX_MIDI_FX
+                        || e.project()
+                            .instrument(id)
+                            .is_some_and(|s| e.slot_locked_by(s.id).is_some())
                     {
                         continue;
                     }
-                    let slot = e.add_slot(id, device.clone(), index, None)?;
-                    if !defaults.is_empty() {
-                        e.turn_knobs(slot, &defaults)?;
-                    }
-                    slots.push(slot);
+                } else if e
+                    .project()
+                    .slots(id)
+                    .iter()
+                    .filter(|s| !s.device.is_instrument())
+                    .count()
+                    >= moss_engine::MAX_SLOTS - 1
+                {
+                    continue;
                 }
-                if slots.is_empty() {
-                    return Err(EditError::WrongKind(
-                        "choose a compatible, unlocked track with room for an effect",
-                    ));
+                let slot = e.add_slot(id, device.clone(), index, None)?;
+                if !defaults.is_empty() {
+                    e.turn_knobs(slot, &defaults)?;
                 }
-                Ok(slots)
-            })
+                slots.push(slot);
+            }
+            if slots.is_empty() {
+                return Err(EditError::WrongKind(
+                    "choose a compatible, unlocked track with room for an effect",
+                ));
+            }
+            Ok(slots)
         })
     }
 
@@ -1003,27 +1034,42 @@ impl Session {
         tracks: &[TrackId],
         bus: Option<TrackId>,
     ) -> Result<TrackId, EditError> {
-        let mut ids: BTreeSet<_> = tracks.iter().copied().collect();
-        if self.groups_active
-            && let Some(&lead) = tracks.first()
-        {
-            let slot = self.project().sends(lead).len();
+        Self::add_sends_in(&mut self.core.editor, tracks, bus, self.groups_active)
+            .map(|(bus, _)| bus)
+    }
+
+    /// The first requested strip leads the group. Return new sends in request
+    /// order, followed by the extra strips, so callers can initialise just these.
+    pub fn add_sends_in(
+        e: &mut Editor,
+        tracks: &[TrackId],
+        bus: Option<TrackId>,
+        linked: bool,
+    ) -> Result<AddedSends, EditError> {
+        let mut seen = BTreeSet::new();
+        let mut ids: Vec<_> = tracks
+            .iter()
+            .copied()
+            .filter(|&id| seen.insert(id))
+            .collect();
+        if linked && let Some(&lead) = tracks.first() {
+            let slot = e.project().sends(lead).len();
             if let Some(&field) = Field::GROUP_SENDS.get(slot) {
                 ids.extend(
-                    self.project()
+                    e.project()
                         .linked_tracks(lead, field)
                         .into_iter()
-                        .filter(|&id| self.project().sends(id).len() == slot),
+                        .filter(|&id| e.project().sends(id).len() == slot && seen.insert(id)),
                 );
             }
         }
         ids.retain(|&id| {
-            self.project()
+            e.project()
                 .track(id)
                 .is_some_and(|t| t.kind != TrackKind::Folder)
                 && id != TrackId::OUTPUT
-                && self.project().sends(id).len() < moss_model::MAX_SENDS
-                && bus.is_none_or(|b| id != b && !self.project().would_cycle(id, b))
+                && e.project().sends(id).len() < moss_model::MAX_SENDS
+                && bus.is_none_or(|b| id != b && !e.project().would_cycle(id, b))
         });
         if ids.is_empty() {
             return Err(EditError::WrongKind(
@@ -1031,15 +1077,18 @@ impl Session {
             ));
         }
         // Membership is already resolved, so a nested add_send must not expand it again.
-        self.core.editor.group("Add Send", |e| {
-            let bus = match bus {
-                Some(id) => id,
-                None => e.add_track(TrackKind::Bus, "", None)?,
-            };
-            for id in ids {
-                e.add_send(id, bus)?;
-            }
-            Ok(bus)
+        e.with_groups(false, &BTreeSet::new(), |e| {
+            e.group("Add Send", |e| {
+                let bus = match bus {
+                    Some(id) => id,
+                    None => e.add_track(TrackKind::Bus, "", None)?,
+                };
+                let mut sends = Vec::new();
+                for id in ids {
+                    sends.push((id, e.add_send(id, bus)?));
+                }
+                Ok((bus, sends))
+            })
         })
     }
 
@@ -1048,16 +1097,23 @@ impl Session {
         tracks: &[TrackId],
         to: Option<TrackId>,
     ) -> Result<(), EditError> {
+        self.edit(|e| Self::set_track_outputs_in(e, tracks, to))
+    }
+
+    pub fn set_track_outputs_in(
+        e: &mut Editor,
+        tracks: &[TrackId],
+        to: Option<TrackId>,
+    ) -> Result<(), EditError> {
         let tracks: Vec<_> = tracks
             .iter()
             .copied()
             .filter(|&id| {
                 id != TrackId::OUTPUT
-                    && self
-                        .project()
+                    && e.project()
                         .track(id)
                         .is_some_and(|t| t.kind != TrackKind::Folder)
-                    && to.is_none_or(|b| id != b && !self.project().would_cycle(id, b))
+                    && to.is_none_or(|b| id != b && !e.project().would_cycle(id, b))
             })
             .collect();
         if tracks.is_empty() {
@@ -1065,7 +1121,7 @@ impl Session {
                 "choose an output that does not feed back into the selected tracks",
             ));
         }
-        self.edit(|e| e.set_output(&tracks, to))
+        e.set_output(&tracks, to)
     }
 
     pub fn set_track_colour(

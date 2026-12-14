@@ -510,9 +510,29 @@ fn quantize_with(
     };
     let quantize = |e: &mut Editor| {
         if !notes.is_empty() {
-            edit_notes(e, &notes, "Quantize Notes", |e, source, notes| {
-                e.quantize_notes_with(source, notes, grid, options)
-            })?;
+            let mut clips = notes
+                .iter()
+                .map(|&id| e.project().clip(id).ok_or(EditError::NoSuchClip(id)))
+                .collect::<Result<Vec<_>, _>>()?;
+            clips.sort_by_key(|c| (c.start, c.track, c.id));
+            let mut seen = BTreeSet::new();
+            let selected = clips
+                .into_iter()
+                .map(|c| {
+                    let range = c.source_start..c.source_end;
+                    let ids = e
+                        .project()
+                        .notes(c.source)
+                        .iter()
+                        .filter(|n| range.contains(&n.start) && seen.insert(n.id))
+                        .map(|n| n.id)
+                        .collect::<Vec<_>>();
+                    (c.id, ids)
+                })
+                .collect::<Vec<_>>();
+            for (id, ids) in selected {
+                e.quantize_notes_in(id, &ids, grid, options)?;
+            }
         }
         match audio.as_ref().map_or(Ok(()), |audio| audio(e)) {
             Err(EditError::Impossible(_)) if !notes.is_empty() => Ok(()),

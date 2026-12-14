@@ -65,10 +65,10 @@ pub(super) struct Running {
     pub plugin: Box<dyn LoadedPlugin>,
     pub parameters: super::parameters::Parameters,
     /// The settings of the project that it has.
-    settings: Option<FileHash>,
+    pub(super) settings: Option<FileHash>,
     restore: Option<Restore>,
     /// `None` until it has its first settings.
-    keeper: Option<Keeper>,
+    pub(super) keeper: Option<Keeper>,
     opening: Option<Reply<()>>,
     late_blocks: u64,
     late_at: Option<Instant>,
@@ -326,16 +326,18 @@ impl Live {
             return None;
         };
         let keeper = running.keeper.as_mut().filter(|_| self.is_mine)?;
+        if running.parameters.waiting_for_agent() && keeper.is_settled() {
+            // The ordered state request behind the set owns this revision.
+            // A background save would consume it under the wrong name.
+            return None;
+        }
         match keeper.tick(&*running.plugin, store, now)? {
             // What has come from the project meanwhile counts.
-            Ok(_) if running.settings != self.settings => None,
-            Ok(settings) => {
-                let revision = keeper.saved_revision();
-                let authors = &mut running.parameters.authors;
-                let by = authors.remove(&revision);
-                authors.retain(|r, _| r.wrapping_sub(revision) < u32::MAX / 2);
-                Some(Event::Changed(settings, by))
+            Ok(_) if running.settings != self.settings => {
+                keeper.take_author();
+                None
             }
+            Ok(settings) => Some(Event::Changed(settings, keeper.take_author())),
             Err(why) => Some(Event::Notice(format!(
                 "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
                  Until then, a bounce sounds as before the last changes.",
@@ -375,7 +377,9 @@ impl Live {
             && self.is_mine
         {
             running.parameters.hurry_when_set = running.parameters.is_setting();
-            keeper.hurry(&*running.plugin, now);
+            if !running.parameters.waiting_for_agent() {
+                keeper.hurry(&*running.plugin, now);
+            }
         }
     }
 

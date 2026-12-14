@@ -142,6 +142,8 @@ pub(crate) struct GroupGesture {
     pub selection: BTreeSet<TrackId>,
     /// While applying a selection, only use the first set of hits per pass.
     pub done: BTreeSet<crate::ClipId>,
+    /// A split can expose new frames of a take already heard in another region.
+    pub hits: BTreeSet<(crate::SourceId, i64)>,
 }
 
 /// The main output, also in a project that says nothing about it.

@@ -651,7 +651,7 @@ fn apply_event(
             ids
         }
         RollEvent::Quantize { ids, grid, options } => {
-            editor.quantize_notes_with(source, &model_ids(ids), *grid, *options)?;
+            editor.quantize_notes_in(clip.id, &model_ids(ids), *grid, *options)?;
             ids
         }
         RollEvent::Delete { ids } => {
@@ -743,6 +743,39 @@ mod tests {
             e.add_midi_clip(track, 4 * Q, 4 * Q, "Verse")
         })
         .unwrap()
+    }
+
+    #[test]
+    fn selected_and_open_alias_use_the_same_grid() {
+        let mut rig = Rig::new("Lee");
+        let original = keys(&mut rig);
+        let clip = rig.project().clip(original).unwrap().clone();
+        let (alias, id) = rig
+            .edit(|e| {
+                let alias = e.copy_clips(
+                    &[moss_model::ClipTarget {
+                        clip: original,
+                        track: clip.track,
+                        start: 8 * Q + Q / 4,
+                    }],
+                    true,
+                )?[0];
+                let id = e.add_notes(clip.source, &[note(Q, Q, 61, 87)])?[0];
+                Ok((alias, id))
+            })
+            .unwrap();
+        crate::bridge::mixing::quantize(&mut rig, &[alias], Q).unwrap();
+        assert_eq!(rig.project().notes(clip.source)[0].start, 3 * Q / 4);
+        rig.undo(UndoScope::Everything).unwrap();
+        assert_eq!(rig.project().notes(clip.source)[0].start, Q);
+        let open = rig.project().clip(alias).unwrap().clone();
+        let event = RollEvent::Quantize {
+            ids: vec![id.raw()],
+            grid: Q,
+            options: Default::default(),
+        };
+        rig.edit(|e| apply_event(e, &open, 0, &event)).unwrap();
+        assert_eq!(rig.project().notes(clip.source)[0].start, 3 * Q / 4);
     }
 
     #[gpui::test]

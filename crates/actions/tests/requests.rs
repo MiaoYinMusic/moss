@@ -431,6 +431,7 @@ fn examples() -> (Desk, Rig) {
 #[test]
 fn run_every_example_twice_and_restore_the_song() {
     let (mut d, mut rig) = examples();
+    let _input = rig.use_offline_input(4);
     let mut actions = all().iter().collect::<Vec<_>>();
     actions.sort_by_key(|action| action.name == "set_parameter");
     for action in actions {
@@ -559,6 +560,8 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "move_pitch_notes" => ("by", json!("-20 bars")),
             "add_track" => ("kind", json!("vocals")),
             "set_strip" => ("pan", json!(101)),
+            "set_output" => ("to", json!("Missing")),
+            "arm_tracks" | "set_track_inputs" => ("tracks", json!(["Room"])),
             "delete_track" | "duplicate_track" => ("track", json!("Stereo Out")),
             "flatten_track_stack" | "convert_folder_stack" => ("track", json!("Bass")),
             "create_track_stack" | "move_tracks" | "group_into_bus" | "duplicate_part" => {
@@ -2077,7 +2080,7 @@ fn quantize_matches_the_window_off_the_bar_line() {
 
 #[test]
 fn locked_microphones_follow_one_analysis() {
-    let mut rig = Rig::new("Anna");
+    let (mut rig, mut ben) = together();
     let c = import_clicks(&mut rig);
     let file = rig
         .project()
@@ -2088,7 +2091,7 @@ fn locked_microphones_follow_one_analysis() {
         .edit(|e| {
             e.group("Record", |e| {
                 let mut ids = vec![];
-                for name in ["Left", "Right"] {
+                for name in ["Left", "Right", "Third"] {
                     let t = e.add_track(moss_model::TrackKind::Audio, name, None)?;
                     ids.push(e.add_recording(
                         t,
@@ -2122,9 +2125,11 @@ fn locked_microphones_follow_one_analysis() {
     };
     let result=perform(&mut d,&mut rig,&request(json!([
         {"do":"add_group","name":"Pair","tracks":["Left","Right"],"settings":{"quantize_locked":true}},
-        {"do":"quantize","regions":part("Left"),"grid":"1/8","swing":63,"strength":80}
+        {"do":"add_group","name":"Second pair","tracks":["Right","Third"],"settings":{"quantize_locked":true}},
+        {"do":"quantize","regions":[part("Left"),part("Third")],"grid":"1/8","swing":63,"strength":80}
     ]))).unwrap();
-    assert_eq!(result["done"][1]["moved_with"], json!([part("Right")]));
+    agree(&mut rig, &mut ben);
+    assert_eq!(result["done"][2]["moved_with"], json!([part("Right")]));
     let points = |id| {
         rig.project()
             .flex(rig.project().clip(id).unwrap().source)
@@ -2133,6 +2138,7 @@ fn locked_microphones_follow_one_analysis() {
     };
     assert!(!points(ids[0]).is_empty());
     assert_eq!(points(ids[0]), points(ids[1]));
+    assert_eq!(points(ids[0]), points(ids[2]));
 }
 
 #[test]
@@ -2282,4 +2288,556 @@ fn every_builtin_instrument_and_midi_knob_is_addressable_by_its_display_name() {
             );
         }
     }
+}
+
+#[test]
+fn one_take_in_two_regions_moves_once() {
+    let (mut rig, mut ben) = together();
+    let clicks = import_clicks(&mut rig);
+    let file = rig
+        .project()
+        .recording(rig.project().clip(clicks).unwrap().source)
+        .unwrap()
+        .file;
+    let late = BEAT * 8 / 100;
+    let a = rig
+        .edit(|e| {
+            let track = e.add_track(moss_model::TrackKind::Audio, "Takes", None)?;
+            let pass = |frame| moss_model::NewTake {
+                start: 16 * BEAT,
+                end: 20 * BEAT,
+                frame,
+            };
+            let a = e.record_takes(
+                track,
+                &moss_model::NewTakes {
+                    file,
+                    frames: 192_000,
+                    bpm: Default::default(),
+                    takes: vec![pass(0.), pass(96_000.)],
+                },
+                "Voice",
+            )?[0];
+            let to = |start| moss_model::ClipTarget {
+                clip: a,
+                track,
+                start,
+            };
+            e.move_clips(&[to(16 * BEAT + late)])?;
+            e.copy_clips(&[to(32 * BEAT + late)], false)?;
+            Ok(a)
+        })
+        .unwrap();
+    let mut desk = Desk::new("Band");
+    let answer = perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([
+            {"do":"quantize","regions":{"track":"Takes"},"grid":"1/8","strength":50}
+        ])),
+    )
+    .unwrap();
+    agree(&mut rig, &mut ben);
+    let project = ben.project();
+    let clip = project.clip(a).unwrap();
+    let onsets = project.onsets(clip, &[]);
+    assert_eq!(answer["done"][0]["hits_moved"], 7);
+    for hit in onsets.iter().skip(1).take(7) {
+        let half = BEAT as f64 / 2.;
+        let off = hit.at - (hit.at / half).round() * half;
+        assert!(
+            (19.0..=21.0).contains(&(off / BEAT as f64 * 500.)),
+            "{hit:?}"
+        );
+    }
+}
+
+#[test]
+fn slicing_refuses_to_mute_a_region_ben_just_edited() {
+    use moss_model::{FlexMode, FlexPoint, PitchNote};
+    for pitch in [false, true] {
+        let (mut anna, mut ben) = together();
+        let id = import_clicks(&mut anna);
+        let track = anna.project().clip(id).unwrap().track;
+        anna.edit(|e| {
+            e.set_track_flex(
+                track,
+                Some(if pitch {
+                    FlexMode::Pitch
+                } else {
+                    FlexMode::Slicing
+                }),
+            )?;
+            if !pitch {
+                e.flex(
+                    id,
+                    &[FlexPoint {
+                        frame: 24_000,
+                        heard_at: 24_000,
+                    }],
+                    "Marker",
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        agree(&mut anna, &mut ben);
+        let mut desk = Desk::new("Band");
+        desk.look(&anna, &Pointing::default());
+        let result = perform(
+            &mut desk,
+            &mut anna,
+            &request(json!([
+                {"do":"slice_region","region":"r1","at":"flex"}
+            ])),
+        )
+        .unwrap();
+        ben.edit(|e| {
+            if pitch {
+                e.shift_pitch(id, &[PitchNote::new(12_000, 60_000, 6_000)], 300)
+            } else {
+                e.flex(
+                    id,
+                    &[FlexPoint {
+                        frame: 24_000,
+                        heard_at: 36_000,
+                    }],
+                    "Move Marker",
+                )
+            }
+        })
+        .unwrap();
+        ben.until("Ben's edit reached the server", |s| s.sharing().unsent == 0);
+        agree(&mut anna, &mut ben);
+        let job = finish(&mut desk, &mut anna, result["job"].as_u64().unwrap());
+        assert!(
+            job["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("Convert the region again")),
+            "{job}"
+        );
+        assert!(!anna.project().clip(id).unwrap().muted);
+        assert_eq!(anna.project().tracks_in_order().len(), 1);
+    }
+}
+
+#[test]
+fn linked_sends_go_along() {
+    let (mut rig, mut ben) = together();
+    let mut desk = Desk::new("Band");
+    let setup = request(json!([
+        {"do":"add_track","kind":"audio","name":"Kick"},
+        {"do":"add_track","kind":"audio","name":"Snare"},
+        {"do":"add_track","kind":"bus","name":"Room"},
+        {"do":"add_track","kind":"bus","name":"Hall"},
+        {"do":"add_send","track":"Kick","to":"Room","level_db":-12},
+        {"do":"add_send","track":"Snare","to":"Room","level_db":-9},
+        {"do":"add_group","name":"Kit","tracks":["Kick","Snare"],"settings":{"send_1":true,"send_2":true}}
+    ]));
+    let done = perform(&mut desk, &mut rig, &setup).unwrap();
+    let kick = done["done"][4]["send"].clone();
+    let partner = &done["done"][1]["track"];
+    rig.set_groups_active(false);
+    let answer = perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([
+            {"do":"set_send","send":kick,"level_db":-6,"tap":"pre_fader","to":"Hall","bypass":true},
+            {"do":"add_send","track":"Kick","to":"Room","level_db":-11},
+            {"do":"set_send","send":kick,"alone":true,"level_db":-4}
+        ])),
+    )
+    .unwrap();
+    agree(&mut rig, &mut ben);
+    let tracks = ben.project().tracks_in_order();
+    let (a, b) = (tracks[0].id, tracks[1].id);
+    let sends = ben.project().sends(b);
+    assert_eq!(sends[0].level_db, -3.);
+    assert_eq!(sends[0].tap, moss_model::Tap::PreFader);
+    assert!(sends[0].bypassed);
+    assert_eq!(ben.project().track(sends[0].to).unwrap().name, "Hall");
+    assert_eq!(sends[1].level_db, -11.);
+    assert_eq!(ben.project().sends(a)[0].level_db, -4.);
+    for i in [0, 1] {
+        assert_eq!(answer["done"][i]["moved_with"], json!([partner]));
+    }
+    assert_eq!(answer["done"][2]["moved_with"], json!([]));
+    let remove = perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([
+            {"do":"remove_send","send":kick}
+        ])),
+    )
+    .unwrap();
+    agree(&mut rig, &mut ben);
+    assert_eq!(remove["done"][0]["moved_with"], json!([partner]));
+    assert_eq!(ben.project().sends(b).len(), 1);
+    desk.undo(&mut rig, remove["step"].as_u64().unwrap())
+        .unwrap();
+    desk.undo(&mut rig, answer["step"].as_u64().unwrap())
+        .unwrap();
+    let single = perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([
+            {"do":"add_send","track":"Kick","to":"Room","take_along":false,"as":"dry"},
+            {"do":"remove_send","send":kick,"take_along":false}
+        ])),
+    )
+    .unwrap();
+    for i in [0, 1] {
+        assert_eq!(single["done"][i]["moved_with"], json!([]));
+    }
+    agree(&mut rig, &mut ben);
+    assert_eq!(ben.project().sends(b).len(), 1);
+    assert_eq!(ben.project().sends(b)[0].level_db, -9.);
+    desk.undo(&mut rig, single["step"].as_u64().unwrap())
+        .unwrap();
+    rig.set_groups_active(true);
+    let id = rig.project().sends(a)[0].id;
+    rig.move_faders(moss_model::Automated::Level(id), -6., true, true)
+        .unwrap();
+    assert_eq!(rig.project().sends(b)[0].level_db, -3.);
+}
+
+fn organ() -> (Desk, Rig, Rig, moss_model::SlotId) {
+    let (mut anna, mut ben) = together();
+    let (_, slot) = anna.add_instrument("Organ");
+    anna.until("the organ runs", |s| s.plugin_parameters(slot).is_some());
+    agree(&mut anna, &mut ben);
+    let mut desk = Desk::new("Band");
+    desk.look(&anna, &Pointing::default());
+    (desk, anna, ben, slot)
+}
+
+fn set_knob(desk: &mut Desk, rig: &mut Rig, value: f64) -> u64 {
+    let mut req = request(json!([{"do":"set_parameter","slot":"s1","parameter":7,"value":value}]));
+    req.label = format!("Resonance {value}");
+    perform(desk, rig, &req).unwrap()["pending_step"]
+        .as_u64()
+        .unwrap()
+}
+
+fn steps(s: &moss_session::Session) -> Vec<u64> {
+    s.history()
+        .into_iter()
+        .filter_map(|h| h.author.agent.map(|a| a.task))
+        .collect()
+}
+
+#[test]
+fn a_manual_turn_is_saved_before_the_agent_even_with_a_late_reply_or_close() {
+    for (delayed, slow) in [(false, false), (true, false), (true, true)] {
+        let (mut desk, mut anna, mut ben, slot) = organ();
+        let plugin = anna.plugin();
+        anna.open_plugin_window(slot).unwrap();
+        anna.until("plug-in window", |_| plugin.is_open());
+        let before = anna.history().len();
+        plugin.delay_set.set(delayed);
+        plugin.slow.set(slow);
+        if !delayed {
+            plugin.turn_other(100);
+        }
+        let step = set_knob(&mut desk, &mut anna, 0.8);
+        if delayed {
+            if !slow {
+                anna.tick();
+            }
+            plugin.turn_other(100);
+            plugin.close_window();
+            plugin.delay_set.set(false);
+        }
+        anna.until("the agent's own step", |s| steps(s) == [step]);
+        agree(&mut anna, &mut ben);
+        assert_eq!(steps(&ben), [step]);
+        let edits = anna.history();
+        assert_eq!(edits.len(), before + 2);
+        assert!(edits[before].author.agent.is_none());
+        assert_eq!(edits[before + 1].label, "Resonance 0.8");
+        assert_eq!((plugin.other(), plugin.knob()), (100, 204));
+        desk.undo(&mut anna, step).unwrap();
+        anna.until("Anna's settings restored", |_| plugin.knob() == 0);
+        assert_eq!(plugin.other(), 100);
+        agree(&mut anna, &mut ben);
+        assert!(ben.project().slot(slot).unwrap().state.is_some());
+    }
+}
+
+#[test]
+fn each_pending_step_appears_and_undo_restores_exactly_one_value() {
+    let (mut desk, mut anna, mut ben, _) = organ();
+    let plugin = anna.plugin();
+    plugin.slow.set(true);
+    let pending = [0.2, 0.4, 0.6].map(|v| {
+        let step = set_knob(&mut desk, &mut anna, v);
+        anna.tick();
+        anna.tick();
+        step
+    });
+    anna.until("three confirmations", |s| steps(s).len() >= 3);
+    agree(&mut anna, &mut ben);
+    assert_eq!(steps(&ben), pending);
+    let history = read(&mut desk, &anna, json!({"kind":"history"}));
+    for (i, step) in pending.iter().rev().enumerate() {
+        assert_eq!(
+            history["parameter_steps"][i],
+            json!({"pending_step":step,"finished":true,"step":step})
+        );
+    }
+    for (step, knob) in [(pending[2], 102), (pending[1], 51)] {
+        desk.undo(&mut anna, step).unwrap();
+        anna.until("one step back", |_| plugin.knob() == knob);
+    }
+    agree(&mut anna, &mut ben);
+}
+
+#[test]
+fn a_late_refusal_answers_the_pending_step() {
+    let (mut desk, mut anna, mut ben, _) = organ();
+    let plugin = anna.plugin();
+    plugin.delay_set.set(true);
+    let step = set_knob(&mut desk, &mut anna, 0.8);
+    let status = |desk: &mut Desk, rig: &Rig| {
+        read(desk, rig, json!({"kind":"history"}))["parameter_steps"][0].clone()
+    };
+    assert_eq!(
+        status(&mut desk, &anna),
+        json!({"pending_step":step,"finished":false})
+    );
+    plugin.refuse.set(true);
+    plugin.delay_set.set(false);
+    anna.tick();
+    let answer = status(&mut desk, &anna);
+    assert_eq!(answer["pending_step"], step);
+    assert_eq!(answer["finished"], true);
+    assert!(answer["step"].is_null() && answer["reason"].is_string());
+    agree(&mut anna, &mut ben);
+    assert!(steps(&ben).is_empty());
+    assert_eq!(plugin.knob(), 0);
+}
+
+#[test]
+fn an_inseparable_snapshot_never_gives_the_agent_undo_of_a_manual_turn() {
+    let (mut desk, mut anna, mut ben, slot) = organ();
+    let plugin = anna.plugin();
+    let before = anna.history().len();
+    plugin.late_snapshot.set(true);
+    let step = set_knob(&mut desk, &mut anna, 0.8);
+    plugin.turn_other(100);
+    anna.until("the combined state is safe", |s| s.history().len() > before);
+    agree(&mut anna, &mut ben);
+    let answer = read(&mut desk, &anna, json!({"kind":"history"}));
+    let status = &answer["parameter_steps"][0];
+    assert_eq!(status["pending_step"], step);
+    assert_eq!(status["finished"], true);
+    assert!(status["step"].is_null());
+    assert!(desk.undo(&mut anna, step).is_err());
+    assert_eq!((plugin.other(), plugin.knob()), (100, 204));
+    assert!(ben.project().slot(slot).unwrap().state.is_some());
+    assert!(steps(&ben).is_empty());
+}
+
+#[test]
+fn a_turn_after_the_agent_cannot_be_undone_by_the_agent() {
+    let (mut desk, mut anna, mut ben, slot) = organ();
+    let plugin = anna.plugin();
+    let step = set_knob(&mut desk, &mut anna, 0.8);
+    plugin.turn_other(100);
+    anna.until("confirmed", |s| steps(s) == [step]);
+    assert!(desk.undo(&mut anna, step).is_err());
+    anna.until("both turns saved", |s| {
+        s.history().last().is_some_and(|h| h.author.agent.is_none())
+    });
+    agree(&mut anna, &mut ben);
+    assert!(desk.undo(&mut anna, step).is_err());
+    anna.undo(moss_model::UndoScope::Everything).unwrap();
+    anna.until("the agent's value remains", |_| plugin.other() == 0);
+    assert_eq!(plugin.knob(), 204);
+    agree(&mut anna, &mut ben);
+    assert!(ben.project().slot(slot).unwrap().state.is_some());
+}
+
+#[test]
+fn track_lists_work_in_one_shared_step_and_named_failures_roll_it_back() {
+    let (mut anna, mut ben) = together();
+    let mut desk = Desk::new("Band");
+    let setup=perform(&mut desk,&mut anna,&request(json!([
+        {"do":"add_track","kind":"audio","name":"L","as":"left"},
+        {"do":"add_track","kind":"audio","name":"R","as":"right"},
+        {"do":"add_track","kind":"bus","name":"Room"},
+        {"do":"set_output","tracks":["left","right"],"to":"Room"},
+        {"do":"add_send","tracks":["left","right"],"to":"Room","level_db":-12},
+        {"do":"add_effect","tracks":["left","right"],"effect":"Gain","knobs":{"Gain":"-3 dB"}},
+        {"do":"set_strip","tracks":["left","right"],"name":"Choir","flex":"slicing","colour":"#225588"}
+    ]))).unwrap();
+    agree(&mut anna, &mut ben);
+    let tracks = json!([setup["done"][0]["track"], setup["done"][1]["track"]]);
+    assert_eq!(setup["done"][4]["sends"].as_array().unwrap().len(), 2);
+    assert_eq!(setup["done"][5]["slots"].as_array().unwrap().len(), 2);
+    let bus = ben
+        .project()
+        .strips_in_order()
+        .into_iter()
+        .find(|t| t.name == "Room")
+        .unwrap()
+        .id;
+    for t in ben.project().tracks_in_order() {
+        assert_eq!(t.name, "Choir");
+        assert_eq!(t.output, Some(bus));
+        assert_eq!(t.colour, Some(0x225588));
+        assert_eq!(t.flex, Some(moss_model::FlexMode::Slicing));
+        assert_eq!(ben.project().sends(t.id)[0].level_db, -12.);
+        assert_eq!(ben.project().slots(t.id).len(), 1);
+    }
+    let before = anna.project().clone();
+    for bad in [
+        json!({"do":"set_strip","tracks":[tracks[0],"Room"],"name":"bad","flex":"pitch"}),
+        json!({"do":"add_send","tracks":[tracks[0],"Room"],"to":"Room"}),
+        json!({"do":"add_effect","tracks":tracks,"effect":"Chord"}),
+        json!({"do":"set_output","tracks":[tracks[0],"Room"],"to":"Room"}),
+        json!({"do":"delete_track","track":tracks[0],"tracks":tracks}),
+        json!({"do":"duplicate_track","tracks":[tracks[0],tracks[0]]}),
+    ] {
+        assert!(
+            perform(&mut desk, &mut anna, &request(json!([bad]))).is_err(),
+            "{bad}"
+        );
+        assert_eq!(&before, anna.project());
+    }
+    let copies = perform(
+        &mut desk,
+        &mut anna,
+        &request(json!([
+            {"do":"duplicate_track","tracks":tracks,"name":"Double"}
+        ])),
+    )
+    .unwrap();
+    agree(&mut anna, &mut ben);
+    let names = ben
+        .project()
+        .tracks_in_order()
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Choir", "Choir", "Double", "Double"]);
+    let deleted = perform(
+        &mut desk,
+        &mut anna,
+        &request(json!([
+            {"do":"delete_track","tracks":copies["done"][0]["tracks"]}
+        ])),
+    )
+    .unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.project().tracks_in_order().len(), 2);
+    for result in [&deleted, &copies, &setup] {
+        desk.undo(&mut anna, result["step"].as_u64().unwrap())
+            .unwrap();
+    }
+    agree(&mut anna, &mut ben);
+    assert!(ben.project().tracks_in_order().is_empty());
+}
+
+#[test]
+fn consecutive_inputs_and_record_enable_stay_on_this_mac() {
+    let (mut anna, mut ben) = together();
+    let mut desk = Desk::new("Band");
+    let _input = anna.use_offline_input(4);
+    perform(
+        &mut desk,
+        &mut anna,
+        &request(json!([
+            {"do":"add_track","kind":"audio","name":"L"},
+            {"do":"add_track","kind":"audio","name":"R"},
+            {"do":"add_group","tracks":["L","R"],"name":"Pair","settings":{"record_enable":true}}
+        ])),
+    )
+    .unwrap();
+    agree(&mut anna, &mut ben);
+    let ids = anna
+        .project()
+        .tracks_in_order()
+        .iter()
+        .map(|t| t.id)
+        .collect::<Vec<_>>();
+    let before = anna.history().len();
+    let original = ben.track_input(ids[1]);
+    anna.set_groups_active(false);
+    let inputs = perform(
+        &mut desk,
+        &mut anna,
+        &request(json!([
+            {"do":"set_track_inputs","tracks":["R","L"],"first":1,"stereo":true}
+        ])),
+    )
+    .unwrap();
+    assert_eq!(inputs["done"][0]["tracks"][0]["first"], 3);
+    let arm = perform(
+        &mut desk,
+        &mut anna,
+        &request(json!([
+            {"do":"arm_tracks","tracks":["L"],"on":true}
+        ])),
+    )
+    .unwrap();
+    assert_eq!(arm["done"][0]["moved_with"].as_array().unwrap().len(), 1);
+    assert!(!anna.groups_active());
+    assert!(arm.get("step").is_none() && inputs.get("pending_step").is_none());
+    assert!(
+        perform(
+            &mut desk,
+            &mut anna,
+            &request(json!([
+                {"do":"set_track_inputs","tracks":["L","R"],"first":2,"stereo":true}
+            ]))
+        )
+        .is_err()
+    );
+    assert_eq!(anna.track_input(ids[0]).first, 0);
+    assert_eq!(anna.track_input(ids[1]).first, 2);
+    agree(&mut anna, &mut ben);
+    assert_eq!(anna.history().len(), before);
+    assert_eq!(ben.track_input(ids[1]), original);
+    for id in ids {
+        assert!(anna.track_state(id).armed);
+        assert!(!ben.track_state(id).armed);
+    }
+}
+
+#[test]
+fn quantize_uses_the_alias_named_by_the_agent() {
+    let (mut anna, mut ben) = together();
+    let mut desk = Desk::new("Band");
+    perform(&mut desk,&mut anna,&request(json!([
+        {"do":"add_track","kind":"instrument","name":"Keys"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1.2","1/8","C3",80]]}
+    ]))).unwrap();
+    let clip = anna.project().clips().next().unwrap().clone();
+    anna.edit(|e| {
+        e.copy_clips(
+            &[moss_model::ClipTarget {
+                clip: clip.id,
+                track: clip.track,
+                start: 8 * BEAT + BEAT / 4,
+            }],
+            true,
+        )
+    })
+    .unwrap();
+    desk.look(&anna, &Pointing::default());
+    let edit = perform(
+        &mut desk,
+        &mut anna,
+        &request(json!([
+            {"do":"quantize","regions":["r2"],"grid":"1/4"}
+        ])),
+    )
+    .unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.project().notes(clip.source)[0].start, 3 * BEAT / 4);
+    desk.undo(&mut anna, edit["step"].as_u64().unwrap())
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.project().notes(clip.source)[0].start, BEAT);
 }
