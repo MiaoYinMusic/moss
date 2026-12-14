@@ -608,3 +608,157 @@ fn automated_pan_and_send_gain_override_the_fixed_values_while_stopped() {
         assert_eq!(pair[1], 0.0);
     }
 }
+
+#[test]
+fn a_bus_sums_in_the_same_order_after_different_edit_histories() {
+    let source = |key, value| {
+        let mut track = audio(key, vec![clip(0, BEAT, &vec![value; 4].into())]);
+        track.output = Some(4);
+        track
+    };
+    let mut tracks = vec![
+        source(1, 524288.),
+        source(2, -524288.),
+        source(3, 0.01),
+        bus(4, None, 1.),
+    ];
+    let song = plan(125., tracks.clone());
+    let expected = crate::render_offline(&song, vec![], 0..10, RATE, |_| true);
+    tracks.swap(1, 2);
+    let mut rig = Rig::new(plan(125., tracks));
+    rig.set_plan(song);
+    rig.send(Message::Play);
+    assert_eq!(rig.run(1, 1), expected.samples[..2]);
+}
+
+#[test]
+fn a_short_pan_move_between_two_blocks_sounds_at_every_buffer_size() {
+    let mut track = audio(1, vec![]);
+    track.automation.pan = Curve::new(Motion::Straight, [(14, 0.), (16, 1.), (18, 0.)]);
+    let mut rig = Rig::new(plan(125., vec![track]));
+    rig.send(Message::Play);
+    rig.insert(
+        1,
+        effect(|l, r| {
+            l.fill(0.25);
+            r.fill(0.25);
+        }),
+    );
+    for size in 1..=MAX_BLOCK {
+        rig.send(Message::Seek(0));
+        let out = rig.run_left(512, size);
+        assert_eq!(out[24], 0., "block {size}");
+        assert_eq!(out[27], 0.25, "block {size}");
+    }
+}
+
+#[test]
+fn parameter_points_inside_a_step_reach_a_delayed_bus() {
+    let mut b = bus(2, None, 1.);
+    let curve = Curve::new(Motion::Straight, [(14, 0.), (16, 1.), (18, 0.)]).unwrap();
+    b.automation.parameters = [knob(1, 33, &curve)].into();
+    let mut rig = Rig::new(plan(125., vec![bus(1, Some(2), 1.), b]));
+    rig.insert(1, Some(Box::new(Late::new(37))));
+    rig.send(Message::Insert(2, 1, Some(rig.recorder())));
+    rig.send(Message::Play);
+    rig.run(512, 512);
+    let events = rig.take_events();
+    assert!(events.contains(&(61, 0, parameter(1.))), "{events:?}");
+    assert!(events.contains(&(64, 0, parameter(0.))), "{events:?}");
+}
+
+#[test]
+fn knob_moves_across_a_cycle_do_not_depend_on_the_callback_size() {
+    let curve = Curve::new(Motion::Straight, [(0, 0.), (BEAT, 1.)]).unwrap();
+    let mut a = bus(1, None, 1.);
+    a.automation.parameters = [knob(1, 33, &curve)].into();
+    let render = |size| {
+        let mut rig = Rig::new(plan(125., vec![a.clone()]));
+        rig.insert(1, Some(rig.recorder()));
+        rig.send(Message::Seek(10 * T));
+        rig.send(Message::Loop(Some((5 * T, 25 * T))));
+        rig.send(Message::Play);
+        rig.run(1000, size);
+        rig.take_events()
+    };
+    assert_eq!(render(512), render(113));
+}
+
+#[test]
+fn a_fractional_loop_never_reads_the_knob_before_its_start() {
+    // 101 ticks take 151.5 samples. The first sample after the turn
+    // belongs to the loop even when its clock is half a sample early.
+    let curve = Curve::new(Motion::Step, [(0, 0.), (16, 1.)]).unwrap();
+    let mut a = bus(1, None, 1.);
+    a.automation.parameters = [knob(1, 33, &curve)].into();
+    let mut rig = Rig::new(plan(125., vec![a]));
+    rig.insert(1, Some(rig.recorder()));
+    rig.send(Message::Seek(16));
+    rig.send(Message::Loop(Some((16, 117))));
+    rig.send(Message::Play);
+    rig.run(720, 113);
+    assert_eq!(rig.take_events(), [(0, 0, parameter(1.))]);
+}
+
+#[test]
+fn a_stopped_seek_lands_on_the_mute_step() {
+    // This tick rounds down when converted to quarter notes and back.
+    let mut a = audio(1, vec![]);
+    a.automation.mute = Curve::new(Motion::Step, [(0, 0.), (123, 1.)]);
+    let mut rig = Rig::new(plan(125., vec![a]));
+    rig.insert(
+        1,
+        effect(|l, r| {
+            l.fill(0.25);
+            r.fill(0.25);
+        }),
+    );
+    rig.send(Message::Seek(123));
+    assert_eq!(rig.run(1, 1), [0., 0.]);
+}
+
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn offline_playback_flushes_tiny_samples_like_a_bounce() {
+    let song = plan(125., vec![bus(1, Some(2), 0.5), bus(2, None, 1.)]);
+    let bad = || {
+        effect(|l, _| {
+            l[0] = f32::NAN;
+            l[1] = f32::from_bits(20);
+            l[2] = f32::MIN_POSITIVE;
+            l[3] = 0.5;
+        })
+        .unwrap()
+    };
+    let bounce = crate::render_offline(
+        &song,
+        vec![(1, 1, bad()), (2, 1, Box::new(Late::new(20)))],
+        0..BEAT,
+        RATE,
+        |_| true,
+    );
+    let mut engine = crate::Engine::offline(song, RATE);
+    engine.set_processor(1, 1, Some(bad()));
+    engine.set_processor(2, 1, Some(Box::new(Late::new(20))));
+    engine.play();
+    let live = engine.advance(Duration::from_millis(5));
+    assert_eq!(bounce.samples[..8], [0., 0., 0., 0., 0., 0., 0.25, 0.]);
+    assert_eq!(live[40..48], bounce.samples[..8]);
+}
+
+#[test]
+fn moving_the_fader_does_not_slow_an_automated_pre_fader_send() {
+    let mut a = steady();
+    a.output_is_off = true;
+    let mut s = send(2, 1., Tap::PreFader);
+    s.curve = Curve::new(Motion::Fader, [(0, 0.), (20 * T, -60.)]);
+    a.sends = [s].into();
+    let mut song = plan(125., vec![a, bus(2, None, 1.)]);
+    let mut rig = Rig::new(song.clone());
+    rig.send(Message::Play);
+    rig.run(64, 64);
+    song.tracks[0].gain = 0.;
+    rig.set_plan(song);
+    let out = rig.run_left(512, 128);
+    assert!((out[416] - 0.00025).abs() < 1e-7, "{}", out[416]);
+}

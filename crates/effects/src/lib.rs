@@ -178,6 +178,9 @@ trait Dsp: Send {
     fn at_rest(&self) -> bool {
         true
     }
+    fn has_pending_echo(&self) -> bool {
+        false
+    }
     fn latency(&self) -> u32 {
         0
     }
@@ -282,6 +285,9 @@ impl<D: Dsp> Processor<D> {
 }
 
 impl<D: Dsp> AudioProcessor for Processor<D> {
+    fn has_pending_echo(&self) -> bool {
+        self.dsp.has_pending_echo()
+    }
     fn latency(&self) -> u32 {
         self.dsp.latency()
     }

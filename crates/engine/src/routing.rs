@@ -1,9 +1,9 @@
 //! Each copy of a track has a separate fader but reads the same audio history.
-use moss_model::gain_of;
+use moss_model::{Curve, gain_of};
 
-use crate::automation::Timeline;
+use crate::automation::{STEP, Timeline};
 use crate::mixer::{Fader, pan_gains};
-use crate::plan::{Compiled, MAX_SENDS, PlanSend, PlanTrack, Tap, TrackKey};
+use crate::plan::{Compiled, MAX_SENDS, PlanSend, PlanTrack, Tap, TrackKey, same_curve};
 
 pub(crate) struct Routes {
     pub edges: Vec<Route>,
@@ -203,20 +203,24 @@ impl Level {
             return;
         }
         let a = &track.automation;
-        let automated = a.volume.is_some()
-            || a.pan.is_some()
-            || a.mute.is_some()
-            || send.is_some_and(|s| s.curve.is_some());
+        let curves = gain_curves(track, send);
+        let automated = a.mute.is_some() || curves.iter().any(Option::is_some);
         if automated {
-            let before = &old.automation;
+            // Moving a fader must not restart the glide of a pre-fader send.
+            let tap = send.map_or(Tap::PostPan, |s| s.tap);
+            let settings =
+                |s: &PlanSend| (s.to, s.curve.is_none().then_some(s.gain), s.tap, s.is_off);
             self.edited |= !jump
                 && (changed
                     || !self.automated
-                    || (track.gain, track.pan, track.muted) != (old.gain, old.pan, old.muted)
-                    || send != previous
-                    || a.pan != before.pan
-                    || a.volume != before.volume
-                    || a.mute != before.mute);
+                    || (tap != Tap::PreFader && a.volume.is_none() && track.gain != old.gain)
+                    || (tap == Tap::PostPan && a.pan.is_none() && track.pan != old.pan)
+                    || send.map(settings) != previous.map(settings)
+                    || !same_curve(a.mute.as_ref(), old.automation.mute.as_ref())
+                    || curves
+                        .into_iter()
+                        .zip(gain_curves(old, previous))
+                        .any(|(a, b)| !same_curve(a, b)));
         } else {
             let target = gains(track, send, 0.0);
             if jump {
@@ -247,32 +251,57 @@ impl Level {
         while start < left.len() {
             let pos = timeline.at(delay, start);
             let count = pos.step.min(left.len() - start);
-            // Use the original endpoints even when a delay splits a
-            // step across two callbacks.
-            let a = gains(track, send, timeline.at(delay + pos.offset, start).tick);
-            let b = gains(track, send, timeline.at(delay, start + pos.step - 1).tick);
-            let step = [0, 1].map(|c| (b[c] - a[c]) / (pos.offset + pos.step - 1).max(1) as f32);
+            let [from, to] = pos.span;
+            let a = gains(track, send, from);
+            let b = gains(track, send, to);
+            let step = [0, 1].map(|c| (b[c] - a[c]) / (STEP - 1) as f32);
+            // Interpolate slow moves on the same grid for every buffer size.
+            // A one-tick move can begin and end between these two samples.
+            let exact = step.iter().any(|v| v.abs() > 0.001)
+                || gain_curves(track, send).into_iter().flatten().any(|curve| {
+                    let points = curve.points();
+                    let i = points.partition_point(|&(t, _)| t as f64 <= from);
+                    points.get(i).is_some_and(|&(t, _)| t as f64 <= to)
+                });
             for i in 0..count {
                 let frame = start + i;
+                let tick = timeline.at(delay, frame).tick;
                 let muted = track
                     .automation
                     .mute
                     .as_ref()
-                    .is_some_and(|curve| curve.at(timeline.at(delay, frame).tick) >= 0.5);
+                    .is_some_and(|c| c.at(tick) >= 0.5);
                 let target = if muted { 0.0 } else { 1.0 };
                 if self.first || self.edited {
                     self.open = target;
                 }
                 self.first = false;
                 self.open += (target - self.open).clamp(-self.mute_step, self.mute_step);
-                let gains = [0, 1].map(|c| (a[c] + step[c] * (pos.offset + i) as f32) * self.open);
-                let [l, r] = self.fader.automate(gains, std::mem::take(&mut self.edited));
+                let levels = if exact {
+                    gains(track, send, tick)
+                } else {
+                    [0, 1].map(|c| a[c] + step[c] * (pos.offset + i) as f32)
+                };
+                let [l, r] = self.fader.automate(
+                    levels.map(|v| v * self.open),
+                    std::mem::take(&mut self.edited),
+                );
                 left[frame] *= l;
                 right[frame] *= r;
             }
             start += count;
         }
     }
+}
+
+fn gain_curves<'a>(track: &'a PlanTrack, send: Option<&'a PlanSend>) -> [Option<&'a Curve>; 3] {
+    let a = &track.automation;
+    let tap = send.map_or(Tap::PostPan, |s| s.tap);
+    [
+        a.volume.as_ref().filter(|_| tap != Tap::PreFader),
+        a.pan.as_ref().filter(|_| tap == Tap::PostPan),
+        send.and_then(|s| s.curve.as_ref()),
+    ]
 }
 
 fn gains(track: &PlanTrack, send: Option<&PlanSend>, tick: f64) -> [f32; 2] {

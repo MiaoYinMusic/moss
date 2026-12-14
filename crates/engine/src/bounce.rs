@@ -178,18 +178,27 @@ impl Job {
         let fade = frames_of(FADE_SECONDS);
         // The frame after the last loud one.
         let mut audible = end;
+        let mut quiet_from = end;
         while self.samples.len() / 2 < longest {
             let frames = (longest - self.samples.len() / 2).min(MAX_BLOCK);
             if let Some(loud) = self.render(frames) {
                 audible = audible.max(loud + 1);
             }
-            if self.samples.len() / 2 >= audible + patience {
+            // An echo may still have to pass through downstream processors.
+            if self.renderer.has_pending_echo() {
+                quiet_from = self.samples.len() / 2;
+            }
+            if self.samples.len() / 2 >= audible.max(quiet_from) + patience {
                 self.samples.truncate(2 * audible);
                 return true;
             }
             if !progress(1.0) {
                 return false;
             }
+        }
+        if audible <= longest - fade {
+            self.samples.truncate(2 * audible);
+            return true;
         }
         let start = self.samples.len() - 2 * fade;
         for (i, frame) in self.samples[start..]

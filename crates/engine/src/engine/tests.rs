@@ -312,3 +312,40 @@ fn the_real_output_plays_at_the_right_speed_and_can_be_changed() {
     }
     assert_eq!(crate::allocation_violations(), 0);
 }
+
+#[test]
+fn rebuilt_mixer_curves_reach_the_audio_thread_with_the_same_points() {
+    use moss_model::{Curve, Motion};
+    let build = || {
+        let mut plan = song(&[1, 2]);
+        let curve = Curve::new(Motion::Fader, [(0, -6.), (BEAT, 0.)]);
+        plan.tracks[0].automation.volume = curve.clone();
+        plan.tracks[0].sends = [crate::PlanSend {
+            to: 2,
+            tap: crate::Tap::PostPan,
+            gain: 1.,
+            curve,
+            is_off: false,
+        }]
+        .into();
+        plan
+    };
+    let plan = build();
+    let first = plan.tracks[0].automation.volume.clone().unwrap();
+    let mut engine = Engine::offline(plan, RATE);
+    engine.set_plan(build());
+    engine.advance(millis(10));
+    drop(engine.poll());
+    engine.set_plan(song(&[1, 2]));
+    engine.advance(millis(10));
+    let Ok(Garbage::Plan(old)) = engine.garbage.pop() else {
+        panic!("missing old plan")
+    };
+    let t = &old.plan.tracks[0];
+    for curve in [&t.automation.volume, &t.sends[0].curve] {
+        assert!(std::ptr::eq(
+            curve.as_ref().unwrap().points(),
+            first.points()
+        ));
+    }
+}
