@@ -218,7 +218,6 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let timeline = self.timeline.read(cx);
         let (grid, catch, used) = (timeline.grid, timeline.catch, timeline.tool);
-        let automation = timeline.automation.is_shown;
         let levels = timeline.viewport.zoom_levels();
         let mut slider = |id, value, change: fn(ZoomLevels, f32) -> ZoomLevels| {
             let timeline = self.timeline.clone();
@@ -270,12 +269,12 @@ impl Shell {
         let zoom = |shape, slider: Div| {
             let sign = icon(shape, 14.0, theme::text_dim());
             div()
-                .min_w(px(17.0 + 34.0))
+                .min_w(px(17.0 + 24.0))
                 .flex()
                 .items_center()
                 .gap(px(3.0))
                 .child(sign)
-                .child(slider.flex_shrink(1.0).min_w(px(34.0)))
+                .child(slider.flex_shrink(1.0).min_w(px(24.0)))
         };
         ui::toolbar()
             .child(self.popup_bar(
@@ -294,16 +293,6 @@ impl Shell {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.timeline
                                 .update(cx, |timeline, cx| timeline.toggle_catch(cx));
-                        })),
-                ),
-            )
-            .child(
-                ui::group().child(
-                    ui::icon_button("automation", "Automation", Icon::Automation, automation)
-                        .tooltip(ui::tip(hint::<ToggleAutomation>()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.timeline
-                                .update(cx, |timeline, cx| timeline.toggle_automation(cx));
                         })),
                 ),
             )

@@ -323,11 +323,13 @@ impl Timeline {
     }
 
     pub fn press_tools(&mut self, p: Pt, cx: &mut Context<Self>) {
-        let [new, duplicate] = tool_buttons(self);
+        let [new, duplicate, automation] = tool_buttons(self);
         if new.contains(&p) {
             self.new_tracks(cx);
         } else if duplicate.contains(&p) {
             self.duplicate_track(cx);
+        } else if automation.contains(&p) {
+            self.toggle_automation(cx);
         }
     }
 
@@ -445,20 +447,27 @@ fn volume(p: Pt, area: Rect) -> f64 {
     fader_decibels(x)
 }
 
-/// Above the headers: one for new tracks, and one that duplicates a track.
-fn tool_buttons(t: &Timeline) -> [Rect; 2] {
+/// Above the headers: one for new tracks, one that duplicates a track, and one that
+/// shows automation.
+fn tool_buttons(t: &Timeline) -> [Rect; 3] {
     let origin = point(t.areas.headers.left(), t.areas.cycle.top());
     let height = f32::from(t.areas.seek.bottom() - origin.y);
-    [8., 40.].map(|x| rect(origin, x, (height - 22.) / 2., 28., 22.))
+    [8., 40., 72.].map(|x| rect(origin, x, (height - 22.) / 2., 28., 22.))
 }
 
 pub fn tools(t: &Timeline, p: &mut Painter) {
-    for (b, icon) in tool_buttons(t)
-        .into_iter()
-        .zip([Icon::Plus, Icon::Duplicate])
-    {
-        p.rounded(b, 5., theme::control());
-        p.icon(icon, b.center(), 15., b, theme::text());
+    let icons = [
+        (Icon::Plus, false),
+        (Icon::Duplicate, false),
+        (Icon::Automation, t.automation.is_shown),
+    ];
+    for (b, (icon, is_on)) in tool_buttons(t).into_iter().zip(icons) {
+        let (back, colour) = match is_on {
+            true => (theme::accent_soft(), theme::accent()),
+            false => (theme::control(), theme::text()),
+        };
+        p.rounded(b, 5., back);
+        p.icon(icon, b.center(), 15., b, colour);
     }
 }
 
