@@ -165,6 +165,15 @@ fn saturate(x: f64) -> f64 {
 }
 
 impl Dsp for Delay {
+    fn has_pending_echo(&self) -> bool {
+        // Only the part that the read heads can still reach matters.
+        self.lines.iter().enumerate().any(|(i, line)| {
+            let time = self.heads.requested[i].max(self.heads.current.value[i]);
+            let depth = self.controls.target[4].max(self.controls.value[4]);
+            line.buffer.len() - line.remaining < (time + depth).ceil() as usize
+        })
+    }
+
     fn at_rest(&self) -> bool {
         self.lines.iter().all(Line::empty) && self.tone.iter().all(Tone::empty)
     }

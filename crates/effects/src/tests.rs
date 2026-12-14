@@ -793,3 +793,91 @@ fn a_silenced_effect_plays_like_a_fresh_one_but_keeps_its_knobs() {
         assert!(render(&mut *p, &input) == reference, "{effect:?}");
     }
 }
+
+#[test]
+fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
+    use moss_engine::{Plan, PlanClip, PlanTrack, render_offline};
+    let clip = PlanClip {
+        start: 0,
+        end: 100,
+        first_frame: 0,
+        gain: 1.,
+        samples: [0.5, 0.5].into(),
+        fade_in: Default::default(),
+        fade_out: Default::default(),
+    };
+    let plan = Plan {
+        tracks: vec![
+            PlanTrack {
+                key: 1,
+                clips: [clip].into(),
+                output: Some(2),
+                ..Default::default()
+            },
+            PlanTrack {
+                key: 2,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let (delay, _) = create(
+        Effect::Delay,
+        RATE,
+        &[(1, 20.), (3, 0.), (10, 0.), (11, 100.)],
+    );
+    let rendered = render_offline(&plan, vec![(2, 1, delay)], 0..100, RATE, |_| true);
+    assert_eq!(rendered.samples.len() / 2, 144001);
+    assert_eq!(rendered.samples[288000..], [0.5; 2]);
+}
+
+#[test]
+fn limiter_holds_between_samples_when_the_ceiling_comes_down() {
+    // Quarter-rate tone with both peaks halfway between samples.
+    for rate in [44100., 48000., 96000., 192000.] {
+        let (mut p, controls) = create(Effect::Limiter, rate, &[(1, 0.)]);
+        let input = [5., 5., -5., -5.].repeat(1200);
+        render(&mut *p, &input);
+        controls.set(1, -24.);
+        let y = render(&mut *p, &input).0;
+        let end = (rate * 0.020).round() as usize;
+        assert!(y[end..].iter().all(|&x| f64::from(x.abs()) <= db(-24.)));
+        // The first reconstruction is half a sample past the end of the glide.
+        let peak = reconstructed_peak(&y[end - 39..end + 200]);
+        assert!(peak <= db(-24.), "{rate} Hz: {} dB", 20. * peak.log10());
+    }
+}
+
+#[test]
+fn every_knob_can_cross_its_range_in_one_sample() {
+    for rate in [44100., 48000., 88200., 96000., 176400., 192000.] {
+        for &effect in Effect::ALL {
+            let (mut processor, controls) = create(effect, rate, preset(effect));
+            let mut events = vec![];
+            for (i, param) in effect.parameters().iter().enumerate() {
+                for (j, value) in [0., 1., 0., 1.].into_iter().enumerate() {
+                    events.push(event((4 * i + j) as u32, param.id.into(), value));
+                }
+            }
+            let mut peak = 0_f32;
+            for block in 0..12 {
+                let mut l = [0.0; 512];
+                if block < 2 {
+                    l[0] = 1000.;
+                    l[1] = -1000.;
+                }
+                let mut r = l;
+                let notes = if block == 0 { &events[..] } else { &[] };
+                processor.process(&TRANSPORT, notes, Instant::now(), &mut l, &mut r);
+                for x in l.into_iter().chain(r) {
+                    assert!(x.is_finite());
+                    peak = peak.max(x.abs());
+                }
+            }
+            assert!(peak < 1_000_000., "{rate} {effect:?} peak {peak}");
+            for p in effect.parameters() {
+                assert_eq!(controls.heard(p.id), p.from_unit(1.));
+            }
+        }
+    }
+}

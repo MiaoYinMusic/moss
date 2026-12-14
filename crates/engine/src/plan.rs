@@ -246,6 +246,16 @@ impl PlanClip {
     }
 }
 
+/// The main thread shares equal curves so the callback need only compare
+/// the storage, even on a send with a whole song's worth of points.
+pub(crate) fn same_curve(a: Option<&Curve>, b: Option<&Curve>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::ptr::eq(a.points(), b.points()),
+        _ => false,
+    }
+}
+
 /// Whether two lists of clips sound the same.
 pub(crate) fn same_clips(a: &Arc<[PlanClip]>, b: &Arc<[PlanClip]>) -> bool {
     Arc::ptr_eq(a, b) || (a.len() == b.len() && a.iter().zip(&**b).all(|(a, b)| a.is_same(b)))
