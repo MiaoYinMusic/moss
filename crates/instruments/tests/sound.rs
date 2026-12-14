@@ -384,3 +384,43 @@ fn classic_does_not_loop_a_released_one_shot() {
         assert_eq!(rms(&x[49000..]), 0.);
     }
 }
+
+#[test]
+fn all_notes_off_is_key_up_even_with_the_pedal_and_wheels_held() {
+    for (kind, mode) in [
+        (Instrument::Synth, 0.),
+        (Instrument::Sampler, 0.),
+        (Instrument::Sampler, 1.),
+        (Instrument::Sampler, 2.),
+    ] {
+        let control = |controller, value| NoteKind::Control { controller, value };
+        let play = |release| {
+            let (mut p, _) = create(kind, RATE, &[(2016, mode)], vec![tone(440.)]);
+            let event = |offset, kind| NoteEvent {
+                offset,
+                key: 60,
+                kind,
+            };
+            run(
+                &mut *p,
+                6000,
+                127,
+                &[
+                    event(0, control(64, 1.)),
+                    event(0, control(1, 0.7)),
+                    event(0, NoteKind::PitchBend(0.4)),
+                    on(0, 60),
+                    event(600, release),
+                    on(1200, 60),
+                    event(1600, NoteKind::Off),
+                    event(3400, control(64, 0.)),
+                    event(5500, control(120, 0.)),
+                ],
+            )
+        };
+        let expected = play(NoteKind::Off);
+        assert!(rms(&expected[700..1100]) > 0.001);
+        assert!(play(control(123, 0.)) == expected, "{kind:?}, mode {mode}");
+        assert_eq!(rms(&expected[5500..]), 0.);
+    }
+}

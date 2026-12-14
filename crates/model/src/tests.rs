@@ -320,3 +320,119 @@ fn midi_fx_render_jobs_hear_the_chord_across_trimmed_overlaps_and_splits() {
     e.apply_midi_effects(&[a, b, other]).unwrap();
     assert_eq!(e.project().performance(t), before);
 }
+
+#[test]
+fn midi_fx_one_performance_for_overlapping_loop_passes() {
+    use crate::play::MIDI_PART_RUNS;
+    let mut e = editor(0);
+    let t = e.synth_track("Organ");
+    let slot = e
+        .insert_midi_effect(t, crate::MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let short = e.chords(t, 0, BEAT);
+    e.loop_clips(&[short], crate::Loop::Until(16 * BAR))
+        .unwrap();
+    let long = e.add_midi_clip(t, 0, 16 * BAR, "Upper").unwrap();
+    let source = e.project().clip(long).unwrap().source;
+    e.add_notes(source, &[note(0, 16 * BAR, 72)]).unwrap();
+    let jobs = |e: &Editor| e.project().render_jobs(e.me(), |_| true, |_| true);
+    MIDI_PART_RUNS.set(0);
+    let first = jobs(&e);
+    let p = e.project();
+    for c in p.clips_on(t) {
+        for pass in p.render_passes(c) {
+            assert!(p.version_at(c, pass).is_none());
+        }
+    }
+    assert_eq!(MIDI_PART_RUNS.get(), 1);
+    let recipe = |e: &Editor| {
+        jobs(e)
+            .into_iter()
+            .find(|j| j.source == source)
+            .unwrap()
+            .recipe
+    };
+    let original = first.iter().find(|j| j.source == source).unwrap().recipe;
+    e.add_notes(source, &[note(0, BEAT, 67)]).unwrap();
+    let changed = recipe(&e);
+    assert_ne!(original, changed);
+    e.turn_knobs(slot, &[(3001, Some(4.))]).unwrap();
+    assert_ne!(changed, recipe(&e));
+}
+
+#[test]
+fn midi_fx_apply_consumes_only_an_arpeggiators_pedal() {
+    use crate::{ControlKind::Controller, MidiEffect::*, NewControl, UndoScope};
+    for fx in [Arpeggiator, Chord] {
+        let mut e = editor(0);
+        let t = e.synth_track("Organ");
+        let c = e.chords(t, 0, BAR);
+        let source = e.project().clip(c).unwrap().source;
+        let pedal = |tick, amount| NewControl {
+            tick,
+            amount,
+            kind: Controller(64),
+        };
+        e.add_controls(source, &[pedal(0, 1.), pedal(3 * BEAT, 0.)])
+            .unwrap();
+        e.insert_midi_effect(t, fx, None).unwrap();
+        let before = e.project().performance(t);
+        let controls = e.project().controls(source);
+        e.apply_midi_effects(&[c]).unwrap();
+        assert_eq!(e.project().performance(t), before);
+        e.undo(UndoScope::Edits).unwrap();
+        assert_eq!(e.project().controls(source), controls);
+        assert_eq!(e.project().performance(t), before);
+    }
+}
+
+#[test]
+fn midi_fx_trimmed_alias_cancels_the_carried_pedal_only_here() {
+    use crate::{ClipTarget, ControlKind::Controller, MidiEffect, NewControl, UndoScope};
+    let mut e = editor(0);
+    let track = e.synth_track("Organ");
+    let clip = e.chords(track, 0, BAR);
+    let source = e.project().clip(clip).unwrap().source;
+    let pedal = |tick, amount| NewControl {
+        tick,
+        kind: Controller(64),
+        amount,
+    };
+    e.add_controls(
+        source,
+        &[pedal(0, 1.), pedal(2 * BEAT, 0.), pedal(3 * BEAT, 1.)],
+    )
+    .unwrap();
+    let original = e.project().controls(source);
+    let alias = e
+        .copy_clips(
+            &[ClipTarget {
+                clip,
+                track,
+                start: BAR,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    e.trim_left(&[(clip, BEAT)]).unwrap();
+    e.trim_right(&[(clip, 3 * BEAT)]).unwrap();
+    e.insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    e.apply_midi_effects(&[clip]).unwrap();
+    let p = e.project();
+    assert_eq!(p.clip(alias).unwrap().source, source);
+    assert_eq!(p.controls(source), original);
+    let independent = p.clip(clip).unwrap();
+    let visible: Vec<_> = p
+        .controls(independent.source)
+        .iter()
+        .map(|c| (c.tick, c.amount))
+        .collect();
+    assert_eq!(visible, [(0, 1.), (BEAT, 0.), (3 * BEAT, 1.)]);
+    let controls = p.performance_of([independent]).controls;
+    assert_eq!(controls.last().unwrap().amount, 0.);
+    assert!(controls.iter().all(|c| c.tick == BEAT));
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().source, source);
+    assert_eq!(e.project().controls(source), original);
+}

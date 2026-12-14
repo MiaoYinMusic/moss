@@ -409,8 +409,9 @@ impl Track {
             PrintInput::follow(&mut self.prints, &mut plan.states[i].prints, previous);
             self.is_instrument = track.is_instrument;
             if !crate::performance::same_score(track, previous) {
-                self.performance
-                    .change_score(track.midi_fx.is_some() && previous.midi_fx.is_some());
+                self.performance.change_score();
+            } else if track.midi_fx.is_some() && !Arc::ptr_eq(&track.controls, &previous.controls) {
+                self.performance.chase();
             }
             self.performance.follow(track);
         }

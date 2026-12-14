@@ -234,3 +234,75 @@ fn stress_releases_retriggers_delayed_notes_and_simultaneous_pad_taps() {
     });
     assert_eq!(held, 0);
 }
+
+#[test]
+fn a_song_chord_at_the_cycle_start_joins_the_latched_keyboard() {
+    let score =
+        chain(vec![stage(Arpeggiator, &[(3005, 1)])]).score(&music(vec![note(0, Q, 40, 100)]), [Q]);
+    let mut player = MidiPlayer::default();
+    let live = [
+        (
+            1,
+            MidiInput::Key {
+                key: 72,
+                velocity: 90,
+            },
+        ),
+        (
+            1000,
+            MidiInput::Key {
+                key: 72,
+                velocity: 0,
+            },
+        ),
+    ];
+    player.run(&score, Q, true, &live, |_, _, _| {});
+    player.position(&score, 0, true, Some(Q), 0);
+    let mut strikes = Vec::new();
+    player.run(&score, Q, true, &[], |_, key, velocity| {
+        if velocity != 0 {
+            strikes.push(key);
+        }
+    });
+    assert_eq!(strikes, [40, 72, 40, 72]);
+}
+
+#[test]
+fn only_the_remaining_owner_of_a_shared_key_can_carry_it_over_a_jump() {
+    let score = chain(vec![stage(Chord, &[])]).score(&music(vec![note(0, Q, 60, 100)]), [Q]);
+    for released in [true, false] {
+        let mut player = MidiPlayer::default();
+        let live = [
+            (
+                1,
+                MidiInput::Key {
+                    key: 60,
+                    velocity: 90,
+                },
+            ),
+            (
+                1000,
+                MidiInput::Key {
+                    key: 60,
+                    velocity: 0,
+                },
+            ),
+        ];
+        player.run(
+            &score,
+            Q / 2,
+            true,
+            &live[..if released { 2 } else { 1 }],
+            |_, _, _| {},
+        );
+        let held = player.live_output(&score);
+        player.position(&score, 2 * Q, true, Some(Q / 2), held);
+        player.run(&score, 3 * Q, true, &[], |_, _, _| {});
+        let expected = if released {
+            0
+        } else {
+            (1 << 60) | (1 << 64) | (1 << 67)
+        };
+        assert_eq!(player.live_output(&score), expected);
+    }
+}

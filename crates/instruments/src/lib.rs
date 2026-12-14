@@ -426,7 +426,18 @@ impl Player {
             } => self.silence(),
             NoteKind::Control {
                 controller: 123, ..
-            } => self.reset(),
+            } => {
+                // All Notes Off leaves controllers and one-shots alone.
+                for key in 0..128 {
+                    if self.keys[key as usize] != 0 {
+                        self.event(NoteEvent {
+                            key,
+                            kind: NoteKind::Off,
+                            ..event
+                        });
+                    }
+                }
+            }
             _ => {}
         }
     }

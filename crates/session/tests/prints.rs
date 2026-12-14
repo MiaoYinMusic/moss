@@ -2180,11 +2180,23 @@ fn midi_fx_shared_synth_apply_and_undo() {
             )?;
             e.add_controls(
                 source,
-                &[NewControl {
-                    tick: 0,
-                    kind: ControlKind::Controller(1),
-                    amount: 0.2,
-                }],
+                &[
+                    NewControl {
+                        tick: 0,
+                        kind: ControlKind::Controller(1),
+                        amount: 0.2,
+                    },
+                    NewControl {
+                        tick: 0,
+                        kind: ControlKind::Controller(64),
+                        amount: 1.,
+                    },
+                    NewControl {
+                        tick: 3 * BEAT,
+                        kind: ControlKind::Controller(64),
+                        amount: 0.,
+                    },
+                ],
             )?;
             Ok(())
         })
@@ -2192,7 +2204,7 @@ fn midi_fx_shared_synth_apply_and_undo() {
     .unwrap();
     agree(&mut anna, &mut ben);
     let before = anna.project().performance(track);
-    assert_eq!(before.notes.len(), 16);
+    assert_eq!(before.notes.len(), 24);
     assert_eq!(before.notes[1].key, 67);
     let sound = bounce(&mut anna);
     assert!(peak(&sound) > 0.001);
@@ -2206,6 +2218,7 @@ fn midi_fx_shared_synth_apply_and_undo() {
     agree(&mut anna, &mut ben);
     assert!(!anna.project().slot(arp).unwrap().bypassed);
     assert_eq!(anna.project().notes(source).len(), 4);
+    assert_eq!(anna.project().controls(source).len(), 3);
     assert_eq!(anna.project().performance(track), before);
 
     // A shared instrument feeding Anna's effect is printed for Ben. His

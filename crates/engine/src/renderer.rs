@@ -520,6 +520,12 @@ impl Renderer {
                 true => None,
                 false => new.place_of(track.key),
             };
+            if let (Some(i), Some(j)) = (track.place, previous)
+                && new.plan.tracks[i].midi_fx.is_none()
+                && let Some(player) = &self.plan.states[j].midi
+            {
+                track.performance.bypass(player);
+            }
             track.follow(old, &mut new);
             if track.place.is_none() && previous.is_some_and(|p| self.plan.graph.nodes[p].has_input)
             {
