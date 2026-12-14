@@ -1555,7 +1555,7 @@ impl Controls {
         .rounded(px(5.))
         .bg(theme::lcd())
         .text_size(px(11.))
-        .text_color(if group.active {
+        .text_color(if group.active && !group.colours.is_empty() {
             theme::text()
         } else {
             theme::text_dim()

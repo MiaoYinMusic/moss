@@ -78,6 +78,12 @@ for i in (2, 3):
 
 ben.do("click 545,247", "wait-idle", "shot regions.png")
 ben.until('regions ["Pulse", "Pulse"]')
+# However he picks one of them, the other one comes along.
+ben.do("click 545,247", "wait-idle")
+ben.until('regions ["Pulse", "Pulse"]')
+ben.do("double 545,247", "wait-idle")
+ben.until('regions ["Pulse", "Pulse"]')
+ben.do("key escape", "wait-idle", "click 545,247 shift", "wait-idle")
 
 print("3  Only Anna suspends groups")
 anna.do("key shift-g", 'wait-for "Groups Off"', "shot suspended.png")
