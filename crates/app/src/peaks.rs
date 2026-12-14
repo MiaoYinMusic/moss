@@ -44,6 +44,7 @@ impl<'a> Waveform<'a> {
     ) -> Self {
         let rate = peaks.frames() as f64 / r.frames.max(1) as f64;
         if flex.is_some_and(|map| !map.is_empty())
+            || c.reversed
             || c.variable_time()
             || r.tempo.constant().is_none()
         {
@@ -149,6 +150,11 @@ impl<'a> Waveform<'a> {
                 };
                 let from = frame(ticks.start);
                 let to = frame(ticks.end.min(clip.length as f64));
+                let (from, to) = if clip.reversed {
+                    (to, from)
+                } else {
+                    (from, to)
+                };
                 if to <= from {
                     return (0., 0.);
                 }

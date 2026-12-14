@@ -141,6 +141,7 @@ fn clips_that_stay_the_same_are_recognised_although_they_were_built_again() {
     let samples: Arc<[f32]> = [0.5; 200_000].into();
     let build = |gain: f32| {
         let clip = PlanClip {
+            reversed: false,
             start: 0,
             end: 4 * BEAT,
             samples: samples.clone(),

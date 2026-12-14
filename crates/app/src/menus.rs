@@ -44,6 +44,8 @@ pub enum Popup {
     Functions,
     View,
     Snap,
+    Drag,
+    Fade(ClipId, bool),
     /// The length of a division.
     Division,
     /// What the LCD shows.
@@ -139,6 +141,7 @@ impl Popup {
                 | Self::Sections
                 | Self::Markers { .. }
                 | Self::Tempo { .. }
+                | Self::Fade(..)
                 | Self::Region
                 | Self::Takes { .. }
                 | Self::Lane(_)
@@ -152,6 +155,8 @@ impl Popup {
             Self::Edit => "menu-edit",
             Self::Functions => "menu-functions",
             Self::View => "menu-view",
+            Self::Drag => "menu-drag",
+            Self::Fade(..) => "menu-fade",
             Self::Snap => "menu-snap",
             Self::Division => "menu-division",
             Self::Display => "menu-display",
@@ -247,6 +252,21 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let timeline = self.timeline.read(cx);
         let (grid, catch, used) = (timeline.grid, timeline.catch, timeline.tool);
+        let drag_mode = timeline.drag_mode;
+        let mut available = f32::from(window.viewport_size().width);
+        if self.layout.inspector {
+            available -= crate::layout::INSPECTOR_WIDTH;
+        }
+        if self.layout.side.is_some() {
+            available -= crate::layout::SIDE_WIDTH;
+        }
+        let compact = available < 810.;
+        let drag_label = match drag_mode {
+            _ if compact => "Drag",
+            moss_model::DragMode::Overlap => "Drag: Overlap",
+            moss_model::DragMode::NoOverlap => "Drag: No Overlap",
+            moss_model::DragMode::XFade => "Drag: X-Fade",
+        };
         let levels = timeline.viewport.zoom_levels();
         let mut slider = |id, value, change: fn(ZoomLevels, f32) -> ZoomLevels| {
             let timeline = self.timeline.clone();
@@ -306,10 +326,11 @@ impl Shell {
                 .child(slider.flex_shrink(1.0).min_w(px(24.0)))
         };
         ui::toolbar()
+            .when(compact, |bar| bar.gap(px(3.)).px(px(3.)))
             .child(self.popup_bar(
                 [
                     (Popup::Edit, "Edit"),
-                    (Popup::Functions, "Functions"),
+                    (Popup::Functions, if compact { "Fn" } else { "Functions" }),
                     (Popup::View, "View"),
                 ],
                 window,
@@ -327,6 +348,7 @@ impl Shell {
             )
             .child(ui::group().child(pointer).child(pencil).child(scissors))
             .child(div().flex_1())
+            .child(ui::group().child(self.popup_button(Popup::Drag, drag_label, window, cx)))
             .child(
                 ui::group()
                     .child(
@@ -337,7 +359,16 @@ impl Shell {
                                     .update(cx, |timeline, cx| timeline.toggle_snap(cx));
                             })),
                     )
-                    .child(self.popup_button(Popup::Snap, grid.snap.label(), window, cx)),
+                    .child(self.popup_button(
+                        Popup::Snap,
+                        if compact && grid.snap == Snap::Division {
+                            "Div"
+                        } else {
+                            grid.snap.label()
+                        },
+                        window,
+                        cx,
+                    )),
             )
             .child(zoom(Icon::ZoomVertical, vertical))
             .child(zoom(Icon::ZoomHorizontal, horizontal))
@@ -583,6 +614,7 @@ impl Shell {
                     command::<ToggleFlex>(false),
                     command::<SliceAtTransients>(false),
                     command::<SliceAtFlexMarkers>(false),
+                    command::<NormalizeGain>(false),
                     command::<ResetFlex>(false),
                 ],
                 vec![
@@ -645,6 +677,59 @@ impl Shell {
                     function::<RemoveOverlaps>("Remove Overlaps"),
                 ],
             ],
+            Popup::Drag => {
+                use moss_model::DragMode::*;
+                vec![
+                    [
+                        ("Overlap", Overlap),
+                        ("No Overlap", NoOverlap),
+                        ("X-Fade", XFade),
+                    ]
+                    .map(|(label, mode)| {
+                        choice(label, timeline.drag_mode == mode, move |shell, cx| {
+                            shell.timeline.update(cx, |t, cx| {
+                                t.drag_mode = mode;
+                                cx.notify();
+                            });
+                            shell.document.update(cx, |w, cx| {
+                                if let Err(error) = w.session().set_drag_mode(mode) {
+                                    w.complain(error.to_string(), cx);
+                                }
+                            });
+                            cx.notify();
+                        })
+                    })
+                    .into(),
+                ]
+            }
+            Popup::Fade(id, incoming) => {
+                use moss_model::FadeType::*;
+                let selected = self
+                    .document
+                    .read(cx)
+                    .project()
+                    .clip(id)
+                    .map(|c| c.fade_type);
+                let mut items = vec![vec![choice("Remove Fade", false, move |shell, cx| {
+                    shell.document.update(cx, |w, cx| {
+                        w.edit(cx, |e| e.set_fade_length(&[id], incoming, 0.));
+                    });
+                })]];
+                if !incoming {
+                    items.push(
+                        [("Out", Out), ("X", X), ("EqP", EqP), ("X S", XS)]
+                            .map(|(label, kind)| {
+                                choice(label, selected == Some(kind), move |shell, cx| {
+                                    shell.document.update(cx, |w, cx| {
+                                        w.edit(cx, |e| e.set_fade_type(&[id], kind));
+                                    });
+                                })
+                            })
+                            .into(),
+                    );
+                }
+                items
+            }
             Popup::Snap => vec![
                 Snap::ALL
                     .map(|snap| {
@@ -818,6 +903,7 @@ impl Shell {
                 command::<Quantize>(false),
                 command::<SliceAtTransients>(false),
                 command::<SliceAtFlexMarkers>(false),
+                command::<NormalizeGain>(false),
                 command::<ResetFlex>(false),
             ],
         };
@@ -930,6 +1016,7 @@ impl Shell {
                 command::<Quantize>(false),
                 command::<SliceAtTransients>(false),
                 command::<SliceAtFlexMarkers>(false),
+                command::<NormalizeGain>(false),
                 command::<ResetFlex>(false),
             ],
             vec![

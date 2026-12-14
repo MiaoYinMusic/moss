@@ -96,6 +96,7 @@ actions!(
         SliceAtTransients,
         SliceAtFlexMarkers,
         ResetFlex,
+        NormalizeGain,
         ToggleTakes,
         PreviousTake,
         NextTake,
@@ -248,6 +249,7 @@ pub const COMMANDS: &[Command] = &[
     command::<ToggleFlex>("Flex On/Off", "ctrl-f"),
     command::<SliceAtTransients>("Slice at Transient Markers", ""),
     command::<SliceAtFlexMarkers>("Slice at Flex Markers", ""),
+    command::<NormalizeGain>("Normalize Region Gain…", "ctrl-alt-g"),
     command::<ResetFlex>("Reset All Flex Edits", ""),
     command::<ToggleTakes>("Show/Hide Takes", "alt-f"),
     command::<PreviousTake>("Select Previous Take or Comp", "cmd-shift-up"),
@@ -667,6 +669,7 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<ToggleFlex>(),
             item::<SliceAtTransients>(),
             item::<SliceAtFlexMarkers>(),
+            item::<NormalizeGain>(),
             item::<ResetFlex>(),
             line(),
             MenuItem::submenu(Menu::new("Takes").items([

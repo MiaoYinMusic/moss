@@ -146,6 +146,26 @@ fn write_track(
     clips.sort_by_key(|clip| (clip.start, clip.id));
     for clip in clips {
         let mut extra = String::new();
+        if clip.gain_db != 0. {
+            write!(extra, " gain {:.3}", clip.gain_db)?;
+        }
+        if clip.reverse {
+            extra += " reverse";
+        }
+        if clip.stretch != 1. {
+            write!(extra, " stretch {:.3}", clip.stretch)?;
+        }
+        if clip.fade_in_ms + clip.fade_out_ms > 0. {
+            write!(
+                extra,
+                " fades {:.1}/{} {:?} {:.1}/{}",
+                clip.fade_in_ms,
+                clip.fade_in_curve,
+                clip.fade_type,
+                clip.fade_out_ms,
+                clip.fade_out_curve
+            )?;
+        }
         if clip.muted {
             extra += " muted";
         }

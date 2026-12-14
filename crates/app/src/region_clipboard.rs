@@ -200,7 +200,9 @@ impl Saved {
         if c.gain_db != 0. {
             editor.set_clip_gain(&[id], c.gain_db)?;
         }
-        if c.fade_in_ms + c.fade_out_ms > 0. {
+        if self.recording.is_some() {
+            editor.restore_audio_settings(id, c)?;
+        } else if c.fade_in_ms + c.fade_out_ms > 0. {
             editor.set_clip_fades(&[id], c.fade_in_ms, c.fade_out_ms)?;
         }
         match c.looped {
@@ -288,6 +290,35 @@ mod tests {
         e.undo(UndoScope::Edits).unwrap();
         assert_eq!(e.project().clip(DRUMS), Some(&clip));
         assert_eq!(e.project().flex(clip.source), map);
+    }
+
+    #[test]
+    fn paste_keeps_the_audio_window_direction_speed_and_curves_after_deletion() {
+        let mut e = recording();
+        e.set_track_flex(TrackId::from_raw(2), None).unwrap();
+        e.set_region_reverse(&[DRUMS], true).unwrap();
+        e.set_region_stretch(&[DRUMS], 125.).unwrap();
+        e.set_clip_fades(&[DRUMS], 8., 40.).unwrap();
+        e.set_fade_type(&[DRUMS], moss_model::FadeType::XS).unwrap();
+        e.set_fade_curve(&[DRUMS], true, -35).unwrap();
+        e.set_fade_curve(&[DRUMS], false, 17).unwrap();
+        let clipboard = copy(e.project());
+        let original = e.project().clip(DRUMS).unwrap().clone();
+        e.delete_clips(&[DRUMS]).unwrap();
+        let id = clipboard.paste(&mut e, BASS, 50000).unwrap()[0];
+        let pasted = e.project().clip(id).unwrap();
+        assert_eq!(pasted.length, original.length);
+        assert_eq!((pasted.source_start, pasted.source_end), (1001, 20000));
+        assert!(pasted.reversed);
+        assert_eq!(pasted.stretch, 1.25);
+        assert_eq!(
+            (
+                pasted.fade_in_curve,
+                pasted.fade_out_curve,
+                pasted.fade_type
+            ),
+            (-35, 17, moss_model::FadeType::XS)
+        );
     }
 
     #[test]

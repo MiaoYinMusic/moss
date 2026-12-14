@@ -61,8 +61,9 @@ pub use mixing::{BusSend, Point};
 pub use play::{AudioSpan, Performance, PlayControl, PlayNote};
 pub use print::{NewPrint, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment};
 pub use project::{
-    Clip, Control, Dirty, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB, Note,
-    Person, Project, Recipe, Recording, Slot, Source, SourceKind, TempoPoint, Track, Version,
+    Clip, Control, Dirty, DragMode, FadeType, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB,
+    MIN_VOLUME_DB, Note, Person, Project, Recipe, Recording, Slot, Source, SourceKind, TempoPoint,
+    Track, Version,
 };
 pub use recipe::{Fit, RenderJob};
 pub use table::Document;

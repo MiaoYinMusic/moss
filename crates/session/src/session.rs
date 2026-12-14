@@ -253,8 +253,26 @@ impl Session {
         Some(self.core.editor.folder()?.path().to_owned())
     }
 
-    /// What the window has put into [`set_window_state`](Self::set_window_state),
-    /// such as its zoom. Empty in a new project.
+    /// A local preference, shared by windows on this computer.
+    pub fn drag_mode(&self) -> moss_model::DragMode {
+        match std::fs::read(self.core.profile.folder().join("drag-mode")).as_deref() {
+            Ok(b"trim") => moss_model::DragMode::NoOverlap,
+            Ok(b"cross") => moss_model::DragMode::XFade,
+            _ => moss_model::DragMode::Overlap,
+        }
+    }
+
+    pub fn set_drag_mode(&self, mode: moss_model::DragMode) -> Result<(), SessionError> {
+        let name = match mode {
+            moss_model::DragMode::Overlap => "overlap",
+            moss_model::DragMode::NoOverlap => "trim",
+            moss_model::DragMode::XFade => "cross",
+        };
+        std::fs::write(self.core.profile.folder().join("drag-mode"), name)
+            .map_err(|e| SessionError::Io("Could not remember Drag mode", e))
+    }
+
+    /// What the window has put into [`set_window_state`](Self::set_window_state).
     pub fn window_state(&self) -> &[u8] {
         let folder = self.core.editor.folder();
         folder.map_or(&[], |folder| &folder.local().window)

@@ -321,6 +321,100 @@ impl Editor {
         })
     }
 
+    /// Only a drag uses the local overlap preference. Pasting and recording
+    /// have their own rules.
+    pub fn drag_regions(
+        &mut self,
+        targets: &[ClipTarget],
+        copy: bool,
+        alias: bool,
+        mode: crate::DragMode,
+    ) -> Result<Vec<ClipId>, EditError> {
+        self.group(if copy { "Copy Regions" } else { "Move Regions" }, |e| {
+            let ids = if copy {
+                e.copy_clips(targets, alias)?
+            } else {
+                e.move_clips(targets)?;
+                targets.iter().map(|t| t.clip).collect()
+            };
+            if mode != crate::DragMode::Overlap {
+                for id in &ids {
+                    e.trim_overlaps(*id, &ids, mode)?;
+                }
+            }
+            Ok(ids)
+        })
+    }
+
+    fn trim_overlaps(
+        &mut self,
+        id: ClipId,
+        moving: &[ClipId],
+        mode: crate::DragMode,
+    ) -> Result<(), EditError> {
+        let moved = self.find_clip(id)?;
+        let mut others: Vec<_> = self
+            .project
+            .clips_on(moved.track)
+            .filter(|c| {
+                !moving.contains(&c.id)
+                    && c.start < moved.repeats_until
+                    && c.repeats_until > moved.start
+            })
+            .map(|c| (c.start, c.id))
+            .collect();
+        others.sort_unstable();
+        for (_, other) in others {
+            let c = self.find_clip(other)?;
+            let moved = self.find_clip(id)?;
+            let from = c.start.max(moved.start);
+            let to = c.repeats_until.min(moved.repeats_until);
+            if from >= to {
+                continue;
+            }
+            let (a, b) = if c.start < moved.start {
+                (&c, &moved)
+            } else {
+                (&moved, &c)
+            };
+            if mode == crate::DragMode::XFade
+                && moved.kind == TrackKind::Audio
+                && a.start < b.start
+                && a.end() < b.end()
+                && a.looped == Loop::Off
+                && b.looped == Loop::Off
+                && to - from >= 2
+            {
+                self.cross_overlap(a, b)?;
+            } else {
+                self.uncover(&c, from, to)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn cross_overlap(&mut self, a: &Clip, b: &Clip) -> Result<(), EditError> {
+        let (from, to) = (b.start, a.end());
+        // A tempo change can put half the milliseconds far from half the beats.
+        let tempo = self.project.tempo();
+        let frames = tempo.frames_between(from, to);
+        let offset = tempo.after_frames(from, frames * 0.5).round() as Ticks;
+        let mid = (from + offset).clamp(from + 1, to - 1);
+        self.uncover(a, mid, to)?;
+        self.uncover(b, from, mid)?;
+        let join = self.find_clip(a.id)?.end();
+        if join != self.find_clip(b.id)?.start {
+            self.move_clips(&[ClipTarget {
+                clip: b.id,
+                track: b.track,
+                start: join,
+            }])?;
+        }
+        self.set_fade_length(&[a.id], false, frames * 1000. / crate::SAMPLE_RATE)?;
+        self.set_fade_curve(&[a.id], false, 0)?;
+        self.set_fade_type(&[a.id], crate::FadeType::EqP)
+    }
+
     /// Puts the clip `to`, which looks like `clip`, at `target`.
     fn place(
         &mut self,
@@ -475,6 +569,22 @@ impl Editor {
             for (id, tick) in edges {
                 let clip = editor.find_clip(*id)?;
                 let wanted = clip.to_source((*tick).clamp(0, MAX_TIME));
+                if clip.reversed {
+                    let low = clip.source_start + SHORTEST;
+                    let end = wanted.clamp(low, editor.find_limits(&clip)?.1.max(low));
+                    if end != clip.source_end {
+                        editor.put(clip.id, Field::RIGHT, end);
+                        editor.put(
+                            clip.id,
+                            Field::PLACEMENT,
+                            Placement {
+                                at: clip.edge_at(end),
+                                ..clip.placement()
+                            },
+                        );
+                    }
+                    continue;
+                }
                 let first = match clip.kind {
                     TrackKind::Instrument => -MAX_TIME,
                     _ => editor.find_limits(&clip)?.0,
@@ -497,7 +607,7 @@ impl Editor {
         self.put(clip.id, Field::LEFT, source_tick);
         // Audio that does not follow the tempo would move away from the cut when
         // the tempo changes, so the cut becomes the point that stays.
-        if clip.kind == TrackKind::Audio && !clip.follow_tempo {
+        if clip.kind == TrackKind::Audio && (!clip.follow_tempo || clip.stretch != 1.) {
             self.pin(clip, clip.id, source_tick);
         }
     }
@@ -529,6 +639,20 @@ impl Editor {
             for (id, tick) in edges {
                 let clip = editor.find_clip(*id)?;
                 let wanted = clip.to_source((*tick).clamp(0, MAX_TIME));
+                if clip.reversed {
+                    let high = clip.source_end - SHORTEST;
+                    let start = wanted.clamp(editor.find_limits(&clip)?.0.min(high), high);
+                    editor.put(clip.id, Field::LEFT, start);
+                    editor.put(
+                        clip.id,
+                        Field::PLACEMENT,
+                        Placement {
+                            source_tick: start,
+                            ..clip.placement()
+                        },
+                    );
+                    continue;
+                }
                 let last = match clip.kind {
                     TrackKind::Instrument => MAX_TIME,
                     _ => editor.find_limits(&clip)?.1,
@@ -570,19 +694,54 @@ impl Editor {
     pub(super) fn cut_in_two(&mut self, clip: &Clip, cut: Ticks) -> ClipId {
         let right = ClipId(self.new_id());
         self.put(right, Field::BIRTH, Birth::Clip);
-        let skipped = [Field::BIRTH, Field::LEFT, Field::FADE_IN];
+        let skipped = [
+            Field::BIRTH,
+            Field::LEFT,
+            Field::FADE_IN,
+            Field::FADE_IN_CURVE,
+            Field::FADE_IN_BEFORE,
+        ];
         self.copy_values(clip.id.0, right.0, &skipped);
-        self.put(right, Field::LEFT, cut);
-        if clip.kind == TrackKind::Audio && !clip.follow_tempo {
-            let placement = Placement {
-                source_tick: cut,
-                at: clip.edge_at(cut),
-                ..clip.placement()
-            };
-            self.put(right, Field::PLACEMENT, placement);
+        if clip.reversed {
+            self.put(right, Field::LEFT, clip.source_start);
+            self.put(right, Field::RIGHT, cut);
+            self.put(
+                right,
+                Field::PLACEMENT,
+                Placement {
+                    at: clip.edge_at(cut),
+                    ..clip.placement()
+                },
+            );
+            self.put(clip.id, Field::LEFT, cut);
+            self.put(
+                clip.id,
+                Field::PLACEMENT,
+                Placement {
+                    source_tick: cut,
+                    ..clip.placement()
+                },
+            );
+        } else {
+            self.put(right, Field::LEFT, cut);
+            if clip.kind == TrackKind::Audio && (!clip.follow_tempo || clip.stretch != 1.) {
+                let placement = Placement {
+                    source_tick: cut,
+                    at: clip.edge_at(cut),
+                    ..clip.placement()
+                };
+                self.put(right, Field::PLACEMENT, placement);
+            }
+            self.put(clip.id, Field::RIGHT, cut);
         }
-        self.put(clip.id, Field::RIGHT, cut);
-        self.put(clip.id, Field::FADE_OUT, Value::Unset);
+        for field in [
+            Field::FADE_OUT,
+            Field::FADE_OUT_CURVE,
+            Field::FADE_TYPE,
+            Field::FADE_OUT_AFTER,
+        ] {
+            self.put(clip.id, field, Value::Unset);
+        }
         // What repeats is the second half, as in Logic Pro.
         self.put(clip.id, Field::LOOP, Value::Unset);
         right
@@ -611,15 +770,43 @@ impl Editor {
                     && pair[0].sound_from == pair[1].sound_from
                     && pair[0].looped == Loop::Off
                     && pair[0].follow_tempo == pair[1].follow_tempo
-                    && pair[0].source_end == pair[1].source_start
+                    && pair[0].reverse == pair[1].reverse
+                    && pair[0].stretch == pair[1].stretch
+                    && pair[0].gain_db == pair[1].gain_db
+                    && (if pair[0].reversed {
+                        pair[0].source_start == pair[1].source_end
+                    } else {
+                        pair[0].source_end == pair[1].source_start
+                    })
                     && pair[0].end() == pair[1].start
             };
             if clips.windows(2).all(continues) && last.looped == Loop::Off {
                 // They were split before.
-                let end = written_value(editor, last.id, Field::RIGHT);
-                editor.put(first.id, Field::RIGHT, end);
-                let fade = written_value(editor, last.id, Field::FADE_OUT);
-                editor.put(first.id, Field::FADE_OUT, fade);
+                if first.reversed {
+                    editor.put(first.id, Field::LEFT, last.source_start);
+                    editor.put(
+                        first.id,
+                        Field::PLACEMENT,
+                        Placement {
+                            source_tick: last.source_start,
+                            ..first.placement()
+                        },
+                    );
+                } else {
+                    editor.put(
+                        first.id,
+                        Field::RIGHT,
+                        written_value(editor, last.id, Field::RIGHT),
+                    );
+                }
+                for field in [
+                    Field::FADE_OUT,
+                    Field::FADE_OUT_CURVE,
+                    Field::FADE_TYPE,
+                    Field::FADE_OUT_AFTER,
+                ] {
+                    editor.put(first.id, field, written_value(editor, last.id, field));
+                }
                 for clip in others {
                     editor.put(clip.id, Field::DELETED, true);
                 }
@@ -744,6 +931,223 @@ impl Editor {
         })
     }
 
+    pub fn set_fade_curve(
+        &mut self,
+        clips: &[ClipId],
+        incoming: bool,
+        curve: i8,
+    ) -> Result<(), EditError> {
+        let field = if incoming {
+            Field::FADE_IN_CURVE
+        } else {
+            Field::FADE_OUT_CURVE
+        };
+        self.change_clips("Change Fade Curve", clips, |_| {
+            (field, i64::from(curve.clamp(-99, 99)).into())
+        })
+    }
+
+    pub fn set_fade_type(
+        &mut self,
+        clips: &[ClipId],
+        kind: crate::FadeType,
+    ) -> Result<(), EditError> {
+        self.change_clips("Change Fade Type", clips, |_| {
+            (Field::FADE_TYPE, (kind as i64).into())
+        })
+    }
+
+    pub fn set_fade_length(
+        &mut self,
+        clips: &[ClipId],
+        incoming: bool,
+        ms: f64,
+    ) -> Result<(), EditError> {
+        let length = finite(ms)?.clamp(0., MAX_FADE_MS);
+        let (field, offset) = if incoming {
+            (Field::FADE_IN, Field::FADE_IN_BEFORE)
+        } else {
+            (Field::FADE_OUT, Field::FADE_OUT_AFTER)
+        };
+        self.group("Change Fade", |e| {
+            for clip in e.find_clips(clips)? {
+                e.put(clip.id, field, length);
+                e.put(clip.id, offset, Value::Unset);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn set_region_reverse(&mut self, clips: &[ClipId], reverse: bool) -> Result<(), EditError> {
+        self.group("Reverse Region", |e| {
+            for c in e.find_clips(clips)? {
+                if c.kind != TrackKind::Audio || c.chosen.is_some() {
+                    return Err(EditError::Impossible(
+                        "flatten the takes before reversing a region",
+                    ));
+                }
+                if e.find_track(c.track)?.flex.is_some() {
+                    return Err(EditError::Impossible(
+                        "turn off Flex on this track before reversing audio",
+                    ));
+                }
+                e.put(c.id, Field::REVERSE, reverse);
+            }
+            Ok(())
+        })
+    }
+
+    /// Also restores dormant settings when pasting onto a Flex track.
+    pub fn restore_audio_settings(&mut self, id: ClipId, c: &Clip) -> Result<(), EditError> {
+        self.group("Paste Audio Settings", |e| {
+            if e.find_clip(id)?.kind != TrackKind::Audio || c.kind != TrackKind::Audio {
+                return Err(EditError::WrongKind("select audio regions"));
+            }
+            e.set_clip_fades(&[id], c.fade_in_ms, c.fade_out_ms)?;
+            e.put(id, Field::FADE_IN_BEFORE, c.fade_in_before_ms);
+            e.put(id, Field::FADE_OUT_AFTER, c.fade_out_after_ms);
+            e.put(id, Field::FADE_IN_CURVE, i64::from(c.fade_in_curve));
+            e.put(id, Field::FADE_OUT_CURVE, i64::from(c.fade_out_curve));
+            e.put(id, Field::FADE_TYPE, c.fade_type as i64);
+            e.put(id, Field::REVERSE, c.reverse);
+            e.put(id, Field::STRETCH, c.stretch);
+            for (field, cut) in [Field::LEFT_FRACTION, Field::RIGHT_FRACTION]
+                .into_iter()
+                .zip(c.time.cuts)
+            {
+                if let Some((tick, frames)) = cut {
+                    e.put(id, field, Value::Cut(tick, frames));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn set_region_stretch(&mut self, clips: &[ClipId], percent: f64) -> Result<(), EditError> {
+        let factor = finite(percent)? / 100.;
+        self.group("Stretch Regions", |e| {
+            for c in e.find_clips(clips)? {
+                if c.kind != TrackKind::Audio {
+                    return Err(EditError::WrongKind("select audio regions to set Stretch"));
+                }
+                e.stretch_audio(&c, factor)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn stretch_audio(&mut self, c: &Clip, factor: f64) -> Result<(), EditError> {
+        if !(0.25..=4.).contains(&factor) {
+            return Err(EditError::OutOfRange(
+                "set Stretch between 25 and 400 percent",
+            ));
+        }
+        if c.stretch != factor {
+            self.put(c.id, Field::PLACEMENT, c.placement());
+            self.put(c.id, Field::PASS_LENGTH, Value::Unset);
+            self.put(c.id, Field::STRETCH, factor);
+        }
+        Ok(())
+    }
+
+    pub fn stretch_regions(&mut self, clips: &[ClipId], ratio: f64) -> Result<(), EditError> {
+        self.stretch_from_edge(clips, ratio, false)
+    }
+
+    pub fn stretch_from_edge(
+        &mut self,
+        clips: &[ClipId],
+        ratio: f64,
+        left: bool,
+    ) -> Result<(), EditError> {
+        if finite(ratio)? <= 0. {
+            return Err(EditError::OutOfRange("choose a positive duration"));
+        }
+        if ratio == 1. {
+            return Ok(());
+        }
+        self.group("Stretch Regions", |e| {
+            let mut clips = e.find_clips(clips)?;
+            clips.sort_by_key(|c| c.id);
+            clips.dedup_by_key(|c| c.id);
+            for c in clips {
+                if c.kind == TrackKind::Audio {
+                    if left {
+                        return Err(EditError::Impossible(
+                            "drag the right edge of audio regions to stretch them",
+                        ));
+                    }
+                    e.stretch_audio(&c, c.stretch * ratio)?;
+                } else {
+                    e.stretch_notes(&c, ratio, left)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn stretch_notes(&mut self, c: &Clip, ratio: f64, left: bool) -> Result<(), EditError> {
+        self.check_notes(c.source)?;
+        if c.pinned.is_some() {
+            return Err(EditError::Impossible(
+                "choose the latest version before stretching notes",
+            ));
+        }
+        let scale = |t: Ticks| {
+            (t as f64 * ratio)
+                .round()
+                .clamp(-MAX_TIME as f64, MAX_TIME as f64) as Ticks
+        };
+        let length = scale(c.length).max(1);
+        let at = if left { c.end() - length } else { c.start };
+        check_range(at, length)?;
+        let shared = self
+            .project
+            .clips()
+            .any(|other| other.source == c.source && other.id != c.id);
+        let source = if shared {
+            let source = self.copy_of_source(c.source, &mut BTreeMap::new())?;
+            self.put(c.id, Field::SOURCE, Value::Object(source.0));
+            self.settle();
+            source
+        } else {
+            c.source
+        };
+        let start = scale(c.source_start);
+        let position = |tick| start + scale(tick - c.source_start);
+        for note in self.project.notes(source).iter() {
+            let tick = position(note.start).max(0);
+            let length = (position(note.end()) - tick).max(1);
+            check_range(tick, length)?;
+            self.put(note.id, Field::START, tick);
+            self.put(note.id, Field::LENGTH, length);
+        }
+        for control in self.project.controls(source).iter() {
+            self.put(
+                control.id,
+                Field::START,
+                position(control.tick).clamp(0, MAX_TIME),
+            );
+        }
+        self.put(
+            source,
+            Field::LENGTH,
+            position(self.find_source(source)?.end).max(1),
+        );
+        self.put(c.id, Field::LEFT, start);
+        self.put(c.id, Field::RIGHT, start + length);
+        self.put(
+            c.id,
+            Field::PLACEMENT,
+            Placement {
+                at,
+                source_tick: start,
+                ..c.placement()
+            },
+        );
+        Ok(())
+    }
+
     /// The lengths of both fades in milliseconds.
     pub fn set_clip_fades(
         &mut self,
@@ -795,7 +1199,7 @@ impl Editor {
                              be used together while the region follows the tempo",
                         ));
                     }
-                    editor.pin(&clip, clip.id, clip.source_start);
+                    editor.put(clip.id, Field::PLACEMENT, clip.placement());
                     editor.put(clip.id, Field::FOLLOW_TEMPO, follow_tempo);
                 }
             }

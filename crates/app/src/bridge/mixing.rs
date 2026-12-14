@@ -617,6 +617,21 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
         velocity: (!audio).then_some(0),
         gain_db: Some(clip.gain_db as f32),
         colour: clip.colour,
+        reverse: clip.reverse,
+        reverse_reason: if clip.chosen.is_some() {
+            Some("Flatten the folder to reverse a single recording.")
+        } else if session
+            .project()
+            .track(clip.track)
+            .is_some_and(|t| t.flex.is_some())
+        {
+            Some("Turn off Flex to use Reverse.")
+        } else {
+            None
+        },
+        stretch: clip.stretch,
+        curves: (clip.fade_in_curve, clip.fade_out_curve),
+        fade_type: clip.fade_type,
         fades_ms: audio.then_some((clip.fade_in_ms, clip.fade_out_ms)),
         follow_tempo: audio.then_some(clip.follow_tempo),
         version,
@@ -639,22 +654,19 @@ fn edit_regions(e: &mut Editor, event: &RegionEvent) -> Result<(), EditError> {
         SetColour { regions, colour } => e.set_clip_colour(&ids(regions), *colour),
         SetGain { regions, db } => e.set_clip_gain(&ids(regions), (*db).into()),
         FollowTempo { regions, follow } => e.set_follow_tempo(&ids(regions), *follow),
+        Reverse { regions, reverse } => e.set_region_reverse(&ids(regions), *reverse),
+        Stretch { regions, percent } => e.set_region_stretch(&ids(regions), *percent),
+        Curve {
+            regions,
+            incoming,
+            curve,
+        } => e.set_fade_curve(&ids(regions), *incoming, *curve),
+        FadeType { regions, kind } => e.set_fade_type(&ids(regions), *kind),
         SetFade {
             regions,
             fade_in,
             ms,
-        } => e.group("Change Fades", |e| {
-            for id in ids(regions) {
-                let clip = e.project().clip(id).ok_or(EditError::NoSuchClip(id))?;
-                let (a, b) = if *fade_in {
-                    (*ms, clip.fade_out_ms)
-                } else {
-                    (clip.fade_in_ms, *ms)
-                };
-                e.set_clip_fades(&[id], a, b)?;
-            }
-            Ok(())
-        }),
+        } => e.set_fade_length(&ids(regions), *fade_in, *ms),
         PinVersion { region, version } => {
             let id = ClipId::from_raw(*region);
             let version = version.map(VersionId::from_raw);

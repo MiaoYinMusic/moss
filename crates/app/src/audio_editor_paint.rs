@@ -506,7 +506,7 @@ impl AudioEditor {
                 continue;
             }
             let x = window.pixel_snap(self.x(region.tick_of(map, hit)));
-            if x - last < px(MIN_GAP) {
+            if (x - last).abs() < px(MIN_GAP) {
                 continue;
             }
             last = x;

@@ -205,6 +205,12 @@ impl Editor {
         let mut places: Vec<Place> = Vec::new();
         let mut hidden = Vec::new();
         for clip in under {
+            // A fresh take must play forwards at recorded speed. Keep it
+            // separate when the existing region has a different clock.
+            if clip.reverse || clip.stretch != 1. {
+                places.clear();
+                continue;
+            }
             let bar = self.project.bars().at(clip.start).signature.bar_length();
             let goes_on = clip.repeats_until - end > TICKS_PER_SHOWN_TICK;
             // Somebody who stops shortly after the next region has begun does not
@@ -780,6 +786,11 @@ impl Editor {
                     "only regions on the same track can become a take folder",
                 ));
             }
+            if clips.iter().any(|c| c.reverse || c.stretch != base.stretch) {
+                return Err(EditError::Impossible(
+                    "turn off Reverse and match the Stretch settings before packing takes",
+                ));
+            }
             let settings = |clip: &Clip| (clip.gain_db, clip.follow_tempo, clip.looped);
             let common = (base.gain_db, base.follow_tempo, Loop::Off);
             if clips.iter().any(|clip| settings(clip) != common) {
@@ -854,6 +865,19 @@ impl Editor {
             editor.put(base.id, Field::RIGHT, last);
             editor.put(base.id, Field::MUTED, is_silent);
             let end = clips.iter().max_by_key(|clip| clip.end());
+            if let Some(end) = end {
+                for field in [
+                    Field::FADE_TYPE,
+                    Field::FADE_OUT_CURVE,
+                    Field::FADE_OUT_AFTER,
+                ] {
+                    editor.put(
+                        base.id,
+                        field,
+                        editor.document.value(end.id.0, field).clone(),
+                    );
+                }
+            }
             let fade_out = end.map_or(0.0, |clip| clip.fade_out_ms);
             editor.put(
                 base.id,

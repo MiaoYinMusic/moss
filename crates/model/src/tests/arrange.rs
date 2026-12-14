@@ -630,3 +630,24 @@ fn a_repeat_in_another_tempo_keeps_both_its_seconds_and_its_spacing() {
         assert_eq!(heard(e.project(), 0), old);
     }
 }
+
+#[test]
+fn clearing_a_bar_of_reversed_stretched_audio_leaves_the_right_windows() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let id = e.add_recording(track, two_bars(2), 0, 0, "").unwrap();
+    e.set_region_reverse(&[id], true).unwrap();
+    e.set_region_stretch(&[id], 200.).unwrap();
+    e.set_fade_curve(&[id], false, 42).unwrap();
+    let [_, middle, _] = sections(&mut e);
+    let before = e.project().clone();
+    e.clear_song_sections(&[middle]).unwrap();
+    let s = e.project().audio_spans(track);
+    assert_eq!(s.len(), 2);
+    assert_eq!((s[0].first_frame, s[0].frames), (144000, 48000));
+    assert_eq!((s[1].first_frame, s[1].frames), (0, 96000));
+    assert!(s.iter().all(|s| s.reversed && s.stretch == 2.));
+    assert_eq!(s[1].fade_out_curve, 42);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project(), &before);
+}
