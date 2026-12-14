@@ -299,7 +299,9 @@ impl Editor {
                         // If the value is older than this step, somebody has
                         // taken it back already.
                         let now = editor.document.entry(object, write.field)?;
-                        (!born.contains(&object) && now.origin >= *id)
+                        let restored_route = matches!(step.change.kind, ChangeKind::GoBack(_))
+                            && write.origin == Some(now.origin);
+                        (!born.contains(&object) && (now.origin >= *id || restored_route))
                             .then(|| Restored::new(object, write.field, before.as_ref()))
                     })
                     .collect();
@@ -763,7 +765,19 @@ impl Editor {
         values.sort_by_key(|(object, field, _)| (*object, *field));
         self.edit(ChangeKind::GoBack(id), "Go Back", |editor| {
             for (object, field, value) in values {
-                editor.put(object, field, value);
+                // A restored connection must win exactly the same circles as before.
+                if matches!(field, Field::OUTPUT | Field::SEND_TO)
+                    && matches!(value, Value::Object(_))
+                    && let Some(entry) = past.entry(object, field)
+                    && editor
+                        .document
+                        .entry(object, field)
+                        .is_none_or(|now| now.origin != entry.origin || now.value != value)
+                {
+                    editor.put_from(object, field, value, Some(entry.origin));
+                } else {
+                    editor.put(object, field, value);
+                }
             }
             Ok(())
         })

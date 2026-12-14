@@ -302,6 +302,7 @@ impl Editor {
         self.edit(ChangeKind::Edit, "Delete Controller Events", |editor| {
             editor.find_notes(source)?;
             let controls = editor.project.controls(source);
+            let ids: BTreeSet<_> = ids.iter().copied().collect();
             for control in controls.iter().filter(|c| ids.contains(&c.id)) {
                 editor.put(control.id, Field::DELETED, true);
             }
