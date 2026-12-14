@@ -14,24 +14,68 @@ use gpui::{
     App, Bounds, Context, Corners, Hsla, MouseDownEvent, Pixels, Point, Window, point, px, size,
 };
 use moss_model::{Automated, Track, TrackId, TrackKind, fader_decibels, fader_position};
-use moss_session::AutomationMode;
+use moss_session::{AutomationMode, Session};
 
 type Pt = Point<Pixels>;
 type Rect = Bounds<Pixels>;
 
 #[derive(Clone, Copy, Debug)]
 enum Control {
-    Order(usize),
+    Order(Option<Place>),
     Volume(f64),
     Pan { initial: f64, value: f64 },
+}
+
+/// A gap between siblings. The next sibling can change while the button is down.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    stack: Option<TrackId>,
+    after: Option<TrackId>,
+}
+
+impl Place {
+    /// Resolve the same gap for the insertion line and for the edit. If the
+    /// preceding sibling has moved into a new stack, follow it there.
+    fn resolve(
+        self,
+        session: &Session,
+        moving: &[TrackId],
+    ) -> Option<(Option<TrackId>, Option<TrackId>)> {
+        let project = session.project();
+        let stack = match self.after {
+            Some(id) => project.track(id)?.stack,
+            None => self.stack,
+        };
+        if let Some(id) = stack
+            && (project.track(id).is_none()
+                || moving.contains(&id)
+                || project.ancestors(id).any(|p| moving.contains(&p)))
+        {
+            return None;
+        }
+        let siblings: Vec<_> = project
+            .tracks_in_order()
+            .into_iter()
+            .filter(|t| t.stack == stack)
+            .map(|t| t.id)
+            .collect();
+        let index = match self.after {
+            Some(id) => siblings.iter().position(|&s| s == id)? + 1,
+            None => 0,
+        };
+        let rest = &siblings[index..];
+        if rest.starts_with(moving) {
+            return None;
+        }
+        let below = rest.iter().copied().find(|id| !moving.contains(id));
+        Some((stack, below))
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct HeaderDrag {
     pub(crate) track: TrackId,
     pressed: Pt,
-    target: Option<TrackId>,
-    depth: usize,
     control: Control,
     moved: bool,
     collapse: bool,
@@ -280,7 +324,7 @@ impl Timeline {
     }
 
     pub fn reveal(&mut self, id: TrackId, cx: &Context<Self>) {
-        if let Some(i) = self.row_of(id, cx) {
+        if let Some(i) = self.visible_row(id, cx) {
             let extent = self.extent(cx);
             let top = self.y_of_row(i);
             let dy = top.clamp(0., (extent.height - self.viewport.track_height()).max(0.)) - top;
@@ -293,7 +337,9 @@ impl Timeline {
         let Some(id) = w.selection().track else {
             return;
         };
-        if let Some(i) = self.row_of(id, cx).and_then(|i| i.checked_add_signed(step))
+        if let Some(i) = self
+            .visible_row(id, cx)
+            .and_then(|i| i.checked_add_signed(step))
             && let Some(t) = w.session().visible_tracks(false).get(i)
         {
             let id = t.id;
@@ -309,6 +355,7 @@ impl Timeline {
             return;
         };
         let rows = w.session().visible_tracks(false);
+        let focus = w.session().visible_parent(focus, false);
         let Some(anchor) = rows.iter().position(|t| t.id == focus) else {
             return;
         };
@@ -514,24 +561,84 @@ impl Timeline {
             if !session.strip_selected(id) {
                 return;
             }
-            self.moving_tracks = session
+            let selected: Vec<_> = session
                 .visible_tracks(false)
                 .into_iter()
                 .filter(|t| session.strip_selected(t.id))
                 .map(|t| t.id)
                 .collect();
-            Control::Order(row)
+            self.moving_tracks = session.project().track_roots(&selected);
+            Control::Order(None)
         };
         self.gesture = Some(Gesture::Header(HeaderDrag {
             track: id,
             pressed: p,
-            target: None,
-            depth: 0,
             control,
             moved: false,
             collapse,
             keep_regions: alt,
         }));
+    }
+
+    fn header_place(&self, track: TrackId, pressed: Pt, p: Pt, cx: &App) -> Option<Place> {
+        let session = self.document.read(cx).session();
+        let project = session.project();
+        let rows = session.visible_tracks(false);
+        let y = f32::from(p.y - self.areas.headers.top());
+        let row = self.row_at(y).unwrap_or_default().min(rows.len());
+        let fraction = (y - self.y_of_row(row)) / self.viewport.track_height();
+        let inside = |point: Pt| point.x >= self.areas.headers.left() + px(28.);
+        // A name is well to the right of the level boundary. Only deliberately
+        // crossing it can change the parent at the original position.
+        if (p - pressed).magnitude() < 9.
+            || (rows.get(row).is_some_and(|t| t.id == track) && inside(p) == inside(pressed))
+        {
+            return None;
+        }
+
+        let moving: std::collections::HashSet<_> = project
+            .with_subtracks(&self.moving_tracks)
+            .into_iter()
+            .collect();
+        if let Some(t) = rows.get(row)
+            && !moving.contains(&t.id)
+            && project.stack_kind(t.id).is_some()
+        {
+            let stack = Some(t.id);
+            if session.closed(t.id, false) {
+                if (0.25..0.75).contains(&fraction) {
+                    let after = project
+                        .subtracks(t.id)
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|id| !moving.contains(id));
+                    return Some(Place { stack, after });
+                }
+            } else if fraction >= 0.5 {
+                return Some(Place { stack, after: None });
+            }
+        }
+        let gap = (row + usize::from(fraction >= 0.5)).min(rows.len());
+        let (above, below) = rows.split_at(gap);
+        let mut stack = below
+            .iter()
+            .find(|t| !moving.contains(&t.id))
+            .and_then(|t| t.stack);
+        if let Some(prev) = above.iter().rev().find(|t| !moving.contains(&t.id))
+            && let Some(parent) = prev.stack
+            && stack != Some(prev.id)
+            && inside(p)
+        {
+            // At the foot of a stack the right side is still inside.
+            stack = Some(parent);
+        }
+        let after = above
+            .iter()
+            .rev()
+            .find(|t| t.stack == stack && !moving.contains(&t.id))
+            .map(|t| t.id);
+        Some(Place { stack, after })
     }
 
     pub fn move_header(&self, mut d: HeaderDrag, p: Pt, cx: &mut Context<Self>) -> HeaderDrag {
@@ -540,35 +647,8 @@ impl Timeline {
             return d;
         }
         match &mut d.control {
-            Control::Order(i) => {
-                let session = self.document.read(cx).session();
-                let rows = session.visible_tracks(false);
-                let y = f32::from(p.y - self.areas.headers.top());
-                let row = self.row_at(y).unwrap_or_default();
-                let fraction = (y - self.y_of_row(row)) / self.viewport.track_height();
-                *i = (row + usize::from(fraction >= 0.5)).min(rows.len());
-                d.target = rows.get(*i).and_then(|t| t.stack);
-                if let Some(t) = rows.get(row)
-                    && session.closed(t.id, false)
-                    && (0.25..0.75).contains(&fraction)
-                {
-                    d.target = Some(t.id);
-                    *i = row + 1;
-                } else if let Some(prev) = i.checked_sub(1).and_then(|n| rows.get(n)) {
-                    // At the foot of a stack the pointer chooses which level ends here.
-                    if let Some(parent) = prev.stack
-                        && d.target != Some(parent)
-                        && !rows.get(*i).is_some_and(|t| t.stack == Some(prev.id))
-                    {
-                        let x = f32::from(p.x - self.areas.headers.left());
-                        if x >= 28. {
-                            d.target = Some(parent);
-                        }
-                    }
-                }
-                d.depth = d
-                    .target
-                    .map_or(0, |p| 1 + session.project().ancestors(p).count());
+            Control::Order(place) => {
+                *place = self.header_place(d.track, d.pressed, p, cx);
             }
             Control::Volume(v) => {
                 *v = volume(p, Header::new(self, 0).volume);
@@ -592,43 +672,13 @@ impl Timeline {
         }
         let moving = std::mem::take(&mut self.moving_tracks);
         self.document.update(cx, |w, cx| {
-            let Control::Order(i) = d.control else { return };
-            if !d.moved {
-                if d.collapse && moving.contains(&id) {
-                    w.select_tracks(id, &[id], d.keep_regions, cx);
-                }
-                return;
+            if !d.moved && d.collapse && w.project().track(id).is_some() {
+                w.select_tracks(id, &[id], d.keep_regions, cx);
             }
-            let rows = w.session().visible_tracks(false);
-            let ids: Vec<_> = rows
-                .iter()
-                .filter(|t| moving.contains(&t.id))
-                .map(|t| t.id)
-                .collect();
-            if ids.is_empty() {
-                return;
-            }
-            let mut order: Vec<_> = rows
-                .iter()
-                .filter(|t| !moving.contains(&t.id))
-                .map(|t| t.id)
-                .collect();
-            let index = rows
-                .iter()
-                .take(i)
-                .filter(|t| !moving.contains(&t.id))
-                .count();
-            let below = order
-                .get(index)
-                .copied()
-                .filter(|&id| w.project().track(id).is_some_and(|t| t.stack == d.target));
-            order.splice(index..index, ids.iter().copied());
-            if order.into_iter().ne(rows.iter().map(|t| t.id))
-                || ids
-                    .iter()
-                    .any(|&id| w.project().track(id).is_some_and(|t| t.stack != d.target))
+            if let Control::Order(Some(place)) = d.control
+                && let Some((stack, below)) = place.resolve(w.session(), &moving)
             {
-                w.change(cx, |s| s.move_tracks_to(&ids, d.target, below));
+                w.change(cx, |s| s.move_tracks_to(&moving, stack, below));
             }
         });
     }
@@ -963,19 +1013,43 @@ pub fn mode(mode: AutomationMode, is_ignored: bool, has_curves: bool) -> (&'stat
     }
 }
 
-pub fn insertion(t: &Timeline, p: &mut Painter) {
-    if let Some(Gesture::Header(HeaderDrag {
-        control: Control::Order(i),
-        depth,
-        moved: true,
+pub fn insertion(t: &Timeline, p: &mut Painter, cx: &App) {
+    let Some(Gesture::Header(HeaderDrag {
+        control: Control::Order(Some(place)),
         ..
     })) = t.gesture
-    {
-        let y = t.areas.headers.top() + px(t.y_of_row(i));
-        let at = point(t.areas.headers.left() + px(depth.min(4) as f32 * 9.), y);
-        p.rect(
-            rect(at, 0., -1., (t.areas.headers.right() - at.x).into(), 2.),
-            theme::accent(),
-        );
+    else {
+        return;
+    };
+    let session = t.document.read(cx).session();
+    let Some((stack, _)) = place.resolve(session, &t.moving_tracks) else {
+        return;
+    };
+    let rows = session.visible_tracks(false);
+    let mut row = 0;
+    if let Some(id) = place.after.or(stack) {
+        let visible = session.visible_parent(id, false);
+        let Some(i) = rows.iter().position(|t| t.id == visible) else {
+            return;
+        };
+        row = i + 1;
+        if place.after.is_some() {
+            // A drop after an open stack goes below its last visible child.
+            while row < rows.len()
+                && session
+                    .project()
+                    .ancestors(rows[row].id)
+                    .any(|p| p == visible)
+            {
+                row += 1;
+            }
+        }
     }
+    let depth = stack.map_or(0, |p| 1 + session.project().ancestors(p).count());
+    let y = t.areas.headers.top() + px(t.y_of_row(row));
+    let at = point(t.areas.headers.left() + px(depth.min(4) as f32 * 9.), y);
+    p.rect(
+        rect(at, 0., -1., (t.areas.headers.right() - at.x).into(), 2.).intersect(&t.areas.headers),
+        theme::accent(),
+    );
 }

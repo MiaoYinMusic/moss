@@ -129,3 +129,25 @@ with subprocess.Popen([binary, "mcp", "--profile", str(profile)], stdin=subproce
             client.kill()
 bounce("final.wav")
 assert (anna.folder / "layers.wav").read_bytes() == (anna.folder / "final.wav").read_bytes()
+
+print("4  Fold Sum 1 above Guitar's open takes and Pan lane")
+# Pack two copies of the imported sound. Folder 1 is still closed on Anna's side.
+anna.do("key enter", "click 267,411", "choose Pulse.wav", "key cmd-shift-i", "wait-idle",
+        "click 267,411", "key cmd-r", "click 267,411", "key ctrl-cmd-f", "wait-idle")
+assert expect("    plays ").count("    take ") == 2
+anna.do("key a", "click 241,445", "wait-idle")
+for width, height, arrow in [(1440, 900, 243), (1120, 480, 156)]:
+    if width == 1120:
+        # Scroll past Synth so we can also check the row below the Pan lane.
+        anna.do("key cmd-up", "key cmd-up", f"size {width},{height}", "wait-idle",
+                "scroll 850,325 0 -54", "wait-idle")
+    for state in ("folded", "reopened"):
+        anna.do(f"click 239,{arrow}", "move 850,325", "wait-idle")
+        if width == 1440:
+            y = 481 if state == "folded" else 584
+            anna.do(f"double {560 if state == 'folded' else 660},{y}", "wait-idle")
+            guitar = expect('  curve "Pan"').split('"Guitar" Audio')[1].split("\ntrack ")[0]
+            curve = next(line for line in guitar.splitlines() if '  curve "Pan"' in line)
+            assert curve.count(",") == (1 if state == "folded" else 2), guitar
+            assert "    plays " in guitar, guitar
+        anna.do(f"shot lanes-{width}-{state}.png")

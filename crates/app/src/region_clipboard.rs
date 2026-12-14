@@ -58,30 +58,17 @@ impl Clipboard {
     }
 
     pub fn copy(workspace: &Workspace) -> Self {
-        let session = workspace.session();
-        let rows: Vec<_> = session.visible_tracks(false).iter().map(|t| t.id).collect();
-        Self::capture(workspace.project(), workspace.selected_regions(), |id| {
-            rows.iter()
-                .position(|&row| row == session.visible_parent(id, false))
-        })
+        Self::regions(workspace.project(), workspace.selected_regions())
     }
 
-    #[cfg(test)]
     fn regions<'a>(project: &Project, clips: impl Iterator<Item = &'a Clip>) -> Self {
+        // Folding a stack changes its row, never the distance between sources.
         let tracks = project.tracks_in_order();
-        Self::capture(project, clips, |id| tracks.iter().position(|t| t.id == id))
-    }
-
-    fn capture<'a>(
-        project: &Project,
-        clips: impl Iterator<Item = &'a Clip>,
-        row: impl Fn(TrackId) -> Option<usize>,
-    ) -> Self {
         let saved = clips
             .filter_map(|clip| {
                 Some(Saved {
                     clip: clip.clone(),
-                    row: row(clip.track)?,
+                    row: tracks.iter().position(|t| t.id == clip.track)?,
                     recording: project.recording(clip.source).cloned(),
                     flex: project.flex(clip.source),
                     pitches: project.pitch_notes(clip.source, &[]),
@@ -96,36 +83,28 @@ impl Clipboard {
         Self(saved)
     }
 
-    #[cfg(test)]
-    fn paste(
+    pub fn paste(
         &self,
         editor: &mut Editor,
         track: TrackId,
         at: Ticks,
-    ) -> Result<Vec<ClipId>, EditError> {
-        let rows: Vec<_> = editor
-            .project()
-            .tracks_in_order()
-            .iter()
-            .map(|t| t.id)
-            .collect();
-        self.paste_on(editor, track, at, &rows)
-    }
-
-    pub fn paste_on(
-        &self,
-        editor: &mut Editor,
-        track: TrackId,
-        at: Ticks,
-        tracks: &[TrackId],
     ) -> Result<Vec<ClipId>, EditError> {
         let Some(first) = self.0.iter().map(|s| s.clip.start).min() else {
             return Ok(vec![]);
         };
         let top = self.0.iter().map(|s| s.row).min().unwrap_or_default();
+        let tracks = editor.project().tracks_in_order();
+        // The main track stands for the whole selection, including clips
+        // selected alongside the block on other rows.
+        let back_home = self.0.iter().any(|s| {
+            editor
+                .project()
+                .ancestors(s.clip.track)
+                .any(|id| id == track)
+        });
         let row = tracks
             .iter()
-            .position(|&t| t == track)
+            .position(|t| t.id == track)
             .ok_or(EditError::NoSuchTrack(track))?;
         let mut targets = Vec::new();
         for saved in &self.0 {
@@ -138,22 +117,19 @@ impl Clipboard {
                     "the takes changed or are missing here. Copy the folder again or flatten it before copying",
                 ));
             }
-            let destination = tracks
-                .get(row + saved.row - top)
-                .ok_or(EditError::Impossible(
-                    "Select a track with enough tracks below it to paste these regions.",
-                ))?;
+            let destination = if back_home {
+                saved.clip.track
+            } else {
+                tracks
+                    .get(row + saved.row - top)
+                    .ok_or(EditError::Impossible(
+                        "Select a track with enough tracks below it to paste these regions.",
+                    ))?
+                    .id
+            };
             targets.push(ClipTarget {
                 clip: saved.clip.id,
-                track: if editor
-                    .project()
-                    .ancestors(saved.clip.track)
-                    .any(|id| id == *destination)
-                {
-                    saved.clip.track
-                } else {
-                    *destination
-                },
+                track: destination,
                 start: at + saved.clip.start - first,
             });
         }

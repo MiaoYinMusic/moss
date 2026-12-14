@@ -394,13 +394,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let focus = self.session().selected_track().unwrap_or(id);
+        // The other view can have this stack open when ours is closed.
+        let anchor = self.session().visible_parent(focus, mixer);
         let order = self.session().visible_tracks(mixer);
         let index = |id| order.iter().position(|t| t.id == id);
         if m.shift
-            && let (Some(a), Some(b)) = (index(focus), index(id))
+            && let (Some(a), Some(b)) = (index(anchor), index(id))
         {
             let range: Vec<_> = order[a.min(b)..=a.max(b)].iter().map(|t| t.id).collect();
-            self.select_tracks(focus, &range, m.alt, cx);
+            self.select_tracks(anchor, &range, m.alt, cx);
         } else if m.platform {
             let mut ids = self.session().selected_tracks();
             if ids.contains(&id) {

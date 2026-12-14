@@ -145,13 +145,22 @@ impl Editor {
     /// Its clips are hidden with it, and come back with it. What went into a bus
     /// goes to the main output then.
     pub fn delete_tracks(&mut self, tracks: &[TrackId]) -> Result<(), EditError> {
-        let label = title("Delete", tracks.len(), "Track");
+        for &track in tracks {
+            self.find_track(track)?;
+        }
+        self.delete_named_tracks(&self.project.with_subtracks(tracks), tracks.len())
+    }
+
+    /// The confirmation dialog already included the subtracks. Leave later
+    /// arrivals to the same parent and output fallback as a concurrent move.
+    pub fn delete_tracks_exact(&mut self, tracks: &[TrackId]) -> Result<(), EditError> {
+        self.delete_named_tracks(tracks, tracks.len())
+    }
+
+    fn delete_named_tracks(&mut self, tracks: &[TrackId], count: usize) -> Result<(), EditError> {
+        let label = title("Delete", count, "Track");
         self.edit(ChangeKind::Edit, &label, |editor| {
-            for &track in tracks {
-                editor.find_track(track)?;
-            }
-            let all = editor.project.with_subtracks(tracks);
-            for track in &all {
+            for track in tracks {
                 if editor.find_track(*track)?.kind == TrackKind::Output {
                     return Err(EditError::Impossible("the main output cannot be deleted"));
                 }

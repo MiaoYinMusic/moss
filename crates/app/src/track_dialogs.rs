@@ -101,7 +101,7 @@ impl Timeline {
                 .chain(tracks[..i].iter().rev())
                 .find(|t| !ids.contains(&t.id))
                 .map(|t| t.id);
-            if w.edit(cx, |e| e.delete_tracks(ids)).is_some() {
+            if w.edit(cx, |e| e.delete_tracks_exact(ids)).is_some() {
                 w.select(next, vec![], cx);
             }
         });

@@ -77,3 +77,351 @@ fn drop_into_a_closed_stack_and_back_out_at_the_left_edge(cx: &mut TestAppContex
     assert_eq!(r.project(|p| p.subtracks(main).to_vec()), [drums]);
     assert_eq!(r.project(|p| p.track(bass).unwrap().stack), None);
 }
+
+fn shift() -> Modifiers {
+    Modifiers {
+        shift: true,
+        ..Default::default()
+    }
+}
+
+fn command() -> Modifiers {
+    Modifiers {
+        platform: true,
+        ..Default::default()
+    }
+}
+
+fn stack(r: &mut Rig, first: usize, last: usize) -> TrackId {
+    r.pick(first, Modifiers::default());
+    if first != last {
+        r.pick(last, shift());
+    }
+    r.press("shift-cmd-g", false);
+    r.selected_track()
+}
+
+fn ben_edits(r: &mut Rig, edit: impl FnOnce(&mut moss_model::Editor)) {
+    use moss_model::{Clock, Editor, Person, PersonId};
+    let here: Vec<_> = r.cx.read(|cx| {
+        r.document
+            .read(cx)
+            .session()
+            .editor()
+            .unsent()
+            .cloned()
+            .collect()
+    });
+    let ben = Person {
+        id: PersonId::from_raw(77),
+        name: "Ben".into(),
+        colour: None,
+    };
+    let mut ben = Editor::with_session(ben, 77, Clock::system());
+    ben.receive((1..).zip(here)).unwrap();
+    edit(&mut ben);
+    let new = ben.take_outgoing();
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.receive((100_000..).zip(new))).unwrap();
+    });
+    r.tick();
+    r.frames();
+}
+
+#[gpui::test]
+fn an_unsteady_press_does_not_change_the_mix_or_send_an_edit(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    stack(&mut r, 1, 2);
+    let before = r.project(Clone::clone);
+    let sent = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().editor().unsent().count())
+    };
+    let count = sent(&r);
+    let wobble = |r: &mut Rig, row, x, y| {
+        let p = r.header(row, x, y);
+        r.drag(p, p + point(px(4.), px(0.)));
+        assert!(r.project(|p| p == &before), "row {row} at {y}");
+        assert_eq!(sent(r), count);
+        assert!(r.cx.read(|cx| r.document.read(cx).notices.banner().is_none()));
+    };
+    wobble(&mut r, 4, 80., 20.);
+    wobble(&mut r, 1, 40., 60.);
+    r.pick(4, command());
+    wobble(&mut r, 1, 40., 20.);
+    let arrow = r.header(1, 15., 39.);
+    r.click(arrow);
+    wobble(&mut r, 1, 40., 39.);
+}
+
+#[gpui::test]
+fn a_selected_stack_and_its_children_do_not_count_as_drop_targets(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let main = stack(&mut r, 3, 4);
+    r.pick(1, Modifiers::default());
+    r.pick(3, command());
+    let (from, to) = (r.header(1, 40., 39.), r.header(3, 40., 10.));
+    r.drag(from, to);
+    let [synth, drums, bass, guitar, keys, strings] = [1, 2, 3, 4, 5, 6].map(TrackId::from_raw);
+    let order = r.project(|p| {
+        p.tracks_in_order()[..7]
+            .iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(order, [synth, bass, drums, main, guitar, keys, strings]);
+}
+
+#[gpui::test]
+fn a_drop_follows_the_track_above_when_ben_groups_the_pair(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let [synth, drums, vocals] = [1, 2, 7].map(TrackId::from_raw);
+    let (from, to) = (r.header(6, 40., 39.), r.header(1, 40., 10.));
+    r.drag_moves(from, to, Modifiers::default());
+    ben_edits(&mut r, |e| {
+        e.create_track_stack(&[synth, drums], StackKind::Folder, "")
+            .unwrap();
+    });
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        r.project(|p| p.subtracks(p.tracks_in_order()[0].id).to_vec()),
+        [synth, vocals, drums]
+    );
+}
+
+#[gpui::test]
+fn folding_repositions_takes_and_automation_before_the_next_click(cx: &mut TestAppContext) {
+    use moss_model::Automated;
+    let mut r = Rig::new(cx);
+    let [guitar, keys] = [4, 5].map(TrackId::from_raw);
+    let main = stack(&mut r, 1, 2);
+    r.pick(4, Modifiers::default());
+    r.press("ctrl-cmd-f", false);
+    r.press("a", false);
+    r.timeline.update(r.cx, |t, cx| {
+        t.toggle_automation_lanes(guitar, cx);
+        t.add_automation_lane(guitar, cx);
+    });
+    r.frames();
+    r.tick();
+    let heights = |r: &mut Rig, row| r.timeline(|t| (t.takes_height(row), t.lanes_below(row)));
+    let open = heights(&mut r, 4);
+    assert!(open.0 > 0. && open.1 > open.0);
+    let arrow = r.header(1, 15., 39.);
+    r.click(arrow);
+    assert_eq!(heights(&mut r, 2), open);
+    let lane = r.cx.read(|cx| {
+        let p = r.document.read(cx).project();
+        r.timeline.read(cx).automation_lanes(2, guitar, p)[1]
+    });
+    let at = point(r.at(TICKS_PER_WHOLE, 0).x, lane.bounds.center().y);
+    r.double_click(at);
+    assert_eq!(r.project(|p| p.points(Automated::Volume(keys)).len()), 0);
+    assert!(!r.project(|p| p.points(lane.of).is_empty()));
+    r.tick();
+    r.document
+        .update(r.cx, |w, cx| w.toggle_stack(main, true, false, cx));
+    assert_eq!(heights(&mut r, 4), open);
+    assert_eq!(heights(&mut r, 2), (0., 0.));
+}
+
+#[gpui::test]
+fn paste_keeps_the_real_tracks_across_stack_disclosure(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let [drums, bass] = [2, 3].map(TrackId::from_raw);
+    let main = stack(&mut r, 1, 2);
+    let arrow = r.header(1, 15., 39.);
+    for closed in [false, true] {
+        if closed {
+            let block = r.at(10, 1);
+            r.click(block);
+        } else {
+            let (a, b) = (r.at(10, 2), r.at(10, 3));
+            r.click(a);
+            r.cx.simulate_click(b, shift());
+        }
+        r.press("cmd-c", false);
+        r.click(arrow);
+        if closed {
+            r.pick(2, Modifiers::default());
+        }
+        assert_eq!(r.selected_track(), if closed { drums } else { main });
+        r.document.update(r.cx, |w, cx| {
+            w.with_session(cx, |s| s.seek(400 * TICKS_PER_WHOLE))
+        });
+        r.press("cmd-v", false);
+        let tracks: Vec<_> = r.selected().iter().map(|&c| r.clip(c).0).collect();
+        assert_eq!(tracks, [drums, bass]);
+        r.press("cmd-z", false);
+    }
+}
+
+fn closed_drums(r: &mut Rig) -> TrackId {
+    let main = stack(r, 1, 1);
+    let arrow = r.header(1, 15., 39.);
+    r.click(arrow);
+    main
+}
+
+#[gpui::test]
+fn shift_toggles_a_block_and_a_drag_keeps_the_whole_selection(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let main = closed_drums(&mut r);
+    let blocks = r.cx.read(|cx| r.document.read(cx).overview(main));
+    let (a, b) = (r.at(10, 1), r.at(blocks[1].start + 10, 1));
+    r.click(a);
+    r.cx.simulate_click(b, shift());
+    r.cx.simulate_click(b, shift());
+    assert_eq!(r.selected(), blocks[0].clips);
+    r.cx.simulate_click(b, shift());
+    let bass = r.at(TICKS_PER_QUARTER, 2);
+    r.cx.simulate_click(bass, shift());
+    let before: Vec<_> = r
+        .selected()
+        .into_iter()
+        .map(|id| (id, r.clip(id)))
+        .collect();
+    assert_eq!(
+        before.len(),
+        blocks[0].clips.len() + blocks[1].clips.len() + 1
+    );
+    // Start on the overview and on an ordinary region. Both moves cross a row.
+    for (from, tick, row) in [(a, 10, 3), (bass, TICKS_PER_QUARTER, 1)] {
+        let to = r.at(4 * TICKS_PER_WHOLE + tick, row);
+        r.drag(from, to);
+        for &(id, (home, start)) in &before {
+            assert_eq!(r.clip(id), (home, start + 4 * TICKS_PER_WHOLE));
+        }
+        r.press("cmd-z", false);
+    }
+}
+
+#[gpui::test]
+fn a_block_has_a_region_menu_and_keeps_the_other_selected_regions(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let main = closed_drums(&mut r);
+    let block = r.at(10, 1);
+    let bass = r.at(TICKS_PER_QUARTER, 2);
+    r.click(block);
+    r.cx.simulate_click(bass, shift());
+    let before = r.selected();
+    assert_eq!(before.len(), 2);
+    r.right_click(block);
+    assert_eq!(r.selected(), before);
+    assert_eq!(r.selected_track(), main);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Region));
+}
+
+#[gpui::test]
+fn delete_leaves_a_late_arrival_playing_outside_the_stack(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let [drums, vocals] = [2, 7].map(TrackId::from_raw);
+    let main = stack(&mut r, 1, 1);
+    r.press("cmd-backspace", false);
+    ben_edits(&mut r, |e| {
+        e.move_tracks_to(&[vocals], Some(main), None).unwrap()
+    });
+    let named = r.timeline(|t| match &t.dialog {
+        Some(crate::track_dialogs::Dialog::Delete(ids)) => ids.clone(),
+        _ => panic!("the question disappeared"),
+    });
+    assert_eq!(named, [main, drums]);
+    r.click_widget("confirm-delete");
+    r.project(|p| {
+        assert!(p.track(main).is_none() && p.track(drums).is_none());
+        let voice = p.track(vocals).unwrap();
+        assert_eq!((voice.stack, voice.output), (None, Some(TrackId::OUTPUT)));
+        assert_eq!(p.clips_on(vocals).count(), 5);
+    });
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.subtracks(main).to_vec()), [drums, vocals]);
+}
+
+#[gpui::test]
+fn arrow_keys_and_select_all_include_visible_blocks(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let main = closed_drums(&mut r);
+    let blocks = r.cx.read(|cx| r.document.read(cx).overview(main));
+    for (key, i) in [("right", 0), ("right", 1), ("left", 0)] {
+        r.press(key, false);
+        assert_eq!(r.selected(), blocks[i].clips);
+    }
+    r.press("cmd-a", false);
+    assert_eq!(r.selected().len(), 40);
+}
+
+#[gpui::test]
+fn changing_track_height_anchors_the_selected_overview(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    closed_drums(&mut r);
+    let block = r.at(10, 1);
+    r.click(block);
+    r.press("cmd-down", false);
+    assert_eq!(r.at(10, 1).y, block.y);
+}
+
+#[gpui::test]
+fn a_marquee_from_below_the_tracks_focuses_the_visible_main_track(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let main = closed_drums(&mut r);
+    let (from, to) = (r.at(TICKS_PER_QUARTER, 8), r.at(10, 1));
+    r.drag(from, to);
+    assert!(r.selected().contains(&DRUMS));
+    assert_eq!(r.selected_track(), main);
+}
+
+#[gpui::test]
+fn a_new_track_above_the_drop_does_not_push_the_drop_up_one_row(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let [synth, drums, bass, vocals] = [1, 2, 3, 7].map(TrackId::from_raw);
+    let (from, to) = (r.header(6, 40., 39.), r.header(2, 40., 10.));
+    r.drag_moves(from, to, Modifiers::default());
+    ben_edits(&mut r, |e| {
+        e.add_track(TrackKind::Audio, "Lead", Some(synth)).unwrap();
+    });
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(
+        r.project(|p| p.tracks_in_order()[2..5]
+            .iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>()),
+        [drums, vocals, bass]
+    );
+}
+
+#[gpui::test]
+fn moving_an_ordinary_region_skips_the_hidden_rows(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    // Leave the destination empty so the return drag hits the same region.
+    r.document.update(r.cx, |w, cx| {
+        let ids: Vec<_> = w
+            .project()
+            .clips_on(TrackId::from_raw(5))
+            .map(|c| c.id)
+            .collect();
+        w.edit(cx, |e| e.delete_clips(&ids)).unwrap();
+    });
+    stack(&mut r, 2, 3);
+    let arrow = r.header(2, 15., 39.);
+    r.click(arrow);
+    let (from, to) = (r.at(TICKS_PER_QUARTER, 1), r.at(TICKS_PER_QUARTER, 3));
+    r.drag(from, to);
+    assert_eq!(r.clip(DRUMS).0, TrackId::from_raw(5));
+    r.drag(to, from);
+    assert_eq!(r.clip(DRUMS).0, TrackId::from_raw(2));
+}
+
+#[gpui::test]
+fn the_timeline_steps_from_a_child_selected_in_the_independent_mixer(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let main = closed_drums(&mut r);
+    let [drums, bass] = [2, 3].map(TrackId::from_raw);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().follow_stacks(false);
+        w.select_track(drums, cx);
+    });
+    r.press("shift-down", false);
+    assert_eq!(r.tracks(), [main, bass]);
+    r.document.update(r.cx, |w, cx| w.select_track(drums, cx));
+    r.press("down", false);
+    assert_eq!(r.selected_track(), bass);
+}
