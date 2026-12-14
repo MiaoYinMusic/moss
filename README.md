@@ -23,9 +23,9 @@
 
 ## Why Moss?
 
-You, your collaborator and an AI rarely have the same plug-ins. So you pass bounces around, and the notes and sounds behind them stay on one computer. Moss is being built so that **a song stays editable while it moves between you**.
+A song often passes between you, a collaborator and an AI now, and each uses different plug-ins and tools. So you pass bounces around, and nobody can change the notes or sounds inside them. Moss is being built so that **a song stays editable while it moves between you**.
 
-Today Moss records MIDI and microphone, runs VST3 plug-ins (not Audio Units), arranges, mixes and bounces to WAV. Each part below says how far it is.
+Today you can record MIDI and a microphone, play VST3 plug-ins (not Audio Units), arrange, mix and bounce to WAV. Each section below starts by saying how much of it works.
 
 ### Work on one song together
 
@@ -35,17 +35,23 @@ You write the chords on a synth your collaborator doesn't own. You send a bounce
 
 In a shared Moss project, **your Mac turns the synth into audio and both of you can edit that audio**. Your collaborator can split a region and move half of it into the chorus. When you change that chord, Moss updates the sound and keeps the cuts.
 
-### Bring the AI you already use
+### Use AI inside your song
 
-*A draft design. Not built yet.*
+*Not built yet. There is only a draft design.*
 
-Moss will support [MCP](https://modelcontextprotocol.io), a standard way for AI apps to use other programs. Claude, Codex and others will then be able to work in your open project: read the tracks, change the arrangement, add a part. They will be able to change what you can change, and nothing else. Each job will be one step in History, and you can undo it there.
+You'll be able to ask an AI for a part that fits your song, without bouncing or uploading anything yourself. Select the regions it should listen to. Or create an empty track and set the cycle range, and it will listen to the other tracks. Then write "a simple bass that follows the kick". **Moss will send the AI that audio, along with the tempo, the key and the bars.** AI code editors work the same way: you select a few lines, and the AI knows what you mean.
 
-Suno is still only an idea. AI apps can already [make songs in Suno](https://suno.com/mcp), and we'd like yours to put the result on a Moss track, where you cut it, move it and play over it. Whether Suno hands over the audio isn't clear yet. Today you can export the stems from Suno, if your plan has them, and import them with `⇧⌘I`.
+The new part will come back as an audio region in those bars. You'll switch between a few versions while the song plays, and keep one.
+
+We want to connect [Suno](https://suno.com) first. Suno can already add a part that fits your song, but only in its own Studio and in Ableton Live, so we still have to ask whether Moss may connect. The alternative is an AI model that runs on your own Mac, so nothing is sent at all. Before any audio leaves your Mac, Moss will show which tracks it's about to send, and it will ask your collaborator before it sends their parts. See the [design](AI.md) (in Chinese).
+
+Today you can export the stems from Suno, if your plan includes them, and import them into Moss with `⇧⌘I`.
+
+You'll also be able to let an AI app such as Claude or Codex work on the project itself: read the tracks, change the arrangement, add a part. It will connect over [MCP](https://modelcontextprotocol.io), a standard way for AI apps to use other programs. It will be able to change what you can change, and nothing else. Each job will be one step in History, and you can undo it there.
 
 ### Make your own plug-ins
 
-*A draft design. Not built yet.*
+*Not built yet. There is only a draft design.*
 
 You'll describe what you need, such as "a filter that opens with the beat". Your AI will write it, and Moss will test it and put it on the track with controls you can turn. If you can program, you can write one yourself.
 
@@ -183,8 +189,8 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 | Current limits | One tempo per song, one audio track recorded at a time, no software input monitoring |
 | Next | Sharing across Macs and rendering effects added by a second person |
 | Planned | Volume and pan automation, sends and built-in effects on the main output |
-| Draft design, not built | AI apps such as Claude working in your project over MCP, and plug-ins that they or you write for Moss ([design](EXTENSIONS.md) in Chinese) |
-| Ideas, no design yet | Parts from Suno through your AI app, a public store for Moss plug-ins, and AI sound matching |
+| Draft design, not built | [Select regions and have an AI make a part that fits](AI.md); [let AI apps such as Claude edit your project over MCP, and make plug-ins for Moss yourself or with AI](EXTENSIONS.md) (both in Chinese) |
+| Ideas, no design yet | A public store for Moss plug-ins, and AI sound matching |
 | Not planned | Live jamming over the internet, Dolby Atmos, a built-in sound library or stem separation |
 
 ## Under the hood

@@ -5,7 +5,7 @@
 ## 1. 准则
 
 1. **会用 Logic 的人不看说明就会用 Moss。** 快捷键、鼠标操作、窗口布局和用词都以 Logic Pro 13 的默认设置为准，键位用美式（U.S.）那一套。
-2. **只在一处不同：两个人一起用的时候。** Logic 在 Mac 上没有共同编辑，这部分由 [COLLABORATION.md](COLLABORATION.md) 决定。所有不同的地方列在第 5 节，没列出的不同就是错误。
+2. **只在两处不同：两个人一起用的时候，和用 AI 的时候。** Logic 在 Mac 上没有共同编辑，这部分由 [COLLABORATION.md](COLLABORATION.md) 决定；AI 由 [AI.md](AI.md) 和 [EXTENSIONS.md](EXTENSIONS.md) 决定，还没有做。所有不同的地方列在第 5 节，没列出的不同就是错误。
 3. **没做到的键空着。** 一个键在 Logic 里有意思，Moss 就不拿它做别的。
 4. **学用法，不抄东西。** 不用 Apple 的名称、图标、图片、声音和说明书文字，也不拆解 Logic 的程序。依据只有 Apple 公开的[用户手册](https://support.apple.com/guide/logicpro/welcome/mac)和它的默认键位表。
 
@@ -157,7 +157,7 @@
 | 第一版没有总线、发送和总输出上的效果器 | 都有 | 第三方插件混着两个人的声音时，没有人能重新渲染。以后用自带效果器补上 |
 | 插件是 VST3，崩溃后能单独重启 | Audio Unit | Moss 从一开始就是 VST3 |
 
-**不打算做：** 杜比全景声、自带音色库、虚拟乐手、分轨拆分、自带的 AI 助理、Logic Remote。需要助理时，让外面的 agent 通过 MCP 连进来（有设计稿，还没有做），见 [EXTENSIONS.md](EXTENSIONS.md)。
+**不打算做：** 杜比全景声、自带音色库、虚拟乐手、分轨拆分、Logic Remote。AI 不照 Logic 的做法：选中片段或新建一条空轨道，让音乐 AI 生成一个声部，见 [AI.md](AI.md)；外面的 agent 通过 MCP 连进来，见 [EXTENSIONS.md](EXTENSIONS.md)。两样都只有设计稿。
 
 ## 6. 要在 Logic 里亲手试的
 
