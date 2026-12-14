@@ -25,7 +25,7 @@ use moss_effects::{Effect, Kind, Meters, Parameter};
 
 use crate::{theme, ui};
 use controls::{Drag, Editing};
-use paint::{Colors, Monitor};
+use paint::Monitor;
 use spectrum::Spectrum;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -252,7 +252,6 @@ impl Render for Panels {
             );
             let at = inside(f.origin.unwrap_or(initial), extent, viewport);
             f.origin = Some(at);
-            let colors = Colors::new(window);
             let frame = div()
                 .absolute()
                 .left(at.x)
@@ -263,7 +262,7 @@ impl Render for Panels {
                 .debug_selector(move || format!("effect-{slot}"))
                 .rounded(px(10.))
                 .shadow_lg()
-                .bg(colors.panel)
+                .bg(theme::panel())
                 .occlude()
                 .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.raise(slot, cx);
@@ -331,7 +330,6 @@ struct Panel {
     monitor: Option<Entity<Monitor>>,
     spectrum: Option<Entity<Spectrum>>,
     curves: eq::Curves,
-    colors: Colors,
     watching: bool,
 }
 
@@ -370,7 +368,6 @@ impl Panel {
             drag: None,
             edit: None,
             choices: None,
-            colors: Colors::dark(),
             watching: false,
         }
     }

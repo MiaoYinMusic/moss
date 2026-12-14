@@ -10,13 +10,14 @@ use gpui::{
     KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
-use moss_model::{SendId, SlotId, Ticks, TrackId, TrackKind};
+use moss_model::{Automated, SendId, SlotId, Ticks, TrackId, TrackKind};
 use moss_session::{Changed, Meters, Session, SharingStatus};
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
 use crate::bench::Bench;
 use crate::bounce_dialog::BounceDialog;
 use crate::bridge::audio::Audio;
+use crate::bridge::effects::Effects;
 use crate::bridge::library::Library;
 use crate::bridge::mixing::Mixing;
 use crate::bridge::notes::Notes;
@@ -26,6 +27,7 @@ use crate::busy::Busy;
 use crate::channel_strip::StripEvent;
 use crate::commands::{self, plain_command};
 use crate::control_bar::NumberDrag;
+use crate::effect_panel::PanelEvent;
 use crate::entry::{Entry, Subject};
 use crate::history_panel::{HistoryEvent, HistoryPanel};
 use crate::inspector::{Quantize, RegionEvent};
@@ -62,6 +64,7 @@ pub struct Shell {
     pub layout: Layout,
 
     pub mixing: Mixing,
+    pub effects: Effects,
     notes: Notes,
     pub people: People,
     pub roll: Entity<PianoRoll>,
@@ -132,6 +135,7 @@ impl Shell {
             timeline
         });
         let mixing = Mixing::new(library, cx);
+        let effects = Effects::new(cx);
         let roll = cx.new(PianoRoll::new);
         let audio = cx.new(AudioEditor::new);
         let people_panel = cx.new(|_| PeoplePanel::default());
@@ -199,6 +203,12 @@ impl Shell {
             this.region_event(event, cx);
         })
         .detach();
+        cx.subscribe_in(
+            &effects.panels,
+            window,
+            |this, _, event: &PanelEvent, window, cx| this.panel_event(event, window, cx),
+        )
+        .detach();
         cx.subscribe_in(&roll, window, |this, _, event: &RollEvent, window, cx| {
             this.roll_event(event, window, cx);
         })
@@ -234,6 +244,7 @@ impl Shell {
             timeline,
             layout: saved.layout.clone(),
             mixing,
+            effects,
             notes: Notes::default(),
             people: People::default(),
             roll,
@@ -338,6 +349,7 @@ impl Shell {
         let (problem, redraw) = self.document.update(cx, |w, cx| {
             let session = w.session_mut();
             let problem = self.mixing.changed(session, changed, &selected, cx).err();
+            self.effects.changed(session, changed, cx);
             let typing = self.typing.as_ref();
             (self.notes).changed(session, changed, &selected, &self.roll, typing, cx);
             let redraw = self.people.changed(
@@ -368,7 +380,10 @@ impl Shell {
     }
 
     fn read_meters(&mut self, cx: &mut Context<Self>) {
-        let new = (self.document).update(cx, |w, cx| self.mixing.frame(w.session(), cx));
+        let new = (self.document).update(cx, |w, cx| {
+            self.effects.frame(w.session(), cx);
+            self.mixing.frame(w.session(), cx)
+        });
         self.timeline
             .update(cx, |t, cx| t.set_levels(self.mixing.levels(), cx));
         let old = self.meters;
@@ -518,6 +533,7 @@ impl Shell {
                     w.select(track, regions, cx);
                 });
             }
+            StripEvent::OpenPlugin { slot } => self.open_plugin(SlotId::from_raw(slot), cx),
             StripEvent::SetArmed { track, armed } => self.document.update(cx, |w, cx| {
                 let track = TrackId::from_raw(track);
                 if w.session().track_state(track).armed != armed {
@@ -541,6 +557,27 @@ impl Shell {
             }),
             _ => self.document.update(cx, |w, cx| {
                 w.bridge(cx, |session, cx| mixing.strip_event(session, event, cx));
+            }),
+        }
+    }
+
+    fn panel_event(&mut self, event: &PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match *event {
+            PanelEvent::OpenMenu { slot, knob, at } => {
+                let of = Automated::Knob(SlotId::from_raw(slot), knob);
+                let popup = Popup::Knob(of);
+                self.open_menu(&OpenMenu { popup, at }, window, cx);
+            }
+            // Nothing in the project changes before the button is released.
+            PanelEvent::Turn {
+                finished: false, ..
+            } => self.document.update(cx, |w, cx| {
+                if let Err(problem) = Effects::event(w.session_mut(), event) {
+                    w.complain(problem.to_string(), cx);
+                }
+            }),
+            _ => self.document.update(cx, |w, cx| {
+                w.change(cx, |session| Effects::event(session, event));
             }),
         }
     }
@@ -916,32 +953,43 @@ impl Shell {
         cx.notify();
     }
 
+    /// The window of a plug-in, or the panel of one of Moss's own effects.
+    fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            match w.session().effect(slot) {
+                Some(_) => self.effects.open(w.session(), slot, cx),
+                None => drop(w.change(cx, |session| session.open_plugin_window(slot))),
+            };
+        });
+    }
+
     /// Closes all windows of plugins, or brings back those that were open. If there
     /// are none, it opens those of the selected track.
     pub fn toggle_plugin_windows(&mut self, cx: &mut Context<Self>) {
-        self.document.update(cx, |w, cx| {
-            let project = w.project();
-            let slots_of = |track: TrackId| project.slots(track).iter().map(|slot| slot.id);
-            let tracks = project.tracks_in_order().into_iter();
-            let all: Vec<_> = tracks.flat_map(|track| slots_of(track.id)).collect();
-            let is_open = |id: &SlotId| w.session().slot_state(*id).window_is_open;
-            let open: Vec<_> = all.iter().copied().filter(is_open).collect();
-            if !open.is_empty() {
-                for slot in &open {
-                    w.session_mut().close_plugin_window(*slot);
-                }
-                self.hidden_windows = open;
-                return;
+        let w = self.document.read(cx);
+        let project = w.project();
+        let slots_of = |track: TrackId| project.slots(track).iter().map(|slot| slot.id);
+        let strips = project.strips_in_order().into_iter();
+        let all: Vec<_> = strips.flat_map(|strip| slots_of(strip.id)).collect();
+        let is_open = |id: &SlotId| w.session().slot_state(*id).window_is_open;
+        let mut open: Vec<_> = all.iter().copied().filter(is_open).collect();
+        open.extend(self.effects.slots(cx));
+        if !open.is_empty() {
+            for slot in &open {
+                self.effects.close(*slot, cx);
+                (self.document).update(cx, |w, _| w.session_mut().close_plugin_window(*slot));
             }
-            let mut wanted = std::mem::take(&mut self.hidden_windows);
-            wanted.retain(|slot| all.contains(slot));
-            if wanted.is_empty() {
-                wanted.extend(w.selection().track.into_iter().flat_map(slots_of));
-            }
-            for slot in wanted {
-                w.change(cx, |session| session.open_plugin_window(slot));
-            }
-        });
+            self.hidden_windows = open;
+            return;
+        }
+        let mut wanted = std::mem::take(&mut self.hidden_windows);
+        wanted.retain(|slot| all.contains(slot));
+        if wanted.is_empty() {
+            wanted.extend(w.selection().track.into_iter().flat_map(slots_of));
+        }
+        for slot in wanted {
+            self.open_plugin(slot, cx);
+        }
     }
 
     /// Key commands that are plain characters. Not key bindings, because those
@@ -1211,6 +1259,7 @@ impl Render for Shell {
                     }))
                 },
             )
+            .child(self.effects.panels.clone())
             .children(self.render_banner(cx))
             .children(self.render_menu(window, cx))
             .children(self.timeline.update(cx, |t, cx| t.render_dialog(cx)))

@@ -22,7 +22,7 @@ impl Panel {
             .filter(|s| !s.is_empty())
             .unwrap_or(name);
         frame
-            .bg(self.colors.card)
+            .bg(theme::card())
             .rounded(px(7.))
             .p(px(5.))
             .flex()
@@ -33,7 +33,7 @@ impl Panel {
                     .text_size(px(11.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .line_height(px(17.))
-                    .text_color(self.colors.dim)
+                    .text_color(theme::text_dim())
                     .child(title),
             )
             .child(self.row(div().w_full().flex_1(), ids, cx))

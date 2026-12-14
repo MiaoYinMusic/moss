@@ -1,62 +1,7 @@
 use super::*;
 use crate::editor_paint::{label, rect, vertical};
-use gpui::{PathBuilder, WindowAppearance, fill, rgb};
+use gpui::{PathBuilder, fill};
 use moss_effects::compressor_curve;
-
-#[derive(Clone, Copy)]
-pub(super) struct Colors {
-    pub panel: Hsla,
-    pub card: Hsla,
-    pub text: Hsla,
-    pub dim: Hsla,
-    pub control: Hsla,
-    pub hover: Hsla,
-    pub accent: Hsla,
-    pub active: Hsla,
-    pub edge: Hsla,
-    pub automation: Hsla,
-}
-
-impl Colors {
-    pub fn dark() -> Self {
-        Self {
-            panel: theme::panel(),
-            card: theme::card(),
-            text: theme::text(),
-            dim: theme::text_dim(),
-            control: theme::control(),
-            hover: theme::control_hover(),
-            accent: theme::accent(),
-            active: theme::accent_soft(),
-            edge: theme::outline(),
-            automation: theme::cycle(),
-        }
-    }
-
-    // The plots keep a dark ground in both appearances so track colours
-    // and the meter scale have the same contrast.
-    pub fn new(w: &Window) -> Self {
-        if matches!(
-            w.appearance(),
-            WindowAppearance::Light | WindowAppearance::VibrantLight
-        ) {
-            Self {
-                panel: rgb(0xe1e4e5).into(),
-                card: rgb(0xeff1f2).into(),
-                text: theme::lane(),
-                dim: rgb(0x51595c).into(),
-                control: rgb(0xfafafa).into(),
-                hover: rgb(0xc8d0d2).into(),
-                accent: rgb(0x397622).into(),
-                active: rgb(0xc6e4b3).into(),
-                edge: rgb(0xb7bdbf).into(),
-                automation: rgb(0xb47500).into(),
-            }
-        } else {
-            Self::dark()
-        }
-    }
-}
 
 pub(super) fn path(w: &mut Window, points: impl IntoIterator<Item = Pos>, width: f32, color: Hsla) {
     let mut points = points.into_iter();
@@ -93,13 +38,16 @@ fn circle(w: &mut Window, at: Pos, r: f32, color: Hsla) {
     w.paint_quad(fill(b, color).corner_radii(px(r)));
 }
 
-pub(super) fn ring(b: Rect, unit: f32, c: Colors, w: &mut Window) {
+pub(super) fn ring(b: Rect, unit: f32, w: &mut Window) {
     let at = |t: f32, r: f32| {
         let (s, cos) = (std::f32::consts::PI * (0.75 + 1.5 * t)).sin_cos();
         b.center() + point(px(r * cos), px(r * s))
     };
-    circle(w, b.center(), 15., c.control);
-    for (end, color) in [(1., c.dim.opacity(0.38)), (unit, c.accent)] {
+    circle(w, b.center(), 15., theme::control());
+    for (end, color) in [
+        (1., theme::text_dim().opacity(0.38)),
+        (unit, theme::accent()),
+    ] {
         if end > 0. {
             path(
                 w,
@@ -109,7 +57,7 @@ pub(super) fn ring(b: Rect, unit: f32, c: Colors, w: &mut Window) {
             );
         }
     }
-    path(w, [at(unit, 6.), at(unit, 14.)], 2., c.text);
+    path(w, [at(unit, 6.), at(unit, 14.)], 2., theme::text());
 }
 
 pub(super) fn monitor_area(effect: Effect) -> Div {
@@ -251,7 +199,7 @@ fn compressor(b: Rect, v: &BTreeMap<u16, f64>, input: f32, w: &mut Window, cx: &
             )
     };
     for i in 0..=5 {
-        let db = -12. * i as f64;
+        let db = f64::from(-12 * i);
         let p = at(db, db);
         vertical(w, p.x, origin.y, origin.y + px(186.), theme::grid_bar());
         horizontal(w, origin.x, origin.x + px(186.), p.y, theme::grid_bar());

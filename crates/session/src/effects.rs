@@ -108,6 +108,47 @@ impl Session {
         Ok(self.core.editor.turn_knobs(slot, &limited)?)
     }
 
+    /// The same for what one gesture moves, until `finished`: as
+    /// [`hold`](Self::hold) and [`release`](Self::release) do it, with the modes of
+    /// automation. Knobs without a curve go together in one step of the history.
+    pub fn turn_by_hand(
+        &mut self,
+        slot: SlotId,
+        knobs: &[(u16, f64)],
+        finished: bool,
+    ) -> Result<(), SessionError> {
+        let effect = self.effect(slot);
+        let effect = effect.ok_or_else(|| SessionError::say("This effect has been removed."))?;
+        let mut plain = Vec::new();
+        for (id, value) in knobs {
+            let parameter = effect.parameter(*id);
+            let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
+            let (of, value) = (Automated::Knob(slot, *id), parameter.clamp(*value));
+            let is_held = self.is_held(of);
+            if is_held || !finished {
+                self.hold(of, parameter.to_unit(value));
+            }
+            if !finished {
+                continue;
+            }
+            let has_curve = self.project().heard_curve(of).is_some();
+            let is_written =
+                self.core.transport.playing && self.core.mix.writes(self.core.editor.project(), of);
+            if !has_curve && !is_written {
+                self.cancel_hold(of);
+                plain.push((*id, Some(value)));
+            } else if is_held {
+                self.release(of)?;
+            } else {
+                self.set_value(of, parameter.to_unit(value))?;
+            }
+        }
+        match plain.is_empty() {
+            true => Ok(()),
+            false => self.turn_knobs(slot, &plain),
+        }
+    }
+
     /// The levels at one of Moss's own effects, while it runs.
     pub fn effect_meters(&self, slot: SlotId) -> Option<moss_effects::Meters> {
         Some(self.sounds.controls(slot)?.meters())

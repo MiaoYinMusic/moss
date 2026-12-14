@@ -1,0 +1,123 @@
+//! Brings the panels of Moss's own effects and the session together.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use gpui::{App, AppContext, Entity};
+use moss_model::{Automated, SAMPLE_RATE, SlotId};
+use moss_session::{Changed, Session, SessionError};
+
+use crate::effect_panel::{PanelData, PanelEvent, Panels};
+
+/// How much of the sound a spectrum is made of.
+const FRAMES: usize = 4096;
+
+pub struct Effects {
+    pub panels: Entity<Panels>,
+    sound: Vec<f32>,
+}
+
+impl Effects {
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            panels: cx.new(|_| Panels::default()),
+            sound: vec![0.0; FRAMES],
+        }
+    }
+
+    /// Opens the panel of an effect, or brings it to the front.
+    pub fn open(&self, session: &Session, slot: SlotId, cx: &mut App) {
+        if let Some(data) = panel(session, slot) {
+            self.panels.update(cx, |panels, cx| panels.open(data, cx));
+        }
+    }
+
+    pub fn close(&self, slot: SlotId, cx: &mut App) {
+        (self.panels).update(cx, |panels, cx| panels.close(slot.raw(), cx));
+    }
+
+    /// Those that are open, with the one in front at the end.
+    pub fn slots(&self, cx: &App) -> Vec<SlotId> {
+        let slots = self.panels.read(cx).slots().into_iter();
+        slots.map(SlotId::from_raw).collect()
+    }
+
+    pub fn changed(&self, session: &Session, changed: &Changed, cx: &mut App) {
+        let slots = self.slots(cx);
+        if slots.is_empty() || changed.project.is_empty() {
+            return;
+        }
+        let data = slots.iter().filter_map(|slot| panel(session, *slot));
+        let data = data.collect();
+        self.panels
+            .update(cx, |panels, cx| panels.set_data(data, cx));
+    }
+
+    /// Several times a second: what moves by itself.
+    pub fn frame(&mut self, session: &Session, cx: &mut App) {
+        for slot in self.slots(cx) {
+            let values = values(session, slot);
+            let meters = session.effect_meters(slot).unwrap_or_default();
+            let frames = session.effect_output(slot, &mut self.sound);
+            let sound = &self.sound[..frames];
+            self.panels.update(cx, |panels, cx| {
+                panels.set_values(slot.raw(), &values, cx);
+                panels.set_meters(slot.raw(), meters, cx);
+                if frames == FRAMES {
+                    panels.set_sound(slot.raw(), sound, SAMPLE_RATE, cx);
+                }
+            });
+        }
+    }
+
+    /// What somebody does in a panel.
+    pub fn event(session: &mut Session, event: &PanelEvent) -> Result<(), SessionError> {
+        match event {
+            PanelEvent::Turn {
+                slot,
+                knobs,
+                finished,
+            } => session.turn_by_hand(SlotId::from_raw(*slot), knobs, *finished),
+            PanelEvent::Reset { slot, knobs } => {
+                let slot = SlotId::from_raw(*slot);
+                let Some(effect) = session.effect(slot) else {
+                    return Ok(());
+                };
+                let parameters = knobs.iter().filter_map(|id| effect.parameter(*id));
+                let knobs: Vec<_> = parameters.map(|it| (it.id, it.default)).collect();
+                session.turn_by_hand(slot, &knobs, true)
+            }
+            PanelEvent::Bypass { slot, bypassed } => {
+                session.bypass_plugin(SlotId::from_raw(*slot), *bypassed)
+            }
+            PanelEvent::Close { .. } | PanelEvent::OpenMenu { .. } => Ok(()),
+        }
+    }
+}
+
+/// `None` if it is none of Moss's own effects, or has been removed.
+fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
+    let effect = session.effect(slot)?;
+    let project = session.project();
+    let found = project.slot(slot)?;
+    let has_curve = |id: &u16| project.curve(Automated::Knob(slot, *id)).is_some();
+    let ids = effect.parameters().iter().map(|parameter| parameter.id);
+    let automated: BTreeSet<_> = ids.filter(has_curve).collect();
+    Some(PanelData {
+        slot: slot.raw(),
+        effect,
+        track: project.track(found.track)?.name.clone(),
+        bypassed: found.bypassed,
+        values: values(session, slot),
+        automated,
+    })
+}
+
+/// Where the knobs are heard now.
+fn values(session: &Session, slot: SlotId) -> BTreeMap<u16, f64> {
+    let parameters = session
+        .effect(slot)
+        .map_or(&[][..], |effect| effect.parameters());
+    let values = parameters.iter();
+    let values = values.filter_map(|it| Some((it.id, session.knob(slot, it.id)?)));
+    values.collect()
+}

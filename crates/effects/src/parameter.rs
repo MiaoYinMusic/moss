@@ -227,7 +227,7 @@ const COMPRESSOR: &[Parameter] = &[
     percent(8, "Mix", 100.),
     choice(10, "Detector", &["Peak", "RMS"], 0.),
     percent(11, "Stereo Link", 100.),
-    range(12, "Side Chain High Pass", Hertz, 0., 100., 1000., 0.),
+    range(12, "Detector Low Cut", Hertz, 0., 100., 1000., 0.),
     choice(20, "Character", &["Digital", "Opto"], 0.),
 ];
 

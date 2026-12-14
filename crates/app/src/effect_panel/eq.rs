@@ -114,7 +114,11 @@ fn grid(b: Rect, w: &mut Window, cx: &mut App) {
         label(
             w,
             cx,
-            format!("{db:+}"),
+            if db == 0 {
+                "0".into()
+            } else {
+                format!("{db:+}")
+            },
             b.left() - px(32.),
             y,
             theme::text_dim(),
@@ -201,7 +205,6 @@ impl Panel {
     }
 
     pub(super) fn eq(&self, cx: &Context<Self>) -> Div {
-        let c = self.colors;
         let mut body = div().absolute().inset_0().child(self.curves.plot());
         for (x, name) in [
             (17., "Band"),
@@ -211,7 +214,7 @@ impl Panel {
         ] {
             body = body.child(
                 area(x, 234., 120., 16.)
-                    .text_color(c.dim)
+                    .text_color(theme::text_dim())
                     .text_size(px(11.))
                     .child(name),
             );
@@ -227,8 +230,12 @@ impl Panel {
                 .cursor_pointer()
                 .rounded(px(5.))
                 .text_size(px(11.))
-                .bg(if on { tint } else { c.control })
-                .text_color(if on { theme::on(tint) } else { c.dim })
+                .bg(if on { tint } else { theme::control() })
+                .text_color(if on {
+                    theme::on(tint)
+                } else {
+                    theme::text_dim()
+                })
                 .child(name)
                 .children(self.mark(base));
             let x = X + x_at(self.value(base + 1)) as f32;
@@ -255,7 +262,7 @@ impl Panel {
                         .flex()
                         .gap(px(8.))
                         .items_center()
-                        .text_color(if on { c.text } else { c.dim })
+                        .text_color(if on { theme::text() } else { theme::text_dim() })
                         .child(div().size(px(8.)).rounded_full().bg(tint))
                         .child(name),
                 );
@@ -272,7 +279,7 @@ impl Panel {
         body.child(
             area(588., 252., 138., 206.)
                 .rounded(px(7.))
-                .bg(c.card)
+                .bg(theme::card())
                 .child(area(8., 52., 122., 98.).child(self.control(0, false, cx))),
         )
     }

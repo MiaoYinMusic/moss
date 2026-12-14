@@ -322,16 +322,15 @@ impl Panel {
         )
     }
 
+    /// Says that the project has a curve for it.
+    fn dot(&self, id: u16) -> Option<Div> {
+        let dot = div().size(px(5.)).rounded_full().bg(theme::cycle());
+        self.data.automated.contains(&id).then_some(dot)
+    }
+
     pub(super) fn mark(&self, id: u16) -> Option<Div> {
-        self.data.automated.contains(&id).then(|| {
-            div()
-                .absolute()
-                .top(px(3.))
-                .right(px(3.))
-                .size(px(5.))
-                .rounded_full()
-                .bg(self.colors.automation)
-        })
+        let dot = self.dot(id)?;
+        Some(dot.absolute().top(px(4.)).left(px(5.)))
     }
 
     pub(super) fn control(&self, id: u16, compact: bool, cx: &Context<Self>) -> Div {
@@ -339,35 +338,50 @@ impl Panel {
             return div();
         };
         let value = self.value(id);
-        let c = self.colors;
         let root = centered().relative().size_full().flex_col();
         if let Some(editor) = self.editor(id, cx) {
             return root.child(editor);
         }
         let label = |name: &'static str| {
-            div()
+            centered()
+                .gap(px(4.))
+                .children(self.dot(id))
                 .text_size(px(11.))
-                .text_color(c.dim)
+                .text_color(theme::text_dim())
                 .line_height(px(16.))
                 .child(name)
         };
+        let has_label = !compact && !matches!(p.kind, Kind::Switch);
+        let corner = (!has_label).then(|| self.mark(id)).flatten();
         let face = centered().relative().size_full().rounded(px(5.));
         let element = match p.kind {
             Kind::Switch => {
                 let on = value != 0.;
                 face.cursor_pointer()
                     .gap(px(6.))
-                    .bg(if on { c.active } else { c.control })
+                    .bg(if on {
+                        theme::accent_soft()
+                    } else {
+                        theme::control()
+                    })
                     .child(
                         div()
                             .w(px(21.))
                             .h(px(12.))
                             .rounded_full()
-                            .bg(if on { c.accent } else { c.dim })
+                            .bg(if on {
+                                theme::accent()
+                            } else {
+                                theme::text_dim()
+                            })
                             .child(
                                 area(if on { 10. } else { 1. }, 1., 10., 10.)
                                     .rounded_full()
-                                    .bg(theme::on(if on { c.accent } else { c.dim })),
+                                    .bg(theme::on(if on {
+                                        theme::accent()
+                                    } else {
+                                        theme::text_dim()
+                                    })),
                             ),
                     )
                     .child(p.name)
@@ -375,16 +389,16 @@ impl Panel {
             Kind::Choice(_) => face
                 .flex_col()
                 .cursor_pointer()
-                .bg(c.control)
+                .bg(theme::control())
                 .when(!compact, |d| d.child(label(p.name)))
                 .child(centered().gap(px(3.)).child(p.text(value)).child(icon(
                     Icon::TriangleDown,
                     12.,
-                    c.dim,
+                    theme::text_dim(),
                 ))),
             Kind::Range { .. } if compact => face
                 .cursor(CursorStyle::ResizeUpDown)
-                .bg(c.control)
+                .bg(theme::control())
                 .child(p.text(value)),
             Kind::Range { .. } => {
                 let unit = p.to_unit(value) as f32;
@@ -393,7 +407,7 @@ impl Panel {
                     .gap(px(2.))
                     .child(label(p.name))
                     .child(
-                        canvas(|_, _, _| (), move |b, _, w, _| paint::ring(b, unit, c, w))
+                        canvas(|_, _, _| (), move |b, _, w, _| paint::ring(b, unit, w))
                             .size(px(42.)),
                     )
                     .child(
@@ -405,8 +419,8 @@ impl Panel {
             }
         };
         root.child(
-            self.target(element.children(self.mark(id)), Target::Knob(id), cx)
-                .hover(move |s| s.bg(c.hover)),
+            self.target(element.children(corner), Target::Knob(id), cx)
+                .hover(move |s| s.bg(theme::control_hover())),
         )
     }
 
@@ -415,7 +429,6 @@ impl Panel {
         let Kind::Choice(items) = p.kind else {
             return None;
         };
-        let c = self.colors;
         let extent = dimensions(self.data.effect);
         let cols = if items.len() > 7 { 3 } else { 1 };
         let rows = items.len().div_ceil(cols);
@@ -432,9 +445,9 @@ impl Panel {
         };
         let mut menu = area(x, y, width, height)
             .occlude()
-            .bg(c.panel)
+            .bg(theme::panel())
             .border_1()
-            .border_color(c.edge)
+            .border_color(theme::outline())
             .shadow_lg()
             .rounded(px(8.))
             .on_mouse_down_out(cx.listener(|p, _, _, cx| {
@@ -456,8 +469,8 @@ impl Panel {
             .rounded(px(4.))
             .id(("option", i))
             .debug_selector(move || format!("option-{i}"))
-            .when(selected, |d| d.bg(c.active))
-            .hover(move |s| s.bg(c.hover))
+            .when(selected, |d| d.bg(theme::accent_soft()))
+            .hover(move |s| s.bg(theme::control_hover()))
             .child(name)
             .on_mouse_down(
                 MouseButton::Left,
@@ -473,7 +486,6 @@ impl Panel {
     }
 
     fn title(&self, cx: &Context<Self>) -> Div {
-        let c = self.colors;
         let slot = self.data.slot;
         let on = !self.data.bypassed;
         let button = |id: &'static str, shape, color| {
@@ -484,15 +496,19 @@ impl Panel {
                 .debug_selector(|| id.into())
                 .cursor_pointer()
                 .rounded_full()
-                .hover(move |s| s.bg(c.hover))
+                .hover(move |s| s.bg(theme::control_hover()))
                 .child(icon(shape, 18., color))
         };
         let power = button(
             "effect-power",
             Icon::Power,
-            if on { c.accent } else { c.dim },
+            if on {
+                theme::accent()
+            } else {
+                theme::text_dim()
+            },
         )
-        .when(on, |d| d.bg(c.active))
+        .when(on, |d| d.bg(theme::accent_soft()))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |p, _, _, cx| {
@@ -501,7 +517,7 @@ impl Panel {
                 cx.notify();
             }),
         );
-        let close = button("effect-close", Icon::Close, c.text).on_mouse_down(
+        let close = button("effect-close", Icon::Close, theme::text()).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::Close { slot })),
         );
@@ -513,7 +529,7 @@ impl Panel {
             .gap(px(10.))
             .px(px(8.))
             .border_b_1()
-            .border_color(c.edge)
+            .border_color(theme::outline())
             .child(ui::findable(power, "effect-power", "Bypass"))
             .child(
                 div()
@@ -534,7 +550,7 @@ impl Panel {
                     .child(
                         div()
                             .truncate()
-                            .text_color(c.dim)
+                            .text_color(theme::text_dim())
                             .child(self.data.track.clone()),
                     ),
             )
@@ -546,8 +562,6 @@ impl Render for Panel {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.watching {
             self.watching = true;
-            cx.observe_window_appearance(w, |_, _, cx| cx.notify())
-                .detach();
             cx.observe_window_activation(w, |p, w, cx| {
                 if !w.is_window_active() {
                     p.release(cx);
@@ -557,13 +571,11 @@ impl Render for Panel {
             cx.on_release_in(w, |p, w, cx| p.cancel_edit(w, cx))
                 .detach();
         }
-        self.colors = Colors::new(w);
-        let c = self.colors;
         div()
             .size_full()
             .relative()
             .text_size(px(12.))
-            .text_color(c.text)
+            .text_color(theme::text())
             .line_height(px(16.))
             .child(self.title(cx))
             .child(if self.data.effect == Effect::Eq {
