@@ -138,4 +138,10 @@ pub enum NoteKind {
     PitchBend(f32),
     /// Channel pressure in `0.0..=1.0`.
     Pressure(f32),
+    /// A parameter of the plugin itself, from 0 to 1. Between two of these in one
+    /// block, the plugin may go from one value to the next in a straight line.
+    Parameter {
+        id: u32,
+        value: f32,
+    },
 }

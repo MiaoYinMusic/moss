@@ -11,7 +11,7 @@ use moss_engine::{Fade, NoteKind, Plan, PlanClip, PlanControl, PlanNote, PlanTra
 use moss_model::{
     AudioSpan, Bars, Bpm, Clip, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
     MIN_VOLUME_DB, Performance, Project, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
-    VersionId,
+    VersionId, gain_of,
 };
 
 use crate::SAMPLE_RATE;
@@ -251,19 +251,20 @@ impl Planner {
             PlanTrack {
                 key: key_of(id),
                 is_instrument: kind == TrackKind::Instrument,
-                gain: gain(volume_db),
+                gain: gain_of(volume_db),
                 pan: pan as f32,
                 muted,
                 notes,
                 controls,
                 clips: planned.clips,
+                ..PlanTrack::default()
             }
         });
         Plan {
             tracks: tracks.collect(),
             bpm: self.song.bpm,
             bars: self.song.bars.clone(),
-            master_gain: gain(mix.master_db),
+            master_gain: gain_of(mix.master_db),
         }
     }
 
@@ -652,12 +653,5 @@ pub(crate) fn note_kind(kind: ControlKind, value: f32) -> NoteKind {
 }
 
 /// The lowest volume of a fader is silence.
-pub(crate) fn gain(db: f64) -> f32 {
-    match db <= MIN_VOLUME_DB {
-        true => 0.0,
-        false => 10f64.powf(db / 20.0) as f32,
-    }
-}
-
 #[cfg(test)]
 mod tests;

@@ -19,6 +19,7 @@
 
 mod bars;
 mod change;
+mod curve;
 pub mod demo;
 mod edit;
 mod editor;
@@ -37,6 +38,7 @@ mod value;
 
 pub use bars::{Bar, Bars, Beat};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
+pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of};
 pub use edit::{
     ClipTarget, NewControl, NewNote, NewRecording, NewTake, NewTakes, NewVersion, Stroke,
 };

@@ -105,7 +105,10 @@ fn to_vst3(note: &NoteEvent) -> Option<Event> {
                 },
             },
         ),
-        NoteKind::Control { .. } | NoteKind::Pressure(_) | NoteKind::PitchBend(_) => return None,
+        NoteKind::Control { .. }
+        | NoteKind::Pressure(_)
+        | NoteKind::PitchBend(_)
+        | NoteKind::Parameter { .. } => return None,
     };
     Some(Event {
         busIndex: 0,

@@ -12,7 +12,7 @@ use gpui::{
     prelude::*, px, relative, rgb, size,
 };
 
-use moss_model::InputChannels;
+use moss_model::{InputChannels, MIN_VOLUME_DB, fader_decibels, fader_position};
 
 use crate::icons::{Icon, icon};
 pub use crate::plugin_menu::PluginChoice;
@@ -307,22 +307,15 @@ impl Render for ChannelStrip {
     }
 }
 
-// The lower third covers silence to -20. The upper part gives small changes
-// near unity enough travel, with 0 dB at 83% of the way up.
 pub(crate) fn fraction(db: f32) -> f32 {
-    if db <= -20. {
-        0.3 * 10f32.powf((db + 20.) / 40.)
-    } else {
-        0.3 + 0.7 * (db.min(6.) + 20.) / 26.
-    }
+    fader_position(db.into()) as f32
 }
 
+/// At the bottom it is off.
 pub(crate) fn decibels(fraction: f32) -> f32 {
-    let x = fraction.clamp(0., 1.);
-    if x <= 0.3 {
-        40. * (x / 0.3).log10() - 20.
-    } else {
-        ((x - 0.3) * 26. / 0.7 - 20.).min(6.)
+    match fader_decibels(fraction.into()) {
+        MIN_VOLUME_DB => f32::NEG_INFINITY,
+        db => db as f32,
     }
 }
 

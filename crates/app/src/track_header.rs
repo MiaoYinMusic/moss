@@ -6,7 +6,7 @@ use crate::theme;
 use crate::timeline::{Gesture, Timeline, passed_threshold};
 use crate::timeline_paint::{Painter, colors};
 use gpui::{Bounds, Context, Corners, MouseDownEvent, Pixels, Point, Window, point, px, size};
-use moss_model::{Track, TrackId, TrackKind};
+use moss_model::{Track, TrackId, TrackKind, fader_decibels, fader_position};
 
 type Pt = Point<Pixels>;
 type Rect = Bounds<Pixels>;
@@ -314,19 +314,7 @@ const END: f32 = VOLUME.1 / 2.;
 fn volume(p: Pt, area: Rect) -> f64 {
     let usable = area.size.width - px(2. * END);
     let x = f64::from((p.x - area.left() - px(END)) / usable).clamp(0., 1.);
-    if x <= 0.3 {
-        (40. * (x / 0.3).log10() - 20.).max(-96.)
-    } else {
-        (x - 0.3) * 26. / 0.7 - 20.
-    }
-}
-
-fn fraction(db: f64) -> f32 {
-    if db <= -20. {
-        0.3 * 10f32.powf((db as f32 + 20.) / 40.)
-    } else {
-        0.3 + 0.7 * (db as f32 + 20.) / 26.
-    }
+    fader_decibels(x)
 }
 
 /// Above the headers: one for new tracks, and one that duplicates a track.
@@ -453,7 +441,9 @@ pub fn paint_header(
         }
         let groove = layout.volume;
         let levels = t.levels.get(&track.id).copied().unwrap_or_default();
-        let knob = groove.left() + px(END) + (groove.size.width - px(2. * END)) * fraction(db);
+        let knob = groove.left()
+            + px(END)
+            + (groove.size.width - px(2. * END)) * fader_position(db) as f32;
         p.level_groove(groove, levels, knob);
         let round = |center: Pt, size: f32| rect(center, -size / 2., -size / 2., size, size);
         let center = layout.pan.center();

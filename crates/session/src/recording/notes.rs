@@ -639,7 +639,7 @@ fn control_of(kind: NoteKind) -> Option<(ControlKind, f32)> {
         }
         NoteKind::PitchBend(value) => Some((ControlKind::PitchBend, value)),
         NoteKind::Pressure(value) => Some((ControlKind::Pressure, value)),
-        NoteKind::On { .. } | NoteKind::Off => None,
+        NoteKind::On { .. } | NoteKind::Off | NoteKind::Parameter { .. } => None,
     }
 }
 

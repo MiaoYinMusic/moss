@@ -77,7 +77,7 @@ impl TestSynth {
                 }
             }
             NoteKind::PitchBend(value) => self.bend = 2f32.powf(value * BEND_RANGE / 12.0),
-            NoteKind::Control { .. } | NoteKind::Pressure(_) => {}
+            NoteKind::Control { .. } | NoteKind::Pressure(_) | NoteKind::Parameter { .. } => {}
         }
     }
 }
