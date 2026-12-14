@@ -7,6 +7,8 @@
 use std::mem;
 use std::time::{Duration, Instant};
 
+use crate::gestures::nanos_of;
+
 /// How often to look.
 const INTERVAL: Duration = Duration::from_millis(50);
 /// So often in a row there has to be nothing going on.
@@ -25,8 +27,10 @@ pub struct Settling {
 /// What the process has used so far.
 pub struct Usage {
     at: Instant,
-    /// Without the audio thread, which is as busy as the music wants it.
-    processor: Duration,
+    /// The time in which its threads had something to do, also while they waited for a
+    /// processor: on a busy computer, loading can get less of one than an idle plugin
+    /// takes. Without the audio thread, which is as busy as the music wants it.
+    busy: Duration,
     bytes_read: u64,
 }
 
@@ -47,7 +51,7 @@ impl Settling {
         }
         let now = now();
         let time = (now.at - self.last.at).as_secs_f64();
-        let load = now.processor.saturating_sub(self.last.processor);
+        let load = now.busy.saturating_sub(self.last.busy);
         let bytes = now.bytes_read.saturating_sub(self.last.bytes_read);
         let is_idle =
             load.as_secs_f64() < IDLE_LOAD * time && (bytes as f64) < IDLE_BYTES_PER_SECOND * time;
@@ -61,22 +65,30 @@ impl Usage {
     /// Of this process.
     pub fn now(audio_thread: Option<libc::pthread_t>) -> Self {
         let audio = audio_thread.map_or(Duration::ZERO, time_of);
+        let usage = usage_of_process();
         Self {
             at: Instant::now(),
-            processor: time_of_process().saturating_sub(audio),
-            bytes_read: bytes_read(),
+            busy: time_of_ticks(usage.ri_runnable_time).saturating_sub(audio),
+            bytes_read: usage.ri_diskio_bytesread,
         }
     }
 }
 
-fn time_of_process() -> Duration {
-    // SAFETY: zeros are valid, and the call fills it in.
-    let time = unsafe {
-        let mut time: libc::timespec = mem::zeroed();
-        libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time);
-        time
-    };
-    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+fn usage_of_process() -> libc::rusage_info_v4 {
+    // SAFETY: zeros are valid, and the size belongs to what is asked for.
+    unsafe {
+        let mut usage: libc::rusage_info_v4 = mem::zeroed();
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            (&raw mut usage).cast(),
+        );
+        usage
+    }
+}
+
+fn time_of_ticks(ticks: u64) -> Duration {
+    Duration::from_nanos(nanos_of(ticks))
 }
 
 /// Zero if the thread has ended.
@@ -100,42 +112,29 @@ fn time_of(thread: libc::pthread_t) -> Duration {
     time(info.user_time) + time(info.system_time)
 }
 
-fn bytes_read() -> u64 {
-    // SAFETY: zeros are valid, and the size belongs to what is asked for.
-    unsafe {
-        let mut usage: libc::rusage_info_v4 = mem::zeroed();
-        libc::proc_pid_rusage(
-            libc::getpid(),
-            libc::RUSAGE_INFO_V4,
-            (&raw mut usage).cast(),
-        );
-        usage.ri_diskio_bytesread
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
 
-    /// Runs through looks of `(processor, kilobytes read)` every 60 ms. Returns how
+    /// Runs through looks of `(busy, kilobytes read)` every 60 ms. Returns how
     /// many it took.
     fn looks(patience: Duration, work: &[(u32, u64)]) -> Option<usize> {
         // `is_over` compares the time with now, so all of this has been.
         let start = Instant::now() - Duration::from_secs(60);
-        let usage = |at, processor, bytes_read| Usage {
+        let usage = |at, busy, bytes_read| Usage {
             at,
-            processor,
+            busy,
             bytes_read,
         };
         let mut settling = Settling::new(patience, usage(start, Duration::ZERO, 0));
-        let (mut at, mut processor, mut bytes) = (start, Duration::ZERO, 0);
+        let (mut at, mut busy, mut bytes) = (start, Duration::ZERO, 0);
         work.iter().position(|(load, kilobytes)| {
             at += 60 * MS;
-            processor += *load * MS;
+            busy += *load * MS;
             bytes += kilobytes * 1024;
-            settling.is_over(|| usage(at, processor, bytes))
+            settling.is_over(|| usage(at, busy, bytes))
         })
     }
 
@@ -158,6 +157,30 @@ mod tests {
     }
 
     #[test]
+    fn who_waits_for_a_processor_is_not_idle() {
+        // More threads than processors, so that each one gets a small part.
+        let count = 8 * std::thread::available_parallelism().unwrap().get();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..count {
+                scope.spawn(|| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::hint::spin_loop();
+                    }
+                });
+            }
+            std::thread::sleep(100 * MS);
+            let before = Usage::now(None);
+            std::thread::sleep(100 * MS);
+            let after = Usage::now(None);
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            let (time, busy) = (after.at - before.at, after.busy - before.busy);
+            let all = time * count as u32;
+            assert!(busy > all / 2, "{busy:?} of {all:?}");
+        });
+    }
+
+    #[test]
     fn the_time_of_one_thread_is_a_part_of_the_whole() {
         use std::os::unix::thread::JoinHandleExt;
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
@@ -169,7 +192,8 @@ mod tests {
         while time_of(id) < 50 * MS {
             std::thread::sleep(MS);
         }
-        let (part, whole) = (time_of(id), time_of_process());
+        let part = time_of(id);
+        let whole = time_of_ticks(usage_of_process().ri_runnable_time);
         assert!(whole >= part, "{whole:?} {part:?}");
         drop(stop);
         thread.join().unwrap();
