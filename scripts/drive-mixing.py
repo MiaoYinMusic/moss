@@ -124,7 +124,10 @@ assert wet in strip(restored, "Bus 1") and damping in restored
 assert send + " −12.0 dB" not in restored, "The send never moved before deletion"
 assert points(restored) == ride + added
 
-print("6  Ben undoes his three points, one at a time")
+print("6  Ben undoes the level of the send, then his three points, one at a time")
+ben.do("key cmd-z")
+restored = expect(send + " −12.0 dB PostPan")
+assert points(restored) == ride + added
 for index in (5, 3, 1):
     ben.do("key cmd-z")
     added.pop(index)
