@@ -1,0 +1,254 @@
+//! What an action works with: the project, names, hits in recordings, and the report.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use moss_model::{
+    Bars, Clip, ClipId, Editor, FileHash, Project, Retiming, Ticks, Track, TrackId, TrackKind,
+};
+use moss_session::Analysis;
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use crate::Problem;
+use crate::names::{Names, Thing};
+use crate::words::Position;
+
+/// What the person points at in the window, so that they can say “this”.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pointing {
+    pub regions: Vec<ClipId>,
+    pub tracks: Vec<TrackId>,
+    pub playhead: Ticks,
+    pub cycle: Option<(Ticks, Ticks)>,
+}
+
+pub(crate) struct Stage<'a> {
+    pub editor: &'a mut Editor,
+    pub names: &'a mut Names,
+    pub pointing: &'a Pointing,
+    pub hits: &'a dyn Fn(FileHash) -> Option<Arc<Analysis>>,
+    /// Named by earlier actions of the same request.
+    pub new: &'a mut BTreeMap<String, Thing>,
+    pub left_out: Vec<String>,
+}
+
+/// A track by its short name such as "t3", by its name in the project, or by the name
+/// that an earlier action of this request gave it.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub(crate) struct TrackRef(pub String);
+
+/// "all", "selected", a list of short names such as ["r3", "r4"], or every region on a
+/// track or in a part of the song.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum Regions {
+    Word(String),
+    Named(Vec<String>),
+    Where {
+        track: Option<TrackRef>,
+        /// Regions that sound at this position or later.
+        from: Option<Position>,
+        /// Regions that begin before this position.
+        to: Option<Position>,
+    },
+}
+
+/// Regions, and whether each of them was named. A named one that cannot be changed is an
+/// error. One of many is left out, and the report says so.
+pub(crate) struct Chosen {
+    pub clips: Vec<Clip>,
+    pub is_named: bool,
+}
+
+impl Stage<'_> {
+    pub fn project(&self) -> &Project {
+        self.editor.project()
+    }
+
+    pub fn bars(&self) -> &Bars {
+        self.project().bars()
+    }
+
+    pub fn name_of(&mut self, thing: Thing) -> String {
+        self.names.of(thing)
+    }
+
+    /// Gives what an action has made the name that the request wants for it.
+    pub fn made(&mut self, thing: Thing, wanted: Option<&str>) -> Result<String, Problem> {
+        if let Some(name) = wanted
+            && self.new.insert(name.to_owned(), thing).is_some()
+        {
+            return Err(Problem::new(format!(
+                "two actions say “as”: “{name}”. Choose another name for one of them"
+            )));
+        }
+        Ok(self.names.of(thing))
+    }
+
+    fn find(&self, name: &str) -> Option<Thing> {
+        let is_there = |thing: &Thing| match thing {
+            Thing::Track(id) => self.project().track(*id).is_some(),
+            Thing::Region(id) => self.project().clip(*id).is_some(),
+            Thing::Slot(id) => self.project().slot(*id).is_some(),
+            Thing::Send(id) => self.project().send(*id).is_some(),
+        };
+        let found = self
+            .new
+            .get(name)
+            .copied()
+            .or_else(|| self.names.find(name));
+        found.filter(is_there)
+    }
+
+    pub fn track(&mut self, wanted: &TrackRef) -> Result<Track, Problem> {
+        let name = wanted.0.trim();
+        if let Some(Thing::Track(id)) = self.find(name)
+            && let Some(track) = self.project().track(id)
+        {
+            return Ok(track.clone());
+        }
+        let named = self.project().strips_in_order().into_iter();
+        let mut found: Vec<Track> = named
+            .filter(|track| track.name.eq_ignore_ascii_case(name))
+            .cloned()
+            .collect();
+        match found.len() {
+            1 => Ok(found.remove(0)),
+            0 => Err(Problem::new(format!(
+                "there is no track “{name}”. Look at the project again"
+            ))),
+            _ => {
+                let names: Vec<_> = found
+                    .iter()
+                    .map(|t| self.names.of(Thing::Track(t.id)))
+                    .collect();
+                Err(Problem::new(format!(
+                    "several tracks are called “{name}”: use {}",
+                    names.join(" or ")
+                )))
+            }
+        }
+    }
+
+    pub fn region(&self, name: &str) -> Result<Clip, Problem> {
+        let found = match self.find(name.trim()) {
+            Some(Thing::Region(id)) => self.project().clip(id).cloned(),
+            _ => None,
+        };
+        found.ok_or_else(|| {
+            Problem::new(format!(
+                "there is no region “{name}”. Look at the project again"
+            ))
+        })
+    }
+
+    pub fn regions(&mut self, wanted: &Regions) -> Result<Chosen, Problem> {
+        let mut is_named = false;
+        let mut clips: Vec<Clip> = match wanted {
+            Regions::Word(word) if word == "all" => self.project().clips().cloned().collect(),
+            Regions::Word(word) if word == "selected" => {
+                is_named = true;
+                let ids = &self.pointing.regions;
+                ids.iter()
+                    .filter_map(|id| self.project().clip(*id).cloned())
+                    .collect()
+            }
+            Regions::Word(name) => {
+                is_named = true;
+                vec![self.region(name)?]
+            }
+            Regions::Named(names) => {
+                is_named = true;
+                names
+                    .iter()
+                    .map(|name| self.region(name))
+                    .collect::<Result<_, _>>()?
+            }
+            Regions::Where { track, from, to } => {
+                let track = track.as_ref().map(|track| self.track(track)).transpose()?;
+                let edge = |edge: &Option<Position>, other| match edge {
+                    Some(edge) => edge.read(self.bars()),
+                    None => Ok(other),
+                };
+                let (from, to) = (edge(from, 0)?, edge(to, Ticks::MAX)?);
+                let clips = self.project().clips();
+                let wanted = |clip: &&Clip| {
+                    track.as_ref().is_none_or(|track| track.id == clip.track)
+                        && clip.start < to
+                        && clip.repeats_until > from
+                };
+                clips.filter(wanted).cloned().collect()
+            }
+        };
+        clips.sort_by_key(|clip| (clip.start, clip.track, clip.id));
+        let mut seen = BTreeSet::new();
+        clips.retain(|clip| seen.insert(clip.id));
+        if clips.is_empty() {
+            return Err(Problem::new(match wanted {
+                Regions::Word(word) if word == "selected" => {
+                    "nothing is selected. Ask the person to select regions, or name them"
+                }
+                _ => "there are no such regions",
+            }));
+        }
+        Ok(Chosen { clips, is_named })
+    }
+
+    /// A region is left out of many for this reason, or the request fails.
+    pub fn leave_out(&mut self, chosen: &Chosen, clip: &Clip, why: String) -> Result<(), Problem> {
+        let name = self.names.of(Thing::Region(clip.id));
+        let why = format!("{name} “{}”: {why}", clip.name);
+        if chosen.is_named {
+            return Err(Problem::new(why));
+        }
+        self.left_out.push(why);
+        Ok(())
+    }
+
+    /// The regions with what begins in them. Those that may not be changed are left out.
+    pub fn retimings(&mut self, chosen: &Chosen) -> Result<Vec<Retiming>, Problem> {
+        let mut regions = Vec::new();
+        for clip in &chosen.clips {
+            if clip.kind == TrackKind::Instrument {
+                let owner = self.editor.notes_locked_by(clip.source);
+                if let Some(owner) = owner.and_then(|owner| self.project().person(owner)) {
+                    let why = format!("the notes belong to {}", owner.name);
+                    self.leave_out(chosen, clip, why)?;
+                    continue;
+                }
+            } else if matches!(
+                clip.chosen.map(|chosen| chosen.choice),
+                Some(moss_model::Choice::Comp(_))
+            ) {
+                let why = "it is a comp of several takes. Flatten it first".to_owned();
+                self.leave_out(chosen, clip, why)?;
+                continue;
+            }
+            let transients = self.transients(clip)?;
+            regions.push(Retiming {
+                clip: clip.id,
+                transients: transients.into_iter().map(|(frame, _)| frame).collect(),
+            });
+        }
+        Ok(regions)
+    }
+
+    /// Nothing for notes.
+    pub fn transients(&self, clip: &Clip) -> Result<Vec<(i64, f64)>, Problem> {
+        let Some(recording) = self.project().recording(clip.source) else {
+            return Ok(Vec::new());
+        };
+        let found = (self.hits)(recording.file).ok_or_else(|| {
+            Problem::early(format!(
+                "Moss is still looking for the hits in “{}”",
+                clip.name
+            ))
+        })?;
+        let hits = found.transients.iter();
+        Ok(hits
+            .map(|hit| (hit.frame as i64, f64::from(hit.strength)))
+            .collect())
+    }
+}

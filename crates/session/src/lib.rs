@@ -65,6 +65,9 @@ pub use moss_stretch::Transient;
 /// project. The device may have another one.
 pub const SAMPLE_RATE: f64 = moss_model::SAMPLE_RATE;
 
+/// A change of more bytes than this cannot be shared.
+pub const MAX_CHANGE: usize = moss_sync::MAX_CHANGE;
+
 // So that unit tests can use the same fakes as the tests of the whole crate.
 #[cfg(test)]
 extern crate self as moss_session;

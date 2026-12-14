@@ -2,21 +2,22 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use moss_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media::Store;
 use moss_model::{
-    Dirty, EditError, Editor, HistoryEntry, Project, TICKS_PER_WHOLE, Ticks, TrackId, TrackKind,
-    UndoScope,
+    Dirty, EditError, Editor, FileHash, HistoryEntry, Project, TICKS_PER_WHOLE, Ticks, TrackId,
+    TrackKind, UndoScope,
 };
 
 use crate::automation::Automation;
 use crate::plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
 use crate::sharing::Sharing;
-use crate::sounds::{News, Sounds, Surroundings};
+use crate::sounds::{Analysis, News, Sounds, Surroundings};
 use crate::state::{Changed, Core, Mix, Output, Preferences, Setup, TrackState, key_of};
 use crate::{SAMPLE_RATE, SessionError, Transport};
 
@@ -276,6 +277,20 @@ impl Session {
         gesture: impl FnOnce(&mut Editor) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
         gesture(&mut self.core.editor)
+    }
+
+    /// The same for gestures that depend on the hits in recordings. The second
+    /// argument tells them, or `None` while a file is not here or is still being
+    /// looked at: then fail, and try again after some ticks.
+    pub fn edit_with_hits<R>(
+        &mut self,
+        gesture: impl FnOnce(
+            &mut Editor,
+            &dyn Fn(FileHash) -> Option<Arc<Analysis>>,
+        ) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        let sounds = &self.sounds;
+        gesture(&mut self.core.editor, &|file| sounds.analysis(file))
     }
 
     /// For questions such as `slot_locked_by`, `undo_label`, `conflicts`, `me` and
