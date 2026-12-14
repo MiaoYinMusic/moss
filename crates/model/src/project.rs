@@ -340,12 +340,57 @@ impl Clip {
         }
     }
 
+    const MIN_STRETCH: f64 = 0.25;
+    const MAX_STRETCH: f64 = 4.;
+
+    pub(crate) fn limit_stretch(factor: f64) -> f64 {
+        factor.clamp(Self::MIN_STRETCH, Self::MAX_STRETCH)
+    }
+
+    /// Keep a group drag within this recording's remaining stretch range.
+    pub fn limit_stretch_ratio(&self, ratio: f64) -> f64 {
+        if self.kind == TrackKind::Audio {
+            ratio.clamp(
+                Self::MIN_STRETCH / self.stretch,
+                Self::MAX_STRETCH / self.stretch,
+            )
+        } else {
+            ratio
+        }
+    }
+
+    /// A non-following recording stretches in seconds, even where the
+    /// pointer crosses a tempo change. Notes and following audio use beats.
+    pub fn stretch_ratio_to(&self, end: Ticks) -> f64 {
+        self.time.song.frames_between(self.start, end)
+            / self.time.song.frames_between(self.start, self.end())
+    }
+
+    /// Length at a proposed position and duration, using the same rounding
+    /// as the stored source window, in either playback direction.
+    pub fn length_at(&self, start: Ticks, ratio: f64) -> Ticks {
+        if self.kind != TrackKind::Audio {
+            return ((self.length as f64 * ratio).round() as Ticks).max(1);
+        }
+        let mut time = self.time.clone();
+        time.scale = Some(Self::limit_stretch(self.stretch * ratio));
+        (time.edge(start, self.source_start, self.source_end) - start).max(1)
+    }
+
     /// Where it is, said with its left edge.
     pub(crate) fn placement(&self) -> Placement {
+        self.placement_for(self.reversed)
+    }
+
+    pub(crate) fn placement_for(&self, reversed: bool) -> Placement {
         Placement {
             track: self.track,
             sound_from: self.sound_from,
-            source_tick: self.source_start,
+            source_tick: if reversed {
+                self.source_end
+            } else {
+                self.source_start
+            },
             at: self.start,
             layer: self.layer,
         }

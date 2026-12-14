@@ -751,30 +751,12 @@ fn joined(groups: &[Group], material: &impl Material) -> (Arc<[PlanClip]>, Vec<P
 }
 
 pub(crate) fn need_of(project: &Project, span: &AudioSpan) -> Need {
+    let (start, end) = project.span_range(span);
     Need {
         file: span.file,
         shape: shape_of(project, span),
-        start: if span.cross_in == moss_model::FadeType::Out {
-            span.start
-        } else {
-            span.start
-                + project
-                    .tempo()
-                    .after_frames(span.start, -f64::from(fade_frames(span.fade_in_ms) / 2))
-                    .floor() as Ticks
-        },
-        end: if span.cross_out == moss_model::FadeType::Out {
-            span.end
-        } else {
-            span.end
-                + project
-                    .tempo()
-                    .after_frames(
-                        span.end,
-                        f64::from(fade_frames(span.fade_out_ms).div_ceil(2)),
-                    )
-                    .ceil() as Ticks
-        },
+        start,
+        end,
     }
 }
 
@@ -785,10 +767,8 @@ pub(crate) fn audio_clip(
     need: &Need,
 ) -> Option<PlanClip> {
     let samples = material.samples(span.file, &need.shape)?;
-    let frame = if span.reversed {
-        (span.first_frame + span.frames) as f64
-    } else if samples.speed == 1.0 {
-        span.first_frame as f64
+    let frame = if span.reversed || samples.speed == 1.0 {
+        span.start_frame() as f64
     } else {
         // Scale before rounding. A span can start midway through a
         // repeat if another region covered the start of that pass.
@@ -797,15 +777,15 @@ pub(crate) fn audio_clip(
         let pass = span.start - (span.start - clip.start) % clip.length;
         clip.frame_in_pass(recording, pass, span.start as f64)
     };
-    let fade = |ms, beyond, is_seam, curve, cross, incoming| {
-        let frames = fade_frames(ms);
-        let beyond = if cross == moss_model::FadeType::Out {
-            fade_frames(beyond)
-        } else if incoming {
-            frames / 2
-        } else {
-            frames.div_ceil(2)
-        };
+    let fade = |frames: u32, beyond, is_seam, curve, cross, incoming| {
+        let beyond = fade_frames(beyond)
+            + if cross == moss_model::FadeType::Out {
+                0
+            } else if incoming {
+                frames / 2
+            } else {
+                frames.div_ceil(2)
+            };
         Fade {
             frames,
             beyond,
@@ -822,7 +802,7 @@ pub(crate) fn audio_clip(
         samples: samples.data,
         gain: 10f32.powf(span.gain_db as f32 / 20.0),
         fade_in: fade(
-            span.fade_in_ms,
+            span.fade_in_frames(),
             span.fade_in_before_ms,
             span.seam_before,
             span.fade_in_curve,
@@ -830,7 +810,7 @@ pub(crate) fn audio_clip(
             true,
         ),
         fade_out: fade(
-            span.fade_out_ms,
+            span.fade_out_frames(),
             span.fade_out_after_ms,
             span.seam_after,
             span.fade_out_curve,

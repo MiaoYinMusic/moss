@@ -124,7 +124,7 @@ impl<'a> Placed<'a> {
         } else {
             (first, length - first)
         };
-        let pre = if clip.fade_in.crossing() {
+        let pre = if clip.fade_in.crossing() && !clip.fade_in.is_seam {
             i64::from(clip.fade_in.frames / 2)
         } else {
             0
@@ -133,7 +133,7 @@ impl<'a> Placed<'a> {
         let runs_out = start.saturating_add(tail as i64);
         let silent_from = if end <= start {
             start
-        } else if clip.fade_out.crossing() {
+        } else if clip.fade_out.crossing() && !clip.fade_out.is_seam {
             runs_out.min(end.saturating_add(i64::from(clip.fade_out.frames.div_ceil(2))))
         } else if clip.fade_out.is_cut() {
             runs_out.min(end.saturating_add(fades.at(clip.fade_out)))
@@ -190,9 +190,8 @@ impl<'a> Placed<'a> {
         } else {
             self.clip.first_frame > 0
         };
-        (cut || self.clip.fade_in.is_seam)
-            && self.clip.fade_in.is_cut()
-            && !self.clip.fade_in.crossing()
+        self.clip.fade_in.is_seam
+            || (cut && self.clip.fade_in.is_cut() && !self.clip.fade_in.crossing())
     }
 
     fn fade_at(&self, frame: i64) -> f32 {
@@ -213,7 +212,7 @@ impl<'a> Placed<'a> {
             let into = frame - self.start + i64::from(fade_in.beyond);
             gain *= crossing(into, i64::from(fade_in.frames), fade_in, true);
         }
-        if frame >= self.end && !fade_out.crossing() {
+        if frame >= self.end && (fade_out.is_seam || !fade_out.crossing()) {
             gain *= crossing(
                 frame - self.end + 1,
                 self.mix_out + 1,
@@ -581,6 +580,42 @@ mod tests {
             close(250, 0.5) && close(275, 0.25) && close(300, 0.0),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn a_crossing_continues_across_a_take_seam_without_extra_handles() {
+        let fade = Fade {
+            cross: moss_model::FadeType::EqP,
+            beyond: 100,
+            ..Fade::over(200)
+        };
+        for incoming in [true, false] {
+            let mut whole = clip(200, 500, 200);
+            let cut = if incoming { 250 } else { 450 };
+            let mut a = clip(200, cut, 200);
+            let mut b = clip(cut, 500, cut as u64);
+            a.fade_out.is_seam = true;
+            b.fade_in.is_seam = true;
+            let inside = Fade {
+                beyond: 150,
+                is_seam: true,
+                ..fade
+            };
+            if incoming {
+                whole.fade_in = fade;
+                a.fade_in = fade;
+                b.fade_in = inside;
+            } else {
+                whole.fade_out = fade;
+                a.fade_out = inside;
+                b.fade_out = fade;
+            }
+            let expected = play(&[whole], &STRETCH, 700, 37);
+            let actual = play(&[a, b], &STRETCH, 700, 37);
+            for (i, (x, y)) in actual.iter().zip(expected).enumerate() {
+                assert!((x - y).abs() < 1e-6, "frame {i}: {x} vs {y}");
+            }
+        }
     }
 
     #[test]

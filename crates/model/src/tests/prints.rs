@@ -553,3 +553,38 @@ fn shared_instrument_knobs_stay_on_the_track_and_change_the_effect_print() {
     assert!(recipes.insert(jobs(a)[0].recipe));
     band.sync_all();
 }
+
+#[test]
+fn older_print_keeps_whole_reversed_and_crossed_passages_only() {
+    for reverse in [true, false] {
+        let (mut band, track, id, slot) = duet();
+        let e = &mut band.editors[1];
+        if reverse {
+            e.set_region_reverse(&[id], true).unwrap();
+        } else {
+            e.add_recording(track, two_bars(2), 3 * BAR, 0, "").unwrap();
+            e.set_fade_length(&[id], false, 1000.).unwrap();
+            e.set_fade_type(&[id], crate::FadeType::EqP).unwrap();
+        }
+        assert_eq!(print(e, 100), 1);
+        e.set_slot_state(slot, hash(51)).unwrap();
+        band.sync_all();
+        let anna = &mut band.editors[0];
+        assert_eq!(exact(anna, track), [0]);
+        let parts = older(anna, track).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!((parts[0].file, parts[0].first_frame), (hash(100), 0));
+        let ids: Vec<_> = anna.project().clips_on(track).map(|c| c.id).collect();
+        if !reverse {
+            anna.set_clip_gain(&[id], -3.).unwrap();
+            assert!(
+                older(anna, track).is_none(),
+                "only one of the two inputs changed"
+            );
+        }
+        anna.set_clip_gain(&ids, -6.).unwrap();
+        assert!((older(anna, track).unwrap()[0].gain - 10f64.powf(-0.3)).abs() < 1e-9);
+        anna.trim_left(&[(id, BAR + BEAT)]).unwrap();
+        assert!(older(anna, track).is_none());
+    }
+}

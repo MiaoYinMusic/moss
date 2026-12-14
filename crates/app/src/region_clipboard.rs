@@ -293,6 +293,23 @@ mod tests {
     }
 
     #[test]
+    fn trimmed_stretched_audio_pastes_at_zero_after_a_cut() {
+        for percent in [50., 200.] {
+            let mut e = recording();
+            e.set_region_stretch(&[DRUMS], percent).unwrap();
+            let original = e.project().clip(DRUMS).unwrap().clone();
+            let clipboard = copy(e.project());
+            e.delete_clips(&[DRUMS]).unwrap();
+            let id = clipboard.paste(&mut e, BASS, 0).unwrap()[0];
+            let c = e.project().clip(id).unwrap();
+            assert_eq!(
+                (c.start, c.source_start, c.length),
+                (0, original.source_start, original.length)
+            );
+        }
+    }
+
+    #[test]
     fn paste_keeps_the_audio_window_direction_speed_and_curves_after_deletion() {
         let mut e = recording();
         e.set_track_flex(TrackId::from_raw(2), None).unwrap();

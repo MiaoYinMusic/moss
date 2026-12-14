@@ -951,3 +951,282 @@ fn stretching_an_alias_moves_notes_and_pedal_without_touching_the_original() {
     assert_eq!(old.controls(source), p.controls(source));
     assert!(p.clips().all(|c| c.source != copy));
 }
+
+#[test]
+fn xfade_joins_only_the_audible_neighbour_of_a_moved_block() {
+    for muted in [true, false] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let mut add = |file, at| e.add_recording(track, two_bars(file), at, 0, "").unwrap();
+        let a = add(1, 0);
+        let b = add(2, 0);
+        let c = add(3, 0);
+        let moved = add(4, 3 * BAR);
+        if muted {
+            e.mute_clips(&[b, c], true).unwrap();
+        }
+        let target = ClipTarget {
+            clip: moved,
+            track,
+            start: BAR,
+        };
+        e.drag_regions(&[target], false, false, crate::DragMode::XFade)
+            .unwrap();
+        let spans = e.project().audio_spans(track);
+        assert_eq!(e.span(moved).0, 3 * BAR / 2);
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].clip, if muted { a } else { c });
+        assert_eq!(spans[1].cross_in, crate::FadeType::EqP);
+    }
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let a = e.add_recording(track, two_bars(2), 3 * BAR, 0, "").unwrap();
+    e.trim_right(&[(a, 4 * BAR)]).unwrap();
+    let b = e.add_recording(track, two_bars(3), 4 * BAR, 0, "").unwrap();
+    let at = |clip, start| ClipTarget { track, clip, start };
+    e.drag_regions(
+        &[at(b, 3 * BAR / 2), at(a, BAR / 2)],
+        false,
+        false,
+        crate::DragMode::XFade,
+    )
+    .unwrap();
+    assert_eq!(e.span(a).1, e.span(b).0);
+    assert_eq!(e.span(b).0, 3 * BAR / 2);
+}
+
+#[test]
+fn reversed_trims_and_move_merge_in_either_order() {
+    for left in [false, true] {
+        for first in 0..2 {
+            let mut band = Band::new(2);
+            let e = &mut band.editors[0];
+            let track = e.audio_track();
+            let id = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+            e.set_follow_tempo(&[id], true).unwrap();
+            e.set_region_reverse(&[id], true).unwrap();
+            band.sync_all();
+            band.editors[0]
+                .move_clips(&[ClipTarget {
+                    clip: id,
+                    track,
+                    start: 8 * BAR,
+                }])
+                .unwrap();
+            let ben = &mut band.editors[1];
+            if left {
+                ben.trim_left(&[(id, BEAT)]).unwrap();
+            } else {
+                ben.trim_right(&[(id, 2 * BAR - BEAT)]).unwrap();
+            }
+            band.sync(first);
+            band.sync_all();
+            let start = 8 * BAR + if left { BEAT } else { 0 };
+            assert_eq!(band.editors[0].span(id), (start, start + 2 * BAR - BEAT));
+            band.editors[1].undo(crate::UndoScope::Edits).unwrap();
+            band.sync_all();
+            assert_eq!(band.editors[0].span(id), (8 * BAR, 10 * BAR));
+        }
+    }
+}
+
+#[test]
+fn cutting_a_crossing_does_not_turn_it_into_an_earlier_fade() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let b = e.add_recording(track, two_bars(2), 3 * BAR, 0, "").unwrap();
+    for (mode, start) in [
+        (crate::DragMode::XFade, BAR),
+        (crate::DragMode::NoOverlap, BAR + BEAT),
+    ] {
+        e.drag_regions(
+            &[ClipTarget {
+                clip: b,
+                track,
+                start,
+            }],
+            false,
+            false,
+            mode,
+        )
+        .unwrap();
+    }
+    let c = e.project().clip(a).unwrap();
+    assert_eq!((c.fade_out_ms, c.fade_type), (0., crate::FadeType::Out));
+}
+
+#[test]
+fn crossing_handles_fit_both_neighbours_even_when_rendered_alone() {
+    for short_left in [false, true] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+        let b = e.add_recording(track, two_bars(2), BAR, 0, "").unwrap();
+        e.drag_regions(
+            &[ClipTarget {
+                clip: b,
+                track,
+                start: BAR,
+            }],
+            false,
+            false,
+            crate::DragMode::XFade,
+        )
+        .unwrap();
+        if short_left {
+            e.trim_left(&[(a, 5 * BEAT)]).unwrap();
+        } else {
+            e.trim_right(&[(b, 7 * BEAT)]).unwrap();
+        }
+        let s = e.project().audio_spans(track);
+        assert_eq!((s[0].fade_out_ms, s[1].fade_in_ms), (1000., 1000.));
+        for span in s {
+            assert_eq!(
+                e.project().render_spans(track, |c| c.id == span.clip, true),
+                [span]
+            );
+        }
+    }
+}
+
+#[test]
+fn stretching_leaves_a_deleted_alias_intact_for_undo() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    let id = e.chords(track, 0, BAR);
+    let alias = e
+        .copy_clips(
+            &[ClipTarget {
+                clip: id,
+                track,
+                start: BAR,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    band.sync_all();
+    band.editors[0].delete_clips(&[alias]).unwrap();
+    band.sync_all();
+    band.editors[1].stretch_regions(&[id], 2.).unwrap();
+    band.sync_all();
+    band.editors[0].undo(crate::UndoScope::Edits).unwrap();
+    band.sync_all();
+    let p = band.editors[0].project();
+    assert_eq!(p.notes(p.clip(alias).unwrap().source)[1].start, BEAT);
+    assert_eq!(p.notes(p.clip(id).unwrap().source)[1].start, 2 * BEAT);
+}
+
+#[test]
+fn stretch_to_minimum_accepts_roundoff_only() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    for percent in [82., 127., 144.] {
+        e.set_region_stretch(&[a], percent).unwrap();
+        e.stretch_from_edge(&[a], 0.25 / (percent / 100.), false)
+            .unwrap();
+        assert_eq!(e.project().clip(a).unwrap().stretch, 0.25);
+    }
+    assert!(e.set_region_stretch(&[a], 24.99).is_err());
+    assert!(e.set_region_stretch(&[a], 400.01).is_err());
+}
+
+#[test]
+fn first_reversed_half_keeps_its_incoming_crossing() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    let b = e.add_recording(track, two_bars(2), 2 * BAR, 0, "").unwrap();
+    e.set_region_reverse(&[b], true).unwrap();
+    e.set_fade_type(&[a], crate::FadeType::X).unwrap();
+    e.set_fade_length(&[a], false, 1000.).unwrap();
+    e.split_clips(&[b], 3 * BAR).unwrap();
+    for inplace in [true, false] {
+        let s = e.project().render_spans(track, |c| c.id == b, inplace);
+        assert_eq!(
+            (s[0].cross_in, s[0].fade_in_ms),
+            (crate::FadeType::X, 1000.)
+        );
+    }
+}
+
+#[test]
+fn restoring_stretch_after_a_trim_at_zero_keeps_the_source_window() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let recording = NewRecording {
+        follow_tempo: true,
+        ..two_bars(1)
+    };
+    let a = e
+        .add_recording(track, recording.clone(), 0, BEAT, "")
+        .unwrap();
+    e.set_region_stretch(&[a], 200.).unwrap();
+    let saved = e.project().clip(a).unwrap().clone();
+    e.delete_clips(&[a]).unwrap();
+    let b = e.add_recording(track, recording, -BEAT, 0, "").unwrap();
+    e.restore_audio_settings(b, &saved).unwrap();
+    assert_eq!(e.span(b), (0, saved.length));
+    assert_eq!(e.project().clip(b).unwrap().source_start, BEAT);
+}
+
+#[test]
+fn a_reversed_split_leaves_the_moved_half_anchored_and_flex_preserves_its_place() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.audio_track();
+    let id = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    e.set_region_reverse(&[id], true).unwrap();
+    e.set_region_stretch(&[id], 150.).unwrap();
+    band.sync_all();
+    band.editors[0]
+        .move_clips(&[ClipTarget {
+            clip: id,
+            track,
+            start: 4 * BAR,
+        }])
+        .unwrap();
+    let right = band.editors[1].split_clips(&[id], 3 * BEAT).unwrap()[0];
+    band.sync_all();
+    let e = &mut band.editors[0];
+    assert_eq!(e.span(id), (4 * BAR, 4 * BAR + 3 * BEAT));
+    assert_eq!(e.span(right), (3 * BEAT, 3 * BAR));
+    for mode in [Some(crate::FlexMode::Polyphonic), None] {
+        e.set_track_flex(track, mode).unwrap();
+        assert_eq!(e.span(id), (4 * BAR, 4 * BAR + 3 * BEAT));
+        assert_eq!(e.span(right), (3 * BEAT, 3 * BAR));
+    }
+    band.sync_all();
+}
+
+#[test]
+fn moving_a_reversed_region_away_from_zero_keeps_the_visible_window() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.audio_track();
+    let id = e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    e.set_region_reverse(&[id], true).unwrap();
+    e.trim_left(&[(id, BAR)]).unwrap();
+    band.sync_all();
+    band.editors[0]
+        .move_clips(&[ClipTarget {
+            clip: id,
+            track,
+            start: 0,
+        }])
+        .unwrap();
+    band.editors[1].trim_left(&[(id, 0)]).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    assert_eq!(e.span(id), (0, BAR));
+    e.move_clips(&[ClipTarget {
+        clip: id,
+        track,
+        start: BAR,
+    }])
+    .unwrap();
+    assert_eq!(e.span(id), (BAR, 2 * BAR));
+}

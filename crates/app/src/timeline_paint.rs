@@ -558,10 +558,10 @@ fn paint_clip(
         }
         if let Some(sections) = sections.as_ref().filter(|_| stride == 1) {
             takes_paint::comp(t, w, &body, c, sections, start - c.start, p);
-            body.fades(c, start, w, p);
+            body.fades(c, start, w, &t.preview, p);
         } else if let Some(wave) = wave {
             body.wave(wave.at_pass(start), start, end, p);
-            body.fades(c, start, w, p);
+            body.fades(c, start, w, &t.preview, p);
         }
         if let Some(color) = stripe {
             let at = point(body.visible.left(), body.bounds.top());
@@ -886,12 +886,12 @@ impl Body<'_> {
         }
     }
 
-    fn fades(&self, c: &Clip, start: Ticks, w: &Workspace, p: &mut Painter) {
+    fn fades(&self, c: &Clip, start: Ticks, w: &Workspace, preview: &[Clip], p: &mut Painter) {
         let b = self.bounds;
         let tempo = w.project().tempo();
         let visible = b.intersect(&self.lanes);
         for incoming in [true, false] {
-            let Some(fade) = w.region_fade(c, start, incoming) else {
+            let Some(fade) = w.region_fade(c, start, incoming, preview) else {
                 continue;
             };
             let (edge, dir) = if incoming {
@@ -1027,7 +1027,7 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
     let w = t.document.read(cx);
     let project = w.project();
     let (at, text, width) = if let Some(Gesture::Region(d)) = t.gesture
-        && let Some(c) = t.preview.iter().find(|c| c.id == d.id)
+        && let Some(c) = t.preview.iter().find(|c| c.id == d.target())
     {
         let position = Position::of(c.start, project.bars(), t.grid.division_length());
         let length = (c.repeats_until - c.start) / TICKS_PER_SHOWN_TICK;

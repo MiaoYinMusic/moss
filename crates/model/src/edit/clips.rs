@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{check_kind, check_range, finite, title};
 use crate::value::{Birth, RecordingBirth};
@@ -332,6 +332,13 @@ impl Editor {
         mode: crate::DragMode,
     ) -> Result<Vec<ClipId>, EditError> {
         self.group(if copy { "Copy Regions" } else { "Move Regions" }, |e| {
+            // Moving the incoming region can break a crossing before the
+            // outgoing region is cut. Remember what actually played.
+            let crossings = if mode == crate::DragMode::Overlap {
+                BTreeSet::new()
+            } else {
+                e.project.crossing_owners(targets.iter().map(|t| t.track))
+            };
             let ids = if copy {
                 e.copy_clips(targets, alias)?
             } else {
@@ -339,8 +346,10 @@ impl Editor {
                 targets.iter().map(|t| t.clip).collect()
             };
             if mode != crate::DragMode::Overlap {
-                for id in &ids {
-                    e.trim_overlaps(*id, &ids, mode)?;
+                let mut moved = e.find_clips(&ids)?;
+                moved.sort_by_key(|c| (c.start, c.id));
+                for clip in &moved {
+                    e.trim_overlaps(clip, &moved, mode, &crossings)?;
                 }
             }
             Ok(ids)
@@ -349,46 +358,62 @@ impl Editor {
 
     fn trim_overlaps(
         &mut self,
-        id: ClipId,
-        moving: &[ClipId],
+        moved: &Clip,
+        moving: &[Clip],
         mode: crate::DragMode,
+        crossings: &BTreeSet<ClipId>,
     ) -> Result<(), EditError> {
-        let moved = self.find_clip(id)?;
-        let mut others: Vec<_> = self
+        let others: Vec<_> = self
             .project
             .clips_on(moved.track)
             .filter(|c| {
-                !moving.contains(&c.id)
+                !moving.iter().any(|m| m.id == c.id)
                     && c.start < moved.repeats_until
                     && c.repeats_until > moved.start
             })
-            .map(|c| (c.start, c.id))
+            .cloned()
             .collect();
-        others.sort_unstable();
-        for (_, other) in others {
-            let c = self.find_clip(other)?;
-            let moved = self.find_clip(id)?;
+        // Only the outer edges of the dropped block can meet another
+        // recording. Choose both partners before cutting either edge.
+        let partner = |tick| {
+            let covers = |c: &Clip| !c.muted && c.start <= tick && tick < c.repeats_until;
+            if moving.iter().any(|m| m.track == moved.track && covers(m)) {
+                return None;
+            }
+            others
+                .iter()
+                .filter(|c| covers(c))
+                .max_by_key(|c| c.height())
+        };
+        if mode == crate::DragMode::XFade
+            && moved.kind == TrackKind::Audio
+            && !moved.muted
+            && moved.looped == Loop::Off
+        {
+            if let Some(a) = partner(moved.start - 1)
+                && a.looped == Loop::Off
+                && a.end() < moved.end()
+                && a.end() - moved.start >= 2
+            {
+                self.cross_overlap(a, moved)?;
+            }
+            if let Some(b) = partner(moved.end())
+                && b.looped == Loop::Off
+                && moved.end() - b.start >= 2
+            {
+                let a = self.find_clip(moved.id)?;
+                if a.start < b.start {
+                    self.cross_overlap(&a, b)?;
+                }
+            }
+        }
+        let moved = self.find_clip(moved.id)?;
+        for other in others {
+            let c = self.find_clip(other.id)?;
             let from = c.start.max(moved.start);
             let to = c.repeats_until.min(moved.repeats_until);
-            if from >= to {
-                continue;
-            }
-            let (a, b) = if c.start < moved.start {
-                (&c, &moved)
-            } else {
-                (&moved, &c)
-            };
-            if mode == crate::DragMode::XFade
-                && moved.kind == TrackKind::Audio
-                && a.start < b.start
-                && a.end() < b.end()
-                && a.looped == Loop::Off
-                && b.looped == Loop::Off
-                && to - from >= 2
-            {
-                self.cross_overlap(a, b)?;
-            } else {
-                self.uncover(&c, from, to)?;
+            if from < to {
+                self.uncover(&c, from, to, crossings.contains(&c.id))?;
             }
         }
         Ok(())
@@ -401,8 +426,8 @@ impl Editor {
         let frames = tempo.frames_between(from, to);
         let offset = tempo.after_frames(from, frames * 0.5).round() as Ticks;
         let mid = (from + offset).clamp(from + 1, to - 1);
-        self.uncover(a, mid, to)?;
-        self.uncover(b, from, mid)?;
+        self.uncover(a, mid, to, false)?;
+        self.uncover(b, from, mid, false)?;
         let join = self.find_clip(a.id)?.end();
         if join != self.find_clip(b.id)?.start {
             self.move_clips(&[ClipTarget {
@@ -425,18 +450,29 @@ impl Editor {
         moving: &[ClipId],
     ) -> Result<(), EditError> {
         check_range(target.start, clip.length)?;
-        check_kind(self.find_track(target.track)?, clip.kind)?;
+        let destination = self.find_track(target.track)?;
+        check_kind(destination, clip.kind)?;
+        let reversed = clip.reverse && clip.chosen.is_none() && destination.flex.is_none();
         let placement = Placement {
             track: target.track,
             sound_from: self.sound_after_move(clip, target.track),
             at: target.start,
             layer: self.layer_at(target.track, target.start, moving),
-            ..clip.placement()
+            ..clip.placement_for(reversed)
         };
         self.put(to, Field::PLACEMENT, placement);
         self.put(to, Field::LAYER_OFFSET, Value::Unset);
         // What lay before the start of the project must not come out now.
-        if self.written_left(clip, to) != clip.source_start {
+        if clip.reversed {
+            let right = self
+                .document
+                .record(to.0)
+                .and_then(|record| record.integer(Field::RIGHT))
+                .or_else(|| self.project.limits(clip).map(|(_, end)| end));
+            if right != Some(clip.source_end) {
+                self.put(to, Field::RIGHT, clip.source_end);
+            }
+        } else if self.written_left(clip, to) != clip.source_start {
             self.put(to, Field::LEFT, clip.source_start);
         }
         if let Loop::Until(until) = clip.looped {
@@ -575,14 +611,6 @@ impl Editor {
                     let end = wanted.clamp(low, editor.find_limits(&clip)?.1.max(low));
                     if end != clip.source_end {
                         editor.put(clip.id, Field::RIGHT, end);
-                        editor.put(
-                            clip.id,
-                            Field::PLACEMENT,
-                            Placement {
-                                at: clip.edge_at(end),
-                                ..clip.placement()
-                            },
-                        );
                     }
                     continue;
                 }
@@ -644,14 +672,6 @@ impl Editor {
                     let high = clip.source_end - SHORTEST;
                     let start = wanted.clamp(editor.find_limits(&clip)?.0.min(high), high);
                     editor.put(clip.id, Field::LEFT, start);
-                    editor.put(
-                        clip.id,
-                        Field::PLACEMENT,
-                        Placement {
-                            source_tick: start,
-                            ..clip.placement()
-                        },
-                    );
                     continue;
                 }
                 let last = match clip.kind {
@@ -711,18 +731,11 @@ impl Editor {
                 Field::PLACEMENT,
                 Placement {
                     at: clip.edge_at(cut),
-                    ..clip.placement()
-                },
-            );
-            self.put(clip.id, Field::LEFT, cut);
-            self.put(
-                clip.id,
-                Field::PLACEMENT,
-                Placement {
                     source_tick: cut,
                     ..clip.placement()
                 },
             );
+            self.put(clip.id, Field::LEFT, cut);
         } else {
             self.put(right, Field::LEFT, cut);
             if clip.kind == TrackKind::Audio && (!clip.follow_tempo || clip.stretch != 1.) {
@@ -785,14 +798,6 @@ impl Editor {
                 // They were split before.
                 if first.reversed {
                     editor.put(first.id, Field::LEFT, last.source_start);
-                    editor.put(
-                        first.id,
-                        Field::PLACEMENT,
-                        Placement {
-                            source_tick: last.source_start,
-                            ..first.placement()
-                        },
-                    );
                 } else {
                     editor.put(
                         first.id,
@@ -992,7 +997,10 @@ impl Editor {
                         "turn off Flex on this track before reversing audio",
                     ));
                 }
-                e.put(c.id, Field::REVERSE, reverse);
+                if reverse != c.reverse {
+                    e.put(c.id, Field::PLACEMENT, c.placement_for(reverse));
+                    e.put(c.id, Field::REVERSE, reverse);
+                }
             }
             Ok(())
         })
@@ -1001,7 +1009,8 @@ impl Editor {
     /// Also restores dormant settings when pasting onto a Flex track.
     pub fn restore_audio_settings(&mut self, id: ClipId, c: &Clip) -> Result<(), EditError> {
         self.group("Paste Audio Settings", |e| {
-            if e.find_clip(id)?.kind != TrackKind::Audio || c.kind != TrackKind::Audio {
+            let shown = e.find_clip(id)?;
+            if shown.kind != TrackKind::Audio || c.kind != TrackKind::Audio {
                 return Err(EditError::WrongKind("select audio regions"));
             }
             e.set_clip_fades(&[id], c.fade_in_ms, c.fade_out_ms)?;
@@ -1010,6 +1019,10 @@ impl Editor {
             e.put(id, Field::FADE_IN_CURVE, i64::from(c.fade_in_curve));
             e.put(id, Field::FADE_OUT_CURVE, i64::from(c.fade_out_curve));
             e.put(id, Field::FADE_TYPE, c.fade_type as i64);
+            let reversed =
+                c.reverse && shown.chosen.is_none() && e.find_track(shown.track)?.flex.is_none();
+            e.put(id, Field::PLACEMENT, shown.placement_for(reversed));
+            e.put(id, Field::PASS_LENGTH, Value::Unset);
             e.put(id, Field::REVERSE, c.reverse);
             e.put(id, Field::STRETCH, c.stretch);
             for (field, cut) in [Field::LEFT_FRACTION, Field::RIGHT_FRACTION]
@@ -1038,15 +1051,18 @@ impl Editor {
     }
 
     fn stretch_audio(&mut self, c: &Clip, factor: f64) -> Result<(), EditError> {
-        if !(0.25..=4.).contains(&factor) {
+        // Multiplying a clamped drag ratio back by its original factor
+        // can miss the boundary by one floating-point step.
+        let limit = Clip::limit_stretch(factor);
+        if (limit - factor).abs() > 1e-9 {
             return Err(EditError::OutOfRange(
                 "set Stretch between 25 and 400 percent",
             ));
         }
-        if c.stretch != factor {
+        if c.stretch != limit {
             self.put(c.id, Field::PLACEMENT, c.placement());
             self.put(c.id, Field::PASS_LENGTH, Value::Unset);
-            self.put(c.id, Field::STRETCH, factor);
+            self.put(c.id, Field::STRETCH, limit);
         }
         Ok(())
     }
@@ -1102,10 +1118,11 @@ impl Editor {
         let length = scale(c.length).max(1);
         let at = if left { c.end() - length } else { c.start };
         check_range(at, length)?;
+        // Undo on another computer can bring an alias or its track back.
         let shared = self
-            .project
-            .clips()
-            .any(|other| other.source == c.source && other.id != c.id);
+            .document
+            .objects()
+            .any(|(id, record)| id != c.id.0 && record.object(Field::SOURCE) == Some(c.source.0));
         let source = if shared {
             let source = self.copy_of_source(c.source, &mut BTreeMap::new())?;
             self.put(c.id, Field::SOURCE, Value::Object(source.0));

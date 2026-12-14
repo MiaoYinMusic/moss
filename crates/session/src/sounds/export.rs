@@ -237,7 +237,7 @@ impl Session {
         } else {
             FilesPerBounce::Track
         };
-        let (mut pieces, skipped_muted) = source.pieces(self.project(), grouping)?;
+        let (mut pieces, skipped_muted) = source.pieces(self.project(), grouping, false)?;
         let range = self.bounce_range(options.range)?;
         let mut used = BTreeSet::new();
         for piece in &mut pieces {
@@ -308,7 +308,7 @@ impl Session {
         by: Option<crate::AgentEdit>,
     ) -> Result<JobId, SessionError> {
         let tracks = matches!(source, BounceSource::Tracks(_));
-        let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files)?;
+        let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files, true)?;
         for (index, piece) in pieces.iter_mut().enumerate() {
             piece.name = match options.name.trim() {
                 "" => format!("{}_bip", piece.name),
@@ -343,6 +343,7 @@ impl BounceSource {
         &self,
         project: &Project,
         grouping: FilesPerBounce,
+        in_place: bool,
     ) -> Result<(Vec<Piece>, bool), SessionError> {
         let mut skipped_muted = false;
         let missing =
@@ -407,6 +408,26 @@ impl BounceSource {
                         range: (clip.start, clip.repeats_until),
                         path: None,
                     });
+                }
+            }
+        }
+        if matches!(self, Self::Regions(_)) || grouping == FilesPerBounce::Region {
+            let crossed: BTreeSet<_> = project
+                .clips()
+                .filter(|clip| clip.fade_type != moss_model::FadeType::Out && clip.fade_out_ms > 0.)
+                .map(|clip| clip.track)
+                .collect();
+            for piece in &mut pieces {
+                for &track in &piece.tracks {
+                    if !crossed.contains(&track) {
+                        continue;
+                    }
+                    let selected = |c: &moss_model::Clip| piece.clips.contains(&c.id);
+                    for span in project.render_spans(track, selected, in_place) {
+                        let (start, end) = project.span_range(&span);
+                        piece.range.0 = piece.range.0.min(start);
+                        piece.range.1 = piece.range.1.max(end);
+                    }
                 }
             }
         }

@@ -328,3 +328,151 @@ fn audio_is_shown_as_long_as_it_will_be_in_another_tempo(cx: &mut TestAppContext
         .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     assert_eq!((rig.clip(clip).1, length(&mut rig)), shown);
 }
+
+#[gpui::test]
+fn moving_or_copying_reversed_audio_previews_the_whole_window(cx: &mut TestAppContext) {
+    let (mut r, id) = drums(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.set_region_reverse(&[id], true)).unwrap()
+    });
+    for m in [Modifiers::default(), Modifiers::alt()] {
+        let [from, to] = [BAR / 2, 3 * BAR / 2].map(|t| r.at(t, 0));
+        r.drag_moves(from, to, m);
+        assert_eq!(r.timeline(|t| t.preview[0].length), BAR);
+        r.cx.simulate_mouse_up(to, MouseButton::Left, m);
+        r.press("cmd-z", false);
+    }
+}
+
+#[gpui::test]
+fn option_drag_across_a_tempo_step_ends_at_the_preview(cx: &mut TestAppContext) {
+    let (mut r, id) = drums(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.write_tempo(&[(BAR, moss_model::Bpm::new(60.).unwrap(), None)])
+        })
+        .unwrap();
+    });
+    r.tick();
+    let [from, to] = [BAR, 2 * BAR].map(|t| r.at(t - 32 * T, 0) + point(px(0.), px(36.)));
+    r.drag_moves(from, to, Modifiers::alt());
+    assert_eq!(r.timeline(|t| t.preview[0].end()), 2 * BAR);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::alt());
+    assert_eq!(r.project(|p| p.clip(id).unwrap().end()), 2 * BAR);
+    assert_eq!(r.project(|p| p.clip(id).unwrap().stretch), 3.);
+}
+
+#[gpui::test]
+fn option_drag_from_127_percent_reaches_the_minimum(cx: &mut TestAppContext) {
+    let (mut r, id) = drums(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.set_region_stretch(&[id], 127.)).unwrap()
+    });
+    r.tick();
+    let end = r.project(|p| p.clip(id).unwrap().end());
+    let [from, to] = [end - 32 * T, 0].map(|t| r.at(t, 0) + point(px(0.), px(36.)));
+    r.modified_drag(from, to, Modifiers::alt());
+    assert_eq!(r.project(|p| p.clip(id).unwrap().stretch), 0.25);
+}
+
+fn crossed(cx: &mut TestAppContext) -> (Rig<'_>, ClipId, ClipId) {
+    let (mut r, a) = drums(cx);
+    let b = r.document.update(r.cx, |w, cx| {
+        let track = w.project().clip(a).unwrap().track;
+        w.edit(cx, |e| {
+            let b = e.copy_clips(
+                &[ClipTarget {
+                    track,
+                    clip: a,
+                    start: BAR,
+                }],
+                false,
+            )?[0];
+            e.set_fade_type(&[a], moss_model::FadeType::X)?;
+            e.set_fade_length(&[a], false, 1000.)?;
+            Ok(b)
+        })
+        .unwrap()
+    });
+    r.tick();
+    (r, a, b)
+}
+
+fn on_cross(r: &mut Rig, rising: bool) -> Point<Pixels> {
+    let height = r.timeline(|t| t.viewport.track_height());
+    let gain = if rising { 0.75 } else { 0.25 };
+    r.at(BAR + BAR / 8, 0)
+        + point(
+            px(0.),
+            px(height - 40. - gain * (height - clip_title_bottom(height))),
+        )
+}
+
+#[gpui::test]
+fn clicking_the_right_crossfade_line_selects_the_right_region(cx: &mut TestAppContext) {
+    let (mut r, _, b) = crossed(cx);
+    let at = on_cross(&mut r, true);
+    r.click(at);
+    assert_eq!(r.selected(), [b]);
+}
+
+#[gpui::test]
+fn dragging_the_falling_line_up_raises_it(cx: &mut TestAppContext) {
+    let (mut r, a, _) = crossed(cx);
+    let at = on_cross(&mut r, false);
+    r.drag(at, at - point(px(0.), px(12.)));
+    assert_eq!(r.project(|p| p.clip(a).unwrap().fade_out_curve), -24);
+}
+
+#[gpui::test]
+fn the_right_half_uses_the_preview_curve(cx: &mut TestAppContext) {
+    let (mut r, a, b) = crossed(cx);
+    let at = on_cross(&mut r, true);
+    r.drag_moves(at, at - point(px(0.), px(30.)), Modifiers::default());
+    r.cx.read(|cx| {
+        let w = r.document.read(cx);
+        let fade = w
+            .region_fade(
+                w.project().clip(b).unwrap(),
+                BAR,
+                true,
+                &r.timeline.read(cx).preview,
+            )
+            .unwrap();
+        assert!(fade.gain(0.25, true) > 0.75);
+        assert_eq!(w.project().clip(a).unwrap().fade_out_curve, 0);
+    });
+}
+
+#[gpui::test]
+fn either_upper_corner_resizes_the_centred_crossing(cx: &mut TestAppContext) {
+    let (mut r, a, b) = crossed(cx);
+    for side in [1, -1] {
+        let [from, to] =
+            [32 * T, BAR / 2].map(|dt| r.at(BAR + side * dt, 0) - point(px(0.), px(35.)));
+        r.drag(from, to);
+        assert_eq!(r.project(|p| p.clip(b).unwrap().fade_in_ms), 0.);
+        assert_eq!(r.project(|p| p.clip(a).unwrap().fade_out_ms), 2000.);
+        r.press("cmd-z", false);
+        assert_eq!(r.project(|p| p.clip(a).unwrap().fade_out_ms), 1000.);
+    }
+}
+
+#[gpui::test]
+fn a_full_length_fade_leaves_the_region_menu_on_the_title_and_body(cx: &mut TestAppContext) {
+    let (mut r, a) = drums(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.set_fade_length(&[a], false, 2000.))
+            .unwrap()
+    });
+    for y in [-30., 20.] {
+        let at = r.at(BAR / 4, 0) + point(px(0.), px(y));
+        r.right_click(at);
+        assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Region));
+        r.press("escape", false);
+    }
+    let height = r.timeline(|t| t.viewport.track_height());
+    let at = r.at(BAR / 2, 0) + point(px(0.), px((height + clip_title_bottom(height)) * 0.5 - 40.));
+    r.right_click(at);
+    assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Fade(a, false)));
+}
