@@ -3,6 +3,8 @@
 mod args;
 mod audio_commands;
 pub mod audio_editor;
+mod automation_lanes;
+mod automation_paint;
 mod bench;
 mod bounce_dialog;
 pub mod bridge;

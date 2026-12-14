@@ -10,7 +10,7 @@ use gpui::{
 use moss_model::{Choice, Clip, ClipId, Loop, Project, Section, Stroke, TakeFolder, TakeId, Ticks};
 
 use crate::menus::{OpenMenu, Popup};
-use crate::timeline::{Gesture, Timeline, passed_threshold};
+use crate::timeline::{Gesture, Timeline, Tool, passed_threshold};
 use crate::timeline_paint::{clip_inset, clip_title_bottom};
 use crate::track_dialogs::Dialog;
 use crate::ui;
@@ -30,9 +30,11 @@ const MIN_WIDTH_FOR_BUTTONS: f32 = 96.0;
 pub struct Takes {
     /// The regions whose takes are shown below them.
     open: HashSet<ClipId>,
-    /// How far the lanes of takes push each track down. The last one is for what is
-    /// below the tracks.
+    /// How far the lanes of takes and of automation push each track down. The last
+    /// one is for what is below the tracks.
     above: Vec<f32>,
+    /// Of the lanes of takes below each track.
+    heights: Vec<f32>,
     /// Dragging over a take chooses this part of it. Otherwise a click chooses the
     /// whole take.
     pub quick_swipe: bool,
@@ -43,6 +45,7 @@ impl Default for Takes {
         Self {
             open: HashSet::new(),
             above: Vec::new(),
+            heights: Vec::new(),
             quick_swipe: true,
         }
     }
@@ -189,11 +192,13 @@ fn around(clip: &Clip, sections: &[Section], tick: Ticks) -> (Ticks, Ticks) {
 impl Timeline {
     // ---- rows ------------------------------------------------------------
 
-    /// Makes room for the takes of open folders. Before anything asks where a track
-    /// is.
-    pub fn layout_takes(&mut self, cx: &Context<Self>) {
+    /// Makes room for the takes of open folders and for lanes of automation. Before
+    /// anything asks where a track is.
+    pub fn layout_lanes(&mut self, cx: &Context<Self>) {
+        self.name_lanes(cx);
         self.takes.above.clear();
-        if self.takes.open.is_empty() {
+        self.takes.heights.clear();
+        if self.takes.open.is_empty() && !self.automation.is_shown {
             return;
         }
         let project = self.document.read(cx).project();
@@ -209,25 +214,32 @@ impl Timeline {
         let mut above = 0.0;
         for track in project.tracks_in_order() {
             self.takes.above.push(above);
-            above += counts.get(&track.id).copied().unwrap_or(0) as f32 * TAKE_HEIGHT;
+            let takes = counts.get(&track.id).copied().unwrap_or(0) as f32 * TAKE_HEIGHT;
+            self.takes.heights.push(takes);
+            above += takes + self.automation.height(track.id, project);
         }
         self.takes.above.push(above);
     }
 
+    /// The height of the lanes of takes below a track. Those of automation follow.
+    pub fn takes_height(&self, row: usize) -> f32 {
+        self.takes.heights.get(row).copied().unwrap_or(0.0)
+    }
+
     /// The height of all lanes above this track.
-    pub fn takes_above(&self, row: usize) -> f32 {
+    pub fn lanes_above(&self, row: usize) -> f32 {
         let above = &self.takes.above;
         above.get(row).or(above.last()).copied().unwrap_or(0.0)
     }
 
     /// The height of the lanes between a track and the next one.
-    pub fn takes_below(&self, row: usize) -> f32 {
-        self.takes_above(row + 1) - self.takes_above(row)
+    pub fn lanes_below(&self, row: usize) -> f32 {
+        self.lanes_above(row + 1) - self.lanes_above(row)
     }
 
     /// Where a track begins, from the top of the lanes.
     pub fn y_of_row(&self, row: usize) -> f32 {
-        self.viewport.y_of_track(row) + self.takes_above(row)
+        self.viewport.y_of_track(row) + self.lanes_above(row)
     }
 
     /// The track at `y`, with the takes below it. May be past the last one.
@@ -276,7 +288,7 @@ impl Timeline {
                 false => self.takes.open.remove(clip),
             };
         }
-        self.layout_takes(cx);
+        self.layout_lanes(cx);
         cx.notify();
     }
 
@@ -526,7 +538,7 @@ impl Timeline {
     }
 
     pub fn take_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
-        if self.scissors {
+        if self.tool == Tool::Scissors {
             return None;
         }
         if self.take_button(p, cx).is_some() {
@@ -546,7 +558,7 @@ impl Timeline {
     /// Whether this press was about takes.
     pub fn press_takes(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let p = event.position;
-        if self.scissors {
+        if self.tool == Tool::Scissors {
             return self.take_under(p, cx).is_some();
         }
         if let Some((clip, button)) = self.take_button(p, cx) {

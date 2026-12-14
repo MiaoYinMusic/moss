@@ -7,9 +7,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use moss_model::{Automated, Bpm, MAX_TIME, Motion, Project, Ticks, TrackId};
+use moss_model::{
+    Automated, Bpm, ClipId, MAX_TIME, MIN_VOLUME_DB, Motion, PointId, Project, SlotId,
+    TICKS_PER_QUARTER, Ticks, TrackId,
+};
 
-use crate::effects::{set, standing_at};
+use crate::effects::{effect_of, set, standing_at};
 use crate::state::Core;
 use crate::{Session, SessionError};
 
@@ -98,7 +101,7 @@ impl Pass {
             End::At(tick) if of.motion() != Motion::Step => {
                 let tick = tick.max(self.start);
                 self.note(tick, last);
-                tick + (RAMP * bpm.get() / 60.0 * moss_model::TICKS_PER_QUARTER as f64) as Ticks
+                tick + (RAMP * bpm.get() / 60.0 * TICKS_PER_QUARTER as f64) as Ticks
             }
             End::At(tick) | End::OfCycle(tick) => {
                 // The end itself belongs to what comes after it.
@@ -280,7 +283,117 @@ fn write(core: &mut Core, finished: Vec<(Automated, Pass, End)>) {
     }
 }
 
+/// Faders, knobs and switches that belong together, as a menu shows them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Movable {
+    /// Such as "Main", "Sends" or the name of an effect.
+    pub group: String,
+    /// The effect that they belong to.
+    pub slot: Option<SlotId>,
+    /// What they move, and what they are called within the group.
+    pub items: Vec<(Automated, String)>,
+}
+
+/// Everything on a strip that can have a curve.
+fn movables(project: &Project, track: TrackId) -> Vec<Movable> {
+    if project.track(track).is_none() {
+        return Vec::new();
+    }
+    let strip = [
+        (Automated::Volume(track), "Volume"),
+        (Automated::Pan(track), "Pan"),
+        (Automated::Mute(track), "Mute"),
+    ];
+    let sends = project.sends(track).iter().map(|send| {
+        let to = project.track(send.to).map_or("", |track| &track.name);
+        (Automated::Level(send.id), to.to_owned())
+    });
+    let mut found = vec![
+        Movable {
+            group: "Main".into(),
+            slot: None,
+            items: strip.map(|(of, name)| (of, name.to_owned())).into(),
+        },
+        Movable {
+            group: "Sends".into(),
+            slot: None,
+            items: sends.collect(),
+        },
+    ];
+    for (index, slot) in project.slots(track).iter().enumerate() {
+        let Some(effect) = slot.device.built_in().and_then(effect_of) else {
+            continue;
+        };
+        let name = |parameter: &moss_effects::Parameter| match parameter.group {
+            "" => parameter.name.to_owned(),
+            group => format!("{group} {}", parameter.name),
+        };
+        let knobs = effect.parameters().iter();
+        found.push(Movable {
+            group: format!("{} {}", index + 1, effect.name()),
+            slot: Some(slot.id),
+            items: knobs
+                .map(|knob| (Automated::Knob(slot.id, knob.id), name(knob)))
+                .collect(),
+        });
+    }
+    found.retain(|group| !group.items.is_empty());
+    found
+}
+
+fn decibels(value: f64) -> String {
+    match value {
+        value if value <= MIN_VOLUME_DB => "−∞ dB".into(),
+        value if value > 0.0 => format!("+{value:.1} dB"),
+        value if value > -0.05 => "0.0 dB".into(),
+        value => format!("−{:.1} dB", -value),
+    }
+}
+
 impl Session {
+    /// Everything on a strip that can have a curve, with names.
+    pub fn movables(&self, track: TrackId) -> Vec<Movable> {
+        movables(self.project(), track)
+    }
+
+    /// What it is called on its track. `None` for what is not there.
+    pub fn name_of(&self, of: Automated) -> Option<String> {
+        let project = self.project();
+        let groups = movables(project, project.track_of(of)?);
+        groups.iter().find_map(|group| {
+            let (_, name) = group.items.iter().find(|(item, _)| *item == of)?;
+            Some(match of {
+                Automated::Level(_) => format!("Send to {name}"),
+                Automated::Knob(..) => format!("{} {name}", group.group),
+                _ => name.clone(),
+            })
+        })
+    }
+
+    /// How a value of it is written, with its unit.
+    pub fn text_of(&self, of: Automated, value: f64) -> String {
+        match of {
+            Automated::Volume(_) | Automated::Level(_) => decibels(value),
+            Automated::Pan(_) => match (value * if value < 0.0 { 64.0 } else { 63.0 }).round() {
+                0.0 => "0".into(),
+                pan if pan > 0.0 => format!("+{pan}"),
+                pan => format!("−{}", -pan),
+            },
+            Automated::Mute(_) => if value >= 0.5 { "On" } else { "Off" }.into(),
+            Automated::Knob(slot, id) => {
+                let effect = self.effect(slot);
+                let parameter = effect.and_then(|effect| effect.parameter(id));
+                parameter.map_or_else(String::new, |it| it.text(it.from_unit(value)))
+            }
+        }
+    }
+
+    /// The points that are being written at the moment, and not yet in the project.
+    pub fn being_written(&self, of: Automated) -> Option<&[(Ticks, f64)]> {
+        let pass = self.automation.rides.get(&of)?.pass.as_ref()?;
+        Some(&pass.points)
+    }
+
     /// Moves a fader, a knob or a send that somebody holds. It is heard at once, for
     /// this person only, and is in no project until [`release`](Self::release).
     /// `value` is in the units of [`Automated`].
@@ -387,6 +500,40 @@ impl Session {
     pub fn is_writing(&self, of: Automated) -> bool {
         let ride = self.automation.rides.get(&of);
         ride.is_some_and(|ride| ride.pass.is_some())
+    }
+
+    /// Points where regions begin and end, with the value that is there, so that the
+    /// curve can be changed inside of them. `twice` also puts one just outside of
+    /// each border, so that nothing changes there.
+    pub fn points_at_borders(
+        &mut self,
+        of: Automated,
+        clips: &[ClipId],
+        twice: bool,
+    ) -> Result<Vec<PointId>, SessionError> {
+        let project = self.core.editor.project();
+        let standing =
+            standing_at(project, of).ok_or_else(|| SessionError::say("This has been removed."))?;
+        let curve = project.curve(of);
+        let value = |tick: Ticks| curve.map_or(standing, |curve| curve.at(tick as f64));
+        let ramp = (RAMP / 4.0 * project.bpm().get() / 60.0 * TICKS_PER_QUARTER as f64) as Ticks;
+        let mut ticks = BTreeSet::new();
+        for clip in clips {
+            let clip = project.clip(*clip);
+            let clip = clip.ok_or_else(|| SessionError::say("This region has been removed."))?;
+            let (start, end) = (clip.start, clip.repeats_until);
+            ticks.extend([start, end]);
+            if twice {
+                ticks.extend([start - ramp, end + ramp]);
+            }
+        }
+        let is_there = |tick: &Ticks| project.points(of).iter().any(|it| it.tick == *tick);
+        ticks.retain(|tick| (0..MAX_TIME).contains(tick) && !is_there(tick));
+        let points: Vec<_> = ticks.into_iter().map(|tick| (tick, value(tick))).collect();
+        match points.is_empty() {
+            true => Ok(Vec::new()),
+            false => Ok(self.core.editor.add_points(of, &points)?),
+        }
     }
 
     pub fn automation_mode(&self, track: TrackId) -> AutomationMode {

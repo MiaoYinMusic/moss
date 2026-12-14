@@ -32,7 +32,7 @@ mod sounds;
 mod state;
 mod transport;
 
-pub use automation::AutomationMode;
+pub use automation::{AutomationMode, Movable};
 pub use error::SessionError;
 pub use plan::RegionSound;
 pub use profile::Profile;

@@ -1539,14 +1539,7 @@ fn each_audio_track_chooses_its_input_in_its_strip(cx: &mut TestAppContext) {
         assert!(w.recording()[0].end > end);
     });
     // The meters of their strips show what comes in, although nobody hears it.
-    let level = r.shell(|s| {
-        s.mixing
-            .levels()
-            .iter()
-            .find(|it| it.0 == 2)
-            .unwrap()
-            .1
-    });
+    let level = r.shell(|s| s.mixing.levels().iter().find(|it| it.0 == 2).unwrap().1);
     assert_eq!(level, [0.3, 0.4]);
     r.press("space", false);
     let until = std::time::Instant::now() + Duration::from_secs(20);
@@ -1582,14 +1575,7 @@ fn each_audio_track_chooses_its_input_in_its_strip(cx: &mut TestAppContext) {
         let audio = r.advance(10);
         assert!(support::peak(&audio) > 0.1);
     }
-    let level = r.shell(|s| {
-        s.mixing
-            .levels()
-            .iter()
-            .find(|it| it.0 == 2)
-            .unwrap()
-            .1
-    });
+    let level = r.shell(|s| s.mixing.levels().iter().find(|it| it.0 == 2).unwrap().1);
     assert_eq!(level, [0.01; 2]);
     r.press("space", false);
     r.press("cmd-z", false);
@@ -1799,7 +1785,7 @@ fn scissors_split_at_the_pointer_without_seeking(cx: &mut TestAppContext) {
     assert_eq!(r.project(|p| p.clip(MIDI).unwrap().end()), BAR);
     assert_eq!(r.playhead(), 0.);
     r.press("escape", false);
-    assert!(!r.timeline(|t| t.scissors));
+    assert_eq!(r.timeline(|t| t.tool), crate::timeline::Tool::Pointer);
 }
 
 #[gpui::test]

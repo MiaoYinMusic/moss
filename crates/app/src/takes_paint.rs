@@ -138,7 +138,7 @@ pub fn lanes(
     p: &mut Painter,
 ) {
     // There is no room on another track while the region is dragged there.
-    if t.takes_below(row) < folder.takes.len() as f32 * TAKE_HEIGHT {
+    if t.takes_height(row) < folder.takes.len() as f32 * TAKE_HEIGHT {
         return;
     }
     let project = w.project();

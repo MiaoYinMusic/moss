@@ -4,6 +4,7 @@ use gpui::prelude::*;
 use gpui::{Action, App, Context, Div, Focusable, InteractiveElement, Window};
 use moss_model::{TrackKind, UndoScope};
 
+use crate::automation_lanes::Extent;
 use crate::bridge::audio::{self, Cuts};
 use crate::commands::*;
 use crate::entry::Subject;
@@ -144,9 +145,11 @@ impl Shell {
         let ids = &w.selection().regions;
         // Each view owns its snapshot. A note copy supersedes any saved regions.
         let can_paste = !self.roll.read(cx).has_clipboard()
-            && !t.clipboard.is_empty()
+            && !(t.clipboard.is_empty() && t.automation.copied.is_empty())
             && w.selection().track.is_some();
-        let can_delete = !ids.is_empty() || t.selected_signature.is_some_and(|at| at > 0);
+        let has_points = t.automation.has_selection();
+        let can_delete =
+            !ids.is_empty() || has_points || t.selected_signature.is_some_and(|at| at > 0);
         let root = root
             .when(can_paste, |root| {
                 root.on_action(in_timeline::<Paste>(cx, |t, cx| t.paste(cx)))
@@ -156,6 +159,10 @@ impl Shell {
                     cx,
                     Timeline::delete_selected,
                 ))
+            })
+            .when(has_points, |root| {
+                root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
+                    .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
             });
         if w.project().clips().len() == 0 {
             return root;
@@ -260,7 +267,8 @@ impl Shell {
     }
 
     fn copy_regions(&mut self, cut: bool, cx: &mut Context<Self>) {
-        if !self.document.read(cx).selection().regions.is_empty() {
+        let has_points = self.timeline.read(cx).automation.has_selection();
+        if has_points || !self.document.read(cx).selection().regions.is_empty() {
             self.timeline.update(cx, |t, cx| t.copy(cut, cx));
             self.roll
                 .update(cx, crate::piano_roll::PianoRoll::clear_clipboard);
@@ -291,8 +299,38 @@ impl Shell {
         let root = root.when(audio::flex_track(w).is_some(), |root| {
             root.on_action(in_shell::<ToggleFlex>(cx, Self::toggle_flex))
         });
-        if w.selection().track.is_none() {
+        let root = root
+            .on_action(in_timeline::<ToggleAutomation>(
+                cx,
+                Timeline::toggle_automation,
+            ))
+            .on_action(in_timeline::<DeleteAllAutomation>(cx, |t, cx| {
+                t.delete_automation(Extent::Everything, cx);
+            }))
+            .on_action(in_timeline::<ThinAutomation>(cx, Timeline::thin_automation));
+        let Some(track) = w.selection().track.and_then(|id| w.project().track(id)) else {
             return root;
+        };
+        let root = root
+            .on_action(in_timeline::<ToggleAutomationLanes>(cx, |t, cx| {
+                if let Some(track) = t.document.read(cx).selection().track {
+                    t.toggle_automation_lanes(track, cx);
+                }
+            }))
+            .on_action(in_timeline::<PointAtBorders>(cx, |t, cx| {
+                t.points_at_borders(false, cx);
+            }))
+            .on_action(in_timeline::<PointsAtBorders>(cx, |t, cx| {
+                t.points_at_borders(true, cx);
+            }))
+            .on_action(in_timeline::<DeleteVisibleAutomation>(cx, |t, cx| {
+                t.delete_automation(Extent::Visible, cx);
+            }))
+            .on_action(in_timeline::<DeleteTrackAutomation>(cx, |t, cx| {
+                t.delete_automation(Extent::Track, cx);
+            }));
+        if track.kind == TrackKind::Output {
+            return root.on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)));
         }
         root.on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
             t.duplicate_track(cx);

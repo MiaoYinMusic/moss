@@ -199,9 +199,7 @@ impl Inspector {
         follow_tempo: Option<bool>,
         cx: &mut Context<Self>,
     ) {
-        let track = selected
-            .as_ref()
-            .map(|s| (s.track, s.name.clone(), s.kind));
+        let track = selected.as_ref().map(|s| (s.track, s.name.clone(), s.kind));
         if self.track.as_ref().map(|t| t.0) != track.as_ref().map(|t| t.0)
             || self
                 .regions
@@ -230,7 +228,8 @@ impl Inspector {
 
     /// Something moves by itself, or in the other panel. Emits no event.
     pub fn follow(&self, track: u128, positions: &Positions, cx: &mut App) {
-        self.mixer.update(cx, |m, cx| m.follow(track, positions, cx));
+        self.mixer
+            .update(cx, |m, cx| m.follow(track, positions, cx));
     }
 
     pub fn set_catalog(&self, catalog: Rc<PluginCatalog>, cx: &mut App) {

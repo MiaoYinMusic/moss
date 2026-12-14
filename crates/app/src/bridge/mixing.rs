@@ -209,8 +209,7 @@ impl Mixing {
         let positions = positions(session, track);
         strip.set_positions(&positions);
         let id = strip.track;
-        self.mixer
-            .update(cx, |m, cx| m.follow(id, &positions, cx));
+        self.mixer.update(cx, |m, cx| m.follow(id, &positions, cx));
         self.inspector
             .update(cx, |i, cx| i.follow(id, &positions, cx));
     }
@@ -249,7 +248,13 @@ impl Mixing {
                 track,
                 db,
                 finished,
-            } => self.turn(session, Automated::Volume(track_id(track)), db, finished, cx)?,
+            } => self.turn(
+                session,
+                Automated::Volume(track_id(track)),
+                db,
+                finished,
+                cx,
+            )?,
             SetPan {
                 track,
                 pan,
@@ -280,10 +285,7 @@ impl Mixing {
                 session.arm_track(id, armed);
             }
             // The window opens them.
-            OpenInputs { .. }
-            | OpenSends { .. }
-            | OpenOutputs { .. }
-            | OpenAutomation { .. } => {}
+            OpenInputs { .. } | OpenSends { .. } | OpenOutputs { .. } | OpenAutomation { .. } => {}
             SetInput { track, input } => session
                 .set_track_input(track_id(track), input)
                 .map_err(sentence)?,

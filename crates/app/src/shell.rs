@@ -10,7 +10,7 @@ use gpui::{
     KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
-use moss_model::{SlotId, Ticks, TrackId, TrackKind};
+use moss_model::{SendId, SlotId, Ticks, TrackId, TrackKind};
 use moss_session::{Changed, Meters, Session, SharingStatus};
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
@@ -485,6 +485,15 @@ impl Shell {
                     return self.document.update(cx, |w, cx| w.complain(problem, cx));
                 }
                 (Popup::Inputs { track, channels }, at)
+            }
+            StripEvent::OpenSends { track, send, at } => {
+                let track = TrackId::from_raw(track);
+                let send = send.map(SendId::from_raw);
+                (Popup::Sends { track, send }, at)
+            }
+            StripEvent::OpenOutputs { track, at } => (Popup::Outputs(TrackId::from_raw(track)), at),
+            StripEvent::OpenAutomation { track, at } => {
+                (Popup::AutomationMode(TrackId::from_raw(track)), at)
             }
             _ => return,
         };

@@ -1,7 +1,7 @@
 //! Region selection and gestures. Only the preview moves until mouse-up.
 
 use crate::region_clipboard::Clipboard;
-use crate::timeline::{Gesture, OpenEditor, Timeline, passed_threshold};
+use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::timeline_paint::clip_title_bottom;
 use crate::workspace::Workspace;
 use gpui::{
@@ -241,11 +241,18 @@ impl Timeline {
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if self.copy_points(cx) {
+            if cut {
+                self.delete_selected(cx);
+            }
+            return cx.notify();
+        }
         let w = self.document.read(cx);
         if w.selection().regions.is_empty() {
             return;
         }
         self.clipboard = Clipboard::copy(w);
+        self.automation.copied.clear();
         cx.notify();
         if cut {
             self.delete_selected(cx);
@@ -254,6 +261,9 @@ impl Timeline {
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         let at = self.playhead(cx);
+        if !self.automation.copied.is_empty() {
+            return self.paste_points(at, cx);
+        }
         self.document.update(cx, |w, cx| {
             if let Some(track) = w.selection().track
                 && let Some(ids) = w.edit(cx, |e| self.clipboard.paste(e, track, at))
@@ -329,7 +339,7 @@ impl Timeline {
 
     pub fn region_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
         let c = self.clip_under(p, cx)?;
-        if self.scissors {
+        if self.tool == Tool::Scissors {
             return Some(CursorStyle::Crosshair);
         }
         Some(match self.part(c, p, Modifiers::default()) {
@@ -350,13 +360,13 @@ impl Timeline {
         self.before_drag = w.selection().clone();
         let track = self.track_under(p, cx).or(w.selection().track);
         self.selected_signature = None;
-        if self.press_takes(event, cx) {
+        if self.press_curve(event, cx) || self.press_takes(event, cx) {
             return;
         }
         let w = self.document.read(cx);
         if let Some(c) = self.clip_under(p, cx) {
             let id = c.id;
-            if self.scissors {
+            if self.tool == Tool::Scissors {
                 let at = self.snapped_tick_under(p, m, cx);
                 self.select(track, vec![id], cx);
                 self.split(at, cx);
@@ -394,7 +404,7 @@ impl Timeline {
                 copy: false,
                 alias: false,
             }));
-        } else if event.click_count == 2
+        } else if (event.click_count == 2 || self.tool == Tool::Pencil)
             && let Some(id) = self.track_under(p, cx)
             && w.project()
                 .track(id)

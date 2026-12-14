@@ -6,7 +6,10 @@ use gpui::{
     Action, Context, Div, Focusable, MouseButton, Pixels, Point, SharedString, Stateful, Window,
     anchored, deferred, div, point, prelude::*, px,
 };
-use moss_model::{Choice, ClipId, InputChannels, Loop, TakeId, Ticks, TrackId, TrackKind};
+use moss_model::{
+    Automated, Choice, ClipId, InputChannels, Loop, SendId, SlotId, TakeId, Ticks, TrackId,
+    TrackKind,
+};
 
 use crate::audio_editor::AudioEvent;
 use crate::channel_strip::StripEvent;
@@ -16,9 +19,12 @@ use crate::grid::{DIVISIONS, Snap};
 use crate::icons::{Icon, icon};
 use crate::layout::Lower;
 use crate::shell::Shell;
+use crate::timeline::Tool;
 use crate::ui::Floating;
 use crate::viewport::ZoomLevels;
 use crate::{theme, ui};
+
+mod mixing;
 
 gpui::actions!(daw, [ForceLegato, RemoveOverlaps]);
 
@@ -41,6 +47,34 @@ pub enum Popup {
         track: TrackId,
         channels: u16,
     },
+    /// Where a track sends its sound to as well: an existing send, or a new one.
+    Sends {
+        track: TrackId,
+        send: Option<SendId>,
+    },
+    /// Where its sound goes.
+    Outputs(TrackId),
+    /// Read, Touch, Latch and Write.
+    AutomationMode(TrackId),
+    /// What a lane of automation shows. 0 is over the regions.
+    Parameters {
+        track: TrackId,
+        lane: usize,
+    },
+    /// The same, for the knobs of one effect.
+    Knobs {
+        track: TrackId,
+        lane: usize,
+        slot: SlotId,
+    },
+    /// A place in a lane of automation.
+    Curve {
+        track: TrackId,
+        of: Automated,
+        at: Ticks,
+    },
+    /// A knob, for its automation.
+    Knob(Automated),
     /// The selected regions.
     Region,
     /// The takes of a region, and the one under the pointer.
@@ -73,6 +107,13 @@ impl Popup {
             self,
             Self::Track
                 | Self::Inputs { .. }
+                | Self::Sends { .. }
+                | Self::Outputs(_)
+                | Self::AutomationMode(_)
+                | Self::Parameters { .. }
+                | Self::Knobs { .. }
+                | Self::Curve { .. }
+                | Self::Knob(_)
                 | Self::Region
                 | Self::Takes { .. }
                 | Self::Lane(_)
@@ -91,6 +132,12 @@ impl Popup {
             Self::Display => "menu-display",
             Self::Track => "menu-track",
             Self::Inputs { .. } => "menu-inputs",
+            Self::Sends { .. } => "menu-sends",
+            Self::Outputs(_) => "menu-outputs",
+            Self::AutomationMode(_) => "menu-automation-mode",
+            Self::Parameters { .. } | Self::Knobs { .. } => "menu-parameters",
+            Self::Curve { .. } => "menu-curve",
+            Self::Knob(_) => "menu-knob",
             Self::Region => "menu-region",
             Self::Takes { .. } => "menu-takes",
             Self::Lane(_) => "menu-lane",
@@ -170,7 +217,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let timeline = self.timeline.read(cx);
-        let (grid, catch, scissors) = (timeline.grid, timeline.catch, timeline.scissors);
+        let (grid, catch, used) = (timeline.grid, timeline.catch, timeline.tool);
+        let automation = timeline.automation.is_shown;
         let levels = timeline.viewport.zoom_levels();
         let mut slider = |id, value, change: fn(ZoomLevels, f32) -> ZoomLevels| {
             let timeline = self.timeline.clone();
@@ -192,12 +240,12 @@ impl Shell {
                 ..levels
             },
         );
-        let tool = |id, label, shape, tip, cuts| {
-            ui::icon_button(id, label, shape, scissors == cuts)
+        let tool = |id, label, shape, tip, tool| {
+            ui::icon_button(id, label, shape, used == tool)
                 .tooltip(ui::tip(tip))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.timeline.update(cx, |timeline, cx| {
-                        timeline.scissors = cuts;
+                        timeline.tool = tool;
                         cx.notify();
                     });
                 }))
@@ -207,10 +255,18 @@ impl Shell {
             "Pointer",
             Icon::Pointer,
             "Pointer tool",
-            false,
+            Tool::Pointer,
         );
+        let draw = "Pencil tool. Draws automation and adds regions";
+        let pencil = tool("tool-pencil", "Pencil", Icon::Pencil, draw, Tool::Pencil);
         let cut = "Scissors tool. Click a region to split it there";
-        let scissors = tool("tool-scissors", "Scissors", Icon::Scissors, cut, true);
+        let scissors = tool(
+            "tool-scissors",
+            "Scissors",
+            Icon::Scissors,
+            cut,
+            Tool::Scissors,
+        );
         let zoom = |shape, slider: Div| {
             let sign = icon(shape, 14.0, theme::text_dim());
             div()
@@ -241,7 +297,17 @@ impl Shell {
                         })),
                 ),
             )
-            .child(ui::group().child(pointer).child(scissors))
+            .child(
+                ui::group().child(
+                    ui::icon_button("automation", "Automation", Icon::Automation, automation)
+                        .tooltip(ui::tip(hint::<ToggleAutomation>()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.timeline
+                                .update(cx, |timeline, cx| timeline.toggle_automation(cx));
+                        })),
+                ),
+            )
+            .child(ui::group().child(pointer).child(pencil).child(scissors))
             .child(div().flex_1())
             .child(
                 ui::group()
@@ -487,6 +553,7 @@ impl Shell {
                 vec![
                     command::<ToggleCatch>(timeline.catch),
                     command::<ToggleGlobalTracks>(timeline.shows_globals),
+                    command::<ToggleAutomation>(timeline.automation.is_shown),
                 ],
                 vec![
                     command::<ZoomToFit>(false),
@@ -498,6 +565,13 @@ impl Shell {
             ],
             Popup::Track => self.track_items(cx),
             Popup::Inputs { track, channels } => self.input_items(track, channels, cx),
+            Popup::Sends { track, send } => self.send_items(track, send, cx),
+            Popup::Outputs(track) => self.output_items(track, cx),
+            Popup::AutomationMode(track) => self.mode_items(track, cx),
+            Popup::Parameters { track, lane } => self.parameter_items(track, lane, cx),
+            Popup::Knobs { track, lane, slot } => self.knob_items(track, lane, slot, cx),
+            Popup::Curve { track, of, at } => self.curve_items(track, of, at, cx),
+            Popup::Knob(of) => self.knob_menu(of, cx),
             Popup::Region => self.region_items(cx),
             Popup::Takes { clip, take } => self.take_items(clip, take, cx),
             Popup::Lane(place) => self.lane_items(place, cx),
@@ -603,6 +677,31 @@ impl Shell {
         let record = || switch::<ArmTrack>("Record Enable", state.armed);
         let for_others = || renamed::<RenderTrack>("Render for Others");
         let has_instrument = w.project().instrument(track.id).is_some();
+        if !track.kind.has_clips() {
+            let (id, is_shown) = (track.id, track.is_shown);
+            let show = choice("Show in Tracks Area", is_shown, move |shell, cx| {
+                shell.document.update(cx, |w, cx| {
+                    w.edit(cx, |e| e.show_in_tracks(&[id], !is_shown));
+                });
+            });
+            let names = match track.kind {
+                TrackKind::Bus => vec![
+                    command::<RenameTrack>(false),
+                    command::<DuplicateTrack>(false),
+                    command::<DeleteTrack>(false),
+                ],
+                _ => Vec::new(),
+            };
+            let solo = switch::<SoloTrack>("Solo", state.soloed);
+            return vec![
+                names,
+                [switch::<MuteTrack>("Mute", track.muted)]
+                    .into_iter()
+                    .chain((track.kind == TrackKind::Bus).then_some(solo))
+                    .collect(),
+                vec![show],
+            ];
+        }
         vec![
             take_over,
             vec![

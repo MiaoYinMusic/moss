@@ -11,6 +11,7 @@ use gpui::{
 use moss_model::{Clip, ClipId, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
 
+use crate::automation_lanes::{Automation, CurveDrag};
 use crate::bench::Bench;
 use crate::frame_stats::FrameClock;
 use crate::grid::Grid;
@@ -38,6 +39,18 @@ const GLOBALS_HEIGHT: f32 = 22.0;
 /// an unsteady hand moves nothing.
 const DRAG_THRESHOLD: f32 = 3.0;
 
+/// What a press in the lanes does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    /// Selects, moves and trims.
+    #[default]
+    Pointer,
+    /// Draws automation, and adds regions.
+    Pencil,
+    /// Splits regions.
+    Scissors,
+}
+
 pub struct Timeline {
     pub document: Entity<Workspace>,
     pub viewport: Viewport,
@@ -48,8 +61,9 @@ pub struct Timeline {
     pub before_drag: Selection,
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
-    pub scissors: bool,
+    pub tool: Tool,
     pub takes: Takes,
+    pub automation: Automation,
     pub hover: Option<(ClipId, Point<Pixels>)>,
     pub gesture: Option<Gesture>,
     /// For what is under the pointer.
@@ -85,6 +99,8 @@ pub struct View {
     grid: Grid,
     catch: bool,
     shows_globals: bool,
+    #[serde(default)]
+    shows_automation: bool,
 }
 
 impl Default for View {
@@ -94,6 +110,7 @@ impl Default for View {
             grid: Grid::default(),
             catch: true,
             shows_globals: false,
+            shows_automation: false,
         }
     }
 }
@@ -156,6 +173,7 @@ pub enum Gesture {
     Cycle(CycleDrag),
     Signature(SignatureDrag),
     Swipe(Swipe),
+    Curve(CurveDrag),
     Playhead { at: Ticks },
 }
 
@@ -168,7 +186,7 @@ impl Timeline {
         .detach();
         // Only edits and opening or closing a folder can change the lane count.
         cx.subscribe(&document, |this, _, _: &ProjectChanged, cx| {
-            this.layout_takes(cx);
+            this.layout_lanes(cx);
         })
         .detach();
         // As in Logic, one sees at once what there is to choose from.
@@ -186,8 +204,9 @@ impl Timeline {
             before_drag: Selection::default(),
             focus: cx.focus_handle(),
             dialog: None,
-            scissors: false,
+            tool: Tool::default(),
             takes: Takes::default(),
+            automation: Automation::default(),
             hover: None,
             gesture: None,
             cursor: None,
@@ -215,6 +234,7 @@ impl Timeline {
             grid: self.grid,
             catch: self.catch,
             shows_globals: self.shows_globals,
+            shows_automation: self.automation.is_shown,
         }
     }
 
@@ -223,6 +243,8 @@ impl Timeline {
         self.grid = view.grid;
         self.catch = view.catch;
         self.shows_globals = view.shows_globals;
+        self.automation.is_shown = view.shows_automation;
+        self.layout_lanes(cx);
         cx.notify();
     }
 
@@ -246,6 +268,7 @@ impl Timeline {
         let is_gone = |gesture: &Gesture| match gesture {
             Gesture::Region(drag) => project.clip(drag.id).is_none(),
             Gesture::Swipe(swipe) => !swipe.is_current(project),
+            Gesture::Curve(drag) => project.track_of(drag.lane.of).is_none(),
             _ => false,
         };
         if self.gesture.as_ref().is_some_and(is_gone) {
@@ -254,6 +277,7 @@ impl Timeline {
         }
         if !self.document.read(cx).selection().regions.is_empty() {
             self.selected_signature = None;
+            self.automation.deselect();
         }
         self.selected_signature = self.selected_signature.filter(|selected| {
             let mut signatures = project.bars().signatures();
@@ -330,6 +354,9 @@ impl Timeline {
     // ---- editing ---------------------------------------------------------
 
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        if self.delete_selected_points(cx) {
+            return;
+        }
         self.edit_selection(cx, |e, ids| e.delete_clips(ids));
         // The signature at the start can only be replaced.
         if let Some(start) = self.selected_signature
@@ -356,7 +383,7 @@ impl Timeline {
                 .max(self.reached)
                 .max(recording.iter().map(|r| r.end).max().unwrap_or(0)),
             tracks: project.track_count(),
-            between: self.takes_above(project.track_count()),
+            between: self.lanes_above(project.track_count()),
         }
     }
 
@@ -456,7 +483,7 @@ impl Timeline {
         // The lanes of takes keep their height.
         let takes = self.row_at(y).map_or(0.0, |row| {
             let below = y - self.y_of_row(row) - self.viewport.track_height();
-            self.takes_above(row) + below.clamp(0.0, self.takes_below(row))
+            self.lanes_above(row) + below.clamp(0.0, self.lanes_below(row))
         });
         let extent = self.extent(cx);
         (self.viewport).zoom_tracks_at(y - takes, factor, extent);
@@ -497,7 +524,7 @@ impl Timeline {
             (0..project.end().max(1), 0..project.track_count())
         };
         let extent = self.extent(cx);
-        let between = self.takes_above(rows.start)..self.takes_above(rows.end);
+        let between = self.lanes_above(rows.start)..self.lanes_above(rows.end);
         self.viewport.fit(time, rows, between, extent);
         self.fitted = Some((before, self.viewport));
         // Otherwise the view would go back to the playhead at once.
@@ -550,7 +577,6 @@ impl Timeline {
             return false;
         }
         let track = self.track_under(at, cx);
-        let w = self.document.read(cx);
         let popup = if self.areas.headers.contains(&at) {
             match track {
                 Some(track) => {
@@ -562,13 +588,16 @@ impl Timeline {
             }
         } else if !self.areas.lanes.contains(&at) {
             return false;
+        } else if let Some(popup) = self.curve_popup(at, cx) {
+            self.select(track, vec![], cx);
+            popup
         } else if let Some(clip) = self.clip_under(at, cx) {
-            if !w.is_selected(clip.id) {
+            if !self.document.read(cx).is_selected(clip.id) {
                 self.select(track, vec![clip.id], cx);
             }
             Popup::Region
         } else if let Some(under) = self.take_under(at, cx) {
-            if !w.is_selected(under.clip) {
+            if !self.document.read(cx).is_selected(under.clip) {
                 self.select(track, vec![under.clip], cx);
             }
             Popup::Takes {
@@ -576,7 +605,8 @@ impl Timeline {
                 take: Some(under.take),
             }
         } else {
-            self.select(track.or(w.selection().track), vec![], cx);
+            let track = track.or(self.document.read(cx).selection().track);
+            self.select(track, vec![], cx);
             let start = self.snapped_tick_under(at, Modifiers::default(), cx);
             Popup::Lane(track.map(|track| (track, start)))
         };
@@ -589,6 +619,9 @@ impl Timeline {
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(Gesture::Header(drag)) = self.gesture {
+            self.cancel_header(drag, cx);
+        }
         if matches!(
             self.gesture.take(),
             Some(Gesture::Region(_) | Gesture::Band(_) | Gesture::Swipe(_))
@@ -597,7 +630,7 @@ impl Timeline {
             self.select(before.track, before.regions, cx);
         }
         self.dialog = None;
-        self.scissors = false;
+        self.tool = Tool::default();
         self.preview.clear();
         self.document.update(cx, Workspace::dismiss_notice);
         cx.notify();
@@ -627,6 +660,7 @@ impl Timeline {
             Gesture::Cycle(drag) => Gesture::Cycle(self.move_cycle(drag, event, cx)),
             Gesture::Signature(drag) => Gesture::Signature(self.move_signature(drag, event, cx)),
             Gesture::Swipe(swipe) => Gesture::Swipe(self.move_swipe(swipe, event)),
+            Gesture::Curve(drag) => Gesture::Curve(self.move_curve(drag, event, cx)),
             Gesture::Playhead { at } => {
                 let to = self.snapped_tick_under(event.position, event.modifiers, cx);
                 if to != at {
@@ -644,7 +678,9 @@ impl Timeline {
         } else if self.areas.globals.contains(&position) {
             self.signature_cursor(position, cx)
         } else {
-            (self.take_cursor(position, cx)).or_else(|| self.region_cursor(position, cx))
+            (self.curve_cursor(position, cx))
+                .or_else(|| self.take_cursor(position, cx))
+                .or_else(|| self.region_cursor(position, cx))
         }
     }
 
@@ -656,6 +692,7 @@ impl Timeline {
             Some(Gesture::Cycle(drag)) => self.release_cycle(drag, cx),
             Some(Gesture::Signature(drag)) => self.release_signature(drag, cx),
             Some(Gesture::Swipe(swipe)) => self.release_swipe(swipe, cx),
+            Some(Gesture::Curve(drag)) => self.release_curve(drag, cx),
             Some(Gesture::Playhead { .. }) => {}
             None => return,
         }
