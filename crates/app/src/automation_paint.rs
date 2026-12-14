@@ -15,7 +15,7 @@ const DOT: f32 = 7.0;
 pub fn colour(of: Automated) -> Hsla {
     match of {
         Automated::Volume(_) => theme::cycle(),
-        Automated::Pan(_) => theme::accent(),
+        Automated::Pan(_) | Automated::Tempo => theme::accent(),
         Automated::Mute(_) => theme::alarm(),
         Automated::Level(_) => theme::mute(),
         Automated::Knob(..) | Automated::Parameter(..) => theme::track(4).wave,

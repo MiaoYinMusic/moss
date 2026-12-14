@@ -524,6 +524,78 @@ fn a_full_project_disk_retries_notes_and_audio_in_one_step() {
     assert_eq!(rig.project().clips().len(), 0);
 }
 
+/// Notes and a voice are in no project, because its disk is full.
+fn refused() -> (Rig, TrackId, TrackId, OfflineInput) {
+    let (mut rig, voice, mut mic) = singer();
+    let (keys, _) = rig.add_instrument("Keys");
+    rig.arm_track(keys, true);
+    rig.record().unwrap();
+    sing(&mut rig, &mut mic, BAR_TIME);
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 90,
+    });
+    sing(&mut rig, &mut mic, BAR_TIME / 4);
+    rig.recording.disk_is_full = true;
+    rig.stop();
+    sing(&mut rig, &mut mic, 4 * TICK);
+    rig.until("disk refused the edit", |s| s.recording.is_refused());
+    (rig, voice, keys, mic)
+}
+
+#[test]
+fn what_a_full_disk_refuses_can_be_saved_on_another_one() {
+    let (mut rig, voice, keys, _mic) = refused();
+    // Nothing is being recorded any more, and nobody is told so.
+    assert!(!rig.recording.is_recording_audio());
+    assert_eq!(rig.recording.main_tracks(), [None, None]);
+    let error = rig.record().unwrap_err().to_string();
+    assert!(error.contains("The disk is full"), "{error}");
+
+    let copy = rig.folder().join("Copy.moss");
+    rig.save_as(&copy).unwrap();
+    rig.recording.disk_is_full = false;
+    rig.play_for(BAR_TIME);
+    assert_eq!(rig.project().performance(keys).notes.len(), 1);
+    let sung = rig.project().clips_on(voice).next().unwrap().source;
+    let file = rig.project().recording(sung).unwrap().file;
+    let path = rig
+        .core
+        .store
+        .path(&moss_media::Hash(file.0))
+        .expect("the copy has the audio");
+    assert!(path.starts_with(&copy), "{path:?}");
+}
+
+#[test]
+fn what_a_full_disk_refuses_can_be_undone_without_losing_the_notes() {
+    let (mut rig, ..) = refused();
+    let told = rig.notices().len();
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.recording.disk_is_full = false;
+    rig.play_for(BAR_TIME);
+    assert_eq!(rig.project().clips().len(), 0);
+    assert_eq!(rig.notices().len(), told, "{:?}", rig.notices());
+    rig.redo(UndoScope::Edits).unwrap();
+    assert_eq!(rig.project().clips().len(), 2);
+
+    // Undone, and then recorded over. Nothing can be written meanwhile.
+    let (mut rig, ..) = refused();
+    let unfinished = rig.song().join("unfinished");
+    let notes = |folder: &Path| {
+        let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        files
+            .filter(|file| file.path().extension().is_some_and(|it| it == "notes"))
+            .count()
+    };
+    assert_eq!(notes(&unfinished), 1);
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.recording.finishing.notes.as_mut().unwrap().break_file();
+    rig.recording.forget_undone();
+    assert_eq!(notes(&unfinished), 0);
+    assert_eq!(notes(&unfinished.join("discarded")), 1);
+}
+
 #[test]
 fn punch_out_keeps_playing_the_notes_until_the_audio_lands() {
     let (mut rig, _, mut mic) = singer();

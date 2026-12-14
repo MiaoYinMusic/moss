@@ -607,9 +607,10 @@ fn an_imported_file_is_heard_where_it_was_dropped() {
     assert_eq!(clip.length, 3 * BEAT);
     assert_eq!(project.track(clip.track).unwrap().name, "Tone");
     let (clip, track) = (clip.id, clip.track);
-    let recording = *project
+    let recording = project
         .recording(project.clip(clip).unwrap().source)
-        .unwrap();
+        .unwrap()
+        .clone();
     assert_eq!(recording.frames, 72_000);
     assert_eq!(rig.file_state(recording.file), FileState::Ready);
     assert_eq!(rig.region_sound(clip), Some(RegionSound::UpToDate));

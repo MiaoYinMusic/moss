@@ -3,8 +3,8 @@ use std::collections::HashSet;
 
 use moss_media::{Format, write_wav};
 use moss_model::{
-    ClipTarget, Clock, Device, Editor, FlexPoint, Loop, NewNote, NewRecording, NewVersion, Person,
-    PersonId, TICKS_PER_QUARTER,
+    Bpm, ClipTarget, Clock, Device, Editor, FlexPoint, Loop, NewNote, NewRecording, NewVersion,
+    Person, PersonId, TICKS_PER_QUARTER,
 };
 
 use super::*;
@@ -41,6 +41,7 @@ impl Material for Fake {
         self.asked.set(self.asked.get() + 1);
         let data = self.files.get(&file)?.clone();
         Some(Samples {
+            map: None,
             data,
             start: 0,
             speed: 1.0,
@@ -404,7 +405,7 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
     soloed.update_solo(editor.project());
     let mut held = planner.plan(editor.project(), &material, &soloed, Some(&overlay), true);
     held.tracks.pop().expect("the main output");
-    assert_eq!(held.bpm.get(), 120.0);
+    assert_eq!(held.tempo.bpm_at(0.).get(), 120.0);
     assert_eq!(held.tracks.len(), 1);
     let keys: Vec<_> = held.tracks[0].notes.iter().map(|note| note.key).collect();
     assert_eq!(keys, [61, 60], "what was just played and what was there");
@@ -413,7 +414,7 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
     planner.forget(&editor.take_dirty(), &[], &[]);
     let after = plan(&mut planner, &editor, &material);
     assert_eq!(after.tracks.len(), 2);
-    assert_eq!(after.bpm.get(), 90.0);
+    assert_eq!(after.tempo.bpm_at(0.).get(), 90.0);
     assert!(after.tracks[0].notes.is_empty());
 }
 

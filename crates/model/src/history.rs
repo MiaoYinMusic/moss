@@ -663,6 +663,8 @@ impl Editor {
             Some(Birth::Point { .. }) => return "the automation".to_owned(),
             Some(Birth::Version(_)) => "the version",
             Some(Birth::Print(_)) => "the render",
+            Some(Birth::Marker { .. }) => "the marker",
+            Some(Birth::SongSection { .. }) => "the arrangement section",
             Some(Birth::Person) => "the name",
             None => "it",
         };

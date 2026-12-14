@@ -104,15 +104,40 @@ impl Work {
             return moss_stretch::stretch(&self.input, speed, report);
         };
         let Part { start, end } = self.part.surroundings(self.input.len() / 2);
+        let output = |frame: usize| map.output_frame(frame as f64).round() as usize;
+        let origin = output(start);
         let points: Vec<_> = map
             .points()
             .iter()
             .map(|p| Point {
                 frame: p.frame - start as i64,
-                heard_at: p.heard_at - start as i64,
+                heard_at: p.heard_at - origin as i64,
             })
             .collect();
         let input = &self.input[2 * start..2 * end];
+        if map.changes_tempo() {
+            // warp_at keeps the input length. Give a slower performance room
+            // to finish, then keep precisely the new duration.
+            let frames = output(end) - origin;
+            let size = frames.checked_mul(2)?;
+            let mut padded = Vec::new();
+            let input = if size > input.len() {
+                padded.try_reserve_exact(size).ok()?;
+                padded.extend_from_slice(input);
+                padded.resize(size, 0.);
+                &padded
+            } else {
+                input
+            };
+            let data = moss_stretch::warp_at(input, &points, start, speed, method(mode), report)?;
+            let at = |frame| 2 * (output(frame) - origin);
+            let kept = at(self.part.start)..at(self.part.end);
+            return Some(if data.len() == kept.len() {
+                data
+            } else {
+                data.get(kept)?.into()
+            });
+        }
         let all = moss_stretch::warp_at(input, &points, start, speed, method(mode), report)?;
         let place = |frame: usize| (frame as f64 / speed).round() as usize;
         let at = |frame| (2 * (place(frame) - place(start))).min(all.len());
@@ -595,12 +620,14 @@ impl Files {
         {
             return Some(Samples {
                 data: ready.data.clone(),
+                map: old.flex.as_ref().map(|(_, map)| map.clone()),
                 start: ready.part.start,
                 speed: f64::from_bits(old.speed),
             });
         }
         Some(Samples {
             data: sound.samples.clone(),
+            map: None,
             start: 0,
             speed: 1.0,
         })
@@ -1035,6 +1062,33 @@ mod tests {
         assert!(Arc::ptr_eq(&after.data, &play(&files, &right).data));
         assert!(Arc::ptr_eq(&after.data, &play(&files, &middle).data));
         assert_eq!(files.ready.len(), 1);
+    }
+
+    #[test]
+    fn a_partial_tempo_warp_keeps_the_right_frames() {
+        use moss_model::{Bpm, TICKS_PER_QUARTER as Q, TempoMap};
+        for (bpm, beat) in [(60., 48_000), (300., 9_600)] {
+            let target = TempoMap::new(Bpm::new(bpm).unwrap(), [(5 * Q, Bpm::default(), None)]);
+            let map = FlexMap::default().retimed(&TempoMap::default(), &target, 0, 240_000);
+            let mut input = vec![0.; 2 * 240_000];
+            input[2 * 144_000] = 1.;
+            let part = Part {
+                start: 96_000,
+                end: 168_000,
+            };
+            let work = Work {
+                key: Key {
+                    file: FileHash([1; 32]),
+                    flex: Some((FlexMode::Slicing, map)),
+                    speed: 1f64.to_bits(),
+                },
+                part,
+                input: input.into(),
+            };
+            let data = work.run(|_| true).unwrap();
+            assert_eq!(data.len(), 2 * (beat + 48_000));
+            assert_eq!(data[2 * (beat + 24_000)], 1.);
+        }
     }
 
     #[test]

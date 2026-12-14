@@ -168,8 +168,14 @@ impl Session {
     /// regions stay silent in the copy. For somebody who does not want to wait, or if
     /// nobody is there who has them.
     pub fn save_as_it_is(&mut self, path: &Path) -> Result<(), SessionError> {
-        if self.core.transport.recording || self.recording.is_finishing() {
+        if self.core.transport.recording {
             return Err(SessionError::say("Stop recording first."));
+        }
+        // One that the disk refuses lands in the copy.
+        if self.recording.is_being_written() {
+            return Err(SessionError::say(
+                "The last recording is still being written. Try again in a moment.",
+            ));
         }
         if self.recording.is_recovering() {
             return Err(SessionError::say(
@@ -470,7 +476,7 @@ impl Session {
         }
         let changes = core.editor.take_outgoing();
         let missing = self.sounds.missing();
-        self.sharing.show_recording(self.recording.main_track());
+        self.sharing.show_recording(self.recording.main_tracks());
         self.sharing.send(core, changes, &missing);
 
         if core.tidy_up(&dirty) {
@@ -548,10 +554,12 @@ impl Core {
             found.is_some_and(|track| track.kind == TrackKind::Audio)
         };
         let armed: BTreeSet<_> = mix.armed.iter().copied().filter(is_audio).collect();
+        // Somebody else can take the instrument over. Then it cannot be played here.
         let instrument = mix.armed_instrument.filter(|id| {
-            project
-                .track(*id)
-                .is_some_and(|track| track.kind == TrackKind::Instrument)
+            let slot = project.instrument(*id);
+            let is_mine = slot.is_none_or(|slot| self.editor.slot_locked_by(slot.id).is_none());
+            let track = project.track(*id);
+            track.is_some_and(|track| track.kind == TrackKind::Instrument) && is_mine
         });
         let selected = mix.selected.filter(is_there);
         mix.modes.retain(|track, _| is_there(track));

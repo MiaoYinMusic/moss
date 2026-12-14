@@ -106,7 +106,7 @@ impl Session {
     /// The track the engine routes the keyboard to. This follows selection
     /// unless an instrument is armed or a note recording is in progress.
     pub fn live_track(&self) -> Option<TrackId> {
-        self.recording.live_track
+        self.recording.keyboard_track(&self.core)
     }
 
     pub fn disarm_tracks(&mut self) {
@@ -169,6 +169,13 @@ impl Session {
     /// goes down must come up, also when the window loses the focus.
     pub fn play_live(&mut self, event: LiveEvent) {
         self.recording.play_live(&mut self.core, event);
+    }
+
+    /// Notes that are clicked in an editor sound on `track`, whatever is armed or
+    /// selected, until this is called with `None`. Returns `false` while notes are
+    /// recorded: do not play any then, because they would get into the recording.
+    pub fn audition(&mut self, track: Option<TrackId>) -> bool {
+        self.recording.audition(&mut self.core, track)
     }
 
     /// The regions that are being recorded, one on each track. They are there from the

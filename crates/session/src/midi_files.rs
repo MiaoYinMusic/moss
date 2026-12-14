@@ -5,8 +5,8 @@ use std::path::Path;
 
 use moss_media::midi_file::{self, Control, Note, Song, Track};
 use moss_model::{
-    Bpm, Clip, ClipId, ControlKind, EditError, Editor, MAX_TIME, NewControl, NewNote, PlayControl,
-    Project, TICKS_PER_QUARTER, Ticks, TimeSignature, TrackKind,
+    Automated, Bpm, Clip, ClipId, ControlKind, EditError, Editor, MAX_TIME, NewControl, NewNote,
+    PlayControl, Project, TICKS_PER_QUARTER, Ticks, TimeSignature, TrackKind,
 };
 use moss_sync::MAX_CHANGE;
 
@@ -30,6 +30,7 @@ impl Session {
         }
         let mut song = midi_file::read(path)?;
         let mut skipped = Vec::new();
+        let mut limited = 0;
         let before = song.tracks.len();
         song.tracks.retain(|track| !track.notes.is_empty());
         if song.tracks.is_empty() {
@@ -60,7 +61,7 @@ impl Session {
         let clips = self.edit(|editor| {
             editor.group_within(MAX_CHANGE, STEP, |editor| {
                 if empty {
-                    conductor(editor, &song, time, &mut skipped)?;
+                    limited = conductor(editor, &song, time, &mut skipped)?;
                 }
                 song.tracks
                     .iter()
@@ -68,7 +69,12 @@ impl Session {
                     .collect()
             })
         })?;
-        let tempos = song.tempos.len().saturating_sub(usize::from(empty));
+        if limited > 0 {
+            self.core.notice(format!(
+                "MIDI import adjusted tempos outside 20 to 400 BPM ({limited})."
+            ));
+        }
+        let tempos = if empty { 0 } else { song.tempos.len() };
         for (count, what) in [
             (tempos, "tempo events"),
             (
@@ -79,14 +85,21 @@ impl Session {
             (song.key_pressures, "key pressure events"),
             (song.sysex_packets, "system exclusive packets"),
             (before - song.tracks.len(), "tracks without notes"),
+            (
+                song.missing_tracks,
+                "tracks that are missing because the file ends early",
+            ),
         ] {
             if count != 0 {
                 skipped.push(format!("{what} ({count})"));
             }
         }
         if !skipped.is_empty() {
-            self.core
-                .notice(format!("MIDI import left out {}.", skipped.join(", ")));
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.core.notice(format!(
+                "MIDI import of “{name}” left out {}.",
+                skipped.join(", ")
+            ));
         }
         Ok(clips)
     }
@@ -136,22 +149,59 @@ impl FileTime {
     }
 }
 
+fn midi_bpm(micros: u32, first: bool, limited: &mut usize) -> Result<Bpm, EditError> {
+    let micros = f64::from(micros);
+    let bpm = 60_000_000.0 / micros;
+    let invalid = EditError::OutOfRange(
+        "the first MIDI tempo must be between 20 and 400 BPM. Adjust it before importing",
+    );
+    if !(Bpm::MIN..=Bpm::MAX).contains(&bpm) {
+        if first {
+            return Err(invalid);
+        }
+        *limited += 1;
+        return Bpm::new(bpm).ok_or(invalid);
+    }
+    // Only discard precision if the file would store exactly the same tempo.
+    let rounded = (bpm * 1000.0).round() / 1000.0;
+    let bpm = if (60_000_000.0 / rounded).round() == micros {
+        rounded
+    } else {
+        bpm
+    };
+    Bpm::new(bpm).ok_or(invalid)
+}
+
 fn conductor(
     editor: &mut Editor,
     song: &Song,
     time: FileTime,
     skipped: &mut Vec<String>,
-) -> Result<(), EditError> {
-    if let Some(&(_, micros)) = song.tempos.first() {
-        let bpm = 60_000_000.0 / f64::from(micros);
-        if !(Bpm::MIN..=Bpm::MAX).contains(&bpm) {
-            return Err(EditError::OutOfRange(
-                "the first MIDI tempo must be between 20 and 400 BPM. Adjust it before importing",
-            ));
-        }
-        if let Some(bpm) = Bpm::new(bpm) {
-            editor.set_bpm(bpm)?;
-        }
+) -> Result<usize, EditError> {
+    let mut limited = 0;
+    let mut tempos = BTreeMap::new();
+    for (index, &(tick, micros)) in song.tempos.iter().enumerate() {
+        // Some files write the first one a little late. It counts from the start.
+        let tick = if index == 0 { 0 } else { tick };
+        tempos.insert(
+            time.tick(tick)?,
+            midi_bpm(micros, index == 0, &mut limited)?,
+        );
+    }
+    // What a short file does not say stays as it was set in the project.
+    if !tempos.is_empty() {
+        let of = Automated::Tempo;
+        let obsolete = editor.project().points(of);
+        let obsolete = obsolete.iter().filter(|point| point.tick >= time.at);
+        let obsolete: Vec<_> = obsolete.map(|point| point.id).collect();
+        editor.delete_points(of, &obsolete)?;
+    }
+    if let Some(bpm) = tempos.remove(&0) {
+        editor.set_bpm(bpm)?;
+    }
+    if !tempos.is_empty() {
+        let points = tempos.into_iter().map(|(tick, bpm)| (tick, bpm.get()));
+        editor.add_points(Automated::Tempo, &points.collect::<Vec<_>>())?;
     }
     let mut changes = BTreeMap::new();
     let mut unsupported = 0;
@@ -166,10 +216,28 @@ fn conductor(
     if unsupported > 0 {
         skipped.push(format!("unsupported time signatures ({unsupported})"));
     }
+    if changes.is_empty() {
+        return Ok(limited);
+    }
+    // Deleting the last region leaves the old signature map in place.
+    // Replace it from file tick zero, keeping any bars before the import.
+    changes
+        .entry(time.at)
+        .or_insert_with(TimeSignature::default);
+    let obsolete: Vec<_> = editor
+        .project()
+        .bars()
+        .signatures()
+        .map(|(at, _)| at)
+        .filter(|at| *at > time.at && !changes.contains_key(at))
+        .collect();
+    for at in obsolete {
+        editor.set_signature(at, None)?;
+    }
     for (at, signature) in changes {
         editor.set_signature(at, Some(signature))?;
     }
-    Ok(())
+    Ok(limited)
 }
 
 fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<ClipId, EditError> {
@@ -192,6 +260,8 @@ fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<Cl
     for &(tick, control) in &track.controls {
         let tick = time.tick(tick)?;
         let (kind, amount) = match control {
+            // "All notes off" and the like have numbers of controllers, but are none.
+            Control::Controller(120.., _) => continue,
             Control::Controller(number, value) => {
                 (ControlKind::Controller(number), f32::from(value) / 127.0)
             }
@@ -201,18 +271,8 @@ fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<Cl
                 f32::from(bend) / if bend < 0 { 8192.0 } else { 8191.0 },
             ),
         };
-        // Playback supplies releases at the right edge. Reading our own
-        // pedal-up there must not lengthen a loop by a whole bar.
-        let release = amount == 0.0
-            && matches!(
-                kind,
-                ControlKind::PitchBend
-                    | ControlKind::Pressure
-                    | ControlKind::Controller(1 | 64..=69)
-            );
-        if !release {
-            end = end.max(tick + 1);
-        }
+        // The track end already includes the last control. A message
+        // exactly on a bar line must not add a silent bar to every loop.
         controls.push(NewControl {
             tick: tick - start,
             kind,
@@ -260,7 +320,15 @@ fn export(project: &Project, ids: &[ClipId]) -> Result<Song, EditError> {
     };
     let mut song = Song {
         division: DIVISION,
-        tempos: vec![(0, (60_000_000.0 / project.bpm().get()).round() as u32)],
+        tempos: std::iter::once((bar.start, project.tempo().bpm_at(bar.start as f64)))
+            .chain(
+                project
+                    .tempo()
+                    .changes()
+                    .filter(|(t, _)| *t > bar.start && *t < end),
+            )
+            .map(|(at, bpm)| (tick(at), (60_000_000.0 / bpm.get()).round() as u32))
+            .collect(),
         ..Song::default()
     };
     let changes = project
@@ -376,7 +444,9 @@ mod tests {
             assert_eq!((note.start, note.end(), note.velocity), (2194, Q, 93));
             assert_eq!(after.controls(clip.source).len(), 5);
         }
-        assert!(r.tick().notices.join(" ").contains("tempo events (2)"));
+        assert!(!r.tick().notices.join(" ").contains("tempo events"));
+        assert_eq!(after.tempo().bpm_at(Q as f64).get(), 120.);
+        assert_eq!(after.tempo().bpm_at((2 * Q) as f64).get(), 150.);
         assert_eq!(r.undo(UndoScope::Edits).unwrap(), "Import MIDI File");
         // Deleted sources remain available for redo.
         assert_eq!(r.project().bars(), before.bars());
@@ -397,7 +467,198 @@ mod tests {
         assert_eq!(r.project().bpm().get(), 130.0);
         assert_eq!(r.project().bars(), after.bars());
         let notice = r.tick().notices.join(" ");
+        assert!(notice.contains("song.mid"));
         assert!(notice.contains("tempo events (3)") && notice.contains("time signatures (2)"));
+    }
+
+    #[test]
+    fn controller_order_survives_import_playback_trim_and_export() {
+        let mut r = Rig::new("Mo");
+        let path = r.folder().join("sequence.mid");
+        let mut song = example();
+        song.tracks.truncate(1);
+        let sequence = [
+            (121, 0),
+            (101, 0),
+            (100, 0),
+            (6, 12),
+            (38, 0),
+            (101, 127),
+            (100, 127),
+            (11, 90),
+        ];
+        song.tracks[0].controls = sequence
+            .map(|(cc, value)| (0, Control::Controller(cc, value)))
+            .to_vec();
+        midi_file::write(&path, &song).unwrap();
+        let id = r.import_midi_file(&path, 0).unwrap()[0];
+        let track = r.project().clip(id).unwrap().track;
+        // A reset is no value that could be carried over.
+        let expected = &song.tracks[0].controls[1..];
+        let live = || {
+            r.project()
+                .performance(track)
+                .controls
+                .into_iter()
+                .map(|event| (event.tick as u64, control(event).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(live(), expected);
+        r.export_midi_file(&[id], &path).unwrap();
+        assert_eq!(midi_file::read(&path).unwrap().tracks[0].controls, expected);
+
+        r.edit(|e| e.trim_left(&[(id, Q / 2)])).unwrap();
+        let next = r.edit(|e| e.add_midi_clip(track, 3 * Q, Q, "")).unwrap();
+        for (clip, tick) in [(id, 480), (next, 0)] {
+            r.export_midi_file(&[clip], &path).unwrap();
+            let controls = &midi_file::read(&path).unwrap().tracks[0].controls;
+            assert_eq!(
+                controls,
+                &expected.iter().map(|&(_, c)| (tick, c)).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_tempo_counts_from_the_start_and_none_keeps_that_of_the_project() {
+        for (tempos, opening, changes) in [
+            (vec![(0, 500_000), (0, 400_000)], 150.0, vec![]),
+            // Some write it a little late.
+            (vec![(1, 400_000), (7, 300_000)], 150.0, vec![(Q, 200.0)]),
+            (vec![], 90.0, vec![]),
+        ] {
+            let mut r = Rig::new("Mo");
+            r.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
+            let path = r.folder().join("tempo.mid");
+            let song = Song {
+                tempos,
+                ..example()
+            };
+            midi_file::write(&path, &song).unwrap();
+            r.import_midi_file(&path, 0).unwrap();
+            assert_eq!(r.project().bpm().get(), opening);
+            let found: Vec<_> = r.project().tempo().changes().collect();
+            let found: Vec<_> = found.iter().map(|(at, bpm)| (*at, bpm.get())).collect();
+            assert_eq!(found, changes);
+            let notice = r.tick().notices.join(" ");
+            assert!(!notice.contains("tempo events"), "{notice}");
+        }
+    }
+
+    #[test]
+    fn tempos_of_a_deleted_song_make_room_for_those_of_the_next() {
+        let mut r = Rig::new("Mo");
+        let clips = import(&mut r, 0);
+        r.edit(|e| e.delete_clips(&clips)).unwrap();
+        let before = r.project().tempo().clone();
+        let path = r.folder().join("next.mid");
+        let song = Song {
+            tempos: vec![(0, 750_000), (7, 400_000)],
+            ..example()
+        };
+        midi_file::write(&path, &song).unwrap();
+        r.import_midi_file(&path, 2 * Q).unwrap();
+        let tempo = r.project().tempo();
+        let heard = [0, Q, 2 * Q, 3 * Q, 9 * Q].map(|at| tempo.bpm_at(at as f64).get());
+        assert_eq!(heard, [100.0, 120.0, 80.0, 150.0, 150.0]);
+        r.undo(UndoScope::Edits).unwrap();
+        assert_eq!(*r.project().tempo(), before);
+    }
+
+    #[test]
+    fn only_an_invalid_opening_tempo_stops_import() {
+        let mut r = Rig::new("Mo");
+        let path = r.folder().join("slow.mid");
+        let mut song = Song {
+            tempos: vec![(0, 4_000_000)],
+            ..example()
+        };
+        midi_file::write(&path, &song).unwrap();
+        assert!(r.import_midi_file(&path, 0).is_err());
+        assert!(r.project().clips().next().is_none());
+        song.tempos = vec![(0, 600_000), (7, 4_000_000), (14, 100_000)];
+        midi_file::write(&path, &song).unwrap();
+        assert_eq!(r.import_midi_file(&path, 0).unwrap().len(), 2);
+        let tempo = r.project().tempo();
+        assert_eq!(
+            [0, Q, 2 * Q].map(|t| tempo.bpm_at(t as f64).get()),
+            [100., 20., 400.]
+        );
+        assert!(r.tick().notices.join(" ").contains("20 to 400 BPM (2)"));
+    }
+
+    #[test]
+    fn tempo_rounding_keeps_the_original_microseconds() {
+        for (micros, bpm) in [
+            (461_538, 130.0),
+            (618_557, 97.0),
+            (2_345_678, 60_000_000.0 / 2_345_678.0),
+        ] {
+            let mut r = Rig::new("Mo");
+            let path = r.folder().join("tempo.mid");
+            let song = Song {
+                tempos: vec![(0, micros)],
+                ..example()
+            };
+            midi_file::write(&path, &song).unwrap();
+            let ids = r.import_midi_file(&path, 0).unwrap();
+            assert_eq!(r.project().bpm().get(), bpm);
+            r.export_midi_file(&ids, &path).unwrap();
+            assert_eq!(midi_file::read(&path).unwrap().tempos, song.tempos);
+        }
+    }
+
+    #[test]
+    fn replacing_a_deleted_song_keeps_earlier_bars_and_undo_restores_the_map() {
+        let mut r = Rig::new("Mo");
+        let clips = import(&mut r, 0);
+        r.edit(|e| e.delete_clips(&clips)).unwrap();
+        let old = r.project().bars().clone();
+        let path = r.folder().join("plain.mid");
+        let song = Song {
+            signatures: vec![(21, 5, 2)],
+            ..example()
+        };
+        midi_file::write(&path, &song).unwrap();
+        let at = Q + 123;
+        let ids = r.import_midi_file(&path, at).unwrap();
+        let bars = r.project().bars();
+        assert_eq!(bars.signature_at(0), TimeSignature::new(3, 4));
+        assert_eq!(bars.signature_at(at), TimeSignature::new(4, 4));
+        assert_eq!(bars.signature_at(3 * Q), None);
+        assert_eq!(bars.signatures().count(), 3);
+        let clip = r.project().clip(ids[0]).unwrap();
+        assert_eq!(
+            r.project().performance(clip.track).notes[0].start,
+            at + 2194
+        );
+        r.undo(UndoScope::Edits).unwrap();
+        assert_eq!(r.project().bars(), &old);
+
+        // A file that does not say anything about it leaves it alone.
+        let song = Song {
+            signatures: vec![],
+            ..example()
+        };
+        midi_file::write(&path, &song).unwrap();
+        r.import_midi_file(&path, 0).unwrap();
+        assert_eq!(r.project().bars(), &old);
+    }
+
+    #[test]
+    fn controllers_at_the_final_bar_line_do_not_add_a_bar() {
+        let mut r = Rig::new("Mo");
+        let path = r.folder().join("end.mid");
+        let mut song = example();
+        song.tracks[0].controls = [123, 121, 7, 11]
+            .map(|cc| (21, Control::Controller(cc, 0)))
+            .to_vec();
+        song.tracks[0].end = 21;
+        midi_file::write(&path, &song).unwrap();
+        let ids = r.import_midi_file(&path, 0).unwrap();
+        let clip = r.project().clip(ids[0]).unwrap();
+        assert_eq!(clip.end(), 3 * Q);
+        assert_eq!(r.project().controls(clip.source).len(), 2);
     }
 
     #[test]
@@ -538,7 +799,7 @@ mod tests {
         let path = a.folder().join("selection.mid");
         a.export_midi_file(&ids, &path).unwrap();
         let song = midi_file::read(&path).unwrap();
-        assert_eq!(song.tempos, [(0, 600_000)]);
+        assert_eq!(song.tempos, [(0, 600_000), (960, 500_000), (1920, 400_000)]);
         assert_eq!(song.tracks.len(), 2);
         assert_eq!(song.tracks[1].name, "Bass");
         assert_eq!(song.tracks[1].notes[0].end, 960);

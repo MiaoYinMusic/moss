@@ -3,6 +3,7 @@
 //! Who may change what is checked here and nowhere else. Merging never looks at
 //! it, because all computers must merge in the same way.
 
+mod arrange;
 mod automation;
 mod clips;
 mod flex;
@@ -11,12 +12,13 @@ mod routing;
 mod slots;
 mod song;
 mod takes;
+mod tempo;
 mod timing;
 mod tracks;
 
 pub use automation::AutomationPass;
 pub use clips::{ClipTarget, NewRecording};
-pub use notes::{NewControl, NewNote};
+pub use notes::{NewControl, NewNote, passed_controls};
 pub use routing::MAX_SENDS;
 pub use song::NewVersion;
 pub use takes::{NewTake, NewTakes, Stroke};

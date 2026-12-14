@@ -331,3 +331,91 @@ fn a_remote_clock_at_the_limit_cannot_make_the_next_edit_unreadable() {
     assert_eq!(e.project(), &before);
     assert!(edited.is_err());
 }
+
+#[test]
+#[ignore = "measures a large arrangement on demand"]
+fn arrangement_timings() {
+    use std::time::Instant;
+    let scratch = Scratch::new("arrangement-timing");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let ids: Vec<_> = (0..20)
+        .map(|_| e.add_song_section("", BAR).unwrap())
+        .collect();
+    let points: Vec<_> = (0..500).map(|i| (i * BAR / 25, -(i % 24) as f64)).collect();
+    for _ in 0..100 {
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        for i in 0..20 {
+            e.add_midi_clip(track, i * BAR, BAR, "").unwrap();
+        }
+        e.add_points(crate::Automated::Volume(track), &points)
+            .unwrap();
+    }
+    for i in [1, 19] {
+        let start = Instant::now();
+        e.group_within(4 * 1024 * 1024, "Move Section", |e| {
+            e.move_song_sections(&[ids[i]], Some(ids[0]))
+        })
+        .unwrap();
+        let elapsed = start.elapsed();
+        let change = e.unsent().last().unwrap();
+        eprintln!(
+            "Moved section {} to position {}: {elapsed:?}, {} writes, {} bytes",
+            i + 1,
+            e.project()
+                .song_sections()
+                .iter()
+                .position(|s| s.id == ids[i])
+                .unwrap()
+                + 1,
+            change.writes.len(),
+            change.to_bytes().len()
+        );
+        assert_eq!(e.project().clips().len(), 2000);
+        assert!(change.writes.len() <= (i + 1) * 2600 + 401);
+    }
+}
+
+#[test]
+fn a_shared_arrangement_survives_reopening_and_an_older_reader() {
+    use crate::{Document, Field, Value};
+    let scratch = Scratch::new("arrangement");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let first = e.add_song_section("Verse", BAR).unwrap();
+    let second = e.add_song_section("Chorus", BAR).unwrap();
+    e.add_marker(BAR, "Vocal").unwrap();
+    let before = e.project().clone();
+    e.move_song_sections(&[second], Some(first)).unwrap();
+    let after = e.project().clone();
+    let mut old = Document::default();
+    let mut forwarded = Document::default();
+    for change in e.unsent() {
+        let mut older = change.clone();
+        for w in &mut older.writes {
+            if w.field == Field::BIRTH
+                && matches!(
+                    w.value,
+                    Value::Birth(
+                        crate::value::Birth::Marker { .. }
+                            | crate::value::Birth::SongSection { .. }
+                    )
+                )
+            {
+                let bytes = w.value.to_bytes();
+                // Birth::Print had tag 16. Older readers keep later tags opaque.
+                assert!(matches!(bytes[1], 17 | 18));
+                w.value = Value::Raw(bytes.into());
+            }
+        }
+        old.merge(&older);
+        forwarded.merge(&Change::from_bytes(&older.to_bytes()).unwrap());
+    }
+    let p = Project::of(&old);
+    assert!(p.markers().is_empty() && p.song_sections().is_empty());
+    assert_eq!(Project::of(&forwarded), after);
+    drop(e);
+    let mut e = open(&path);
+    assert_eq!(e.project(), &after);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project(), &before);
+}

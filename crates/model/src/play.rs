@@ -158,34 +158,70 @@ impl Project {
             let live = self
                 .clips_on(track)
                 .filter(|c| !c.muted && c.sound_from == track && c.pinned.is_none());
-            let curves = self.persistent_controllers(live);
+            let mut events = self.persistent_events(live);
+            events.sort_by_key(|c| c.tick);
+            let mut past = events.iter().enumerate().peekable();
+            let mut last = BTreeMap::<_, Vec<usize>>::new();
             for tick in times {
-                let first = played.controls.partition_point(|c| c.tick < tick);
-                for (&kind, curve) in &curves {
-                    let mut present = played.controls[first..]
-                        .iter()
-                        .take_while(|c| c.tick == tick);
-                    if curve.points()[0].0 < tick && !present.any(|c| c.kind == kind) {
-                        initial.push(PlayControl {
-                            tick,
-                            kind,
-                            amount: curve.at((tick - 1) as f64) as f32,
-                        });
+                while let Some((i, c)) = past.next_if(|(_, c)| c.tick < tick) {
+                    let indices = last.entry(c.kind).or_default();
+                    if indices.first().is_some_and(|&j| events[j].tick != c.tick) {
+                        indices.clear();
                     }
+                    indices.push(i);
                 }
+                let first = played.controls.partition_point(|c| c.tick < tick);
+                let present: BTreeSet<_> = played.controls[first..]
+                    .iter()
+                    .take_while(|c| c.tick == tick)
+                    .map(|c| c.kind)
+                    .collect();
+                let mut indices: Vec<_> = last
+                    .iter()
+                    .filter(|(kind, _)| !present.contains(kind))
+                    .flat_map(|(_, indices)| indices.iter().copied())
+                    .collect();
+                indices.sort_unstable();
+                initial.extend(
+                    indices
+                        .into_iter()
+                        .map(|i| PlayControl { tick, ..events[i] }),
+                );
             }
         }
         if !initial.is_empty() {
-            played.controls.extend(initial);
-            played.controls.sort_by_key(|c| c.tick);
+            initial.append(&mut played.controls);
+            initial.sort_by_key(|c| c.tick);
+            played.controls = initial;
         }
         played
     }
 
-    pub(crate) fn persistent_controllers<'a>(
-        &self,
-        clips: impl Iterator<Item = &'a Clip>,
-    ) -> BTreeMap<ControlKind, Curve> {
+    /// Where MIDI controllers stand when a region begins, before its own events:
+    /// from a part that has been cut off, or from regions before it. Those that are
+    /// not here are at rest if their kind [is held](ControlKind::is_held), and
+    /// nobody can know the others.
+    pub fn controllers_before(&self, clip: &Clip) -> BTreeMap<ControlKind, f32> {
+        let earlier = self.clips_on(clip.sound_from).filter(|c| {
+            c.start < clip.start && !c.muted && c.sound_from == c.track && c.pinned.is_none()
+        });
+        // Between two ticks, because an event at the start belongs to this region.
+        let before = clip.start as f64 - 0.5;
+        let mut values: BTreeMap<_, _> = (self.persistent_controllers(earlier).into_iter())
+            .filter(|(_, curve)| (curve.points()[0].0 as f64) < before)
+            .map(|(kind, curve)| (kind, curve.at(before) as f32))
+            .collect();
+        let controls = self.controls(clip.source);
+        let cut_off = (controls.iter()).take_while(|c| c.tick < clip.source_start);
+        values.extend(
+            cut_off
+                .filter(|c| c.kind.motion() == Motion::Step)
+                .map(|c| (c.kind, c.amount)),
+        );
+        values
+    }
+
+    fn persistent_events<'a>(&self, clips: impl Iterator<Item = &'a Clip>) -> Vec<PlayControl> {
         let persists = |kind: ControlKind| kind.motion() == Motion::Step && !kind.is_held();
         let clips = clips.filter(|c| self.controls(c.source).iter().any(|c| persists(c.kind)));
         let mut played = Vec::new();
@@ -193,8 +229,16 @@ impl Project {
         for window in Self::windows(clips) {
             self.play_controls(window, &mut played, &mut releases);
         }
+        played.retain(|c| persists(c.kind));
+        played
+    }
+
+    pub(crate) fn persistent_controllers<'a>(
+        &self,
+        clips: impl Iterator<Item = &'a Clip>,
+    ) -> BTreeMap<ControlKind, Curve> {
         let mut lanes = BTreeMap::<_, Vec<_>>::new();
-        for event in played.into_iter().filter(|c| persists(c.kind)) {
+        for event in self.persistent_events(clips) {
             lanes
                 .entry(event.kind)
                 .or_default()
@@ -325,29 +369,58 @@ impl Project {
             .iter()
             .filter(|c| c.kind.motion() == Motion::Step)
         {
-            last.insert(control.kind, control.amount);
+            last.insert(control.kind, control);
         }
-        played.extend((last.iter()).map(|(kind, amount)| play(window.from, *kind, *amount)));
+        // Replay the last tick of each lane in source order. RPN selection
+        // and deselection can both occur on that tick, around Data Entry.
+        for c in &controls[..first] {
+            if last.get(&c.kind).is_some_and(|event| event.tick == c.tick) {
+                played.push(play(window.from, c.kind, c.amount));
+            }
+        }
         for control in controls[first..end]
             .iter()
             .filter(|c| c.kind.motion() == Motion::Step)
         {
-            last.insert(control.kind, control.amount);
+            last.insert(control.kind, control);
             played.push(play(
                 window.zero + control.tick,
                 control.kind,
                 control.amount,
             ));
         }
-        let held = (last.into_iter()).filter(|(kind, amount)| kind.is_held() && *amount != 0.0);
+        let held = (last.into_iter()).filter(|(kind, c)| kind.is_held() && c.amount != 0.0);
         releases.extend(held.map(|(kind, _)| play(window.to, kind, 0.0)));
     }
 
     /// What an audio track plays. Only one region sounds at a time: the one that
     /// starts last, as in Logic Pro. Muted regions are left out.
     pub fn audio_spans(&self, track: TrackId) -> Vec<AudioSpan> {
+        self.audio_spans_of(track, |_| true)
+    }
+
+    /// The same as if only some regions were there. What others cover is heard then.
+    pub fn audio_spans_of(
+        &self,
+        track: TrackId,
+        is_there: impl Fn(&Clip) -> bool,
+    ) -> Vec<AudioSpan> {
+        self.spans(track, is_there, |_| true)
+    }
+
+    /// Only the parts of the selected regions that can be heard in the song.
+    pub fn heard_spans(&self, track: TrackId, selected: impl Fn(&Clip) -> bool) -> Vec<AudioSpan> {
+        self.spans(track, |_| true, selected)
+    }
+
+    fn spans(
+        &self,
+        track: TrackId,
+        is_there: impl Fn(&Clip) -> bool,
+        selected: impl Fn(&Clip) -> bool,
+    ) -> Vec<AudioSpan> {
         let clips: Vec<_> = (self.clips_on(track))
-            .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio)
+            .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio && is_there(clip))
             .map(|clip| (clip, self.sections(clip)))
             .collect();
         let mut passes: Vec<_> = clips
@@ -379,17 +452,88 @@ impl Project {
             let until = upcoming
                 .peek()
                 .map_or(to, |(_, ((next, _), _))| to.min(*next));
-            if until > now {
+            // Filter before joining adjacent regions, which loses the second id.
+            if until > now && selected(clip) {
                 let parts = sections.iter();
                 for span in parts.filter_map(|s| self.audio_span(clip, s, from, (now, until))) {
-                    match spans.last_mut() {
-                        Some(last) if last.continues_with(&span) => last.extend(&span),
-                        _ => spans.push(span),
+                    if let Some(last) = spans.last_mut()
+                        && last.adjoins(&span)
+                    {
+                        if (last.speed, &last.flex) == (span.speed, &span.flex) {
+                            last.extend(&span);
+                            continue;
+                        }
+                        // A cut right at a tempo change can leave two steady
+                        // halves. Stretch the continuous recording in one go.
+                        let zero = from - clip.source_start;
+                        if clip.follow_tempo
+                            && last.source == span.source
+                            && self
+                                .clip(last.clip)
+                                .is_some_and(|c| c.follow_tempo && c.start - c.source_start == zero)
+                            && let Some(shape) = self.audio_shape(
+                                clip,
+                                from,
+                                span.source,
+                                last.start - zero,
+                                span.end - zero,
+                            )
+                        {
+                            (last.speed, last.flex) = shape;
+                            last.extend(&span);
+                            continue;
+                        }
                     }
+                    spans.push(span);
                 }
             }
             now = until;
         }
+    }
+
+    fn audio_shape(
+        &self,
+        clip: &Clip,
+        pass: Ticks,
+        source: SourceId,
+        start: Ticks,
+        end: Ticks,
+    ) -> Option<(f64, Option<(FlexMode, FlexMap)>)> {
+        let recording = self.recording(source)?;
+        let track = self.track(clip.track)?;
+        let map = self.flex(source);
+        let target = if clip.follow_tempo {
+            let zero = pass - clip.source_start;
+            let source = self.source(source)?;
+            self.tempo
+                .recording(zero, zero + source.start, zero + source.end)
+        } else {
+            clip.time.source.clone()
+        };
+        let a = recording.tempo.steady(start, end);
+        let b = target.steady(start, end);
+        Some(if let (Some(a), Some(b)) = (a, b) {
+            let speed = b.get() / a.get();
+            (speed, track.bend(&map, speed))
+        } else if recording.tempo.same_between(&target, start, end) {
+            (1., track.bend(&map, 1.))
+        } else {
+            let map = if track.flex.is_some() {
+                map
+            } else {
+                crate::FlexMap::default()
+            };
+            let map = map.retimed(
+                &recording.tempo,
+                &target,
+                recording.beat_zero,
+                recording.frames,
+            );
+            (
+                1.,
+                Some((track.flex.unwrap_or(crate::FlexMode::Polyphonic), map)),
+            )
+        })
     }
 
     /// What a section plays between two times, in the pass of a clip that starts at
@@ -402,18 +546,20 @@ impl Project {
         (from, until): (Ticks, Ticks),
     ) -> Option<AudioSpan> {
         let recording = self.recording(section.source)?;
-        let pass_end = pass + clip.length;
-        // Sections that touch must round their common edge in the same way.
-        let edge = |source_tick: Ticks| match source_tick == clip.source_end {
-            true => pass_end,
-            false => pass + clip.edge_at(source_tick) - clip.start,
+        let edge = |tick| clip.time.edge(pass, clip.source_start, tick);
+        let pass_end = edge(clip.source_end).min(pass + clip.length);
+        let edge = |tick| {
+            if tick == clip.source_end && pass == clip.start && !clip.fixed_pass {
+                clip.end()
+            } else {
+                edge(tick)
+            }
         };
         let (first, last) = (edge(section.start), edge(section.end));
         let (start, end) = (from.max(first), until.min(last));
         if end <= start {
             return None;
         }
-        let per_tick = recording.bpm.samples_per_tick(SAMPLE_RATE);
         let frame = |tick: Ticks| {
             // The edges are known. Converting their rounded time on the timeline
             // back to the file can miss them by frames.
@@ -422,31 +568,39 @@ impl Project {
             } else if tick == first {
                 section.start as f64
             } else {
-                clip.source_start as f64 + (tick - pass) as f64 / clip.ratio
+                clip.source_at(pass, tick as f64)
             };
-            let frame = recording.beat_zero as f64 + source_tick * per_tick;
+            let fraction = if tick == last {
+                clip.time.fraction(section.end)
+            } else if tick == first {
+                clip.time.fraction(section.start)
+            } else {
+                0.
+            };
+            let frame =
+                recording.beat_zero as f64 + recording.tempo.frames_at(source_tick) + fraction;
             (frame.round().max(0.0) as u64).min(recording.frames)
         };
         let first_frame = frame(start);
-        let speed = match (clip.follow_tempo, self.takes_of(clip)) {
-            (true, _) => self.bpm().get() / recording.bpm.get(),
-            // A take in another tempo than the others still fits their bars.
-            (false, Some(folder)) => folder.bpm.get() / recording.bpm.get(),
-            (false, None) => 1.0,
-        };
-        let ms = |ticks: Ticks| {
-            ticks as f64 * self.bpm().samples_per_tick(SAMPLE_RATE) / SAMPLE_RATE * 1000.0
-        };
+        let (speed, flex) =
+            self.audio_shape(clip, pass, section.source, section.start, section.end)?;
+        let ms = |a, b| self.tempo.frames_between(a, b) / SAMPLE_RATE * 1000.0;
         // The length of a fade, and how much of it is over at this distance from the
         // edge of the region.
-        let fade = |is_edge: bool, length: f64, distance: Ticks| match ms(distance) {
+        let fade = |is_edge: bool, length: f64, over: f64| match over {
             over if is_edge && over < length => (length, over),
             _ => (0.0, 0.0),
         };
-        let (fade_in_ms, fade_in_before_ms) = fade(from == pass, clip.fade_in_ms, start - pass);
-        let (fade_out_ms, fade_out_after_ms) =
-            fade(until == pass_end, clip.fade_out_ms, pass_end - end);
-        let track = self.track(clip.track)?;
+        let (fade_in_ms, fade_in_before_ms) = fade(
+            from == pass,
+            clip.fade_in_ms,
+            clip.fade_in_before_ms + ms(pass, start),
+        );
+        let (fade_out_ms, fade_out_after_ms) = fade(
+            until >= pass_end,
+            clip.fade_out_ms,
+            clip.fade_out_after_ms + ms(end, pass_end),
+        );
         Some(AudioSpan {
             clip: clip.id,
             take: section.take,
@@ -464,22 +618,21 @@ impl Project {
             seam_before: start == first && first > pass,
             seam_after: end == last && last < pass_end,
             speed,
-            flex: track.bend(&self.flex(section.source), speed),
+            flex,
         })
     }
 }
 
 impl AudioSpan {
     /// Whether `next` is the same sound going on, so that no seam may be heard.
-    fn continues_with(&self, next: &Self) -> bool {
+    fn adjoins(&self, next: &Self) -> bool {
         let end = self.first_frame + self.frames;
         self.file == next.file
             && self.end == next.start
             // The rounding allowance must not swallow a one-frame repeat.
             && (end == next.first_frame
                 || (next.first_frame > self.first_frame && end.abs_diff(next.first_frame) == 1))
-            && (self.gain_db, self.speed) == (next.gain_db, next.speed)
-            && self.flex == next.flex
+            && self.gain_db == next.gain_db
             && (self.fade_out_ms, next.fade_in_ms) == (0.0, 0.0)
     }
 
@@ -493,8 +646,12 @@ impl AudioSpan {
 }
 
 impl ControlKind {
-    /// Whether it would go on sounding after its region if nobody let go.
-    fn is_held(self) -> bool {
+    /// A pedal that is pressed at least this far is down.
+    pub const PEDAL_DOWN: f32 = 64.0 / 127.0;
+
+    /// Whether it would go on sounding after its region if nobody let go. Moss lets
+    /// go of it there, so each region begins with it at rest.
+    pub fn is_held(self) -> bool {
         match self {
             Self::Parameter { .. } => false,
             Self::PitchBend | Self::Pressure => true,

@@ -245,6 +245,21 @@ impl Editor {
         from: Ticks,
         name: &str,
     ) -> Result<ClipId, EditError> {
+        let bpm = recording
+            .bpm
+            .unwrap_or_else(|| self.project.tempo().bpm_at(at as f64));
+        self.add_recording_with_tempo(track, recording, at, from, name, &bpm.into())
+    }
+
+    pub fn add_recording_with_tempo(
+        &mut self,
+        track: TrackId,
+        recording: NewRecording,
+        at: Ticks,
+        from: Ticks,
+        name: &str,
+        tempo: &crate::TempoMap,
+    ) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Add Audio", |editor| {
             check_kind(editor.find_track(track)?, TrackKind::Audio)?;
             if recording.frames == 0 {
@@ -255,7 +270,7 @@ impl Editor {
                     "audio cannot lie outside of the project",
                 ));
             }
-            let bpm = recording.bpm.unwrap_or(editor.project.bpm());
+            let bpm = tempo.bpm_at(0.);
             let source = SourceId(editor.new_id());
             let birth = Birth::Recording(Box::new(RecordingBirth {
                 file: recording.file,
@@ -265,6 +280,7 @@ impl Editor {
                 author: editor.me,
             }));
             editor.put(source, Field::BIRTH, birth);
+            editor.put_tempo(source, tempo);
             let placement = Placement {
                 track,
                 sound_from: track,
@@ -323,6 +339,7 @@ impl Editor {
             ..clip.placement()
         };
         self.put(to, Field::PLACEMENT, placement);
+        self.put(to, Field::LAYER_OFFSET, Value::Unset);
         // What lay before the start of the project must not come out now.
         if self.written_left(clip, to) != clip.source_start {
             self.put(to, Field::LEFT, clip.source_start);
@@ -389,7 +406,7 @@ impl Editor {
         })
     }
 
-    fn copy_of_source(
+    pub(super) fn copy_of_source(
         &mut self,
         source: SourceId,
         copies: &mut BTreeMap<SourceId, SourceId>,
@@ -487,7 +504,7 @@ impl Editor {
 
     /// The left edge of `to`, which looks like `clip`, as it is written. The
     /// project shows a later one where that lies before its start.
-    fn written_left(&self, clip: &Clip, to: ClipId) -> Ticks {
+    pub(super) fn written_left(&self, clip: &Clip, to: ClipId) -> Ticks {
         let record = self.document.record(to.0);
         let written = record.and_then(|record| record.integer(Field::LEFT));
         let limits = || self.project.limits(clip);
@@ -740,6 +757,8 @@ impl Editor {
             for clip in editor.find_clips(clips)? {
                 editor.put(clip.id, Field::FADE_IN, fade_in);
                 editor.put(clip.id, Field::FADE_OUT, fade_out);
+                editor.put(clip.id, Field::FADE_IN_BEFORE, Value::Unset);
+                editor.put(clip.id, Field::FADE_OUT_AFTER, Value::Unset);
             }
             Ok(())
         })

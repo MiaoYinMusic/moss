@@ -833,6 +833,8 @@ pub(crate) mod preview {
                                         velocity: 48 + i as u8 * 5,
                                     })
                                     .collect(),
+                                controls: Default::default(),
+                                before: Default::default(),
                                 bars: Default::default(),
                                 locked_by: (name == "roll-narrow")
                                     .then(|| "Maximilian Reyes de la Cruz".into()),

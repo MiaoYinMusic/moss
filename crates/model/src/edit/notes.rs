@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use super::automation::passed_points;
 use super::title;
 use crate::value::Birth;
 use crate::{
     ChangeKind, Control, ControlId, ControlKind, EditError, Editor, Field, MAX_TIME, Motion, Note,
-    NoteId, SourceId, Ticks,
+    NoteId, Point, PointId, SourceId, Ticks,
 };
 
 /// A note to be added. Times are in time of the source; only
@@ -392,6 +393,90 @@ impl Editor {
         )
     }
 
+    /// Gives events the times and amounts that they have in `controls`, as people
+    /// drag them. Others of the same kind that the group passes on its way are
+    /// deleted; see [`passed_controls`].
+    pub fn place_controls(
+        &mut self,
+        source: SourceId,
+        controls: &[Control],
+        label: &str,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, label, |editor| {
+            // First, because it checks everything.
+            let passed = passed_controls(&editor.project.controls(source), controls);
+            editor.change_controls(source, controls, label)?;
+            for id in passed {
+                editor.put(id, Field::DELETED, true);
+            }
+            Ok(())
+        })
+    }
+
+    /// Replaces the course of a MIDI controller over a half-open range in source
+    /// time. Each of the `steps` holds until the next one, and after the range the
+    /// old course goes on. Holding a pedal down for a while is a single step.
+    ///
+    /// Steps that change nothing are not written, so a course that comes from a
+    /// hand or from a computer has as few events as it can.
+    pub fn draw_controls(
+        &mut self,
+        source: SourceId,
+        kind: ControlKind,
+        range: Range<Ticks>,
+        steps: &[(Ticks, f64)],
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Draw Controller Events", |editor| {
+            editor.find_notes(source)?;
+            if kind.motion() != Motion::Step {
+                return Err(EditError::WrongKind(
+                    "plug-in parameters move in lines, not in steps. Draw their automation",
+                ));
+            }
+            if range.is_empty() || range.start < 0 || range.end > MAX_TIME {
+                return Err(EditError::OutOfRange(
+                    "choose an increasing range within the source time limits",
+                ));
+            }
+            for &(tick, value) in steps {
+                if !range.contains(&tick) {
+                    return Err(EditError::OutOfRange(
+                        "put every controller event inside the range that is drawn",
+                    ));
+                }
+                check_amount(kind, value)?;
+            }
+            let list = editor.project.controls(source);
+            let lane: Vec<_> = list.iter().filter(|c| c.kind == kind).collect();
+            // What is heard just before `tick`, if anybody can know that.
+            let before = |tick| {
+                let last = lane.iter().rfind(|c| c.tick < tick).map(|c| c.amount);
+                last.or(kind.is_held().then_some(0.0))
+            };
+            let mut new: BTreeMap<_, _> = (steps.iter())
+                .map(|&(tick, value)| (tick, value as f32))
+                .collect();
+            // Nothing plays after the end of the source.
+            let goes_on = editor
+                .project
+                .source(source)
+                .is_some_and(|s| range.end < s.end);
+            if goes_on && !lane.iter().any(|c| c.tick == range.end) {
+                new.extend(before(range.end).map(|was| (range.end, was)));
+            }
+            let mut now = before(range.start);
+            for control in lane.iter().filter(|c| range.contains(&c.tick)) {
+                editor.put(control.id, Field::DELETED, true);
+            }
+            for (tick, amount) in new {
+                if now.replace(amount) != Some(amount) {
+                    editor.put_control(source, &NewControl { tick, kind, amount })?;
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Replace one lane over a half-open range in source time. For a MIDI
     /// controller, fixed is also the value before the first event.
     pub fn write_controls(
@@ -504,6 +589,17 @@ impl Editor {
         kind: ControlKind,
         tolerance: f64,
     ) -> Result<usize, EditError> {
+        self.thin_controls_in(source, kind, 0..MAX_TIME + 1, tolerance)
+    }
+
+    /// Like [`Self::thin_controls`], for a part of the source.
+    pub fn thin_controls_in(
+        &mut self,
+        source: SourceId,
+        kind: ControlKind,
+        range: Range<Ticks>,
+        tolerance: f64,
+    ) -> Result<usize, EditError> {
         self.edit(ChangeKind::Edit, "Thin Out Controller Events", |editor| {
             editor.find_notes(source)?;
             check_amount(kind, 0.0)?;
@@ -513,28 +609,12 @@ impl Editor {
                 ));
             }
             let list = editor.project.controls(source);
-            let lane = list.iter().filter(|c| c.kind == kind);
+            let lane = (list.iter()).filter(|c| c.kind == kind && range.contains(&c.tick));
             let point = |c: &Control| (c.tick, f64::from(c.amount));
             let points: Vec<_> = lane.clone().map(point).collect();
-            let kept = if kind.motion() == Motion::Step {
-                // Compare against the last step that stayed. Comparing adjacent
-                // steps could erase a slow sweep altogether.
-                let scale = if kind == ControlKind::PitchBend {
-                    2.0
-                } else {
-                    1.0
-                };
-                let mut kept = Vec::new();
-                for &(tick, value) in &points {
-                    if kept.last().is_none_or(|&(_, last): &(Ticks, f64)| {
-                        (value - last).abs() > tolerance * scale
-                    }) {
-                        kept.push((tick, value));
-                    }
-                }
-                kept
-            } else {
-                crate::thinned(&points, kind.motion(), |v| v, tolerance)
+            let kept = match kind.motion() {
+                Motion::Step => thinned_steps(kind, &points, tolerance),
+                motion => crate::thinned(&points, motion, |v| v, tolerance),
             };
             let count = points.len() - kept.len();
             let mut kept = kept.into_iter().peekable();
@@ -546,6 +626,57 @@ impl Editor {
             Ok(count)
         })
     }
+}
+
+/// Compares with the last step that stayed. Comparing neighbours could erase a
+/// slow sweep altogether.
+fn thinned_steps(kind: ControlKind, points: &[(Ticks, f64)], tolerance: f64) -> Vec<(Ticks, f64)> {
+    let travel = match kind {
+        ControlKind::PitchBend => 2.0,
+        _ => 1.0,
+    };
+    let is_pedal = matches!(kind, ControlKind::Controller(64..=69));
+    let is_down = |value: f64| value as f32 >= ControlKind::PEDAL_DOWN;
+    let mut kept: Vec<(Ticks, f64)> = Vec::new();
+    for (index, &(tick, value)) in points.iter().enumerate() {
+        let stays = kept.last().is_none_or(|&(_, last)| {
+            // Where a controller comes to rest is heard for long, so a wheel that
+            // is let go must get all the way back.
+            let rests = matches!(value, -1.0 | 0.0 | 1.0) || index + 1 == points.len();
+            (value - last).abs() > tolerance * travel
+                || rests && value != last
+                || is_pedal && is_down(value) != is_down(last)
+        });
+        if stays {
+            kept.push((tick, value));
+        }
+    }
+    kept
+}
+
+/// The events that [`Editor::place_controls`] deletes: those of the same kind
+/// between where the moved ones were and where they get to, and those that one of
+/// them comes to lie on. Only one of two at the same time is ever heard.
+pub fn passed_controls(list: &[Control], moved: &[Control]) -> BTreeSet<ControlId> {
+    let kinds: BTreeSet<_> = moved.iter().map(|c| c.kind).collect();
+    let lane = |controls: &[Control], kind| -> Vec<_> {
+        let lane = controls.iter().filter(|c| c.kind == kind);
+        lane.map(|c| Point {
+            id: PointId(c.id.0),
+            tick: c.tick,
+            value: f64::from(c.amount),
+        })
+        .collect()
+    };
+    let passed = kinds
+        .into_iter()
+        .flat_map(|kind| passed_points(&lane(list, kind), &lane(moved, kind)));
+    let taken: BTreeSet<_> = moved.iter().map(|c| (c.kind, c.tick)).collect();
+    let moving: BTreeSet<_> = moved.iter().map(|c| c.id).collect();
+    let covered = (list.iter())
+        .filter(|c| taken.contains(&(c.kind, c.tick)) && !moving.contains(&c.id))
+        .map(|c| c.id);
+    passed.map(|id| ControlId(id.0)).chain(covered).collect()
 }
 
 fn check_amount(kind: ControlKind, amount: f64) -> Result<(), EditError> {

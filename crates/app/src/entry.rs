@@ -3,7 +3,9 @@
 use gpui::{Context, Entity, Focusable, MouseButton, Subscription, Window, div, prelude::*, px};
 use moss_model::Ticks;
 
-use crate::musical_time::{Position, parse_position, parse_signature, parse_tempo, time_text};
+use crate::musical_time::{
+    Position, bpm_text, parse_position, parse_signature, parse_tempo, time_text,
+};
 use crate::shell::Shell;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::ui::Floating;
@@ -16,11 +18,10 @@ pub enum Subject {
     Position,
     /// The playhead, in minutes and seconds.
     Time,
-    Tempo,
+    /// The tempo in effect at this time.
+    Tempo { at: Ticks },
     /// The time signature that starts here, or will.
-    Signature {
-        start: Ticks,
-    },
+    Signature { start: Ticks },
 }
 
 pub struct Entry {
@@ -47,8 +48,8 @@ impl Shell {
                 let division = self.timeline.read(cx).grid.division_length();
                 Position::of(playhead as Ticks, project.bars(), division).to_string()
             }
-            Subject::Time => time_text(playhead, project.bpm()),
-            Subject::Tempo => project.bpm().get().to_string(),
+            Subject::Time => time_text(playhead, project.tempo()),
+            Subject::Tempo { at } => bpm_text(project.tempo_point_at(at).bpm),
             Subject::Signature { start } => project.bars().at(start).signature.to_string(),
         };
         let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
@@ -102,14 +103,20 @@ impl Shell {
         let command = match subject {
             Subject::Position | Subject::Time => {
                 let division = self.timeline.read(cx).grid.division_length();
-                let to = parse_position(text, project.bars(), division, project.bpm());
+                let to = parse_position(text, project.bars(), division, project.tempo());
                 if let Some(tick) = to {
                     self.timeline
                         .update(cx, |timeline, cx| timeline.go_to(tick, cx));
                 }
                 return to.is_some();
             }
-            Subject::Tempo => parse_tempo(text).map(Command::SetTempo),
+            Subject::Tempo { at } => {
+                // As it was shown, rounded. Return alone changes nothing.
+                if text.trim() == bpm_text(project.tempo_point_at(at).bpm) {
+                    return true;
+                }
+                parse_tempo(text).map(|bpm| Command::SetTempo { at, bpm })
+            }
             Subject::Signature { start } => parse_signature(text).map(|signature| {
                 let signature = Some(signature);
                 Command::SetSignature { start, signature }
@@ -129,6 +136,16 @@ impl Shell {
                 (
                     format!("Time Signature at Bar {bar}"),
                     "Beats per bar, and the note value of a beat: 7/8",
+                )
+            }
+            Subject::Tempo { at } => {
+                let project = self.document.read(cx).project();
+                let start = project.tempo_point_at(at).tick;
+                let division = self.timeline.read(cx).grid.division_length();
+                let position = Position::of(start, project.bars(), division);
+                (
+                    format!("Tempo from {position}"),
+                    "Beats per minute, from 20 to 400",
                 )
             }
             _ => (

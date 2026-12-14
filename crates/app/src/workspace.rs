@@ -107,10 +107,14 @@ impl SoundMark {
     }
 }
 
-/// Commands shared with the LCD and the signature lane.
+/// Commands shared with the LCD and the global tracks.
 #[derive(Clone, Debug)]
 pub enum Command {
-    SetTempo(Bpm),
+    /// The one in effect at this time.
+    SetTempo {
+        at: Ticks,
+        bpm: Bpm,
+    },
     SetSignature {
         start: Ticks,
         signature: Option<TimeSignature>,
@@ -192,6 +196,20 @@ impl Workspace {
     /// Carries on with everything that takes time, about 100 times a second.
     pub fn tick(&mut self, cx: &mut Context<Self>) -> Changed {
         let changed = self.session_mut().tick();
+        // Follow a replacement before refresh falls back to the first track.
+        if changed.jobs {
+            for (_, result) in self.session_mut().take_finished() {
+                if let Ok(result) = result
+                    && let Some(&track) = result.tracks.first()
+                    && self
+                        .selection
+                        .track
+                        .is_some_and(|id| self.project().track(id).is_none())
+                {
+                    self.select(Some(track), result.regions, cx);
+                }
+            }
+        }
         let project = &changed.project;
         if !project.is_empty() {
             self.refresh();
@@ -464,8 +482,10 @@ impl Workspace {
                 session.disarm_tracks();
             }
             session.arm_track(track, on);
-            // Now it is the choice of the user.
-            this.armed_by_key = this.armed_by_key.filter(|id| *id != track && !exclusive);
+            // Now it is the choice of the user, also to record both together.
+            this.armed_by_key = this
+                .armed_by_key
+                .filter(|id| !on && *id != track && !exclusive);
             cx.notify();
         };
         match on && kind == TrackKind::Audio {
@@ -482,7 +502,7 @@ impl Workspace {
 
     pub fn perform(&mut self, command: Command, cx: &mut Context<Self>) {
         self.edit(cx, |editor| match command {
-            Command::SetTempo(bpm) => editor.set_bpm(bpm),
+            Command::SetTempo { at, bpm } => editor.set_tempo_at(at, bpm),
             Command::SetSignature { start, signature } => editor.set_signature(start, signature),
             Command::MoveSignature { from, to } => editor.move_signature(from, to),
         });

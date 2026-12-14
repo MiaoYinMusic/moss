@@ -74,6 +74,8 @@ pub(crate) struct Recording {
     played: Option<mpsc::Receiver<Played>>,
     /// The track that the engine plays live.
     live_track: Option<TrackId>,
+    /// The track of notes that somebody clicks in an editor, as long as they sound.
+    auditioned: Option<TrackId>,
     hands: Hands,
     was_playing: bool,
 
@@ -95,7 +97,7 @@ pub(crate) struct Recording {
     is_undone: bool,
     /// Thrown away, but their files are still being closed.
     unwanted: Vec<AudioTake>,
-    /// The project refused the edit. Retry the whole recording in host time.
+    /// The disk refused the edit. Retry the whole recording in host time.
     retry_at: Option<u64>,
     /// For tests: the disk refuses everything.
     #[cfg(test)]
@@ -210,23 +212,36 @@ impl Recording {
         }
     }
 
-    fn instrument(&self, core: &Core) -> Option<TrackId> {
-        // A recording stays on its track, whatever is selected meanwhile.
-        self.running
-            .notes
-            .as_ref()
-            .map(|take| take.track)
-            .or(core.mix.armed_instrument)
-            .or_else(|| {
-                core.mix
-                    .selected
-                    .filter(|id| core.track_kind(*id) == Some(TrackKind::Instrument))
-            })
+    /// Plays `track` live until it is called with `None`, whatever is armed or selected.
+    /// `false` while notes are recorded: they must not get there.
+    pub fn audition(&mut self, core: &mut Core, track: Option<TrackId>) -> bool {
+        let is_allowed = self.running.notes.is_none();
+        let track = track.filter(|_| is_allowed);
+        if self.auditioned != track {
+            self.auditioned = track;
+            self.track_changed(core);
+        }
+        is_allowed
+    }
+
+    /// What the next recording of notes goes to.
+    fn instrument(core: &Core) -> Option<TrackId> {
+        core.mix.armed_instrument.or_else(|| {
+            let selected = core.mix.selected;
+            selected.filter(|id| core.track_kind(*id) == Some(TrackKind::Instrument))
+        })
+    }
+
+    /// What the keyboards play. A recording stays on its track, whatever is selected
+    /// meanwhile.
+    pub fn keyboard_track(&self, core: &Core) -> Option<TrackId> {
+        let recorded = self.running.notes.as_ref().map(|take| take.track);
+        recorded.or_else(|| Self::instrument(core))
     }
 
     /// Another track is selected, armed or gone. Release the keys held on the old one.
     pub fn track_changed(&mut self, core: &mut Core) {
-        let track = self.instrument(core);
+        let track = self.auditioned.or_else(|| self.keyboard_track(core));
         if track != self.live_track {
             self.hear(core);
             self.live_track = track;
@@ -250,7 +265,8 @@ impl Recording {
     /// Records from `from` on, with a count-in if nothing plays yet. Sets
     /// `core.transport` and tells the engine.
     pub fn start(&mut self, core: &mut Core, from: Ticks) -> Result<(), SessionError> {
-        let instrument = self.instrument(core);
+        self.audition(core, None);
+        let instrument = Self::instrument(core);
         let tracks = &core.mix.armed;
         let instrument = match instrument {
             Some(track) => match check_instrument(core, track) {
@@ -282,7 +298,7 @@ impl Recording {
                 track: *track,
                 track_name: name(*track),
                 from,
-                bpm: project.bpm(),
+                tempo: project.tempo().clone(),
                 cycle: core.transport.active_cycle(),
                 first_pass,
                 rate: SAMPLE_RATE,
@@ -397,8 +413,9 @@ impl Recording {
     fn throw_away(&mut self, takes: Takes) {
         self.retry_at = None;
         if let Some(mut take) = takes.notes {
-            let is_there = !take.is_empty() && take.save().is_ok();
-            match take.path().filter(|_| is_there) {
+            // On a full disk the file still has nearly everything.
+            let _ = take.save();
+            match take.path().filter(|_| !take.is_empty()) {
                 Some(path) => drop(recovery::discard(path)),
                 None => take.remove_file(),
             }
@@ -436,19 +453,33 @@ impl Recording {
     }
 
     /// What others are told about: the instrument, because they could take it over,
-    /// or else the first audio track. Until everything is in the project.
-    pub fn main_track(&self) -> Option<TrackId> {
-        let takes = match self.is_finishing() {
+    /// and the first audio track. Until everything is in the project, or the disk
+    /// refuses it.
+    pub fn main_tracks(&self) -> [Option<TrackId>; 2] {
+        let takes = match self.is_being_written() {
             true => &self.finishing,
             false => &self.running,
         };
-        let notes = takes.notes.as_ref().map(|take| take.track);
-        notes.or(takes.audio.first().map(|take| take.facts.track))
+        [
+            takes.notes.as_ref().map(|take| take.track),
+            takes.audio.first().map(|take| take.facts.track),
+        ]
     }
 
     /// A stopped recording is not in the project yet.
     pub fn is_finishing(&self) -> bool {
         !self.finishing.audio.is_empty() || self.finishing.notes.is_some()
+    }
+
+    /// Its files are not complete yet.
+    pub fn is_being_written(&self) -> bool {
+        self.is_finishing() && !self.is_refused()
+    }
+
+    /// Its files are complete, but the disk has no room for the edit. It is tried again
+    /// and again, also in a copy of the project on another disk.
+    pub fn is_refused(&self) -> bool {
+        self.retry_at.is_some()
     }
 
     /// Somebody has asked for an interrupted recording, and its file is on the way.
@@ -475,6 +506,10 @@ impl Recording {
         let before = self.is_undone.then(|| last_change(core));
         let had_audio = !takes.audio.is_empty();
         self.arrive(core, takes);
+        // Keep the input open until the last samples arrived.
+        if had_audio {
+            self.track_changed(core);
+        }
         if self.is_finishing() {
             return;
         }
@@ -483,10 +518,6 @@ impl Recording {
             && let Err(error) = core.editor.undo(UndoScope::Edits)
         {
             core.notice(SessionError::from(error).to_string());
-        }
-        // Keep the input open until the last samples arrived.
-        if had_audio {
-            self.track_changed(core);
         }
     }
 
@@ -537,7 +568,7 @@ impl Recording {
             match result {
                 Err(error) => self.keep_notes(core, &mut take, &error.into()),
                 Ok(notices) => {
-                    if retried {
+                    if retried && !self.is_undone {
                         core.notice("The last recording is in the project now.");
                     }
                     take.remove_file();
@@ -871,7 +902,8 @@ impl Recording {
 
     /// Also while the last samples are on their way.
     fn is_recording_audio(&self) -> bool {
-        !self.running.audio.is_empty() || !self.finishing.audio.is_empty()
+        !self.running.audio.is_empty()
+            || (!self.finishing.audio.is_empty() && self.is_being_written())
     }
 
     /// An input that was unplugged is opened again for the next recording.
@@ -1136,7 +1168,8 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         pass,
         previous: None,
     };
-    let per_tick = facts.bpm.samples_per_tick(facts.rate);
+    let frames =
+        |a, b| (facts.tempo.frames_between(a, b) * facts.rate / SAMPLE_RATE).round() as u64;
     stretches.retain(|stretch| stretch.pass + 1 == pass);
     preview.previous = stretches.pop().map(|stretch| {
         // Also what is not in the file yet.
@@ -1145,7 +1178,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
             start: stretch.start,
             end,
             first_frame: stretch.frame.max(0.0).round() as u64,
-            frames: ((end - stretch.start) as f64 * per_tick).round() as u64,
+            frames: frames(stretch.start, end),
         }
     });
     // The file is a moment behind what is heard, also when the cycle jumps.
@@ -1153,7 +1186,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         preview.start = last.start;
         preview.end = end.max(last.start);
         preview.first_frame = last.frame.max(0.0).round() as u64;
-        preview.frames = ((preview.end - preview.start) as f64 * per_tick).round() as u64;
+        preview.frames = frames(preview.start, preview.end);
     }
     preview
 }

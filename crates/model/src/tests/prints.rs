@@ -379,3 +379,60 @@ fn an_older_moss_keeps_prints_that_it_does_not_know() {
     assert_eq!(band.editors[1].project().prints.ids().count(), 1);
     band.sync_all();
 }
+
+#[test]
+fn a_print_keeps_the_clock_relative_to_its_start() {
+    let (mut band, track, _, _) = duet();
+    let before = jobs(&band.editors[1])[0].recipe;
+    band.editors[0]
+        .add_points(Automated::Tempo, &[(BAR, 100.), (2 * BAR, 140.)])
+        .unwrap();
+    band.sync_all();
+    let job = jobs(&band.editors[1]).remove(0);
+    assert_ne!(job.recipe, before);
+    assert_eq!(job.tempo.bpm_at(0.).get(), 100.);
+    assert_eq!(job.tempo.bpm_at(BAR as f64).get(), 140.);
+    let new = NewPrint {
+        bpm: job.tempo.bpm_at(0.),
+        frames: job
+            .tempo
+            .frames_at((job.passage.end - job.passage.start) as f64)
+            .round() as u64,
+        job,
+        file: hash(101),
+        gain: 1.,
+    };
+    band.editors[1].publish_print(&new).unwrap();
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(exact(editor, track), [101]);
+        let project = editor.project();
+        let print = project
+            .exact_print(&new.job.passage, &new.job.segment)
+            .unwrap();
+        assert_eq!(print.tempo, new.job.tempo);
+    }
+}
+
+#[test]
+fn constant_tempo_keeps_existing_render_and_print_keys() {
+    let (band, ..) = duet();
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let id = e.chords(track, BAR, BAR);
+    let project = e.project();
+    let recipe = project.recipe_for(project.clip(id).unwrap()).unwrap();
+    let keys = [
+        recipe.full,
+        recipe.without_tempo,
+        jobs(&band.editors[1])[0].recipe,
+    ];
+    assert_eq!(
+        keys.map(|key| FileHash(key).to_string()),
+        [
+            "957d52fb3da45838982ce70892e83ed99116663c9f881fba100f248027c9b90f",
+            "2f0fb12a8f753b7c5c3c905152e95c2ae423e27c686f99a05d913549266d2e1e",
+            "f244199a2baa6748014c929faaaf5fc3a0e6bcde29ff4c6c54beee456bf11d65"
+        ]
+    );
+}

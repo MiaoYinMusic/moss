@@ -44,7 +44,7 @@ impl Clipboard {
                 Some(Saved {
                     clip: clip.clone(),
                     row: tracks.iter().position(|t| t.id == clip.track)?,
-                    recording: project.recording(clip.source).copied(),
+                    recording: project.recording(clip.source).cloned(),
                     flex: project.flex(clip.source),
                     notes: project.notes(clip.source),
                     controls: project.controls(clip.source),
@@ -112,7 +112,7 @@ impl Saved {
         let track = target.track;
         let id = if c.chosen.is_some() {
             editor.paste_takes(c, &self.takes, track, target.start)?
-        } else if let Some(r) = self.recording {
+        } else if let Some(r) = &self.recording {
             let recording = NewRecording {
                 file: r.file,
                 frames: r.frames,
@@ -122,7 +122,14 @@ impl Saved {
             };
             // With Follow Tempo on, each source tick is one timeline tick. Restore
             // the exact window before changing speed, even at a different tempo.
-            let id = editor.add_recording(track, recording, -c.source_start, 0, &c.name)?;
+            let id = editor.add_recording_with_tempo(
+                track,
+                recording,
+                -c.source_start,
+                0,
+                &c.name,
+                &r.tempo,
+            )?;
             if !c.is_open_ended {
                 editor.trim_right(&[(id, c.source_end - c.source_start)])?;
             }

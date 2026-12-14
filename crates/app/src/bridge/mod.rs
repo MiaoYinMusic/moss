@@ -2,6 +2,7 @@
 //! what a view shows, and what a view says into calls of the session.
 
 pub mod audio;
+pub mod controllers;
 pub mod devices;
 pub mod effects;
 pub mod library;

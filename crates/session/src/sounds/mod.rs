@@ -11,14 +11,17 @@
 //!   and `keeper.rs` puts its settings into the project.
 //! * `own.rs`: Moss's own effects, which need no plugin.
 //! * `files.rs`: audio files, from the disk into memory.
-//! * `render.rs` makes files of notes, `bounce.rs` one of everything. Both use
-//!   plugins of their own, from `offline.rs`.
+//! * `render.rs` makes files for collaborators. `export.rs` queues mixes, stems
+//!   and in-place audio for `bounce.rs`. Both use copies from `offline.rs`.
 //! * `import.rs`: audio files, from anywhere into the project.
 
 mod api;
 mod bounce;
+mod bounce_plan;
+mod export;
 mod files;
 mod import;
+mod in_place;
 mod keeper;
 mod live;
 mod offline;
@@ -48,8 +51,9 @@ pub(crate) use rides::RecordedRides;
 use crate::plan::{Material, Need, Samples, Shape};
 use crate::state::Core;
 use crate::{Job, SessionError};
-use api::{Bounce, Import};
+use api::Import;
 use bounce::Bouncing;
+pub use export::*;
 use files::Files;
 use import::Imports;
 use render::Renders;
@@ -85,7 +89,9 @@ pub(crate) struct Sounds {
     slots: Slots,
     last_touched: Option<(SlotId, u32)>,
     renders: Renders,
-    bouncing: Option<Bouncing>,
+    bouncing: std::collections::VecDeque<Bouncing>,
+    next_job: u64,
+    finished: Vec<(JobId, Result<BounceResult, String>)>,
     imports: Imports,
     /// What the window was told.
     shown: Vec<Job>,
@@ -115,21 +121,36 @@ impl Sounds {
             self.files.insert(file, sound);
             files.push(file);
         }
-        let urgent = self.bouncing.as_ref().map_or(&[][..], Bouncing::needs);
+        let urgent = self.bouncing.front().map_or(&[][..], Bouncing::needs);
         let needs = urgent.iter().chain(around.needs);
         let needs = needs.chain(self.renders.needs()).cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
 
         // A recording gets all the power that there is.
-        let is_busy = self.bouncing.is_some() || core.transport.recording;
+        let is_busy = !self.bouncing.is_empty() || core.transport.recording;
         let mut renders = std::mem::take(&mut self.renders);
         renders.tick(core, self, around, is_busy);
         for file in renders.made.drain(..) {
             self.files.add_to_store(file);
         }
         self.renders = renders;
-        if let Some(bouncing) = self.bouncing.take() {
-            self.bouncing = bouncing.tick(core, self);
+        if !self.bouncing.is_empty() && self.slots.is_saved() {
+            for job in &mut self.bouncing {
+                job.settled(core);
+            }
+        }
+        if let Some(mut bouncing) = self.bouncing.pop_front() {
+            if let Some(result) = bouncing.tick(core, self) {
+                if let Ok(result) = &result {
+                    for &hash in &result.recordings {
+                        self.files.add_to_store(hash);
+                    }
+                }
+                core.changed.jobs = true;
+                self.finished.push((bouncing.id, result));
+            } else {
+                self.bouncing.push_front(bouncing);
+            }
         }
         self.tell_jobs(core);
         News { files, tracks }
@@ -198,20 +219,40 @@ impl Sounds {
         self.imports.add(core, import)
     }
 
-    pub fn bounce(&mut self, _core: &mut Core, bounce: Bounce) -> Result<(), SessionError> {
-        if self.bouncing.is_some() {
-            return Err(SessionError::say(
-                "Moss is bouncing already. Wait until that is done, or cancel it.",
-            ));
-        }
-        self.bouncing = Some(Bouncing::new(bounce)?);
-        // What the user has just heard belongs to it.
-        self.slots.hurry();
-        Ok(())
+    fn reserved(&self, path: &std::path::Path) -> bool {
+        self.bouncing.iter().any(|job| job.reserved(path))
     }
 
-    pub fn cancel_bounce(&mut self) {
-        self.bouncing = None;
+    fn enqueue(&mut self, core: &Core, request: Request) -> Result<JobId, SessionError> {
+        if request
+            .pieces
+            .iter()
+            .filter_map(|p| p.path.as_deref())
+            .any(|p| self.reserved(p))
+        {
+            return Err(SessionError::say(
+                "Moss is already writing that file. Choose another name.",
+            ));
+        }
+        self.slots.hurry();
+        self.next_job += 1;
+        let id = JobId(self.next_job);
+        self.bouncing
+            .push_back(Bouncing::new(id, core, self, request));
+        Ok(id)
+    }
+
+    fn cancel(&mut self, core: &mut Core, id: JobId) -> bool {
+        let Some(index) = self.bouncing.iter().position(|job| job.id == id) else {
+            return false;
+        };
+        let name = self.bouncing[index].job().name;
+        self.bouncing.remove(index);
+        core.changed.jobs = true;
+        let text = format!("Cancelled “{name}”.");
+        core.notice(&text);
+        self.finished.push((id, Err(text)));
+        true
     }
 
     /// Loading, importing, rendering and bouncing.
@@ -230,13 +271,16 @@ impl Sounds {
         self.slots.store_changed();
         self.renders.store_changed();
         self.imports.store_changed(core);
+        for bounce in &mut self.bouncing {
+            bounce.store_changed();
+        }
     }
 
     /// The project closes. Fetches settings that a plugin has not told yet, for a
     /// second or two at most, and writes them into the project. Returns what could
     /// not be imported any more, nor be kept for the next time.
     pub fn close(&mut self, core: &mut Core) -> Vec<String> {
-        self.bouncing = None;
+        self.bouncing.clear();
         self.tick_parameters(core, true);
         self.renders = Renders::default();
         self.files = Files::default();

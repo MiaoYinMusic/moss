@@ -6,7 +6,7 @@ use gpui::{
     Context, DismissEvent, Div, Entity, EventEmitter, Focusable, MouseButton, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
-use moss_model::{Bars, Bpm, TICKS_PER_WHOLE, Ticks};
+use moss_model::{Bars, TICKS_PER_WHOLE, TempoMap, Ticks};
 use moss_session::{BounceRange, Format};
 
 use crate::musical_time::{Position, parse_position};
@@ -66,7 +66,7 @@ impl BounceDialog {
                 field.read(cx).text(),
                 proposed,
                 project.bars(),
-                project.bpm(),
+                project.tempo(),
             )
         };
         let (start, end) = self.proposed;
@@ -103,7 +103,7 @@ impl BounceDialog {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Some(path)) => {
                     let range = BounceRange::Ticks(start, end);
-                    this.bounce(&with_extension(path), range, format, cx);
+                    this.bounce(&with_extension(&path, "wav", &[]), range, format, cx);
                 }
                 Ok(None) => {}
                 Err(problem) => {
@@ -121,7 +121,7 @@ impl BounceDialog {
         });
         match result {
             // The control bar shows how far it is.
-            Ok(()) => cx.emit(DismissEvent),
+            Ok(_) => cx.emit(DismissEvent),
             Err(error) => {
                 self.problem = Some(error.to_string().into());
                 cx.notify();
@@ -130,16 +130,17 @@ impl BounceDialog {
     }
 }
 
-fn with_extension(path: PathBuf) -> PathBuf {
-    let is_wav = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-    if is_wav {
-        return path;
+pub(crate) fn with_extension(path: &Path, extension: &str, aliases: &[&str]) -> PathBuf {
+    if path.extension().is_some_and(|e| {
+        e.eq_ignore_ascii_case(extension)
+            || aliases.iter().any(|alias| e.eq_ignore_ascii_case(alias))
+    }) {
+        return path.to_owned();
     }
-    // "Song 1.2" is a name, not a file of type "2".
-    let mut name = path.into_os_string();
-    name.push(".wav");
+    // Keep the whole name, including a version such as "Song 1.2".
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(extension);
     name.into()
 }
 
@@ -239,7 +240,7 @@ fn text_of(tick: Ticks, bars: &Bars) -> String {
 
 /// What a field says. A recording ends between two shown ticks. If nobody has typed
 /// anything else, its end is meant, or what rings on behind it would be cut.
-fn read(text: &str, proposed: Ticks, bars: &Bars, bpm: Bpm) -> Option<Ticks> {
+fn read(text: &str, proposed: Ticks, bars: &Bars, bpm: &TempoMap) -> Option<Ticks> {
     if text == text_of(proposed, bars) {
         return Some(proposed);
     }
@@ -252,7 +253,7 @@ mod tests {
 
     #[test]
     fn the_end_of_a_recording_is_not_rounded_down() {
-        let (bars, bpm) = (Bars::default(), Bpm::default());
+        let (bars, bpm) = (Bars::default(), &TempoMap::default());
         let end = 2 * TICKS_PER_WHOLE + 7_331;
         let text = text_of(end, &bars);
         assert_ne!(parse_position(&text, &bars, DIVISION, bpm), Some(end));
@@ -263,7 +264,7 @@ mod tests {
 
     #[test]
     fn names_with_a_dot_still_become_wav_files() {
-        let name = |path: &str| with_extension(path.into());
+        let name = |path: &str| with_extension(Path::new(path), "wav", &[]);
         assert_eq!(name("/a/Song.WAV"), PathBuf::from("/a/Song.WAV"));
         assert_eq!(name("/a/Song 1.2"), PathBuf::from("/a/Song 1.2.wav"));
         assert_eq!(name("/a/青苔"), PathBuf::from("/a/青苔.wav"));

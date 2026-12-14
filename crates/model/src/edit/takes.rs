@@ -7,7 +7,7 @@ use crate::takes::{cover, folder_of};
 use crate::value::{Birth, RecordingBirth};
 use crate::{
     Bpm, ChangeId, ChangeKind, Choice, Clip, ClipId, CompId, CompPart, EditError, Editor, Field,
-    FileHash, Loop, MAX_TIME, ObjectId, Placement, Recording, SAMPLE_RATE, Section, SourceId,
+    FileHash, Loop, MAX_TIME, ObjectId, Placement, Recording, Section, SourceId,
     TICKS_PER_SHOWN_TICK, TakeFolder, TakeFolderId, TakeId, Ticks, TrackId, TrackKind, Value,
 };
 
@@ -15,7 +15,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewTakes {
     pub file: FileHash,
-    /// Its length, counted at [`SAMPLE_RATE`].
+    /// Its length, counted at [`crate::SAMPLE_RATE`].
     pub frames: u64,
     /// The tempo at which it was recorded.
     pub bpm: Bpm,
@@ -59,6 +59,17 @@ impl Editor {
         new: &NewTakes,
         name: &str,
     ) -> Result<Vec<ClipId>, EditError> {
+        self.record_takes_with_tempo(track, new, name, &new.bpm.into())
+    }
+
+    /// The clock that ran during the recording, even if somebody has since edited it.
+    pub fn record_takes_with_tempo(
+        &mut self,
+        track: TrackId,
+        new: &NewTakes,
+        name: &str,
+        tempo: &crate::TempoMap,
+    ) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, "Record", |editor| {
             check_kind(editor.find_track(track)?, TrackKind::Audio)?;
             let (Some(start), Some(end)) = (
@@ -94,11 +105,11 @@ impl Editor {
                 // Nothing was played twice.
                 let takes = takes.iter();
                 return takes
-                    .map(|t| editor.add_take(track, new, t, name))
+                    .map(|t| editor.add_take(track, new, t, name, tempo))
                     .collect();
             }
             let (first, others) = new.takes.split_first().expect("there are several");
-            let clip = editor.add_take(track, new, first, name)?;
+            let clip = editor.add_take(track, new, first, name, tempo)?;
             editor.settle();
             let place = Place {
                 clip: editor.find_clip(clip)?,
@@ -121,26 +132,42 @@ impl Editor {
         new: &NewTakes,
         take: &NewTake,
         name: &str,
+        tempo: &crate::TempoMap,
     ) -> Result<ClipId, EditError> {
-        let at = match self.project.bpm() == new.bpm {
+        let at = match self.project.tempo() == tempo {
             true => self.project.bars().at(take.start).start,
             // Somebody has changed the tempo. It still begins where it was sung.
             false => take.start,
         };
-        let per_tick = new.bpm.samples_per_tick(SAMPLE_RATE);
-        let beat_zero = take.frame - (take.start - at) as f64 * per_tick;
+        // Keep the clock for the whole file (the edges can be pulled out),
+        // but do not copy the rest of the song into every take.
+        let end_frame = tempo.frames_at(take.start as f64) + new.frames as f64 - take.frame;
+        let end = tempo.tick_at(end_frame).ceil() as Ticks;
+        let tempo = tempo.from(at, end.min(MAX_TIME));
+        let beat_zero = take.frame - tempo.frames_at((take.start - at) as f64);
         let source = self.put_recording(RecordingBirth {
             file: new.file,
             frames: new.frames,
             beat_zero: beat_zero.round() as i64,
-            bpm: new.bpm.get(),
+            bpm: tempo.first().get(),
             author: self.me,
         });
         // Set both edges before showing the file. Near the end of the project
         // the whole file would slide left to fit, losing the start of the pass.
         let first = take.start - at;
         let length = (take.end.min(MAX_TIME) - take.start) as f64;
-        let last = first + (length * new.bpm.get() / self.project.bpm().get()).round() as Ticks;
+        self.put_tempo(source, &tempo);
+        let last = match (tempo.constant(), self.project.tempo().constant()) {
+            (Some(old), Some(now)) => first + (length * old.get() / now.get()).round() as Ticks,
+            _ => {
+                let song = self.project.tempo();
+                let frames = song.frames_at(take.end.min(MAX_TIME) as f64)
+                    - song.frames_at(take.start as f64);
+                tempo
+                    .tick_at(tempo.frames_at(first as f64) + frames)
+                    .round() as Ticks
+            }
+        };
         let placement = Placement {
             track,
             sound_from: track,
@@ -240,26 +267,34 @@ impl Editor {
 
         // What is not stretched keeps to the seconds of the region, whatever the
         // tempo was.
-        let bpm = match clip.follow_tempo {
-            // The session has already converted the length to today's beats.
-            true => self.project.bpm(),
-            false => folder.bpm,
-        };
-        let per_tick = bpm.samples_per_tick(SAMPLE_RATE);
+        let zero = clip.start - clip.source_start;
         let mut recorded = Vec::new();
         for take in &new.takes {
-            let start = clip.source_start as f64 + (take.start - clip.start) as f64 / clip.ratio;
-            let length = (take.end.min(MAX_TIME) - take.start) as f64 / clip.ratio;
+            let start = clip.source_at(clip.start, take.start as f64);
+            let length = match clip.time.ratio() {
+                Some(ratio) => (take.end.min(MAX_TIME) - take.start) as f64 / ratio,
+                None => clip.source_at(clip.start, take.end.min(MAX_TIME) as f64) - start,
+            };
+            let tempo = if clip.follow_tempo {
+                let song = self.project.tempo();
+                let end = song
+                    .tick_at(song.frames_at(take.start as f64) + new.frames as f64 - take.frame)
+                    .ceil() as Ticks;
+                song.recording(zero, take.start, end.min(MAX_TIME))
+            } else {
+                folder.tempo.clone()
+            };
             let birth = RecordingBirth {
                 file: new.file,
                 frames: new.frames,
-                beat_zero: (take.frame - start * per_tick).round() as i64,
-                bpm: bpm.get(),
+                beat_zero: (take.frame - tempo.frames_at(start)).round() as i64,
+                bpm: tempo.first().get(),
                 author: self.me,
             };
             let (start, end) = (start.round() as Ticks, (start + length).round() as Ticks);
             if start < clip.to_source(place.until) && clip.to_source(place.from) < end {
                 let source = self.put_recording(birth);
+                self.put_tempo(source, &tempo);
                 let id = self.put_take(folder.id, source, (start, end));
                 recorded.push(Stroke {
                     start,
@@ -324,13 +359,16 @@ impl Editor {
             return Ok(());
         }
         let recording = self.project.recording(clip.source);
-        let bpm = recording
+        let tempo = recording
             .ok_or(EditError::WrongKind("only audio has takes"))?
-            .bpm;
+            .tempo
+            .clone();
+        let bpm = tempo.first();
         let before = self.document.entry(clip.id.0, Field::TAKE);
         let since = before.map_or(ChangeId::NOBODY, |entry| entry.stamp);
         let folder = TakeFolderId(ObjectId::folder_of(clip.id.0, since));
         self.put(folder, Field::BIRTH, Birth::TakeFolder { bpm: bpm.get() });
+        self.put_tempo(folder, &tempo);
         let edges = (clip.source_start, clip.source_end);
         let take = TakeId(ObjectId::original_take(folder.0));
         self.put_take_as(take, folder, clip.source, edges);
@@ -721,7 +759,7 @@ impl Editor {
             let mut clips = editor.find_clips(&clips)?;
             let mut recordings = Vec::new();
             for clip in &clips {
-                let recording = editor.project.recording(clip.source).copied();
+                let recording = editor.project.recording(clip.source).cloned();
                 recordings.push(recording.ok_or(EditError::WrongKind("only audio has takes"))?);
             }
             let Some(base) = clips.iter().min_by_key(|clip| clip.height()).cloned() else {
@@ -750,12 +788,13 @@ impl Editor {
                      and no loop",
                 ));
             }
-            let base_bpm = editor.find_recording(base.source)?.bpm;
+            let base_tempo = editor.find_recording(base.source)?.tempo;
             let folder = TakeFolderId(editor.new_id());
             let birth = Birth::TakeFolder {
-                bpm: base_bpm.get(),
+                bpm: base_tempo.first().get(),
             };
             editor.put(folder, Field::BIRTH, birth);
+            editor.put_tempo(folder, &base_tempo);
 
             // The passes of an old recording were made in the order in which they
             // were played.
@@ -767,16 +806,23 @@ impl Editor {
             let mut strokes = BTreeMap::new();
             for i in order {
                 let (clip, recording) = (&clips[i], &recordings[i]);
-                let start =
-                    base.source_start as f64 + (clip.start - base.start) as f64 / base.ratio;
-                let bpm = match base.follow_tempo {
-                    true => recording.bpm,
-                    false => base_bpm,
+                let start = base.source_at(base.start, clip.start as f64);
+                let tempo = if base.follow_tempo {
+                    recording.tempo.recording(
+                        clip.source_start - start.round() as Ticks,
+                        clip.source_start,
+                        MAX_TIME,
+                    )
+                } else {
+                    base_tempo.clone()
                 };
-                let beat_zero = recording.frame_of(clip.source_start)
-                    - start * bpm.samples_per_tick(SAMPLE_RATE);
-                let source = editor.with_beat_zero(clip.source, bpm, beat_zero.round() as i64)?;
-                let length = clip.length as f64 / base.ratio;
+                let beat_zero = recording.frame_of(clip.source_start) - tempo.frames_at(start);
+                let source =
+                    editor.with_beat_zero(clip.source, &tempo, beat_zero.round() as i64)?;
+                let length = match base.time.ratio() {
+                    Some(ratio) => clip.length as f64 / ratio,
+                    None => base.source_at(base.start, clip.end() as f64) - start,
+                };
                 let edges = (start.round() as Ticks, (start + length).round() as Ticks);
                 let take = editor.put_take(folder, source, edges);
                 editor.put(take, Field::NAME, clip.name.as_str());
@@ -829,20 +875,21 @@ impl Editor {
     fn with_beat_zero(
         &mut self,
         source: SourceId,
-        bpm: Bpm,
+        tempo: &crate::TempoMap,
         beat_zero: i64,
     ) -> Result<SourceId, EditError> {
         let recording = self.find_recording(source)?;
-        if (recording.bpm, recording.beat_zero) == (bpm, beat_zero) {
+        if &recording.tempo == tempo && recording.beat_zero == beat_zero {
             return Ok(source);
         }
         let copy = self.put_recording(RecordingBirth {
             file: recording.file,
             frames: recording.frames,
             beat_zero,
-            bpm: bpm.get(),
+            bpm: tempo.first().get(),
             author: recording.author,
         });
+        self.put_tempo(copy, tempo);
         for point in self.project.flex(source).points() {
             self.put_marker(copy, point);
         }
@@ -851,7 +898,7 @@ impl Editor {
 
     fn find_recording(&self, source: SourceId) -> Result<Recording, EditError> {
         let recording = self.project.recording(source);
-        recording.copied().ok_or(EditError::NoSuchSource(source))
+        recording.cloned().ok_or(EditError::NoSuchSource(source))
     }
 
     /// Puts a region with takes on a track, as it was when somebody copied it. It may
@@ -919,9 +966,112 @@ impl Editor {
 
     pub(super) fn has_several_tempos(&self, clip: &Clip) -> bool {
         self.project.takes_of(clip).is_some_and(|folder| {
-            let mut takes = folder.takes.iter();
-            let bpm = |source| self.project.recording(source).map(|it| it.bpm);
-            takes.any(|take| bpm(take.source) != Some(folder.bpm))
+            folder.takes.iter().any(|take| {
+                self.project.recording(take.source).is_none_or(|recording| {
+                    !recording
+                        .tempo
+                        .same_between(&folder.tempo, take.start, take.end)
+                })
+            })
         })
+    }
+}
+
+#[cfg(test)]
+mod tempo_tests {
+    use super::*;
+    use crate::{Automated, Clock, NewRecording, Person, PersonId, TICKS_PER_QUARTER as Q};
+
+    fn song() -> (Editor, TrackId) {
+        let person = Person {
+            id: PersonId::from_raw(1),
+            name: "Anna".into(),
+            colour: None,
+        };
+        let mut e = Editor::with_session(person, 1, Clock::fixed(1));
+        let track = e.add_track(TrackKind::Audio, "", None).unwrap();
+        (e, track)
+    }
+
+    fn record(e: &mut Editor, track: TrackId, file: u8, start: Ticks, end: Ticks) -> ClipId {
+        let tempo = e.project().tempo().clone();
+        let new = NewTakes {
+            file: FileHash([file; 32]),
+            frames: tempo.frames_between(start, end).round() as u64,
+            bpm: tempo.bpm_at(start as f64),
+            takes: vec![NewTake {
+                start,
+                end,
+                frame: 0.,
+            }],
+        };
+        e.record_takes_with_tempo(track, &new, "Voice", &tempo)
+            .unwrap()[0]
+    }
+
+    #[test]
+    fn following_pickup_reaches_the_downbeat_on_time() {
+        let (mut e, track) = song();
+        e.set_bpm(Bpm::new(60.).unwrap()).unwrap();
+        e.add_points(Automated::Tempo, &[(16 * Q, 120.)]).unwrap();
+        let new = NewRecording {
+            file: FileHash([1; 32]),
+            frames: 120_000,
+            beat_zero: 24_000,
+            bpm: Some(Bpm::default()),
+            follow_tempo: true,
+        };
+        e.add_recording(track, new, 16 * Q, 15 * Q, "").unwrap();
+        let span = &e.project().audio_spans(track)[0];
+        assert_eq!((span.start, span.first_frame), (15 * Q, 0));
+        let map = &span.flex.as_ref().unwrap().1;
+        assert_eq!(map.output_frame(24_000.), 48_000.);
+        assert_eq!(map.output_frame(120_000.), 144_000.);
+    }
+
+    #[test]
+    fn trimming_a_take_keeps_the_pickup_clock() {
+        let (mut e, track) = song();
+        e.set_bpm(Bpm::new(60.).unwrap()).unwrap();
+        e.add_points(Automated::Tempo, &[(14 * Q, 90.), (16 * Q, 120.)])
+            .unwrap();
+        let clip = record(&mut e, track, 1, 16 * Q, 20 * Q);
+        e.set_follow_tempo(&[clip], true).unwrap();
+        assert_eq!(record(&mut e, track, 2, 12 * Q, 20 * Q), clip);
+        let span = &e.project().audio_spans(track)[0];
+        assert!(span.flex.is_none());
+        e.trim_left(&[(clip, 16 * Q)]).unwrap();
+        let span = &e.project().audio_spans(track)[0];
+        assert_eq!((span.file, span.first_frame), (FileHash([2; 32]), 160_000));
+        let r = e.project().recording(span.source).unwrap();
+        assert_eq!(r.tick_of(0.), (-4 * Q) as f64);
+        assert_eq!(r.frame_of(-2 * Q), 96_000.);
+    }
+
+    #[test]
+    fn later_tempo_changes_do_not_lock_follow_tempo() {
+        let (mut e, track) = song();
+        e.add_points(Automated::Tempo, &[(196 * Q, 140.)]).unwrap();
+        let clip = record(&mut e, track, 1, 0, 16 * Q);
+        e.set_follow_tempo(&[clip], true).unwrap();
+        record(&mut e, track, 2, 0, 16 * Q);
+        e.set_follow_tempo(&[clip], false).unwrap();
+        let span = &e.project().audio_spans(track)[0];
+        assert_eq!(
+            e.project().recording(span.source).unwrap().tempo.constant(),
+            Some(Bpm::default())
+        );
+    }
+
+    #[test]
+    fn a_longer_file_can_change_tempo_after_the_take() {
+        let (mut e, track) = song();
+        let ids = e.add_points(Automated::Tempo, &[(20 * Q, 140.)]).unwrap();
+        let clip = record(&mut e, track, 1, 0, 24 * Q);
+        e.trim_right(&[(clip, 16 * Q)]).unwrap();
+        e.delete_points(Automated::Tempo, &ids).unwrap();
+        e.set_follow_tempo(&[clip], true).unwrap();
+        record(&mut e, track, 2, 0, 16 * Q);
+        e.set_follow_tempo(&[clip], false).unwrap();
     }
 }

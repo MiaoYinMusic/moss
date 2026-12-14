@@ -48,6 +48,8 @@ struct Draft {
     before: Vec<Option<Entry>>,
     /// Objects that the project does not show yet as they are.
     stale: Vec<ObjectId>,
+    /// Most edits, even large rearrangements, write each field just once.
+    needs_compaction: bool,
     dirty: Dirty,
 }
 
@@ -569,6 +571,7 @@ impl Editor {
                 change: Change::new(id, author, kind, label),
                 before: Vec::new(),
                 stale: Vec::new(),
+                needs_compaction: false,
                 dirty: Dirty::default(),
             });
         }
@@ -611,6 +614,12 @@ impl Editor {
     ) {
         let draft = self.draft.as_mut().expect("only edits write");
         let before = self.document.entry(object, field).cloned();
+        // put skips equal values. Undo can also restore an origin, and
+        // a second write to a field may cancel the first one.
+        draft.needs_compaction |= origin.is_some()
+            || before
+                .as_ref()
+                .is_some_and(|entry| entry.stamp == draft.change.id);
         let entry = Entry {
             value: value.clone(),
             stamp: draft.change.id,
@@ -667,14 +676,11 @@ impl Editor {
         self.project = Project::of(&self.document);
     }
 
-    fn finish(&mut self) -> Result<(), EditError> {
-        let Some(mut draft) = self.draft.take() else {
-            return Ok(());
-        };
+    fn compact(&mut self, draft: &mut Draft) {
         // One write per value, with what was there before all of them.
         let mut places: HashMap<(ObjectId, Field), usize> = HashMap::new();
         let mut writes: Vec<(Write, Option<Entry>)> = Vec::new();
-        for (write, before) in draft.change.writes.drain(..).zip(draft.before) {
+        for (write, before) in draft.change.writes.drain(..).zip(draft.before.drain(..)) {
             match places.get(&(write.object, write.field)) {
                 Some(&place) => writes[place].0 = write,
                 None => {
@@ -705,12 +711,25 @@ impl Editor {
                 .dirty
                 .add(self.project.refresh(&self.document, restored));
         }
-        if writes.is_empty() && draft.change.kind != ChangeKind::Save {
+        (draft.change.writes, draft.before) = writes.into_iter().unzip();
+    }
+
+    fn finish(&mut self) -> Result<(), EditError> {
+        let Some(mut draft) = self.draft.take() else {
+            return Ok(());
+        };
+        if draft.needs_compaction {
+            self.compact(&mut draft);
+        }
+        let Draft {
+            mut change,
+            before,
+            dirty,
+            ..
+        } = draft;
+        if change.is_empty() && change.kind != ChangeKind::Save {
             return Ok(());
         }
-        let (writes, before): (Vec<_>, Vec<_>) = writes.into_iter().unzip();
-        let mut change = draft.change;
-        change.writes = writes;
         change.seen = self.seen;
 
         if let Some(folder) = &mut self.folder
@@ -722,7 +741,7 @@ impl Editor {
             self.project = Project::of(&self.document);
             return Err(EditError::Disk(error));
         }
-        self.dirty.add(draft.dirty);
+        self.dirty.add(dirty);
         self.outgoing.push(change.clone());
         self.history.push(Step::new(change, before), self.me);
         Ok(())

@@ -3,6 +3,7 @@
 
 mod audio;
 mod automation;
+mod globals;
 mod takes;
 
 use std::rc::Rc;
@@ -24,6 +25,7 @@ use crate::bridge::library::Library;
 use crate::bridge::support;
 use crate::commands::{TogglePianoRoll, bind_keys, listen};
 use crate::entry::Subject;
+use crate::globals::GlobalTrack;
 use crate::grid::Snap;
 use crate::layout::{SIDE_WIDTH, Side};
 use crate::menus::Popup;
@@ -172,6 +174,10 @@ impl<'a> Rig<'a> {
 
     fn double_click(&mut self, position: Point<Pixels>) {
         self.click(position);
+        self.second_click(position);
+    }
+
+    fn second_click(&mut self, position: Point<Pixels>) {
         self.cx.simulate_event(MouseDownEvent {
             position,
             button: MouseButton::Left,
@@ -197,11 +203,7 @@ impl<'a> Rig<'a> {
     }
 
     fn in_signature_track(&mut self, tick: Ticks) -> Point<Pixels> {
-        let x = self.at(tick, 0).x;
-        point(
-            x,
-            self.timeline(|timeline| timeline.areas.globals.center().y),
-        )
+        self.global(GlobalTrack::Signature, tick)
     }
 
     fn in_seek_strip(&mut self, tick: Ticks) -> Point<Pixels> {
@@ -547,7 +549,7 @@ fn view_keys_toggle_and_do_not_fire_while_typing(cx: &mut TestAppContext) {
             [
                 rig.document.read(cx).session().transport().metronome,
                 shell.layout.inspector,
-                timeline.shows_globals,
+                timeline.globals.is_shown,
                 timeline.catch,
                 timeline.grid.is_on,
             ]
@@ -1627,6 +1629,21 @@ fn the_key_r_records_on_the_selected_audio_track(cx: &mut TestAppContext) {
     }
     select(&mut r, first);
     assert!(r.state(second).armed);
+
+    // Also if the user then arms an instrument, to play and sing together.
+    r.document
+        .update(r.cx, |w, _| w.session_mut().disarm_tracks());
+    select(&mut r, second);
+    r.press("r", false);
+    r.press("cmd-.", false);
+    let keys = r.document.update(r.cx, |w, _| {
+        let add = |e: &mut moss_model::Editor| e.add_track(TrackKind::Instrument, "Keys", None);
+        w.session_mut().edit(add).unwrap()
+    });
+    r.document
+        .update(r.cx, |w, cx| w.toggle_arm(keys, false, cx));
+    select(&mut r, keys);
+    assert!(r.state(second).armed && r.state(keys).armed);
 }
 
 #[gpui::test]
@@ -1778,6 +1795,33 @@ fn piano_roll_edits_notes_without_deleting_the_region(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("region-editor").is_none());
     r.press("backspace", false);
     assert!(r.project(|p| p.clip(MIDI).is_none()));
+}
+
+#[gpui::test]
+fn the_pedal_is_played_in_the_strip_of_the_piano_roll(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.click_widget("roll-strip");
+    r.frames();
+    r.click_widget("roll-show-sustain");
+    r.frames();
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let old = r.project(|p| p.controls(source).len());
+    let at = r.center("roll-strip") + point(px(300.0), px(10.0));
+    r.click(at);
+    assert_eq!(r.project(|p| p.controls(source).len()), old + 2);
+    // The region is selected, too, but the keys are for the strip.
+    r.press("backspace", false);
+    assert!(r.project(|p| p.clip(MIDI).is_some()));
+    assert_eq!(r.project(|p| p.controls(source).len()), old);
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.controls(source).len()), old + 2);
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.controls(source).len()), old);
+    r.press("cmd-shift-z", false);
+    assert_eq!(r.project(|p| p.controls(source).len()), old + 2);
 }
 
 #[gpui::test]
@@ -2727,4 +2771,109 @@ fn the_last_pair_of_a_64_channel_interface_is_reachable(cx: &mut TestAppContext)
         .document
         .read_with(r.cx, |w, _| w.session().track_input(track));
     assert_eq!(chosen.to_string(), "Input 63–64");
+}
+
+#[gpui::test]
+fn replace_selects_the_new_track_before_refresh(cx: &mut TestAppContext) {
+    use moss_session::{BounceSource, Destination, InPlaceOptions};
+    let parts = support::Rig::without_project("replace");
+    let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+    let keys = session
+        .edit(|e| {
+            e.add_track(TrackKind::Audio, "Drums", None)?;
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            let clip = e.add_midi_clip(track, 0, TICKS_PER_QUARTER, "Phrase")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(
+                source,
+                &[moss_model::NewNote {
+                    start: 0,
+                    length: 1000,
+                    key: 60,
+                    velocity: 90,
+                }],
+            )?;
+            Ok(track)
+        })
+        .unwrap();
+    session
+        .insert_plugin(keys, support::instrument(), None)
+        .unwrap();
+    let mut rig = Rig::with(session, parts, cx);
+    rig.document.update(rig.cx, |w, cx| {
+        w.select_track(keys, cx);
+        let options = InPlaceOptions {
+            destination: Destination::Replace,
+            ..Default::default()
+        };
+        w.session_mut()
+            .bounce_in_place(BounceSource::Tracks(vec![keys]), options)
+            .unwrap();
+    });
+    let start = std::time::Instant::now();
+    while rig.cx.read(|cx| {
+        rig.document
+            .read(cx)
+            .session()
+            .bounce_jobs()
+            .next()
+            .is_some()
+    }) {
+        assert!(start.elapsed() < support::LIMIT);
+        rig.tick();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let (new, region) = rig.project(|p| {
+        assert!(p.track(keys).is_none());
+        let c = p.clips().next().unwrap();
+        (c.track, c.id)
+    });
+    assert_eq!(rig.selected_track(), new);
+    assert_eq!(rig.selected(), [region]);
+    assert_eq!(
+        rig.cx
+            .read(|cx| rig.document.read(cx).session().selected_track()),
+        Some(new)
+    );
+}
+
+#[gpui::test]
+fn cancel_belongs_to_the_displayed_job(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let folder = rig.parts.folder().to_owned();
+    let ids = rig.document.update(rig.cx, |w, _| {
+        ["A", "B", "C"].map(|name| {
+            w.session_mut()
+                .bounce(
+                    &folder.join(name),
+                    moss_session::BounceRange::Ticks(0, 1000),
+                    moss_media::Format::Float32,
+                )
+                .unwrap()
+        })
+    });
+    rig.tick();
+    let pos = rig.center("cancel-bounce");
+    rig.cx
+        .simulate_mouse_down(pos, MouseButton::Left, Modifiers::default());
+    rig.document
+        .update(rig.cx, |w, _| assert!(w.session_mut().cancel(ids[0])));
+    rig.tick();
+    rig.cx
+        .simulate_mouse_up(pos, MouseButton::Left, Modifiers::default());
+    let front = |rig: &Rig| {
+        rig.cx.read(|cx| {
+            rig.document
+                .read(cx)
+                .session()
+                .bounce_jobs()
+                .next()
+                .map(|j| j.0)
+        })
+    };
+    assert_eq!(front(&rig), Some(ids[1]));
+    rig.click(pos);
+    rig.tick();
+    rig.second_click(pos);
+    assert_eq!(front(&rig), Some(ids[2]));
 }

@@ -95,7 +95,7 @@ impl<'a> Rig<'a> {
             .map(|clip| AudioRegion {
                 period: clip.length,
                 clip: clip.clone(),
-                recording: *project.recording(clip.source).unwrap(),
+                recording: project.recording(clip.source).unwrap().clone(),
                 flex: project.flex(clip.source),
                 edges: project.flex_edges(clip).unwrap(),
                 analysis: Some(analysis.clone()),
@@ -112,7 +112,7 @@ impl<'a> Rig<'a> {
             mode: project.track(track).unwrap().flex,
             regions,
             bars: project.bars().clone(),
-            bpm: project.bpm(),
+            tempo: project.tempo().clone(),
         };
         let selected = selected.to_vec();
         self.editor

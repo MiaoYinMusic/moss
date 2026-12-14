@@ -42,6 +42,24 @@ fn write_all(out: &mut String, w: &Workspace) -> std::fmt::Result {
         project.bpm().get(),
         signatures.join(" ")
     )?;
+    for point in project.tempo_points() {
+        if point.id.is_none() && point.bend.is_none() {
+            continue; // The line above says it.
+        }
+        let ramp = point.bend.map(|bend| format!(" ramp {bend:.2}"));
+        let ramp = ramp.unwrap_or_default();
+        writeln!(out, "tempo point {} {}{ramp}", point.tick, point.bpm.get())?;
+    }
+    for marker in project.markers() {
+        writeln!(out, "marker {} {:?}", marker.tick, marker.name)?;
+    }
+    for section in project.song_sections() {
+        writeln!(
+            out,
+            "section {}+{} {:?}",
+            section.start, section.length, section.name
+        )?;
+    }
     for (row, track) in project.strips_in_order().into_iter().enumerate() {
         write_track(out, session, project, row + 1, track)?;
     }
@@ -237,14 +255,21 @@ fn write_people(out: &mut String, session: &Session) -> std::fmt::Result {
         (follow.leader).and_then(|id| Some(session.project().person(id)?.name.as_str()))
     )?;
     for person in session.people() {
+        let recording = [person.recording, person.also_recording].into_iter();
+        let recording = recording.filter_map(|track| session.project().track(track?));
+        let recording: Vec<_> = recording.map(|track| track.name.as_str()).collect();
         writeln!(
             out,
-            "person {:?}{}{}{}{}",
+            "person {:?}{}{}{}{}{}",
             person.name,
             if person.is_me { " me" } else { "" },
             if person.is_online { " online" } else { "" },
             if person.is_playing { " playing" } else { "" },
             if person.is_following { " together" } else { "" },
+            match recording.is_empty() {
+                true => String::new(),
+                false => format!(" recording {recording:?}"),
+            },
         )?;
     }
     Ok(())
