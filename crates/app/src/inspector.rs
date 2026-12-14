@@ -7,7 +7,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 
-use crate::channel_strip::{StripData, StripEvent, StripKind, WIDTH};
+use crate::channel_strip::{Positions, StripData, StripEvent, StripKind, WIDTH};
 use crate::icons::{Icon, icon};
 use crate::mixer::{Levels, Mixer};
 use crate::plugin_menu::PluginCatalog;
@@ -201,7 +201,7 @@ impl Inspector {
     ) {
         let track = selected
             .as_ref()
-            .and_then(|s| Some((s.track?, s.name.clone(), s.kind)));
+            .map(|s| (s.track, s.name.clone(), s.kind));
         if self.track.as_ref().map(|t| t.0) != track.as_ref().map(|t| t.0)
             || self
                 .regions
@@ -222,18 +222,15 @@ impl Inspector {
         self.track = track;
         self.regions = regions;
         self.follow_tempo = follow_tempo;
-        let strips = selected
-            .into_iter()
-            .filter(|s| s.track.is_some())
-            .chain([output])
-            .collect();
+        let selected = selected.filter(|s| s.track != output.track);
+        let strips = selected.into_iter().chain([output]).collect();
         self.mixer.update(cx, |m, cx| m.set_data(strips, cx));
         cx.notify();
     }
 
-    /// Mirror a fader or pan gesture from the other panel without an edit.
-    pub fn preview(&self, track: u128, db: f32, pan: f32, cx: &mut App) {
-        self.mixer.update(cx, |m, cx| m.preview(track, db, pan, cx));
+    /// Something moves by itself, or in the other panel. Emits no event.
+    pub fn follow(&self, track: u128, positions: &Positions, cx: &mut App) {
+        self.mixer.update(cx, |m, cx| m.follow(track, positions, cx));
     }
 
     pub fn set_catalog(&self, catalog: Rc<PluginCatalog>, cx: &mut App) {
@@ -876,7 +873,7 @@ mod tests {
         click(cx, "peak");
         assert_eq!(
             events.try_recv().unwrap(),
-            StripEvent::ResetPeak { track: None }
+            StripEvent::ResetPeak { track: 7 }
         );
     }
 }

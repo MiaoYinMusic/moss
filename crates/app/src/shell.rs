@@ -494,14 +494,14 @@ impl Shell {
     pub fn strip_event(&mut self, event: &StripEvent, cx: &mut Context<Self>) {
         let event = match event {
             // It is about the selected track.
-            StripEvent::OpenMenu { track, .. } => &StripEvent::Select(Some(*track)),
+            StripEvent::OpenMenu { track, .. } => &StripEvent::Select(*track),
             event => event,
         };
         let mixing = &mut self.mixing;
         match *event {
             // As in Logic, this is also the selected track of the tracks area.
             StripEvent::Select(track) => {
-                let track = track.map(TrackId::from_raw);
+                let track = Some(TrackId::from_raw(track));
                 self.document.update(cx, |w, cx| {
                     let typing = self.typing.as_ref();
                     (self.notes).select_track(w.session_mut(), track, &self.roll, typing, cx);
@@ -520,6 +520,9 @@ impl Shell {
                 finished: false, ..
             }
             | StripEvent::SetPan {
+                finished: false, ..
+            }
+            | StripEvent::SetSendLevel {
                 finished: false, ..
             }
             | StripEvent::ResetPeak { .. } => self.document.update(cx, |w, cx| {

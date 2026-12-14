@@ -79,16 +79,14 @@ impl Timeline {
     pub fn set_levels(&mut self, levels: &[Levels], cx: &mut Context<Self>) {
         let mut changed = false;
         for (track, values, _) in levels {
-            if let Some(track) = track {
-                let id = TrackId::from_raw(*track);
-                let old = self.levels.get(&id).copied().unwrap_or_default();
-                // Falls slowly: a device may deliver less often than this is drawn.
-                let value = [0, 1].map(|side| {
-                    let level = values[side].clamp(0., 1.).max(old[side] * 0.83);
-                    if level < 0.001 { 0. } else { level }
-                });
-                changed |= self.levels.insert(id, value) != Some(value);
-            }
+            let id = TrackId::from_raw(*track);
+            let old = self.levels.get(&id).copied().unwrap_or_default();
+            // Falls slowly: a device may deliver less often than this is drawn.
+            let value = [0, 1].map(|side| {
+                let level = values[side].clamp(0., 1.).max(old[side] * 0.83);
+                if level < 0.001 { 0. } else { level }
+            });
+            changed |= self.levels.insert(id, value) != Some(value);
         }
         if changed {
             cx.notify();
@@ -366,6 +364,7 @@ pub fn paint_header(
     let icon = match track.kind {
         TrackKind::Instrument => Icon::Keys,
         TrackKind::Audio => Icon::Wave,
+        TrackKind::Bus | TrackKind::Output => Icon::Mixer,
     };
     let quiet = track.muted || state.silenced;
     let back = if quiet { theme::control_hover() } else { color };

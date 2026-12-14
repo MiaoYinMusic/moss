@@ -4,17 +4,17 @@ use std::{collections::HashMap, rc::Rc};
 
 use gpui::{App, Context, Entity, EventEmitter, Window, div, prelude::*};
 
-use crate::channel_strip::{ChannelStrip, StripData, StripEvent, min_height};
+use crate::channel_strip::{ChannelStrip, Positions, StripData, StripEvent, min_height};
 use crate::plugin_menu::PluginCatalog;
 use crate::theme;
 
-/// Track ID (None for the output), linear amplitudes and the peak in dBFS.
-pub type Levels = (Option<u128>, [f32; 2], f32);
+/// The id of the track, linear amplitudes and the peak in dBFS.
+pub type Levels = (u128, [f32; 2], f32);
 
 #[derive(Default)]
 pub struct Mixer {
-    order: Vec<Option<u128>>,
-    strips: HashMap<Option<u128>, Entity<ChannelStrip>>,
+    order: Vec<u128>,
+    strips: HashMap<u128, Entity<ChannelStrip>>,
     catalog: Rc<PluginCatalog>,
     rows: usize,
 }
@@ -48,10 +48,10 @@ impl Mixer {
         cx.notify();
     }
 
-    /// Mirror a fader or pan gesture from the other panel without an edit.
-    pub fn preview(&self, track: u128, db: f32, pan: f32, cx: &mut App) {
-        if let Some(strip) = self.strips.get(&Some(track)) {
-            strip.update(cx, |s, cx| s.preview(db, pan, cx));
+    /// Something moves by itself, or in the other panel. Emits no event.
+    pub fn follow(&self, track: u128, positions: &Positions, cx: &mut App) {
+        if let Some(strip) = self.strips.get(&track) {
+            strip.update(cx, |strip, cx| strip.follow(positions, cx));
         }
     }
 
@@ -99,8 +99,12 @@ impl Render for Mixer {
 #[cfg(any(test, feature = "capture"))]
 pub(crate) mod examples {
     use super::*;
-    use crate::channel_strip::{PluginChoice, SlotData, SlotState, StripKind};
+    use crate::channel_strip::{
+        AutomationData, PluginChoice, SendData, SlotData, SlotState, StripKind,
+    };
     use crate::inspector::{Quantize, RegionData};
+    use moss_model::Tap;
+    use moss_session::AutomationMode;
 
     pub fn catalog() -> Rc<PluginCatalog> {
         Rc::new(PluginCatalog {
@@ -184,9 +188,43 @@ pub(crate) mod examples {
         let peak_db = [-4.2, 1.2, -8., -21., -3., f32::NEG_INFINITY, -9., -0.5][i];
         let level = 10f32.powf(peak_db / 20.);
         StripData {
-            track: (i != 7).then_some(i as u128),
+            track: i as u128,
             kind,
             slots,
+            sends: match i {
+                1 => vec![
+                    SendData {
+                        id: 101,
+                        to: "Room".into(),
+                        level_db: -12.,
+                        tap: Tap::PostPan,
+                        bypassed: false,
+                    },
+                    SendData {
+                        id: 102,
+                        to: "Long Echo".into(),
+                        level_db: f32::NEG_INFINITY,
+                        tap: Tap::PreFader,
+                        bypassed: true,
+                    },
+                ],
+                _ => vec![],
+            },
+            output: match i {
+                7 => None,
+                4 => Some("Drums and Bass".into()),
+                _ => Some("Stereo Out".into()),
+            },
+            automation: AutomationData {
+                mode: [
+                    AutomationMode::Read,
+                    AutomationMode::Touch,
+                    AutomationMode::Latch,
+                    AutomationMode::Write,
+                ][i % 4],
+                has_curves: i < 4,
+                is_ignored: false,
+            },
             name: [
                 "Glass Piano",
                 "Vocal double with harmonies",
@@ -364,7 +402,7 @@ mod tests {
     fn sixty_channels_keep_their_identity_across_reordering(cx: &mut TestAppContext) {
         let mut data: Vec<_> = (0..60)
             .map(|i| StripData {
-                track: Some(i),
+                track: i,
                 ..strip(5)
             })
             .collect();
@@ -374,13 +412,13 @@ mod tests {
             mixer.set_data(data.clone(), cx);
             mixer
         });
-        let first = cx.read(|cx| mixer.read(cx).strips[&Some(0)].clone());
+        let first = cx.read(|cx| mixer.read(cx).strips[&0].clone());
         mixer.update(cx, |m, cx| {
             m.set_levels(&levels, cx);
             data.reverse();
             m.set_data(data, cx);
-            assert_eq!(m.order[59], Some(0));
-            assert_eq!(m.strips[&Some(0)], first);
+            assert_eq!(m.order[59], 0);
+            assert_eq!(m.strips[&0], first);
         });
     }
 }

@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::people::TOGETHER;
 use crate::busy;
-use crate::channel_strip::{StripEvent, db_text, decibels, fraction};
+use crate::channel_strip::{db_text, decibels, fraction};
 use crate::commands::{
     Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleEditor, ToggleInspector,
     ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, ToggleUndoHistory, hint,
@@ -396,13 +396,14 @@ impl Shell {
             window,
             cx,
             move |value, _, cx| {
-                let event = StripEvent::SetVolume {
-                    track: None,
-                    db: decibels(value).max(silent),
-                    finished: true,
-                };
+                let db = decibels(value).max(silent);
                 // The window may be closing.
-                let _ = shell.update(cx, |shell, cx| shell.strip_event(&event, cx));
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.document.update(cx, |w, cx| {
+                        w.session_mut().set_master_volume(db.into());
+                        cx.notify();
+                    })
+                });
             },
         );
         let text = match db <= silent {

@@ -371,6 +371,18 @@ impl Session {
         Some(curve.at(self.core.engine.playhead().max(0.0)))
     }
 
+    /// The tracks on which something is in a hand, or goes on as a hand has left it.
+    pub fn held_tracks(&self) -> BTreeSet<TrackId> {
+        let held = self.core.mix.held.keys();
+        held.filter_map(|of| self.project().track_of(*of)).collect()
+    }
+
+    /// Whether somebody here has it in their hand, after [`hold`](Self::hold).
+    pub fn is_held(&self, of: Automated) -> bool {
+        let ride = self.automation.rides.get(&of);
+        ride.is_some_and(|ride| ride.is_held)
+    }
+
     /// Whether its moves are being written.
     pub fn is_writing(&self, of: Automated) -> bool {
         let ride = self.automation.rides.get(&of);

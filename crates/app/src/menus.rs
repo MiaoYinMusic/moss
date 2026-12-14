@@ -621,7 +621,7 @@ impl Shell {
             match track.kind {
                 TrackKind::Audio => vec![command::<ImportAudio>(false)],
                 TrackKind::Instrument if is_mine && has_instrument => vec![for_others()],
-                TrackKind::Instrument => Vec::new(),
+                _ => Vec::new(),
             },
             vec![
                 command::<NewAudio>(false),

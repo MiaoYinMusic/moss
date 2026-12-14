@@ -1543,7 +1543,7 @@ fn each_audio_track_chooses_its_input_in_its_strip(cx: &mut TestAppContext) {
         s.mixing
             .levels()
             .iter()
-            .find(|it| it.0 == Some(2))
+            .find(|it| it.0 == 2)
             .unwrap()
             .1
     });
@@ -1586,7 +1586,7 @@ fn each_audio_track_chooses_its_input_in_its_strip(cx: &mut TestAppContext) {
         s.mixing
             .levels()
             .iter()
-            .find(|it| it.0 == Some(2))
+            .find(|it| it.0 == 2)
             .unwrap()
             .1
     });
@@ -2227,7 +2227,7 @@ fn track_meters_have_two_channels(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let track = rig.project(|project| project.tracks_in_order()[0].id);
     rig.timeline.clone().update(rig.cx, |timeline, cx| {
-        timeline.set_levels(&[(Some(track.raw()), [0.8, 0.0], 0.0)], cx);
+        timeline.set_levels(&[(track.raw(), [0.8, 0.0], 0.0)], cx);
         assert_eq!(timeline.levels[&track], [0.8, 0.0]);
     });
 }

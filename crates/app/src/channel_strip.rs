@@ -12,7 +12,8 @@ use gpui::{
     prelude::*, px, relative, rgb, size,
 };
 
-use moss_model::{InputChannels, MIN_VOLUME_DB, fader_decibels, fader_position};
+use moss_model::{InputChannels, MIN_VOLUME_DB, Tap, fader_decibels, fader_position};
+use moss_session::AutomationMode;
 
 use crate::icons::{Icon, icon};
 pub use crate::plugin_menu::PluginChoice;
@@ -28,11 +29,16 @@ const CAP: f32 = 11.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StripData {
-    pub track: Option<u128>,
+    pub track: u128,
     pub name: String,
     pub color: Hsla,
     pub kind: StripKind,
     pub slots: Vec<SlotData>,
+    pub sends: Vec<SendData>,
+    /// The name of the strip that the sound goes to. The main output has none.
+    pub output: Option<String>,
+    pub automation: AutomationData,
+    /// Where the fader is now, which a curve or a hand may have moved.
     pub volume_db: f32,
     pub pan: f32,
     pub muted: bool,
@@ -51,7 +57,41 @@ pub struct StripData {
 pub enum StripKind {
     Instrument,
     Audio,
+    /// Tracks and sends go into it.
+    Bus,
+    /// Stereo Out, where everything ends.
     Output,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendData {
+    pub id: u128,
+    /// The name of the bus.
+    pub to: String,
+    /// Minus infinity is off.
+    pub level_db: f32,
+    pub tap: Tap,
+    pub bypassed: bool,
+}
+
+/// Where everything on a strip is that a curve or a hand can move.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Positions {
+    pub volume_db: f32,
+    pub pan: f32,
+    pub muted: bool,
+    /// The levels of the sends, in their order.
+    pub sends: Vec<f32>,
+}
+
+/// What the automation of a track does on this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AutomationData {
+    pub mode: AutomationMode,
+    /// Something on it has a curve.
+    pub has_curves: bool,
+    /// Switched off for everybody: the curves are there, and nothing follows them.
+    pub is_ignored: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,19 +120,30 @@ pub enum SlotState {
 /// An instrument has its own slot at position zero.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StripEvent {
-    Select(Option<u128>),
+    Select(u128),
+    /// With `finished: false` the fader is in a hand. Every gesture ends with
+    /// `finished: true`. That alone is a click, the wheel or a typed value.
     SetVolume {
-        track: Option<u128>,
+        track: u128,
         db: f32,
         finished: bool,
     },
     SetPan {
-        track: Option<u128>,
+        track: u128,
         pan: f32,
         finished: bool,
     },
+    SetSendLevel {
+        send: u128,
+        db: f32,
+        finished: bool,
+    },
+    BypassSend {
+        send: u128,
+        bypassed: bool,
+    },
     SetMute {
-        track: Option<u128>,
+        track: u128,
         muted: bool,
     },
     SetSolo {
@@ -144,7 +195,23 @@ pub enum StripEvent {
         slot: u128,
     },
     ResetPeak {
-        track: Option<u128>,
+        track: u128,
+    },
+    /// The menu of a send, or of the empty slot below them.
+    OpenSends {
+        track: u128,
+        send: Option<u128>,
+        at: Point<Pixels>,
+    },
+    /// The menu with the places that the sound can go to.
+    OpenOutputs {
+        track: u128,
+        at: Point<Pixels>,
+    },
+    /// The menu with Read, Touch, Latch and Write.
+    OpenAutomation {
+        track: u128,
+        at: Point<Pixels>,
     },
     /// The menu of the input slot.
     OpenInputs {
@@ -163,6 +230,25 @@ pub enum StripEvent {
 }
 
 impl StripData {
+    pub fn positions(&self) -> Positions {
+        Positions {
+            volume_db: self.volume_db,
+            pan: self.pan,
+            muted: self.muted,
+            sends: self.sends.iter().map(|send| send.level_db).collect(),
+        }
+    }
+
+    /// Returns whether that changes anything.
+    pub fn set_positions(&mut self, new: &Positions) -> bool {
+        let old = self.positions();
+        (self.volume_db, self.pan, self.muted) = (new.volume_db, new.pan, new.muted);
+        for (send, level) in self.sends.iter_mut().zip(&new.sends) {
+            send.level_db = *level;
+        }
+        self.positions() != old
+    }
+
     fn effects(&self) -> impl Iterator<Item = &SlotData> {
         self.slots.iter().filter(|s| !s.instrument)
     }
@@ -257,13 +343,10 @@ impl ChannelStrip {
         });
     }
 
-    /// Reflect a drag on the other copy of this strip without emitting an event.
-    pub(crate) fn preview(&self, db: f32, pan: f32, cx: &mut App) {
+    /// Faders follow curves, and the other copy of this strip. Emits no event.
+    pub(crate) fn follow(&self, positions: &Positions, cx: &mut App) {
         self.controls.update(cx, |controls, cx| {
-            let data = &mut controls.data;
-            if (data.volume_db, data.pan) != (db, pan) {
-                data.volume_db = db;
-                data.pan = pan;
+            if controls.data.set_positions(positions) {
                 cx.notify();
             }
         });
@@ -378,9 +461,7 @@ impl Controls {
             move |this: &mut Self, text, cx| {
                 match field {
                     Field::Name => {
-                        let Some(track) = this.data.track else {
-                            return false;
-                        };
+                        let track = this.data.track;
                         if text.is_empty() {
                             return false;
                         }
@@ -667,6 +748,7 @@ impl Controls {
                 .when(d.selected && !on, |d| d.bg(theme::panel()))
         };
         let muted = d.muted;
+        let is_output = d.kind == StripKind::Output;
         let mut switches = div()
             .flex()
             .items_center()
@@ -675,7 +757,7 @@ impl Controls {
             .h(px(28.))
             .child(
                 button("M", muted, theme::mute())
-                    .when(track.is_some(), |d| d.rounded_r_none())
+                    .when(!is_output, |d| d.rounded_r_none())
                     .when(d.silenced_by_solo && !muted, |d| {
                         d.text_color(theme::mute())
                             .border_1()
@@ -688,7 +770,7 @@ impl Controls {
                         })
                     })),
             );
-        if let Some(track) = track {
+        if !is_output {
             let soloed = d.soloed;
             let solo = button("S", soloed, theme::cycle()).rounded_l_none();
             switches =
@@ -719,6 +801,7 @@ impl Controls {
     fn footer(&self, cx: &Context<Self>) -> Div {
         let d = &self.data;
         let track = d.track;
+        let is_output = d.kind == StripKind::Output;
         let volume = div()
             .id("volume")
             .debug_selector(|| "volume".into())
@@ -749,7 +832,7 @@ impl Controls {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if event.click_count == 2 && track.is_some() {
+                    if event.click_count == 2 && !is_output {
                         this.edit(Field::Name, window, cx);
                     } else {
                         cx.emit(StripEvent::Select(track));
@@ -763,7 +846,7 @@ impl Controls {
             .children(match d.kind {
                 StripKind::Instrument => Some(icon(Icon::Keys, 14.0, theme::text_dim())),
                 StripKind::Audio => Some(icon(Icon::Wave, 14.0, theme::text_dim())),
-                StripKind::Output => None,
+                StripKind::Bus | StripKind::Output => None,
             })
             .child(div().min_w_0().truncate().child(d.name.clone()));
         div()
@@ -1018,13 +1101,15 @@ impl Controls {
             .px(px(7.))
             .pt(px(7.))
             .gap(px(2.));
-        let Some(track) = d.track else {
-            return rack.child(strip_caption("Stereo Out"));
-        };
-        rack = if d.kind == StripKind::Instrument {
-            rack.child(self.slot(track, true, 0, d.slots.iter().find(|s| s.instrument), cx))
-        } else {
-            rack.children(d.input.map(|input| input_slot(track, input, cx)))
+        let track = d.track;
+        rack = match d.kind {
+            StripKind::Instrument => {
+                let instrument = d.slots.iter().find(|s| s.instrument);
+                rack.child(self.slot(track, true, 0, instrument, cx))
+            }
+            StripKind::Audio => rack.children(d.input.map(|input| input_slot(track, input, cx))),
+            StripKind::Bus => rack.child(strip_caption("Bus")),
+            StripKind::Output => rack.child(strip_caption("Stereo Out")),
         };
         for (position, slot) in d.effects().map(Some).chain([None]).take(MAX_FX).enumerate() {
             rack = rack.child(self.slot(track, false, position, slot, cx));
@@ -1159,8 +1244,8 @@ impl Render for Controls {
                 theme::panel()
             })
             .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                if let Some(track) = this.data.track.filter(|_| ui::wants_menu(event)) {
-                    let at = event.position;
+                if ui::wants_menu(event) {
+                    let (track, at) = (this.data.track, event.position);
                     cx.emit(StripEvent::OpenMenu { track, at });
                 }
             }))
@@ -1207,7 +1292,7 @@ impl Bar {
 
 struct Meter {
     visible: Rc<Cell<bool>>,
-    track: Option<u128>,
+    track: u128,
     bars: [Bar; 2],
     peak_db: f32,
     last: Instant,
@@ -1453,7 +1538,7 @@ mod tests {
         assert_eq!(
             events.try_recv().unwrap(),
             StripEvent::SetVolume {
-                track: Some(0),
+                track: 0,
                 db,
                 finished: true
             }
@@ -1464,7 +1549,7 @@ mod tests {
         assert_eq!(
             events.try_recv().unwrap(),
             StripEvent::SetVolume {
-                track: Some(0),
+                track: 0,
                 db: 0.,
                 finished: true
             }
@@ -1488,7 +1573,7 @@ mod tests {
             assert_eq!(
                 events.try_recv().unwrap(),
                 StripEvent::SetVolume {
-                    track: Some(1),
+                    track: 1,
                     db,
                     finished: true
                 }
@@ -1505,7 +1590,7 @@ mod tests {
             assert_eq!(
                 events.try_recv().unwrap(),
                 StripEvent::SetPan {
-                    track: Some(1),
+                    track: 1,
                     pan,
                     finished: true
                 }
@@ -1631,13 +1716,13 @@ mod tests {
         click(cx, "peak");
         assert_eq!(
             events.try_recv().unwrap(),
-            StripEvent::ResetPeak { track: None }
+            StripEvent::ResetPeak { track: 7 }
         );
         click(cx, "M");
         assert_eq!(
             events.try_recv().unwrap(),
             StripEvent::SetMute {
-                track: None,
+                track: 7,
                 muted: true
             }
         );
@@ -1766,7 +1851,7 @@ mod tests {
             assert_eq!(
                 events.try_recv().unwrap(),
                 StripEvent::SetPan {
-                    track: Some(1),
+                    track: 1,
                     pan: -0.5,
                     finished
                 }
@@ -1776,7 +1861,7 @@ mod tests {
         assert_eq!(
             events.try_recv().unwrap(),
             StripEvent::SetPan {
-                track: Some(1),
+                track: 1,
                 pan: 0.,
                 finished: true
             }
