@@ -185,6 +185,10 @@ pub struct Clip {
     /// The version that it stays with. `None`: the newest.
     pub pinned: Option<VersionId>,
     pub(crate) layer: i64,
+    pub(crate) layer_offset: Ticks,
+    pub(crate) fixed_pass: bool,
+    pub(crate) fade_in_before_ms: f64,
+    pub(crate) fade_out_after_ms: f64,
     pub(crate) time: crate::tempo::ClipTime,
 }
 
@@ -192,7 +196,14 @@ impl Clip {
     /// Of audio regions that overlap, the highest is the one that is heard: the one
     /// that starts last, as in Logic Pro.
     pub fn height(&self) -> impl Ord + use<> {
-        (self.start, self.layer, self.source_start, self.id)
+        // After an arrangement cut, the order within the old stack survives
+        // even where several right halves now begin at the same tick.
+        (
+            self.start - self.layer_offset,
+            self.layer,
+            self.source_start,
+            self.id,
+        )
     }
 
     pub fn end(&self) -> Ticks {
@@ -320,6 +331,8 @@ pub struct Project {
     pub(crate) bends: BTreeMap<PointId, f64>,
     pub(crate) start_bend: Option<f64>,
     pub(crate) bars: Bars,
+    pub(crate) markers: Vec<crate::Marker>,
+    pub(crate) song_sections: Vec<crate::SongSection>,
     /// Without the main output.
     pub(crate) tracks: BTreeMap<TrackId, Track>,
     pub(crate) main_output: MainOutput,
@@ -366,7 +379,7 @@ pub struct Dirty {
     pub tracks: BTreeSet<TrackId>,
     /// The tempo or the time signatures.
     pub time: bool,
-    /// People, versions, the name of the project.
+    /// People, versions, markers, arrangement sections, the name of the project.
     pub other: bool,
 }
 

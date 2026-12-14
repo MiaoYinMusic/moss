@@ -86,6 +86,14 @@ impl Field {
     pub const LEVEL: Self = Self(71);
     pub const TAP: Self = Self(72);
 
+    // A cut can leave part of a fade, and a stack of overlapping clips.
+    pub const FADE_IN_BEFORE: Self = Self(73);
+    pub const FADE_OUT_AFTER: Self = Self(74);
+    pub const LAYER_OFFSET: Self = Self(75);
+    pub const LEFT_FRACTION: Self = Self(76);
+    pub const RIGHT_FRACTION: Self = Self(77);
+    pub const PASS_LENGTH: Self = Self(78);
+
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people
@@ -117,6 +125,14 @@ pub enum Value {
     Loop(Loop),
     Birth(Birth),
     Tempo(Vec<(Ticks, f64)>),
+    /// The source edge this belongs to, and the remaining fraction in frames.
+    Cut(Ticks, f64),
+    /// Repeat spacing for this pair of source edges, until the next trim.
+    PassLength {
+        left: Ticks,
+        right: Ticks,
+        ticks: Ticks,
+    },
     /// Bytes of a newer version of Moss.
     #[serde(skip)]
     Raw(Box<[u8]>),
@@ -215,6 +231,13 @@ pub enum Birth {
     },
     /// A part of a track behind effects that not everybody has.
     Print(Box<PrintBirth>),
+    Marker {
+        tick: Ticks,
+        author: PersonId,
+    },
+    SongSection {
+        length: Ticks,
+    },
 }
 
 /// What a curve of automation moves.
@@ -473,11 +496,21 @@ pub struct PrintPiece {
 }
 
 impl Value {
-    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+    pub(crate) fn append_to(&self, mut bytes: Vec<u8>) -> Vec<u8> {
         match self {
-            Self::Raw(bytes) => bytes.to_vec(),
-            known => postcard::to_stdvec(known).expect("values have no types that postcard lacks"),
+            Self::Raw(raw) => {
+                bytes.extend_from_slice(raw);
+                bytes
+            }
+            known => {
+                postcard::to_extend(known, bytes).expect("values have no types that postcard lacks")
+            }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        self.append_to(Vec::new())
     }
 
     pub(crate) fn from_bytes(bytes: &[u8]) -> Self {

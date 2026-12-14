@@ -499,7 +499,7 @@ impl Project {
         let edge = |tick| clip.time.edge(pass, clip.source_start, tick);
         let pass_end = edge(clip.source_end).min(pass + clip.length);
         let edge = |tick| {
-            if tick == clip.source_end && pass == clip.start {
+            if tick == clip.source_end && pass == clip.start && !clip.fixed_pass {
                 clip.end()
             } else {
                 edge(tick)
@@ -520,7 +520,15 @@ impl Project {
             } else {
                 clip.source_at(pass, tick as f64)
             };
-            let frame = recording.beat_zero as f64 + recording.tempo.frames_at(source_tick);
+            let fraction = if tick == last {
+                clip.time.fraction(section.end)
+            } else if tick == first {
+                clip.time.fraction(section.start)
+            } else {
+                0.
+            };
+            let frame =
+                recording.beat_zero as f64 + recording.tempo.frames_at(source_tick) + fraction;
             (frame.round().max(0.0) as u64).min(recording.frames)
         };
         let first_frame = frame(start);
@@ -533,9 +541,16 @@ impl Project {
             over if is_edge && over < length => (length, over),
             _ => (0.0, 0.0),
         };
-        let (fade_in_ms, fade_in_before_ms) = fade(from == pass, clip.fade_in_ms, ms(pass, start));
-        let (fade_out_ms, fade_out_after_ms) =
-            fade(until >= pass_end, clip.fade_out_ms, ms(end, pass_end));
+        let (fade_in_ms, fade_in_before_ms) = fade(
+            from == pass,
+            clip.fade_in_ms,
+            clip.fade_in_before_ms + ms(pass, start),
+        );
+        let (fade_out_ms, fade_out_after_ms) = fade(
+            until >= pass_end,
+            clip.fade_out_ms,
+            clip.fade_out_after_ms + ms(end, pass_end),
+        );
         Some(AudioSpan {
             clip: clip.id,
             take: section.take,

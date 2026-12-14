@@ -127,6 +127,8 @@ macro_rules! entity_id {
     };
 }
 
+entity_id!(MarkerId);
+entity_id!(SongSectionId);
 entity_id!(
     /// Stable identity of a track.
     TrackId

@@ -69,10 +69,13 @@ impl TempoMap {
 
 ## 7. 段落和标记
 
-- `Birth::Marker { tick }`，加上名字、颜色、`START`。
-- `Birth::Section { length }`，加上名字、颜色、`LENGTH`、`ORDER`。位置不存，按顺序加起来就是。
-- 移动、复制、删除段落归结为一个操作 `rearrange`：把时间线切成几块，按新的顺序排。片段在切口处分开；片段、自动化的点、速度点、拍号和标记跟着各自的块走。块开头没有点时补一个，让每一块里的音量、速度和拍号保持原样。**整个动作是历史里的一步。**
-- 别人同时加了东西：它留在原来的时间上。两个人同时挪段落：每个片段听后来的那个人的。
+- 标记用 `Birth::Marker { tick, author }`，改位置写 `START`。按时间排列，同一时刻按编号排。名字写在 `NAME`，留空就按现在的顺序显示 “Marker 1”、“Marker 2” 等，有名字的也算在内。
+- 段落用 `Birth::SongSection { length }`，改长度写 `LENGTH`，名字和顺序用 `NAME`、`ORDER`。空名字按顺序显示 “Section 1” 等。第一段从零开始，每一段接着上一段。拖边界只改两边的长度，最后一段的右边界只改它自己。拆分也只改框，右半沿用原名。
+- 第一次按 Delete 清掉选中段落里的片段，包括静音的和循环出来的部分，框、标记、速度、拍号和轨道自动化都留在原地。段落里已经没有片段时，再按 Delete 才把这段时间整个拿掉。
+- 移动、复制、移除共用 `rearrange`。按新顺序列出原曲的时间范围，最后接上段落以后的全部内容。左端算在里面，右端属于下一块。原来相邻、现在还相邻的先合起来再切，拖回原位不写历史。多选按歌里的先后顺序插入。
+- 切口两边共用声源。循环从中间切开时，先放完这一遍，再接上完整的循环。不跟随速度的录音从原来的时间表算出切口，在新位置从切口开始放。切口落在声源的两个 tick 之间时，另存相差的帧数。循环中途变速时，保留每遍之间的拍数。渐变跨过切口时记下已经走过的毫秒数。复制和 ⌥ 拖片段一样，音符和合成可以单独改，配方相同就用原来的渲染。
+- 轨道自动化在接缝两侧按需补点，左边取切口前一个 tick，右边取切口本身。没画过的曲线不补。乐器的参数曲线留在声源里。速度渐变整个搬走时仍能改弯度，切开或起点挪到零时照 `TempoMap` 的台阶写点。零点的速度写 `BPM`。拍号和标记也随段落走。
+- 整个动作一步撤销。别人同时加的东西留在原来的时刻。两个人同时移动同一个片段，按修改编号取后写的位置。共享时可以用 `Editor::group_within(moss_sync::MAX_CHANGE, …)` 包住操作，修改或撤销太大就整步退回。
 
 ## 8. 操作
 
@@ -81,9 +84,13 @@ impl TempoMap {
 | `set_bpm(bpm)`，`set_tempo_at(tick, bpm)` | 开头的速度，某一处的速度 |
 | `add_points(Automated::Tempo, …)` 等 | 加、改、移、删速度点 |
 | `bend_points(of, ids, bend)` | 渐变或者跳变 |
-| `add_marker`、`rename_marker`、`move_marker`、`delete_markers` | 标记 |
-| `add_section(name, length)`、`rename_section`、`resize_section`、`split_section` | 段落的框 |
-| `move_sections`、`copy_sections`、`clear_sections`、`remove_sections` | 段落连同内容 |
+| `Project::markers()`、`Project::song_sections()` | 按时间读标记和段落 |
+| `add_marker(tick, name)`、`rename_marker(id, name)`、`move_markers(ids, by)`、`delete_markers(ids)` | 标记，移动量是有正负的 tick 数 |
+| `add_song_section(name, length)`、`rename_song_section(id, name)` | 在末尾加段落、改名 |
+| `resize_song_section(id, length)`、`split_song_section(id, at)` | 改长度、在全曲的某个 tick 拆分，返回右半的编号 |
+| `move_song_sections(ids, before)`、`copy_song_sections(ids, before)` | 连内容一起插在指定段落前，`None` 表示末尾。复制返回新段落的编号 |
+| `Project::song_section_has_content(id)` | 任何轨道有片段和这一段重叠就算有内容 |
+| `clear_song_sections(ids)`、`remove_song_sections(ids)` | 清空片段、移除整段时间 |
 
 ## 9. 怎样验收
 

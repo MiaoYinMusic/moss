@@ -3,6 +3,7 @@
 //! Who may change what is checked here and nowhere else. Merging never looks at
 //! it, because all computers must merge in the same way.
 
+mod arrange;
 mod automation;
 mod clips;
 mod flex;

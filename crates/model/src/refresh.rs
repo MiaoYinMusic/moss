@@ -57,6 +57,7 @@ impl Project {
         // Whether a clip that is hidden may have got what it was missing.
         let mut arrived = false;
         let old_start = (self.bpm, self.start_bend);
+        let mut arrangement = BTreeSet::new();
 
         for id in touched {
             let Some(record) = document.record(id) else {
@@ -189,6 +190,10 @@ impl Project {
                     );
                     dirty.other = true;
                 }
+                Some(Birth::Marker { .. } | Birth::SongSection { .. }) => {
+                    arrangement.insert(id);
+                    dirty.other = true;
+                }
                 Some(Birth::Person) => {
                     let person = Person {
                         id: PersonId(id),
@@ -203,6 +208,9 @@ impl Project {
             }
         }
 
+        if !arrangement.is_empty() {
+            self.refresh_arrangement(document, arrangement);
+        }
         for track in &strips {
             self.refresh_strip(*track);
         }
@@ -476,7 +484,7 @@ impl Project {
         };
         let source = self.source(source)?;
         let follow_tempo = record.flag(Field::FOLLOW_TEMPO);
-        let (kind, time) = match &source.kind {
+        let (kind, mut time) = match &source.kind {
             SourceKind::Midi { .. } => (TrackKind::Instrument, crate::tempo::ClipTime::default()),
             SourceKind::Recording(_) if follow_tempo => {
                 (TrackKind::Audio, crate::tempo::ClipTime::default())
@@ -490,6 +498,7 @@ impl Project {
                     crate::tempo::ClipTime {
                         song: self.tempo.clone(),
                         source: source.clone(),
+                        cuts: [None, None],
                     },
                 )
             }
@@ -524,8 +533,28 @@ impl Project {
             Some(ratio) => at + ((from - source_tick) as f64 * ratio).round() as Ticks,
             None => time.edge(at, source_tick, from),
         };
+        if kind == TrackKind::Audio && !follow_tempo {
+            let cut = |field, edge| match record.raw(field) {
+                Value::Cut(tick, frames) if *tick == edge && frames.abs() <= 10. => {
+                    Some((*tick, *frames))
+                }
+                _ => None,
+            };
+            time.cuts = [
+                cut(Field::LEFT_FRACTION, from),
+                cut(Field::RIGHT_FRACTION, to),
+            ];
+        }
         // Adjacent slices must round their common edge the same way.
-        let mut end = time.edge(start, from, to).max(start + 1);
+        let pass = match record.raw(Field::PASS_LENGTH) {
+            Value::PassLength { left, right, ticks }
+                if kind == TrackKind::Audio && !follow_tempo && (*left, *right) == (from, to) =>
+            {
+                Some((*ticks).clamp(1, MAX_TIME))
+            }
+            _ => None,
+        };
+        let mut end = pass.map_or_else(|| time.edge(start, from, to).max(start + 1), |n| start + n);
         if start < 0 {
             // Somebody moved it to the start while somebody else pulled out its
             // left edge. What lies before the start of the project is not heard.
@@ -574,6 +603,13 @@ impl Project {
             follow_tempo,
             pinned,
             layer: placement.layer,
+            fixed_pass: pass.is_some(),
+            layer_offset: record
+                .integer(Field::LAYER_OFFSET)
+                .unwrap_or_default()
+                .clamp(0, MAX_TIME),
+            fade_in_before_ms: fade(Field::FADE_IN_BEFORE),
+            fade_out_after_ms: fade(Field::FADE_OUT_AFTER),
             time,
         })
     }
