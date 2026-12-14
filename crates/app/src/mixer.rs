@@ -141,26 +141,7 @@ pub(crate) fn select_strips(
     cx: &mut App,
 ) {
     let track = TrackId::from_raw(track);
-    doc.update(cx, |w, cx| {
-        w.with_session(cx, |s| {
-            let order: Vec<_> = s.project().strips_in_order().iter().map(|t| t.id).collect();
-            let mut next = Vec::new();
-            if modifiers.shift {
-                let anchor = s.selected_track().unwrap_or(track);
-                let index = |t| order.iter().position(|id| *id == t);
-                if let (Some(a), Some(b)) = (index(anchor), index(track)) {
-                    next.extend_from_slice(&order[a.min(b)..=a.max(b)]);
-                }
-            } else if modifiers.platform {
-                next.extend(
-                    order
-                        .into_iter()
-                        .filter(|&t| s.strip_selected(t) != (t == track)),
-                );
-            }
-            s.select_strips(&next);
-        })
-    });
+    doc.update(cx, |w, cx| w.pick_track(track, modifiers, true, cx));
 }
 
 #[derive(Default, PartialEq)]

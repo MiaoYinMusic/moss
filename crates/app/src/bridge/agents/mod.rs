@@ -62,7 +62,11 @@ impl Agents {
     }
     fn pointing(&self, s: &Session, selection: &Selection, cx: &App) -> Pointing {
         let mut p = Pointing {
-            tracks: selection.track.into_iter().collect(),
+            tracks: {
+                let mut tracks = s.selected_tracks();
+                tracks.sort_by_key(|id| Some(*id) != s.selected_track());
+                tracks
+            },
             regions: selection.regions.clone(),
             playhead: s.playhead().round() as i64,
             cycle: s.transport().cycle,

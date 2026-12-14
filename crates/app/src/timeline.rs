@@ -59,6 +59,7 @@ pub struct Timeline {
     pub preview: Vec<Clip>,
     pub clipboard: Clipboard,
     pub before_drag: Selection,
+    pub moving_tracks: Vec<TrackId>,
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
     pub tool: Tool,
@@ -211,6 +212,7 @@ impl Timeline {
             preview: Vec::new(),
             clipboard: Clipboard::default(),
             before_drag: Selection::default(),
+            moving_tracks: Vec::new(),
             focus: cx.focus_handle(),
             dialog: None,
             tool: Tool::default(),
@@ -272,14 +274,24 @@ impl Timeline {
         self.playing = transport.playing;
         let project = document.project();
         self.levels.retain(|id, _| project.track(*id).is_some());
-        if matches!(self.dialog,Some(Dialog::Delete(id)) if project.track(id).is_none()) {
-            self.dialog = None;
+        if let Some(Dialog::Delete(ids)) = &mut self.dialog {
+            ids.retain(|id| project.track(*id).is_some());
+            if ids.is_empty() {
+                self.dialog = None;
+            }
+        }
+        self.moving_tracks
+            .retain(|id| project.track(*id).is_some_and(|t| t.is_shown));
+        if self.moving_tracks.is_empty()
+            && matches!(self.gesture, Some(Gesture::Header(drag)) if drag.ordering())
+        {
+            self.gesture = None;
         }
         let is_gone = |gesture: &Gesture| match gesture {
             Gesture::Region(drag) => {
                 project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
             }
-            Gesture::Header(drag) => project.track(drag.track).is_none(),
+            Gesture::Header(drag) => !drag.ordering() && project.track(drag.track).is_none(),
             Gesture::Box(drag) => !drag.is_in(project),
             Gesture::Swipe(swipe) => !swipe.is_current(project),
             Gesture::Curve(drag) => {
@@ -587,7 +599,8 @@ impl Timeline {
             match track {
                 Some(track) => {
                     self.globals.selected = Selected::Nothing;
-                    self.document.update(cx, |w, cx| w.select_track(track, cx));
+                    self.document
+                        .update(cx, |w, cx| w.select_for_menu(track, cx));
                     Popup::Track
                 }
                 None => Popup::Lane(None),

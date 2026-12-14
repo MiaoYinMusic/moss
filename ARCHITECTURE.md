@@ -84,6 +84,8 @@ Editor ── 一个手势 ──► Change ──► Document ──► Project
 
 ## 通道条编组
 
+轨道头和混音器共用 `Session` 的本机选择，`selected_track()` 是焦点，`selected_tracks()` 按轨道区顺序列出所选轨道，隐藏的通道条排在后面。窗口按手势所在视图的顺序计算范围，一次交给 `select_tracks`，再用 `Workspace::with_partners` 选片段，给 agent 的 `Pointing` 把焦点列在最前面。拖动记住轨道编号，工程变化时排除已删除或刚隐藏的轨道，松手时按当前顺序一次调用 `Editor::move_tracks`。
+
 每个组是一个 `Birth::Group`，名字和颜色沿用通用字段。开关占字段 100 到 116，各自合并。默认打开音量、静音和片段选择，关闭这些项目要明确写 `Value::Flag(false)`。成员用独立的 `Birth::Membership`，编号取组和轨道的两个小端 128 位编号拼起来做 SHA-256 的前 16 个字节。组或轨道删掉时隐藏这条关系，撤销后再显示。
 
 `Session::move_faders(of, value, take_along, finished)` 以第一次按下时直接同组的轨道、临时选择和各自听见的值为准。重叠的组只算一次。发送按槽位对应，改去向、取样位置、旁通和移除也一起做。新增时只补同一位置的下一个空槽。拖动时更新每个地址的手持值，松手时一起交给 Editor。每条轨道独立判断读写方式。只动固定音量、声像或静音的历史项属于 Mixer。独奏、录音启用、自动化方式和编组总开关留在 Session。抢同一输入时优先保留被点的轨道。

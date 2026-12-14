@@ -593,6 +593,18 @@ impl Controls {
                         if text.is_empty() {
                             return false;
                         }
+                        if let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade()) {
+                            let ids = doc
+                                .read(cx)
+                                .session()
+                                .selected_strips(moss_model::TrackId::from_raw(track));
+                            if ids.len() > 1 {
+                                doc.update(cx, |w, cx| {
+                                    w.change(cx, |s| s.rename_tracks(&ids, text))
+                                });
+                                return true;
+                            }
+                        }
                         if text != this.data.name {
                             cx.emit(StripEvent::Rename {
                                 track,
@@ -1014,14 +1026,23 @@ impl Controls {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if !is_output
+                        && let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade())
+                    {
+                        doc.update(cx, |w, cx| {
+                            w.name_click(
+                                moss_model::TrackId::from_raw(track),
+                                event.click_count == 2,
+                                cx,
+                            )
+                        });
+                    }
                     if event.click_count == 2 && !is_output {
                         this.edit(Field::Name, window, cx);
                     } else {
                         if let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade()) {
                             crate::mixer::select_strips(&doc, track, event.modifiers, cx);
-                            if event.modifiers.shift || event.modifiers.platform {
-                                return;
-                            }
+                            return;
                         }
                         cx.emit(StripEvent::Select(track));
                     }
@@ -1056,6 +1077,75 @@ impl Controls {
             .child(div().mt_auto().h(px(4.)).bg(d.color))
     }
 
+    fn add_to_selected(&self, event: &StripEvent, cx: &mut Context<Self>) -> bool {
+        let StripEvent::AddPlugin {
+            track,
+            choice,
+            position,
+        } = event
+        else {
+            return false;
+        };
+        let Some(doc) = self.document.as_ref().and_then(|d| d.upgrade()) else {
+            return false;
+        };
+        let track = moss_model::TrackId::from_raw(*track);
+        let mut ids = doc.read(cx).session().selected_strips(track);
+        if ids.len() < 2 || choice.instrument {
+            return false;
+        }
+        ids.sort_by_key(|&id| id != track);
+        let index = Some(*position);
+        let slots = if let Some(effect) = choice.built_in {
+            doc.update(cx, |w, cx| {
+                w.change(cx, |s| s.insert_builtin_effects(&ids, effect, index))
+            })
+        } else if let Some(fx) = choice.midi {
+            doc.update(cx, |w, cx| {
+                w.change(cx, |s| {
+                    s.insert_effects(&ids, moss_model::Device::MidiFx(fx), index)
+                })
+            })
+        } else {
+            let Some(library) = crate::plugins_tab::library(cx) else {
+                return false;
+            };
+            let au = choice.key.strip_prefix("au:");
+            let Ok(class) = u128::from_str_radix(au.unwrap_or(&choice.key), 16) else {
+                return false;
+            };
+            let plugin = match au {
+                Some(_) => moss_host::PluginId::AudioUnit(class.to_be_bytes()),
+                None => moss_host::PluginId::Vst3(class.to_be_bytes()),
+            };
+            let Some(info) = library.read(cx).find(plugin).filter(|p| !p.is_instrument()) else {
+                return false;
+            };
+            let device = moss_session::SystemPlugins::describe(info);
+            let slots = doc.update(cx, |w, cx| {
+                w.change(cx, |s| s.insert_effects(&ids, device, index))
+            });
+            if slots.is_some()
+                && let Err(error) = library.update(cx, |lib, cx| {
+                    cx.notify();
+                    lib.used(plugin)
+                })
+            {
+                doc.update(cx, |w, cx| {
+                    w.complain(
+                        format!("Could not save the recent plug-ins list. {error}"),
+                        cx,
+                    )
+                });
+            }
+            slots
+        };
+        if let Some(slot) = slots.and_then(|slots| slots.first().copied()) {
+            cx.emit(StripEvent::OpenPlugin { slot: slot.raw() });
+        }
+        true
+    }
+
     fn show_menu(
         &mut self,
         target: Target,
@@ -1066,7 +1156,9 @@ impl Controls {
         let menu = cx.new(|cx| PluginMenu::new(target, self.catalog.clone(), window, cx));
         cx.subscribe(&menu, |this, _, event: &Dismiss, cx| {
             this.menu = None;
-            if let Some(event) = &event.0 {
+            if let Some(event) = &event.0
+                && !this.add_to_selected(event, cx)
+            {
                 cx.emit(event.clone());
             }
             cx.notify();
@@ -1810,7 +1902,9 @@ impl Render for Controls {
             .text_color(theme::text())
             .border_r_1()
             .border_color(theme::border())
-            .bg(if self.group.selected.unwrap_or(self.data.selected) {
+            .bg(if self.data.selected {
+                theme::control_hover()
+            } else if self.group.selected == Some(true) {
                 theme::control()
             } else {
                 theme::panel()
@@ -1818,6 +1912,11 @@ impl Render for Controls {
             .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 if ui::wants_menu(event) {
                     let (track, at) = (this.data.track, event.position);
+                    if let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade()) {
+                        doc.update(cx, |w, cx| {
+                            w.select_for_menu(moss_model::TrackId::from_raw(track), cx)
+                        });
+                    }
                     cx.emit(StripEvent::OpenMenu { track, at });
                 }
             }))

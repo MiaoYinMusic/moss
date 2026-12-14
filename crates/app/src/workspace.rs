@@ -49,6 +49,8 @@ pub struct Workspace {
     pub(crate) agents: crate::bridge::agents::Agents,
     selection: Selection,
     selected: HashSet<ClipId>,
+    /// The first click of a double click has already collapsed the selection.
+    before_name_click: Option<(TrackId, Vec<TrackId>)>,
     pub notices: Notices,
     lanes: HashMap<TrackId, Vec<Entry>>,
     locked: HashMap<SourceId, PersonId>,
@@ -138,6 +140,7 @@ impl Workspace {
             agents: Default::default(),
             selection: Selection::default(),
             selected: HashSet::new(),
+            before_name_click: None,
             notices: Notices::default(),
             lanes: HashMap::new(),
             locked: HashMap::new(),
@@ -349,8 +352,98 @@ impl Workspace {
     }
 
     pub fn select_track(&mut self, id: TrackId, cx: &mut Context<Self>) {
-        let ids = self.project().clips_on(id).map(|c| c.id);
-        self.select(Some(id), self.with_partners(ids), cx);
+        self.select_tracks(id, &[id], false, cx);
+    }
+
+    pub fn select_tracks(
+        &mut self,
+        focus: TrackId,
+        ids: &[TrackId],
+        keep_regions: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let regions = if keep_regions {
+            self.selection.regions.clone()
+        } else {
+            let clips = ids
+                .iter()
+                .flat_map(|&id| self.project().clips_on(id))
+                .map(|c| c.id);
+            self.with_partners(clips)
+        };
+        self.session_mut().select_tracks(Some(focus), ids);
+        self.select(self.session().selected_track(), regions, cx);
+        // Membership alone may have changed on tracks without regions.
+        cx.notify();
+    }
+
+    /// Header and strip names differ only in the order of the rows.
+    pub fn pick_track(
+        &mut self,
+        id: TrackId,
+        m: gpui::Modifiers,
+        mixer: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = self.session().selected_track().unwrap_or(id);
+        let order = if mixer {
+            self.project().strips_in_order()
+        } else {
+            self.project().tracks_in_order()
+        };
+        let index = |id| order.iter().position(|t| t.id == id);
+        if m.shift
+            && let (Some(a), Some(b)) = (index(focus), index(id))
+        {
+            let range: Vec<_> = order[a.min(b)..=a.max(b)].iter().map(|t| t.id).collect();
+            self.select_tracks(focus, &range, m.alt, cx);
+        } else if m.platform {
+            let mut ids = self.session().selected_tracks();
+            if ids.contains(&id) {
+                if ids.len() == 1 {
+                    return;
+                }
+                ids.retain(|&t| t != id);
+            } else {
+                ids.push(id);
+            }
+            let next = if ids.contains(&focus) {
+                focus
+            } else {
+                let start = index(id).map_or(0, |i| i + 1);
+                order[start..]
+                    .iter()
+                    .chain(&order[..start])
+                    .find(|t| ids.contains(&t.id))
+                    .map_or(ids[0], |t| t.id)
+            };
+            ids.sort_by_key(|&t| index(t).unwrap_or(usize::MAX));
+            self.select_tracks(next, &ids, m.alt, cx);
+        } else {
+            self.select_tracks(id, &[id], m.alt, cx);
+        }
+    }
+
+    pub fn name_click(&mut self, id: TrackId, double: bool, cx: &mut Context<Self>) {
+        if !double {
+            let ids = self.session().selected_strips(id);
+            self.before_name_click = (ids.len() > 1).then_some((id, ids));
+        } else if let Some((first, mut ids)) = self.before_name_click.take()
+            && id == first
+        {
+            ids.retain(|&id| self.project().track(id).is_some());
+            self.select_tracks(id, &ids, false, cx);
+        }
+    }
+
+    pub fn select_for_menu(&mut self, id: TrackId, cx: &mut Context<Self>) {
+        if !self.session().strip_selected(id) {
+            self.select_track(id, cx);
+        } else if self.session().selected_track() != Some(id) {
+            // Menu switches follow the state of the row under the pointer.
+            let ids = self.session().selected_tracks();
+            self.select_tracks(id, &ids, true, cx);
+        }
     }
 
     /// Regions that somebody picks, with those that other tracks of their groups
@@ -493,9 +586,15 @@ impl Workspace {
     }
 
     pub fn toggle_monitor(&mut self, track: TrackId, cx: &mut Context<Self>) {
-        let on = !self.session().track_state(track).monitoring;
+        let tracks = self
+            .session()
+            .audio_tracks(&self.session().selected_strips(track));
+        let Some(lead) = tracks.iter().find(|&&t| t == track).or(tracks.first()) else {
+            return self.complain("Select an audio track to monitor its input.", cx);
+        };
+        let on = !self.session().track_state(*lead).monitoring;
         let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
-            if let Err(error) = this.with_session(cx, |s| s.set_monitoring(track, on)) {
+            if let Err(error) = this.with_session(cx, |s| s.monitor_tracks(&tracks, on)) {
                 this.complain(error.to_string(), cx);
             }
         };
@@ -521,32 +620,36 @@ impl Workspace {
     /// Any number of audio tracks and one instrument are armed. Without one, the
     /// selected instrument records. `exclusive` disarms all other tracks.
     pub fn toggle_arm(&mut self, track: TrackId, exclusive: bool, cx: &mut Context<Self>) {
-        let kind = self.project().track(track).map(|track| track.kind);
-        let Some(kind) = kind.filter(|kind| kind.has_clips()) else {
-            return;
+        let mut tracks = if exclusive {
+            vec![track]
+        } else {
+            self.session().selected_strips(track)
         };
-        let on = !self.session().track_state(track).armed;
-        if on && self.is_foreign(track) {
-            self.complain(
-                "This instrument belongs to somebody else. Choose one of your own to record \
-                 notes, or use Take Over.",
+        tracks.retain(|&id| {
+            self.project().track(id).is_some_and(|t| t.kind.has_clips()) && !self.is_foreign(id)
+        });
+        let Some(&lead) = tracks.iter().find(|&&t| t == track).or(tracks.first()) else {
+            return self.complain(
+                "Choose an audio track or an instrument of your own to record, or use Take Over.",
                 cx,
             );
-            return;
-        }
+        };
+        let on = !self.session().track_state(lead).armed;
+        let audio = !self.session().audio_tracks(&tracks).is_empty();
         let arm = move |this: &mut Self, cx: &mut Context<Self>| {
-            let session = this.session_mut();
-            if exclusive {
-                session.disarm_tracks();
+            if let Err(error) = this
+                .session_mut()
+                .arm_for_recording(&tracks, lead, on, exclusive)
+            {
+                return this.complain(error.to_string(), cx);
             }
-            session.arm_track(track, on);
             // Now it is the choice of the user, also to record both together.
             this.armed_by_key = this
                 .armed_by_key
                 .filter(|id| !on && *id != track && !exclusive);
             cx.notify();
         };
-        match on && kind == TrackKind::Audio {
+        match on && audio {
             true => self.with_microphone(cx, arm),
             false => arm(self, cx),
         }
@@ -622,14 +725,12 @@ impl Workspace {
             .session
             .as_mut()
             .expect("the window goes when its project is closed");
-        let project = session.project();
-        let track = self
-            .selection
-            .track
-            .filter(|id| project.track(*id).is_some())
-            .or_else(|| project.tracks_in_order().first().map(|t| t.id));
-        session.select_track(track);
-        self.selection.track = track;
+        session.reconcile_tracks();
+        if session.selected_track().is_none() {
+            let first = session.project().tracks_in_order().first().map(|t| t.id);
+            session.select_tracks(first, &[]);
+        }
+        self.selection.track = session.selected_track();
         let (project, editor) = (session.project(), session.editor());
         self.selection
             .regions
