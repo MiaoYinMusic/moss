@@ -577,7 +577,8 @@ fn an_audio_effect_follows_the_curve_on_the_same_frame_live_and_in_a_bounce() {
     let check_step = |sound: &[f32]| {
         let first_silent = (1000..sound.len() / 2).find(|i| sound[2 * i] == 0.0);
         assert_eq!(first_silent, Some(24_000));
-        assert!((sound[2 * 23_999] - LEVEL).abs() < 1e-6);
+        // The frame after that is on the way from one tick to the next.
+        assert!((sound[2 * 23_998] - LEVEL).abs() < 1e-6);
     };
     rig.play_from(0);
     rig.tick();

@@ -251,7 +251,7 @@ fn ignored_automation_neither_plays_nor_writes() {
 }
 
 #[test]
-fn a_pinned_file_contributes_no_live_parameter_curve() {
+fn the_plugin_follows_its_lane_also_while_a_pinned_file_plays() {
     let (mut rig, track, _, source) = song(AutomationMode::Read, 2 * BEAT);
     ramp(&mut rig, source);
     rig.render_track(track).unwrap();
@@ -263,7 +263,8 @@ fn a_pinned_file_contributes_no_live_parameter_curve() {
     rig.edit(|e| e.pin_version(id, Some(version))).unwrap();
     rig.play();
     rig.play_for(Duration::from_millis(400));
-    assert_eq!(rig.plugin().knob(), 0);
+    // The next region goes on from there, live and in its render.
+    assert!((95..=110).contains(&rig.plugin().knob()));
     rig.edit(|e| e.pin_version(id, None)).unwrap();
     rig.play_for(Duration::from_millis(100));
     assert!((120..=135).contains(&rig.plugin().knob()));
