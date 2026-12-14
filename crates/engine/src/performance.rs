@@ -1,0 +1,557 @@
+//! What an instrument is told: the notes and controllers of the plan and those
+//! played live, merged so that no key is left hanging.
+
+use moss_model::Ticks;
+
+use crate::plan::{CONTROLS, PITCH_BEND, PRESSURE, PlanTrack, control_of, event_of};
+use crate::processor::{MAX_EVENTS, NoteEvent, NoteKind};
+
+/// Most notes of the plan that begin in one block.
+const MAX_NOTE_ONS: usize = 128;
+/// Most live events in one block.
+pub(crate) const MAX_LIVE: usize = 64;
+/// Most moves of controllers in one block.
+const MAX_CONTROLS: usize = 128;
+// Each of the 128 keys may be held by the plan, and be released. Each new note can
+// release the same key first, if it is held by the plan or live.
+const _: () = assert!(128 + 2 * MAX_NOTE_ONS + 128 + 2 * MAX_LIVE + MAX_CONTROLS <= MAX_EVENTS);
+
+/// The pedals: sustain, portamento, sostenuto, soft, legato and hold 2.
+const PEDALS: std::ops::RangeInclusive<usize> = 64..=69;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Source {
+    Plan,
+    Live,
+}
+
+/// What comes first of the events on the same frame.
+///
+/// For the plan, a key is released before it is struck again, and controllers come
+/// before the notes that they are for. A note that is over within its first frame
+/// ends after it has begun, or it would never end.
+///
+/// What is played live keeps the order in which it was played. A drum pad can press
+/// and release at the same moment, and so does everything that arrives late.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Eq, Ord)]
+enum Rank {
+    Release,
+    ControlOrLive,
+    Strike,
+    EndAtOnce,
+}
+
+/// An event before it is known whether the instrument has to hear it.
+#[derive(Clone, Copy)]
+struct Raw {
+    event: NoteEvent,
+    source: Source,
+    rank: Rank,
+}
+
+/// The state of an instrument's keys and controllers, and its next events.
+pub(crate) struct Performance {
+    /// Start and end of the note of the plan that holds each key.
+    held: [Option<(Ticks, Ticks)>; 128],
+    /// Keys that the instrument was told to hold, one bit each, for the plan and
+    /// for the live player. It sounds until both have let go.
+    by_plan: u128,
+    by_live: u128,
+    /// What each controller was last set to. `NaN` if it never was.
+    controls: [f32; CONTROLS],
+    /// Controllers that the live player has moved away from zero.
+    live_controls: [bool; CONTROLS],
+
+    release_plan: bool,
+    release_live: bool,
+    chase: bool,
+
+    raw: EventList<Raw>,
+    raw_controls: usize,
+    events: EventList<NoteEvent>,
+}
+
+/// The part of the plan that falls into a block.
+pub(crate) struct Window<F> {
+    /// Notes that start in `from..until` begin now.
+    pub from: f64,
+    pub until: f64,
+    /// Turns a tick into a frame of the block.
+    pub offset_of: F,
+}
+
+impl Performance {
+    pub fn new() -> Self {
+        Self {
+            held: [None; 128],
+            by_plan: 0,
+            by_live: 0,
+            controls: [f32::NAN; CONTROLS],
+            live_controls: [false; CONTROLS],
+            release_plan: false,
+            release_live: false,
+            chase: true,
+            raw: EventList::new(Raw {
+                event: UNUSED,
+                source: Source::Plan,
+                rank: Rank::Release,
+            }),
+            raw_controls: 0,
+            events: EventList::new(UNUSED),
+        }
+    }
+
+    /// For a new instrument, which has heard nothing yet.
+    pub fn forget(&mut self) {
+        self.held = [None; 128];
+        (self.by_plan, self.by_live) = (0, 0);
+        self.controls = [f32::NAN; CONTROLS];
+        self.live_controls = [false; CONTROLS];
+        self.chase = true;
+    }
+
+    /// With the next block, the plan lets go of keys, pedals and the pitch wheel.
+    pub fn release_plan(&mut self) {
+        self.release_plan = true;
+    }
+
+    /// The same for what is played live.
+    pub fn release_live(&mut self) {
+        self.release_live = true;
+    }
+
+    /// With the next block, controllers take the values that they have there in
+    /// the plan.
+    pub fn chase(&mut self) {
+        self.chase = true;
+    }
+
+    pub fn is_played_live(&self) -> bool {
+        self.by_live != 0 || self.live_controls.contains(&true)
+    }
+
+    /// The notes have changed. Those that go on keep sounding, up to their new
+    /// end. The others stop.
+    pub fn follow(&mut self, track: &PlanTrack) {
+        for (key, held) in self.held.iter_mut().enumerate() {
+            let Some((start, end)) = held else { continue };
+            let note = (track.notes)
+                .binary_search_by_key(&(*start, key as u8), |note| (note.start, note.key));
+            *end = note.map_or(Ticks::MIN, |i| track.notes[i].end);
+        }
+    }
+
+    /// Takes down the events of a block. `window` is `None` while nothing plays.
+    pub fn prepare(
+        &mut self,
+        track: &PlanTrack,
+        controls_used: usize,
+        window: Option<Window<impl Fn(Ticks) -> u32>>,
+        live: &[NoteEvent],
+    ) {
+        self.raw.clear();
+        self.raw_controls = 0;
+        self.let_go();
+        if let Some(window) = window {
+            if std::mem::take(&mut self.chase) {
+                self.chase_controls(track, controls_used, window.from);
+            }
+            self.collect_controls(track, &window);
+            self.collect_notes(track, &window);
+        }
+        for event in live {
+            self.push(*event, Source::Live, Rank::ControlOrLive);
+        }
+        self.raw.sort_by_key(|raw| (raw.event.offset, raw.rank));
+        self.resolve();
+    }
+
+    pub fn events(&self) -> &[NoteEvent] {
+        self.events.as_slice()
+    }
+
+    fn push(&mut self, event: NoteEvent, source: Source, rank: Rank) {
+        self.raw.push(Raw {
+            event,
+            source,
+            rank,
+        });
+    }
+
+    fn let_go(&mut self) {
+        let plan = std::mem::take(&mut self.release_plan);
+        let live = std::mem::take(&mut self.release_live);
+        for key in keys(if plan { self.by_plan } else { 0 }) {
+            self.push(event(0, key, NoteKind::Off), Source::Plan, Rank::Release);
+        }
+        for key in keys(if live { self.by_live } else { 0 }) {
+            self.push(event(0, key, NoteKind::Off), Source::Live, Rank::Release);
+        }
+        if plan {
+            self.held = [None; 128];
+        }
+        for control in PEDALS.chain([PRESSURE, PITCH_BEND]) {
+            let is_live = self.live_controls[control];
+            let is_set = self.controls[control].abs() > 0.0;
+            if is_set && (if is_live { live } else { plan }) {
+                let source = if is_live { Source::Live } else { Source::Plan };
+                self.push_control(0, event_of(control, 0.0), source);
+                // So that chasing compares with what the instrument will have.
+                self.controls[control] = 0.0;
+            }
+        }
+        if live {
+            self.live_controls = [false; CONTROLS];
+        }
+    }
+
+    fn push_control(&mut self, offset: u32, kind: NoteKind, source: Source) {
+        if self.raw_controls < MAX_CONTROLS {
+            self.raw_controls += 1;
+            self.push(event(offset, 0, kind), source, Rank::ControlOrLive);
+        }
+    }
+
+    fn chase_controls(&mut self, track: &PlanTrack, controls_used: usize, from: f64) {
+        let next = (track.controls).partition_point(|control| (control.tick as f64) < from);
+        let mut seen = [false; CONTROLS];
+        let mut missing = controls_used;
+        for (control, value) in
+            (track.controls[..next].iter().rev()).filter_map(|control| control_of(control.kind))
+        {
+            if missing == 0 {
+                break;
+            }
+            if !std::mem::replace(&mut seen[control], true) {
+                missing -= 1;
+                if self.controls[control] != value && !self.live_controls[control] {
+                    self.push_control(0, event_of(control, value), Source::Plan);
+                }
+            }
+        }
+    }
+
+    fn collect_controls(&mut self, track: &PlanTrack, window: &Window<impl Fn(Ticks) -> u32>) {
+        let before =
+            |tick: f64| (track.controls).partition_point(|control| (control.tick as f64) < tick);
+        let due =
+            &track.controls[before(window.from)..before(window.until).max(before(window.from))];
+        // If there are too many, the last ones matter most.
+        let room = MAX_CONTROLS - self.raw_controls;
+        for control in &due[due.len().saturating_sub(room)..] {
+            if control_of(control.kind).is_some() {
+                self.push_control((window.offset_of)(control.tick), control.kind, Source::Plan);
+            }
+        }
+    }
+
+    /// Queues the notes that start in the window, and the ends of those that end
+    /// before it does.
+    fn collect_notes(&mut self, track: &PlanTrack, window: &Window<impl Fn(Ticks) -> u32>) {
+        let offset_of = &window.offset_of;
+        let first = (track.notes).partition_point(|note| (note.start as f64) < window.from);
+        for note in track.notes[first..]
+            .iter()
+            .take_while(|note| (note.start as f64) < window.until)
+            .take(MAX_NOTE_ONS)
+        {
+            let key = note.key & 127;
+            let held = &mut self.held[usize::from(key)];
+            // The key may still be down from an overlapping note.
+            if let Some((_, previous_end)) = held.replace((note.start, note.end)) {
+                let off = offset_of(previous_end.min(note.start));
+                let off = event(off, key, NoteKind::Off);
+                self.push(off, Source::Plan, Rank::Release);
+            }
+            let velocity = note.velocity;
+            let on = event(offset_of(note.start), key, NoteKind::On { velocity });
+            self.push(on, Source::Plan, Rank::Strike);
+        }
+        for key in 0..128u8 {
+            let held = &mut self.held[usize::from(key)];
+            if let Some((start, end)) = *held
+                && (end as f64) < window.until
+            {
+                *held = None;
+                let off = offset_of(end);
+                let is_new = start as f64 >= window.from;
+                let rank = match is_new && offset_of(start) == off {
+                    true => Rank::EndAtOnce,
+                    false => Rank::Release,
+                };
+                self.push(event(off, key, NoteKind::Off), Source::Plan, rank);
+            }
+        }
+    }
+
+    /// Turns the events of both players, in the order of time, into what the
+    /// instrument should hear.
+    fn resolve(&mut self) {
+        self.events.clear();
+        for Raw { event, source, .. } in self.raw.as_slice() {
+            let bit = 1u128 << (event.key & 127);
+            let (own, other) = match source {
+                Source::Plan => (&mut self.by_plan, self.by_live),
+                Source::Live => (&mut self.by_live, self.by_plan),
+            };
+            match event.kind {
+                NoteKind::On { .. } => {
+                    if (*own | other) & bit != 0 {
+                        // Released before it is struck again.
+                        let off = NoteKind::Off;
+                        self.events.push(NoteEvent {
+                            kind: off,
+                            ..*event
+                        });
+                    }
+                    *own |= bit;
+                    self.events.push(*event);
+                }
+                NoteKind::Off => {
+                    if *own & bit != 0 && other & bit == 0 {
+                        self.events.push(*event);
+                    }
+                    *own &= !bit;
+                }
+                kind => {
+                    if let Some((control, value)) = control_of(kind) {
+                        self.controls[control] = value;
+                        self.live_controls[control] = *source == Source::Live && value != 0.0;
+                        self.events.push(*event);
+                    }
+                }
+            }
+        }
+    }
+}
+
+const UNUSED: NoteEvent = event(0, 0, NoteKind::Off);
+
+const fn event(offset: u32, key: u8, kind: NoteKind) -> NoteEvent {
+    NoteEvent { offset, key, kind }
+}
+
+fn keys(set: u128) -> impl Iterator<Item = u8> {
+    (0..128).filter(move |key| set & (1 << key) != 0)
+}
+
+/// A list of fixed capacity.
+struct EventList<T> {
+    events: Box<[T]>,
+    len: usize,
+}
+
+impl<T: Copy> EventList<T> {
+    fn new(unused: T) -> Self {
+        Self {
+            events: vec![unused; MAX_EVENTS].into(),
+            len: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Does nothing if the list is full, which the limits above rule out.
+    fn push(&mut self, event: T) {
+        if let Some(slot) = self.events.get_mut(self.len) {
+            *slot = event;
+            self.len += 1;
+        }
+    }
+
+    /// Keeps the order of events with equal keys. The sort in the standard
+    /// library that does so allocates. The list is nearly sorted already.
+    fn sort_by_key<K: Ord>(&mut self, key: impl Fn(&T) -> K) {
+        for end in 1..self.len {
+            let mut i = end;
+            while i > 0 && key(&self.events[i - 1]) > key(&self.events[i]) {
+                self.events.swap(i - 1, i);
+                i -= 1;
+            }
+        }
+    }
+
+    fn as_slice(&self) -> &[T] {
+        &self.events[..self.len]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::plan::{PlanControl, PlanNote};
+
+    /// Small random numbers, the same ones each time.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, below: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040);
+            (self.0 >> 33) % below
+        }
+    }
+
+    fn random_track(dice: &mut Dice) -> PlanTrack {
+        let notes = (0..dice.roll(600)).map(|_| {
+            let start = dice.roll(2_000) as Ticks;
+            PlanNote {
+                start,
+                end: start + 1 + dice.roll(300) as Ticks,
+                key: dice.roll(128) as u8,
+                velocity: 1.0,
+            }
+        });
+        let notes = PlanNote::sorted(notes);
+        let mut controls: Vec<_> = (0..dice.roll(600))
+            .map(|_| PlanControl {
+                tick: dice.roll(2_000) as Ticks,
+                kind: NoteKind::Control {
+                    controller: 60 + dice.roll(6) as u8,
+                    value: dice.roll(3) as f32 / 2.0,
+                },
+            })
+            .collect();
+        controls.sort_by_key(|control| control.tick);
+        PlanTrack {
+            notes,
+            controls: Arc::from(controls),
+            ..PlanTrack::default()
+        }
+    }
+
+    #[test]
+    fn whatever_happens_every_key_is_released_once_and_every_pedal_lifted() {
+        let mut dice = Dice(7);
+        for _ in 0..300 {
+            let mut performance = Performance::new();
+            let mut track = random_track(&mut dice);
+            let mut down = [false; 128];
+            let mut held_live = [false; 128];
+            let mut pedals = [0.0; 128];
+            let mut from = 0.0;
+            for step in 0..40 {
+                let is_last = step == 39;
+                if dice.roll(8) == 0 {
+                    track = random_track(&mut dice);
+                    performance.follow(&track);
+                }
+                if dice.roll(8) == 0 || is_last {
+                    performance.release_plan();
+                    performance.chase();
+                    from = dice.roll(2_000) as f64;
+                }
+                if dice.roll(10) == 0 || is_last {
+                    performance.release_live();
+                    held_live = [false; 128];
+                }
+                let mut live: Vec<_> = (0..dice.roll(MAX_LIVE as u64 + 1))
+                    .map(|_| {
+                        let kind = match dice.roll(5) {
+                            0 | 1 => NoteKind::On { velocity: 1.0 },
+                            2 | 3 => NoteKind::Off,
+                            _ => NoteKind::Control {
+                                controller: 64,
+                                value: dice.roll(2) as f32,
+                            },
+                        };
+                        // Few keys and frames, so that some come at once.
+                        let key = match kind {
+                            NoteKind::Control { .. } => 0,
+                            _ => dice.roll(20) as u8,
+                        };
+                        event(14 * dice.roll(8) as u32, key, kind)
+                    })
+                    .collect();
+                live.sort_by_key(|event| event.offset);
+                let until = from + dice.roll(200) as f64 + 1.0;
+                let window = Window {
+                    from,
+                    until,
+                    offset_of: |tick: Ticks| (tick as f64 - from).clamp(0.0, 99.0) as u32,
+                };
+                // Stopped now and then, and at the end.
+                let window = (dice.roll(6) > 0 && !is_last).then_some(window);
+                let live = if is_last { &[][..] } else { &live };
+                for event in live {
+                    match event.kind {
+                        NoteKind::On { .. } => held_live[usize::from(event.key)] = true,
+                        NoteKind::Off => held_live[usize::from(event.key)] = false,
+                        _ => {}
+                    }
+                }
+                performance.prepare(&track, 6, window, live);
+                from = until;
+                let events = performance.events();
+                assert!(events.len() <= MAX_EVENTS && events.is_sorted_by_key(|e| e.offset));
+                for event in events {
+                    let down = &mut down[usize::from(event.key)];
+                    match event.kind {
+                        NoteKind::On { .. } => assert!(!std::mem::replace(down, true)),
+                        NoteKind::Off => assert!(std::mem::replace(down, false)),
+                        NoteKind::Control { controller, value } => {
+                            pedals[usize::from(controller)] = value;
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                // What sounds is what somebody holds, also after events at once.
+                for (key, down) in down.iter().enumerate() {
+                    let held = performance.held[key].is_some() || held_live[key];
+                    assert_eq!(*down, held, "key {key}");
+                }
+            }
+            assert_eq!(down, [false; 128]);
+            // Only those that are pedals.
+            assert_eq!(pedals[64..], [0.0; 64]);
+        }
+    }
+
+    #[test]
+    fn a_flood_of_events_loses_neither_the_end_of_a_note_nor_the_last_value() {
+        let chord = |start: Ticks| {
+            (0..128).map(move |key| PlanNote {
+                start,
+                end: start + 10,
+                key,
+                velocity: 1.0,
+            })
+        };
+        let controls = (0..1_000).map(|i| PlanControl {
+            tick: 5,
+            kind: NoteKind::PitchBend(i as f32 / 999.0),
+        });
+        let track = PlanTrack {
+            notes: PlanNote::sorted(chord(0).chain(chord(5))),
+            controls: controls.collect(),
+            ..PlanTrack::default()
+        };
+        let mut performance = Performance::new();
+        let live = [event(0, 5, NoteKind::On { velocity: 1.0 }); MAX_LIVE];
+        for from in [0.0, 5.0, 10.0] {
+            let window = Window {
+                from,
+                until: from + 5.0,
+                offset_of: |_| 0,
+            };
+            performance.prepare(&track, 1, Some(window), &live);
+            if from == 5.0 {
+                assert_eq!(performance.controls[PITCH_BEND], 1.0);
+            }
+        }
+        performance.release_live();
+        let window = Window {
+            from: 15.0,
+            until: 20.0,
+            offset_of: |_| 0,
+        };
+        performance.prepare(&track, 1, Some(window), &[]);
+        assert_eq!((performance.by_plan, performance.by_live), (0, 0));
+    }
+}

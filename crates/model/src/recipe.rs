@@ -1,0 +1,241 @@
+//! Which rendered file stands for which notes, and who has to render.
+//!
+//! The channel strip of a track is cut into segments: neighbouring plug-ins of
+//! one owner. Only the first segment is dealt with here, the instrument and the
+//! effects right behind it with the same owner. The later ones, effects of other
+//! people behind it, take the file of the segment before as their input. They
+//! are not rendered yet: a computer that has these plug-ins runs them live, and
+//! the others hear the sound without them.
+
+use std::collections::HashSet;
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+
+use crate::{
+    Clip, ControlKind, Device, FileHash, PersonId, Project, Recipe, Slot, SlotId, SourceId,
+    SourceKind, Ticks, TrackId, TrackKind, Version, VersionId,
+};
+
+/// Why a version is played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fit {
+    /// Somebody has chosen it for the clip.
+    Pinned,
+    /// It is what the notes and the plug-ins say now.
+    Exact,
+    /// Only the tempo is different. Stretch it.
+    OtherTempo,
+    /// Made from older notes or settings; the right one is not there yet.
+    Outdated,
+}
+
+/// A source that has to be rendered through the first plug-ins of a track.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderJob {
+    pub source: SourceId,
+    /// The track whose plug-ins play it.
+    pub sound_from: TrackId,
+    pub slots: Vec<SlotId>,
+    pub recipe: Recipe,
+    /// Of the source. The tail comes after it.
+    pub length: Ticks,
+}
+
+impl Project {
+    /// The instrument of a track and the effects behind it that belong to the
+    /// same person, without those that are bypassed. Nothing if there is no
+    /// instrument.
+    pub fn first_segment(&self, track: TrackId) -> Vec<&Slot> {
+        let mut slots = self.slots(track).iter();
+        let instrument = match slots.next() {
+            Some(slot) if slot.device.is_instrument() && !slot.bypassed => slot,
+            _ => return Vec::new(),
+        };
+        let effects = slots.filter(|slot| !slot.bypassed);
+        let effects = effects.take_while(|slot| slot.owner == instrument.owner);
+        std::iter::once(instrument).chain(effects).collect()
+    }
+
+    /// The plug-ins that have to change hands together with this one. Effects
+    /// right behind an instrument of the same person are rendered with it: with
+    /// two owners, the others would not hear them any more. The instrument comes
+    /// first. Any other effect is alone.
+    pub fn taken_with(&self, slot: SlotId) -> Vec<&Slot> {
+        let Some(found) = self.slot(slot) else {
+            return Vec::new();
+        };
+        let mut slots = self.slots(found.track).iter();
+        if let Some(instrument) = slots.next().filter(|slot| slot.device.is_instrument()) {
+            let is_same = |slot: &&Slot| slot.owner == instrument.owner;
+            let effects = slots.take_while(|slot| slot.bypassed || is_same(slot));
+            let together: Vec<_> = std::iter::once(instrument)
+                .chain(effects.filter(is_same))
+                .collect();
+            if together.iter().any(|it| it.id == slot) {
+                return together;
+            }
+        }
+        vec![found]
+    }
+
+    /// Everything that decides how the notes of `source` sound through the first
+    /// segment of `sound_from`, as a hash. `None` without an instrument.
+    ///
+    /// It reads all notes, so do not ask in every frame.
+    pub fn recipe(&self, source: SourceId, sound_from: TrackId) -> Option<Recipe> {
+        let SourceKind::Midi { signature, .. } = self.source(source)?.kind else {
+            return None;
+        };
+        let segment = self.first_segment(sound_from);
+        if segment.is_empty() {
+            return None;
+        }
+        let (notes, controls) = (self.notes(source), self.controls(source));
+        // The ids stay out of it: an independent copy can use the same file.
+        let mut notes: Vec<_> = (notes.iter())
+            .map(|note| (note.start, note.key, note.length, note.velocity))
+            .collect();
+        notes.sort_unstable();
+        let mut controls: Vec<_> = (controls.iter())
+            .map(|control| (control.tick, control.kind, control.amount.to_bits()))
+            .collect();
+        controls.sort_unstable();
+        let ingredients = Ingredients {
+            notes,
+            controls,
+            signature: (signature.beats(), signature.unit()),
+            plugins: (segment.iter())
+                .map(|slot| match &slot.device {
+                    Device::Vst3(plugin) => (plugin.class_id, slot.state),
+                })
+                .collect(),
+        };
+        let music = postcard::to_stdvec(&ingredients).ok()?;
+        let hash = |tempo: Option<f64>| {
+            let mut hash = Sha256::new();
+            // Another number if renders become better, and everything is rendered again.
+            // Number 1 did not wait for the sounds of a plug-in, and could be silent.
+            hash.update(b"moss recipe 2\0");
+            hash.update(&music);
+            hash.update(tempo.map_or([0; 8], |bpm| bpm.to_bits().to_le_bytes()));
+            hash.finalize().into()
+        };
+        Some(Recipe {
+            full: hash(Some(self.bpm().get())),
+            without_tempo: hash(None),
+        })
+    }
+
+    /// The version that a region of notes plays when its instrument does not run
+    /// live, and how well it fits. `None` if there is none, so that nothing can
+    /// be heard yet, or if the track has no instrument.
+    pub fn version_for(&self, clip: &Clip) -> Option<(&Version, Fit)> {
+        if let Some(version) = clip.pinned.and_then(|id| self.version(id)) {
+            return Some((version, Fit::Pinned));
+        }
+        // Never the old notes of a source while there are right ones anywhere.
+        // Each step looks at the source that the one before was copied from.
+        let mut source = clip.source;
+        for _ in 0..20 {
+            let recipe = self.recipe(source, clip.sound_from)?;
+            let is_original = source == clip.source;
+            if let Some(version) = self.by_recipe(&recipe) {
+                let fit = if is_original {
+                    version.1
+                } else {
+                    Fit::Outdated
+                };
+                return Some((version.0, fit));
+            }
+            let slots: Vec<_> = self.first_segment(clip.sound_from);
+            let slots: Vec<_> = slots.iter().map(|slot| slot.id).collect();
+            let same_slots = self.versions_of(source).rfind(|v| v.slots == slots);
+            let outdated = same_slots.or_else(|| self.versions_of(source).next_back());
+            if let Some(version) = outdated {
+                return Some((version, Fit::Outdated));
+            }
+            match self.source(source)?.kind {
+                SourceKind::Midi {
+                    copied_from: Some(original),
+                    ..
+                } => source = original,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The newest version in the whole project with this recipe, or else with
+    /// one that differs only in tempo.
+    fn by_recipe(&self, recipe: &Recipe) -> Option<(&Version, Fit)> {
+        let find = |id: Option<&VersionId>| self.version(*id?);
+        let exact = find(self.versions.by_recipe.get(&recipe.full));
+        let similar = || find(self.versions.by_music.get(&recipe.without_tempo));
+        (exact.map(|version| (version, Fit::Exact)))
+            .or_else(|| similar().map(|version| (version, Fit::OtherTempo)))
+    }
+
+    /// What the computer of `me` should render now, the first sounding region
+    /// first. Publish the result with
+    /// [`Editor::publish_version`](crate::Editor::publish_version).
+    ///
+    /// These are my own instruments, and those of people who are offline if
+    /// `can_run` says that all plug-ins are installed here. Two computers may
+    /// render the same; the later one wins and nothing is lost.
+    pub fn render_jobs(
+        &self,
+        me: PersonId,
+        can_run: impl Fn(&Device) -> bool,
+        is_online: impl Fn(PersonId) -> bool,
+    ) -> Vec<RenderJob> {
+        let is_mine = |track: TrackId| {
+            let segment = self.first_segment(track);
+            let owner = segment.first().and_then(|slot| slot.owner);
+            !segment.is_empty()
+                && owner.is_none_or(|owner| owner == me || !is_online(owner))
+                && segment.iter().all(|slot| can_run(&slot.device))
+        };
+        let mut clips: Vec<_> = (self.clips())
+            .filter(|clip| clip.kind == TrackKind::Instrument && clip.pinned.is_none())
+            .filter(|clip| is_mine(clip.sound_from))
+            .collect();
+        clips.sort_by_key(|clip| (clip.muted, clip.start, clip.id));
+
+        let mut jobs = Vec::new();
+        let mut done = HashSet::new();
+        let mut planned = HashSet::new();
+        for clip in clips {
+            if !done.insert((clip.source, clip.sound_from)) {
+                continue;
+            }
+            let Some(recipe) = self.recipe(clip.source, clip.sound_from) else {
+                continue;
+            };
+            let exists = self.versions.by_recipe.contains_key(&recipe.full);
+            // Copies sound the same.
+            if exists || !planned.insert(recipe.full) {
+                continue;
+            }
+            let segment = self.first_segment(clip.sound_from);
+            jobs.push(RenderJob {
+                source: clip.source,
+                sound_from: clip.sound_from,
+                slots: segment.iter().map(|slot| slot.id).collect(),
+                recipe,
+                length: self.source(clip.source).map_or(1, |source| source.end),
+            });
+        }
+        jobs
+    }
+}
+
+/// What is hashed. Adding something changes all recipes, and everything would be
+/// rendered again.
+#[derive(Serialize)]
+struct Ingredients {
+    notes: Vec<(Ticks, u8, Ticks, u8)>,
+    controls: Vec<(Ticks, ControlKind, u32)>,
+    signature: (u8, u8),
+    plugins: Vec<([u8; 16], Option<FileHash>)>,
+}

@@ -1,0 +1,534 @@
+//! How a [`Project`] follows from a [`Document`].
+//!
+//! Merging can give a document that makes no sense, such as a clip on a deleted
+//! track. Only this file repairs that, by fixed rules, and the repair is never
+//! written back: two computers that corrected the document would overwrite each
+//! other.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use crate::project::{MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
+use crate::table::Record;
+use crate::value::{Birth, VersionBirth};
+use crate::{
+    Bpm, ChangeId, Clip, ClipId, Control, ControlId, ControlKind, Device, Dirty, Document, Field,
+    Loop, MAX_TIME, Note, NoteId, ObjectId, Person, PersonId, Project, Recipe, Recording,
+    SAMPLE_RATE, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER, Ticks,
+    TimeSignature, Track, TrackId, TrackKind, Value, Version, VersionId,
+};
+
+/// What a clip shows if two people have trimmed it to nothing.
+const SMALLEST_REPAIR: Ticks = TICKS_PER_QUARTER / 4;
+
+impl Project {
+    /// Everything in `document`, from nothing.
+    pub fn of(document: &Document) -> Self {
+        let mut project = Self::default();
+        project.refresh(document, document.objects().map(|(id, _)| id));
+        project
+    }
+
+    /// Computes again what depends on the objects in `touched`, and tells what
+    /// that was. Any number of small steps must give the same as [`Self::of`].
+    pub(crate) fn refresh(
+        &mut self,
+        document: &Document,
+        touched: impl IntoIterator<Item = ObjectId>,
+    ) -> Dirty {
+        let mut dirty = Dirty::default();
+        let mut strips = BTreeSet::new();
+        let mut clips = BTreeSet::new();
+        let mut sources = BTreeSet::new();
+        let mut notes: BTreeMap<SourceId, Vec<NoteId>> = BTreeMap::new();
+        let mut controls: BTreeMap<SourceId, Vec<ControlId>> = BTreeMap::new();
+        // Whether a clip that is hidden may have got what it was missing.
+        let mut arrived = false;
+        let old_bpm = self.bpm;
+
+        for id in touched {
+            let Some(record) = document.record(id) else {
+                continue;
+            };
+            if id == ObjectId::PROJECT {
+                self.name = record.text(Field::NAME).to_owned();
+                let bpm = record.number(Field::BPM).and_then(Bpm::new);
+                self.bpm = bpm.unwrap_or_default();
+                dirty.other = true;
+                continue;
+            }
+            if let Some(tick) = id.as_signature() {
+                self.refresh_signature(tick, record);
+                dirty.time = true;
+                continue;
+            }
+            match record.birth() {
+                Some(Birth::Track(kind)) => {
+                    let id = TrackId(id);
+                    let was_there = if record.is_deleted() {
+                        self.tracks.remove(&id).is_some()
+                    } else {
+                        let track = track(id, *kind, record);
+                        self.tracks.insert(id, track).is_some()
+                    };
+                    if was_there == record.is_deleted() {
+                        // It came or went, and its clips with it.
+                        arrived = true;
+                        clips.extend(self.clips_on(id).map(|clip| clip.id));
+                    }
+                    dirty.tracks.insert(id);
+                }
+                Some(Birth::Slot(device)) => {
+                    let id = SlotId(id);
+                    let old = match slot(id, device, record) {
+                        Some(slot) => {
+                            strips.insert(slot.track);
+                            self.slots.insert(id, slot)
+                        }
+                        None => self.slots.remove(&id),
+                    };
+                    strips.extend(old.map(|slot| slot.track));
+                }
+                Some(Birth::Midi { .. } | Birth::Recording(_)) => {
+                    sources.insert(SourceId(id));
+                }
+                Some(Birth::Clip) => {
+                    clips.insert(ClipId(id));
+                }
+                Some(Birth::Note { source, .. }) => {
+                    notes.entry(*source).or_default().push(NoteId(id));
+                }
+                Some(Birth::Control { source, .. }) => {
+                    controls.entry(*source).or_default().push(ControlId(id));
+                }
+                Some(Birth::Version(birth)) => {
+                    let version = version(VersionId(id), birth, record);
+                    for clip in self.clips.values() {
+                        // Copies and other sources with the same notes use it, too.
+                        if clip.kind == TrackKind::Instrument {
+                            dirty.tracks.insert(clip.track);
+                        }
+                        // It ends where the version ends.
+                        if clip.pinned == Some(version.id) {
+                            clips.insert(clip.id);
+                        }
+                    }
+                    self.versions.insert(created(record), version);
+                    dirty.other = true;
+                }
+                Some(Birth::Person) => {
+                    let person = Person {
+                        id: PersonId(id),
+                        name: record.text(Field::NAME).to_owned(),
+                        colour: record.colour(),
+                    };
+                    self.people.insert(person.id, person);
+                    dirty.other = true;
+                }
+                // Something that only a newer Moss knows.
+                None => {}
+            }
+        }
+
+        for track in &strips {
+            self.refresh_strip(*track);
+        }
+        for (source, mut ids) in notes {
+            ids.sort_unstable();
+            ids.dedup();
+            let list = Arc::make_mut(&mut self.events.entry(source).or_default().notes);
+            list.retain(|note| ids.binary_search(&note.id).is_err());
+            list.extend(ids.iter().filter_map(|id| note(*id, document)));
+            list.sort_by_key(|note| (note.start, note.key, note.id));
+            sources.insert(source);
+        }
+        for (source, mut ids) in controls {
+            ids.sort_unstable();
+            ids.dedup();
+            let list = Arc::make_mut(&mut self.events.entry(source).or_default().controls);
+            list.retain(|control| ids.binary_search(&control.id).is_err());
+            list.extend(ids.iter().filter_map(|id| control(*id, document)));
+            list.sort_by_key(|control| (control.tick, control.kind, control.id));
+            sources.insert(source);
+        }
+        for id in &sources {
+            let events = self.events.get(id);
+            if events.is_some_and(|e| e.notes.is_empty() && e.controls.is_empty()) {
+                self.events.remove(id);
+            }
+            if let Some(source) = self.describe_source(*id, document) {
+                arrived |= self.sources.insert(*id, source).is_none();
+            }
+        }
+
+        if self.bpm != old_bpm {
+            dirty.time = true;
+            clips.extend(self.clips.keys());
+        } else if !sources.is_empty() {
+            let affected = self.clips.values().filter(|c| sources.contains(&c.source));
+            clips.extend(affected.map(|clip| clip.id));
+        }
+        if arrived {
+            clips.extend(&self.hidden);
+        }
+        if !clips.is_empty() {
+            self.refresh_clips(&clips, document, &mut dirty);
+        }
+        if !strips.is_empty() {
+            // Clips that borrow an instrument sound different, too.
+            let borrowers = (self.clips.values()).filter(|clip| strips.contains(&clip.sound_from));
+            dirty.tracks.extend(borrowers.map(|clip| clip.track));
+            dirty.tracks.extend(strips);
+        }
+        dirty
+    }
+
+    fn refresh_signature(&mut self, tick: Ticks, record: &Record) {
+        let signature = match record.raw(Field::SIGNATURE) {
+            Value::Signature(beats, unit) => TimeSignature::new(*beats, *unit),
+            _ => None,
+        };
+        match tick {
+            // There is always one at the start.
+            0 => drop(self.bars.set(0, Some(signature.unwrap_or_default()))),
+            1..=MAX_TIME => drop(self.bars.set(tick, signature)),
+            _ => {}
+        }
+    }
+
+    fn refresh_strip(&mut self, track: TrackId) {
+        let mut strip: Vec<_> = (self.slots.values())
+            .filter(|slot| slot.track == track)
+            .cloned()
+            .collect();
+        // Two people may have chosen an instrument at the same time.
+        let instruments = strip.iter().filter(|slot| slot.device.is_instrument());
+        let instrument = instruments.max_by_key(|s| (s.created, s.id)).map(|s| s.id);
+        strip.retain(|slot| !slot.device.is_instrument() || Some(slot.id) == instrument);
+        strip.sort_by_key(|slot| (!slot.device.is_instrument(), slot.position, slot.id));
+        if strip.is_empty() {
+            self.strips.remove(&track);
+        } else {
+            self.strips.insert(track, strip);
+        }
+    }
+
+    fn describe_source(&self, id: SourceId, document: &Document) -> Option<Source> {
+        let record = document.record(id.0)?;
+        let (kind, start, end) = match record.birth()? {
+            Birth::Midi {
+                copied_from,
+                signature: (beats, unit),
+            } => {
+                let signature = TimeSignature::new(*beats, *unit).unwrap_or_default();
+                // A source always holds its notes. If it were a value that the
+                // writer of a note sets, the shorter of two could win.
+                let notes = self.events.get(&id).map(|events| &events.notes);
+                let last = notes.and_then(|notes| notes.iter().map(Note::end).max());
+                let length = record.integer(Field::LENGTH).unwrap_or(0);
+                let bar = signature.bar_length();
+                let end = match last {
+                    Some(last) if last > length => (last + bar - 1) / bar * bar,
+                    _ => length,
+                };
+                let kind = SourceKind::Midi {
+                    copied_from: *copied_from,
+                    signature,
+                };
+                (kind, 0, end)
+            }
+            Birth::Recording(birth) => {
+                let recording = Recording {
+                    file: birth.file,
+                    frames: birth.frames,
+                    beat_zero: birth.beat_zero,
+                    bpm: Bpm::new(birth.bpm).unwrap_or_default(),
+                    author: birth.author,
+                };
+                let samples_per_tick = recording.bpm.samples_per_tick(SAMPLE_RATE);
+                let start = -(recording.beat_zero as f64) / samples_per_tick;
+                let end = start + recording.frames as f64 / samples_per_tick;
+                let kind = SourceKind::Recording(recording);
+                (kind, start.ceil() as Ticks, end.floor() as Ticks)
+            }
+            _ => return None,
+        };
+        let start = start.clamp(-MAX_TIME, MAX_TIME - 1);
+        Some(Source {
+            id,
+            kind,
+            start,
+            end: end.clamp(start + 1, MAX_TIME),
+        })
+    }
+
+    fn refresh_clips(&mut self, ids: &BTreeSet<ClipId>, document: &Document, dirty: &mut Dirty) {
+        for id in ids {
+            let Some(record) = document.record(id.0) else {
+                continue;
+            };
+            let clip = self.describe_clip(*id, record);
+            if clip.is_some() || record.is_deleted() {
+                self.hidden.remove(id);
+            } else {
+                self.hidden.insert(*id);
+            }
+            dirty.tracks.extend(clip.as_ref().map(|clip| clip.track));
+            let old = match clip {
+                Some(clip) => self.clips.insert(*id, clip),
+                None => self.clips.remove(id),
+            };
+            dirty.tracks.extend(old.map(|clip| clip.track));
+        }
+        self.refresh_loops(dirty);
+    }
+
+    /// `None` if it is deleted or has nowhere to be.
+    fn describe_clip(&self, id: ClipId, record: &Record) -> Option<Clip> {
+        if record.is_deleted() {
+            return None;
+        }
+        let Value::Placement(placement) = record.raw(Field::PLACEMENT) else {
+            return None;
+        };
+        self.track(placement.track)?;
+        let source = self.source(SourceId(record.object(Field::SOURCE)?))?;
+        let follow_tempo = record.flag(Field::FOLLOW_TEMPO);
+        let (kind, ratio) = match &source.kind {
+            SourceKind::Midi { .. } => (TrackKind::Instrument, 1.0),
+            SourceKind::Recording(_) if follow_tempo => (TrackKind::Audio, 1.0),
+            // It keeps its length in seconds, so it covers more beats if the
+            // project is faster now.
+            SourceKind::Recording(recording) => {
+                (TrackKind::Audio, self.bpm.get() / recording.bpm.get())
+            }
+        };
+
+        let pinned = record.object(Field::VERSION).map(VersionId);
+        let open_end = match pinned.and_then(|id| self.version(id)) {
+            Some(version) => version.length.clamp(1, MAX_TIME),
+            None => source.end,
+        };
+        // Notes may be followed by silence, a recording ends where it ends.
+        let (first, last) = match kind {
+            TrackKind::Instrument => (-MAX_TIME, MAX_TIME),
+            TrackKind::Audio => (source.start, source.end),
+        };
+        let left = record.integer(Field::LEFT).unwrap_or(source.start);
+        let right = record.integer(Field::RIGHT);
+        let mut from = left.clamp(first, last);
+        let mut to = right.unwrap_or(open_end).clamp(first, last);
+        if to <= from {
+            // Two people have cut from both sides, and met.
+            to = (from + SMALLEST_REPAIR).min(last);
+            from = from.min(to - 1);
+        }
+
+        let scale = |ticks: Ticks| (ticks as f64 * ratio).round() as Ticks;
+        let source_tick = placement.source_tick.clamp(-MAX_TIME, MAX_TIME);
+        let mut start = placement.at.clamp(-MAX_TIME, MAX_TIME) + scale(from - source_tick);
+        let mut end = start + scale(to - from).max(1);
+        if start < 0 {
+            // Somebody moved it to the start while somebody else pulled out its
+            // left edge. What lies before the start of the project is not heard.
+            if end > 0 {
+                from = (from - (start as f64 / ratio).round() as Ticks).min(to - 1);
+            } else {
+                end -= start;
+            }
+            start = 0;
+        }
+        let length = (end - start).clamp(1, MAX_TIME);
+        let start = start.min(MAX_TIME - length);
+
+        let fade = |field| {
+            let ms = record.number(field).unwrap_or(0.0);
+            ms.clamp(0.0, MAX_FADE_MS)
+        };
+        let gain = record.number(Field::GAIN).unwrap_or(0.0);
+        Some(Clip {
+            id,
+            track: placement.track,
+            start,
+            length,
+            kind,
+            source: source.id,
+            source_start: from,
+            source_end: to,
+            is_open_ended: right.is_none(),
+            sound_from: placement.sound_from,
+            looped: match record.raw(Field::LOOP) {
+                Value::Loop(looped) => *looped,
+                _ => Loop::Off,
+            },
+            repeats_until: start + length,
+            name: record.text(Field::NAME).to_owned(),
+            colour: record.colour(),
+            muted: record.flag(Field::MUTED),
+            gain_db: gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB),
+            fade_in_ms: fade(Field::FADE_IN),
+            fade_out_ms: fade(Field::FADE_OUT),
+            follow_tempo,
+            pinned,
+            layer: placement.layer,
+            ratio,
+        })
+    }
+
+    /// Finds out where loops end, which depends on other clips.
+    fn refresh_loops(&mut self, dirty: &mut Dirty) {
+        let own_end = |clip: &Clip| match clip.looped {
+            Loop::Until(tick) => tick.clamp(clip.end(), MAX_TIME),
+            Loop::Off | Loop::UntilNext => clip.end(),
+        };
+        self.end = self.clips.values().map(own_end).max().unwrap_or(0);
+
+        let mut starts: BTreeMap<TrackId, Vec<Ticks>> = BTreeMap::new();
+        for clip in self.clips.values() {
+            if clip.looped == Loop::UntilNext {
+                starts.entry(clip.track).or_default();
+            }
+        }
+        if !starts.is_empty() {
+            for clip in self.clips.values() {
+                if let Some(starts) = starts.get_mut(&clip.track) {
+                    starts.push(clip.start);
+                }
+            }
+            starts
+                .values_mut()
+                .for_each(|starts| starts.sort_unstable());
+        }
+        for clip in self.clips.values_mut() {
+            let until = match clip.looped {
+                Loop::UntilNext => {
+                    let starts = &starts[&clip.track];
+                    let next = starts.partition_point(|start| *start <= clip.start);
+                    let next = starts.get(next).copied().unwrap_or(self.end);
+                    next.max(clip.end())
+                }
+                _ => own_end(clip),
+            };
+            if until != clip.repeats_until {
+                clip.repeats_until = until;
+                dirty.tracks.insert(clip.track);
+            }
+        }
+    }
+}
+
+/// The change that created an object.
+fn created(record: &Record) -> ChangeId {
+    let birth = record.entry(Field::BIRTH);
+    birth.map_or(ChangeId::NOBODY, |entry| entry.origin)
+}
+
+fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
+    let volume = record.number(Field::VOLUME).unwrap_or(0.0);
+    Track {
+        id,
+        name: record.text(Field::NAME).to_owned(),
+        kind,
+        colour: record.colour(),
+        order: record.integer(Field::ORDER).unwrap_or(0),
+        volume_db: volume.clamp(MIN_VOLUME_DB, MAX_VOLUME_DB),
+        pan: record.number(Field::PAN).unwrap_or(0.0).clamp(-1.0, 1.0),
+        muted: record.flag(Field::MUTED),
+    }
+}
+
+fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
+    let Value::Strip(track, position) = record.raw(Field::STRIP) else {
+        return None;
+    };
+    (!record.is_deleted()).then(|| Slot {
+        id,
+        track: *track,
+        device: device.clone(),
+        bypassed: record.flag(Field::BYPASSED),
+        state: record.file(Field::STATE),
+        owner: record.object(Field::OWNER).map(PersonId),
+        position: *position,
+        created: created(record),
+    })
+}
+
+fn note(id: NoteId, document: &Document) -> Option<Note> {
+    let record = document.record(id.0)?;
+    let Some(Birth::Note {
+        start,
+        length,
+        key,
+        velocity,
+        ..
+    }) = record.birth()
+    else {
+        return None;
+    };
+    if record.is_deleted() {
+        return None;
+    }
+    let small = |field, born: u8| record.integer(field).unwrap_or(born.into());
+    let start = record.integer(Field::START).unwrap_or(*start);
+    let start = start.clamp(0, MAX_TIME - 1);
+    let length = record.integer(Field::LENGTH).unwrap_or(*length);
+    Some(Note {
+        id,
+        start,
+        length: length.clamp(1, MAX_TIME - start),
+        key: small(Field::KEY, *key).clamp(0, 127) as u8,
+        velocity: small(Field::VELOCITY, *velocity).clamp(1, 127) as u8,
+    })
+}
+
+fn control(id: ControlId, document: &Document) -> Option<Control> {
+    let record = document.record(id.0)?;
+    let Some(Birth::Control {
+        tick, kind, amount, ..
+    }) = record.birth()
+    else {
+        return None;
+    };
+    let tick = record.integer(Field::START).unwrap_or(*tick);
+    let amount = record.number(Field::AMOUNT).map_or(*amount, |n| n as f32);
+    (!record.is_deleted()).then(|| Control {
+        id,
+        tick: tick.clamp(0, MAX_TIME),
+        kind: *kind,
+        amount: kind.limit(amount),
+    })
+}
+
+impl ControlKind {
+    /// The nearest amount that this kind can have.
+    pub(crate) fn limit(self, amount: f32) -> f32 {
+        let low = if self == Self::PitchBend { -1.0 } else { 0.0 };
+        if amount.is_nan() {
+            0.0
+        } else {
+            amount.clamp(low, 1.0)
+        }
+    }
+}
+
+fn version(id: VersionId, birth: &VersionBirth, record: &Record) -> Version {
+    Version {
+        id,
+        source: birth.source,
+        slots: birth.slots.clone(),
+        recipe: Recipe {
+            full: birth.recipe,
+            without_tempo: birth.music,
+        },
+        file: birth.file,
+        gain: match birth.gain {
+            gain if gain.is_finite() => gain.clamp(0.0, 1_000.0),
+            _ => 1.0,
+        },
+        bpm: Bpm::new(birth.bpm).unwrap_or_default(),
+        beat_zero: birth.beat_zero,
+        frames: birth.frames,
+        length: birth.length,
+        name: record.text(Field::NAME).to_owned(),
+    }
+}

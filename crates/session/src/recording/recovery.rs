@@ -1,0 +1,137 @@
+//! Recordings that a crash has cut off.
+
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use moss_model::{Bpm, Project};
+
+use super::api::InterruptedRecording;
+use super::notes;
+use super::place::{Facts, seconds};
+use super::take::note_of;
+
+/// Where files go that nobody wants.
+const DISCARDED: &str = "discarded";
+
+/// The extensions of unfinished recordings.
+pub(super) const AUDIO: &str = "caf";
+pub(super) const NOTES: &str = "notes";
+
+/// What [`moss_media::Recorder`] writes before the samples.
+const HEADER: u64 = 68;
+
+/// An unfinished file with what is known about it.
+pub(super) struct Unfinished {
+    pub facts: Facts,
+    pub frames: u64,
+}
+
+impl Unfinished {
+    /// `bpm` is the tempo of the project, for a file without a note.
+    pub fn read(path: &Path, bpm: Bpm) -> io::Result<Self> {
+        let mut header = [0; HEADER as usize];
+        let mut file = File::open(path)?;
+        file.read_exact(&mut header)?;
+        // The length is written last, so it is not there after a crash.
+        let bytes = file.metadata()?.len() - HEADER;
+        let field = |at: usize| header[at..].first_chunk::<4>().copied().unwrap_or_default();
+        let rate = u64::from(u32::from_be_bytes(field(20))) << 32;
+        let rate = f64::from_bits(rate | u64::from(u32::from_be_bytes(field(24))));
+        let channels = u32::from_be_bytes(field(44));
+        if &header[..4] != b"caff" || !(1.0..1e7).contains(&rate) || !(1..=2).contains(&channels) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let note = fs::read_to_string(note_of(path)).ok();
+        let facts = note.as_deref().and_then(Facts::parse);
+        Ok(Self {
+            facts: facts.unwrap_or_else(|| Facts::of_lost_file(rate, bpm)),
+            frames: bytes / (4 * u64::from(channels)),
+        })
+    }
+
+    /// How long the music is, without the count-in.
+    fn seconds(&self) -> f64 {
+        let stretches = self.facts.stretches(self.frames);
+        let ticks: i64 = stretches.iter().map(|s| s.end - s.start).sum();
+        seconds(ticks as f64, self.facts.bpm)
+    }
+}
+
+/// Whether notes are in it, and no sound.
+pub(super) fn has_notes(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == NOTES)
+}
+
+/// `None` if it cannot be read or has no music.
+pub(super) fn look_at(path: &Path, project: &Project) -> Option<InterruptedRecording> {
+    let bpm = project.bpm();
+    let (seconds, track) = match has_notes(path) {
+        true => {
+            let take = notes::read(path, project.bars()).ok()?;
+            (seconds(take.length() as f64, bpm), take.track_name)
+        }
+        false => {
+            let unfinished = Unfinished::read(path, bpm).ok()?;
+            (unfinished.seconds(), unfinished.facts.track_name)
+        }
+    };
+    let modified = fs::metadata(path).and_then(|data| data.modified());
+    (seconds > 0.0).then(|| InterruptedRecording {
+        path: path.to_owned(),
+        when: modified.unwrap_or(SystemTime::UNIX_EPOCH),
+        seconds,
+        track,
+    })
+}
+
+/// Looks for files that were never completed. Those without any music are put away.
+pub(super) fn find(folder: &Path, project: &Project) -> Vec<InterruptedRecording> {
+    // Usually there is no such folder, because nothing was recorded yet.
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let files = entries.map(|entry| entry.path());
+    let mut found: Vec<_> = files
+        .filter(|path| has_notes(path) || path.extension().is_some_and(|it| it == AUDIO))
+        .filter_map(|path| {
+            let recording = look_at(&path, project);
+            if recording.is_none() {
+                // If this fails, it is looked at again the next time.
+                let _ = discard(&path);
+            }
+            recording
+        })
+        .collect();
+    found.sort_by_key(|recording| recording.when);
+    found
+}
+
+/// Moves a file with its note to where it is not found any more.
+pub(super) fn discard(path: &Path) -> io::Result<()> {
+    let folder = path.parent().unwrap_or(Path::new(".")).join(DISCARDED);
+    fs::create_dir_all(&folder)?;
+    for path in [path, &note_of(path)] {
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        match fs::rename(path, folder.join(name)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Copies a file with its note into the folder of another project. Returns where the
+/// copy is.
+pub(super) fn copy(path: &Path, folder: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(folder)?;
+    let copy = folder.join(path.file_name().unwrap_or_default());
+    // The note first: a file without one has no place in the project.
+    let note = note_of(path);
+    if note.exists() {
+        fs::copy(&note, note_of(&copy))?;
+    }
+    fs::copy(path, &copy)?;
+    Ok(copy)
+}

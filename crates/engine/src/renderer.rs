@@ -6,75 +6,121 @@
 //! typically within a few milliseconds. Anything with unbounded latency is
 //! therefore forbidden:
 //!
-//! * **No allocation and no freeing.** Buffers are allocated in
-//!   [`Renderer::new`]. Replaced objects are sent back through the garbage
-//!   ring and freed on the main thread.
+//! * **No allocation and no freeing.** Buffers are allocated on the main thread,
+//!   in [`Renderer::new`] and [`Track::new`]. Replaced objects are sent back
+//!   through the garbage ring and freed on the main thread.
 //! * **No locks.** Messages arrive through a wait-free ring buffer and status
 //!   leaves through atomics.
 //! * **No logging, and no syscalls**, with one exception: a plugin in a process of
 //!   its own is woken up and waited for, but never beyond the callback's
-//!   deadline. See [`AudioProcessor::process`].
+//!   deadline. See [`AudioProcessor::finish`].
 //! * **No panics.** Indexing is bounded by the constants below.
 //!
-//! The renderer knows nothing about the sound card, so tests drive it offline.
+//! The renderer knows nothing about the sound card, so tests drive it offline, and
+//! so does [`render_offline`](crate::render_offline).
+//!
+//! # Latency
+//!
+//! All tracks play the same block of the song at the same time, and those with
+//! less latency are delayed afterwards, like the metronome. So everything is heard
+//! [`Renderer::latency`] frames later than without any plugins, and the playhead
+//! takes that into account.
 
-use std::f64::consts::TAU;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use moss_model::{TICKS_PER_BEAT, Ticks};
+use moss_model::{Bars, TICKS_PER_QUARTER, Ticks};
 use rtrb::{Consumer, Producer};
 
-use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, NoteKind, Transport};
-use crate::schedule::{Schedule, ScheduledNote};
+use crate::clips::{FRAME_EPSILON, Fades, Stretch};
+use crate::live::LiveReader;
+use crate::metronome::Metronome;
+use crate::mixer::{DelayLine, Fader};
+use crate::performance::Window;
+use crate::plan::{Compiled, Facts, MAX_TRACKS, Plan, PlanTrack, TrackKey, same_clips};
+use crate::playhead::{Anchor, Playhead, Run};
+use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, Transport};
+use crate::track::{Block, Track};
 
-/// New notes accepted per block. Leaves room in [`MAX_EVENTS`] for a note-off
-/// for each held key plus one for each new note, so a note-off is never lost.
-const MAX_NOTE_ONS: usize = 128;
-const _: () = assert!(MAX_NOTE_ONS + 128 + MAX_NOTE_ONS <= MAX_EVENTS);
+/// How long to wait for one plugin before looking at the others again.
+const PATIENCE: Duration = Duration::from_micros(200);
 
-const TONE_GAIN: f32 = 0.04;
-/// Fade at the edges of each tone and on play/stop, to avoid clicks.
-const FADE_SECONDS: f64 = 0.005;
-
-/// Tolerance for comparing times, in frames. Block positions are sums of
-/// rounded numbers; without this, a note that is due exactly on a block
-/// boundary could land one frame early.
-const FRAME_EPSILON: f64 = 1e-3;
-
-/// Where a plugin sits in the instrument track's chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Slot {
-    /// Turns notes into audio.
-    Instrument,
-    /// Processes the instrument's output.
-    Effect,
-}
+/// If a callback is heard this much earlier or later than right after the last
+/// one, in nanoseconds, something went wrong in between.
+const GAP: u64 = 5_000_000;
 
 pub(crate) enum Message {
-    Schedule(Box<Schedule>),
-    Insert(Slot, Option<Box<dyn AudioProcessor>>),
+    Plan(Box<Compiled>),
+    AddTrack(Box<Track>),
+    RemoveTrack(TrackKey),
+    Insert(TrackKey, usize, Option<Box<dyn AudioProcessor>>),
+    Bypass(TrackKey, usize, bool),
     Play,
     Stop,
     Seek(Ticks),
+    /// Plays from that tick, after so many bars of counting in.
+    Record(Ticks, u32),
     Loop(Option<(Ticks, Ticks)>),
+    Metronome(bool),
+    LiveTrack(Option<TrackKey>),
 }
 
 /// Objects the audio thread is done with, on their way to being freed.
 pub(crate) enum Garbage {
-    Schedule(#[expect(dead_code, reason = "only dropped")] Box<Schedule>),
+    Plan(#[allow(dead_code, reason = "only dropped")] Box<Compiled>),
+    Track(Box<Track>),
     Processor(Box<dyn AudioProcessor>),
+}
+
+impl Garbage {
+    /// Drops everything else.
+    pub fn into_processors(self) -> Vec<Box<dyn AudioProcessor>> {
+        match self {
+            Self::Plan(_) => Vec::new(),
+            Self::Track(track) => track.into_processors().collect(),
+            Self::Processor(processor) => vec![processor],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
     Stopped,
+    /// Only the metronome is heard, until playback starts at this tick.
+    CountIn(Ticks),
     Playing,
-    /// Fading out. When silent, playback returns to where it was stopped:
-    /// `position` and `notes_from` get these values back.
-    Stopping {
-        position: f64,
-        notes_from: f64,
-    },
+}
+
+/// When a callback happens, in nanoseconds of host time.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Timing {
+    pub now: u64,
+    /// When the first frame is heard, if no plugin has latency.
+    pub heard_at: u64,
+    /// Nothing waits for a plugin beyond this.
+    pub deadline: Instant,
+}
+
+/// The deadline of each block of a callback.
+///
+/// All blocks share the time of the callback. If each one could take all of it, a
+/// plugin that hangs would use it up in the first block, and silence all tracks in
+/// the others.
+#[derive(Clone, Copy)]
+struct Deadlines {
+    started: Instant,
+    last: Instant,
+    frames: usize,
+}
+
+impl Deadlines {
+    /// For the block that ends after `done` frames.
+    fn of_block(&self, done: usize) -> Instant {
+        let total = self.last.saturating_duration_since(self.started);
+        let share = total.mul_f64(done as f64 / self.frames.max(1) as f64);
+        // A loop can leave a block of a few frames. It needs about as long as others.
+        let least = Instant::now() + total / 4;
+        (self.started + share).max(least).min(self.last)
+    }
 }
 
 pub(crate) struct Renderer {
@@ -82,101 +128,168 @@ pub(crate) struct Renderer {
     inbox: Consumer<Message>,
     garbage: Producer<Garbage>,
 
-    schedule: Box<Schedule>,
-    instrument: Option<Box<dyn AudioProcessor>>,
-    effect: Option<Box<dyn AudioProcessor>>,
+    plan: Box<Compiled>,
+    /// The capacity never changes.
+    tracks: Vec<Box<Track>>,
+    /// What a track plays that is no longer in the plan.
+    nothing: PlanTrack,
+    live_track: Option<TrackKey>,
+    live: LiveReader,
 
     state: State,
-    /// Project time of the next frame, in ticks. Fractional, because frames
-    /// do not fall on ticks.
-    position: f64,
+    /// Playback since the last jump, and how many frames of it are done.
+    ///
+    /// Everything that is due during a frame happens on that frame. So the frame
+    /// in which a loop ends is the first one of the next lap, and its position
+    /// can be a fraction of a frame before the loop start.
+    stretch: Stretch,
+    frame: u64,
     /// Notes starting at or after this tick have not been played yet. Normally
-    /// within [`FRAME_EPSILON`] of `position`; just after a loop wraps it is
-    /// exactly the loop start, while `position` may be a fraction of a frame
-    /// past it.
+    /// within [`FRAME_EPSILON`] of the position; just after a loop wraps it is
+    /// exactly the loop start.
     notes_from: f64,
     looping: Option<(Ticks, Ticks)>,
     continuous_samples: i64,
 
-    /// End tick of each sounding key.
-    held: [Option<Ticks>; 128],
-    release_all: bool,
-    events: EventList,
+    /// What the playhead is told. The beginning of a new run is filled in when its
+    /// first block is published.
+    run: Run,
+    run_is_new: bool,
+    /// When the next callback is heard, if nothing goes wrong.
+    due_at: Option<u64>,
 
-    tone_level: f32,
+    latency: usize,
+    fades: Fades,
+    metronome: Metronome,
+    metronome_on: bool,
+    metronome_delay: DelayLine,
+    master: Fader,
+    limit: bool,
+    /// The highest level of each channel since the last look, before the limiter.
+    peaks: [f32; 2],
 
-    left: Box<[f32; MAX_BLOCK]>,
-    right: Box<[f32; MAX_BLOCK]>,
+    clicks: Box<[[f32; MAX_BLOCK]; 2]>,
+    mix: Box<[[f32; MAX_BLOCK]; 2]>,
 }
 
 impl Renderer {
     pub fn new(
         sample_rate: f64,
-        schedule: Box<Schedule>,
+        plan: Box<Compiled>,
         inbox: Consumer<Message>,
         garbage: Producer<Garbage>,
+        live: LiveReader,
     ) -> Self {
+        let silence = || Box::new([[0.0; MAX_BLOCK]; 2]);
+        let mut master = Fader::new(sample_rate);
+        master.jump([plan.plan.master_gain; 2]);
         Self {
             sample_rate,
             inbox,
             garbage,
-            schedule,
-            instrument: None,
-            effect: None,
+            tracks: Vec::with_capacity(2 * MAX_TRACKS),
+            nothing: PlanTrack::default(),
+            live_track: None,
+            live,
             state: State::Stopped,
-            position: 0.0,
+            stretch: Stretch {
+                origin: 0.0,
+                ticks_per_frame: ticks_per_frame(&plan.plan, sample_rate),
+            },
+            frame: 0,
             notes_from: 0.0,
             looping: None,
             continuous_samples: 0,
-            held: [None; 128],
-            release_all: false,
-            events: EventList::default(),
-            tone_level: 0.0,
-            left: Box::new([0.0; MAX_BLOCK]),
-            right: Box::new([0.0; MAX_BLOCK]),
+            run: Run::default(),
+            run_is_new: true,
+            due_at: None,
+            latency: 0,
+            fades: Fades::new(sample_rate),
+            metronome: Metronome::new(sample_rate),
+            metronome_on: false,
+            metronome_delay: DelayLine::new(),
+            master,
+            limit: true,
+            peaks: [0.0; 2],
+            clicks: silence(),
+            mix: silence(),
+            plan,
         }
     }
 
-    fn ticks_per_frame(&self) -> f64 {
-        self.schedule.bpm.samples_per_tick(self.sample_rate).recip()
+    /// For a file, which can hold levels that the sound card would cut off.
+    pub fn without_limiter(mut self) -> Self {
+        self.limit = false;
+        self
     }
 
-    /// Fills `output`, interleaved, with `channels` samples per frame. Returns
-    /// the peak level of the left and right channels.
-    ///
-    /// Calls `on_block(frame, ticks, ticks_per_second)` for each stretch of
-    /// continuous playback: from `frame` on, the position is `ticks`.
-    ///
-    /// Nothing waits for a plugin beyond `deadline`.
+    /// Project time of the next frame, in ticks. Fractional, because frames do not
+    /// fall on ticks.
+    fn position(&self) -> f64 {
+        self.stretch.tick_at(self.frame)
+    }
+
+    /// By how many frames everything is late, because of plugins.
+    pub fn latency(&self) -> usize {
+        self.latency
+    }
+
+    pub fn take_peaks(&mut self) -> [f32; 2] {
+        std::mem::take(&mut self.peaks)
+    }
+
+    /// How long after playing a key live it is heard, without the latency of
+    /// plugins.
+    pub fn live_delay_nanos(&self) -> u64 {
+        self.live.delay_nanos()
+    }
+
+    /// Fills `output`, interleaved, with `channels` samples per frame, and tells
+    /// `playhead` when each part of it is heard.
     pub fn render(
         &mut self,
         output: &mut [f32],
         channels: usize,
-        deadline: Instant,
-        mut on_block: impl FnMut(usize, f64, f64),
-    ) -> [f32; 2] {
+        timing: Timing,
+        playhead: &Playhead,
+    ) {
         self.receive();
-        let mut peaks = [0.0f32; 2];
+        let frames = output.len() / channels.max(1);
+        self.begin_callback(frames);
+        let nanos_per_frame = 1e9 / self.sample_rate;
+        let length = (frames as f64 * nanos_per_frame) as u64;
+        let due_at = self.due_at.replace(timing.heard_at + length);
+        if due_at.is_some_and(|due_at| timing.heard_at.abs_diff(due_at) > GAP) {
+            // Nothing was heard in between, so the same position is heard at
+            // another time.
+            self.start_run();
+            // And perhaps the output has a shorter latency now.
+            self.live.forget_delay();
+        }
+        (self.live).receive(timing.now, timing.heard_at, length);
+        let deadlines = Deadlines {
+            started: Instant::now(),
+            last: timing.deadline,
+            frames,
+        };
+
         let mut rendered = 0;
         let mut rest = output;
         while rest.len() >= channels && channels > 0 {
-            let ticks_per_second = match self.state {
-                State::Stopped => 0.0,
-                _ => self.sample_rate * self.ticks_per_frame(),
-            };
-            on_block(rendered, self.position, ticks_per_second);
-            let frames = self.render_block((rest.len() / channels).min(MAX_BLOCK), deadline);
+            let late = (rendered + self.latency) as f64 * nanos_per_frame;
+            self.publish(timing.heard_at + late as u64, playhead);
+            let frames = (rest.len() / channels).min(MAX_BLOCK);
+            let frames = self.render_block(frames, rendered, timing.heard_at, deadlines);
             let (block, tail) = rest.split_at_mut(frames * channels);
             rest = tail;
             rendered += frames;
-            for (i, frame) in block.chunks_exact_mut(channels).enumerate() {
-                let (l, r) = (self.left[i], self.right[i]);
-                peaks = [peaks[0].max(l.abs()), peaks[1].max(r.abs())];
+            let [left, right] = &*self.mix;
+            for ((frame, l), r) in block.chunks_exact_mut(channels).zip(left).zip(right) {
                 match frame {
                     [mono] => *mono = (l + r) * 0.5,
                     [first, second, others @ ..] => {
-                        *first = l;
-                        *second = r;
+                        *first = *l;
+                        *second = *r;
                         others.fill(0.0);
                     }
                     [] => {}
@@ -184,10 +297,15 @@ impl Renderer {
             }
         }
         rest.fill(0.0);
-        peaks
+        for track in &mut self.tracks {
+            track.publish_peaks();
+        }
+        self.dismiss_tracks(false);
     }
 
-    fn receive(&mut self) {
+    /// Does what the app has asked for. This is also called without any audio,
+    /// while there is no device.
+    pub fn receive(&mut self) {
         // A message can retire one object. If there is no room to send it back,
         // leave the message queued for the next callback.
         while self.garbage.slots() > 0 {
@@ -195,50 +313,80 @@ impl Renderer {
                 return;
             };
             match message {
-                Message::Schedule(new) => {
-                    let old = std::mem::replace(&mut self.schedule, new);
-                    self.retire(Garbage::Schedule(old));
-                }
-                Message::Insert(slot, new) => {
-                    let current = match slot {
-                        Slot::Instrument => &mut self.instrument,
-                        Slot::Effect => &mut self.effect,
-                    };
-                    let old = std::mem::replace(current, new);
-                    if slot == Slot::Instrument {
-                        // The new instrument never saw these note-ons.
-                        self.held = [None; 128];
+                Message::Plan(new) => self.replace_plan(new),
+                Message::AddTrack(track) => self.add_track(track),
+                Message::RemoveTrack(key) => {
+                    if let Some(track) = self.track(key) {
+                        track.leave();
                     }
+                }
+                Message::Insert(key, slot, new) => {
+                    let old = match self.track(key) {
+                        Some(track) => track.insert(slot, new),
+                        None => new,
+                    };
                     if let Some(old) = old {
                         self.retire(Garbage::Processor(old));
                     }
                 }
+                Message::Bypass(key, slot, bypassed) => {
+                    if let Some(track) = self.track(key) {
+                        track.set_bypass(slot, bypassed);
+                    }
+                }
                 Message::Play => {
-                    self.return_to_stop();
-                    self.state = State::Playing;
-                }
-                Message::Stop => {
-                    if self.state == State::Playing {
-                        self.state = State::Stopping {
-                            position: self.position,
-                            notes_from: self.notes_from,
-                        };
-                        self.release_all = true;
+                    if self.state == State::Stopped {
+                        self.state = State::Playing;
+                        self.run.pass = 0;
+                        self.start_run();
                     }
                 }
+                Message::Stop => self.stop(),
                 Message::Seek(tick) => {
-                    self.position = tick.max(0) as f64;
-                    self.notes_from = self.position;
-                    self.release_all = true;
-                    if let State::Stopping { .. } = self.state {
-                        self.state = State::Stopping {
-                            position: self.position,
-                            notes_from: self.notes_from,
-                        };
+                    self.run.seeks += 1;
+                    self.leave_place(false);
+                    if let State::CountIn(_) = self.state {
+                        self.state = State::Playing;
                     }
+                    self.go_to(tick as f64, tick as f64);
+                    self.start_run();
+                }
+                Message::Record(tick, bars) => {
+                    self.run.seeks += 1;
+                    self.leave_place(false);
+                    self.state = match bars {
+                        0 => State::Playing,
+                        _ => State::CountIn(tick),
+                    };
+                    let start = count_in_start(&self.plan.plan.bars, tick, bars) as f64;
+                    self.go_to(start, start);
+                    self.run.pass = 0;
+                    self.start_run();
                 }
                 Message::Loop(range) => self.looping = range.filter(|(start, end)| start < end),
+                Message::Metronome(on) => self.metronome_on = on,
+                Message::LiveTrack(key) => {
+                    if key != self.live_track
+                        && let Some(old) = self.live_track
+                        && let Some(track) = self.track(old)
+                    {
+                        track.performance.release_live();
+                    }
+                    self.live_track = key;
+                }
             }
+        }
+    }
+
+    /// Sends back the tracks that have left the plan and faded out, or all that
+    /// have left it.
+    pub fn dismiss_tracks(&mut self, at_once: bool) {
+        while self.garbage.slots() > 0
+            && let Some(i) = (self.tracks.iter())
+                .position(|track| track.is_leaving && (at_once || track.has_faded_out()))
+        {
+            let track = self.tracks.swap_remove(i);
+            self.retire(Garbage::Track(track));
         }
     }
 
@@ -250,578 +398,366 @@ impl Renderer {
         }
     }
 
-    /// If fading out, takes back the distance covered since the stop.
-    fn return_to_stop(&mut self) {
-        if let State::Stopping {
-            position,
-            notes_from,
-        } = self.state
-        {
-            self.position = position;
-            self.notes_from = notes_from;
+    fn track(&mut self, key: TrackKey) -> Option<&mut Track> {
+        (self.tracks.iter_mut())
+            .find(|track| track.key == key && !track.is_leaving)
+            .map(|track| &mut **track)
+    }
+
+    fn add_track(&mut self, mut track: Box<Track>) {
+        if self.tracks.len() == self.tracks.capacity() {
+            // Far more than there can be in a plan. Pushing would allocate.
+            return self.retire(Garbage::Track(track));
+        }
+        track.place = self.plan.place_of(track.key);
+        if let Some(place) = track.place {
+            track.follow(&self.plan.plan.tracks[place]);
+        }
+        self.tracks.push(track);
+    }
+
+    fn replace_plan(&mut self, new: Box<Compiled>) {
+        let ticks_per_frame = ticks_per_frame(&new.plan, self.sample_rate);
+        let is_new_tempo = ticks_per_frame != self.stretch.ticks_per_frame;
+        for track in &mut self.tracks {
+            let old = (track.place).map_or(&self.nothing, |place| &self.plan.plan.tracks[place]);
+            track.place = match track.is_leaving {
+                true => None,
+                false => new.place_of(track.key),
+            };
+            let new = (track.place).map_or(&self.nothing, |place| &new.plan.tracks[place]);
+            if self.state == State::Playing {
+                let (stretch, frame, fades) = (&self.stretch, self.frame, self.fades);
+                if is_new_tempo {
+                    // What goes on then is in the middle of a clip and fades in.
+                    track.fade_to(&old.clips, &[], stretch, frame, fades);
+                } else if !same_clips(&old.clips, &new.clips) {
+                    track.fade_to(&old.clips, &new.clips, stretch, frame, fades);
+                }
+            }
+            if track.place.is_some() {
+                track.follow(new);
+            }
+        }
+        if is_new_tempo {
+            let position = self.position();
+            self.stretch.ticks_per_frame = ticks_per_frame;
+            self.go_to(position, self.notes_from);
+            self.start_run();
+        }
+        self.master.glide([new.plan.master_gain; 2]);
+        let old = std::mem::replace(&mut self.plan, new);
+        self.retire(Garbage::Plan(old));
+    }
+
+    /// Ends what is playing, and with `stop_live` also what is played live.
+    fn leave_place(&mut self, stop_live: bool) {
+        for track in &mut self.tracks {
+            let plan = (track.place).map_or(&self.nothing, |place| &self.plan.plan.tracks[place]);
+            let clips: &[_] = match self.state {
+                State::Playing => &plan.clips,
+                _ => &[],
+            };
+            track.fade_to(clips, &[], &self.stretch, self.frame, self.fades);
+            track.let_go(stop_live);
         }
     }
 
-    /// Renders up to `max_frames` into `left` and `right`, stopping early at
-    /// the loop end. Returns the number of frames, at least one.
-    fn render_block(&mut self, max_frames: usize, deadline: Instant) -> usize {
-        let per_frame = self.ticks_per_frame();
-        let advancing = self.state != State::Stopped;
-        // Only a playhead that is before the loop end wraps. One placed after
-        // it plays on.
-        let wrap = match (self.state, self.looping) {
-            (State::Playing, Some((start, end))) if self.position < end as f64 => {
-                Some((start as f64, end as f64))
+    fn go_to(&mut self, position: f64, notes_from: f64) {
+        self.stretch.origin = position;
+        self.frame = 0;
+        self.notes_from = notes_from;
+    }
+
+    fn start_run(&mut self) {
+        self.run.number += 1;
+        self.run_is_new = true;
+    }
+
+    fn stop(&mut self) {
+        if self.state == State::Stopped {
+            // A key can be held all the same.
+            for track in &mut self.tracks {
+                track.performance.release_live();
             }
+            return;
+        }
+        self.leave_place(true);
+        let (position, notes_from) = match self.state {
+            State::CountIn(tick) => (tick as f64, tick as f64),
+            _ => (self.position(), self.notes_from),
+        };
+        self.go_to(position, notes_from);
+        self.state = State::Stopped;
+        self.start_run();
+    }
+
+    fn begin_callback(&mut self, frames: usize) {
+        let mut latency = 0;
+        for track in &mut self.tracks {
+            (track.processors()).for_each(|processor| processor.begin_callback(frames));
+            track.latency = track.measure_latency();
+            if track.place.is_some() {
+                latency = latency.max(track.latency);
+            }
+        }
+        let latency = latency.min(MAX_LATENCY);
+        if latency != self.latency {
+            // The same position is now heard at another time.
+            self.latency = latency;
+            self.start_run();
+        }
+    }
+
+    /// Publishes that the next frame is heard at `nanos`.
+    fn publish(&mut self, nanos: u64, playhead: &Playhead) {
+        let position = self.position();
+        if std::mem::take(&mut self.run_is_new) {
+            let ticks_per_second = match self.state {
+                State::Stopped => 0.0,
+                _ => self.stretch.ticks_per_frame * self.sample_rate,
+            };
+            // After a loop, the position can be a fraction of a frame early.
+            let tick = position.max(self.notes_from);
+            let early = match ticks_per_second {
+                0.0 => 0.0,
+                _ => (tick - position) / ticks_per_second * 1e9,
+            };
+            self.run = Run {
+                nanos: nanos + early as u64,
+                tick,
+                ticks_per_second,
+                ..self.run
+            };
+        }
+        playhead.publish(Anchor {
+            host_nanos: nanos,
+            ticks: position,
+            run: self.run,
+        });
+    }
+
+    /// Renders up to `max_frames` into `mix`, stopping early at the loop end and
+    /// at the end of the count-in. Returns the number of frames, at least one.
+    fn render_block(
+        &mut self,
+        max_frames: usize,
+        rendered: usize,
+        heard_at: u64,
+        deadlines: Deadlines,
+    ) -> usize {
+        let per_frame = self.stretch.ticks_per_frame;
+        let position = self.position();
+        // Where playback turns, and where it goes on. Only a playhead that is
+        // before the loop end wraps. One placed after it plays on.
+        let turn = match (self.state, self.looping) {
+            (State::Playing, Some((start, end))) if position < end as f64 => Some((end, start)),
+            (State::CountIn(start), _) => Some((start, start)),
             _ => None,
         };
-        let frames = match wrap {
-            Some((_, end)) => {
-                let until_end = ((end - self.position) / per_frame).ceil() as usize;
-                until_end.clamp(1, max_frames)
+        let turn = turn.map(|(end, start)| (end as f64, start as f64));
+        let frames = match turn {
+            Some((end, _)) => {
+                let until_end = (end - position) / per_frame + FRAME_EPSILON;
+                (until_end as usize).clamp(1, max_frames)
             }
             None => max_frames,
         };
-        let next = self.position + frames as f64 * per_frame;
-        let notes_until = next - FRAME_EPSILON * per_frame;
-
-        self.events.clear();
-        self.collect_note_offs_for_release();
-        if self.state == State::Playing {
-            let until = wrap.map_or(notes_until, |(_, end)| notes_until.min(end));
-            self.collect_notes(until, per_frame, frames);
-        }
-        self.events.sort();
-
-        let transport = Transport {
-            playing: self.state == State::Playing,
-            bpm: self.schedule.bpm.get(),
-            position_beats: self.position / TICKS_PER_BEAT as f64,
-            position_samples: (self.position / per_frame).round() as i64,
-            continuous_samples: self.continuous_samples,
-            loop_beats: self.looping.map(|(start, end)| {
-                (
-                    start as f64 / TICKS_PER_BEAT as f64,
-                    end as f64 / TICKS_PER_BEAT as f64,
-                )
-            }),
+        let next = self.stretch.tick_at(self.frame + frames as u64);
+        // It turns within the frame after this block.
+        let turn = turn.filter(|(end, _)| *end < next + per_frame * (1.0 - FRAME_EPSILON));
+        let until = match turn {
+            Some((end, _)) => end,
+            None => next - FRAME_EPSILON * per_frame,
         };
-        let left = &mut self.left[..frames];
-        let right = &mut self.right[..frames];
-        left.fill(0.0);
-        right.fill(0.0);
-        let notes = self.events.as_slice();
-        if let Some(instrument) = &mut self.instrument {
-            instrument.process(&transport, notes, deadline, left, right);
-            // Filters and reverbs keep a NaN in their memory for good.
-            for sample in left.iter_mut().chain(right.iter_mut()) {
-                if !sample.is_finite() {
-                    *sample = 0.0;
-                }
-            }
-        }
-        if let Some(effect) = &mut self.effect {
-            effect.process(&transport, &[], deadline, left, right);
-        }
-        self.add_tones(frames, per_frame);
-        self.limit(frames);
+
+        let deadline = deadlines.of_block(rendered + frames);
+        self.render_tracks(frames, until, (heard_at, rendered), deadline);
+        self.render_clicks(frames, until);
+        self.mix_tracks(frames);
 
         self.continuous_samples += frames as i64;
-        if advancing {
-            self.position = next;
-            self.notes_from = notes_until;
-            if let Some((start, end)) = wrap
-                && next >= end
-            {
-                self.position = start + (next - end);
-                self.notes_from = start;
-                self.release_all = true;
+        if self.state != State::Stopped {
+            self.frame += frames as u64;
+            self.notes_from = until;
+            if let Some((end, start)) = turn {
+                if self.state == State::Playing {
+                    self.leave_place(false);
+                    self.run.pass = self.run.pass.saturating_add(1);
+                    self.start_run();
+                }
+                self.state = State::Playing;
+                self.go_to(start + (next - end), start);
             }
-        }
-        if matches!(self.state, State::Stopping { .. }) && self.tone_level <= 0.0 {
-            self.return_to_stop();
-            self.state = State::Stopped;
         }
         frames
     }
 
-    fn collect_note_offs_for_release(&mut self) {
-        if !std::mem::take(&mut self.release_all) {
-            return;
-        }
-        for (key, held) in self.held.iter_mut().enumerate() {
-            if held.take().is_some() {
-                self.events.push(0, key as u8, NoteKind::Off);
-            }
-        }
-    }
-
-    /// Queues the note-ons in `notes_from..until` and the note-offs due before
-    /// `until`.
-    fn collect_notes(&mut self, until: f64, per_frame: f64, frames: usize) {
-        let position = self.position;
-        let offset_of = |tick: Ticks| {
-            let frame = ((tick as f64 - position) / per_frame + FRAME_EPSILON).max(0.0) as usize;
-            frame.min(frames - 1) as u32
+    /// What plugins are told about the block.
+    fn transport(&self) -> Transport {
+        let per_frame = self.stretch.ticks_per_frame;
+        let position = match self.state {
+            // They are not meant to play yet, and some cannot count below zero.
+            State::CountIn(start) => start as f64,
+            _ => self.position(),
         };
-
-        let notes = &self.schedule.notes;
-        let first = notes.partition_point(|n| (n.start as f64) < self.notes_from);
-        for note in notes[first..]
-            .iter()
-            .take_while(|n| (n.start as f64) < until)
-            .take(MAX_NOTE_ONS)
-        {
-            let ScheduledNote {
-                start,
-                end,
-                key,
-                velocity,
-            } = *note;
-            let held = &mut self.held[usize::from(key & 127)];
-            // The key may still be down from an overlapping note.
-            if let Some(previous_end) = held.replace(end) {
-                let off = offset_of(previous_end.min(start));
-                self.events.push(off, key, NoteKind::Off);
-            }
-            self.events
-                .push(offset_of(start), key, NoteKind::On { velocity });
-        }
-
-        for (key, held) in self.held.iter_mut().enumerate() {
-            if let Some(end) = *held
-                && (end as f64) < until
-            {
-                self.events.push(offset_of(end), key as u8, NoteKind::Off);
-                *held = None;
-            }
+        // The bar that begins within the first frame counts already, as it does
+        // for notes and clicks. After a loop, the position can be that early.
+        let first = position + per_frame * (1.0 - FRAME_EPSILON);
+        let bar = self.plan.plan.bars.at(first as Ticks);
+        let position = position.max(bar.start as f64);
+        let beats = |ticks: f64| ticks / TICKS_PER_QUARTER as f64;
+        Transport {
+            playing: self.state == State::Playing,
+            bpm: self.plan.plan.bpm.get(),
+            position_beats: beats(position),
+            time_signature: (bar.signature.beats(), bar.signature.unit()),
+            bar_start_beats: beats(bar.start as f64),
+            position_samples: (position / per_frame).round() as i64,
+            continuous_samples: self.continuous_samples,
+            loop_beats: (self.looping).map(|(start, end)| (beats(start as f64), beats(end as f64))),
         }
     }
 
-    fn add_tones(&mut self, frames: usize, per_frame: f64) {
-        let target = f32::from(u8::from(self.state == State::Playing));
-        if self.tone_level == 0.0 && target == 0.0 {
-            return;
+    /// Lets every track play the block. Afterwards it is in their buffers. It begins
+    /// `callback.1` frames after a callback that is heard at `callback.0`.
+    fn render_tracks(
+        &mut self,
+        frames: usize,
+        until: f64,
+        callback: (u64, usize),
+        deadline: Instant,
+    ) {
+        let transport = self.transport();
+        let playing = self.state == State::Playing;
+        let block = Block {
+            transport: &transport,
+            frames,
+            deadline,
+            stretch: &self.stretch,
+            from: playing.then_some(self.frame),
+            fades: self.fades,
+        };
+        let live = (self.live).take(callback.0, self.sample_rate, callback.1, frames);
+        let (stretch, frame) = (self.stretch, self.frame as i64);
+        for track in &mut self.tracks {
+            let (plan, facts) = match track.place {
+                Some(place) => (&self.plan.plan.tracks[place], self.plan.facts[place]),
+                None => (&self.nothing, Facts::default()),
+            };
+            let window = playing.then_some(Window {
+                from: self.notes_from,
+                until,
+                offset_of: |tick| frame_in_block(&stretch, tick, frame, frames) as u32,
+            });
+            let is_live = self.live_track == Some(track.key) && !track.is_leaving;
+            let live = if is_live { live } else { &[] };
+            track.start(plan, facts, window, live, &block);
         }
-        let fade_ticks = FADE_SECONDS * self.sample_rate * per_frame;
-        let seconds_per_tick = 1.0 / (self.sample_rate * per_frame);
-        let block_start = self.position;
-        let block_end = block_start + frames as f64 * per_frame;
-        let level_start = self.tone_level;
-        let level_step = (1.0 / (FADE_SECONDS * self.sample_rate)) as f32 * (target * 2.0 - 1.0);
-        let level_at = |i: usize| (level_start + level_step * (i + 1) as f32).clamp(0.0, 1.0);
 
-        for (t, track) in self.schedule.tones.iter().enumerate() {
-            // Spread the tracks slightly across the stereo field.
-            let pan = (t as f32 / self.schedule.tones.len().max(2) as f32 - 0.5) * 0.6;
-            let (gain_l, gain_r) = (TONE_GAIN * (1.0 - pan), TONE_GAIN * (1.0 + pan));
-            // A scan is fine here: clip starts are sorted but ends are not, and
-            // a track has at most a few hundred clips.
-            for &(start, end) in &track.clips {
-                let (start, end) = (start as f64, end as f64);
-                if start >= block_end {
-                    break;
-                }
-                if end <= block_start {
-                    continue;
-                }
-                for i in 0..frames {
-                    let tick = block_start + i as f64 * per_frame;
-                    if tick < start || tick >= end {
-                        continue;
-                    }
-                    let edge = ((tick - start).min(end - tick) / fade_ticks).min(1.0) as f32;
-                    let cycles = (tick - start) * seconds_per_tick * track.hz;
-                    let sample = (cycles.fract() * TAU).sin() as f32 * edge * level_at(i);
-                    self.left[i] += sample * gain_l;
-                    self.right[i] += sample * gain_r;
-                }
+        // All first processors are at work now. Look after whichever is done.
+        let mut patience = Instant::now();
+        loop {
+            let mut waiting = 0;
+            for track in &mut self.tracks {
+                waiting += usize::from(!track.go_on(&block, patience));
             }
-        }
-        self.tone_level = level_at(frames - 1);
-    }
-
-    /// Protects the speakers from a plugin that produces NaN or runaway levels.
-    fn limit(&mut self, frames: usize) {
-        for sample in self.left[..frames]
-            .iter_mut()
-            .chain(&mut self.right[..frames])
-        {
-            *sample = if sample.is_finite() {
-                sample.clamp(-1.0, 1.0)
-            } else {
-                0.0
+            patience = match waiting {
+                0 => return,
+                1 => deadline,
+                _ => deadline.min(Instant::now() + PATIENCE),
             };
         }
     }
-}
 
-/// A fixed-capacity event buffer.
-struct EventList {
-    events: [NoteEvent; MAX_EVENTS],
-    len: usize,
-}
-
-impl Default for EventList {
-    fn default() -> Self {
-        let unused = NoteEvent {
-            offset: 0,
-            key: 0,
-            kind: NoteKind::Off,
+    /// Clicks on every beat in `notes_from..until`.
+    fn render_clicks(&mut self, frames: usize, until: f64) {
+        let [left, right] = &mut *self.clicks;
+        let (left, right) = (&mut left[..frames], &mut right[..frames]);
+        left.fill(0.0);
+        right.fill(0.0);
+        let bars = &self.plan.plan.bars;
+        let next_beat = |tick: f64| match self.state {
+            State::Playing if self.metronome_on => {
+                let beat = bars.next_beat(tick);
+                Some((beat.start, beat.opens_bar))
+            }
+            State::CountIn(start) => Some(next_count(bars, start, tick)),
+            _ => None,
         };
-        Self {
-            events: [unused; MAX_EVENTS],
-            len: 0,
+        let mut done = 0;
+        let mut from = self.notes_from;
+        while let Some((tick, opens_bar)) = next_beat(from)
+            && (tick as f64) < until
+        {
+            let frame = frame_in_block(&self.stretch, tick, self.frame as i64, frames).max(done);
+            (self.metronome).add_to(&mut left[done..frame], &mut right[done..frame]);
+            self.metronome.strike(opens_bar);
+            done = frame;
+            from = (tick + 1) as f64;
         }
+        (self.metronome).add_to(&mut left[done..], &mut right[done..]);
+        self.metronome_delay.process(self.latency, left, right);
+    }
+
+    fn mix_tracks(&mut self, frames: usize) {
+        for channel in &mut *self.mix {
+            channel[..frames].fill(0.0);
+        }
+        for track in &mut self.tracks {
+            let delay = self.latency.saturating_sub(track.latency);
+            track.mix_into(delay, &mut self.mix, frames);
+        }
+        let [left, right] = &mut *self.mix;
+        (self.master).apply(&mut left[..frames], &mut right[..frames]);
+        for (channel, (mix, clicks)) in self.mix.iter_mut().zip(&*self.clicks).enumerate() {
+            for (sample, click) in mix[..frames].iter_mut().zip(clicks) {
+                *sample += click;
+                if !sample.is_finite() {
+                    *sample = 0.0;
+                }
+                self.peaks[channel] = self.peaks[channel].max(sample.abs());
+                if self.limit {
+                    // Protects the speakers from a plugin with runaway levels.
+                    *sample = sample.clamp(-1.0, 1.0);
+                }
+            }
+        }
+    }
+
+    /// Takes back all processors, for whoever may drop them.
+    pub fn into_processors(self) -> Vec<Box<dyn AudioProcessor>> {
+        (self.tracks.into_iter())
+            .flat_map(|track| track.into_processors())
+            .collect()
     }
 }
 
-impl EventList {
-    fn clear(&mut self) {
-        self.len = 0;
-    }
+fn ticks_per_frame(plan: &Plan, sample_rate: f64) -> f64 {
+    plan.bpm.samples_per_tick(sample_rate).recip()
+}
 
-    fn push(&mut self, offset: u32, key: u8, kind: NoteKind) {
-        if let Some(slot) = self.events.get_mut(self.len) {
-            *slot = NoteEvent { offset, key, kind };
-            self.len += 1;
-        }
-    }
+/// The frame of a block in which `tick` is due. The block has `frames` frames, and
+/// its first one is number `from` in its stretch.
+fn frame_in_block(stretch: &Stretch, tick: Ticks, from: i64, frames: usize) -> usize {
+    let frame = stretch.frame_of(tick as f64).saturating_sub(from);
+    frame.clamp(0, frames as i64 - 1) as usize
+}
 
-    /// Orders by time. At the same frame, note-offs come first, so a repeated
-    /// key is released before it is struck again.
-    fn sort(&mut self) {
-        self.events[..self.len]
-            .sort_unstable_by_key(|e| (e.offset, matches!(e.kind, NoteKind::On { .. })));
-    }
+/// Where the playhead starts when it counts in before `tick`. Can be negative.
+pub(crate) fn count_in_start(bars: &Bars, tick: Ticks, count: u32) -> Ticks {
+    tick - Ticks::from(count) * bars.at(tick).signature.bar_length()
+}
 
-    fn as_slice(&self) -> &[NoteEvent] {
-        &self.events[..self.len]
-    }
+/// The first beat at or after `from` while counting in to `start`, and whether it
+/// opens a bar. The beats are those of the bar at `start`, continued backwards.
+fn next_count(bars: &Bars, start: Ticks, from: f64) -> (Ticks, bool) {
+    let bar = bars.at(start);
+    let length = bar.signature.beat_length();
+    let beat = ((from - bar.start as f64) / length as f64).ceil() as Ticks;
+    let opens_bar = beat.rem_euclid(bar.signature.beats().into()) == 0;
+    (bar.start + beat * length, opens_bar)
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::{Arc, Mutex};
-
-    use moss_model::Bpm;
-    use rtrb::RingBuffer;
-
-    use super::*;
-    use crate::schedule::ToneTrack;
-    use crate::test_synth::TestSynth;
-
-    const RATE: f64 = 48_000.0;
-    const BEAT: Ticks = TICKS_PER_BEAT;
-    /// At 125 bpm, so every tick is a whole number of frames.
-    const FRAMES_PER_BEAT: usize = 23_040;
-
-    /// Records the absolute frame of every event it receives.
-    struct Recorder {
-        log: Arc<Mutex<Vec<(i64, u8, bool)>>>,
-        drops: Arc<Mutex<usize>>,
-    }
-
-    impl AudioProcessor for Recorder {
-        fn process(
-            &mut self,
-            transport: &Transport,
-            notes: &[NoteEvent],
-            _deadline: Instant,
-            left: &mut [f32],
-            _right: &mut [f32],
-        ) {
-            assert!(!left.is_empty() && left.len() <= MAX_BLOCK);
-            assert!(notes.is_sorted_by_key(|n| n.offset));
-            let mut log = self.log.lock().unwrap();
-            for n in notes {
-                assert!((n.offset as usize) < left.len());
-                let frame = transport.continuous_samples + i64::from(n.offset);
-                log.push((frame, n.key, matches!(n.kind, NoteKind::On { .. })));
-            }
-        }
-    }
-
-    impl Drop for Recorder {
-        fn drop(&mut self) {
-            *self.drops.lock().unwrap() += 1;
-        }
-    }
-
-    struct Rig {
-        renderer: Renderer,
-        to_audio: Producer<Message>,
-        garbage: Consumer<Garbage>,
-        log: Arc<Mutex<Vec<(i64, u8, bool)>>>,
-        drops: Arc<Mutex<usize>>,
-    }
-
-    impl Rig {
-        fn new(notes: &[(Ticks, Ticks, u8)]) -> Self {
-            let (to_audio, inbox) = RingBuffer::new(16);
-            let (garbage_tx, garbage) = RingBuffer::new(1);
-            let mut rig = Self {
-                renderer: Renderer::new(RATE, schedule(notes), inbox, garbage_tx),
-                to_audio,
-                garbage,
-                log: Arc::default(),
-                drops: Arc::default(),
-            };
-            rig.send(Message::Insert(Slot::Instrument, Some(rig.recorder())));
-            rig
-        }
-
-        fn recorder(&self) -> Box<dyn AudioProcessor> {
-            Box::new(Recorder {
-                log: self.log.clone(),
-                drops: self.drops.clone(),
-            })
-        }
-
-        fn send(&mut self, message: Message) {
-            self.to_audio.push(message).ok().unwrap();
-        }
-
-        /// Renders `frames` through callbacks of `callback` frames each.
-        fn run(&mut self, frames: usize, callback: usize) -> Vec<f32> {
-            let mut out = vec![0.0; frames * 2];
-            for chunk in out.chunks_mut(callback * 2) {
-                self.renderer.render(chunk, 2, Instant::now(), |_, _, _| {});
-            }
-            out
-        }
-
-        fn take_log(&self) -> Vec<(i64, u8, bool)> {
-            std::mem::take(&mut *self.log.lock().unwrap())
-        }
-    }
-
-    fn schedule(notes: &[(Ticks, Ticks, u8)]) -> Box<Schedule> {
-        Box::new(Schedule {
-            bpm: Bpm::new(125.0).unwrap(),
-            notes: notes
-                .iter()
-                .map(|&(start, end, key)| ScheduledNote {
-                    start,
-                    end,
-                    key,
-                    velocity: 1.0,
-                })
-                .collect(),
-            tones: Vec::new(),
-        })
-    }
-
-    #[test]
-    fn notes_are_sample_accurate_for_any_buffer_size() {
-        let beat = FRAMES_PER_BEAT as i64;
-        for callback in [1, 37, 128, 512, 4_096, 5_000] {
-            let mut rig = Rig::new(&[(BEAT, 2 * BEAT, 60), (2 * BEAT, 3 * BEAT, 60)]);
-            rig.send(Message::Play);
-            rig.run(4 * FRAMES_PER_BEAT, callback);
-            assert_eq!(
-                rig.take_log(),
-                [
-                    (beat, 60, true),
-                    (2 * beat, 60, false),
-                    (2 * beat, 60, true),
-                    (3 * beat, 60, false),
-                ],
-                "callback size {callback}"
-            );
-        }
-    }
-
-    #[test]
-    fn loop_repeats_without_losing_or_doubling_notes() {
-        // A loop length that is not a whole number of frames or callbacks.
-        let loop_end = BEAT + 7;
-        let mut rig = Rig::new(&[(0, 100, 60), (BEAT, 2 * BEAT, 62)]);
-        rig.send(Message::Loop(Some((0, loop_end))));
-        rig.send(Message::Play);
-        let laps = 10;
-        let frames = (laps as f64 * loop_end as f64 * 24.0) as usize - 500;
-        rig.run(frames, 333);
-
-        let log = rig.take_log();
-        let count = |key, on| log.iter().filter(|e| (e.1, e.2) == (key, on)).count();
-        assert_eq!((count(60, true), count(60, false)), (laps, laps));
-        // Key 62 outlasts the loop, so wrapping must release it.
-        assert!(count(62, true) >= laps - 1);
-        assert!(count(62, true) - count(62, false) <= 1);
-    }
-
-    #[test]
-    fn stop_and_seek_release_held_notes() {
-        let mut rig = Rig::new(&[(0, 100 * BEAT, 60)]);
-        rig.send(Message::Play);
-        rig.run(1_000, 256);
-        rig.send(Message::Stop);
-        rig.run(2_000, 256);
-        let log = rig.take_log();
-        assert_eq!((log[0].2, log[1].2, log.len()), (true, false, 2));
-
-        rig.send(Message::Seek(0));
-        rig.send(Message::Play);
-        rig.run(1_000, 256);
-        rig.send(Message::Seek(50 * BEAT));
-        rig.run(1_000, 256);
-        let log = rig.take_log();
-        assert_eq!((log[0].2, log[1].2, log.len()), (true, false, 2));
-    }
-
-    #[test]
-    fn stop_returns_to_where_it_was_pressed() {
-        let mut rig = Rig::new(&[]);
-        rig.send(Message::Play);
-        rig.run(1_000, 250);
-        let pressed_at = rig.renderer.position;
-        rig.send(Message::Stop);
-        rig.run(1_000, 250);
-        assert_eq!(rig.renderer.state, State::Stopped);
-        assert_eq!(rig.renderer.position, pressed_at);
-        rig.run(1_000, 250);
-        assert_eq!(rig.renderer.position, pressed_at);
-    }
-
-    #[test]
-    fn stopping_right_before_a_note_does_not_lose_it() {
-        // At 120 bpm a tick is 25 frames, and the position after 1875 blocks of
-        // 256 frames is a rounding error past the note, which is still due.
-        let note = 20 * BEAT;
-        for fade in [0, 1, 1_000] {
-            let mut rig = Rig::new(&[]);
-            let mut project = schedule(&[(note, note + BEAT, 60)]);
-            project.bpm = Bpm::new(120.0).unwrap();
-            rig.send(Message::Schedule(project));
-            rig.run(1, 1);
-            let _ = rig.garbage.pop();
-            rig.send(Message::Play);
-            rig.run(1_875 * 256, 256);
-            assert!(rig.renderer.position > note as f64);
-            assert_eq!(rig.take_log(), []);
-            rig.send(Message::Stop);
-            rig.run(fade, 1);
-            rig.send(Message::Play);
-            rig.run(256, 256);
-            assert_eq!(rig.take_log().len(), 1, "{fade} frames after stopping");
-        }
-    }
-
-    #[test]
-    fn a_dense_chord_never_leaves_a_stuck_note() {
-        let all_keys: Vec<_> = (0..128).map(|k| (0, 10, k)).collect();
-        let mut rig = Rig::new(&all_keys);
-        rig.send(Message::Play);
-        rig.run(4_096, 512);
-        let log = rig.take_log();
-        assert_eq!(log.iter().filter(|e| e.2).count(), 128);
-        assert_eq!(log.iter().filter(|e| !e.2).count(), 128);
-    }
-
-    #[test]
-    fn replaced_objects_come_back_instead_of_being_dropped() {
-        let mut rig = Rig::new(&[]);
-        rig.run(64, 64);
-        // Two objects to retire, but the garbage ring holds one.
-        rig.send(Message::Insert(Slot::Instrument, None));
-        rig.send(Message::Schedule(schedule(&[])));
-        rig.run(64, 64);
-        assert_eq!(*rig.drops.lock().unwrap(), 0);
-        assert!(matches!(rig.garbage.pop(), Ok(Garbage::Processor(_))));
-        assert_eq!(*rig.drops.lock().unwrap(), 1);
-        rig.run(64, 64);
-        assert!(matches!(rig.garbage.pop(), Ok(Garbage::Schedule(_))));
-    }
-
-    #[test]
-    fn tones_sound_only_inside_their_clips() {
-        let mut rig = Rig::new(&[]);
-        let mut with_tone = schedule(&[]);
-        with_tone.tones.push(ToneTrack {
-            hz: 220.0,
-            clips: vec![(BEAT, 2 * BEAT)],
-        });
-        rig.send(Message::Schedule(with_tone));
-        rig.run(64, 64);
-        let _ = rig.garbage.pop();
-        rig.send(Message::Play);
-        let out = rig.run(3 * FRAMES_PER_BEAT, 480);
-        let peak = |beat: usize| {
-            out[beat * FRAMES_PER_BEAT * 2..(beat + 1) * FRAMES_PER_BEAT * 2]
-                .iter()
-                .fold(0.0f32, |m, s| m.max(s.abs()))
-        };
-        assert_eq!(peak(0), 0.0);
-        assert!(peak(1) > TONE_GAIN * 0.5);
-        assert_eq!(peak(2), 0.0);
-    }
-
-    /// Produces NaN and runaway levels.
-    struct Broken;
-
-    impl AudioProcessor for Broken {
-        fn process(
-            &mut self,
-            _: &Transport,
-            _: &[NoteEvent],
-            _: Instant,
-            l: &mut [f32],
-            r: &mut [f32],
-        ) {
-            l.fill(f32::NAN);
-            r.fill(1e30);
-        }
-    }
-
-    #[test]
-    fn a_broken_instrument_does_not_reach_the_effect() {
-        struct FinitenessCheck;
-        impl AudioProcessor for FinitenessCheck {
-            fn process(
-                &mut self,
-                _: &Transport,
-                _: &[NoteEvent],
-                _: Instant,
-                l: &mut [f32],
-                r: &mut [f32],
-            ) {
-                let is_fine = l.iter().chain(r.iter()).all(|s| s.is_finite());
-                l.fill(if is_fine { 0.5 } else { -0.5 });
-            }
-        }
-        let mut rig = Rig::new(&[]);
-        rig.send(Message::Insert(
-            Slot::Effect,
-            Some(Box::new(FinitenessCheck)),
-        ));
-        rig.send(Message::Insert(Slot::Instrument, Some(Box::new(Broken))));
-        let out = rig.run(512, 128);
-        assert!(out.iter().step_by(2).all(|s| *s == 0.5));
-    }
-
-    #[test]
-    fn output_is_finite_and_bounded_whatever_a_plugin_does() {
-        let mut rig = Rig::new(&[]);
-        rig.send(Message::Insert(Slot::Effect, Some(Box::new(Broken))));
-        let out = rig.run(512, 128);
-        assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
-    }
-
-    #[test]
-    fn test_synth_is_audible_while_a_note_is_held() {
-        let mut rig = Rig::new(&[(0, BEAT, 69)]);
-        rig.send(Message::Insert(
-            Slot::Instrument,
-            Some(Box::new(TestSynth::new(RATE))),
-        ));
-        rig.run(64, 64);
-        let _ = rig.garbage.pop();
-        rig.send(Message::Play);
-        let out = rig.run(3 * FRAMES_PER_BEAT, 512);
-        let peak =
-            |range: std::ops::Range<usize>| out[range].iter().fold(0.0f32, |m, s| m.max(s.abs()));
-        assert!(peak(0..FRAMES_PER_BEAT) > 0.1);
-        assert_eq!(peak(4 * FRAMES_PER_BEAT..out.len()), 0.0);
-    }
-}
+mod tests;

@@ -1,0 +1,422 @@
+//! The plugins that run here, made to fit the slots of the project.
+//!
+//! The project says which plugins there are, and everything in here follows it: an
+//! undo, an edit of somebody else and a click on this computer are the same.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
+use moss_engine::{Engine, MAX_SLOTS};
+use moss_host::AudioConfig;
+use moss_model::{Device, EditError, FileHash, SlotId, TrackId};
+
+use super::keeper::Keeper;
+use super::live::{Event, Leaving, Live, Phase};
+use super::offline::Part;
+use super::seat::{Seat, places};
+use super::{SlotState, SlotStatus};
+use crate::state::{Core, key_of};
+use crate::{SAMPLE_RATE, SessionError};
+
+/// How many plugins start at the same time.
+pub(super) const STARTING: usize = 8;
+/// Whoever takes longer than this waits for something, such as a licence, and does
+/// not keep others from starting any more.
+const USUAL_START: Duration = Duration::from_secs(10);
+/// How often to look whether a plugin has been found.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+/// Of a track, behind the instrument.
+const EFFECTS: usize = MAX_SLOTS - 1;
+
+#[derive(Default)]
+pub(super) struct Slots {
+    /// One for each slot whose plugin runs here, in the order of the project.
+    live: Vec<Live>,
+    leaving: Vec<Leaving>,
+    /// Deleted tracks whose processors the engine may still have: a recording holds
+    /// the plan, and the undo can be faster.
+    gone: BTreeSet<TrackId>,
+    /// Some plugins are not installed. When to look again, because the search for
+    /// them may still go on.
+    look_at: Option<Instant>,
+    /// Tracks whose instrument plays live.
+    playing: BTreeSet<TrackId>,
+    /// Their windows open as soon as they can.
+    to_open: BTreeSet<SlotId>,
+    /// What the window was told.
+    shown: BTreeMap<SlotId, SlotState>,
+}
+
+impl Slots {
+    /// Makes plugins fit the project. Returns the tracks whose instrument has begun
+    /// or ceased to play.
+    pub fn tick(
+        &mut self,
+        core: &mut Core,
+        has_edits: bool,
+        is_shared: bool,
+        arrived: &[FileHash],
+    ) -> Vec<TrackId> {
+        let now = Instant::now();
+        if has_edits || self.look_at.is_some_and(|at| now >= at) {
+            self.look_at = None;
+            self.follow(core, now);
+        }
+        self.start_next(core, now);
+        for live in &mut self.live {
+            if live.has_to_start_again() {
+                self.leaving.extend(live.stop(Phase::Waiting));
+            }
+            for event in live.tick(&core.store, is_shared, arrived, now) {
+                self.leaving.extend(carry_out(event, live, core));
+            }
+            if self.to_open.contains(&live.slot) && live.open_window() {
+                self.to_open.remove(&live.slot);
+            }
+            if let Some(problem) = live.window_problem() {
+                core.notice(problem);
+            }
+        }
+        self.seat(&mut core.engine, now);
+        let playing = self.live.iter().filter(|live| live.plugin.is_instrument);
+        let playing = playing.filter(|live| live.is_playing());
+        let playing: BTreeSet<_> = playing.map(|live| live.track).collect();
+        let old = std::mem::replace(&mut self.playing, playing);
+        self.bypass(&mut core.engine);
+        self.listen(core);
+        self.tell(core);
+        self.playing.symmetric_difference(&old).copied().collect()
+    }
+
+    /// Looks up which plugins have to run, and where.
+    fn follow(&mut self, core: &Core, now: Instant) {
+        let (project, me) = (core.editor.project(), core.editor.me());
+        let old = self.live.drain(..).map(|live| (live.slot, live));
+        let mut old: BTreeMap<_, _> = old.collect();
+        self.to_open.retain(|slot| project.slot(*slot).is_some());
+        for track in project.tracks_in_order() {
+            let first = self.live.len();
+            let in_files: BTreeSet<_> = (project.first_segment(track.id).iter())
+                .filter(|slot| !slot.device.is_instrument())
+                .map(|slot| slot.id)
+                .collect();
+            for slot in project.slots(track.id) {
+                let Device::Vst3(plugin) = &slot.device;
+                // The others hear a file of it. So I hear that, too, even if I have
+                // the same plugin.
+                if slot.owner.is_some_and(|owner| owner != me) {
+                    continue;
+                }
+                if !core.plugins.is_installed(plugin) {
+                    self.look_at = Some(now + LOOK_AGAIN);
+                    continue;
+                }
+                let known = old.remove(&slot.id);
+                let mut live = known.unwrap_or_else(|| Live::new(slot.id, plugin, track.id));
+                live.track = track.id;
+                live.track_name.clone_from(&track.name);
+                live.bypassed = slot.bypassed;
+                live.is_in_files = in_files.contains(&slot.id);
+                live.settings = slot.state;
+                // Effects get theirs below.
+                live.place = Some(0);
+                self.live.push(live);
+            }
+            let effects = self.live[first..].iter_mut();
+            let mut effects: Vec<_> = effects.filter(|l| !l.plugin.is_instrument).collect();
+            let places_now = effects.iter().map(|live| {
+                let place = live.seat.place().filter(|place| place.track == track.id);
+                place.map(|place| place.index)
+            });
+            let places = places(&places_now.collect::<Vec<_>>(), EFFECTS);
+            for (live, place) in effects.iter_mut().zip(places) {
+                live.place = place;
+            }
+        }
+        for mut live in old.into_values() {
+            let leaving = live.stop(Phase::Waiting);
+            if project.track(live.track).is_some() {
+                self.leaving.extend(leaving);
+            } else {
+                // The engine lets go of the whole track.
+                self.gone.insert(live.track);
+            }
+        }
+    }
+
+    /// Starts one plugin at most, because that takes a few milliseconds.
+    fn start_next(&mut self, core: &Core, now: Instant) {
+        let is_starting = |live: &&Live| match &live.phase {
+            Phase::Starting(_, since) => now < *since + USUAL_START,
+            _ => false,
+        };
+        if self.live.iter().filter(is_starting).count() >= STARTING {
+            return;
+        }
+        let waits = |live: &Live| matches!(live.phase, Phase::Waiting) && live.place.is_some();
+        // What the user wants to play comes first.
+        let is_selected = |live: &Live| Some(live.track) == core.mix.selected && waits(live);
+        let next = self.live.iter().position(is_selected);
+        if let Some(next) = next.or_else(|| self.live.iter().position(waits)) {
+            let live = &mut self.live[next];
+            let reply = core.plugins.load(&live.plugin, config(core), false);
+            live.phase = Phase::Starting(reply, now);
+        }
+    }
+
+    /// Brings processors to where they belong.
+    fn seat(&mut self, engine: &mut Engine, now: Instant) {
+        self.leaving.retain_mut(|(seat, _)| {
+            seat.leave(engine, now);
+            seat.place().is_some()
+        });
+        for live in &mut self.live {
+            if live.seat.place() != live.wanted_place() {
+                live.seat.leave(engine, now);
+            }
+        }
+        let leaving = self.leaving.iter().map(|(seat, _)| seat);
+        let seats = leaving.chain(self.live.iter().map(|live| &live.seat));
+        let mut taken: BTreeSet<_> = seats.filter_map(Seat::place).collect();
+        for live in &mut self.live {
+            if let Seat::Waiting(_) = live.seat
+                && let Some(place) = live.wanted_place()
+                && taken.insert(place)
+            {
+                if self.gone.remove(&place.track) {
+                    for index in 0..MAX_SLOTS {
+                        engine.set_processor(key_of(place.track), index, None);
+                    }
+                }
+                live.seat.take(place, engine);
+            }
+        }
+    }
+
+    fn bypass(&mut self, engine: &mut Engine) {
+        for live in &mut self.live {
+            let bypassed = is_passed_by(live, &self.playing);
+            live.seat.bypass(bypassed, engine);
+        }
+    }
+
+    /// What the windows of the plugins pass on.
+    fn listen(&self, core: &mut Core) {
+        for live in &self.live {
+            if let Phase::Running(running) = &live.phase {
+                core.changed.keys.extend(running.plugin.take_keys());
+                core.changed.wants_to_quit |= running.plugin.take_quit_request();
+            }
+        }
+    }
+
+    /// Tells the window which slots to draw again.
+    fn tell(&mut self, core: &mut Core) {
+        let shown = self.live.iter().map(|live| (live.slot, live.state()));
+        let shown: BTreeMap<_, _> = shown.collect();
+        let is_new = |(slot, state): &(&SlotId, &SlotState)| self.shown.get(slot) != Some(state);
+        let changed = shown.iter().filter(is_new).map(|(slot, _)| *slot);
+        core.changed.slots.extend(changed);
+        self.shown = shown;
+    }
+
+    // ---- questions ----------------------------------------------------------
+
+    pub fn state(&self, core: &Core, slot: SlotId) -> SlotState {
+        if let Some(state) = self.shown.get(&slot) {
+            return state.clone();
+        }
+        let status = match why_not_here(core, slot) {
+            Some(WhyNot::SomebodyElses { owner, .. }) => SlotStatus::SomebodyElses(owner),
+            Some(WhyNot::NotInstalled { .. }) => SlotStatus::NotInstalled,
+            Some(WhyNot::Removed) | None => SlotStatus::Loading,
+        };
+        SlotState {
+            status,
+            ..SlotState::default()
+        }
+    }
+
+    pub fn plays_live(&self, track: TrackId) -> bool {
+        self.playing.contains(&track)
+    }
+
+    /// Whether the plugin of this slot is heard.
+    pub fn is_playing(&self, slot: SlotId) -> bool {
+        let mut live = self.live.iter().filter(|live| live.is_playing());
+        live.any(|live| live.slot == slot)
+    }
+
+    /// Settings that the project has and the store has not.
+    pub fn missing(&self) -> impl Iterator<Item = FileHash> {
+        self.live.iter().filter_map(Live::missing)
+    }
+
+    /// Whether settings of plugins on this track will soon be others.
+    pub fn is_unsaved(&self, track: TrackId) -> bool {
+        let mut live = self.live.iter().filter(|live| live.track == track);
+        live.any(|live| live.keeper().is_some_and(Keeper::is_unsaved))
+    }
+
+    /// The plugins that are heard, with the settings of the project.
+    pub fn parts(&self) -> Vec<Part> {
+        let heard = self.live.iter().filter(|live| live.is_playing());
+        let heard = heard.filter(|live| !is_passed_by(live, &self.playing));
+        let part = |live: &Live| {
+            Some(Part {
+                track: key_of(live.track),
+                place: live.place?,
+                plugin: live.plugin.clone(),
+                settings: live.settings,
+            })
+        };
+        heard.filter_map(part).collect()
+    }
+
+    // ---- settings -------------------------------------------------------------
+
+    /// Puts changed settings into the project without waiting for a rest. See
+    /// [`is_saved`](Self::is_saved).
+    pub fn hurry(&mut self) {
+        let now = Instant::now();
+        self.live.iter_mut().for_each(|live| live.hurry(now));
+    }
+
+    pub fn store_changed(&mut self) {
+        self.live.iter_mut().for_each(Live::store_changed);
+    }
+
+    pub fn is_saved(&self) -> bool {
+        let mut keepers = self.live.iter().filter_map(Live::keeper);
+        keepers.all(Keeper::is_settled)
+    }
+
+    /// Whether every plugin plays with the settings of the project, or never will.
+    pub fn is_settled(&self) -> bool {
+        self.is_saved() && self.live.iter().all(Live::is_settled)
+    }
+
+    /// Only goes on with saving settings, when the project closes.
+    pub fn save(&mut self, core: &mut Core) {
+        let now = Instant::now();
+        for live in &mut self.live {
+            if let Some(event) = live.keep(&core.store, now) {
+                carry_out(event, live, core);
+            }
+        }
+    }
+
+    // ---- requests of the user ---------------------------------------------------
+
+    /// Also right after the plugin was added: the window then opens once it is
+    /// loaded.
+    pub fn open_window(&mut self, core: &Core, slot: SlotId) -> Result<(), SessionError> {
+        check_runs_here(core, slot)?;
+        if let Some(live) = self.live.iter().find(|live| live.slot == slot)
+            && let SlotStatus::Crashed(why) = live.state().status
+        {
+            let name = &live.plugin.name;
+            return Err(SessionError::Say(format!(
+                "“{name}” has no window now. {why}"
+            )));
+        }
+        self.to_open.insert(slot);
+        Ok(())
+    }
+
+    pub fn close_window(&mut self, slot: SlotId) {
+        self.to_open.remove(&slot);
+        if let Some(live) = self.live.iter_mut().find(|live| live.slot == slot) {
+            live.close_window();
+        }
+    }
+
+    /// After a crash or a failed start, or if it does not respond. One that works
+    /// goes on.
+    pub fn restart(&mut self, core: &Core, slot: SlotId) -> Result<(), SessionError> {
+        check_runs_here(core, slot)?;
+        let mut live = self.live.iter_mut();
+        if let Some(live) = live.find(|live| live.slot == slot)
+            && let SlotStatus::Crashed(_) = live.state().status
+        {
+            self.leaving.extend(live.stop(Phase::Waiting));
+        }
+        Ok(())
+    }
+}
+
+/// Whether the sound goes past it: if the user wants that, and if the instrument
+/// comes as files, which have the sound of this effect already.
+fn is_passed_by(live: &Live, playing: &BTreeSet<TrackId>) -> bool {
+    live.bypassed || (live.is_in_files && !playing.contains(&live.track))
+}
+
+/// Does what a plugin has to say. Returns it if it has to close.
+fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> {
+    match event {
+        Event::Notice(text) => core.notice(text),
+        Event::Failed { why, notice } => {
+            core.notice(notice);
+            return live.stop(Phase::Failed(why));
+        }
+        Event::Changed(settings) => match core.editor.set_slot_state(live.slot, settings) {
+            Ok(()) => live.saved(settings),
+            Err(error @ EditError::Disk(_)) => core.notice(SessionError::from(error).to_string()),
+            // It was removed, or is not mine any more.
+            Err(_) => {}
+        },
+    }
+    None
+}
+
+pub(super) fn config(core: &Core) -> AudioConfig {
+    AudioConfig {
+        sample_rate: SAMPLE_RATE,
+        buffer_frames: core.engine.output().buffer_frames,
+    }
+}
+
+/// Why the plugin of a slot does not run on this computer.
+pub(super) enum WhyNot {
+    SomebodyElses { owner: String, plugin: String },
+    NotInstalled { plugin: String },
+    Removed,
+}
+
+pub(super) fn why_not_here(core: &Core, slot: SlotId) -> Option<WhyNot> {
+    let project = core.editor.project();
+    let Some(slot) = project.slot(slot) else {
+        return Some(WhyNot::Removed);
+    };
+    let Device::Vst3(plugin) = &slot.device;
+    if let Some(owner) = slot.owner.filter(|owner| *owner != core.editor.me()) {
+        let name = project.person(owner).map(|person| person.name.clone());
+        return Some(WhyNot::SomebodyElses {
+            owner: name.unwrap_or_else(|| "somebody else".to_owned()),
+            plugin: plugin.name.clone(),
+        });
+    }
+    let is_installed = core.plugins.is_installed(plugin);
+    (!is_installed).then(|| WhyNot::NotInstalled {
+        plugin: plugin.name.clone(),
+    })
+}
+
+fn check_runs_here(core: &Core, slot: SlotId) -> Result<(), SessionError> {
+    why_not_here(core, slot).map_or(Ok(()), |why| Err(why.into()))
+}
+
+impl From<WhyNot> for SessionError {
+    fn from(why: WhyNot) -> Self {
+        Self::Say(match why {
+            WhyNot::Removed => "This plug-in has been removed.".to_owned(),
+            WhyNot::SomebodyElses { owner, plugin } => format!(
+                "“{plugin}” belongs to {owner} and runs on their computer. Choose Take Over first \
+                 if you have it."
+            ),
+            WhyNot::NotInstalled { plugin } => {
+                format!("“{plugin}” is not installed on this Mac.")
+            }
+        })
+    }
+}

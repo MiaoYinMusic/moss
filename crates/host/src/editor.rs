@@ -28,7 +28,7 @@ const MAX_SIDE: i32 = 16_384;
 
 /// An open editor. Dropping it detaches the plugin and closes the window.
 pub struct Editor {
-    view: ComPtr<IPlugView>,
+    view: Rc<ComPtr<IPlugView>>,
     frame: ComWrapper<PlugFrame>,
     window: Rc<EditorWindow>,
     resizable: bool,
@@ -39,6 +39,7 @@ impl Editor {
         controller: &ComPtr<IEditController>,
         title: &str,
         main_thread: MainThreadMarker,
+        keys: &'static crate::process::KeyQueue,
     ) -> Result<Self, HostError> {
         // SAFETY: main thread; the view is returned retained.
         let view = unsafe { ComPtr::from_raw(controller.createView(ViewType::kEditor)) }
@@ -50,7 +51,15 @@ impl Editor {
         // The window comes first: with a hidden one, some plugins put it on the
         // screen themselves.
         let size = view_size(&view).unwrap_or(FALLBACK_SIZE);
-        let window = Rc::new(EditorWindow::open(title, size, main_thread));
+        let view = Rc::new(view);
+        let weak = Rc::downgrade(&view);
+        let window = Rc::new(EditorWindow::open(
+            title,
+            size,
+            main_thread,
+            keys,
+            move |key| weak.upgrade().is_some_and(|view| on_key_down(&view, key)),
+        ));
         let frame = PlugFrame::new(&window);
         // SAFETY: main thread. `frame` and the container outlive the attachment,
         // see `drop`.
@@ -108,6 +117,34 @@ impl Drop for Editor {
             self.view.removed();
         }
     }
+}
+
+/// Give the VST view a chance at keys its native controls passed on.
+fn on_key_down(view: &ComPtr<IPlugView>, key: &crate::KeyPress) -> bool {
+    use objc2_app_kit::NSEventModifierFlags as Flags;
+    use vst3::Steinberg::KeyModifier_::{kAlternateKey, kCommandKey, kControlKey, kShiftKey};
+    use vst3::Steinberg::VirtualKeyCodes_::{KEY_ENTER, KEY_RETURN, KEY_SPACE};
+
+    let code = match key.key_code {
+        36 => KEY_RETURN,
+        49 => KEY_SPACE,
+        76 => KEY_ENTER,
+        _ => 0,
+    };
+    let mut modifiers = 0;
+    for (flag, modifier) in [
+        (Flags::Shift, kShiftKey),
+        (Flags::Option, kAlternateKey),
+        (Flags::Command, kCommandKey),
+        (Flags::Control, kControlKey),
+    ] {
+        if key.modifiers & flag.bits() as u32 != 0 {
+            modifiers |= modifier;
+        }
+    }
+    let character = key.characters.encode_utf16().next().unwrap_or(0);
+    // SAFETY: main thread, live view and no pointers.
+    unsafe { view.onKeyDown(character, code as i16, modifiers as i16) == kResultTrue }
 }
 
 /// Keeps the window and the plugin's view at the same size.

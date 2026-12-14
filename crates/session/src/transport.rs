@@ -1,0 +1,189 @@
+//! Play, stop, cycle and metronome, with Logic's rules.
+//!
+//! When listening together, the room decides when it starts. `sharing` then does
+//! what the engine would be told here.
+
+use moss_model::Ticks;
+
+use crate::state::Core;
+use crate::{Session, SessionError};
+
+/// What the control bar shows. The playhead is not in here, because it moves all
+/// the time: see [`Session::playhead`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Transport {
+    pub playing: bool,
+    /// Also during the count-in.
+    pub recording: bool,
+    /// Stays there while the cycle is off.
+    pub cycle: Option<(Ticks, Ticks)>,
+    pub cycle_is_on: bool,
+    pub metronome: bool,
+}
+
+impl Transport {
+    /// The range that repeats now.
+    pub fn active_cycle(&self) -> Option<(Ticks, Ticks)> {
+        self.cycle.filter(|_| self.cycle_is_on)
+    }
+}
+
+impl Core {
+    /// Plays from `tick`, on this computer only.
+    pub fn play_from(&mut self, tick: Ticks) {
+        self.engine.seek(tick);
+        self.engine.play();
+        self.transport.playing = true;
+        self.changed.transport = true;
+    }
+
+    pub fn stop_playing(&mut self) {
+        self.engine.stop();
+        self.transport.playing = false;
+        self.changed.transport = true;
+    }
+
+    /// The cycle of the user, or that of the room while following it.
+    pub fn set_cycle(&mut self, cycle: Option<(Ticks, Ticks)>, is_on: bool) {
+        let cycle = cycle.filter(|(start, end)| 0 <= *start && start < end);
+        self.transport.cycle = cycle;
+        self.transport.cycle_is_on = is_on && cycle.is_some();
+        self.engine.set_loop(self.transport.active_cycle());
+        self.changed.transport = true;
+    }
+
+    /// Call it when a recording begins or ends.
+    pub fn update_metronome(&mut self) {
+        let recording = self.transport.recording && self.preferences.metronome_while_recording;
+        self.engine
+            .set_metronome(self.transport.metronome || recording);
+    }
+}
+
+impl Session {
+    pub fn transport(&self) -> &Transport {
+        &self.core.transport
+    }
+
+    /// The position that is heard now, in ticks. Negative in a count-in before the
+    /// first bar.
+    pub fn playhead(&self) -> f64 {
+        self.core.engine.playhead()
+    }
+
+    /// Plays from the playhead, or from the start of the cycle if it is on.
+    pub fn play(&mut self) {
+        let start = self.core.transport.active_cycle().map(|(start, _)| start);
+        let here = self.core.engine.playhead().max(0.0) as Ticks;
+        self.play_from(start.unwrap_or(here));
+    }
+
+    pub fn play_from(&mut self, tick: Ticks) {
+        self.punch_out();
+        if !self.sharing.play(&mut self.core, tick) {
+            self.core.play_from(tick);
+        }
+    }
+
+    /// Stops where it is, and ends a recording. If nothing plays, goes back to the
+    /// start of the cycle or of the project.
+    pub fn stop(&mut self) {
+        if self.core.transport.recording {
+            self.recording.stop(&mut self.core);
+        } else if !self.core.transport.playing {
+            let cycle = self.core.transport.active_cycle();
+            return self.seek(cycle.map_or(0, |(start, _)| start));
+        }
+        self.recording.hear(&self.core);
+        if !self.sharing.stop(&mut self.core) {
+            self.core.stop_playing();
+        }
+    }
+
+    /// The space bar.
+    pub fn play_or_stop(&mut self) {
+        match self.core.transport.playing {
+            true => self.stop(),
+            false => self.play(),
+        }
+    }
+
+    /// Moves the playhead, and goes on playing from there. A recording ends before
+    /// that, and is kept.
+    pub fn seek(&mut self, tick: Ticks) {
+        let tick = tick.clamp(0, moss_model::MAX_TIME);
+        self.punch_out();
+        if !self.sharing.seek(&mut self.core, tick) {
+            self.core.engine.seek(tick);
+        }
+    }
+
+    /// Sets the range that repeats and switches it on or off. The range stays when
+    /// it is off.
+    pub fn set_cycle(&mut self, cycle: Option<(Ticks, Ticks)>, is_on: bool) {
+        self.core.set_cycle(cycle, is_on);
+        self.sharing.song_changed(&mut self.core);
+    }
+
+    pub fn toggle_cycle(&mut self) {
+        let Transport {
+            cycle, cycle_is_on, ..
+        } = self.core.transport;
+        self.set_cycle(cycle, !cycle_is_on);
+    }
+
+    pub fn set_metronome(&mut self, on: bool) {
+        self.core.transport.metronome = on;
+        self.core.update_metronome();
+        self.core.changed.transport = true;
+    }
+
+    /// The record button, and the key R. Records on the armed audio track, or else
+    /// on the selected instrument track, after the count-in. While something
+    /// plays, the recording begins at once. During a recording, it ends that and
+    /// goes on playing.
+    pub fn record(&mut self) -> Result<(), SessionError> {
+        if self.core.transport.recording {
+            self.recording.stop(&mut self.core);
+            return Ok(());
+        }
+        // The plan stands still during a recording, so it must be up to date.
+        self.core.changed = self.tick();
+        self.recording.forget_undone();
+        if self.recording.is_finishing() {
+            return Err(SessionError::say(
+                "The last recording is still being written. Try again in a moment.",
+            ));
+        }
+        // Recording is for oneself: what others do with the transport must not
+        // touch it.
+        self.sharing.leave_for_recording(&mut self.core);
+        let start = self.core.transport.active_cycle().map(|(start, _)| start);
+        let here = self.core.engine.playhead().max(0.0) as Ticks;
+        let from = match self.core.transport.playing {
+            true => here,
+            false => start.unwrap_or(here),
+        };
+        let result = self.recording.start(&mut self.core, from);
+        if result.is_err() {
+            self.sharing.come_back(&mut self.core);
+        }
+        result
+    }
+
+    /// Ends a recording without keeping it, and stops.
+    pub fn cancel_recording(&mut self) {
+        let was_recording = self.core.transport.recording;
+        self.recording.cancel(&mut self.core);
+        if was_recording {
+            self.core.stop_playing();
+        }
+    }
+
+    /// Ends a recording and keeps it, because the playhead goes somewhere else.
+    fn punch_out(&mut self) {
+        if self.core.transport.recording {
+            self.recording.stop(&mut self.core);
+        }
+    }
+}

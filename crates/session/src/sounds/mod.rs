@@ -1,0 +1,249 @@
+//! Part A: where sound comes from. Files in memory, the plugins in the slots,
+//! renders for the others, the bounce and the import.
+//!
+//! The project says what there should be, and every tick goes a step towards it.
+//! Nothing waits: what takes time is a [`task`] or the answer of a plugin.
+//!
+//! * `api.rs`: what the window calls.
+//! * `plugins.rs`: the interface to plugins, and the real ones.
+//! * `slots.rs`: which plugins run here, and where in the engine. `live.rs` is one
+//!   of them, `seat.rs` the way of its processor into the engine and out again,
+//!   and `keeper.rs` puts its settings into the project.
+//! * `files.rs`: audio files, from the disk into memory.
+//! * `render.rs` makes files of notes, `bounce.rs` one of everything. Both use
+//!   plugins of their own, from `offline.rs`.
+//! * `import.rs`: audio files, from anywhere into the project.
+
+mod api;
+mod bounce;
+mod files;
+mod import;
+mod keeper;
+mod live;
+mod offline;
+mod plugins;
+mod render;
+mod seat;
+mod slots;
+mod task;
+mod temporary;
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use moss_media::Peaks;
+use moss_model::{Dirty, FileHash, PersonId, Project, SlotId, TrackId};
+
+pub use api::{BounceRange, FileState, SlotState, SlotStatus};
+pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
+
+use crate::plan::{Material, Need, Samples};
+use crate::state::Core;
+use crate::{Job, SessionError};
+use api::{Bounce, Import};
+use bounce::Bouncing;
+use files::Files;
+use import::Imports;
+use render::Renders;
+use slots::Slots;
+
+/// What a [`Sounds::tick`] has to know from elsewhere.
+pub(crate) struct Surroundings<'a> {
+    /// What edits have changed since the last tick.
+    pub dirty: &'a Dirty,
+    /// The files that the plan uses, those that are heard next first.
+    pub needs: &'a [Need],
+    /// Files that have just arrived from the others and are in the store.
+    pub arrived: &'a [FileHash],
+    /// Render for the others only if there are others.
+    pub is_shared: bool,
+    /// Who is there now, without me.
+    pub online: &'a BTreeSet<PersonId>,
+}
+
+/// What the plan has to take into account now.
+#[derive(Debug, Default)]
+pub(crate) struct News {
+    /// Files that are in memory now.
+    pub files: Vec<FileHash>,
+    /// Tracks whose instrument has begun or ceased to play live.
+    pub tracks: Vec<TrackId>,
+}
+
+#[derive(Default)]
+pub(crate) struct Sounds {
+    files: Files,
+    slots: Slots,
+    renders: Renders,
+    bouncing: Option<Bouncing>,
+    imports: Imports,
+    /// What the window was told.
+    shown: Vec<Job>,
+}
+
+/// How long a project that closes waits for the last settings of its plugins, and
+/// for an import.
+const LAST_WORDS: Duration = Duration::from_secs(2);
+
+impl Sounds {
+    /// Once, when the project is there.
+    pub fn open(&mut self, core: &mut Core) {
+        self.files.look_into(&core.store);
+        self.imports.open(core);
+    }
+
+    /// Makes plugins and files fit the project, and collects what threads have
+    /// done. The engine is told about processors here; `Session::tick` sends the
+    /// plan afterwards.
+    pub fn tick(&mut self, core: &mut Core, around: &Surroundings) -> News {
+        let has_edits = !around.dirty.tracks.is_empty();
+        let tracks = (self.slots).tick(core, has_edits, around.is_shared, around.arrived);
+
+        let mut files = Vec::new();
+        if let Some((file, sound)) = self.imports.tick(core) {
+            self.files.insert(file, sound);
+            files.push(file);
+        }
+        let urgent = self.bouncing.as_ref().map_or(&[][..], Bouncing::needs);
+        let needs = urgent.iter().chain(around.needs).copied();
+        files.extend(self.files.tick(core, needs, around.arrived));
+
+        // A recording gets all the power that there is.
+        let is_busy = self.bouncing.is_some() || core.transport.recording;
+        (self.renders).tick(core, &self.slots, around, is_busy);
+        if let Some(bouncing) = self.bouncing.take() {
+            self.bouncing = bouncing.tick(core, self);
+        }
+        self.tell_jobs(core);
+        News { files, tracks }
+    }
+
+    /// Says when a progress display has to be drawn again.
+    fn tell_jobs(&mut self, core: &mut Core) {
+        let mut jobs = self.jobs(core.editor.project());
+        for fraction in jobs.iter_mut().filter_map(|job| job.fraction.as_mut()) {
+            *fraction = (*fraction * 100.0).round();
+        }
+        if jobs != self.shown {
+            self.shown = jobs;
+            core.changed.jobs = true;
+        }
+    }
+
+    /// Files that the project needs and the store does not have, the most urgent
+    /// first. The other part downloads them.
+    pub fn missing(&self) -> Vec<FileHash> {
+        // Settings are small, and nothing sounds without them.
+        let settings = self.slots.missing().chain(self.renders.missing());
+        settings.chain(self.files.missing()).collect()
+    }
+
+    pub fn peaks(&self, file: FileHash) -> Option<Arc<Peaks>> {
+        self.files.peaks(file)
+    }
+
+    pub fn slot_state(&self, core: &Core, slot: SlotId) -> SlotState {
+        self.slots.state(core, slot)
+    }
+
+    /// Opens the window of a plugin or brings it to the front.
+    pub fn open_window(&mut self, core: &mut Core, slot: SlotId) -> Result<(), SessionError> {
+        self.slots.open_window(core, slot)
+    }
+
+    pub fn close_window(&mut self, slot: SlotId) {
+        self.slots.close_window(slot);
+    }
+
+    /// Starts a plugin again that has crashed, with its newest known settings.
+    pub fn restart(&mut self, core: &mut Core, slot: SlotId) -> Result<(), SessionError> {
+        self.slots.restart(core, slot)
+    }
+
+    /// Renders the regions of a track now, also in a project that is not shared.
+    pub fn render(&mut self, core: &mut Core, track: TrackId) -> Result<(), SessionError> {
+        self.renders.ask(core, track)?;
+        self.slots.hurry();
+        Ok(())
+    }
+
+    /// Puts a file into the project and a region on `track` at `at`.
+    pub fn import(&mut self, core: &mut Core, import: Import) -> Result<(), SessionError> {
+        self.imports.add(core, import)
+    }
+
+    pub fn bounce(&mut self, _core: &mut Core, bounce: Bounce) -> Result<(), SessionError> {
+        if self.bouncing.is_some() {
+            return Err(SessionError::say(
+                "Moss is bouncing already. Wait until that is done, or cancel it.",
+            ));
+        }
+        self.bouncing = Some(Bouncing::new(bounce)?);
+        // What the user has just heard belongs to it.
+        self.slots.hurry();
+        Ok(())
+    }
+
+    pub fn cancel_bounce(&mut self) {
+        self.bouncing = None;
+    }
+
+    /// Loading, importing, rendering and bouncing.
+    pub fn jobs(&self, project: &Project) -> Vec<Job> {
+        let mut jobs: Vec<_> = self.bouncing.iter().map(Bouncing::job).collect();
+        jobs.extend(self.imports.jobs());
+        jobs.extend(self.renders.jobs(project));
+        jobs.extend(self.files.jobs());
+        jobs
+    }
+
+    /// The project goes on in another folder, with copies of all files that were
+    /// complete. What is under way has to come into that one.
+    pub fn store_changed(&mut self, core: &Core) {
+        self.files.store_changed(&core.store);
+        self.slots.store_changed();
+        self.renders.store_changed();
+        self.imports.store_changed(core);
+    }
+
+    /// The project closes. Fetches settings that a plugin has not told yet, for a
+    /// second or two at most, and writes them into the project. Returns what could
+    /// not be imported any more, nor be kept for the next time.
+    pub fn close(&mut self, core: &mut Core) -> Vec<String> {
+        self.bouncing = None;
+        self.renders = Renders::default();
+        self.files = Files::default();
+        self.slots.hurry();
+        let start = Instant::now();
+        while !(self.slots.is_saved() && self.imports.is_empty()) && start.elapsed() < LAST_WORDS {
+            self.slots.save(core);
+            self.imports.tick(core);
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.slots = Slots::default();
+        std::mem::take(&mut self.imports).close(core)
+    }
+}
+
+impl Material for Sounds {
+    fn samples(&self, file: FileHash, speed: f64) -> Option<Samples> {
+        self.files.samples(file, speed)
+    }
+
+    fn plays_live(&self, track: TrackId) -> bool {
+        self.slots.plays_live(track)
+    }
+
+    fn file_state(&self, file: FileHash) -> FileState {
+        self.files.state(file)
+    }
+
+    fn is_here(&self, file: FileHash) -> bool {
+        self.files.is_here(file)
+    }
+}
+
+#[cfg(test)]
+mod tests;

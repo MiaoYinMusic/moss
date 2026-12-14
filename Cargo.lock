@@ -761,6 +761,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1168,7 +1177,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1254,6 +1263,18 @@ dependencies = [
  "vswhom",
  "winreg",
 ]
+
+[[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "endi"
@@ -3020,20 +3041,30 @@ dependencies = [
 
 [[package]]
 name = "moss"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
  "image",
+ "libc",
  "moss-engine",
  "moss-host",
+ "moss-media",
+ "moss-midi",
  "moss-model",
+ "moss-session",
+ "moss-sync",
+ "postcard",
+ "raw-window-handle",
+ "serde",
+ "sha2",
+ "unicode-segmentation",
 ]
 
 [[package]]
 name = "moss-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "moss-model",
@@ -3043,7 +3074,7 @@ dependencies = [
 
 [[package]]
 name = "moss-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-channel",
  "libc",
@@ -3057,10 +3088,63 @@ dependencies = [
 ]
 
 [[package]]
-name = "moss-model"
-version = "0.1.0"
+name = "moss-media"
+version = "0.2.0"
 dependencies = [
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "sha2",
+]
+
+[[package]]
+name = "moss-midi"
+version = "0.2.0"
+dependencies = [
+ "libc",
+ "objc2-core-foundation",
+ "objc2-core-midi",
+]
+
+[[package]]
+name = "moss-model"
+version = "0.2.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "sha2",
  "ulid",
+]
+
+[[package]]
+name = "moss-session"
+version = "0.2.0"
+dependencies = [
+ "moss-engine",
+ "moss-host",
+ "moss-media",
+ "moss-midi",
+ "moss-model",
+ "moss-stretch",
+ "moss-sync",
+ "postcard",
+ "serde",
+]
+
+[[package]]
+name = "moss-stretch"
+version = "0.2.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
+name = "moss-sync"
+version = "0.2.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "sha2",
 ]
 
 [[package]]
@@ -3424,6 +3508,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6948501a91121d6399b79abaa33a8aa4ea7857fe019f341b8c23ad6e81b79b08"
 dependencies = [
  "bitflags",
+ "block2 0.6.2",
+ "dispatch2",
  "libc",
  "objc2 0.6.5",
  "objc2-core-audio",
@@ -3547,6 +3633,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e5d563b38d2b97209f8e861173de434bd0214cf020e3423a52624cd1d989f006"
 dependencies = [
  "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-core-midi"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f171af1a0d1762fb4ca116a58a584cf0238f7b02e9cf7af08a10755424c15950"
+dependencies = [
+ "bitflags",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
@@ -4074,6 +4173,18 @@ dependencies = [
  "pollster 0.2.5",
  "static_assertions",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
 ]
 
 [[package]]

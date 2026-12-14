@@ -1,0 +1,704 @@
+//! The open project, with what only its window knows: what is selected, and what
+//! the views look up in every frame.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+
+use gpui::{App, Context, EventEmitter, Hsla, SharedString, rgb};
+use moss_media::Peaks;
+use moss_model::{
+    Bpm, Clip, ClipId, EditError, Editor, FileHash, PersonId, Project, Slot, SlotId, SourceId,
+    Ticks, TimeSignature, TrackId, TrackKind, UndoScope,
+};
+use moss_session::{Changed, RecordingPreview, RegionSound, Session, SessionError};
+
+use crate::macos::{self, MicrophoneAccess};
+use crate::notices::Notices;
+use crate::theme;
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Selection {
+    pub track: Option<TrackId>,
+    pub regions: Vec<ClipId>,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct TrackState {
+    pub soloed: bool,
+    pub armed: bool,
+    pub silenced: bool,
+}
+
+/// Something in the project is different.
+pub struct ProjectChanged;
+
+impl EventEmitter<ProjectChanged> for Workspace {}
+
+/// The length of the cycle range before anybody has changed it.
+const CYCLE_BARS: i64 = 4;
+
+pub struct Workspace {
+    /// `None` only after [`close`](Self::close), when the window goes as well.
+    session: Option<Session>,
+    selection: Selection,
+    selected: HashSet<ClipId>,
+    pub notices: Notices,
+    lanes: HashMap<TrackId, Vec<Entry>>,
+    locked: HashMap<SourceId, PersonId>,
+    aliases: HashSet<ClipId>,
+    people: HashMap<PersonId, Hsla>,
+    /// How regions sound. Filled while they are painted, because an answer reads
+    /// all notes of a region.
+    sounds: RefCell<HashMap<ClipId, Option<RegionSound>>>,
+    take: Option<Take>,
+    // The preview can start on a bar line or wrap around the cycle.
+    before_recording: Ticks,
+    /// The audio track that the key R has armed, not the user. It is armed for as
+    /// long as it is selected.
+    armed_by_key: Option<TrackId>,
+    /// The recordings of the demo are not on any disk.
+    demo_peaks: HashMap<FileHash, Arc<Peaks>>,
+    /// For pictures and tests without a microphone.
+    #[cfg(any(test, feature = "capture"))]
+    pub example_recording: Option<RecordingPreview>,
+}
+
+/// What is being recorded.
+struct Take {
+    track: TrackId,
+    range: (Ticks, Ticks),
+    /// All that were there when it began.
+    regions: HashSet<ClipId>,
+}
+
+/// Sorted by start. The running end also finds regions that began off screen.
+struct Entry {
+    id: ClipId,
+    start: Ticks,
+    end: Ticks,
+    through: Ticks,
+}
+
+/// A region that does not sound as it looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundMark {
+    /// Nothing is heard until its file is here.
+    Waiting,
+    /// The sound from before the last changes plays.
+    Older,
+}
+
+impl SoundMark {
+    /// In front of the name of the region.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Waiting => "Waiting for sound · ",
+            Self::Older => "Older sound · ",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Waiting => "Its sound file is not on this Mac yet. It arrives by itself.",
+            Self::Older => "You hear it as it was before the last changes. The new sound follows.",
+        }
+    }
+}
+
+/// Commands shared with the LCD and the signature lane.
+#[derive(Clone, Debug)]
+pub enum Command {
+    SetTempo(Bpm),
+    SetSignature {
+        start: Ticks,
+        signature: Option<TimeSignature>,
+    },
+    MoveSignature {
+        from: Ticks,
+        to: Ticks,
+    },
+}
+
+impl Workspace {
+    pub fn new(mut session: Session) -> Self {
+        // Off, but there to be switched on.
+        if session.transport().cycle.is_none() {
+            let end = session.project().bars().get(CYCLE_BARS).start;
+            session.set_cycle(Some((0, end)), false);
+        }
+        let mut this = Self {
+            session: Some(session),
+            selection: Selection::default(),
+            selected: HashSet::new(),
+            notices: Notices::default(),
+            lanes: HashMap::new(),
+            locked: HashMap::new(),
+            aliases: HashSet::new(),
+            people: HashMap::new(),
+            sounds: RefCell::default(),
+            take: None,
+            before_recording: 0,
+            armed_by_key: None,
+            demo_peaks: HashMap::new(),
+            #[cfg(any(test, feature = "capture"))]
+            example_recording: None,
+        };
+        this.refresh();
+        this
+    }
+
+    pub fn demo(session: Session) -> Self {
+        let mut this = Self::new(session);
+        let project = this.session().project();
+        let recordings = project
+            .clips()
+            .filter_map(|clip| Some((project.recording(clip.source)?.file, clip.length)));
+        let mut peaks = HashMap::new();
+        for (file, length) in recordings {
+            peaks
+                .entry(file)
+                .or_insert_with(|| Arc::new(crate::peaks::synthetic(file, length)));
+        }
+        this.demo_peaks = peaks;
+        this
+    }
+
+    pub fn session(&self) -> &Session {
+        self.session
+            .as_ref()
+            .expect("the window goes when its project is closed")
+    }
+
+    /// For what is no edit, such as the transport. Edits go through
+    /// [`change`](Self::change).
+    pub fn session_mut(&mut self) -> &mut Session {
+        self.session
+            .as_mut()
+            .expect("the window goes when its project is closed")
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.session.is_none()
+    }
+
+    /// Ends a recording and keeps it, and closes the plugins. Can take a second.
+    /// Nothing else may be asked afterwards.
+    pub fn close(&mut self) -> Result<(), SessionError> {
+        self.session.take().map_or(Ok(()), Session::close)
+    }
+
+    /// Carries on with everything that takes time, about 100 times a second.
+    pub fn tick(&mut self, cx: &mut Context<Self>) -> Changed {
+        let changed = self.session_mut().tick();
+        let project = &changed.project;
+        if !project.is_empty() {
+            self.refresh();
+            cx.emit(ProjectChanged);
+        } else if !changed.files.is_empty() || !changed.slots.is_empty() {
+            self.sounds.get_mut().clear();
+        }
+        if changed.recording {
+            self.follow_recording(cx);
+        }
+        if changed.tracks {
+            // The mixer selects tracks too.
+            self.selection.track = self.session().selected_track();
+        }
+        for notice in &changed.notices {
+            self.notices.tell(notice.clone());
+        }
+        let shows = !project.is_empty()
+            || !changed.files.is_empty()
+            || !changed.slots.is_empty()
+            || !changed.notices.is_empty()
+            || changed.tracks
+            || changed.recording
+            || changed.transport;
+        if self.notices.expire() || shows {
+            cx.notify();
+        }
+        changed
+    }
+
+    /// As in Logic, a take is selected when it is done, so that it can be quantized
+    /// or opened at once.
+    fn follow_recording(&mut self, cx: &mut Context<Self>) {
+        if let Some(recording) = self.session().recording() {
+            let (track, range) = (recording.track, (recording.start, recording.end));
+            match &mut self.take {
+                Some(take) if take.track == track => take.range = range,
+                _ => {
+                    let regions = self.project().clips().map(|clip| clip.id).collect();
+                    self.take = Some(Take {
+                        track,
+                        range,
+                        regions,
+                    });
+                }
+            }
+            return;
+        }
+        let Some(take) = self.take.take() else {
+            return;
+        };
+        let (start, end) = take.range;
+        let on_track: Vec<_> = (self.project().clips_on(take.track))
+            .filter(|clip| !clip.muted && clip.start < end && clip.end() > start)
+            .map(|clip| clip.id)
+            .collect();
+        let is_new = |id: &ClipId| !take.regions.contains(id);
+        let new: Vec<_> = on_track.iter().copied().filter(is_new).collect();
+        // Notes also go into a region that is there already.
+        let regions = if new.is_empty() { on_track } else { new };
+        if !regions.is_empty() {
+            self.select(Some(take.track), regions, cx);
+        }
+    }
+
+    pub fn project(&self) -> &Project {
+        self.session().project()
+    }
+
+    pub fn me(&self) -> PersonId {
+        self.session().editor().me()
+    }
+
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    pub fn is_selected(&self, id: ClipId) -> bool {
+        self.selected.contains(&id)
+    }
+
+    pub fn select(
+        &mut self,
+        track: Option<TrackId>,
+        mut regions: Vec<ClipId>,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.session().project();
+        let track = track.filter(|id| project.track(*id).is_some());
+        let mut selected = HashSet::new();
+        regions.retain(|id| project.clip(*id).is_some() && selected.insert(*id));
+        self.selected = selected;
+        let was_armed = self.armed_by_key.filter(|id| track != Some(*id));
+        if let Some(id) = was_armed
+            && !self.session().transport().recording
+        {
+            self.armed_by_key = None;
+            if self.session().track_state(id).armed {
+                self.session_mut().arm_track(None);
+            }
+        }
+        // This also makes it the track that is played live.
+        self.session_mut().select_track(track);
+        let next = Selection { track, regions };
+        if self.selection != next {
+            self.selection = next;
+            cx.notify();
+        }
+    }
+
+    pub fn select_track(&mut self, id: TrackId, cx: &mut Context<Self>) {
+        let ids = self.project().clips_on(id).map(|c| c.id).collect();
+        self.select(Some(id), ids, cx);
+    }
+
+    pub fn selected_regions(&self) -> impl Iterator<Item = &Clip> {
+        self.selection
+            .regions
+            .iter()
+            .filter_map(|id| self.project().clip(*id))
+    }
+
+    pub fn peaks(&self, file: FileHash) -> Option<Arc<Peaks>> {
+        let demo = || self.demo_peaks.get(&file).cloned();
+        self.session().peaks(file).or_else(demo)
+    }
+
+    /// The audible position, in ticks.
+    pub fn playhead(&self) -> f64 {
+        self.session().playhead()
+    }
+
+    /// For the transport and other things that are no edits.
+    pub fn with_session<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut Session) -> R,
+    ) -> R {
+        cx.notify();
+        run(self.session_mut())
+    }
+
+    pub fn recording(&self) -> Option<&RecordingPreview> {
+        #[cfg(any(test, feature = "capture"))]
+        if self.example_recording.is_some() {
+            return self.example_recording.as_ref();
+        }
+        self.session().recording()
+    }
+
+    pub fn track_state(&self, track: TrackId) -> TrackState {
+        let state = self.session().track_state(track);
+        TrackState {
+            soloed: state.soloed,
+            silenced: state.silenced_by_solo,
+            armed: self.records_on() == Some(track),
+        }
+    }
+
+    /// The track on which the key R records: the armed audio track, or else the
+    /// selected instrument track.
+    fn records_on(&self) -> Option<TrackId> {
+        let (session, project) = (self.session(), self.project());
+        let armed = |id: &TrackId| session.track_state(*id).armed;
+        let mut tracks = project.tracks_in_order().into_iter().map(|track| track.id);
+        tracks.find(armed).or_else(|| {
+            let track = project.track(self.selection.track?)?;
+            let is_locked = (project.instrument(track.id))
+                .is_some_and(|slot| session.editor().slot_locked_by(slot.id).is_some());
+            (track.kind == TrackKind::Instrument && !is_locked).then_some(track.id)
+        })
+    }
+
+    /// The record button and the key R.
+    pub fn record(&mut self, cx: &mut Context<Self>) {
+        if !self.session().transport().recording {
+            self.before_recording = self.playhead() as Ticks;
+        }
+        // As in Logic, an audio track need not be armed if it is selected.
+        let selected = self.selection.track;
+        let is_audio = selected
+            .and_then(|id| self.project().track(id))
+            .is_some_and(|track| track.kind == TrackKind::Audio);
+        if !is_audio || self.records_on().is_some() {
+            self.change(cx, Session::record);
+            return;
+        }
+        self.with_microphone(cx, move |this, cx| {
+            this.session_mut().arm_track(selected);
+            this.armed_by_key = selected;
+            this.change(cx, Session::record);
+        });
+    }
+
+    pub fn discard_recording(&mut self, cx: &mut Context<Self>) {
+        // Once stopped, the last file may still be finishing. Keep it.
+        if self.session().transport().recording {
+            let at = self.before_recording;
+            self.with_session(cx, |session| {
+                session.cancel_recording();
+                session.seek(at);
+            });
+        }
+    }
+
+    /// Opening the input is not enough: macOS then records silence until the user
+    /// has answered its question, and that is the first take.
+    fn with_microphone(
+        &mut self,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        if macos::microphone() == MicrophoneAccess::Denied {
+            return self.complain(macos::MICROPHONE_DENIED, cx);
+        }
+        if !macos::must_ask_for_microphone() {
+            return then(self, cx);
+        }
+        let answer = macos::ask_for_microphone(cx);
+        cx.spawn(async move |this, cx| {
+            let access = answer.await;
+            let _ = this.update(cx, |this, cx| match access {
+                _ if this.is_closed() => {}
+                MicrophoneAccess::Granted => then(this, cx),
+                _ => this.complain(macos::MICROPHONE_DENIED, cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_solo(&mut self, track: TrackId, clear_all: bool, cx: &mut Context<Self>) {
+        if self.project().track(track).is_none() {
+            return;
+        }
+        let on = !self.track_state(track).soloed;
+        match clear_all {
+            true => self.session_mut().solo_nothing(),
+            false => self.session_mut().solo_tracks(&[track], on),
+        }
+        cx.notify();
+    }
+
+    /// Only audio tracks are armed, one at a time. An instrument track records
+    /// when it is selected and no audio track is armed.
+    pub fn toggle_arm(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let project = self.project();
+        let Some(kind) = project.track(track).map(|track| track.kind) else {
+            return;
+        };
+        if kind == TrackKind::Instrument {
+            let editor = self.session().editor();
+            let is_locked = (project.instrument(track))
+                .is_some_and(|slot| editor.slot_locked_by(slot.id).is_some());
+            if is_locked {
+                self.notices
+                    .complain("Choose an instrument of your own to record MIDI.");
+                return cx.notify();
+            }
+            self.session_mut().arm_track(None);
+            return self.select_track(track, cx);
+        }
+        if self.session().track_state(track).armed {
+            self.session_mut().arm_track(None);
+            return cx.notify();
+        }
+        self.with_microphone(cx, move |this, cx| {
+            this.session_mut().arm_track(Some(track));
+            this.armed_by_key = None;
+            cx.notify();
+        });
+    }
+
+    pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
+        if self.notices.dismiss() {
+            cx.notify();
+        }
+    }
+
+    pub fn perform(&mut self, command: Command, cx: &mut Context<Self>) {
+        self.edit(cx, |editor| match command {
+            Command::SetTempo(bpm) => editor.set_bpm(bpm),
+            Command::SetSignature { start, signature } => editor.set_signature(start, signature),
+            Command::MoveSignature { from, to } => editor.move_signature(from, to),
+        });
+    }
+
+    pub fn undo(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |session| session.undo(UndoScope::Edits));
+    }
+
+    pub fn redo(&mut self, cx: &mut Context<Self>) {
+        self.change(cx, |session| session.redo(UndoScope::Edits));
+    }
+
+    /// One gesture. Returns `None` if it was refused, and then says why.
+    pub fn edit<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        gesture: impl FnOnce(&mut Editor) -> Result<R, EditError>,
+    ) -> Option<R> {
+        self.change(cx, |session| session.edit(gesture))
+    }
+
+    /// Like [`change`](Self::change), for what also needs the views.
+    pub fn bridge<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        gesture: impl FnOnce(&mut Session, &mut App) -> Result<R, String>,
+    ) -> Option<R> {
+        let result = gesture(self.session_mut(), cx);
+        self.change(cx, |_| result.map_err(SessionError::Say))
+    }
+
+    /// Why something did not work.
+    pub fn complain(&mut self, problem: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.notices.complain(problem);
+        cx.notify();
+    }
+
+    /// Anything that may change the project or fail. The error is shown.
+    pub fn change<R, E: Into<SessionError>>(
+        &mut self,
+        cx: &mut Context<Self>,
+        gesture: impl FnOnce(&mut Session) -> Result<R, E>,
+    ) -> Option<R> {
+        self.notices.dismiss();
+        let result = gesture(self.session_mut());
+        // The next tick reports the same change, but the views may be drawn before.
+        self.refresh();
+        cx.emit(ProjectChanged);
+        cx.notify();
+        result
+            .map_err(|error| self.notices.complain(error.into().to_string()))
+            .ok()
+    }
+
+    /// Computes again what is looked up in every frame.
+    fn refresh(&mut self) {
+        let session = self
+            .session
+            .as_mut()
+            .expect("the window goes when its project is closed");
+        let project = session.project();
+        let track = self
+            .selection
+            .track
+            .filter(|id| project.track(*id).is_some())
+            .or_else(|| project.tracks_in_order().first().map(|t| t.id));
+        session.select_track(track);
+        self.selection.track = track;
+        let (project, editor) = (session.project(), session.editor());
+        self.selection
+            .regions
+            .retain(|id| project.clip(*id).is_some());
+        self.selected.retain(|id| project.clip(*id).is_some());
+        self.sounds.get_mut().clear();
+        self.lanes.clear();
+        self.locked.clear();
+        self.aliases.clear();
+        self.people = (project.people())
+            .map(|p| (p.id, person_colour(project, p.id, p.colour)))
+            .collect();
+        let mut sources = HashMap::new();
+        for c in project.clips() {
+            self.lanes.entry(c.track).or_default().push(Entry {
+                id: c.id,
+                start: c.start,
+                end: c.repeats_until,
+                through: 0,
+            });
+            if let Some(owner) = project
+                .instrument(c.sound_from)
+                .and_then(|slot| editor.slot_locked_by(slot.id))
+            {
+                self.locked.insert(c.source, owner);
+            }
+            // Recordings cannot be edited, so it does not matter who else uses them.
+            if c.kind != TrackKind::Instrument {
+                continue;
+            }
+            // Split halves share a source too, but show disjoint windows.
+            let others = sources.entry(c.source).or_insert_with(Vec::<&Clip>::new);
+            for other in others.iter() {
+                if other.source_start < c.source_end && other.source_end > c.source_start {
+                    self.aliases.extend([c.id, other.id]);
+                }
+            }
+            others.push(c);
+        }
+        for lane in self.lanes.values_mut() {
+            lane.sort_by_key(|entry| entry.start);
+            let mut through = 0;
+            for entry in lane {
+                through = through.max(entry.end);
+                entry.through = through;
+            }
+        }
+    }
+
+    /// Why a region is not heard as it is drawn, if so.
+    pub fn sound_mark(&self, clip: &Clip) -> Option<SoundMark> {
+        let project = self.project();
+        let recording = project.recording(clip.source);
+        if recording.is_some_and(|recording| self.demo_peaks.contains_key(&recording.file)) {
+            return None;
+        }
+        let ask = || self.session().region_sound(clip.id);
+        let sound = *self.sounds.borrow_mut().entry(clip.id).or_insert_with(ask);
+        match sound? {
+            RegionSound::UpToDate | RegionSound::Pinned => None,
+            RegionSound::Older => Some(SoundMark::Older),
+            RegionSound::Loading => Some(SoundMark::Waiting),
+            // My own track without an instrument is silent, as in Logic.
+            RegionSound::NoSound => self
+                .locked
+                .contains_key(&clip.source)
+                .then_some(SoundMark::Waiting),
+        }
+    }
+
+    pub fn notes_locked_by(&self, source: SourceId) -> Option<PersonId> {
+        self.locked.get(&source).copied()
+    }
+
+    /// Other people's instruments that play the selected regions, or that are on the
+    /// selected track. Take Over makes them mine.
+    pub fn instruments_of_others(&self) -> Vec<SlotId> {
+        let editor = self.session().editor();
+        let sources: BTreeSet<_> = (self.selected_regions())
+            .filter(|clip| self.notes_locked_by(clip.source).is_some())
+            .map(|clip| clip.source)
+            .collect();
+        let sources = sources.into_iter();
+        let mut slots: BTreeSet<_> = sources
+            .flat_map(|source| editor.instruments_locking(source))
+            .collect();
+        slots.extend(self.foreign_instrument().map(|slot| slot.id));
+        slots.into_iter().collect()
+    }
+
+    /// The same question without the answer, for every frame.
+    pub fn can_take_over(&self) -> bool {
+        let is_locked = |clip: &Clip| self.notes_locked_by(clip.source).is_some();
+        self.selected_regions().any(is_locked) || self.foreign_instrument().is_some()
+    }
+
+    /// The instrument of the selected track, if it is somebody else's.
+    fn foreign_instrument(&self) -> Option<&Slot> {
+        let slot = self.project().instrument(self.selection.track?)?;
+        let owner = self.session().editor().slot_locked_by(slot.id);
+        owner.map(|_| slot)
+    }
+
+    pub fn colour_of(&self, id: PersonId) -> Option<Hsla> {
+        self.people.get(&id).copied()
+    }
+
+    /// Whether a change of its notes changes another region as well.
+    pub fn is_alias(&self, id: ClipId) -> bool {
+        self.aliases.contains(&id)
+    }
+
+    pub fn can_split(&self) -> bool {
+        let at = self.playhead() as Ticks;
+        // Without a selection, Split works across all tracks.
+        self.lanes.keys().any(|&track| {
+            self.between(track, at, at + 1).any(|clip| {
+                clip.start < at
+                    && at < clip.end()
+                    && (self.selected.is_empty() || self.is_selected(clip.id))
+            })
+        })
+    }
+
+    pub fn between(
+        &self,
+        track: TrackId,
+        from: Ticks,
+        to: Ticks,
+    ) -> impl DoubleEndedIterator<Item = &Clip> {
+        let lane = self.lanes.get(&track).map_or(&[][..], Vec::as_slice);
+        let first = lane.partition_point(|e| e.through <= from);
+        let last = lane.partition_point(|e| e.start < to);
+        lane[first.min(last)..last]
+            .iter()
+            .filter(move |e| e.end > from)
+            .filter_map(|e| self.project().clip(e.id))
+    }
+}
+
+/// The colour a person has chosen, or else one that nobody else has. It is the
+/// same on every computer.
+pub fn person_colour(project: &Project, id: PersonId, chosen: Option<u32>) -> Hsla {
+    if let Some(colour) = chosen {
+        return rgb(colour).into();
+    }
+    const COLOURS: usize = theme::TRACK_COLOURS;
+    let wish = |id: PersonId| id.raw() as usize % COLOURS;
+    let is_chosen = |i| project.people().any(|p| p.colour == Some(theme::person(i)));
+    let mut taken: [bool; COLOURS] = std::array::from_fn(is_chosen);
+    for person in project.people().filter(|p| p.colour.is_none()) {
+        let wish = wish(person.id);
+        let free = (wish..wish + COLOURS).find(|i| !taken[i % COLOURS]);
+        let index = free.unwrap_or(wish) % COLOURS;
+        if person.id == id {
+            return theme::track(index).wave;
+        }
+        taken[index] = true;
+    }
+    theme::track(wish(id)).wave
+}

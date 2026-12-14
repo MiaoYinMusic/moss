@@ -28,7 +28,9 @@ mod error;
 mod factory;
 mod info;
 mod instance;
+mod library;
 mod main_thread;
+mod midi;
 mod module;
 mod plugin;
 mod process;
@@ -43,7 +45,10 @@ mod window;
 use error::HostError;
 
 pub use info::{AudioConfig, PluginInfo, PluginKind};
-pub use process::{Health, PluginError, PluginProcess, Timing, make_realtime, wait_for};
+pub use library::{Bundle, BundleState, PluginLibrary, ScanProgress, default_plugin_dirs};
+pub use process::{
+    Health, KeyPress, PluginError, PluginProcess, RetiredPlugin, Timing, make_realtime, wait_for,
+};
 pub use scan::{ScanError, default_plugin_dir, find_bundles, scan_bundle};
 
 /// Must be the first call in `main()` of every program that scans or loads

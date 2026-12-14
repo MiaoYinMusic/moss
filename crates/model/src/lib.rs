@@ -1,20 +1,61 @@
-//! The project document: tracks, clips and tempo.
+//! The project: tracks, regions, notes, plug-ins, and everybody's edits.
 //!
-//! Two rules keep this ready for a CRDT, undo history and agent editing:
+//! ```text
+//!  Editor ── one gesture ──► Change ──► Document ──► Project ──► app, engine
+//!                              │      (merged table)  (what people see)
+//!                              └──► disk, other computers
+//! ```
 //!
-//! * Every entity has a stable [`TrackId`] / [`ClipId`]. Nothing outside this
-//!   crate refers to an entity by position.
-//! * [`Project::apply`] is the only way to change a project. Each [`Command`]
-//!   returns its inverse, which is what undo stores.
+//! * [`Editor`] is an open project. It has one function for each gesture, undo,
+//!   the history, and the folder on disk. Nothing else changes a project.
+//! * [`Change`] is what one gesture wrote. It is what is stored and sent.
+//! * [`Document`] merges changes. All computers that have the same changes have
+//!   the same document, whatever the order in which they arrived.
+//! * [`Project`] is computed from the document, and is what everybody reads.
 //!
-//! Musical time is an integer tick count, so replicas can never disagree
-//! because of floating-point rounding.
+//! Everything has a stable id. Musical time is an integer number of ticks, so
+//! replicas can never disagree because of rounding. A clip shows a part of a
+//! [`Source`], in time of the source; see [`Clip`].
 
-mod command;
+mod bars;
+mod change;
 pub mod demo;
+mod edit;
+mod editor;
+mod folder;
+mod history;
+mod id;
+mod play;
 mod project;
+mod recipe;
+mod refresh;
+mod table;
 mod time;
+mod value;
 
-pub use command::{Command, ModelError};
-pub use project::{Clip, ClipContent, ClipId, Note, Project, Track, TrackId, TrackKind};
-pub use time::{BEATS_PER_BAR, Bpm, TICKS_PER_BAR, TICKS_PER_BEAT, Ticks};
+pub use bars::{Bar, Bars, Beat};
+pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
+pub use edit::{ClipTarget, NewControl, NewNote, NewRecording, NewVersion};
+pub use editor::{Clock, EditError, Editor};
+pub use folder::{FolderError, Local, ProjectFolder};
+pub use history::{HistoryEntry, UndoScope};
+pub use id::{
+    ChangeId, ClipId, ControlId, FileHash, NoteId, ObjectId, ParseHashError, PersonId, SlotId,
+    SourceId, TrackId, VersionId,
+};
+pub use play::{AudioSpan, Performance, PlayControl, PlayNote};
+pub use project::{
+    Clip, Control, Dirty, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB, Note,
+    Person, Project, Recipe, Recording, Slot, Source, SourceKind, Track, Version,
+};
+pub use recipe::{Fit, RenderJob};
+pub use table::Document;
+pub use time::{
+    Bpm, MAX_TIME, SAMPLE_RATE, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
+    TimeSignature,
+};
+pub(crate) use value::Placement;
+pub use value::{ControlKind, Device, Field, Loop, Plugin, TrackKind, Value};
+
+#[cfg(test)]
+mod tests;

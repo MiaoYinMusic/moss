@@ -1,23 +1,45 @@
 //! The contract between the engine and whatever hosts a plugin.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Longest block ever passed to [`AudioProcessor::process`], in frames.
 pub const MAX_BLOCK: usize = 512;
 
 /// Most events ever passed with one block.
-pub const MAX_EVENTS: usize = 384;
+pub const MAX_EVENTS: usize = 768;
+
+/// The longest latency of all processors of a track together, in samples, that
+/// the engine can make up for.
+pub const MAX_LATENCY: usize = (1 << 16) - MAX_BLOCK;
 
 /// A plugin, seen from the audio thread.
 ///
 /// The engine upholds this lifecycle, which plugin formats depend on:
 ///
 /// 1. The processor is created and activated on the main thread.
-/// 2. It is sent to the audio thread, which is then the only caller of
-///    [`process`](Self::process).
+/// 2. It is sent to the audio thread, which is then the only caller of the
+///    methods below.
 /// 3. When replaced, it is sent back and dropped on the main thread. It is
 ///    never dropped on the audio thread, so `Drop` may deactivate and free.
+///
+/// A processor that works in this process needs only [`process`](Self::process).
+/// One that has the work done elsewhere also implements [`begin`](Self::begin)
+/// and [`finish`](Self::finish), so that the processors of all tracks work at
+/// the same time.
 pub trait AudioProcessor: Send {
+    /// How long it has to run before an offline render, hearing nothing, and no
+    /// faster than it would play. Plugins get ready on threads and with timers of
+    /// their own, which a render would be far ahead of.
+    fn lead_in(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    /// Called on the audio thread before a callback is split into blocks.
+    fn begin_callback(&mut self, _frames: usize) {}
+
+    /// Called on the audio thread before the next block after a stop, jump or loop.
+    fn reset(&mut self) {}
+
     /// Processes one block in place.
     ///
     /// `left` and `right` have equal lengths, at most [`MAX_BLOCK`] and never
@@ -35,6 +57,41 @@ pub trait AudioProcessor: Send {
         left: &mut [f32],
         right: &mut [f32],
     );
+
+    /// Hands over a block without waiting for the result. The arguments are
+    /// those of [`process`](Self::process).
+    ///
+    /// Returns whether it did so. Then [`finish`](Self::finish) follows, and
+    /// before that nothing else. With `false`, the engine calls `process`
+    /// instead. A processor that cannot take the block now, because it is busy or
+    /// has crashed, also returns `true`, and silence from `finish`.
+    fn begin(
+        &mut self,
+        _transport: &Transport,
+        _notes: &[NoteEvent],
+        _deadline: Instant,
+        _left: &[f32],
+        _right: &[f32],
+    ) -> bool {
+        false
+    }
+
+    /// Fetches the result of the block from [`begin`](Self::begin), and waits for
+    /// it until `until` at most, which may have passed already.
+    ///
+    /// Returns `false` if it is not ready. The engine then looks after other
+    /// tracks and asks again. From the deadline on, it has to return `true` and
+    /// silence, and the next `begin` may come while the old block is still being
+    /// worked on.
+    fn finish(&mut self, _until: Instant, _left: &mut [f32], _right: &mut [f32]) -> bool {
+        true
+    }
+
+    /// How many samples later than its input the output is. Asked before every
+    /// callback, so it may change. At most [`MAX_LATENCY`] is made up for.
+    fn latency(&self) -> u32 {
+        0
+    }
 }
 
 /// Transport state at the first frame of a block.
@@ -44,6 +101,10 @@ pub struct Transport {
     pub bpm: f64,
     /// Quarter notes since the start of the project.
     pub position_beats: f64,
+    /// As in 7/8: the beats in a bar, and the note value of a beat.
+    pub time_signature: (u8, u8),
+    /// Where the current bar starts, in quarter notes.
+    pub bar_start_beats: f64,
     /// Project position in samples at the current tempo.
     pub position_samples: i64,
     /// Samples rendered since the stream started. Never jumps or stops.
@@ -56,6 +117,7 @@ pub struct Transport {
 pub struct NoteEvent {
     /// Frame within the block.
     pub offset: u32,
+    /// Zero for controllers, pitch bend and channel pressure.
     pub key: u8,
     pub kind: NoteKind,
 }
@@ -67,4 +129,13 @@ pub enum NoteKind {
         velocity: f32,
     },
     Off,
+    /// MIDI CC 0 through 127, with a value in `0.0..=1.0`.
+    Control {
+        controller: u8,
+        value: f32,
+    },
+    /// In `-1.0..=1.0`, centred at zero.
+    PitchBend(f32),
+    /// Channel pressure in `0.0..=1.0`.
+    Pressure(f32),
 }

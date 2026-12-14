@@ -98,10 +98,18 @@ pub fn scan_bundle(path: &Path, timeout: Duration) -> Result<Vec<PluginInfo>, Sc
 /// reports the result and exits.
 pub fn run_child_if_requested() {
     if let Some(bundle) = env::var_os(SCAN_VARIABLE) {
+        background_priority();
         child::exit_with_parent();
         report_classes(&bundle);
         module::shutdown();
         process::exit(0);
+    }
+}
+
+pub(crate) fn background_priority() {
+    // SAFETY: the QoS hint applies only to this thread, at a valid priority.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
     }
 }
 
@@ -160,7 +168,7 @@ fn class_id_to_hex(id: &[u8; 16]) -> String {
     format!("{:032x}", u128::from_be_bytes(*id))
 }
 
-fn class_id_from_hex(hex: &str) -> Option<[u8; 16]> {
+pub(crate) fn class_id_from_hex(hex: &str) -> Option<[u8; 16]> {
     let id = u128::from_str_radix(hex, 16).ok()?;
     (hex.len() == 32).then(|| id.to_be_bytes())
 }

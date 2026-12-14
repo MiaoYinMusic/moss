@@ -1,107 +1,160 @@
 //! The timeline view: state and input. Drawing is in [`crate::timeline_paint`].
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Bounds, Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, PinchEvent, Pixels,
-    Point, Render, ScrollEvent, TouchPhase, Window, point, prelude::*, px, size,
+    Bounds, Context, CursorStyle, Entity, EventEmitter, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, PinchEvent, Pixels, Point, Render, ScrollEvent, TouchPhase, Window, point,
+    prelude::*, px, size,
 };
-use moss_model::{
-    Clip, ClipContent, ClipId, Command, TICKS_PER_BAR, TICKS_PER_BEAT, Ticks, TrackId,
-};
+use moss_model::{Clip, ClipId, Ticks, TrackId};
+use serde::{Deserialize, Serialize};
 
 use crate::bench::Bench;
-use crate::document::Document;
-use crate::frame_stats::{FrameStats, Summary};
-use crate::peaks::PeakPyramid;
-use crate::rack::Rack;
+use crate::frame_stats::FrameClock;
+use crate::grid::Grid;
+use crate::menus::{OpenMenu, Popup};
+use crate::region_clipboard::Clipboard;
+use crate::regions::{Band, RegionDrag};
+use crate::ruler::{Cycle, CycleDrag, SignatureDrag};
 use crate::timeline_paint::TimelineElement;
-use crate::viewport::{Extent, Viewport};
+use crate::track_dialogs::Dialog;
+use crate::track_header::HeaderDrag;
+use crate::ui;
+use crate::viewport::{Extent, Viewport, ZoomLevels};
+use crate::workspace::{Command, Selection, Workspace};
 
-pub const HEADER_WIDTH: f32 = 132.0;
-pub const RULER_HEIGHT: f32 = 26.0;
+pub const HEADER_WIDTH: f32 = 250.0;
+/// The upper part of the ruler, for the cycle range.
+const CYCLE_HEIGHT: f32 = 16.0;
+/// The lower part, for the playhead.
+const SEEK_HEIGHT: f32 = 22.0;
+/// The time signatures. The other global tracks of Logic Pro are still missing.
+const GLOBALS_HEIGHT: f32 = 22.0;
 
-/// Clips snap to sixteenth notes.
-const SNAP: Ticks = TICKS_PER_BEAT / 4;
-const CYCLE_BARS: i64 = 4;
-
-/// A clip stays put until the pointer has moved this far, so that a click with
-/// an unsteady hand only selects it.
+/// Things stay put until the pointer has moved this far, so that a click with
+/// an unsteady hand moves nothing.
 const DRAG_THRESHOLD: f32 = 3.0;
 
-/// The view stops following the playhead for this long after a manual scroll.
-const FOLLOW_AFTER_SCROLL: Duration = Duration::from_secs(2);
-
-/// Rebuilding the statistics text every frame would make it unreadable.
-const SUMMARY_INTERVAL: Duration = Duration::from_millis(250);
-
 pub struct Timeline {
-    pub document: Entity<Document>,
-    pub rack: Rc<Rack>,
+    pub document: Entity<Workspace>,
     pub viewport: Viewport,
     pub areas: Areas,
-    pub peaks: HashMap<ClipId, PeakPyramid>,
-    pub drag: Option<ClipDrag>,
-    pub hovered: Option<ClipId>,
-    pub selected: Option<ClipId>,
-    pub cycle: Option<(Ticks, Ticks)>,
-    pub summary: Option<Summary>,
+    pub levels: HashMap<TrackId, [f32; 2]>,
+    pub preview: Vec<Clip>,
+    pub clipboard: Clipboard,
+    pub before_drag: Selection,
+    pub focus: gpui::FocusHandle,
+    pub dialog: Option<Dialog>,
+    pub scissors: bool,
+    pub hover: Option<(ClipId, Point<Pixels>)>,
+    pub gesture: Option<Gesture>,
+    /// For what is under the pointer.
+    pub cursor: Option<CursorStyle>,
+
+    /// The start of the selected time signature. Nothing else is selected then.
+    pub selected_signature: Option<Ticks>,
+    /// As in the session, see [`Workspace::session`].
+    pub cycle: Cycle,
+    pub grid: Grid,
+    /// Whether the view follows the playhead.
+    pub catch: bool,
+    pub shows_globals: bool,
     pub bench: Option<Bench>,
     /// The latest point that playback or a loop has reached. It can lie after
     /// the last clip, and one must be able to scroll there. Never shrinks, or
     /// the view would jump on a seek back.
     reached: Ticks,
     playing: bool,
-    stats: FrameStats,
-    summary_at: Option<Instant>,
+    /// A command has moved the playhead, maybe out of view.
+    has_jumped: bool,
+    /// The view before and after the last zoom to fit.
+    fitted: Option<(Viewport, Viewport)>,
+    frames: FrameClock,
     scrolled_at: Option<Instant>,
     scroll_zooms: bool,
 }
+
+/// How the timeline is looked at. Comes back when the project is opened again.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    viewport: Viewport,
+    grid: Grid,
+    catch: bool,
+    shows_globals: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            viewport: Viewport::default(),
+            grid: Grid::default(),
+            catch: true,
+            shows_globals: false,
+        }
+    }
+}
+
+/// The user wants to edit the time signature at this bar line, or add one.
+pub struct EditSignature(pub Ticks);
+
+impl EventEmitter<EditSignature> for Timeline {}
+pub struct OpenPianoRoll(pub ClipId);
+impl EventEmitter<OpenPianoRoll> for Timeline {}
+impl EventEmitter<OpenMenu> for Timeline {}
 
 /// Where the parts of the timeline were last laid out, in window coordinates.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Areas {
     pub headers: Bounds<Pixels>,
-    pub ruler: Bounds<Pixels>,
+    /// The upper half of the ruler.
+    pub cycle: Bounds<Pixels>,
+    /// The lower half of the ruler.
+    pub seek: Bounds<Pixels>,
+    /// The global tracks. Empty if they are hidden.
+    pub globals: Bounds<Pixels>,
     pub lanes: Bounds<Pixels>,
 }
 
 impl Areas {
-    pub fn split(bounds: Bounds<Pixels>) -> Self {
-        let (left, top) = (px(HEADER_WIDTH), px(RULER_HEIGHT));
+    fn split(bounds: Bounds<Pixels>, shows_globals: bool) -> Self {
+        let left = px(HEADER_WIDTH);
         let width = (bounds.size.width - left).max(px(1.0));
-        let height = (bounds.size.height - top).max(px(1.0));
+        let mut top = px(0.0);
+        let mut row = |height: Pixels| {
+            let row = Bounds::new(bounds.origin + point(left, top), size(width, height));
+            top += height;
+            row
+        };
+        let cycle = row(px(CYCLE_HEIGHT));
+        let seek = row(px(SEEK_HEIGHT));
+        let globals = row(px(if shows_globals { GLOBALS_HEIGHT } else { 0.0 }));
+        let height = (bounds.bottom() - globals.bottom()).max(px(1.0));
         Self {
-            headers: Bounds::new(bounds.origin + point(px(0.0), top), size(left, height)),
-            ruler: Bounds::new(bounds.origin + point(left, px(0.0)), size(width, top)),
-            lanes: Bounds::new(bounds.origin + point(left, top), size(width, height)),
+            headers: Bounds::new(point(bounds.left(), globals.bottom()), size(left, height)),
+            cycle,
+            seek,
+            globals,
+            lanes: row(height),
         }
     }
 }
 
-/// A clip being moved. The project changes once, when the button is released,
-/// so one drag is one undo step and one operation for collaborators.
+/// What is being dragged. Nothing in the project changes until the button is
+/// released, so one drag is one undo step and one operation for collaborators.
 #[derive(Clone, Copy, Debug)]
-pub struct ClipDrag {
-    pub clip: ClipId,
-    pressed: Point<Pixels>,
-    /// Whether the pointer ever left the threshold.
-    moving: bool,
-    /// Where inside the clip it was grabbed.
-    grab: f64,
-    pub track: TrackId,
-    pub start: Ticks,
+pub enum Gesture {
+    Region(RegionDrag),
+    Band(Band),
+    Header(HeaderDrag),
+    Cycle(CycleDrag),
+    Signature(SignatureDrag),
+    Playhead { at: Ticks },
 }
 
 impl Timeline {
-    pub fn new(
-        document: Entity<Document>,
-        rack: Rc<Rack>,
-        bench: Option<Bench>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(document: Entity<Workspace>, bench: Option<Bench>, cx: &mut Context<Self>) -> Self {
         cx.observe(&document, |this, _, cx| {
             this.sync_with_document(cx);
             cx.notify();
@@ -109,20 +162,29 @@ impl Timeline {
         .detach();
         let mut this = Self {
             document,
-            rack,
             viewport: Viewport::default(),
             areas: Areas::default(),
-            peaks: HashMap::new(),
-            drag: None,
-            hovered: None,
-            selected: None,
-            cycle: None,
-            summary: None,
+            levels: HashMap::new(),
+            preview: Vec::new(),
+            clipboard: Clipboard::default(),
+            before_drag: Selection::default(),
+            focus: cx.focus_handle(),
+            dialog: None,
+            scissors: false,
+            hover: None,
+            gesture: None,
+            cursor: None,
+            selected_signature: None,
+            cycle: Cycle::default(),
+            grid: Grid::default(),
+            catch: true,
+            shows_globals: false,
             bench,
             reached: 0,
             playing: false,
-            stats: FrameStats::default(),
-            summary_at: None,
+            has_jumped: false,
+            fitted: None,
+            frames: FrameClock::default(),
             scrolled_at: None,
             scroll_zooms: false,
         };
@@ -130,73 +192,164 @@ impl Timeline {
         this
     }
 
-    /// Builds waveform overviews for new clips and forgets deleted ones.
-    fn sync_with_document(&mut self, cx: &Context<Self>) {
-        let project = self.document.read(cx).project();
-        self.peaks.retain(|id, _| project.clip(*id).is_some());
-        for clip in project.clips() {
-            if let ClipContent::Tone { seed } = clip.content {
-                self.peaks
-                    .entry(clip.id)
-                    .or_insert_with(|| PeakPyramid::synthetic(seed, clip.length));
-            }
+    pub fn view(&self) -> View {
+        View {
+            viewport: self.viewport,
+            grid: self.grid,
+            catch: self.catch,
+            shows_globals: self.shows_globals,
         }
-        self.selected = self.selected.filter(|id| project.clip(*id).is_some());
     }
 
-    pub fn set_playing(&mut self, playing: bool) {
-        self.playing = playing;
-    }
-
-    /// Cycles four bars from the bar under the playhead, or stops cycling.
-    pub fn toggle_cycle(&mut self, cx: &mut Context<Self>) {
-        self.cycle = match self.cycle {
-            Some(_) => None,
-            None => {
-                let playhead = self.rack.engine(|engine| engine.playhead()) as Ticks;
-                let start = playhead.div_euclid(TICKS_PER_BAR) * TICKS_PER_BAR;
-                Some((start, start + CYCLE_BARS * TICKS_PER_BAR))
-            }
-        };
-        self.rack.engine(|engine| engine.set_loop(self.cycle));
+    pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.viewport = view.viewport;
+        self.grid = view.grid;
+        self.catch = view.catch;
+        self.shows_globals = view.shows_globals;
         cx.notify();
     }
 
+    fn sync_with_document(&mut self, cx: &Context<Self>) {
+        let document = self.document.read(cx);
+        if document.is_closed() {
+            return;
+        }
+        let transport = document.session().transport();
+        if let Some((start, end)) = transport.cycle {
+            let is_on = transport.cycle_is_on;
+            self.cycle = Cycle { start, end, is_on };
+        }
+        self.catch |= transport.playing && !self.playing;
+        self.playing = transport.playing;
+        let project = document.project();
+        self.levels.retain(|id, _| project.track(*id).is_some());
+        if matches!(self.dialog,Some(Dialog::Delete(id)) if project.track(id).is_none()) {
+            self.dialog = None;
+        }
+        if self
+            .gesture
+            .is_some_and(|g| matches!(g, Gesture::Region(d) if project.clip(d.id).is_none()))
+        {
+            self.gesture = None;
+            self.preview.clear();
+        }
+        if !self.document.read(cx).selection().regions.is_empty() {
+            self.selected_signature = None;
+        }
+        self.selected_signature = self.selected_signature.filter(|selected| {
+            let mut signatures = project.bars().signatures();
+            signatures.any(|(start, _)| start == *selected)
+        });
+    }
+
+    pub fn selected_clip<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Clip> {
+        self.document
+            .read(cx)
+            .selected_regions()
+            .min_by_key(|c| c.start)
+    }
+
+    // ---- playhead --------------------------------------------------------
+
+    /// Moves the playhead, and brings it into view.
+    pub fn go_to(&mut self, tick: Ticks, cx: &mut Context<Self>) {
+        self.seek(tick, cx);
+        self.show_playhead(cx);
+    }
+
+    /// Brings it into view, after a command has moved it.
+    pub fn show_playhead(&mut self, cx: &mut Context<Self>) {
+        self.has_jumped = true;
+        self.catch = true;
+        cx.notify();
+    }
+
+    pub fn seek(&mut self, tick: Ticks, cx: &mut Context<Self>) {
+        self.catch = true;
+        self.document
+            .update(cx, |w, cx| w.with_session(cx, |session| session.seek(tick)));
+        cx.notify();
+    }
+
+    pub fn go_to_previous_bar(&mut self, cx: &mut Context<Self>) {
+        let playhead = self.document.read(cx).playhead() as Ticks;
+        let bars = self.document.read(cx).project().bars();
+        let bar = bars.at(playhead);
+        // During playback the playhead has left the bar line before one can
+        // press the key again.
+        let is_at_start = match self.playing {
+            true => playhead < bar.start + bar.signature.beat_length(),
+            false => playhead == bar.start,
+        };
+        let back = i64::from(is_at_start);
+        self.go_to(bars.get(bar.index - back).start, cx);
+    }
+
+    pub fn go_to_next_bar(&mut self, cx: &mut Context<Self>) {
+        let playhead = self.document.read(cx).playhead() as Ticks;
+        let end = self.document.read(cx).project().bars().at(playhead).end;
+        self.go_to(end, cx);
+    }
+
+    pub fn toggle_snap(&mut self, cx: &mut Context<Self>) {
+        self.grid.is_on = !self.grid.is_on;
+        cx.notify();
+    }
+
+    pub fn toggle_globals(&mut self, cx: &mut Context<Self>) {
+        self.shows_globals = !self.shows_globals;
+        self.selected_signature = None;
+        cx.notify();
+    }
+
+    pub fn toggle_catch(&mut self, cx: &mut Context<Self>) {
+        self.catch = !self.catch;
+        self.has_jumped = self.catch;
+        cx.notify();
+    }
+
+    // ---- editing ---------------------------------------------------------
+
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        if let Some(clip) = self.selected.take() {
-            self.perform(Command::RemoveClip(clip), cx);
+        self.edit_selection(cx, |e, ids| e.delete_clips(ids));
+        // The signature at the start can only be replaced.
+        if let Some(start) = self.selected_signature
+            && start > 0
+        {
+            let signature = None;
+            self.perform(Command::SetSignature { start, signature }, cx);
         }
     }
 
-    fn perform(&self, command: Command, cx: &mut Context<Self>) {
+    pub fn perform(&self, command: Command, cx: &mut Context<Self>) {
         self.document
             .update(cx, |document, cx| document.perform(command, cx));
     }
 
-    fn extent(&self, cx: &Context<Self>) -> Extent {
+    pub fn extent(&self, cx: &Context<Self>) -> Extent {
         let project = self.document.read(cx).project();
         Extent {
             width: self.areas.lanes.size.width.into(),
             height: self.areas.lanes.size.height.into(),
-            end: project.end().max(self.reached),
+            end: project
+                .end()
+                .max(self.reached)
+                .max(self.document.read(cx).recording().map_or(0, |r| r.end)),
             tracks: project.track_count(),
         }
     }
 
     /// Called once per frame, before painting.
     pub fn prepare_frame(&mut self, bounds: Bounds<Pixels>, playhead: f64, cx: &Context<Self>) {
-        self.areas = Areas::split(bounds);
-        let cycle_end = self.cycle.map_or(0, |(_, end)| end);
-        self.reached = self.reached.max(playhead as Ticks).max(cycle_end);
+        self.areas = Areas::split(bounds, self.shows_globals);
+        self.reached = self.reached.max(playhead as Ticks).max(self.cycle.end);
         let extent = self.extent(cx);
         if let Some(bench) = &mut self.bench {
             bench.animate(&mut self.viewport, extent);
         }
         self.viewport.clamp(extent);
-        let left_alone = self
-            .scrolled_at
-            .is_none_or(|at| at.elapsed() > FOLLOW_AFTER_SCROLL);
-        if self.playing && self.drag.is_none() && self.bench.is_none() && left_alone {
+        let is_moving = self.playing || std::mem::take(&mut self.has_jumped);
+        if self.catch && is_moving && self.gesture.is_none() && self.bench.is_none() {
             self.viewport.follow(playhead, extent);
         }
     }
@@ -204,18 +357,9 @@ impl Timeline {
     /// Called once per frame, after painting. `refresh` is the time between
     /// refreshes of the display, if known.
     pub fn finish_frame(&mut self, started: Instant, quads: usize, refresh: Option<Duration>) {
-        let Some(frame) = self.stats.record(started, quads) else {
-            return;
-        };
-        if let Some(bench) = &mut self.bench {
+        let frame = self.frames.finish(started, quads);
+        if let (Some(bench), Some(frame)) = (&mut self.bench, frame) {
             bench.record(frame, refresh);
-        }
-        if self
-            .summary_at
-            .is_none_or(|at| at.elapsed() > SUMMARY_INTERVAL)
-        {
-            self.summary = self.stats.summary();
-            self.summary_at = Some(started);
         }
     }
 
@@ -242,6 +386,10 @@ impl Timeline {
             self.viewport.zoom_at(x.into(), factor, extent);
         } else {
             self.viewport.pan(dx, dy, extent);
+            // Otherwise the view would jump back at once.
+            if self.playing && dx != 0.0 {
+                self.catch = false;
+            }
         }
         cx.notify();
     }
@@ -259,9 +407,8 @@ impl Timeline {
     /// selected clip, or else the playhead, or else the middle of the view.
     pub fn zoom_by(&mut self, factor: f64, cx: &mut Context<Self>) {
         let width = f32::from(self.areas.lanes.size.width);
-        let project = self.document.read(cx).project();
-        let selected = self.selected.and_then(|id| project.clip(id));
-        let playhead = self.rack.engine(|engine| engine.playhead());
+        let playhead = self.document.read(cx).playhead();
+        let selected = self.selected_clip(cx);
         let x = [
             selected.map_or(playhead, |clip| clip.start as f64),
             playhead,
@@ -275,126 +422,254 @@ impl Timeline {
         cx.notify();
     }
 
-    pub fn pressed(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        if event.button != MouseButton::Left {
+    /// Makes the tracks higher. The selected clip, or else the middle of the
+    /// view, stays where it is.
+    pub fn zoom_tracks_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        let height = f32::from(self.areas.lanes.size.height);
+        let y = self
+            .selected_clip(cx)
+            .and_then(|clip| self.row_of(clip.track, cx))
+            .map(|row| self.viewport.y_of_track(row))
+            .filter(|y| (0.0..=height).contains(y))
+            .unwrap_or(height / 2.0);
+        let extent = self.extent(cx);
+        self.viewport.zoom_tracks_at(y, factor, extent);
+        cx.notify();
+    }
+
+    pub fn set_zoom_levels(&mut self, levels: ZoomLevels, cx: &mut Context<Self>) {
+        let (horizontal, vertical) = self.viewport.factors_to(levels);
+        if levels.horizontal != self.viewport.zoom_levels().horizontal {
+            self.zoom_by(horizontal, cx);
+        } else {
+            self.zoom_tracks_by(vertical, cx);
+        }
+    }
+
+    /// Fills the view with the selected clip, or else with everything. Doing it
+    /// again brings back the view as it was before.
+    pub fn zoom_to_fit(&mut self, cx: &mut Context<Self>) {
+        if let Some((before, after)) = self.fitted.take()
+            && self.viewport == after
+        {
+            self.viewport = before;
+            return cx.notify();
+        }
+        let before = self.viewport;
+        let project = self.document.read(cx).project();
+        let (time, rows) = if let Some((start, end)) = self.selection_range(cx) {
+            let rows = self
+                .document
+                .read(cx)
+                .selected_regions()
+                .filter_map(|c| self.row_of(c.track, cx));
+            let (a, b) = rows.fold((project.track_count(), 0), |(a, b), i| {
+                (a.min(i), b.max(i + 1))
+            });
+            (start..end, a..b)
+        } else {
+            (0..project.end().max(1), 0..project.track_count())
+        };
+        let extent = self.extent(cx);
+        self.viewport.fit(time, rows, extent);
+        self.fitted = Some((before, self.viewport));
+        // Otherwise the view would go back to the playhead at once.
+        let playhead = self.document.read(cx).playhead();
+        let x = self.viewport.x_of(playhead);
+        if self.playing && !(0.0..extent.width).contains(&x) {
+            self.catch = false;
+        }
+        cx.notify();
+    }
+
+    pub fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.press_for_menu(event, window, cx) || event.button != MouseButton::Left {
             return;
         }
-        let tick = self.tick_under(event.position);
-        if let Some(clip) = self.clip_under(event.position, cx) {
-            self.selected = Some(clip.id);
-            self.drag = Some(ClipDrag {
-                clip: clip.id,
-                pressed: event.position,
-                moving: false,
-                grab: tick - clip.start as f64,
-                track: clip.track,
-                start: clip.start,
-            });
-        } else if self.areas.ruler.contains(&event.position)
-            || (self.areas.lanes.contains(&event.position) && event.modifiers.shift)
-        {
-            self.rack.engine(|engine| engine.seek(snap(tick)));
-        } else {
-            self.selected = None;
+        self.focus.focus(window, cx);
+        self.hover = None;
+        self.document.update(cx, Workspace::dismiss_notice);
+        let position = event.position;
+        let tick = self.tick_under(position);
+        if self.areas.cycle.contains(&position) {
+            self.press_cycle(event, cx);
+        } else if self.areas.seek.contains(&position) {
+            let at = self.snapped(tick, event.modifiers, cx);
+            self.gesture = Some(Gesture::Playhead { at });
+            self.seek(at, cx);
+        } else if self.areas.globals.contains(&position) {
+            self.press_signature(event, cx);
+        } else if self.areas.headers.contains(&position) {
+            self.press_header(event, window, cx);
+        } else if self.areas.lanes.contains(&position) {
+            self.press_lane(event, window, cx);
+        } else if position.x < self.areas.lanes.left() {
+            self.press_tools(position, cx);
         }
+        cx.notify();
+    }
+
+    /// Selects what is under the pointer, unless it is part of the selection, and
+    /// asks for its menu. Returns false if there is none, or if this press does not
+    /// ask for one.
+    pub fn press_for_menu(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let at = event.position;
+        if !ui::wants_menu(event) || self.gesture.is_some() || self.dialog.is_some() {
+            return false;
+        }
+        let track = self.track_under(at, cx);
+        let w = self.document.read(cx);
+        let popup = if self.areas.headers.contains(&at) {
+            match track {
+                Some(track) => {
+                    self.selected_signature = None;
+                    self.document.update(cx, |w, cx| w.select_track(track, cx));
+                    Popup::Track
+                }
+                None => Popup::Lane(None),
+            }
+        } else if !self.areas.lanes.contains(&at) {
+            return false;
+        } else if let Some(clip) = self.clip_under(at, cx) {
+            if !w.is_selected(clip.id) {
+                self.select(track, vec![clip.id], cx);
+            }
+            Popup::Region
+        } else {
+            self.select(track.or(w.selection().track), vec![], cx);
+            let start = self.snapped_tick_under(at, Modifiers::default(), cx);
+            Popup::Lane(track.map(|track| (track, start)))
+        };
+        self.focus.focus(window, cx);
+        self.hover = None;
+        self.document.update(cx, Workspace::dismiss_notice);
+        cx.emit(OpenMenu { popup, at });
+        cx.notify();
+        true
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if matches!(
+            self.gesture.take(),
+            Some(Gesture::Region(_) | Gesture::Band(_))
+        ) {
+            let before = std::mem::take(&mut self.before_drag);
+            self.select(before.track, before.regions, cx);
+        }
+        self.dialog = None;
+        self.scissors = false;
+        self.preview.clear();
+        self.document.update(cx, Workspace::dismiss_notice);
         cx.notify();
     }
 
     pub fn moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.drag.is_some() && event.pressed_button.is_none() {
+        if self.gesture.is_some() && event.pressed_button.is_none() {
             // The release happened where we could not see it.
             self.released(cx);
         }
-        let Some(mut drag) = self.drag else {
-            let hovered = self.clip_under(event.position, cx).map(|clip| clip.id);
-            if hovered != self.hovered {
-                self.hovered = hovered;
+        let Some(gesture) = self.gesture else {
+            let cursor = self.cursor_over(event.position, cx);
+            let hover = self
+                .clip_under(event.position, cx)
+                .map(|c| (c.id, event.position));
+            if cursor != self.cursor || hover.map(|h| h.0) != self.hover.map(|h| h.0) {
+                self.hover = hover;
+                self.cursor = cursor;
                 cx.notify();
             }
             return;
         };
-        let distance = (event.position - drag.pressed).magnitude();
-        drag.moving |= distance > f64::from(DRAG_THRESHOLD);
-        if !drag.moving {
-            return;
-        }
-        drag.start = snap(self.tick_under(event.position) - drag.grab);
-        if let Some(track) = self.compatible_track_under(event.position, drag.clip, cx) {
-            drag.track = track;
-        }
-        self.drag = Some(drag);
+        self.gesture = Some(match gesture {
+            Gesture::Region(drag) => Gesture::Region(self.move_region(drag, event, cx)),
+            Gesture::Band(band) => Gesture::Band(self.move_band(band, event.position, cx)),
+            Gesture::Header(drag) => Gesture::Header(self.move_header(drag, event.position, cx)),
+            Gesture::Cycle(drag) => Gesture::Cycle(self.move_cycle(drag, event, cx)),
+            Gesture::Signature(drag) => Gesture::Signature(self.move_signature(drag, event, cx)),
+            Gesture::Playhead { at } => {
+                let to = self.snapped_tick_under(event.position, event.modifiers, cx);
+                if to != at {
+                    self.seek(to, cx);
+                }
+                Gesture::Playhead { at: to }
+            }
+        });
         cx.notify();
     }
 
+    fn cursor_over(&self, position: Point<Pixels>, cx: &Context<Self>) -> Option<CursorStyle> {
+        if self.areas.cycle.contains(&position) {
+            self.cycle_cursor(position)
+        } else if self.areas.globals.contains(&position) {
+            self.signature_cursor(position, cx)
+        } else {
+            self.region_cursor(position, cx)
+        }
+    }
+
     pub fn released(&mut self, cx: &mut Context<Self>) {
-        let Some(drag) = self.drag.take() else { return };
-        let project = self.document.read(cx).project();
-        let moved = drag.moving
-            && project
-                .clip(drag.clip)
-                .is_some_and(|clip| (clip.track, clip.start) != (drag.track, drag.start));
-        if moved {
-            let command = Command::MoveClip {
-                clip: drag.clip,
-                track: drag.track,
-                start: drag.start,
-            };
-            self.perform(command, cx);
+        match self.gesture.take() {
+            Some(Gesture::Region(drag)) => self.release_region(drag, cx),
+            Some(Gesture::Band(band)) => self.release_band(band, cx),
+            Some(Gesture::Header(drag)) => self.release_header(drag, cx),
+            Some(Gesture::Cycle(drag)) => self.release_cycle(drag, cx),
+            Some(Gesture::Signature(drag)) => self.release_signature(drag, cx),
+            Some(Gesture::Playhead { .. }) => {}
+            None => return,
         }
         cx.notify();
     }
+
+    // ---- geometry --------------------------------------------------------
 
     fn lane_position(&self, position: Point<Pixels>) -> Point<Pixels> {
         position - self.areas.lanes.origin
     }
 
-    fn tick_under(&self, position: Point<Pixels>) -> f64 {
+    pub fn tick_under(&self, position: Point<Pixels>) -> f64 {
         self.viewport.tick_at(self.lane_position(position).x.into())
     }
 
-    fn clip_under<'a>(&self, position: Point<Pixels>, cx: &'a Context<Self>) -> Option<&'a Clip> {
-        if !self.areas.lanes.contains(&position) {
-            return None;
-        }
-        let project = self.document.read(cx).project();
-        let index = self
-            .viewport
-            .track_at(self.lane_position(position).y.into())?;
-        let track = project.tracks_in_order().get(index)?.id;
-        let tick = self.tick_under(position);
-        // Later clips are painted on top, so they win.
-        project
-            .clips()
-            .filter(|c| c.track == track && c.start as f64 <= tick && tick < c.end() as f64)
-            .last()
+    /// The point of the grid nearest to `tick`. `modifiers` can ask for a finer
+    /// one.
+    pub fn snapped(&self, tick: f64, modifiers: Modifiers, cx: &Context<Self>) -> Ticks {
+        let bars = self.document.read(cx).project().bars();
+        self.grid
+            .snap(tick, bars, self.viewport.ticks_per_px(), modifiers)
     }
 
-    /// The track under the pointer, if `clip` could live there.
-    fn compatible_track_under(
+    pub fn snapped_tick_under(
         &self,
         position: Point<Pixels>,
-        clip: ClipId,
+        modifiers: Modifiers,
         cx: &Context<Self>,
-    ) -> Option<TrackId> {
-        let project = self.document.read(cx).project();
-        let index = self
-            .viewport
-            .track_at(self.lane_position(position).y.into())?;
-        let home = project.track(project.clip(clip)?.track)?;
-        project
-            .tracks_in_order()
-            .get(index)
-            .filter(|track| track.kind == home.kind)
-            .map(|track| track.id)
+    ) -> Ticks {
+        self.snapped(self.tick_under(position), modifiers, cx)
+    }
+
+    pub fn row_of(&self, track: TrackId, cx: &Context<Self>) -> Option<usize> {
+        let tracks = self.document.read(cx).project().tracks_in_order();
+        tracks.iter().position(|t| t.id == track)
     }
 }
 
-fn snap(tick: f64) -> Ticks {
-    ((tick / SNAP as f64).round() as Ticks * SNAP).max(0)
+/// Whether a press at `pressed` has become a drag.
+pub fn passed_threshold(pressed: Point<Pixels>, now: Point<Pixels>) -> bool {
+    (now - pressed).magnitude() > f64::from(DRAG_THRESHOLD)
 }
 
 impl Render for Timeline {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        TimelineElement(cx.entity())
+        gpui::div()
+            .relative()
+            .size_full()
+            .track_focus(&self.focus)
+            .child(TimelineElement(cx.entity()))
+            .children(self.first_track(cx))
     }
 }

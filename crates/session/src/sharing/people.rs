@@ -1,0 +1,234 @@
+//! Who is there, and what they are doing. Nothing of this is in the project.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use moss_model::{PersonId, Project, TICKS_PER_QUARTER, TrackId};
+use moss_sync::Client;
+use serde::{Deserialize, Serialize};
+
+use super::PersonState;
+use crate::state::Core;
+
+/// A selection is seen at once. Only who clicks very quickly is a little late.
+const OFTEN: Duration = Duration::from_millis(50);
+/// The playhead moves all the time.
+const SOMETIMES: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+pub(super) struct People {
+    /// Those who are connected, without me.
+    others: BTreeMap<PersonId, Other>,
+    /// What they know of me.
+    told: Option<(Instant, Status)>,
+    /// The track on which I am recording.
+    recording: Option<TrackId>,
+    /// When I switched on Play together. 0 if somebody else has brought me in.
+    called_at: i64,
+    /// The same of the others, as far as I have reacted to it.
+    answered: BTreeMap<PersonId, i64>,
+}
+
+struct Other {
+    name: String,
+    colour: u32,
+    status: Status,
+}
+
+/// What everybody tells the others. New fields go to the end: an older Moss does not
+/// read them, and what it sends to a newer one counts as nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Status {
+    selected: Option<TrackId>,
+    recording: Option<TrackId>,
+    is_playing: bool,
+    is_following: bool,
+    playhead: f64,
+    /// In microseconds, to tell one call from the next. 0 is none.
+    called_at: i64,
+}
+
+impl Status {
+    fn read(bytes: &[u8]) -> Self {
+        let status = postcard::take_from_bytes(bytes);
+        let status: Self = status.map(|(status, _)| status).unwrap_or_default();
+        match status.playhead.is_finite() {
+            true => status,
+            false => Self::default(),
+        }
+    }
+}
+
+impl People {
+    pub fn set(&mut self, people: Vec<moss_sync::Person>, me: PersonId) {
+        self.others = (people.into_iter())
+            .map(|person| {
+                let other = Other {
+                    name: person.name,
+                    colour: person.colour,
+                    status: Status::read(&person.status),
+                };
+                (PersonId::from_bytes(person.id), other)
+            })
+            .filter(|(id, _)| *id != me)
+            .collect();
+    }
+
+    /// The connection is gone. A new one has to be told everything again.
+    pub fn forget(&mut self) {
+        self.others.clear();
+        self.told = None;
+    }
+
+    pub fn online(&self) -> BTreeSet<PersonId> {
+        self.others.keys().copied().collect()
+    }
+
+    /// Somebody else is listening to what the room plays.
+    pub fn somebody_follows(&self) -> bool {
+        let mut others = self.others.values();
+        others.any(|other| other.status.is_following && other.status.is_playing)
+    }
+
+    /// I have switched Play together on or off.
+    pub fn call(&mut self, on: bool) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        self.called_at = now
+            .ok()
+            .filter(|_| on)
+            .map_or(0, |now| now.as_micros() as i64);
+    }
+
+    /// Somebody has switched on Play together since the last call of this. Only who
+    /// pressed the button counts. Otherwise two people could bring each other back
+    /// for ever.
+    pub fn is_called(&mut self) -> bool {
+        let mut is_called = false;
+        for (id, Other { status, .. }) in &self.others {
+            if status.is_following && status.called_at != 0 {
+                let last = self.answered.insert(*id, status.called_at);
+                is_called |= last != Some(status.called_at);
+            }
+        }
+        is_called
+    }
+
+    /// In every tick: which track a recording belongs to is known when it begins.
+    /// Another one can be selected while it goes on.
+    pub fn look_at_me(&mut self, core: &Core) {
+        self.recording = match core.transport.recording {
+            true => self.recording.or(core.mix.armed).or(core.mix.selected),
+            false => None,
+        };
+    }
+
+    /// Tells the others what I am doing, if it is different.
+    pub fn tell(&mut self, core: &Core, client: &Client, is_following: bool) {
+        let status = self.my_status(core, is_following);
+        if let Some((at, told)) = &self.told {
+            let has_moved = (status.playhead - told.playhead).abs() > TICKS_PER_QUARTER as f64;
+            let playhead = told.playhead;
+            let is_same = Status { playhead, ..status } == *told;
+            let rest = match is_same {
+                true if status.playhead == playhead => return,
+                // A jump is as important as a click. Going on is not.
+                true if !has_moved => SOMETIMES,
+                _ => OFTEN,
+            };
+            if at.elapsed() < rest {
+                return;
+            }
+        }
+        // These few bytes always have an encoding, and are far below the limit.
+        if let Ok(bytes) = postcard::to_stdvec(&status)
+            && client.set_status(bytes).is_ok()
+        {
+            self.told = Some((Instant::now(), status));
+        }
+    }
+
+    fn my_status(&self, core: &Core, is_following: bool) -> Status {
+        Status {
+            selected: core.mix.selected,
+            recording: self.recording,
+            is_playing: core.transport.playing,
+            is_following,
+            playhead: core.engine.playhead(),
+            called_at: self.called_at,
+        }
+    }
+
+    /// Me first, then those who are there.
+    pub fn list(&self, core: &Core, is_connected: bool, is_following: bool) -> Vec<PersonState> {
+        let (project, me) = (core.editor.project(), core.editor.me());
+        let mut people: Vec<_> = (self.everybody(project).into_iter())
+            .map(|(id, name, colour)| {
+                let is_me = id == me;
+                let status = match self.others.get(&id) {
+                    _ if is_me => Some(self.my_status(core, is_following)),
+                    other => other.map(|other| other.status),
+                };
+                let is_online = match is_me {
+                    true => is_connected,
+                    false => status.is_some(),
+                };
+                PersonState {
+                    id,
+                    name,
+                    colour,
+                    is_me,
+                    is_online,
+                    selected_track: status.and_then(|status| status.selected),
+                    recording: status.and_then(|status| status.recording),
+                    is_playing: status.is_some_and(|status| status.is_playing),
+                    is_following: status.is_some_and(|status| status.is_following),
+                    playhead: status.map(|status| status.playhead),
+                }
+            })
+            .collect();
+        people.sort_by(|a, b| {
+            let place = |person: &PersonState| (!person.is_me, !person.is_online);
+            place(a).cmp(&place(b)).then_with(|| a.name.cmp(&b.name))
+        });
+        people
+    }
+
+    /// With name and colour. Of somebody who has just come, the project does not know
+    /// them yet.
+    fn everybody(&self, project: &Project) -> Vec<(PersonId, String, Option<u32>)> {
+        let known = project.people();
+        let known = known.map(|person| (person.id, person.name.clone(), person.colour));
+        let others = self.others.iter();
+        let new = others.filter(|(id, _)| project.person(**id).is_none());
+        let new = new.map(|(id, other)| (*id, other.name.clone(), Some(other.colour)));
+        known.chain(new).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_status_of_another_version_is_no_error() {
+        let status = Status {
+            selected: Some(TrackId::from_raw(7)),
+            is_playing: true,
+            playhead: 5.5,
+            ..Status::default()
+        };
+        let mut bytes = postcard::to_stdvec(&status).unwrap();
+        assert_eq!(Status::read(&bytes), status);
+        bytes.extend([1, 2, 3]);
+        assert_eq!(Status::read(&bytes), status);
+        for bytes in [&[][..], &[9, 9, 9], &bytes[..5]] {
+            assert_eq!(Status::read(bytes), Status::default());
+        }
+        let nowhere = Status {
+            playhead: f64::NAN,
+            ..status
+        };
+        let bytes = postcard::to_stdvec(&nowhere).unwrap();
+        assert_eq!(Status::read(&bytes), Status::default());
+    }
+}

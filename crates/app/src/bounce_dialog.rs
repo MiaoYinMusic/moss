@@ -1,0 +1,240 @@
+//! File > Bounce: what to write into a file, and how.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    Context, DismissEvent, Div, Entity, EventEmitter, Focusable, MouseButton, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+use moss_model::{TICKS_PER_WHOLE, Ticks};
+use moss_session::{BounceRange, Format};
+
+use crate::musical_time::{Position, parse_position};
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::ui::Floating;
+use crate::workspace::Workspace;
+use crate::{panels, theme, ui};
+
+const DIVISION: Ticks = TICKS_PER_WHOLE / 16;
+
+pub struct BounceDialog {
+    document: Entity<Workspace>,
+    start: Entity<TextField>,
+    end: Entity<TextField>,
+    format: Format,
+    problem: Option<SharedString>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl EventEmitter<DismissEvent> for BounceDialog {}
+
+impl BounceDialog {
+    /// Proposes the cycle if it is on, or else the whole song.
+    pub fn new(document: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let w = document.read(cx);
+        let project = w.project();
+        let cycle = w.session().transport().active_cycle();
+        let (start, end) = cycle.unwrap_or((0, project.end()));
+        let text = |tick| Position::of(tick, project.bars(), DIVISION).to_string();
+        let (start, end) = (text(start), text(end));
+        let start = cx.new(|cx| TextField::with_value(start, cx));
+        let end = cx.new(|cx| TextField::with_value(end, cx));
+        start.focus_handle(cx).focus(window, cx);
+        let subscriptions = [&start, &end].map(|field| {
+            cx.subscribe_in(field, window, |this, _, event, _, cx| match event {
+                TextFieldEvent::Changed => this.check(cx),
+                TextFieldEvent::Confirmed => this.choose_file(cx),
+                TextFieldEvent::Cancelled => cx.emit(DismissEvent),
+            })
+        });
+        Self {
+            document,
+            start,
+            end,
+            format: Format::Pcm24,
+            problem: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn range(&self, cx: &Context<Self>) -> Result<(Ticks, Ticks), SharedString> {
+        let project = self.document.read(cx).project();
+        let read = |field: &Entity<TextField>| {
+            let text = field.read(cx).text();
+            parse_position(text, project.bars(), DIVISION, project.bpm())
+        };
+        match (read(&self.start), read(&self.end)) {
+            (Some(start), Some(end)) if start < end => Ok((start, end)),
+            (Some(_), Some(_)) => Err("The end must come after the start.".into()),
+            _ => Err("Enter a bar, or bar, beat, division and tick: 9 1 1 1".into()),
+        }
+    }
+
+    fn check(&mut self, cx: &mut Context<Self>) {
+        self.problem = self.range(cx).err();
+        cx.notify();
+    }
+
+    fn choose_file(&mut self, cx: &mut Context<Self>) {
+        let (start, end) = match self.range(cx) {
+            Ok(range) => range,
+            Err(problem) => {
+                self.problem = Some(problem);
+                return cx.notify();
+            }
+        };
+        let session = self.document.read(cx).session();
+        let folder = (session.path())
+            .and_then(|path| path.parent().map(Path::to_owned))
+            .or_else(|| std::env::home_dir().map(|home| home.join("Music")))
+            .unwrap_or_default();
+        let name = format!("{}.wav", session.project().name());
+        let file = panels::save(&folder, &name, cx);
+        let format = self.format;
+        cx.spawn(async move |this, cx| {
+            let result = file.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Some(path)) => {
+                    let range = BounceRange::Ticks(start, end);
+                    this.bounce(&with_extension(path), range, format, cx);
+                }
+                Ok(None) => {}
+                Err(problem) => {
+                    this.problem = Some(problem.into());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn bounce(&mut self, path: &Path, range: BounceRange, format: Format, cx: &mut Context<Self>) {
+        let result = self.document.update(cx, |w, cx| {
+            w.with_session(cx, |session| session.bounce(path, range, format))
+        });
+        match result {
+            // The control bar shows how far it is.
+            Ok(()) => cx.emit(DismissEvent),
+            Err(error) => {
+                self.problem = Some(error.to_string().into());
+                cx.notify();
+            }
+        }
+    }
+}
+
+fn with_extension(path: PathBuf) -> PathBuf {
+    let is_wav = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
+    if is_wav {
+        return path;
+    }
+    // "Song 1.2" is a name, not a file of type "2".
+    let mut name = path.into_os_string();
+    name.push(".wav");
+    name.into()
+}
+
+fn row(label: &'static str, content: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .w(px(84.0))
+                .flex_none()
+                .text_color(theme::text_dim())
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(content))
+}
+
+impl Render for BounceDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let formats = [
+            (Format::Pcm24, "bounce-24", "24-bit"),
+            (Format::Float32, "bounce-32", "32-bit float"),
+        ]
+        .map(|(format, id, label)| {
+            let is_chosen = self.format == format;
+            ui::toggle(id, label, is_chosen)
+                .px_3()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.format = format;
+                    cx.notify();
+                }))
+        });
+        let dialog = div()
+            .debug_selector(|| "bounce".into())
+            .occlude()
+            .w(px(400.0))
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .floating()
+            .key_context("TextField")
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child("Bounce"),
+            )
+            .child(row("Start", self.start.clone()))
+            .child(row("End", self.end.clone()))
+            .child(row("WAV file", div().flex().gap_1().children(formats)))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(match self.problem {
+                        Some(_) => theme::alarm(),
+                        None => theme::text_dim(),
+                    })
+                    .child(self.problem.clone().unwrap_or_else(|| {
+                        "48 kHz, stereo. The level stays as it is, and the tail after the end \
+                         is kept."
+                            .into()
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        ui::button("bounce-cancel", "Cancel")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
+                    )
+                    .child(
+                        ui::primary("bounce-ok", "Bounce…")
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
+                    ),
+            );
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(theme::shade())
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(13.0))
+            .text_color(theme::text())
+            .child(dialog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_with_a_dot_still_become_wav_files() {
+        let name = |path: &str| with_extension(path.into());
+        assert_eq!(name("/a/Song.WAV"), PathBuf::from("/a/Song.WAV"));
+        assert_eq!(name("/a/Song 1.2"), PathBuf::from("/a/Song 1.2.wav"));
+        assert_eq!(name("/a/青苔"), PathBuf::from("/a/青苔.wav"));
+    }
+}

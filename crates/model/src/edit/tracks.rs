@@ -1,0 +1,207 @@
+use super::{finite, keys_between, title};
+use crate::value::Birth;
+use crate::{
+    ChangeKind, Device, EditError, Editor, Field, MAX_VOLUME_DB, MIN_VOLUME_DB, SlotId, TrackId,
+    TrackKind, Value,
+};
+
+impl Editor {
+    /// Adds a track below `after`, or at the bottom. Without a name it gets one
+    /// as Logic Pro would give it.
+    pub fn add_track(
+        &mut self,
+        kind: TrackKind,
+        name: &str,
+        after: Option<TrackId>,
+    ) -> Result<TrackId, EditError> {
+        let label = match kind {
+            TrackKind::Audio => "New Audio Track",
+            TrackKind::Instrument => "New Software Instrument Track",
+        };
+        self.edit(ChangeKind::Edit, label, |editor| {
+            let name = match name.trim() {
+                "" => editor.unused_name(kind),
+                name => name.to_owned(),
+            };
+            let below = match after {
+                Some(after) => editor.track_below(editor.find_track(after)?.id),
+                None => None,
+            };
+            let track = TrackId(editor.new_id());
+            editor.put(track, Field::BIRTH, Birth::Track(kind));
+            editor.put(track, Field::NAME, name.as_str());
+            editor.order_tracks(&[track], below);
+            Ok(track)
+        })
+    }
+
+    fn unused_name(&self, kind: TrackKind) -> String {
+        let word = match kind {
+            TrackKind::Audio => "Audio",
+            TrackKind::Instrument => "Inst",
+        };
+        let tracks = self.project.tracks_in_order();
+        let mut names = (1..).map(|number| format!("{word} {number}"));
+        names
+            .find(|name| tracks.iter().all(|track| track.name != *name))
+            .expect("there are more numbers than tracks")
+    }
+
+    fn track_below(&self, track: TrackId) -> Option<TrackId> {
+        let mut tracks = self.project.tracks_in_order().into_iter();
+        tracks.find(|other| other.id == track);
+        tracks.next().map(|track| track.id)
+    }
+
+    /// Puts tracks above `below`, or at the bottom, in the given order.
+    fn order_tracks(&mut self, moving: &[TrackId], below: Option<TrackId>) {
+        let tracks = self.project.tracks_in_order();
+        let still: Vec<_> = (tracks.iter())
+            .filter(|track| !moving.contains(&track.id))
+            .map(|track| (track.id, track.order))
+            .collect();
+        // `below` may be moving itself, when tracks are dropped where they were.
+        let place = tracks.iter().position(|track| Some(track.id) == below);
+        let above = &tracks[..place.unwrap_or(tracks.len())];
+        let place = (above.iter())
+            .filter(|track| !moving.contains(&track.id))
+            .count();
+        let above = place.checked_sub(1).map(|i| still[i].1);
+        let keys = keys_between(above, still.get(place).map(|t| t.1), moving.len());
+        if let Some(keys) = keys {
+            for (track, key) in moving.iter().zip(keys) {
+                self.put(*track, Field::ORDER, key);
+            }
+            return;
+        }
+        // No number is left between the two, so all get new ones.
+        let mut all: Vec<_> = still.iter().map(|(id, _)| *id).collect();
+        all.splice(place..place, moving.iter().copied());
+        let keys = keys_between(None, None, all.len()).unwrap_or_default();
+        for (track, key) in all.into_iter().zip(keys) {
+            self.put(track, Field::ORDER, key);
+        }
+    }
+
+    /// Puts tracks above `below`, or at the bottom, in the order of `tracks`.
+    pub fn move_tracks(
+        &mut self,
+        tracks: &[TrackId],
+        below: Option<TrackId>,
+    ) -> Result<(), EditError> {
+        let label = title("Move", tracks.len(), "Track");
+        self.edit(ChangeKind::Edit, &label, |editor| {
+            for track in tracks {
+                editor.find_track(*track)?;
+            }
+            editor.order_tracks(tracks, below);
+            Ok(())
+        })
+    }
+
+    pub fn rename_track(&mut self, track: TrackId, name: &str) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Rename Track", |editor| {
+            editor.find_track(track)?;
+            editor.put(track, Field::NAME, name);
+            Ok(())
+        })
+    }
+
+    /// `None` goes back to the colour that the app chooses.
+    pub fn set_track_colour(
+        &mut self,
+        track: TrackId,
+        colour: Option<u32>,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Change Track Color", |editor| {
+            editor.find_track(track)?;
+            editor.put(track, Field::COLOUR, colour.map(i64::from));
+            Ok(())
+        })
+    }
+
+    /// Its clips are hidden with it, and come back with it.
+    pub fn delete_tracks(&mut self, tracks: &[TrackId]) -> Result<(), EditError> {
+        let label = title("Delete", tracks.len(), "Track");
+        self.edit(ChangeKind::Edit, &label, |editor| {
+            for track in tracks {
+                editor.find_track(*track)?;
+                editor.put(*track, Field::DELETED, true);
+            }
+            Ok(())
+        })
+    }
+
+    /// Adds a track with the same settings and plug-ins below, without clips:
+    /// "New Track with Duplicate Settings". The plug-ins of the new track are
+    /// mine, so those that `can_run` denies are left out.
+    pub fn duplicate_track(
+        &mut self,
+        track: TrackId,
+        can_run: impl Fn(&Device) -> bool,
+    ) -> Result<TrackId, EditError> {
+        self.edit(ChangeKind::Edit, "Duplicate Track", |editor| {
+            let old = editor.find_track(track)?.clone();
+            let new = TrackId(editor.new_id());
+            editor.put(new, Field::BIRTH, Birth::Track(old.kind));
+            editor.copy_values(track.0, new.0, &[Field::BIRTH, Field::ORDER]);
+            editor.order_tracks(&[new], editor.track_below(track));
+            for slot in editor.project.slots(track).to_vec() {
+                if !can_run(&slot.device) {
+                    continue;
+                }
+                let copy = SlotId(editor.new_id());
+                editor.put(copy, Field::BIRTH, Birth::Slot(Box::new(slot.device)));
+                let skipped = [Field::BIRTH, Field::STRIP, Field::OWNER];
+                editor.copy_values(slot.id.0, copy.0, &skipped);
+                editor.put(copy, Field::STRIP, Value::Strip(new, slot.position));
+                if slot.owner.is_some() {
+                    editor.put(copy, Field::OWNER, Value::Object(editor.me.0));
+                }
+            }
+            Ok(new)
+        })
+    }
+
+    // ---- mixer -----------------------------------------------------------
+
+    fn mix(
+        &mut self,
+        track: TrackId,
+        label: &str,
+        field: Field,
+        value: impl Into<Value>,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Mixer, label, |editor| {
+            editor.find_track(track)?;
+            editor.put(track, field, value);
+            Ok(())
+        })
+    }
+
+    /// From [`MIN_VOLUME_DB`], which is silence, to [`MAX_VOLUME_DB`].
+    pub fn set_volume(&mut self, track: TrackId, decibels: f64) -> Result<(), EditError> {
+        let decibels = match decibels {
+            f64::NEG_INFINITY => MIN_VOLUME_DB,
+            decibels => finite(decibels)?.clamp(MIN_VOLUME_DB, MAX_VOLUME_DB),
+        };
+        self.mix(track, "Change Volume", Field::VOLUME, decibels)
+    }
+
+    /// From -1, left, to 1, right.
+    pub fn set_pan(&mut self, track: TrackId, pan: f64) -> Result<(), EditError> {
+        let pan = finite(pan)?.clamp(-1.0, 1.0);
+        self.mix(track, "Change Pan", Field::PAN, pan)
+    }
+
+    pub fn mute_tracks(&mut self, tracks: &[TrackId], muted: bool) -> Result<(), EditError> {
+        let label = title(if muted { "Mute" } else { "Unmute" }, tracks.len(), "Track");
+        self.edit(ChangeKind::Mixer, &label, |editor| {
+            for track in tracks {
+                editor.find_track(*track)?;
+                editor.put(*track, Field::MUTED, muted);
+            }
+            Ok(())
+        })
+    }
+}

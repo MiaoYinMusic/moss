@@ -1,6 +1,6 @@
 //! The main-thread half of a plugin. Only used in plugin processes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -8,7 +8,9 @@ use moss_engine::AudioProcessor;
 use objc2::MainThreadMarker;
 use rtrb::{Consumer, Producer, RingBuffer};
 use vst3::Steinberg::Vst::IEditControllerTrait;
-use vst3::Steinberg::Vst::RestartFlags_::{kIoChanged, kLatencyChanged, kReloadComponent};
+use vst3::Steinberg::Vst::RestartFlags_::{
+    kIoChanged, kLatencyChanged, kMidiCCAssignmentChanged, kReloadComponent,
+};
 
 use crate::editor::Editor;
 use crate::edits::Edit;
@@ -35,7 +37,7 @@ pub struct Plugin {
     // borrow is held while the editor calls into the plugin.
     editor: RefCell<Option<Rc<Editor>>>,
     instance: Arc<MainThreadDrop<Instance>>,
-    latency: u32,
+    latency: Cell<u32>,
     edits: RefCell<Producer<Edit>>,
     output_values: RefCell<Consumer<OutputValue>>,
     main_thread: MainThreadMarker,
@@ -49,11 +51,12 @@ impl Plugin {
     pub fn load(
         info: &PluginInfo,
         config: AudioConfig,
+        offline: bool,
     ) -> Result<(Plugin, Box<dyn AudioProcessor>), HostError> {
         let main_thread = MainThreadMarker::new().ok_or(HostError::NotMainThread)?;
         let factory = module::load(&info.path)?;
         let mut instance = Instance::new(factory, &info.class_id)?;
-        let buses = instance.activate(config.sample_rate)?;
+        let buses = instance.activate(config.sample_rate, offline)?;
         let latency = instance.latency();
         let instance = Arc::new(MainThreadDrop::new(instance));
 
@@ -70,7 +73,7 @@ impl Plugin {
             info: info.clone(),
             editor: RefCell::default(),
             instance,
-            latency,
+            latency: Cell::new(latency),
             edits: RefCell::new(edits),
             output_values: RefCell::new(output_values),
             main_thread,
@@ -78,9 +81,9 @@ impl Plugin {
         Ok((plugin, Box::new(processor)))
     }
 
-    /// The delay that the plugin reported when it was loaded, in frames.
+    /// The delay last reported by the plugin, in frames.
     pub fn latency(&self) -> u32 {
-        self.latency
+        self.latency.get()
     }
 
     /// Counts the changes to the settings that the plugin has reported.
@@ -99,7 +102,7 @@ impl Plugin {
             .edits
             .send(&mut self.edits.borrow_mut());
         self.show_output_values();
-        self.report_restart_requests();
+        self.handle_restart_requests();
 
         if let Some(editor) = self.current_editor() {
             editor.follow_window();
@@ -127,18 +130,16 @@ impl Plugin {
         }
     }
 
-    /// Parameter values and titles are never cached here, so most flags need no
-    /// action. The ones below ask for the plugin to be deactivated and set up
-    /// again, which takes the processor back from the audio thread. This host
-    /// does not implement that yet: the plugin keeps running with the buses and
-    /// the latency it was loaded with.
-    fn report_restart_requests(&self) {
+    /// Reloading and changing buses would require taking back the processor.
+    fn handle_restart_requests(&self) {
         let flags = self.instance.handler.take_restart_flags();
-        for (flag, what) in [
-            (kReloadComponent, "a reload"),
-            (kIoChanged, "new buses"),
-            (kLatencyChanged, "a new latency"),
-        ] {
+        if flags & kMidiCCAssignmentChanged != 0 {
+            self.instance.midi.refresh(self.instance.controller());
+        }
+        if flags & kLatencyChanged != 0 {
+            self.latency.set(self.instance.latency());
+        }
+        for (flag, what) in [(kReloadComponent, "a reload"), (kIoChanged, "new buses")] {
             if flags & flag != 0 {
                 eprintln!("moss-host: ignored {what} for {}", self.info.name);
             }
@@ -146,14 +147,14 @@ impl Plugin {
     }
 
     /// Opens the editor in a window of its own, or brings it to the front.
-    pub fn open_editor(&self) -> Result<(), HostError> {
+    pub fn open_editor(&self, keys: &'static crate::process::KeyQueue) -> Result<(), HostError> {
         if let Some(editor) = self.current_editor() {
             editor.show();
             return Ok(());
         }
         self.close_editor();
         let controller = self.instance.controller().ok_or(HostError::NoEditor)?;
-        let editor = Editor::open(controller, &self.info.name, self.main_thread)?;
+        let editor = Editor::open(controller, &self.info.name, self.main_thread, keys)?;
         self.editor.replace(Some(Rc::new(editor)));
         Ok(())
     }
@@ -188,6 +189,9 @@ impl Plugin {
     /// Damaged data and data of other plugins is rejected.
     pub fn load_state(&self, state: &[u8]) -> Result<(), HostError> {
         let state = State::decode(state, &self.info.class_id)?;
-        self.instance.load_state(&state)
+        let result = self.instance.load_state(&state);
+        // The next block may follow the reply immediately, especially offline.
+        self.handle_restart_requests();
+        result
     }
 }

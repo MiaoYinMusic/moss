@@ -7,10 +7,96 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSView, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask,
+    NSApplication, NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSEventModifierFlags,
+    NSEventType, NSText, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+
+use crate::process::{KeyPress, KeyQueue};
+
+const SPACE: u16 = 49;
+
+struct Keys {
+    queue: &'static KeyQueue,
+    offer: Box<dyn Fn(&KeyPress) -> bool>,
+}
+
+define_class!(
+    // SAFETY: NSWindow is subclassable. All dispatch stays on the main thread.
+    #[unsafe(super(NSWindow))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Keys]
+    #[name = "MossPluginWindow"]
+    struct PluginWindow;
+
+    impl PluginWindow {
+        // Native views get the event first. Only unused keys reach the window
+        // through the responder chain.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            self.offer_key(event);
+        }
+
+        // AppKit looks for Command shortcuts before sending keyDown:.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            // SAFETY: forwards the same event to NSWindow.
+            let handled: bool = unsafe { msg_send![super(self), performKeyEquivalent: event] };
+            if handled {
+                true
+            } else if event.r#type() == NSEventType::KeyDown
+                && event.modifierFlags().contains(NSEventModifierFlags::Command)
+                && event.charactersIgnoringModifiers().is_some_and(|s| s.to_string().eq_ignore_ascii_case("s"))
+            {
+                self.offer_key(event);
+                true
+            } else {
+                false
+            }
+        }
+
+        // A view can swallow even the transport shortcut. Check focus before
+        // dispatch because the key itself can change it.
+        #[unsafe(method(sendEvent:))]
+        fn send_event(&self, event: &NSEvent) {
+            let space = event.r#type() == NSEventType::KeyDown && event.keyCode() == SPACE
+                && !event.isARepeat() // isARepeat raises for other event types
+                && !self.firstResponder().is_some_and(|responder| {
+                    responder.isKindOfClass(NSText::class()) || responder.isKindOfClass(NSTextField::class())
+                });
+            // SAFETY: forwards the original event to NSWindow exactly once.
+            unsafe { let _: () = msg_send![super(self), sendEvent: event]; }
+            if space {
+                self.ivars().queue.push(&key_press(event));
+            }
+        }
+    }
+);
+
+impl PluginWindow {
+    fn offer_key(&self, event: &NSEvent) {
+        // A held key must not start and stop playback again and again.
+        if event.isARepeat() {
+            (self.ivars().offer)(&key_press(event));
+            return;
+        }
+        let key = key_press(event);
+        // Space is forwarded once, after native dispatch, even if consumed.
+        if !(self.ivars().offer)(&key) && key.key_code != SPACE {
+            self.ivars().queue.push(&key);
+        }
+    }
+}
+
+fn key_press(event: &NSEvent) -> KeyPress {
+    KeyPress {
+        key_code: event.keyCode(),
+        characters: event
+            .characters()
+            .map_or_else(String::new, |s| s.to_string()),
+        modifiers: (event.modifierFlags().bits() & 0xff0000) as u32,
+    }
+}
 
 /// A size in points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +149,7 @@ define_class!(
 ///
 /// Main thread only, which the AppKit types enforce.
 pub struct EditorWindow {
-    window: Retained<NSWindow>,
+    window: Retained<PluginWindow>,
     /// The plugin's parent view. Separate from the window's content view, which
     /// AppKit resizes before the plugin has agreed.
     container: Retained<NSView>,
@@ -73,17 +159,23 @@ pub struct EditorWindow {
 
 impl EditorWindow {
     /// Opens a window in the middle of the screen and makes it key.
-    pub fn open(title: &str, size: Size, main_thread: MainThreadMarker) -> Self {
+    pub fn open(
+        title: &str,
+        size: Size,
+        main_thread: MainThreadMarker,
+        queue: &'static KeyQueue,
+        offer: impl Fn(&KeyPress) -> bool + 'static,
+    ) -> Self {
         let frame = NSRect::new(NSPoint::ZERO, size.into());
-        // SAFETY: a standard initialiser with valid arguments.
-        let window = unsafe {
-            NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(main_thread),
-                frame,
-                NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
-                NSBackingStoreType::Buffered,
-                false,
-            )
+        let window = PluginWindow::alloc(main_thread).set_ivars(Keys {
+            queue,
+            offer: Box::new(offer),
+        });
+        // SAFETY: NSWindow's designated initialiser with valid arguments.
+        let window: Retained<PluginWindow> = unsafe {
+            msg_send![super(window), initWithContentRect: frame,
+                styleMask: NSWindowStyleMask::Titled | NSWindowStyleMask::Closable,
+                backing: NSBackingStoreType::Buffered, defer: false]
         };
         // SAFETY: `Retained` releases the window, so AppKit must not.
         unsafe { window.setReleasedWhenClosed(false) };
@@ -114,6 +206,11 @@ impl EditorWindow {
     /// Brings the window to the front, even if another app is active, and takes
     /// the keyboard, if that app lets it go.
     pub fn show(&self) {
+        // Integration tests attach a real view without ordering a window or
+        // taking keyboard focus from the user.
+        if std::env::var_os("MOSS_TEST_HIDDEN_EDITOR").is_some() {
+            return;
+        }
         self.window.makeKeyAndOrderFront(None);
         self.window.orderFrontRegardless();
         NSApplication::sharedApplication(self.window.mtm()).activate();

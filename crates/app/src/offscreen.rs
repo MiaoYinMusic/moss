@@ -15,13 +15,14 @@ use gpui::{
     Size, prelude::*, px, size,
 };
 
+use crate::args::Args;
 use crate::bench::Bench;
-use crate::document::Document;
+use crate::bridge::library::Library;
 use crate::frame_stats::percentiles;
-use crate::plugin_panel::PluginPanel;
-use crate::rack::Rack;
+use crate::offline::TempProfile;
+use crate::program::DEMO_SEED;
 use crate::shell::Shell;
-use crate::timeline::Timeline;
+use crate::workspace::Workspace;
 
 const REFRESH: Duration = Duration::from_nanos(1_000_000_000 / 120);
 
@@ -58,7 +59,10 @@ impl PlatformHeadlessRenderer for WithoutReadback {
     }
 }
 
-pub fn run(document: Document) -> anyhow::Result<()> {
+pub fn run(args: &Args) -> anyhow::Result<()> {
+    let profile = TempProfile::new().map_err(anyhow::Error::msg)?;
+    let editor = moss_model::demo::editor(args.clips, DEMO_SEED);
+    let session = profile.session(editor).map_err(anyhow::Error::msg)?;
     let renderer = gpui_platform::current_headless_renderer()?
         .ok_or_else(|| anyhow::anyhow!("no offscreen renderer on this platform"))?;
     let renderer: SharedRenderer = Rc::new(RefCell::new(renderer));
@@ -69,20 +73,13 @@ pub fn run(document: Document) -> anyhow::Result<()> {
         move || Ok(Some(Box::new(WithoutReadback(for_window.clone())))),
     );
 
-    let mut timeline = None;
+    let library = cx.update(|cx| Library::new(Rc::default(), cx));
     let window = cx.open_window(size(px(1440.0), px(800.0)), |window, cx| {
-        let document = cx.new(|_| document);
-        let rack = Rack::new(None);
+        let document = cx.new(|_| Workspace::demo(session));
         let bench = Some(Bench::new(Some(REFRESH)));
-        let the_timeline = cx.new(|cx| Timeline::new(document.clone(), rack.clone(), bench, cx));
-        timeline = Some(the_timeline.clone());
-        let plugins = cx.new(|cx| {
-            let paths = moss_host::find_bundles(moss_host::default_plugin_dir());
-            PluginPanel::new(rack.clone(), paths, cx)
-        });
-        cx.new(|cx| Shell::new(document, rack, the_timeline, plugins, true, window, cx))
+        cx.new(|cx| Shell::new(document, &library, None, bench, window, cx))
     })?;
-    let timeline = timeline.expect("the window was built");
+    let timeline = cx.update(|cx| window.read(cx).map(|shell| shell.timeline.clone()))?;
 
     let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
     let mut refresh = Instant::now();

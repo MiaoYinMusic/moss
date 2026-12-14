@@ -1,15 +1,37 @@
 //! Audio thread, transport, mixing and plugin processing.
 
+mod bounce;
+mod clips;
+mod clock;
+mod devices;
 mod engine;
+mod input;
 mod latency;
+mod live;
+mod metronome;
+mod mixer;
+mod output;
+mod performance;
+mod plan;
 mod playhead;
 mod processor;
 mod realtime;
 mod renderer;
-mod schedule;
+mod resample;
 mod test_synth;
+mod track;
 
-pub use engine::{Engine, EngineError, Meters, OutputInfo};
-pub use processor::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, NoteKind, Transport};
+pub use bounce::{Rendered, render_offline};
+pub use clock::{host_time, host_time_from_nanos};
+pub use devices::{DeviceInfo, EngineError, input_devices, output_devices};
+pub use engine::{Engine, EngineOptions, Meters, OutputInfo};
+pub use input::{AudioInput, InputInfo, OfflineInput, Segment, Take, TakeHandle, TakeStatus};
+pub use live::LiveInput;
+pub use plan::{MAX_TRACKS, Plan, PlanClip, PlanControl, PlanNote, PlanTrack, TrackKey};
+pub use playhead::Heard;
+pub use processor::{
+    AudioProcessor, MAX_BLOCK, MAX_EVENTS, MAX_LATENCY, NoteEvent, NoteKind, Transport,
+};
 pub use realtime::{AudioThreadGuard, CheckedAllocator, allocation_violations};
-pub use renderer::Slot;
+pub use test_synth::TestSynth;
+pub use track::MAX_SLOTS;

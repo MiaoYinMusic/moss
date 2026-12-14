@@ -7,6 +7,8 @@ description = "The GPUI application."
 default-run = "moss"
 
 [features]
+# Adds the script driver. It reuses the optional image and error crates below.
+drive = ["capture", "dep:anyhow", "dep:image"]
 # Adds `--capture`, which saves a picture of the window for UI checks.
 capture = ["gpui/test-support", "gpui_platform/test-support"]
 # Adds `--bench-offscreen`, which measures rendering while the screen is locked.
@@ -23,8 +25,19 @@ offscreen = [
 moss-model.workspace = true
 moss-engine.workspace = true
 moss-host.workspace = true
+moss-media.workspace = true
+moss-midi.workspace = true
+moss-session.workspace = true
+moss-sync.workspace = true
+serde.workspace = true
+postcard.workspace = true
 gpui.workspace = true
+libc.workspace = true
+sha2.workspace = true
 gpui_platform.workspace = true
+unicode-segmentation = "=1.14.0"
+# To find the window of macOS behind one of GPUI, which uses the same version.
+raw-window-handle = "0.6"
 # Only to implement GPUI's offscreen renderer trait; GPUI uses the same versions.
 anyhow = { version = "1", optional = true }
 image = { version = "0.25", optional = true, default-features = false }

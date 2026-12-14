@@ -1,0 +1,309 @@
+//! Presence and transfers. Everyone who follows listens to the same room.
+
+use gpui::{Context, Div, EventEmitter, Hsla, Window, div, prelude::*, px};
+
+use crate::{theme, ui};
+
+#[derive(Clone, PartialEq)]
+pub struct PersonData {
+    pub id: [u8; 16],
+    pub name: String,
+    pub colour: Hsla,
+    pub you: bool,
+    pub status: String,
+    pub online: bool,
+    /// Has switched on Play together.
+    pub together: bool,
+}
+
+#[derive(PartialEq)]
+pub enum TransferKind {
+    Sending,
+    Receiving,
+    Rendering { current: usize, total: usize },
+}
+
+#[derive(PartialEq)]
+pub struct Transfer {
+    pub name: String,
+    pub fraction: Option<f32>,
+    pub kind: TransferKind,
+}
+
+#[derive(Default, PartialEq)]
+pub struct PeopleData {
+    pub people: Vec<PersonData>,
+    pub together: bool,
+    pub started_by: Option<String>,
+    pub connection: String,
+    pub transfers: Vec<Transfer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeopleEvent {
+    SetTogether(bool),
+}
+
+#[derive(Default)]
+pub struct PeoplePanel {
+    data: PeopleData,
+}
+
+impl EventEmitter<PeopleEvent> for PeoplePanel {}
+
+impl PeoplePanel {
+    pub fn set_data(&mut self, data: PeopleData, cx: &mut Context<Self>) {
+        if data != self.data {
+            self.data = data;
+            cx.notify();
+        }
+    }
+
+    pub fn data(&self) -> &PeopleData {
+        &self.data
+    }
+}
+
+impl PersonData {
+    pub(crate) fn badge(&self) -> Div {
+        let mut words = self.name.split_whitespace();
+        let first = words.next().and_then(|word| word.chars().next());
+        let last = words.next_back().and_then(|word| word.chars().next());
+        let initials = first
+            .into_iter()
+            .chain(last)
+            .collect::<String>()
+            .to_uppercase();
+        div()
+            .flex_none()
+            .size(px(22.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(self.colour)
+            .text_size(px(11.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(if self.colour.l > 0.55 {
+                theme::lcd()
+            } else {
+                theme::text()
+            })
+            .child(initials)
+    }
+
+    pub(crate) fn row(&self) -> Div {
+        let detail = if self.online {
+            self.status.clone()
+        } else {
+            "Offline".into()
+        };
+        div()
+            .flex()
+            .flex_none()
+            .gap_2()
+            .items_center()
+            .py_1()
+            .when(!self.online, |row| row.text_color(theme::text_dim()))
+            .child(self.badge())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .items_center()
+                            .child(div().min_w_0().truncate().child(self.name.clone()))
+                            .when(self.you, |row| row.child(dim("(you)"))),
+                    )
+                    .when(!detail.is_empty(), |row| {
+                        row.child(dim(detail).line_clamp(2))
+                    }),
+            )
+    }
+}
+
+fn dim(text: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .flex_none()
+        .text_xs()
+        .text_color(theme::text_dim())
+        .child(text.into())
+}
+
+impl Transfer {
+    fn progress(&self) -> (String, Option<f32>) {
+        let fraction = self
+            .fraction
+            .filter(|f| f.is_finite())
+            .map(|f| f.clamp(0., 1.));
+        let text = match self.kind {
+            TransferKind::Rendering { current, total } => format!("{current} of {total}"),
+            _ => fraction.map_or_else(String::new, |f| format!("{:.0} %", f * 100.)),
+        };
+        (text, fraction)
+    }
+
+    fn row(&self) -> Div {
+        let verb = match self.kind {
+            TransferKind::Sending => "Sending",
+            TransferKind::Receiving => "Receiving",
+            TransferKind::Rendering { .. } => "Rendering",
+        };
+        let (progress, fraction) = self.progress();
+        div()
+            .flex_none()
+            .py_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("{verb} {}", self.name)),
+                    )
+                    .child(dim(progress)),
+            )
+            .children(fraction.map(|f| ui::progress(f).mt_1()))
+    }
+}
+
+impl Render for PeoplePanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let data = &self.data;
+        div()
+            .w(px(280.))
+            .max_w_full()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(theme::panel())
+            .border_l_1()
+            .border_color(theme::border())
+            .text_size(px(13.0))
+            .text_color(theme::text())
+            .child(
+                div()
+                    .pb_2()
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(theme::divider())
+                    .child(ui::panel_title("People").child(
+                        ui::toggle("together", "Play together", data.together).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.emit(PeopleEvent::SetTogether(!this.data.together));
+                            }),
+                        ),
+                    ))
+                    .when(!data.connection.is_empty(), |header| {
+                        header.child(dim(data.connection.clone()).px_3())
+                    })
+                    .children(
+                        data.started_by
+                            .as_ref()
+                            .map(|name| dim(format!("Leading · {name}")).px_3().truncate()),
+                    ),
+            )
+            .child(
+                div()
+                    .id("people")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_3()
+                    .py_2()
+                    .when(data.people.is_empty(), |list| {
+                        list.child(dim("No one is here yet."))
+                    })
+                    .children(data.people.iter().map(PersonData::row))
+                    .child(
+                        div()
+                            .mt_2()
+                            .pt_2()
+                            .mb_1()
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .child("Transfers"),
+                    )
+                    .when(data.transfers.is_empty(), |list| {
+                        list.child(dim("No transfers in progress."))
+                    })
+                    .children(data.transfers.iter().map(Transfer::row)),
+            )
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn person(id: u8) -> PersonData {
+    PersonData {
+        id: u128::from(id).to_be_bytes(),
+        name: format!("Player {id}"),
+        colour: theme::accent(),
+        you: id == 0,
+        status: String::new(),
+        online: true,
+        together: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, size};
+
+    #[gpui::test]
+    fn there_is_one_switch_for_the_whole_room(cx: &mut TestAppContext) {
+        let (panel, cx) = cx.add_window_view(|_, _| PeoplePanel::default());
+        let mut events = cx.events(&panel);
+        let data = |together| PeopleData {
+            people: vec![
+                person(0),
+                person(1),
+                PersonData {
+                    online: false,
+                    ..person(2)
+                },
+            ],
+            together,
+            ..Default::default()
+        };
+        panel.update(cx, |panel, cx| panel.set_data(data(false), cx));
+        cx.simulate_resize(size(px(212.), px(500.)));
+        assert!(cx.debug_bounds("follow-0").is_none());
+        assert!(cx.debug_bounds("follow-2").is_none());
+        assert!(cx.debug_bounds("follow-1").is_none());
+        let p = cx.debug_bounds("together").unwrap().center();
+        cx.simulate_click(p, Default::default());
+        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(true));
+        panel.update(cx, |panel, cx| panel.set_data(data(true), cx));
+        cx.run_until_parked();
+        cx.simulate_click(p, Default::default());
+        assert_eq!(events.try_recv().unwrap(), PeopleEvent::SetTogether(false));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn transfer_counts_and_percentages() {
+        let mut transfer = Transfer {
+            kind: TransferKind::Sending,
+            name: "Piano.wav".into(),
+            fraction: Some(0.43),
+        };
+        assert_eq!(transfer.progress(), ("43 %".into(), Some(0.43)));
+        transfer.fraction = Some(1.01);
+        assert_eq!(transfer.progress(), ("100 %".into(), Some(1.)));
+        transfer.kind = TransferKind::Rendering {
+            current: 2,
+            total: 3,
+        };
+        transfer.fraction = Some(f32::NAN);
+        assert_eq!(transfer.progress(), ("2 of 3".into(), None));
+    }
+}

@@ -1,0 +1,489 @@
+//! Random sessions: two to four people edit the same project, are offline for a
+//! long time, and get the changes of the others in any order and more than once.
+//! The seeds are fixed. To look for more, set `MOSS_SEEDS` to a number.
+
+use std::collections::{BTreeMap, HashSet};
+
+use super::*;
+use crate::demo::SplitMix64;
+use crate::{
+    Agent, Bpm, ChangeId, ChangeKind, ClipTarget, ControlKind, EditError, Loop, NewControl,
+    TimeSignature, UndoScope,
+};
+
+struct Session {
+    rng: SplitMix64,
+    editors: Vec<Editor>,
+    /// Everything that was ever sent, and who has not got it yet.
+    changes: Vec<Change>,
+    missing: Vec<Vec<usize>>,
+    is_online: Vec<bool>,
+}
+
+impl Session {
+    fn new(seed: u64) -> Self {
+        let mut rng = SplitMix64(seed);
+        let count = 2 + rng.below(3) as usize;
+        Self {
+            rng,
+            editors: (0..count).map(editor).collect(),
+            changes: Vec::new(),
+            missing: vec![Vec::new(); count],
+            is_online: vec![true; count],
+        }
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.rng.below(n as u64) as usize
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> Option<T> {
+        (!items.is_empty()).then(|| items[self.below(items.len())])
+    }
+
+    /// A few of them, without repetition.
+    fn some<T: Copy>(&mut self, items: &[T]) -> Vec<T> {
+        let mut chosen: Vec<_> = items.to_vec();
+        chosen.retain(|_| self.rng.below(3) == 0);
+        chosen.extend(if chosen.is_empty() {
+            self.pick(items)
+        } else {
+            None
+        });
+        chosen
+    }
+
+    /// Any of the things that people do. Most errors are fine, such as a lock.
+    fn act(&mut self, who: usize) -> Result<(), EditError> {
+        let project = self.editors[who].project();
+        let clips: Vec<_> = project.clips().map(|clip| clip.id).collect();
+        let tracks: Vec<_> = project.tracks_in_order().iter().map(|t| t.id).collect();
+        let slots: Vec<_> = (tracks.iter())
+            .flat_map(|track| project.slots(*track))
+            .map(|slot| slot.id)
+            .collect();
+        let action = self.below(42);
+        let tick = self.rng.below(40) as Ticks * BEAT + self.rng.below(3) as Ticks * 77;
+        let (clip, track) = (self.pick(&clips), self.pick(&tracks));
+        let few = self.some(&clips);
+        let number = self.below(1_000);
+        let targets: Vec<_> = (few.iter())
+            .map(|clip| ClipTarget {
+                clip: *clip,
+                track: self.pick(&tracks).unwrap_or(TrackId::from_raw(0)),
+                start: self.rng.below(60) as Ticks * BEAT,
+            })
+            .collect();
+        let slot = self.pick(&slots);
+        let name = NAMES[number % 4];
+        let e = &mut self.editors[who];
+        let source = clip.and_then(|clip| Some(e.project().clip(clip)?.source));
+        let notes: Vec<_> = source.map_or(Vec::new(), |source| {
+            let notes = e.project().notes(source);
+            (notes.iter().map(|note| note.id))
+                .filter(|note| note.raw() as usize % 3 == number % 3)
+                .collect()
+        });
+        match (action, clip, track, slot, source) {
+            (0, ..) => drop(e.synth_track(["Serum", "Korg"][number % 2])),
+            (1, ..) => drop(e.add_track(TrackKind::Audio, "", track)?),
+            (2, _, Some(track), ..) if number.is_multiple_of(3) => e.delete_tracks(&[track])?,
+            (3, _, Some(track), ..) => e.move_tracks(&[track], tracks.first().copied())?,
+            (4, _, Some(track), ..) => e.rename_track(track, name)?,
+            (5, _, Some(track), ..) => e.set_volume(track, number as f64 / -20.0)?,
+            (6 | 7, _, Some(track), ..) => {
+                let clip = e.add_midi_clip(track, tick, 2 * BAR, name)?;
+                let source = e.project().clip(clip).map(|clip| clip.source);
+                let notes = [note(0, BAR, 60), note(BEAT, BAR, 60), note(BAR, BEAT, 64)];
+                if let Some(source) = source {
+                    e.add_notes(source, &notes)?;
+                }
+            }
+            (8 | 9, _, Some(track), ..) => {
+                let recording = NewRecording {
+                    bpm: number.is_multiple_of(2).then_some(Bpm::new(100.0).unwrap()),
+                    follow_tempo: number.is_multiple_of(3),
+                    beat_zero: number as i64 * 10,
+                    ..two_bars(number as u8)
+                };
+                e.add_recording(track, recording, tick, tick, name)?;
+            }
+            (10..=12, ..) => e.move_clips(&targets)?,
+            (13, ..) => drop(e.copy_clips(&targets, false)?),
+            (14, ..) => drop(e.copy_clips(&targets, true)?),
+            (15, Some(clip), ..) => {
+                let (start, end) = e.span(clip);
+                e.trim_left(&[(clip, (start + end) / 2 - tick / 8)])?;
+            }
+            (16, Some(clip), ..) => {
+                let (start, end) = e.span(clip);
+                e.trim_right(&[(clip, (start + end) / 2 + tick / 8)])?;
+            }
+            (17 | 18, Some(clip), ..) => {
+                let (start, end) = e.span(clip);
+                e.split_clips(&[clip], (start + end) / 2)?;
+            }
+            (19, ..) => drop(e.join_clips(&few)?),
+            (20, ..) => e.delete_clips(&few)?,
+            (21, ..) => {
+                let looped = [Loop::Off, Loop::UntilNext, Loop::Until(tick)][number % 3];
+                e.loop_clips(&few, looped)?;
+            }
+            (22, ..) => e.mute_clips(&few, number.is_multiple_of(2))?,
+            (23, Some(clip), ..) => e.set_clip_fades(&[clip], number as f64, 5.0)?,
+            (24, Some(_), _, _, Some(source)) => {
+                e.add_notes(source, &[note(tick, BEAT, number as u8 % 128)])?;
+                let control = NewControl {
+                    tick,
+                    kind: ControlKind::Controller(64),
+                    amount: (number % 2) as f32,
+                };
+                e.add_controls(source, &[control])?;
+            }
+            (25, Some(_), _, _, Some(source)) => e.move_notes(source, &notes, BEAT, 1)?,
+            (26, Some(_), _, _, Some(source)) => e.delete_notes(source, &notes)?,
+            (27, ..) => e.set_bpm(Bpm::new(60.0 + (number % 5) as f64 * 20.0).unwrap())?,
+            (28, ..) => {
+                let signature = TimeSignature::new(1 + (number % 7) as u8, 4);
+                e.set_signature(tick / BAR * BAR, signature)?;
+            }
+            (29, _, Some(track), ..) => {
+                let device = plugin(["EQ", "Delay"][number % 2], false);
+                e.add_slot(track, device, Some(number % 3), None)?;
+            }
+            (30, _, _, Some(slot), _) => e.remove_slot(slot)?,
+            (31, _, _, Some(slot), _) => e.take_over_slots(&[slot])?,
+            (32, _, _, Some(slot), _) => e.set_slot_state(slot, hash(number as u8))?,
+            (33, ..) => e.make_independent(&few)?,
+            (34, ..) => e.set_follow_tempo(&few, number.is_multiple_of(2))?,
+            (35, _, Some(track), ..) => {
+                e.duplicate_track(track, |_| !number.is_multiple_of(3))?;
+            }
+            (36, _, _, Some(slot), _) => e.bypass_slot(slot, number.is_multiple_of(2))?,
+            (37, _, _, Some(slot), _) => {
+                let is_instrument = e.project().slot(slot).unwrap().device.is_instrument();
+                e.replace_slot(slot, plugin("New", is_instrument), None)?;
+            }
+            (38, Some(clip), ..) => {
+                let version = e.render(clip);
+                let version = version.filter(|_| number.is_multiple_of(2));
+                e.pin_version(clip, version)?;
+            }
+            (40 | 41, _, Some(track), ..) => {
+                let into = clip.filter(|_| !number.is_multiple_of(3));
+                let played = [note(tick, BAR, 62), note(tick + BAR, BEAT, 64)];
+                let pedal = NewControl {
+                    tick,
+                    kind: ControlKind::Controller(64),
+                    amount: 1.0,
+                };
+                e.record_midi(track, into, tick, tick + 2 * BAR, &played, &[pedal])?;
+            }
+            (39, ..) => {
+                e.set_agent(Some(Agent {
+                    task: 1,
+                    name: "Claude".into(),
+                }));
+                let done = e.group("Tidy up", |e| {
+                    e.rename_clips(&few, name)?;
+                    e.move_clips(&targets)
+                });
+                e.set_agent(None);
+                done?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn undo(&mut self, who: usize) {
+        let e = &mut self.editors[who];
+        let before = e.project().clone();
+        let scope = match self.rng.below(3) {
+            0 => UndoScope::Everything,
+            _ => UndoScope::Edits,
+        };
+        match e.undo(scope) {
+            Ok(_) => {}
+            Err(EditError::UndoBlocked { .. }) => {
+                assert_eq!(*e.project(), before, "refused, but not without a trace");
+                e.skip_undo(scope);
+                return;
+            }
+            Err(EditError::NothingToUndo) => return,
+            Err(error) => panic!("{error}"),
+        }
+        let history = e.history();
+        let Some(ChangeKind::Undo(undone)) = history.last().map(|h| h.kind.clone()) else {
+            panic!("undo is the last thing that happened")
+        };
+        let went_back =
+            (history.iter()).any(|h| h.id == undone[0] && matches!(h.kind, ChangeKind::GoBack(_)));
+        for clip in before.clips() {
+            // Only what I have made myself may go away, and nobody's work on it.
+            if e.project().clip(clip.id).is_none() && !went_back {
+                let record = e.document().record(clip.id.into()).unwrap();
+                assert!(record.is_deleted(), "lost with its track or its source");
+                for (_, entry) in record.entries() {
+                    let author = history.iter().find(|h| h.id == entry.origin);
+                    if entry.origin > undone[0] {
+                        assert_eq!(author.unwrap().author.person, e.me());
+                    }
+                }
+            }
+        }
+        if self.rng.below(2) == 0 {
+            let undone = e.project().clone();
+            match e.redo(scope) {
+                Ok(_) => {
+                    assert_eq!(*e.project(), before, "redo is the opposite of undo");
+                    e.undo(scope).unwrap();
+                    assert_eq!(*e.project(), undone);
+                }
+                // Somebody had put something on the track whose deletion has been
+                // undone, or the clip that would come back has no track.
+                Err(EditError::UndoBlocked { .. }) => assert_eq!(*e.project(), undone),
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    fn send(&mut self, who: usize) {
+        for change in self.editors[who].take_outgoing() {
+            let change = Change::from_bytes(&change.to_bytes()).unwrap();
+            let index = self.changes.len();
+            for (other, missing) in self.missing.iter_mut().enumerate() {
+                if other != who {
+                    missing.push(index);
+                }
+            }
+            self.changes.push(change);
+        }
+    }
+
+    /// Delivers some of what is missing, in any order, and some of it twice.
+    fn deliver(&mut self, who: usize, all: bool) {
+        let mut arriving = Vec::new();
+        for index in std::mem::take(&mut self.missing[who]) {
+            match all || self.rng.below(4) > 0 {
+                true => arriving.push(index),
+                false => self.missing[who].push(index),
+            }
+            if self.rng.below(5) == 0 {
+                arriving.push(index);
+            }
+        }
+        for i in (1..arriving.len()).rev() {
+            let other = self.below(i + 1);
+            arriving.swap(i, other);
+        }
+        let changes = arriving
+            .into_iter()
+            .map(|index| (index as u64 + 1, self.changes[index].clone()));
+        self.editors[who].receive(changes).unwrap();
+    }
+
+    fn run(&mut self) {
+        for step in 0..60 + self.below(80) {
+            let who = self.below(self.editors.len());
+            match self.rng.below(12) {
+                0 => self.is_online[who] = !self.is_online[who],
+                1 | 2 => self.undo(who),
+                3 if step % 4 == 0 => {
+                    let history = self.editors[who].history();
+                    let ids: Vec<_> = history.iter().map(|entry| entry.id).collect();
+                    let id: ChangeId = self.pick(&ids).unwrap();
+                    self.editors[who].go_back_to(id).unwrap();
+                }
+                _ => drop(self.act(who)),
+            }
+            if self.is_online[who] {
+                self.send(who);
+                self.deliver(who, false);
+            }
+            if step % 5 == 0 {
+                check(&self.editors[who]);
+            }
+        }
+        for who in 0..self.editors.len() {
+            self.send(who);
+        }
+        for who in 0..self.editors.len() {
+            self.deliver(who, true);
+            check(&self.editors[who]);
+        }
+        let first = &self.editors[0];
+        for other in &self.editors[1..] {
+            assert_eq!(other.document(), first.document());
+            assert_eq!(other.project(), first.project());
+        }
+        self.check_result();
+    }
+
+    /// What must be true when everybody has everything.
+    fn check_result(&self) {
+        let project = self.editors[0].project();
+        let document = self.editors[0].document();
+        let visible: HashSet<_> = project.clips().map(|clip| clip.id).collect();
+        for (id, record) in document.objects() {
+            let is_clip = record.birth() == Some(&crate::value::Birth::Clip);
+            if !is_clip || record.is_deleted() || visible.contains(&ClipId(id)) {
+                continue;
+            }
+            // It can only be hidden with its track.
+            let crate::Value::Placement(placement) = record.raw(crate::Field::PLACEMENT) else {
+                panic!("a clip without a place")
+            };
+            assert!(project.track(placement.track).is_none());
+        }
+        for track in project.tracks_in_order() {
+            let spans = project.audio_spans(track.id);
+            assert!(spans.windows(2).all(|pair| pair[0].end <= pair[1].start));
+            assert!(spans.iter().all(|span| span.start < span.end));
+            let notes = project.performance(track.id).notes;
+            let mut ends = BTreeMap::new();
+            for note in notes {
+                assert!(note.start < note.end);
+                let before = ends.insert(note.key, note.end);
+                assert!(before.is_none_or(|end| end <= note.start));
+            }
+        }
+    }
+}
+
+#[test]
+fn everybody_ends_with_the_same_project() {
+    let seeds = std::env::var("MOSS_SEEDS").ok();
+    let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(150);
+    for seed in 0..seeds {
+        let result = std::panic::catch_unwind(|| Session::new(seed).run());
+        assert!(result.is_ok(), "seed {seed}");
+    }
+}
+
+/// The engine computes only dirty tracks again, so all others must look and
+/// sound as before.
+#[test]
+fn what_is_not_dirty_has_not_changed() {
+    for seed in 0..100 {
+        let mut session = Session::new(seed);
+        for _ in 0..80 {
+            let who = session.below(session.editors.len());
+            session.editors[who].take_dirty();
+            let before = session.editors[who].project().clone();
+            match session.rng.below(6) {
+                0 => session.undo(who),
+                1 | 2 => {
+                    session.send(who);
+                    session.deliver(who, false);
+                }
+                3 => {
+                    let clips: Vec<_> = before.clips().map(|clip| clip.id).collect();
+                    if let Some(clip) = session.pick(&clips) {
+                        session.editors[who].render(clip);
+                    }
+                }
+                _ => drop(session.act(who)),
+            }
+            let dirty = session.editors[who].take_dirty();
+            let after = session.editors[who].project();
+            if dirty.time {
+                continue;
+            }
+            let tracks = before.tracks.keys().chain(after.tracks.keys());
+            for track in tracks.filter(|track| !dirty.tracks.contains(track)) {
+                assert_eq!(heard_on(&before, *track), heard_on(after, *track), "{seed}");
+            }
+        }
+    }
+}
+
+/// Everything that a track is and plays, as text.
+fn heard_on(project: &Project, track: TrackId) -> String {
+    let versions = project.clips_on(track).map(|clip| {
+        let version = project.version_for(clip);
+        version.map(|(version, fit)| (version.id, fit))
+    });
+    let borrowed = project.borrowed_instruments(track).into_iter().map(|from| {
+        let played = project.performance_from(track, from);
+        (project.slots(from), played)
+    });
+    format!(
+        "{:?}",
+        (
+            project.track(track),
+            project.slots(track),
+            project.clips_on(track).collect::<Vec<_>>(),
+            versions.collect::<Vec<_>>(),
+            project.performance(track),
+            borrowed.collect::<Vec<_>>(),
+            project.audio_spans(track),
+        )
+    )
+}
+
+/// `audio_spans` against the rule itself, at many single times.
+#[test]
+fn of_audio_regions_the_one_that_starts_last_is_heard() {
+    for seed in 0..300 {
+        let mut rng = SplitMix64(seed);
+        let mut e = editor(0);
+        let track = e.audio_track();
+        for file in 0..2 + rng.below(5) {
+            let recording = NewRecording {
+                frames: 1_000 + rng.below(6_000),
+                beat_zero: rng.below(3_000) as i64 - 1_500,
+                bpm: Bpm::new(80.0 + rng.below(3) as f64 * 40.0),
+                follow_tempo: rng.below(2) == 0,
+                ..two_bars(file as u8)
+            };
+            let at = rng.below(20) as Ticks * 400;
+            let Ok(clip) = e.add_recording(track, recording, at, at, "") else {
+                continue;
+            };
+            let (start, end) = e.span(clip);
+            match rng.below(5) {
+                0 => {
+                    let until = Loop::Until(end + rng.below(5_000) as Ticks);
+                    e.loop_clips(&[clip], until).unwrap();
+                }
+                1 => e.loop_clips(&[clip], Loop::UntilNext).unwrap(),
+                2 => drop(e.split_clips(&[clip], (start + end) / 2)),
+                3 => e.mute_clips(&[clip], true).unwrap(),
+                _ => {}
+            }
+        }
+        let project = e.project();
+        let spans = project.audio_spans(track);
+        for tick in (0..spans.last().map_or(0, |span| span.end) + 50).step_by(7) {
+            let under = project
+                .clips_on(track)
+                .filter(|clip| !clip.muted && (clip.start..clip.repeats_until).contains(&tick));
+            let top = under.max_by_key(|c| (c.start, c.layer, c.source_start, c.id));
+            let expected = top.map(|clip| {
+                let recording = project.recording(clip.source).unwrap();
+                let into_pass = (tick - clip.start) % clip.length;
+                let source_tick = clip.source_start as f64 + into_pass as f64 / clip.ratio;
+                let per_tick = recording.bpm.samples_per_tick(crate::SAMPLE_RATE);
+                let frame = recording.beat_zero as f64 + source_tick * per_tick;
+                (recording.file, frame)
+            });
+            let span = spans.iter().find(|s| (s.start..s.end).contains(&tick));
+            let played = span.map(|span| {
+                let part = (tick - span.start) as f64 / (span.end - span.start) as f64;
+                (
+                    span.file,
+                    span.first_frame as f64 + part * span.frames as f64,
+                )
+            });
+            let agrees = match (expected, played) {
+                (Some((file, frame)), Some((other, played))) => {
+                    file == other && (frame - played).abs() < 4.0
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            assert!(agrees, "seed {seed}, {tick}: {expected:?}, {played:?}");
+        }
+    }
+}

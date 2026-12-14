@@ -2,25 +2,37 @@
 //! how a block gets to the plugin and back.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering::{Acquire, Relaxed},
+};
 use std::time::{Duration, Instant};
 
 use moss_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 
 use super::client::Link;
+use crate::midi::{CONTROLLERS, controller};
+
+/// Twice what the slowest plugin needs that is known so far. BA-1 plays no notes
+/// until it has heard 85 ms, and its timer has run after that.
+const LEAD_IN: Duration = Duration::from_millis(500);
 
 pub struct RemoteProcessor {
     /// Keeps the plugin alive for as long as the engine uses it.
     link: Arc<Link>,
     missed: MissedNotes,
+    offline_timeout: Option<Duration>,
+    pending: Option<Pending>,
     /// The deadline of the last callback in which the plugin was late.
     late_for: Option<Instant>,
 }
 
 impl RemoteProcessor {
-    pub fn new(link: Arc<Link>) -> Self {
+    pub fn new(link: Arc<Link>, offline_timeout: Option<Duration>) -> Self {
         Self {
             link,
+            offline_timeout,
+            pending: None,
             missed: MissedNotes::default(),
             late_for: None,
         }
@@ -28,6 +40,22 @@ impl RemoteProcessor {
 }
 
 impl AudioProcessor for RemoteProcessor {
+    fn lead_in(&self) -> Duration {
+        self.offline_timeout.map_or(Duration::ZERO, |_| LEAD_IN)
+    }
+
+    fn reset(&mut self) {
+        self.missed.reset();
+    }
+
+    fn begin_callback(&mut self, frames: usize) {
+        self.link
+            .process
+            .shared
+            .buffer_frames
+            .store(frames as u32, Relaxed);
+    }
+
     fn process(
         &mut self,
         transport: &Transport,
@@ -36,30 +64,99 @@ impl AudioProcessor for RemoteProcessor {
         left: &mut [f32],
         right: &mut [f32],
     ) {
-        if !self.exchange(transport, notes, deadline, left, right) {
-            left.fill(0.0);
-            right.fill(0.0);
-        }
+        self.begin(transport, notes, deadline, left, right);
+        // Waits until the own deadline when offline, which is later.
+        while !self.finish(deadline.max(self.deadline()), left, right) {}
     }
-}
 
-impl RemoteProcessor {
-    /// Lets the plugin process a block. Returns `false` if there is no result in
-    /// time.
-    fn exchange(
+    /// Sends the block to the plugin. Always `true`: without a plugin that can take
+    /// it, `finish` returns silence at once.
+    fn begin(
         &mut self,
         transport: &Transport,
         notes: &[NoteEvent],
         deadline: Instant,
-        left: &mut [f32],
-        right: &mut [f32],
+        left: &[f32],
+        right: &[f32],
+    ) -> bool {
+        let started = Instant::now();
+        let deadline = match self.offline_timeout {
+            Some(timeout) => started + timeout,
+            None => deadline,
+        };
+        self.pending = self
+            .send(transport, notes, deadline, left, right)
+            .then_some(Pending { started, deadline });
+        true
+    }
+
+    fn finish(&mut self, until: Instant, left: &mut [f32], right: &mut [f32]) -> bool {
+        if let Some(Pending { started, deadline }) = self.pending {
+            let process = &*self.link.process;
+            let has_result = process.shared.receive_result(
+                until.min(deadline),
+                || process.has_ended(),
+                left,
+                right,
+            );
+            let finished = Instant::now();
+            if !has_result && finished < deadline && !process.has_ended() {
+                return false;
+            }
+            self.pending = None;
+            if has_result {
+                let plugin_nanos = process.shared.plugin_nanos.load(Relaxed);
+                process.timing.record(finished - started, plugin_nanos);
+            }
+            if finished >= deadline {
+                // Perhaps just in time, but whatever comes after it has none left.
+                self.count_late(deadline);
+            }
+            if has_result && (self.offline_timeout.is_none() || finished < deadline) {
+                return true;
+            }
+        }
+        // Offline each missing block matters, even after a crash.
+        if self.offline_timeout.is_some() {
+            self.link.process.timing.late.fetch_add(1, Relaxed);
+        }
+        left.fill(0.0);
+        right.fill(0.0);
+        true
+    }
+
+    fn latency(&self) -> u32 {
+        self.link.process.shared.latency.load(Acquire)
+    }
+}
+
+/// A block that the plugin is working on.
+#[derive(Clone, Copy)]
+struct Pending {
+    started: Instant,
+    deadline: Instant,
+}
+
+impl RemoteProcessor {
+    fn deadline(&self) -> Instant {
+        self.pending
+            .map_or_else(Instant::now, |pending| pending.deadline)
+    }
+
+    /// Lets the plugin begin with a block. Returns `false` if it cannot.
+    fn send(
+        &mut self,
+        transport: &Transport,
+        notes: &[NoteEvent],
+        deadline: Instant,
+        left: &[f32],
+        right: &[f32],
     ) -> bool {
         let process = &*self.link.process;
         if process.has_ended() {
             return false;
         }
-        let started = Instant::now();
-        if started >= deadline {
+        if Instant::now() >= deadline {
             // Another plugin has used up the time, or this one did in an earlier
             // block. Nobody could wait for the result, and working on it would
             // make the plugin late in the next callback.
@@ -81,27 +178,15 @@ impl RemoteProcessor {
             self.count_late(deadline);
             return false;
         }
-        self.missed = MissedNotes::default();
-        if !process
-            .shared
-            .receive_result(deadline, || process.has_ended(), left, right)
-        {
-            self.count_late(deadline);
-            return false;
-        }
-        let plugin_nanos = process.shared.plugin_nanos.load(Relaxed);
-        process.timing.record(started.elapsed(), plugin_nanos);
-        if Instant::now() >= deadline {
-            // Just in time, but whatever comes after it has none left.
-            self.count_late(deadline);
-        }
+        // Even if the result is late, these notes reached the plugin.
+        self.missed.sent(notes);
         true
     }
 
     /// Several blocks can share a deadline. All of them are silent if the first
     /// one is late, which is one dropout.
     fn count_late(&mut self, deadline: Instant) {
-        if self.late_for.replace(deadline) != Some(deadline) {
+        if self.offline_timeout.is_none() && self.late_for.replace(deadline) != Some(deadline) {
             self.link.process.timing.late.fetch_add(1, Relaxed);
         }
     }
@@ -110,25 +195,41 @@ impl RemoteProcessor {
 /// What happened to the keys while the plugin was busy. It is told later: a note
 /// that begins late is better than none, and than one that never ends.
 struct MissedNotes {
+    /// Keys down at the end of the last block sent to the plugin.
+    held: u128,
     /// Keys that were released, one bit each.
     released: u128,
     /// Keys that were pressed, after any release, and are still down.
     pressed: u128,
     /// For the keys in `pressed`.
     velocities: [f32; 128],
+    controllers: [Option<NoteKind>; CONTROLLERS],
 }
 
 impl Default for MissedNotes {
     fn default() -> Self {
         Self {
+            held: 0,
             released: 0,
             pressed: 0,
             velocities: [0.0; 128],
+            controllers: [None; CONTROLLERS],
         }
     }
 }
 
 impl MissedNotes {
+    fn reset(&mut self) {
+        self.released = self.held;
+        self.pressed = 0;
+        self.controllers.fill(None);
+        self.controllers[64] = Some(NoteKind::Control {
+            controller: 64,
+            value: 0.0,
+        });
+        self.controllers[129] = Some(NoteKind::PitchBend(0.0));
+    }
+
     fn record(&mut self, notes: &[NoteEvent]) {
         for note in notes {
             let key = note.key & 127;
@@ -138,11 +239,32 @@ impl MissedNotes {
                     self.velocities[usize::from(key)] = velocity;
                 }
                 NoteKind::Off => {
-                    self.released |= 1 << key;
+                    self.released |= self.held & (1 << key);
                     self.pressed &= !(1 << key);
+                }
+                kind => {
+                    if let Some((number, _)) = controller(kind) {
+                        self.controllers[number] = Some(kind);
+                    }
                 }
             }
         }
+    }
+
+    fn sent(&mut self, notes: &[NoteEvent]) {
+        // Releases and controls always fit. At most two retriggered keys
+        // can spill over, so leave those pressed for the next block.
+        const _: () = assert!(128 + CONTROLLERS <= MAX_EVENTS);
+        let deferred = self
+            .iter()
+            .skip(MAX_EVENTS)
+            .fold(0u128, |bits, note| bits | (1 << note.key));
+        // With live notes present, the entire list fit without folding.
+        self.record(notes);
+        self.held = (self.held & !self.released) | (self.pressed & !deferred);
+        self.released = 0;
+        self.pressed = deferred;
+        self.controllers.fill(None);
     }
 
     /// The events that lead to the same keys being down.
@@ -158,7 +280,12 @@ impl MissedNotes {
             let velocity = self.velocities[usize::from(key)];
             event(key, NoteKind::On { velocity })
         });
-        released.chain(pressed)
+        let controls = self
+            .controllers
+            .iter()
+            .flatten()
+            .map(move |&kind| event(0, kind));
+        released.chain(controls).chain(pressed)
     }
 }
 
@@ -169,7 +296,8 @@ pub struct Timing {
     pub blocks: u64,
     /// Callbacks in which the plugin was still working when the time was up, or
     /// had only just finished. The plugin or what comes after it was then silent,
-    /// except if it just finished and nothing comes after it.
+    /// except if it just finished and nothing comes after it. Offline this
+    /// counts failed blocks, including any sent after the process died.
     pub late: u64,
     /// Mean time that the plugin itself took for a block.
     pub plugin: Duration,
@@ -235,8 +363,91 @@ mod tests {
         let at_once = |note| NoteEvent { offset: 0, ..note };
         assert_eq!(
             missed.iter().collect::<Vec<_>>(),
-            [off(0), off(60), off(127), on(60, 0.3)].map(at_once)
+            [on(60, 0.3)].map(at_once)
         );
+        missed.sent(&[on(127, 1.0)]);
+        missed.record(&[off(60), off(127), on(60, 0.4)]);
+        assert_eq!(
+            missed.iter().collect::<Vec<_>>(),
+            [off(60), off(127), on(60, 0.4)].map(at_once)
+        );
+    }
+
+    fn event(key: u8, kind: NoteKind) -> NoteEvent {
+        NoteEvent {
+            offset: 0,
+            key,
+            kind,
+        }
+    }
+
+    fn cc(controller: u8, value: f32) -> NoteEvent {
+        event(0, NoteKind::Control { controller, value })
+    }
+
+    #[test]
+    fn missed_controls_keep_the_latest_value_and_reset_forgets_the_backlog() {
+        let mut missed = MissedNotes::default();
+        let on = NoteKind::On { velocity: 0.5 };
+        missed.sent(&[event(60, on)]);
+        missed.record(&[
+            event(61, on),
+            cc(64, 1.0),
+            event(0, NoteKind::PitchBend(-0.5)),
+        ]);
+        missed.record(&[
+            event(0, NoteKind::Pressure(0.5)),
+            cc(64, 0.0),
+            event(0, NoteKind::PitchBend(1.0)),
+        ]);
+        assert!(missed.iter().eq([
+            cc(64, 0.0),
+            event(0, NoteKind::Pressure(0.5)),
+            event(0, NoteKind::PitchBend(1.0)),
+            event(61, on)
+        ]));
+        missed.reset();
+        missed.reset();
+        assert!(missed.iter().eq([
+            event(60, NoteKind::Off),
+            cc(64, 0.0),
+            event(0, NoteKind::PitchBend(0.0))
+        ]));
+        missed.sent(&[event(60, on)]);
+        missed.reset();
+        assert_eq!(missed.iter().next(), Some(event(60, NoteKind::Off)));
+    }
+
+    #[test]
+    fn all_releases_and_controllers_fit_even_with_every_key_retriggered() {
+        let mut missed = MissedNotes::default();
+        let on = NoteKind::On { velocity: 0.75 };
+        for key in 0..128 {
+            missed.sent(&[event(key, on)]);
+        }
+        for key in 0..128 {
+            missed.record(&[event(key, NoteKind::Off), event(key, on), cc(key, 0.0)]);
+        }
+        missed.record(&[
+            event(0, NoteKind::PitchBend(0.5)),
+            event(0, NoteKind::Pressure(0.5)),
+        ]);
+        let first: Vec<_> = missed.iter().take(MAX_EVENTS).collect();
+        assert_eq!(
+            first[..128],
+            std::array::from_fn::<_, 128, _>(|i| event(i as u8, NoteKind::Off))
+        );
+        assert!(first.contains(&cc(64, 0.0)));
+        assert!(first.contains(&event(0, NoteKind::PitchBend(0.5))));
+        missed.sent(&[]);
+        let keys = first
+            .into_iter()
+            .chain(missed.iter())
+            .filter(|e| e.kind == on);
+        assert!(keys.eq((0..128).map(|key| event(key, on))));
+        missed.sent(&[]);
+        assert_eq!(missed.held, u128::MAX);
+        assert_eq!(missed.iter().count(), 0);
     }
 
     #[test]

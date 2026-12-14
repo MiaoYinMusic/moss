@@ -1,69 +1,95 @@
-use std::collections::BTreeMap;
-use std::fmt;
+//! The project as people see it, computed from the [`Document`](crate::Document)
+//! in `refresh.rs`.
 
-use ulid::Ulid;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use crate::{Bpm, Ticks};
+use crate::{
+    Bars, Bpm, ChangeId, ClipId, ControlId, ControlKind, Device, FileHash, Loop, NoteId, PersonId,
+    Placement, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind, VersionId,
+};
 
-macro_rules! entity_id {
-    ($(#[$doc:meta])* $name:ident) => {
-        $(#[$doc])*
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-        pub struct $name(Ulid);
-
-        impl $name {
-            pub fn generate() -> Self {
-                Self(Ulid::generate())
-            }
-
-            /// A reproducible id, for synthetic projects and tests.
-            pub const fn from_raw(raw: u128) -> Self {
-                Self(Ulid(raw))
-            }
-
-            pub const fn raw(self) -> u128 {
-                self.0.0
-            }
-        }
-
-        impl fmt::Debug for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, concat!(stringify!($name), "({})"), self.0)
-            }
-        }
-    };
-}
-
-entity_id!(
-    /// Stable identity of a track.
-    TrackId
-);
-entity_id!(
-    /// Stable identity of a clip. It survives moves between tracks.
-    ClipId
-);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrackKind {
-    /// Clips hold notes, played by the track's instrument plugin.
-    Instrument,
-    /// Clips hold audio. In the spike this is a synthetic test tone.
-    Audio,
-}
+/// The loudest setting of a track, as in Logic Pro.
+pub const MAX_VOLUME_DB: f64 = 6.0;
+/// Silence. Faders end here.
+pub const MIN_VOLUME_DB: f64 = -96.0;
+/// The gain of a clip goes this far in both directions.
+pub const MAX_CLIP_GAIN_DB: f64 = 30.0;
+/// No fade is longer.
+pub const MAX_FADE_MS: f64 = 600_000.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     pub id: TrackId,
     pub name: String,
     pub kind: TrackKind,
+    /// 0xRRGGBB. `None` lets the app choose.
+    pub colour: Option<u32>,
     /// Sort key. Gaps between keys let a track be inserted without renumbering
     /// its neighbours; equal keys fall back to the id, so order is total.
     pub order: i64,
+    /// [`MIN_VOLUME_DB`] is silence.
+    pub volume_db: f64,
+    /// -1 is left, 1 is right.
+    pub pan: f64,
+    pub muted: bool,
+}
+
+/// A plug-in on a track.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Slot {
+    pub id: SlotId,
+    pub track: TrackId,
+    pub device: Device,
+    pub bypassed: bool,
+    /// The file with its settings. `None`: as the plug-in starts.
+    pub state: Option<FileHash>,
+    /// Only this person may change the settings, and the notes that an
+    /// instrument plays. `None`: everybody.
+    pub owner: Option<PersonId>,
+    pub(crate) position: i64,
+    /// Of two instruments on one track, the one that was added last plays.
+    pub(crate) created: ChangeId,
+}
+
+/// The notes or the recording that clips show a part of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub id: SourceId,
+    pub kind: SourceKind,
+    /// Where it begins. Zero, or less for a recording that has something before
+    /// its beat zero.
+    pub start: Ticks,
+    pub end: Ticks,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SourceKind {
+    /// [`Project::notes`] and [`Project::controls`] have what is in it.
+    Midi {
+        copied_from: Option<SourceId>,
+        signature: TimeSignature,
+    },
+    Recording(Recording),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Recording {
+    pub file: FileHash,
+    /// Length of the file. All frames are counted at
+    /// [`SAMPLE_RATE`](crate::SAMPLE_RATE), whatever the rate of the file is.
+    pub frames: u64,
+    /// The frame that lies on beat zero of the source.
+    pub beat_zero: i64,
+    /// The tempo that it was recorded at.
+    pub bpm: Bpm,
+    pub author: PersonId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Note {
-    /// Relative to the clip start.
+    pub id: NoteId,
+    /// In time of the source.
     pub start: Ticks,
     pub length: Ticks,
     /// MIDI key number, 0..=127.
@@ -72,52 +98,209 @@ pub struct Note {
     pub velocity: u8,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum ClipContent {
-    Notes(Vec<Note>),
-    /// Synthetic audio. The seed picks the waveform that is drawn; the engine
-    /// plays a plain sine per track instead.
-    Tone {
-        seed: u64,
-    },
+impl Note {
+    pub fn end(&self) -> Ticks {
+        self.start + self.length
+    }
 }
 
+/// A controller event: the sustain pedal, pitch bend and so on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Control {
+    pub id: ControlId,
+    /// In time of the source.
+    pub tick: Ticks,
+    pub kind: ControlKind,
+    /// See [`ControlKind`] for its range.
+    pub amount: f32,
+}
+
+/// What a MIDI source contains, sorted by time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Events {
+    pub notes: Arc<Vec<Note>>,
+    pub controls: Arc<Vec<Control>>,
+}
+
+/// A region, as Logic Pro calls it: a window on a source, put on a track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
     pub id: ClipId,
     pub track: TrackId,
+    /// On the timeline.
     pub start: Ticks,
+    /// On the timeline, without the repeats of a loop.
     pub length: Ticks,
-    pub content: ClipContent,
+    /// Whether it holds notes or audio.
+    pub kind: TrackKind,
+    pub source: SourceId,
+    /// The part of the source that it shows, in time of the source.
+    pub source_start: Ticks,
+    pub source_end: Ticks,
+    /// Nobody has trimmed its right edge, so it grows with the source.
+    pub is_open_ended: bool,
+    /// The track whose instrument plays the notes.
+    pub sound_from: TrackId,
+    pub looped: Loop,
+    /// Where the last repeat ends; the end of the clip if it does not loop.
+    pub repeats_until: Ticks,
+    pub name: String,
+    pub colour: Option<u32>,
+    pub muted: bool,
+    pub gain_db: f64,
+    pub fade_in_ms: f64,
+    pub fade_out_ms: f64,
+    /// Whether audio is stretched when the tempo changes.
+    pub follow_tempo: bool,
+    /// The version that it stays with. `None`: the newest.
+    pub pinned: Option<VersionId>,
+    pub(crate) layer: i64,
+    /// Ticks of the timeline per tick of the source.
+    pub(crate) ratio: f64,
 }
 
 impl Clip {
     pub fn end(&self) -> Ticks {
         self.start + self.length
     }
+
+    /// The time in the source that is heard at `tick` of the timeline, in the
+    /// first pass of a loop.
+    pub fn to_source(&self, tick: Ticks) -> Ticks {
+        self.source_start + ((tick - self.start) as f64 / self.ratio).round() as Ticks
+    }
+
+    /// The opposite of [`Self::to_source`].
+    pub fn to_timeline(&self, source_tick: Ticks) -> Ticks {
+        self.start + ((source_tick - self.source_start) as f64 * self.ratio).round() as Ticks
+    }
+
+    /// Where it is, said with its left edge.
+    pub(crate) fn placement(&self) -> Placement {
+        Placement {
+            track: self.track,
+            sound_from: self.sound_from,
+            source_tick: self.source_start,
+            at: self.start,
+            layer: self.layer,
+        }
+    }
 }
 
-/// Entities live in flat id-keyed maps (a clip names its track, a track does
-/// not own a clip list). Moving a clip is then one write of (track, start), not
-/// a delete plus an insert, which is the shape a CRDT wants.
+/// The sound that somebody's computer made of a source.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Version {
+    pub id: VersionId,
+    pub source: SourceId,
+    /// The plug-ins that made it.
+    pub slots: Vec<SlotId>,
+    pub recipe: Recipe,
+    pub file: FileHash,
+    /// Multiply the samples by this: files are turned down before they clip.
+    pub gain: f64,
+    /// The tempo that it was rendered at.
+    pub bpm: Bpm,
+    /// The frame that lies on beat zero of the source.
+    pub beat_zero: i64,
+    pub frames: u64,
+    /// Of the source. What the file has after that is the tail.
+    pub length: Ticks,
+    pub name: String,
+}
+
+/// Everything that decides how a source sounds, as a hash. Sources with equal
+/// recipes can use the same file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Recipe {
+    pub full: [u8; 32],
+    /// The same without the tempo. A version that differs only in tempo can be
+    /// stretched until the right one is there.
+    pub without_tempo: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Person {
+    pub id: PersonId,
+    pub name: String,
+    /// 0xRRGGBB
+    pub colour: Option<u32>,
+}
+
+/// Versions, found by what they were made from. Of several, the newest one.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Versions {
+    all: BTreeMap<VersionId, (ChangeId, Version)>,
+    pub by_recipe: BTreeMap<[u8; 32], VersionId>,
+    pub by_music: BTreeMap<[u8; 32], VersionId>,
+    /// All of them, newest last.
+    pub by_source: BTreeMap<SourceId, Vec<VersionId>>,
+}
+
+/// The tracks, clips and everything else that a document describes.
+///
+/// It can only be read. [`Editor`](crate::Editor) changes it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Project {
+    pub(crate) name: String,
     pub(crate) bpm: Bpm,
+    pub(crate) bars: Bars,
     pub(crate) tracks: BTreeMap<TrackId, Track>,
+    /// All that are not deleted, also those that do not play.
+    pub(crate) slots: BTreeMap<SlotId, Slot>,
+    /// The slots that play, in order. Also of deleted tracks, because clips may
+    /// still use their instrument.
+    pub(crate) strips: BTreeMap<TrackId, Vec<Slot>>,
+    pub(crate) sources: BTreeMap<SourceId, Source>,
+    /// Also of sources that have not arrived yet.
+    pub(crate) events: BTreeMap<SourceId, Events>,
     pub(crate) clips: BTreeMap<ClipId, Clip>,
+    /// Clips whose track is deleted, or whose track or source has not arrived.
+    pub(crate) hidden: BTreeSet<ClipId>,
+    pub(crate) versions: Versions,
+    pub(crate) people: BTreeMap<PersonId, Person>,
+    pub(crate) end: Ticks,
+}
+
+/// What edits may have changed, for whoever keeps something computed from it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Dirty {
+    /// Tracks whose clips, notes, plug-ins or mixer settings are different, and
+    /// those that came or went.
+    pub tracks: BTreeSet<TrackId>,
+    /// The tempo or the time signatures.
+    pub time: bool,
+    /// People, versions, the name of the project.
+    pub other: bool,
+}
+
+impl Dirty {
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub(crate) fn add(&mut self, other: Self) {
+        self.tracks.extend(other.tracks);
+        self.time |= other.time;
+        self.other |= other.other;
+    }
 }
 
 impl Project {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn bpm(&self) -> Bpm {
         self.bpm
     }
 
-    pub fn track(&self, id: TrackId) -> Option<&Track> {
-        self.tracks.get(&id)
+    /// The time signatures, and where they put the bar lines.
+    pub fn bars(&self) -> &Bars {
+        &self.bars
     }
 
-    pub fn clip(&self, id: ClipId) -> Option<&Clip> {
-        self.clips.get(&id)
+    pub fn track(&self, id: TrackId) -> Option<&Track> {
+        self.tracks.get(&id)
     }
 
     /// Tracks in display order.
@@ -131,13 +314,108 @@ impl Project {
         self.tracks.len()
     }
 
+    /// The plug-ins of a track in the order of the signal: the instrument if
+    /// there is one, then the effects. Bypassed ones are included. Also answers
+    /// for a deleted track, whose instrument clips may still use.
+    pub fn slots(&self, track: TrackId) -> &[Slot] {
+        self.strips.get(&track).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn slot(&self, id: SlotId) -> Option<&Slot> {
+        self.slots.get(&id)
+    }
+
+    pub fn instrument(&self, track: TrackId) -> Option<&Slot> {
+        let first = self.slots(track).first();
+        first.filter(|slot| slot.device.is_instrument())
+    }
+
+    pub fn clip(&self, id: ClipId) -> Option<&Clip> {
+        self.clips.get(&id)
+    }
+
     /// All clips, in id order.
     pub fn clips(&self) -> impl ExactSizeIterator<Item = &Clip> {
         self.clips.values()
     }
 
-    /// Where the last clip ends.
+    pub fn clips_on(&self, track: TrackId) -> impl Iterator<Item = &Clip> {
+        self.clips.values().filter(move |clip| clip.track == track)
+    }
+
+    pub fn source(&self, id: SourceId) -> Option<&Source> {
+        self.sources.get(&id)
+    }
+
+    /// The recording that an audio clip plays.
+    pub fn recording(&self, id: SourceId) -> Option<&Recording> {
+        match &self.source(id)?.kind {
+            SourceKind::Recording(recording) => Some(recording),
+            SourceKind::Midi { .. } => None,
+        }
+    }
+
+    /// The notes of a MIDI source, sorted by start and key, also those outside
+    /// of every clip. The list is shared: it stays the same allocation until a
+    /// note in it changes.
+    pub fn notes(&self, source: SourceId) -> Arc<Vec<Note>> {
+        let events = self.events.get(&source);
+        events.map(|e| e.notes.clone()).unwrap_or_default()
+    }
+
+    /// The controller events of a MIDI source, sorted by time.
+    pub fn controls(&self, source: SourceId) -> Arc<Vec<Control>> {
+        let events = self.events.get(&source);
+        events.map(|e| e.controls.clone()).unwrap_or_default()
+    }
+
+    pub fn version(&self, id: VersionId) -> Option<&Version> {
+        self.versions.get(id)
+    }
+
+    /// All versions of a source, the newest last.
+    pub fn versions_of(&self, source: SourceId) -> impl DoubleEndedIterator<Item = &Version> {
+        let ids = self.versions.by_source.get(&source);
+        let ids = ids.map_or(&[][..], Vec::as_slice).iter();
+        ids.filter_map(|id| self.versions.get(*id))
+    }
+
+    pub fn person(&self, id: PersonId) -> Option<&Person> {
+        self.people.get(&id)
+    }
+
+    pub fn people(&self) -> impl ExactSizeIterator<Item = &Person> {
+        self.people.values()
+    }
+
+    /// Where the last clip ends, with the repeats of loops that have an end.
     pub fn end(&self) -> Ticks {
-        self.clips.values().map(Clip::end).max().unwrap_or(0)
+        self.end
+    }
+}
+
+impl Versions {
+    pub fn get(&self, id: VersionId) -> Option<&Version> {
+        self.all.get(&id).map(|(_, version)| version)
+    }
+
+    pub fn insert(&mut self, created: ChangeId, version: Version) {
+        let id = version.id;
+        let (recipe, source) = (version.recipe, version.source);
+        if self.all.insert(id, (created, version)).is_some() {
+            // Only its name can have changed.
+            return;
+        }
+        let age = |id: &VersionId| (self.all.get(id).map(|(created, _)| *created), *id);
+        let newer = |old: Option<&VersionId>| match old {
+            Some(old) if age(old) > age(&id) => *old,
+            _ => id,
+        };
+        let by_recipe = newer(self.by_recipe.get(&recipe.full));
+        let by_music = newer(self.by_music.get(&recipe.without_tempo));
+        let versions = self.by_source.entry(source).or_default();
+        versions.insert(versions.partition_point(|old| age(old) < age(&id)), id);
+        self.by_recipe.insert(recipe.full, by_recipe);
+        self.by_music.insert(recipe.without_tempo, by_music);
     }
 }

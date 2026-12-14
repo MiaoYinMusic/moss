@@ -1,0 +1,189 @@
+//! Typing a position, a tempo or a time signature, in the LCD or in a dialog.
+
+use gpui::{Context, Entity, Focusable, MouseButton, Subscription, Window, div, prelude::*, px};
+use moss_model::Ticks;
+
+use crate::musical_time::{Position, parse_position, parse_signature, parse_tempo, time_text};
+use crate::shell::Shell;
+use crate::text_field::{TextField, TextFieldEvent};
+use crate::ui::Floating;
+use crate::workspace::Command;
+use crate::{theme, ui};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject {
+    /// The playhead, in bars and beats.
+    Position,
+    /// The playhead, in minutes and seconds.
+    Time,
+    Tempo,
+    /// The time signature that starts here, or will.
+    Signature {
+        start: Ticks,
+    },
+}
+
+pub struct Entry {
+    pub subject: Subject,
+    /// Otherwise it is in the LCD.
+    pub in_dialog: bool,
+    pub field: Entity<TextField>,
+    previous: gpui::FocusHandle,
+    _subscriptions: [Subscription; 2],
+}
+
+impl Shell {
+    pub fn open_entry(
+        &mut self,
+        subject: Subject,
+        in_dialog: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let playhead = self.document.read(cx).playhead();
+        let project = self.document.read(cx).project();
+        let value = match subject {
+            Subject::Position => {
+                let division = self.timeline.read(cx).grid.division_length();
+                Position::of(playhead as Ticks, project.bars(), division).to_string()
+            }
+            Subject::Time => time_text(playhead, project.bpm()),
+            Subject::Tempo => project.bpm().get().to_string(),
+            Subject::Signature { start } => project.bars().at(start).signature.to_string(),
+        };
+        let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
+        let field = cx.new(|cx| TextField::with_value(value, cx));
+        let focus = field.focus_handle(cx);
+        focus.focus(window, cx);
+        let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
+            TextFieldEvent::Changed => {}
+            TextFieldEvent::Confirmed => this.confirm_entry(window, cx),
+            TextFieldEvent::Cancelled => this.close_entry(window, cx),
+        });
+        // Something else has the focus now and keeps it.
+        let blur = cx.on_blur(&focus, window, |this, _, cx| {
+            this.entry = None;
+            cx.notify();
+        });
+        self.entry = Some(Entry {
+            subject,
+            in_dialog,
+            field,
+            previous,
+            _subscriptions: [events, blur],
+        });
+        cx.notify();
+    }
+
+    pub fn close_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(entry) = self.entry.take() {
+            entry.previous.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn confirm_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = &self.entry else { return };
+        let field = entry.field.clone();
+        let (subject, text) = (entry.subject, field.read(cx).text().to_owned());
+        if self.enter(subject, &text, cx) {
+            self.close_entry(window, cx);
+        } else {
+            field.update(cx, |field, cx| {
+                field.is_wrong = true;
+                cx.notify();
+            });
+        }
+    }
+
+    /// Returns `false` if `text` makes no sense.
+    fn enter(&mut self, subject: Subject, text: &str, cx: &mut Context<Self>) -> bool {
+        let project = self.document.read(cx).project();
+        let command = match subject {
+            Subject::Position | Subject::Time => {
+                let division = self.timeline.read(cx).grid.division_length();
+                let to = parse_position(text, project.bars(), division, project.bpm());
+                if let Some(tick) = to {
+                    self.timeline
+                        .update(cx, |timeline, cx| timeline.go_to(tick, cx));
+                }
+                return to.is_some();
+            }
+            Subject::Tempo => parse_tempo(text).map(Command::SetTempo),
+            Subject::Signature { start } => parse_signature(text).map(|signature| {
+                let signature = Some(signature);
+                Command::SetSignature { start, signature }
+            }),
+        };
+        let Some(command) = command else { return false };
+        self.perform(command, cx);
+        true
+    }
+
+    /// The dialog, if one is open, in front of everything else.
+    pub fn render_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let entry = self.entry.as_ref().filter(|entry| entry.in_dialog)?;
+        let (title, hint) = match entry.subject {
+            Subject::Signature { start } => {
+                let bar = self.document.read(cx).project().bars().at(start).index + 1;
+                (
+                    format!("Time Signature at Bar {bar}"),
+                    "Beats per bar, and the note value of a beat: 7/8",
+                )
+            }
+            _ => (
+                "Go to Position".to_owned(),
+                "Bar, beat, division and tick, or minutes:seconds",
+            ),
+        };
+        let dialog =
+            div()
+                .debug_selector(|| "dialog".to_owned())
+                .occlude()
+                .w(px(340.0))
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .floating()
+                // Pressing a button must not take the focus from the field, which
+                // would close the dialog before the click.
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .child(title)
+                .child(entry.field.clone())
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::text_dim())
+                        .child(hint.to_owned()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(ui::button("dialog-cancel", "Cancel").on_click(
+                            cx.listener(|this, _, window, cx| this.close_entry(window, cx)),
+                        ))
+                        .child(ui::toggle("dialog-ok", "OK", true).on_click(
+                            cx.listener(|this, _, window, cx| this.confirm_entry(window, cx)),
+                        )),
+                );
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(theme::shade())
+                .flex()
+                .justify_center()
+                .pt(px(140.0))
+                .items_start()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_entry(window, cx)),
+                )
+                .child(dialog),
+        )
+    }
+}

@@ -1,12 +1,14 @@
 //! The plugin process: an app without a Dock icon that hosts one plugin.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::parent_id;
+use std::os::unix::thread::JoinHandleExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr;
 use std::rc::Rc;
@@ -35,7 +37,8 @@ use objc2_foundation::{
 use super::CLOSING_TIME;
 use super::protocol::{self, Reply, Request};
 use super::realtime::make_realtime;
-use super::shared::SharedMemory;
+use super::settling::{Settling, Usage};
+use super::shared::{QUIT, SharedMemory};
 use crate::plugin::Plugin;
 use crate::window::EditorWindow;
 use crate::{AudioConfig, module};
@@ -45,6 +48,11 @@ const TICK: Duration = Duration::from_millis(10);
 
 /// How soon the audio thread notices that it should stop, at the latest.
 const STOP_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long a plugin may load in the background before it gets its settings all the
+/// same, and before a render begins. The user waits for the first one.
+const PATIENCE: Duration = Duration::from_secs(3);
+const OFFLINE_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Runs the plugin process until the app closes the connection.
 pub fn run() -> ! {
@@ -86,13 +94,19 @@ struct Server {
     socket: RefCell<UnixStream>,
     /// `None` once the app has closed the connection.
     requests: Receiver<Option<Request>>,
+    /// Those that have arrived and wait for their turn.
+    waiting: RefCell<VecDeque<Request>>,
+    /// The reply to the request before them, if it has to wait as well.
+    reply: RefCell<Option<Reply>>,
+    /// The plugin may still be loading something.
+    settling: RefCell<Option<Settling>>,
+    is_offline: Cell<bool>,
     plugin: RefCell<Option<Rc<Plugin>>>,
     audio: RefCell<Option<AudioThread>>,
     app: Retained<NSApplication>,
     /// [`tick`](Self::tick) is calling the plugin. That may run an event loop of
     /// its own, for example for a dialog, in which `tick` is called again.
     busy: Cell<bool>,
-    editor_was_open: Cell<bool>,
     /// Numbers of the windows that were visible at the last look.
     windows: RefCell<Vec<isize>>,
 }
@@ -121,11 +135,14 @@ impl Server {
             shared,
             socket: RefCell::new(socket),
             requests,
+            waiting: RefCell::default(),
+            reply: RefCell::default(),
+            settling: RefCell::default(),
+            is_offline: Cell::default(),
             plugin: RefCell::default(),
             audio: RefCell::default(),
             app: app.clone(),
             busy: Cell::new(false),
-            editor_was_open: Cell::new(false),
             windows: RefCell::default(),
         }));
         server.schedule_tick();
@@ -193,17 +210,73 @@ impl Server {
             self.publish(&plugin);
         }
         while let Ok(request) = self.requests.try_recv() {
+            // Nobody waits for replies any more.
             let Some(request) = request else {
                 self.shut_down();
             };
-            let reply = self.handle(request);
-            let sent = protocol::write_reply(&reply, &mut *self.socket.borrow_mut());
-            if sent.is_err() {
-                // The app has closed the connection, which comes next.
-                break;
+            self.waiting.borrow_mut().push_back(request);
+        }
+        while self.go_on() {}
+        self.busy.set(false);
+    }
+
+    /// Deals with the next request, or sends the reply to the last one. Returns
+    /// whether there may be more to do now.
+    fn go_on(&self) -> bool {
+        let is_settling = self.is_settling();
+        // What is rendered before the sounds are there would be silent.
+        if is_settling && self.reply.borrow().is_some() {
+            return false;
+        }
+        if let Some(reply) = self.reply.take() {
+            return self.send(&reply);
+        }
+        // Some plugins crash if they get settings while they load their first sound.
+        let is_early = |request: &Request| is_settling && matches!(request, Request::LoadState(_));
+        if self.waiting.borrow().front().is_none_or(is_early) {
+            return false;
+        }
+        let Some(request) = self.waiting.borrow_mut().pop_front() else {
+            return false;
+        };
+        let loads = matches!(request, Request::Load(..) | Request::LoadState(_));
+        let reply = self.handle(request);
+        if loads && reply.is_ok() {
+            let is_offline = self.is_offline.get();
+            let patience = if is_offline {
+                OFFLINE_PATIENCE
+            } else {
+                PATIENCE
+            };
+            let settling = Settling::new(patience, self.usage());
+            self.settling.replace(Some(settling));
+            if is_offline {
+                self.reply.replace(Some(reply));
+                return false;
             }
         }
-        self.busy.set(false);
+        self.send(&reply)
+    }
+
+    /// Returns `false` if the app has closed the connection, which comes next.
+    fn send(&self, reply: &Reply) -> bool {
+        protocol::write_reply(reply, &mut *self.socket.borrow_mut()).is_ok()
+    }
+
+    /// Whether the plugin still seems to load something.
+    fn is_settling(&self) -> bool {
+        let mut settling = self.settling.borrow_mut();
+        if let Some(current) = &mut *settling
+            && current.is_over(|| self.usage())
+        {
+            *settling = None;
+        }
+        settling.is_some()
+    }
+
+    fn usage(&self) -> Usage {
+        let audio = self.audio.borrow();
+        Usage::now(audio.as_ref().map(|audio| audio.thread.as_pthread_t()))
     }
 
     /// Plugins open windows of their own, such as a licence dialog while loading.
@@ -227,14 +300,14 @@ impl Server {
 
     /// Tells the app about the plugin.
     fn publish(&self, plugin: &Plugin) {
-        let open = plugin.is_editor_open();
         self.shared
-            .editor_open
-            .store(open.into(), Ordering::Relaxed);
+            .latency
+            .store(plugin.latency(), Ordering::Release);
+        let closed = self.shared.publish_editor(plugin.is_editor_open());
         self.shared
             .changes
             .store(plugin.changes(), Ordering::Relaxed);
-        if self.editor_was_open.replace(open) && !open && self.app.isActive() {
+        if closed && self.app.isActive() {
             self.activate_app();
         }
     }
@@ -254,14 +327,15 @@ impl Server {
             result.map(|()| Vec::new()).map_err(|e| e.to_string())
         };
         let request = match request {
-            Request::Load(info, config) => {
+            Request::Load(info, config, offline) => {
                 let (plugin, processor) =
-                    Plugin::load(&info, config).map_err(|error| error.to_string())?;
-                let latency = plugin.latency().to_le_bytes();
+                    Plugin::load(&info, config, offline).map_err(|error| error.to_string())?;
+                self.publish(&plugin);
                 self.plugin.replace(Some(Rc::new(plugin)));
-                let audio = AudioThread::start(self.shared, processor, config);
+                let audio = AudioThread::start(self.shared, processor, config, offline);
                 self.audio.replace(Some(audio));
-                return Ok(latency.into());
+                self.is_offline.set(offline);
+                return Ok(Vec::new());
             }
             request => request,
         };
@@ -269,7 +343,7 @@ impl Server {
         match request {
             Request::Load(..) => unreachable!("handled above"),
             Request::OpenEditor => {
-                let result = plugin.open_editor();
+                let result = plugin.open_editor(&self.shared.keys);
                 self.publish(&plugin);
                 done(result)
             }
@@ -279,7 +353,11 @@ impl Server {
                 Ok(Vec::new())
             }
             Request::SaveState => plugin.save_state().map_err(|error| error.to_string()),
-            Request::LoadState(state) => done(plugin.load_state(&state)),
+            Request::LoadState(state) => {
+                let result = plugin.load_state(&state);
+                self.publish(&plugin);
+                done(result)
+            }
         }
     }
 
@@ -332,19 +410,36 @@ impl AudioThread {
         shared: &'static SharedMemory,
         mut processor: Box<dyn AudioProcessor>,
         config: AudioConfig,
+        offline: bool,
     ) -> Self {
+        shared
+            .buffer_frames
+            .store(config.buffer_frames, Ordering::Relaxed);
         let stop = Arc::new(AtomicBool::new(false));
         let thread = thread::spawn({
             let stop = stop.clone();
             move || {
-                let frames = config.buffer_frames.clamp(1, MAX_BLOCK as u32);
-                let period = Duration::from_secs_f64(f64::from(frames) / config.sample_rate);
-                if !make_realtime(period) {
+                // A short block at a loop boundary says nothing about the callback rate.
+                let frames = || {
+                    shared
+                        .buffer_frames
+                        .load(Ordering::Relaxed)
+                        .clamp(1, MAX_BLOCK as u32)
+                };
+                let period = |n| Duration::from_secs_f64(f64::from(n) / config.sample_rate);
+                let mut current = frames();
+                if !offline && !make_realtime(period(current)) {
                     eprintln!("moss-host: the audio thread did not become real-time");
                 }
                 while !stop.load(Ordering::Relaxed) {
                     shared.serve(STOP_INTERVAL, |block| {
                         let _guard = AudioThreadGuard::enter();
+                        let next = frames();
+                        // Some devices ask for a few frames more or less each time.
+                        if !offline && next.abs_diff(current) > current / 8 {
+                            current = next;
+                            make_realtime(period(current));
+                        }
                         processor.process(
                             &block.transport,
                             block.notes,
@@ -391,7 +486,7 @@ define_class!(
         #[unsafe(method(quitApp:))]
         fn quit_app(&self, _sender: *mut NSObject) {
             let shared = objc2::DefinedClass::ivars(self);
-            shared.quit_requested.store(1, Ordering::Relaxed);
+            shared.quit_requested.store(QUIT, Ordering::Relaxed);
         }
     }
 );
@@ -443,4 +538,87 @@ fn main_menu(target: &MenuTarget, main_thread: MainThreadMarker) -> Retained<NSM
         main_menu.addItem(&holder);
     }
     main_menu
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+
+    use moss_engine::{NoteEvent, Transport};
+
+    use super::*;
+
+    struct Period;
+
+    impl AudioProcessor for Period {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            _: &mut [f32],
+        ) {
+            let mut count = libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+            let mut default = 0;
+            // SAFETY: the policy is a plain C struct, and only this thread writes it.
+            unsafe {
+                let mut policy: libc::thread_time_constraint_policy = std::mem::zeroed();
+                let result = libc::thread_policy_get(
+                    libc::pthread_mach_thread_np(libc::pthread_self()),
+                    libc::THREAD_TIME_CONSTRAINT_POLICY as libc::thread_policy_flavor_t,
+                    (&raw mut policy).cast(),
+                    &mut count,
+                    &mut default,
+                );
+                if result == libc::KERN_SUCCESS {
+                    left[0] = policy.period as f32;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn realtime_period_follows_the_callback_size() {
+        static MEMORY: OnceLock<SharedMemory> = OnceLock::new();
+        let shared = MEMORY.get_or_init(SharedMemory::for_test);
+        let config = AudioConfig {
+            sample_rate: 48_000.0,
+            buffer_frames: 512,
+        };
+        let audio = AudioThread::start(shared, Box::new(Period), config, false);
+        let transport = Transport {
+            playing: false,
+            bpm: 120.0,
+            position_beats: 0.0,
+            time_signature: (4, 4),
+            bar_start_beats: 0.0,
+            position_samples: 0,
+            continuous_samples: 0,
+            loop_beats: None,
+        };
+        let period = |frames| {
+            shared.buffer_frames.store(frames, Ordering::Relaxed);
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let mut left = [0.0];
+            assert!(shared.send(&transport, std::iter::empty(), deadline, &left, &[0.0]));
+            assert!(shared.receive_result(deadline, || false, &mut left, &mut [0.0]));
+            left[0]
+        };
+        let initial = period(512);
+        let similar = period(471);
+        let short = period(32);
+        let split = period(2048);
+        drop(audio.stop());
+        assert!(initial > 0.0 && short > 0.0);
+        assert_eq!(similar, initial);
+        assert!((initial / short - 16.0).abs() < 0.01, "{initial} / {short}");
+        assert_eq!(split, initial);
+
+        let audio = AudioThread::start(shared, Box::new(Period), config, true);
+        assert_eq!(period(512), 0.0);
+        assert_eq!(period(32), 0.0);
+        drop(audio.stop());
+    }
 }

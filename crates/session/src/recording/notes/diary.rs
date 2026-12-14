@@ -1,0 +1,225 @@
+//! What is being played is also written to a file, about once a second, so that a
+//! crash does not take more than that with it. Things are only added to the file:
+//! each line says what has happened next.
+//!
+//! ```text
+//! track = 0123…            where it belongs
+//! from = 61440
+//! on = 0 62000 60 100      a key: pass, tick, key, velocity
+//! off = 0 70000 60
+//! move = 0 70100 64 1      a pedal or a wheel
+//! jump = 122880 61440      the cycle has jumped back
+//! now = 1 65000            until here
+//! ```
+
+use std::fmt::{self, Write};
+use std::fs::{self, File};
+use std::io;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+
+use moss_engine::host_time_from_nanos;
+use moss_model::{Bars, ControlKind, TrackId};
+
+use super::{Beginning, Hands, Move, NoteTake, Place};
+use crate::recording::recovery::NOTES;
+use crate::recording::take::new_name;
+
+const PAUSE_NANOS: u64 = 1_000_000_000;
+
+/// The file of a [`NoteTake`].
+#[derive(Default)]
+pub(super) struct Diary {
+    /// `None` before it is there, and for good if it cannot be made.
+    file: Option<(File, PathBuf)>,
+    /// What is in the file for sure.
+    length: u64,
+    /// What is not.
+    news: String,
+    /// When it was written, in host time.
+    written_at: u64,
+}
+
+impl Diary {
+    pub fn add(&mut self, line: fmt::Arguments) {
+        // Writing to a string cannot fail.
+        let _ = writeln!(self.news, "{line}");
+    }
+}
+
+impl NoteTake {
+    /// Makes the file. A recording does not need it, so it goes on without one if
+    /// this fails.
+    pub fn write_to(&mut self, folder: &Path) -> io::Result<()> {
+        fs::create_dir_all(folder)?;
+        let path = folder.join(new_name(NOTES));
+        self.diary.file = Some((File::create_new(&path)?, path));
+        let name: String = (self.track_name.chars())
+            .filter(|c| !c.is_control())
+            .collect();
+        let mut text = format!(
+            "track = {:032x}\nname = {name}\nfrom = {}\nstarts = {}\npass = {}\n",
+            self.track.raw(),
+            self.from,
+            self.starts_at,
+            self.first_pass,
+        );
+        if let Some(grid) = self.grid {
+            text += &format!("grid = {grid}\n");
+        }
+        self.diary.news.insert_str(0, &text);
+        self.save()
+    }
+
+    /// In every tick. Writes down what is new from time to time.
+    pub fn write_down(&mut self, host_time: u64) {
+        let next = self.diary.written_at + host_time_from_nanos(PAUSE_NANOS);
+        if self.diary.file.is_some() && host_time >= next {
+            self.diary.written_at = host_time;
+            // A full disk may have room again the next time. At the end, the user
+            // hears of it.
+            let _ = self.save();
+        }
+    }
+
+    /// Writes down everything until now.
+    pub fn save(&mut self) -> io::Result<()> {
+        let Diary {
+            file, length, news, ..
+        } = &mut self.diary;
+        let (file, _) = file.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        let now = format!("now = {} {}\n", self.now.pass, self.now.tick);
+        let text = [&**news, &now].concat();
+        // What an error has left half written is written again at the same place.
+        file.write_all_at(text.as_bytes(), *length)?;
+        *length += text.len() as u64;
+        news.clear();
+        Ok(())
+    }
+
+    /// Where the file is, if there is one.
+    pub fn path(&self) -> Option<&Path> {
+        self.diary.file.as_ref().map(|(_, path)| &**path)
+    }
+
+    /// The recording is in the project, or there is nothing in it.
+    pub fn remove_file(&self) {
+        // What cannot be removed is offered after the next start.
+        let _ = self.path().map(fs::remove_file);
+    }
+}
+
+/// Reads a recording of which only the file is left. Without its last lines, it is
+/// only shorter.
+pub(in crate::recording) fn read(path: &Path, bars: &Bars) -> io::Result<NoteTake> {
+    let text = fs::read(path)?;
+    let text = String::from_utf8_lossy(&text);
+    parse(&text, bars).ok_or_else(|| io::ErrorKind::InvalidData.into())
+}
+
+fn parse(text: &str, bars: &Bars) -> Option<NoteTake> {
+    let mut lines = text.split_inclusive('\n').peekable();
+    let mut field = |name: &str| {
+        let line = lines.next_if(|line| line.starts_with(name))?;
+        line.strip_prefix(name)?
+            .strip_prefix(" = ")?
+            .strip_suffix('\n')
+    };
+    let track = u128::from_str_radix(field("track")?, 16).ok()?;
+    let name = field("name")?.to_owned();
+    let from = field("from")?.parse().ok()?;
+    let starts_at = field("starts")?.parse().ok()?;
+    let first_pass = field("pass")?.parse().ok()?;
+    let grid = match field("grid") {
+        Some(grid) => Some(grid.parse().ok()?),
+        None => None,
+    };
+    let beginning = Beginning {
+        track: TrackId::from_raw(track),
+        track_name: name,
+        from,
+        starts_at: Some(starts_at),
+        heard: None,
+        grid,
+    };
+    let mut take = NoteTake::new(beginning, bars.clone(), &Hands::default());
+    take.first_pass = first_pass;
+    for line in lines {
+        // The crash has cut it off.
+        let Some(line) = line.strip_suffix('\n') else {
+            break;
+        };
+        if take.repeat(line).is_none() {
+            break;
+        }
+    }
+    Some(take)
+}
+
+impl NoteTake {
+    /// Does what a line of the file says. `None` if that makes no sense.
+    fn repeat(&mut self, line: &str) -> Option<()> {
+        let (what, values) = line.split_once(" = ")?;
+        let mut values = values.split(' ');
+        let mut number = || values.next()?.parse::<i64>().ok();
+        if what == "jump" {
+            self.jumps.push((number()?, number()?));
+            return Some(());
+        }
+        if what == "cycle" {
+            self.cycle = Some((number()?, number()?));
+            self.is_cycling = number()? == 1;
+            return Some(());
+        }
+        let place = Place {
+            pass: usize::try_from(number()?).ok()?,
+            tick: number()?,
+        };
+        if place.pass > self.jumps.len() {
+            return None;
+        }
+        let mut seven_bits = || u8::try_from(number()?).ok().filter(|n| *n < 128);
+        match what {
+            "on" => self.strike(seven_bits()?, seven_bits()?.max(1), place),
+            "off" => self.release(seven_bits()?, place),
+            "move" => {
+                let kind = kind_of(values.next()?)?;
+                let amount = values.next()?.parse().ok()?;
+                self.moves.push(Move {
+                    place,
+                    kind,
+                    amount,
+                });
+            }
+            "now" => {}
+            // Of a newer version.
+            _ => return Some(()),
+        }
+        self.now = self.now.max(place);
+        Some(())
+    }
+}
+
+/// As it is in the file.
+pub(super) struct KindText(pub ControlKind);
+
+impl fmt::Display for KindText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            ControlKind::Controller(number) => write!(f, "{number}"),
+            ControlKind::PitchBend => f.write_str("bend"),
+            ControlKind::Pressure => f.write_str("pressure"),
+        }
+    }
+}
+
+fn kind_of(text: &str) -> Option<ControlKind> {
+    match text {
+        "bend" => Some(ControlKind::PitchBend),
+        "pressure" => Some(ControlKind::Pressure),
+        number => {
+            let number = number.parse().ok().filter(|number| *number < 120)?;
+            Some(ControlKind::Controller(number))
+        }
+    }
+}

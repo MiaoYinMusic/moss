@@ -1,8 +1,8 @@
 //! The memory that the app shares with one plugin process.
 //!
 //! One block of audio goes back and forth in it. Two counters say whose turn it
-//! is: the block belongs to the app while `finished == sent`, and to the plugin
-//! process otherwise.
+//! is. The app keeps its own copy of `sent` outside the mapping. Only when
+//! `finished` matches that copy can it use the block again.
 //!
 //! Both processes run the same program, so they agree on the layout of Rust
 //! types. The plugin process believes what the app writes. The app does not
@@ -11,13 +11,18 @@
 
 use std::cell::UnsafeCell;
 use std::io;
+use std::mem::offset_of;
 use std::ops::Deref;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use super::KeyQueue;
 use moss_engine::{MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
+
+/// An arbitrary nonzero word could be damage from a crash.
+pub const QUIT: u32 = u32::from_le_bytes(*b"QUIT");
 
 /// Keeps the counters of the two sides in different cache lines.
 #[repr(align(128))]
@@ -35,13 +40,17 @@ pub struct Shared {
     /// Number of the newest block that the plugin has finished.
     finished: CacheLine<AtomicU32>,
     block: UnsafeCell<Block>,
+    pub buffer_frames: AtomicU32,
 
     // What the plugin process tells about itself.
     /// How long the plugin took for the newest block.
     pub plugin_nanos: AtomicU64,
+    pub latency: AtomicU32,
+    pub keys: KeyQueue,
     /// Counts up while the main thread handles events.
     pub heartbeat: AtomicU32,
     pub editor_open: AtomicU32,
+    pub editor_closes: AtomicU32,
     /// Counts the changes to the plugin's settings.
     pub changes: AtomicU32,
     /// Set when the user pressed Cmd-Q in a plugin window.
@@ -58,7 +67,8 @@ struct Block {
     right: [f32; MAX_BLOCK],
 }
 
-const LAYOUT: u32 = size_of::<Shared>() as u32;
+// The total size alone can stay the same, because it is rounded up.
+const LAYOUT: u32 = (offset_of!(Block, left) as u32) << 16 ^ size_of::<Shared>() as u32;
 
 /// The plugin process's view of a block.
 pub struct ReceivedBlock<'a> {
@@ -69,12 +79,12 @@ pub struct ReceivedBlock<'a> {
     pub right: &'a mut [f32],
 }
 
-impl Shared {
+impl SharedMemory {
     // ---- app, audio thread -----------------------------------------------
 
     /// Whether the plugin has finished everything that was sent.
     pub fn is_idle(&self) -> bool {
-        self.finished.0.load(Ordering::Acquire) == self.sent.0.load(Ordering::Relaxed)
+        self.finished.0.load(Ordering::Acquire) == self.expected.load(Ordering::Relaxed)
     }
 
     /// Hands a block to the plugin. Returns `false`, and does nothing, if it is
@@ -111,7 +121,8 @@ impl Shared {
             ptr::copy_nonoverlapping(left.as_ptr(), (&raw mut (*block).left).cast(), frames);
             ptr::copy_nonoverlapping(right.as_ptr(), (&raw mut (*block).right).cast(), frames);
         }
-        let number = self.sent.0.load(Ordering::Relaxed).wrapping_add(1);
+        let number = self.expected.load(Ordering::Relaxed).wrapping_add(1);
+        self.expected.store(number, Ordering::Relaxed);
         self.sent.0.store(number, Ordering::Release);
         wake(&self.sent.0);
         true
@@ -126,7 +137,7 @@ impl Shared {
         left: &mut [f32],
         right: &mut [f32],
     ) -> bool {
-        let number = self.sent.0.load(Ordering::Relaxed);
+        let number = self.expected.load(Ordering::Relaxed);
         loop {
             let finished = self.finished.0.load(Ordering::Acquire);
             if finished == number {
@@ -138,7 +149,12 @@ impl Shared {
             }
             // macOS ends a wait too late by up to a quarter of its length. So wait
             // for less, and then again for the rest.
-            wait(&self.finished.0, finished, remaining * 3 / 4);
+            // A child can also die just before the wait starts, losing the wake.
+            wait(
+                &self.finished.0,
+                finished,
+                (remaining * 3 / 4).min(Duration::from_millis(100)),
+            );
         }
         let block = self.block.get();
         // SAFETY: as in `send`. Every bit pattern is a valid `f32`.
@@ -154,8 +170,21 @@ impl Shared {
         }
         true
     }
+}
 
-    /// Ends a wait in [`receive_result`](Self::receive_result) early. Any thread.
+impl Shared {
+    /// Returns whether the editor just closed.
+    pub fn publish_editor(&self, open: bool) -> bool {
+        let was_open = self.editor_open.swap(open.into(), Ordering::Relaxed) != 0;
+        let closed = was_open && !open;
+        if closed {
+            // A whole session can fit between two polls by the app.
+            self.editor_closes.fetch_add(1, Ordering::Relaxed);
+        }
+        closed
+    }
+
+    /// Ends a wait in [`SharedMemory::receive_result`] early. Any thread.
     pub fn wake_app(&self) {
         wake(&self.finished.0);
     }
@@ -235,7 +264,11 @@ fn wake(counter: &AtomicU32) {
 }
 
 /// A mapping of [`Shared`] into this process.
-pub struct SharedMemory(NonNull<Shared>);
+pub struct SharedMemory {
+    address: NonNull<Shared>,
+    /// Written by the app's audio thread, also read by the health check.
+    expected: AtomicU32,
+}
 
 // SAFETY: this only owns the mapping. `Shared` says which of its methods are
 // limited to one thread; its users keep to that, see `remote` and `server`.
@@ -243,6 +276,27 @@ unsafe impl Send for SharedMemory {}
 unsafe impl Sync for SharedMemory {}
 
 impl SharedMemory {
+    /// Tests in one process need no named object or file descriptor.
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        // SAFETY: like a new shared mapping, anonymous memory starts at zero.
+        let address = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                size_of::<Shared>(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(address, libc::MAP_FAILED);
+        Self {
+            address: NonNull::new(address.cast()).unwrap(),
+            expected: AtomicU32::new(0),
+        }
+    }
+
     /// Creates new memory. The descriptor is for the plugin process. Nothing
     /// else can open it, and it disappears with the last process that uses it.
     pub fn create() -> io::Result<(Self, OwnedFd)> {
@@ -312,7 +366,10 @@ impl SharedMemory {
         // audio thread a page fault; a refusal is harmless.
         unsafe { libc::mlock(address, size_of::<Shared>()) };
         NonNull::new(address.cast())
-            .map(Self)
+            .map(|address| Self {
+                address,
+                expected: AtomicU32::new(0),
+            })
             .ok_or_else(|| io::Error::other("mapped at address zero"))
     }
 }
@@ -322,14 +379,14 @@ impl Deref for SharedMemory {
 
     fn deref(&self) -> &Shared {
         // SAFETY: mapped until `drop`. All fields are atomics or in a cell.
-        unsafe { self.0.as_ref() }
+        unsafe { self.address.as_ref() }
     }
 }
 
 impl Drop for SharedMemory {
     fn drop(&mut self) {
         // SAFETY: nothing borrows the mapping any more.
-        unsafe { libc::munmap(self.0.as_ptr().cast(), size_of::<Shared>()) };
+        unsafe { libc::munmap(self.address.as_ptr().cast(), size_of::<Shared>()) };
     }
 }
 
@@ -346,6 +403,8 @@ mod tests {
         playing: true,
         bpm: 90.0,
         position_beats: 6.5,
+        time_signature: (7, 8),
+        bar_start_beats: 3.5,
         position_samples: 208_000,
         continuous_samples: 5,
         loop_beats: Some((4.0, 8.0)),
@@ -409,6 +468,21 @@ mod tests {
         // The plugin gets to it at last, and the next block is welcome again.
         assert!(plugin.serve(Duration::ZERO, |block| assert_eq!(*block.left, [1.0; 4])));
         assert!(app.send(&TRANSPORT, none(), now, &sound, &sound));
+    }
+
+    #[test]
+    fn rolling_back_sent_cannot_acknowledge_a_block() {
+        let app = SharedMemory::for_test();
+        let plugin: &Shared = &app;
+        let now = Instant::now();
+        let send = || app.send(&TRANSPORT, [NOTE].into_iter(), now, &[1.0], &[2.0]);
+        assert!(send());
+        plugin.sent.0.store(0, Ordering::Relaxed);
+        assert!(!app.receive_result(now, || false, &mut [0.0], &mut [0.0]));
+        assert!(!send());
+        plugin.finished.0.store(1, Ordering::Release);
+        assert!(send());
+        assert_eq!(plugin.sent.0.load(Ordering::Acquire), 2);
     }
 
     #[test]

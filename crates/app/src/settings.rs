@@ -1,0 +1,362 @@
+//! Preferences belong to this Mac. They never go into a project.
+
+use std::collections::BTreeMap;
+use std::ffi::{CStr, c_char, c_void};
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use moss_midi::InputId;
+
+pub const BUFFER_SIZES: [u32; 6] = [32, 64, 128, 256, 512, 1024];
+pub const COLORS: usize = crate::theme::TRACK_COLOURS;
+pub const DELAYS: std::ops::RangeInclusive<i32> = -5000..=5000;
+const FILE: &str = "settings.txt";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioSettings {
+    /// None follows the system default, even when it changes.
+    pub output: Option<String>,
+    pub input: Option<String>,
+    pub buffer_frames: u32,
+    pub input_channel: u16,
+    pub input_is_stereo: bool,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self {
+            output: None,
+            input: None,
+            buffer_frames: 128,
+            input_channel: 0,
+            input_is_stereo: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub audio: AudioSettings,
+    pub count_in_bars: u8,
+    pub input_quantize: Option<moss_model::Ticks>,
+    pub metronome_while_recording: bool,
+    /// Samples, signed.
+    pub recording_delay: i32,
+    pub disabled_midi: BTreeMap<InputId, String>,
+    pub name: String,
+    /// Without one, everybody in a project gets a different colour.
+    pub color: Option<usize>,
+    pub update_by_itself: bool,
+    unknown: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            audio: AudioSettings::default(),
+            count_in_bars: 1,
+            input_quantize: None,
+            metronome_while_recording: true,
+            recording_delay: 0,
+            disabled_midi: BTreeMap::new(),
+            name: first_name(),
+            color: None,
+            update_by_itself: true,
+            unknown: Vec::new(),
+        }
+    }
+}
+
+fn first_name() -> String {
+    #[link(name = "Foundation", kind = "framework")]
+    unsafe extern "C" {
+        fn NSFullUserName() -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringGetCString(
+            s: *const c_void,
+            out: *mut c_char,
+            len: isize,
+            encoding: u32,
+        ) -> bool;
+    }
+    const UTF8: u32 = 0x0800_0100;
+    let mut buf = [0; 1024];
+    // SAFETY: Foundation's NSString is a borrowed CFString. A successful
+    // conversion writes a terminated string within the supplied buffer.
+    unsafe {
+        let name = NSFullUserName();
+        if !name.is_null()
+            && CFStringGetCString(name, buf.as_mut_ptr(), buf.len() as isize, UTF8)
+            && let Ok(full) = CStr::from_ptr(buf.as_ptr()).to_str()
+            && let Some(first) = full.split_whitespace().next()
+        {
+            return first.to_owned();
+        }
+    }
+    std::env::var("USER").unwrap_or_else(|_| "Musician".into())
+}
+
+impl Settings {
+    /// A missing file is normal. Return a message if we recovered a broken one.
+    pub fn load(folder: &Path) -> io::Result<(Self, Option<String>)> {
+        let path = folder.join(FILE);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((Self::default(), None)),
+            Err(e) => return Err(e),
+        };
+        if let Ok(text) = std::str::from_utf8(&bytes)
+            && let Some(settings) = Self::parse(text)
+        {
+            return Ok((settings, None));
+        }
+
+        // A previous launch may have had the same process ID.
+        let backup = loop {
+            let backup = folder.join(format!("settings-{}.damaged", unique_suffix()));
+            if !backup.try_exists()? {
+                break backup;
+            }
+        };
+        fs::rename(path, &backup)?;
+        let settings = Self::default();
+        settings.save(folder)?;
+        Ok((
+            settings,
+            Some(format!(
+                "Moss restored the defaults. The damaged settings are in {}.",
+                backup.display()
+            )),
+        ))
+    }
+
+    pub fn save(&self, folder: &Path) -> io::Result<()> {
+        if !self.valid() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid settings",
+            ));
+        }
+        fs::create_dir_all(folder)?;
+        // Each running copy writes a different file in the same directory.
+        let tmp = folder.join(format!(".settings-{}.tmp", unique_suffix()));
+        let mut file = File::create_new(&tmp)?;
+        file.write_all(self.encode().as_bytes())
+            .and_then(|_| file.sync_all())
+            .and_then(|_| fs::rename(&tmp, folder.join(FILE)))
+            .inspect_err(|_| {
+                let _ = fs::remove_file(tmp);
+            })
+    }
+
+    fn valid(&self) -> bool {
+        BUFFER_SIZES.contains(&self.audio.buffer_frames)
+            && self.count_in_bars <= 2
+            && self
+                .input_quantize
+                .is_none_or(|grid| (1..=moss_model::MAX_TIME).contains(&grid))
+            && DELAYS.contains(&self.recording_delay)
+            && self.color.is_none_or(|color| color < COLORS)
+            && self.audio.output.as_ref().is_none_or(|id| !id.is_empty())
+            && self.audio.input.as_ref().is_none_or(|id| !id.is_empty())
+    }
+
+    fn encode(&self) -> String {
+        let device = |id: &Option<String>| id.as_deref().map_or_else(|| "system".into(), quote);
+        let mut lines = vec![
+            format!("audio.output = {}", device(&self.audio.output)),
+            format!("audio.input = {}", device(&self.audio.input)),
+            format!("audio.buffer_frames = {}", self.audio.buffer_frames),
+            format!("audio.input_channel = {}", self.audio.input_channel),
+            format!("audio.input_is_stereo = {}", self.audio.input_is_stereo),
+            format!(
+                "recording.input_quantize = {}",
+                self.input_quantize.unwrap_or(0)
+            ),
+            format!("recording.count_in_bars = {}", self.count_in_bars),
+            format!("recording.metronome = {}", self.metronome_while_recording),
+            format!("recording.delay = {}", self.recording_delay),
+            format!("me.name = {}", quote(&self.name)),
+            format!("updates.automatic = {}", self.update_by_itself),
+        ];
+        lines.extend(self.color.map(|color| format!("me.color = {color}")));
+        for (id, name) in &self.disabled_midi {
+            lines.push(format!("midi.disabled.{id} = {}", quote(name)));
+        }
+        lines.extend_from_slice(&self.unknown);
+        lines.join("\n") + "\n"
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut settings = Self::default();
+        let mut seen = std::collections::HashSet::new();
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            let (key, value) = line.split_once('=')?;
+            let (key, value) = (key.trim(), value.trim());
+            if key.is_empty() || !seen.insert(key) {
+                return None;
+            }
+            match key {
+                "audio.output" | "audio.input" => {
+                    let id = if value == "system" {
+                        None
+                    } else {
+                        Some(unquote(value)?)
+                    };
+                    if key == "audio.output" {
+                        settings.audio.output = id;
+                    } else {
+                        settings.audio.input = id;
+                    }
+                }
+                "audio.buffer_frames" => settings.audio.buffer_frames = value.parse().ok()?,
+                "audio.input_channel" => settings.audio.input_channel = value.parse().ok()?,
+                "audio.input_is_stereo" => settings.audio.input_is_stereo = value.parse().ok()?,
+                "recording.input_quantize" => {
+                    let grid = value.parse().ok()?;
+                    settings.input_quantize = (grid != 0).then_some(grid);
+                }
+                "recording.count_in_bars" => settings.count_in_bars = value.parse().ok()?,
+                "recording.metronome" => settings.metronome_while_recording = value.parse().ok()?,
+                "recording.delay" => settings.recording_delay = value.parse().ok()?,
+                "me.name" => settings.name = unquote(value)?,
+                "updates.automatic" => settings.update_by_itself = value.parse().ok()?,
+                "me.color" => settings.color = Some(value.parse().ok()?),
+                _ => {
+                    if let Some(id) = key.strip_prefix("midi.disabled.") {
+                        settings
+                            .disabled_midi
+                            .insert(id.parse().ok()?, unquote(value)?);
+                    } else {
+                        settings.unknown.push(line.to_owned());
+                    }
+                }
+            }
+        }
+        (!seen.is_empty() && settings.valid()).then_some(settings)
+    }
+}
+
+fn unique_suffix() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn quote(value: &str) -> String {
+    let value = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r");
+    format!("\"{value}\"")
+}
+
+fn unquote(value: &str) -> Option<String> {
+    let mut chars = value.strip_prefix('"')?.strip_suffix('"')?.chars();
+    let mut result = String::new();
+    while let Some(c) = chars.next() {
+        result.push(match c {
+            '"' => return None,
+            '\\' => match chars.next()? {
+                'n' => '\n',
+                'r' => '\r',
+                c @ ('"' | '\\') => c,
+                _ => return None,
+            },
+            c => c,
+        });
+    }
+    Some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_keeps_unknown_keys_and_device_names() {
+        let dir = std::env::temp_dir().join(format!("moss-settings-{}", unique_suffix()));
+        let (mut settings, warning) = Settings::load(&dir).unwrap();
+        assert_eq!(warning, None);
+        assert_eq!(settings.audio.buffer_frames, 128);
+        assert_eq!(settings.count_in_bars, 1);
+        assert!(settings.metronome_while_recording);
+        assert_eq!(settings.recording_delay, 0);
+        settings.audio.output = Some("system".into());
+        settings.audio.input = Some("in = 3".into());
+        settings.audio.buffer_frames = 32;
+        settings.count_in_bars = 0;
+        settings.metronome_while_recording = false;
+        settings.recording_delay = -5000;
+        settings.disabled_midi.insert(-31, "Keys = \"A\"".into());
+        settings.name = " 冬\\天\r\n ".into();
+        settings.color = Some(7);
+        settings.update_by_itself = false;
+        settings.save(&dir).unwrap();
+        let path = dir.join(FILE);
+        let future = "future =  some = value";
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(future.as_bytes())
+            .unwrap();
+        let (loaded, warning) = Settings::load(&dir).unwrap();
+        settings.unknown.push(future.into());
+        assert_eq!((loaded.clone(), warning), (settings, None));
+        loaded.save(&dir).unwrap();
+        assert!(fs::read_to_string(path).unwrap().contains(future));
+        let mut invalid = loaded.clone();
+        invalid.audio.buffer_frames = 48;
+        assert_eq!(
+            invalid.save(&dir).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(Settings::load(&dir).unwrap().0, loaded);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_file_is_preserved_and_replaced_once() {
+        let dir = std::env::temp_dir().join(format!("moss-settings-{}", unique_suffix()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(FILE), b"\xff\x00").unwrap();
+        let (settings, message) = Settings::load(&dir).unwrap();
+        assert_eq!(settings, Settings::default());
+        assert!(message.unwrap().contains(".damaged"));
+        let backup = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p != &dir.join(FILE))
+            .unwrap();
+        assert_eq!(fs::read(backup).unwrap(), b"\xff\x00");
+        assert_eq!(Settings::load(&dir).unwrap(), (settings, None));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_invalid_values() {
+        for line in [
+            "",
+            "broken",
+            "audio.buffer_frames = 65",
+            "recording.delay = -5001",
+            "recording.delay = 5001",
+            "recording.count_in_bars = 3",
+            "me.color = 8",
+            "me.name = \"oops",
+            "midi.disabled.x = \"A\"",
+            "me.color = 0\nme.color = 1",
+        ] {
+            assert!(Settings::parse(line).is_none(), "{line}");
+        }
+    }
+}

@@ -1,0 +1,335 @@
+//! Moss replaces itself with the newest release.
+//!
+//! It looks for one every hour, downloads it and checks it while one goes on
+//! working. The new version takes the place of the old one when Moss quits:
+//! plug-in processes are started from the same file, and must be of the same
+//! version as the Moss that talks to them.
+
+mod bundle;
+mod release;
+#[cfg(test)]
+pub mod tests;
+
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gpui::{App, AppContext, Global};
+
+use self::bundle::Bundle;
+use self::release::{Problem, Source, Staged};
+pub use self::release::{REPOSITORY, Version};
+use crate::program;
+
+/// Where the program is inside of Moss.app.
+const PROGRAM: &str = "Contents/MacOS/moss";
+/// The commit that a release was built from. Moss that somebody has built for
+/// themselves has none, and leaves it to them to build a newer one.
+pub const RELEASE: Option<&str> = option_env!("MOSS_RELEASE");
+
+/// Opening the project comes first.
+const FIRST_LOOK: Duration = Duration::from_secs(5);
+const INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// More than that is better read on GitHub.
+const NOTES_SHOWN: usize = 600;
+
+struct Updates {
+    source: Source,
+    bundle: Bundle,
+    is_busy: bool,
+    /// Moss > Check for Updates was chosen, and the answer is not there yet.
+    is_awaited: bool,
+    ready: Option<Staged>,
+    /// The user has said yes, whatever the settings are.
+    is_wanted: bool,
+    /// The options for the new version, if it is to be opened at once.
+    restart: Option<Vec<OsString>>,
+    /// What went wrong the last time. It is said only once.
+    problem: Option<String>,
+    /// For the next project that is opened.
+    news: Vec<String>,
+}
+
+impl Global for Updates {}
+
+impl Updates {
+    fn new(source: Source, bundle: Bundle) -> Self {
+        let mut updates = Self {
+            source,
+            bundle,
+            is_busy: false,
+            is_awaited: false,
+            ready: None,
+            is_wanted: false,
+            restart: None,
+            problem: None,
+            news: Vec::new(),
+        };
+        updates.look_back();
+        updates
+    }
+
+    /// What has become of the version that the last Moss has downloaded.
+    fn look_back(&mut self) {
+        let report = self.report();
+        if let Ok(problem) = fs::read_to_string(&report) {
+            self.news.push(problem);
+            let _ = fs::remove_file(report);
+        }
+        if let Some(installed) = self.source.installed()
+            && installed.version == Version::current()
+        {
+            let notes = shorten(&installed.notes);
+            let news = format!(
+                "Moss was updated to version {}.\n{notes}",
+                installed.version
+            );
+            self.news.push(news.trim().to_owned());
+        }
+        self.ready = (self.source.staged()).filter(|staged| staged.version > Version::current());
+        // The old version may be there. The new one works, or nobody would be here.
+        if self.ready.is_none()
+            && let Err(error) = self.source.clear()
+        {
+            eprintln!("The old version could not be deleted. {error}");
+        }
+    }
+
+    /// Why the new version could not be installed, for the next start.
+    fn report(&self) -> PathBuf {
+        self.source.folder.join("problem.txt")
+    }
+
+    /// The last thing that this Moss does: the next one is the new version.
+    fn change_places(&self, staged: &Staged) -> Result<(), String> {
+        // Another Moss, with another profile, may have installed one already.
+        let installed = self.source.version_of(&self.bundle.0);
+        if installed.is_some_and(|version| version >= staged.version) {
+            return Ok(());
+        }
+        // It may have been here for days.
+        self.source.check_again(staged).map_err(|problem| {
+            // It is downloaded again then.
+            let _ = self.source.clear();
+            problem.text().to_owned()
+        })?;
+        (self.bundle.swap_with(&staged.app))
+            .and_then(|()| self.source.mark_installed())
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// Only for a release that was started from its app.
+pub fn install(profile: &Path, cx: &mut App) {
+    if RELEASE.is_none() {
+        return;
+    }
+    let Some(bundle) = Bundle::current() else {
+        return;
+    };
+    let source = Source {
+        folder: profile.join("Updates"),
+        gh: None,
+    };
+    cx.set_global(Updates::new(source, bundle));
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(FIRST_LOOK).await;
+        loop {
+            cx.update(|cx| {
+                if program::updates_by_itself(cx) {
+                    look(cx);
+                }
+            });
+            cx.background_executor().timer(INTERVAL).await;
+        }
+    })
+    .detach();
+}
+
+/// The version that Moss changes to when it quits.
+pub fn ready(cx: &App) -> Option<Version> {
+    Some(cx.try_global::<Updates>()?.ready.as_ref()?.version)
+}
+
+/// What happened while no project was open to say it in.
+pub fn take_news(cx: &mut App) -> Vec<String> {
+    match cx.has_global::<Updates>() {
+        true => std::mem::take(&mut cx.global_mut::<Updates>().news),
+        false => Vec::new(),
+    }
+}
+
+/// Moss > Check for Updates.
+pub fn check(cx: &mut App) {
+    if !cx.has_global::<Updates>() {
+        let detail = format!(
+            "It was built from source and does not update itself. The releases are on \
+             github.com/{REPOSITORY}/releases."
+        );
+        let message = format!("This is Moss {}.", Version::current());
+        return program::tell_in_dialog(&message, &detail, cx);
+    }
+    if ready(cx).is_some() {
+        return offer(cx);
+    }
+    cx.global_mut::<Updates>().is_awaited = true;
+    look(cx);
+}
+
+/// Looks for a new version without saying anything if there is none.
+pub fn look(cx: &mut App) {
+    let updates = cx.global_mut::<Updates>();
+    if std::mem::replace(&mut updates.is_busy, true) {
+        return;
+    }
+    let (source, bundle) = (updates.source.clone(), updates.bundle.clone());
+    let ready = updates.ready.clone();
+    cx.spawn(async move |cx| {
+        let newest = cx.background_spawn({
+            let source = source.clone();
+            async move { source.newest() }
+        });
+        let release = match newest.await {
+            Ok(release) if release.version > Version::current() => release,
+            Ok(_) => return cx.update(|cx| finish(Ok(None), cx)),
+            Err(problem) => return cx.update(|cx| finish(Err(problem), cx)),
+        };
+        // Otherwise it is even newer, or was replaced because something was wrong.
+        if ready.as_ref().is_some_and(|ready| ready.is(&release)) {
+            return cx.update(|cx| finish(Ok(ready), cx));
+        }
+        if let Some(obstacle) = bundle.obstacle() {
+            let text = format!("Moss {} is out. {obstacle}", release.version);
+            return cx.update(|cx| finish(Err(Problem::Lasting(text)), cx));
+        }
+        cx.update(|cx| {
+            if cx.global::<Updates>().is_awaited {
+                say(format!("Moss downloads version {}.", release.version), cx);
+            }
+        });
+        let staged = cx.background_spawn(async move { source.fetch(&release) });
+        let staged = staged.await;
+        cx.update(|cx| finish(staged.map(Some), cx));
+    })
+    .detach();
+}
+
+/// The result is the version that can be installed, if there is a newer one.
+fn finish(result: Result<Option<Staged>, Problem>, cx: &mut App) {
+    let updates = cx.global_mut::<Updates>();
+    updates.is_busy = false;
+    let is_awaited = std::mem::take(&mut updates.is_awaited);
+    match result {
+        Ok(Some(staged)) => {
+            let version = staged.version;
+            let is_new = updates.ready.as_ref() != Some(&staged);
+            updates.ready = Some(staged);
+            updates.problem = None;
+            show_what_is_ready(cx);
+            if is_awaited {
+                offer(cx);
+            } else if is_new && program::updates_by_itself(cx) {
+                let text = format!(
+                    "Moss {version} is ready. You get it when you quit, or at once with \
+                     Moss > Update to Moss {version}."
+                );
+                say(text, cx);
+            }
+        }
+        Ok(None) => {
+            updates.problem = None;
+            // Somebody has taken it back.
+            if updates.ready.take().is_some() {
+                let _ = updates.source.clear();
+                show_what_is_ready(cx);
+            }
+            if is_awaited {
+                let message = format!("Moss {} is the newest version.", Version::current());
+                program::tell_in_dialog(&message, "", cx);
+            }
+        }
+        Err(problem) => {
+            let text = problem.text().to_owned();
+            let is_new = updates.problem.as_ref() != Some(&text);
+            if is_awaited {
+                updates.problem = Some(text.clone());
+                program::tell_in_dialog("Moss could not be updated.", &text, cx);
+            } else if is_new && matches!(problem, Problem::Lasting(_)) {
+                updates.problem = Some(text.clone());
+                say(text, cx);
+            }
+        }
+    }
+}
+
+/// In the menu and in the start window.
+fn show_what_is_ready(cx: &mut App) {
+    program::refresh_recent(cx);
+    cx.refresh_windows();
+}
+
+/// In the project, or in the next one that is opened.
+fn say(text: String, cx: &mut App) {
+    match program::project(cx).cloned() {
+        Some(workspace) => workspace.update(cx, |workspace, cx| {
+            workspace.notices.tell(text);
+            cx.notify();
+        }),
+        None => cx.global_mut::<Updates>().news.push(text),
+    }
+}
+
+fn offer(cx: &mut App) {
+    let Some(staged) = cx.global::<Updates>().ready.clone() else {
+        return;
+    };
+    let message = format!("Moss {} is ready.", staged.version);
+    let notes = shorten(&staged.notes);
+    let answer = program::ask(&message, &notes, &["Restart Now", "When I Quit"], cx);
+    cx.spawn(async move |cx| {
+        let answer = answer.await;
+        cx.update(|cx| match answer {
+            Some(0) => program::restart(cx),
+            Some(_) => cx.global_mut::<Updates>().is_wanted = true,
+            None => {}
+        });
+    })
+    .detach();
+}
+
+/// Opens Moss again with these options after it has quit.
+pub fn restart_with(options: Vec<OsString>, cx: &mut App) {
+    let updates = cx.global_mut::<Updates>();
+    updates.is_wanted = true;
+    updates.restart = Some(options);
+}
+
+/// The last thing that Moss does, when no plug-in runs any more.
+pub fn at_quit(cx: &App) {
+    let Some(updates) = cx.try_global::<Updates>() else {
+        return;
+    };
+    if let Some(staged) = &updates.ready
+        && (updates.is_wanted || program::updates_by_itself(cx))
+        && let Err(problem) = updates.change_places(staged)
+    {
+        let problem = format!("Moss {} could not be installed. {problem}", staged.version);
+        eprintln!("{problem}");
+        let _ = fs::create_dir_all(&updates.source.folder);
+        let _ = fs::write(updates.report(), problem);
+    }
+    if let Some(options) = &updates.restart
+        && let Err(error) = updates.bundle.open_after_exit(options)
+    {
+        eprintln!("Moss could not open itself again. {error}");
+    }
+}
+
+fn shorten(notes: &str) -> String {
+    let mut short: String = notes.chars().take(NOTES_SHOWN).collect();
+    if short.len() < notes.len() {
+        short.push('…');
+    }
+    short
+}

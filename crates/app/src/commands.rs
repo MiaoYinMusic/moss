@@ -1,0 +1,639 @@
+//! Every command that has a key, and where it is found in the menus.
+//!
+//! The keys are the default key commands of Logic Pro, see LOGIC.md. A key that
+//! means something there must not do anything else here.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui::{
+    Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, Menu, MenuItem, Modifiers,
+    actions,
+};
+use moss_session::KeyPress;
+
+use crate::start_window::StartEvent;
+use crate::updates::{self, Version};
+use crate::{program, report};
+
+actions!(
+    daw,
+    [
+        PlayOrStop,
+        PlayFromSelection,
+        GoToBeginning,
+        GoToEndOfLastRegion,
+        GoToPosition,
+        Rewind,
+        Forward,
+        ToggleCycle,
+        SetRoundedLocators,
+        SetLocators,
+        ToggleMetronome,
+        ToggleCountIn,
+        Record,
+        DiscardRecording,
+        New,
+        Open,
+        CloseProject,
+        Save,
+        SaveAs,
+        Share,
+        ImportAudio,
+        Bounce,
+        Minimize,
+        ToggleSnap,
+        ToggleCatch,
+        ZoomToFit,
+        ZoomIn,
+        ZoomOut,
+        ZoomVerticalIn,
+        ZoomVerticalOut,
+        ToggleGlobalTracks,
+        ToggleInspector,
+        ToggleMixer,
+        TogglePeople,
+        ToggleMessages,
+        TogglePluginWindows,
+        TogglePianoRoll,
+        ToggleEditor,
+        ToggleUndoHistory,
+        ToggleMusicalTyping,
+        Cut,
+        Copy,
+        Paste,
+        SelectAll,
+        Split,
+        Join,
+        Repeat,
+        MuteRegions,
+        LoopRegions,
+        Independent,
+        MoveToPlayhead,
+        Quantize,
+        TransposeUp,
+        TransposeDown,
+        NudgeLeft,
+        NudgeRight,
+        PreviousRegion,
+        NextRegion,
+        RenameRegions,
+        NewTracks,
+        NewInstrument,
+        NewAudio,
+        DuplicateTrack,
+        DeleteTrack,
+        RenameTrack,
+        RenderTrack,
+        TakeOver,
+        PreviousTrack,
+        NextTrack,
+        MuteTrack,
+        SoloTrack,
+        ArmTrack,
+        DeleteSelection,
+        Undo,
+        Redo,
+        Settings,
+        CheckForUpdates,
+        ReportProblem,
+        Quit
+    ]
+);
+
+/// File > Open Recent.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = daw, no_json)]
+pub struct OpenRecent {
+    pub path: PathBuf,
+}
+
+pub struct Command {
+    /// Apple's name for it, so that it is found where a Logic user looks.
+    pub label: &'static str,
+    /// As GPUI writes it. Empty if Logic has no such command.
+    key: &'static str,
+    pub action: fn() -> Box<dyn Action>,
+}
+
+const fn command<A: Action + Default>(label: &'static str, key: &'static str) -> Command {
+    Command {
+        label,
+        key,
+        action: || Box::new(A::default()),
+    }
+}
+
+pub const COMMANDS: &[Command] = &[
+    command::<PlayOrStop>("Play or Stop", "space"),
+    command::<PlayFromSelection>("Play from Selection", "shift-space"),
+    command::<GoToBeginning>("Go to Beginning", "enter"),
+    command::<GoToEndOfLastRegion>("Go to End of Last Region", "alt-enter"),
+    command::<GoToPosition>("Go to Position…", "/"),
+    command::<Rewind>("Rewind", ","),
+    command::<Forward>("Forward", "."),
+    command::<ToggleCycle>("Cycle Mode", "c"),
+    command::<SetRoundedLocators>("Set Rounded Locators by Selection and Enable Cycle", "u"),
+    command::<SetLocators>("Set Locators by Selection and Enable Cycle", "cmd-u"),
+    command::<ToggleMetronome>("Metronome Click", "k"),
+    command::<ToggleCountIn>("Count-in", "shift-k"),
+    command::<Record>("Record", "r"),
+    command::<DiscardRecording>("Discard Recording", "cmd-."),
+    command::<New>("New…", "cmd-n"),
+    command::<Open>("Open…", "cmd-o"),
+    command::<CloseProject>("Close Project", "cmd-w"),
+    command::<Save>("Save", "cmd-s"),
+    command::<SaveAs>("Save As…", "cmd-shift-s"),
+    command::<Share>("Share…", ""),
+    command::<ImportAudio>("Import Audio File…", "cmd-shift-i"),
+    command::<Bounce>("Bounce…", "cmd-b"),
+    command::<Minimize>("Minimize", "cmd-m"),
+    command::<ToggleSnap>("Snap to Grid", "cmd-g"),
+    command::<ToggleCatch>("Catch Playhead Position", "`"),
+    command::<ZoomToFit>("Zoom to Fit Selection or All Contents", "z"),
+    command::<ZoomIn>("Zoom Horizontal In", "cmd-right"),
+    command::<ZoomOut>("Zoom Horizontal Out", "cmd-left"),
+    command::<ZoomVerticalIn>("Zoom Vertical In", "cmd-down"),
+    command::<ZoomVerticalOut>("Zoom Vertical Out", "cmd-up"),
+    command::<ToggleGlobalTracks>("Global Tracks", "g"),
+    command::<TogglePianoRoll>("Show/Hide Piano Roll", "p"),
+    command::<ToggleEditor>("Show/Hide Editor", "e"),
+    command::<ToggleInspector>("Show/Hide Inspector", "i"),
+    command::<ToggleMixer>("Show/Hide Mixer", "x"),
+    command::<TogglePeople>("People", ""),
+    command::<ToggleMessages>("Messages", ""),
+    command::<TogglePluginWindows>("Show/Hide All Plug-in Windows", "v"),
+    command::<ToggleUndoHistory>("Undo History", "ctrl-alt-cmd-z"),
+    command::<ToggleMusicalTyping>("Show/Hide Play Surface", "cmd-k"),
+    command::<Cut>("Cut", "cmd-x"),
+    command::<Copy>("Copy", "cmd-c"),
+    command::<Paste>("Paste", "cmd-v"),
+    command::<SelectAll>("Select All", "cmd-a"),
+    command::<Split>("Split Regions at Playhead Position", "cmd-t"),
+    command::<Join>("Join Regions", "cmd-j"),
+    command::<Repeat>("Repeat Regions", "cmd-r"),
+    command::<MuteRegions>("Mute Regions", "ctrl-m"),
+    command::<LoopRegions>("Loop Regions", "ctrl-l"),
+    command::<Independent>("Convert Alias to a Region Copy", "ctrl-a"),
+    command::<MoveToPlayhead>("Move Region to Playhead Position", ";"),
+    command::<Quantize>("Quantize Selected Regions", "q"),
+    command::<TransposeUp>("Transpose +1 Semitone", "alt-up"),
+    command::<TransposeDown>("Transpose −1 Semitone", "alt-down"),
+    command::<NudgeLeft>("Nudge Region Position Left", "alt-left"),
+    command::<NudgeRight>("Nudge Region Position Right", "alt-right"),
+    command::<PreviousRegion>("Select Previous Region", "left"),
+    command::<NextRegion>("Select Next Region", "right"),
+    command::<RenameRegions>("Rename Regions…", "alt-shift-r"),
+    command::<NewTracks>("New Tracks…", "alt-cmd-n"),
+    command::<NewInstrument>("New Software Instrument Track", "alt-cmd-s"),
+    command::<NewAudio>("New Audio Track", "alt-cmd-a"),
+    command::<DuplicateTrack>("New Track with Duplicate Settings", "cmd-d"),
+    command::<DeleteTrack>("Delete Track", "cmd-backspace"),
+    command::<RenameTrack>("Rename Track…", "shift-enter"),
+    command::<RenderTrack>("Render Track for Others", ""),
+    command::<TakeOver>("Take Over Instrument", ""),
+    command::<PreviousTrack>("Select Previous Track", "up"),
+    command::<NextTrack>("Select Next Track", "down"),
+    command::<MuteTrack>("Toggle Channel Strip Mute", "m"),
+    command::<SoloTrack>("Toggle Channel Strip Solo", "s"),
+    command::<ArmTrack>("Toggle Track Record Enable", "ctrl-r"),
+    command::<DeleteSelection>("Delete", "backspace"),
+    command::<Undo>("Undo", "cmd-z"),
+    command::<Redo>("Redo", "cmd-shift-z"),
+    command::<Settings>("Settings…", "cmd-,"),
+    command::<CheckForUpdates>("Check for Updates…", ""),
+    command::<ReportProblem>("Report a Problem…", ""),
+    command::<Quit>("Quit Moss", "cmd-q"),
+];
+
+/// What a command is called, and its key.
+pub fn hint<A: Action + Default>() -> String {
+    let command = Command::of::<A>();
+    format!("{}   {}", command.label, command.key_hint())
+        .trim_end()
+        .to_owned()
+}
+
+impl Command {
+    /// The command that `A` carries out. Panics if it is not in [`COMMANDS`].
+    pub fn of<A: Action + Default>() -> &'static Self {
+        let action = A::default();
+        COMMANDS
+            .iter()
+            .find(|command| (command.action)().partial_eq(&action))
+            .expect("every action is in the list")
+    }
+
+    pub fn regions_only(&self) -> bool {
+        matches!(
+            self.key,
+            ";" | "backspace"
+                | "cmd-x"
+                | "cmd-c"
+                | "cmd-v"
+                | "cmd-a"
+                | "cmd-j"
+                | "cmd-t"
+                | "cmd-r"
+                | "ctrl-m"
+                | "ctrl-l"
+                | "ctrl-a"
+                | "alt-shift-r"
+                | "left"
+                | "right"
+                | "up"
+                | "down"
+                | "q"
+                | "alt-up"
+                | "alt-down"
+                | "alt-left"
+                | "alt-right"
+        )
+    }
+
+    pub(crate) fn keystroke(&self) -> Option<Keystroke> {
+        (!self.key.is_empty())
+            .then(|| Keystroke::parse(self.key).expect("the keys in the list are valid"))
+    }
+
+    /// Whether the key types a character, so that it must not be a key binding.
+    /// Those also fire when a held key repeats.
+    fn is_plain(&self) -> bool {
+        let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
+            return false;
+        };
+        !(modifiers.platform || modifiers.control || modifiers.alt)
+            && (key == "space" || key.chars().count() == 1)
+    }
+
+    /// The key as menus write it, such as ⇧⌘Z.
+    pub fn key_hint(&self) -> String {
+        let mut hint = String::new();
+        let Some(Keystroke { modifiers, key, .. }) = self.keystroke() else {
+            return hint;
+        };
+        for (is_down, symbol) in [
+            (modifiers.control, '⌃'),
+            (modifiers.alt, '⌥'),
+            (modifiers.shift, '⇧'),
+            (modifiers.platform, '⌘'),
+        ] {
+            if is_down {
+                hint.push(symbol);
+            }
+        }
+        match key.as_str() {
+            "space" => hint.push_str("Space"),
+            "enter" => hint.push('↩'),
+            "backspace" => hint.push('⌫'),
+            "left" => hint.push('←'),
+            "right" => hint.push('→'),
+            "up" => hint.push('↑'),
+            "down" => hint.push('↓'),
+            other => hint.push_str(&other.to_uppercase()),
+        }
+        hint
+    }
+}
+
+/// The command of a key that types a character.
+pub fn plain_command(keystroke: &Keystroke) -> Option<&'static Command> {
+    // What Chinese keyboards type instead.
+    let key = match keystroke.key.as_str() {
+        "；" => ";",
+        "，" => ",",
+        "。" => ".",
+        "·" => "`",
+        "／" => "/",
+        key => key,
+    };
+    COMMANDS.iter().find(|command| {
+        command.is_plain()
+            && (command.keystroke())
+                .is_some_and(|wanted| wanted.key == key && wanted.modifiers == keystroke.modifiers)
+    })
+}
+
+/// The command of a key that a plugin did not want. Only those that one needs
+/// while turning knobs: a plugin may well pass on keys that it has used.
+pub fn from_plugin_window(press: &KeyPress) -> Option<&'static Command> {
+    const ALLOWED: [&str; 11] = [
+        "space",
+        "shift-space",
+        "enter",
+        ",",
+        ".",
+        "c",
+        "k",
+        "r",
+        "v",
+        "cmd-s",
+        "cmd-.",
+    ];
+    // The bits of NSEvent.modifierFlags.
+    let is_down = |bit: u32| press.modifiers & (1 << bit) != 0;
+    let modifiers = Modifiers {
+        shift: is_down(17),
+        control: is_down(18),
+        alt: is_down(19),
+        platform: is_down(20),
+        function: false,
+    };
+    let key = match press.characters.as_str() {
+        " " => "space".to_owned(),
+        "\r" | "\u{3}" => "enter".to_owned(),
+        "，" => ",".to_owned(),
+        "。" => ".".to_owned(),
+        other => other.to_lowercase(),
+    };
+    COMMANDS.iter().find(|command| {
+        ALLOWED.contains(&command.key)
+            && (command.keystroke())
+                .is_some_and(|wanted| wanted.key == key && wanted.modifiers == modifiers)
+    })
+}
+
+/// The commands that also work without an open project.
+pub fn listen(cx: &mut App) {
+    cx.on_action(|_: &Settings, cx| crate::settings_window::open(cx));
+    cx.on_action(|_: &Minimize, cx| {
+        // GPUI's headless windows have no minimize operation.
+        #[cfg(feature = "drive")]
+        if cx.has_global::<crate::drive::Hidden>() {
+            return;
+        }
+        if let Some(window) = cx.active_window() {
+            cx.defer(move |cx| {
+                // It may have been closed in this moment.
+                let _ = window.update(cx, |_, window, _| window.minimize_window());
+            });
+        }
+    });
+    // A key comes through its window, which cannot be closed before it is done.
+    cx.on_action(|_: &New, cx| cx.defer(|cx| program::show_start(None, cx)));
+    cx.on_action(|_: &Open, cx| cx.defer(|cx| program::perform(StartEvent::OpenPanel, cx)));
+    cx.on_action(|action: &OpenRecent, cx| {
+        let path = action.path.clone();
+        cx.defer(|cx| program::perform(StartEvent::Open { path }, cx));
+    });
+    cx.on_action(|_: &CheckForUpdates, cx| cx.defer(updates::check));
+    cx.on_action(|_: &ReportProblem, cx| report::open(cx));
+    cx.on_action(|_: &Quit, cx| cx.defer(program::quit));
+}
+
+pub fn bind_keys(cx: &mut App) {
+    let predicate = |text| Rc::new(KeyBindingContextPredicate::parse(text).expect("valid"));
+    let in_window = predicate("Daw && !TextField");
+    let tracks = predicate("Daw && !TextField && !PianoRoll");
+    // Only tells the menus which key to show: nothing has this context.
+    let in_menus = predicate("MenuHint");
+    let bindings: Vec<_> = COMMANDS
+        .iter()
+        .filter(|command| !command.key.is_empty())
+        .map(|command| {
+            let context = match command.key {
+                "cmd-q" | "cmd-," | "cmd-n" | "cmd-o" | "cmd-m" => None,
+                _ if command.is_plain() => Some(in_menus.clone()),
+                _ if command.regions_only() => Some(tracks.clone()),
+                _ => Some(in_window.clone()),
+            };
+            KeyBinding::load(command.key, (command.action)(), context, false, None, cx)
+                .expect("the keys in the list are valid")
+        })
+        .collect();
+    cx.bind_keys(bindings);
+    cx.bind_keys([
+        KeyBinding::new("cmd-。", DiscardRecording, Some("Daw && !TextField")),
+        KeyBinding::new("cmd-，", Settings, Some("!TextField")),
+        KeyBinding::new(
+            "delete",
+            DeleteSelection,
+            Some("Daw && !TextField && !PianoRoll"),
+        ),
+        KeyBinding::new("cmd-delete", DeleteTrack, Some("Daw && !TextField")),
+    ]);
+}
+
+fn item<A: Action + Default>() -> MenuItem {
+    MenuItem::action(Command::of::<A>().label, A::default())
+}
+
+/// The menu bar at the top of the screen, with the same menus as in Logic Pro.
+/// `recent` are the projects of File > Open Recent.
+/// `update` is the version that is ready to be installed.
+pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
+    let line = MenuItem::separator;
+    let name = |path: &Path| {
+        let name = path.file_stem().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    };
+    let recent = recent.iter().map(|path| {
+        let path = path.clone();
+        MenuItem::action(name(&path), OpenRecent { path })
+    });
+    let update = match update {
+        Some(version) => MenuItem::action(format!("Update to Moss {version}…"), CheckForUpdates),
+        None => item::<CheckForUpdates>(),
+    };
+    vec![
+        Menu::new("Moss").items([
+            update,
+            item::<ReportProblem>(),
+            line(),
+            item::<Settings>(),
+            line(),
+            item::<Quit>(),
+        ]),
+        Menu::new("File").items([
+            item::<New>(),
+            item::<Open>(),
+            MenuItem::submenu(Menu::new("Open Recent").items(recent)),
+            item::<CloseProject>(),
+            line(),
+            item::<Save>(),
+            item::<SaveAs>(),
+            line(),
+            item::<Share>(),
+            line(),
+            item::<ImportAudio>(),
+            item::<Bounce>(),
+        ]),
+        Menu::new("Edit").items([
+            item::<Undo>(),
+            item::<Redo>(),
+            item::<ToggleUndoHistory>(),
+            line(),
+            item::<Cut>(),
+            item::<Copy>(),
+            item::<Paste>(),
+            item::<DeleteSelection>(),
+            item::<SelectAll>(),
+            line(),
+            item::<Split>(),
+            item::<Join>(),
+            item::<Repeat>(),
+            item::<Independent>(),
+            item::<RenameRegions>(),
+            line(),
+            item::<MoveToPlayhead>(),
+            item::<NudgeLeft>(),
+            item::<NudgeRight>(),
+            item::<PreviousRegion>(),
+            item::<NextRegion>(),
+        ]),
+        Menu::new("Track").items([
+            item::<NewTracks>(),
+            item::<NewInstrument>(),
+            item::<NewAudio>(),
+            item::<DuplicateTrack>(),
+            line(),
+            item::<RenameTrack>(),
+            item::<DeleteTrack>(),
+            line(),
+            item::<RenderTrack>(),
+            item::<TakeOver>(),
+            line(),
+            item::<PreviousTrack>(),
+            item::<NextTrack>(),
+        ]),
+        Menu::new("Navigate").items([
+            item::<PlayOrStop>(),
+            item::<PlayFromSelection>(),
+            line(),
+            item::<GoToBeginning>(),
+            item::<GoToEndOfLastRegion>(),
+            item::<GoToPosition>(),
+            item::<Rewind>(),
+            item::<Forward>(),
+            line(),
+            item::<ToggleCycle>(),
+            item::<SetRoundedLocators>(),
+            item::<SetLocators>(),
+        ]),
+        Menu::new("Record").items([
+            item::<Record>(),
+            item::<DiscardRecording>(),
+            line(),
+            item::<ArmTrack>(),
+            line(),
+            item::<ToggleMetronome>(),
+            item::<ToggleCountIn>(),
+        ]),
+        Menu::new("Mix").items([
+            item::<MuteTrack>(),
+            item::<SoloTrack>(),
+            line(),
+            item::<ToggleMixer>(),
+        ]),
+        Menu::new("Functions").items([
+            item::<Quantize>(),
+            item::<TransposeUp>(),
+            item::<TransposeDown>(),
+            line(),
+            item::<MuteRegions>(),
+            item::<LoopRegions>(),
+        ]),
+        Menu::new("View").items([
+            item::<ToggleInspector>(),
+            item::<TogglePianoRoll>(),
+            item::<ToggleEditor>(),
+            item::<TogglePeople>(),
+            item::<ToggleMessages>(),
+            line(),
+            item::<ToggleGlobalTracks>(),
+            item::<ToggleCatch>(),
+            item::<ToggleSnap>(),
+            line(),
+            item::<ZoomToFit>(),
+            item::<ZoomIn>(),
+            item::<ZoomOut>(),
+            item::<ZoomVerticalIn>(),
+            item::<ZoomVerticalOut>(),
+        ]),
+        Menu::new("Window").items([
+            item::<ToggleMusicalTyping>(),
+            item::<TogglePluginWindows>(),
+            line(),
+            item::<Minimize>(),
+        ]),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn no_key_has_two_meanings() {
+        let mut keys = HashSet::new();
+        for command in COMMANDS {
+            if let Some(keystroke) = command.keystroke() {
+                assert!(keys.insert(keystroke), "{}", command.key);
+            }
+        }
+    }
+
+    #[test]
+    fn a_plugin_window_reaches_the_transport_but_not_the_tracks() {
+        let label = |characters: &str, modifiers: u32| {
+            let press = KeyPress {
+                key_code: 0,
+                characters: characters.into(),
+                modifiers,
+            };
+            from_plugin_window(&press).map(|command| command.label)
+        };
+        let command = 1 << 20;
+        assert_eq!(label(" ", 0), Some("Play or Stop"));
+        assert_eq!(label(" ", 1 << 17), Some("Play from Selection"));
+        assert_eq!(label("\r", 0), Some("Go to Beginning"));
+        assert_eq!(label("V", 0), Some("Show/Hide All Plug-in Windows"));
+        assert_eq!(label("s", command), Some("Save"));
+        // These would change the project behind the back of the user.
+        assert_eq!(label("s", 0), None);
+        assert_eq!(label("z", command), None);
+        assert_eq!(label("\u{7f}", 0), None);
+    }
+
+    #[test]
+    fn plain_keys_have_chinese_spellings_and_heed_modifiers() {
+        let label = |key: &str| {
+            let keystroke = Keystroke {
+                key: key.trim_start_matches("shift-").to_owned(),
+                ..Keystroke::parse(if key.starts_with("shift-") {
+                    "shift-a"
+                } else {
+                    "a"
+                })
+                .unwrap()
+            };
+            plain_command(&keystroke).map(|command| command.label)
+        };
+        for (chinese, latin) in [
+            ("；", ";"),
+            ("，", ","),
+            ("。", "."),
+            ("·", "`"),
+            ("／", "/"),
+        ] {
+            assert!(label(latin).is_some());
+            assert_eq!(label(chinese), label(latin));
+        }
+        assert_eq!(label("space"), Some("Play or Stop"));
+        assert_eq!(label("shift-space"), Some("Play from Selection"));
+        assert_eq!(label("shift-c"), None);
+        // These are key bindings.
+        assert_eq!(label("enter"), None);
+        assert_eq!(label("backspace"), None);
+    }
+
+    #[test]
+    fn hints_look_like_those_in_menus() {
+        assert_eq!(Command::of::<Redo>().key_hint(), "⇧⌘Z");
+        assert_eq!(Command::of::<GoToEndOfLastRegion>().key_hint(), "⌥↩");
+        assert_eq!(Command::of::<ZoomVerticalIn>().key_hint(), "⌘↓");
+        assert_eq!(Command::of::<PlayFromSelection>().key_hint(), "⇧Space");
+    }
+}

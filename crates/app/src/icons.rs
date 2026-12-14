@@ -1,0 +1,98 @@
+//! The icons of Moss, drawn for it on a grid of 24 by 24. They have one colour,
+//! which whoever shows them gives.
+
+use gpui::{Hsla, Svg, prelude::*, px, svg};
+
+macro_rules! icons {
+    ($($name:ident = $body:literal;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Icon { $($name),* }
+
+        impl Icon {
+            #[cfg(test)]
+            pub const ALL: &[Self] = &[$(Self::$name),*];
+
+            pub fn path(self) -> &'static str {
+                match self { $(Self::$name => stringify!($name)),* }
+            }
+
+            pub fn svg(self) -> &'static str {
+                match self {
+                    $(Self::$name => concat!(
+                        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" "##,
+                        r##"fill="none" stroke="#000" stroke-width="1.8" "##,
+                        r##"stroke-linecap="round" stroke-linejoin="round">"##,
+                        $body,
+                        "</svg>"
+                    )),*
+                }
+            }
+        }
+    };
+}
+
+icons! {
+    // Parts of the window.
+    Inspector = r##"<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M10 4.5v15M5.8 8.5h1.6M5.8 12h1.6"/>"##;
+    Mixer = r##"<path d="M6 4v3.5M6 13.5V20M12 4v7.5M12 17.5V20M18 4v2M18 12v8"/><rect x="3.6" y="7.5" width="4.8" height="6" rx="1.6"/><rect x="9.6" y="11.5" width="4.8" height="6" rx="1.6"/><rect x="15.6" y="6" width="4.8" height="6" rx="1.6"/>"##;
+    PianoRoll = r##"<path stroke-width="3.2" d="M4.5 6.5h6M10.5 12h4M13.5 17.5h6"/>"##;
+    People = r##"<circle cx="9" cy="8.2" r="3.3"/><path d="M3 19c.3-3.3 2.8-5.2 6-5.2s5.7 1.9 6 5.2M15.8 5.2a3.2 3.2 0 0 1 0 6M17.6 14.2c2 .7 3.2 2.3 3.4 4.8"/>"##;
+    History = r##"<path d="M4.6 8.2A8 8 0 1 1 4 12M4.3 4.2v4.2h4.2M12 7.8v4.6l3.1 1.9"/>"##;
+    Messages = r##"<path d="M6 5h12a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-5.5L8 20.5V17H6a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3z"/>"##;
+    // Transport.
+    Rewind = r##"<path fill="#000" stroke-width="1.4" d="M11.3 6.5v11L3.5 12zM20 6.5v11L12.2 12z"/>"##;
+    Forward = r##"<path fill="#000" stroke-width="1.4" d="M12.7 6.5v11l7.8-5.5zM4 6.5v11l7.8-5.5z"/>"##;
+    Stop = r##"<rect fill="#000" stroke="none" x="6" y="6" width="12" height="12" rx="2.2"/>"##;
+    Play = r##"<path fill="#000" stroke-width="1.6" d="M7.8 5.6v12.8L18.6 12z"/>"##;
+    Record = r##"<circle fill="#000" stroke="none" cx="12" cy="12" r="6.6"/>"##;
+    Cycle = r##"<path d="M4 12v-.5a4 4 0 0 1 4-4h11M15.8 4.2l3.3 3.3-3.3 3.3M20 12v.5a4 4 0 0 1-4 4H5M8.2 13.2l-3.3 3.3 3.3 3.3"/>"##;
+    Metronome = r##"<path d="M9.6 4h4.8l3.3 16H6.3zM7.4 15.2h9.2M12 15.2l6.5-8.7"/>"##;
+    // Tools and tracks.
+    Pointer = r##"<path fill="#000" stroke-width="1.4" d="M6.5 4v14.2l3.7-3.3 2.5 5.4 2.5-1.1-2.5-5.3h5z"/>"##;
+    Scissors = r##"<circle cx="6.8" cy="7" r="2.7"/><circle cx="6.8" cy="17" r="2.7"/><path d="M9.1 8.5L20 17.2M9.1 15.5L20 6.8"/>"##;
+    Plus = r##"<path d="M12 5.5v13M5.5 12h13"/>"##;
+    Duplicate = r##"<rect x="8.5" y="8.5" width="12" height="12" rx="3"/><path d="M15.5 5.5a2 2 0 0 0-2-2H6.5a3 3 0 0 0-3 3v7a2 2 0 0 0 2 2M14.5 11.8v5.4M11.8 14.5h5.4"/>"##;
+    Catch = r##"<path d="M7 7.5V20M11.5 13.5h8.5M16.7 10.2l3.3 3.3-3.3 3.3"/><path fill="#000" stroke-width="1.4" d="M4 4h6v2.2L7 9 4 6.2z"/>"##;
+    Snap = r##"<path d="M5 4.5h4.2v7.3a2.8 2.8 0 0 0 5.6 0V4.5H19v7.3a7 7 0 0 1-14 0zM5 8.3h4.2M14.8 8.3H19"/>"##;
+    Keys = r##"<rect x="3.5" y="5" width="17" height="14" rx="2.6"/><path d="M9.2 13v6M14.8 13v6"/><path fill="#000" stroke-width="1.2" d="M7.9 5h2.6v7.4H7.9zM13.5 5h2.6v7.4h-2.6z"/>"##;
+    Wave = r##"<path stroke-width="2" d="M3.5 11v2M7.75 8v8M12 4.5v15M16.25 8v8M20.5 11v2"/>"##;
+    ZoomVertical = r##"<path d="M12 4v16M8.8 7.2L12 4l3.2 3.2M8.8 16.8L12 20l3.2-3.2"/>"##;
+    ZoomHorizontal = r##"<path d="M4 12h16M7.2 8.8L4 12l3.2 3.2M16.8 8.8L20 12l-3.2 3.2"/>"##;
+    Velocity = r##"<path d="M5.5 20v-6M12 20V9.5M18.5 20V6.5"/><circle fill="#000" cx="5.5" cy="12.5" r="1.2"/><circle fill="#000" cx="12" cy="8" r="1.2"/><circle fill="#000" cx="18.5" cy="5" r="1.2"/>"##;
+    // Small signs.
+    Lock = r##"<rect fill="#000" x="5.5" y="11" width="13" height="8.5" rx="2"/><path stroke-width="2.2" d="M8.3 10.5V8.2a3.7 3.7 0 0 1 7.4 0v2.3"/>"##;
+    Invite = r##"<circle cx="10" cy="8" r="3.5"/><path d="M3.5 19.5c.3-3.5 3-5.6 6.5-5.6 1.2 0 2.3.2 3.2.7M18 13.5v6M15 16.5h6"/>"##;
+    Chevron = r##"<path stroke-width="2.2" d="M7.5 10l4.5 4.5 4.5-4.5"/>"##;
+    Close = r##"<path stroke-width="2" d="M7 7l10 10M17 7L7 17"/>"##;
+    Check = r##"<path stroke-width="2.4" d="M5.5 12.5l4.3 4.3L18.5 8"/>"##;
+    Power = r##"<path stroke-width="2.2" d="M12 4v7.5M7.3 7a7 7 0 1 0 9.4 0"/>"##;
+    Alias = r##"<path stroke-width="2.4" d="M7 17L17 7M9.5 7H17v7.5"/>"##;
+    Reset = r##"<path stroke-width="2" d="M5 8.5h9a5 5 0 0 1 0 10H9M8.5 5L5 8.5 8.5 12"/>"##;
+}
+
+/// An icon as wide and high as `size`.
+pub fn icon(icon: Icon, size: f32, color: Hsla) -> Svg {
+    svg()
+        .data(icon.svg().as_bytes())
+        .flex_none()
+        .size(px(size))
+        .text_color(color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// GPUI only writes a line to the log if it cannot read one, and shows nothing.
+    #[gpui::test]
+    fn every_icon_can_be_drawn(cx: &mut gpui::TestAppContext) {
+        let renderer = cx.update(|cx| cx.svg_renderer());
+        for icon in Icon::ALL {
+            let picture = renderer.render_single_frame(icon.svg().as_bytes(), 1.0);
+            let picture = picture.unwrap_or_else(|error| panic!("{}: {error}", icon.path()));
+            let bytes = picture.as_bytes(0).unwrap();
+            let drawn = bytes.chunks(4).filter(|pixel| pixel[3] > 127).count();
+            assert!(drawn > 20, "{} has {drawn} pixels", icon.path());
+        }
+    }
+}

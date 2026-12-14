@@ -1,0 +1,74 @@
+//! Work on a thread of its own, whose result a session collects in a tick.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::{self, TryRecvError};
+use std::thread;
+
+use crate::SessionError;
+
+/// Dropping it asks the work to stop, and throws its result away.
+pub(super) struct Task<T> {
+    result: mpsc::Receiver<Result<T, SessionError>>,
+    signals: Arc<Signals>,
+}
+
+/// Between the work and the main thread.
+#[derive(Default)]
+pub(super) struct Signals {
+    /// The bits of an `f32`.
+    progress: AtomicU32,
+    is_cancelled: AtomicBool,
+}
+
+impl Signals {
+    /// Says which share is done, from 0 to 1. Returns whether to go on.
+    pub fn report(&self, progress: f32) -> bool {
+        self.progress.store(progress.to_bits(), Relaxed);
+        !self.is_cancelled.load(Relaxed)
+    }
+}
+
+impl<T: Send + 'static> Task<T> {
+    pub fn start(work: impl FnOnce(&Signals) -> Result<T, SessionError> + Send + 'static) -> Self {
+        let signals = Arc::new(Signals::default());
+        let (sender, result) = mpsc::channel();
+        let theirs = signals.clone();
+        // Without a thread, the sender is gone at once, and `poll` says so.
+        let _ = thread::Builder::new().spawn(move || {
+            // Fails if nobody wants the result any more.
+            let _ = sender.send(work(&theirs));
+        });
+        Self { result, signals }
+    }
+
+    /// The result, once it is there. Do not ask again afterwards.
+    pub fn poll(&self) -> Option<Result<T, SessionError>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            // It has panicked, or there are too many threads.
+            Err(TryRecvError::Disconnected) => Some(Err(SessionError::say(
+                "Moss could not finish this. Try again, or start Moss again.",
+            ))),
+        }
+    }
+
+    /// The share that is done, from 0 to 1.
+    pub fn progress(&self) -> f32 {
+        f32::from_bits(self.signals.progress.load(Relaxed))
+    }
+}
+
+impl<T> Task<T> {
+    /// Asks the work to stop. Its result still comes.
+    pub fn cancel(&self) {
+        self.signals.is_cancelled.store(true, Relaxed);
+    }
+}
+
+impl<T> Drop for Task<T> {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}

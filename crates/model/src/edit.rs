@@ -1,0 +1,215 @@
+//! The edits: one function per gesture. Here is what they share.
+//!
+//! Who may change what is checked here and nowhere else. Merging never looks at
+//! it, because all computers must merge in the same way.
+
+mod clips;
+mod notes;
+mod slots;
+mod song;
+mod tracks;
+
+pub use clips::{ClipTarget, NewRecording};
+pub use notes::{NewControl, NewNote};
+pub use song::NewVersion;
+
+use crate::{
+    Clip, ClipId, EditError, Editor, Field, MAX_TIME, ObjectId, PersonId, Slot, SlotId, Source,
+    SourceId, Ticks, Track, TrackId, TrackKind, Value,
+};
+
+impl Editor {
+    /// Who alone may change the notes of this source: the owner of an instrument
+    /// that plays them, if that is not me. Only they can make the new sound.
+    pub fn notes_locked_by(&self, source: SourceId) -> Option<PersonId> {
+        self.notes_locks(source).next()?.owner
+    }
+
+    /// The instruments of others that play these notes. To change them, take over
+    /// all of these.
+    pub fn instruments_locking(&self, source: SourceId) -> Vec<SlotId> {
+        let mut slots: Vec<_> = self.notes_locks(source).map(|slot| slot.id).collect();
+        slots.sort_unstable();
+        slots.dedup();
+        slots
+    }
+
+    /// Who alone may change the settings of this plug-in, if that is not me.
+    pub fn slot_locked_by(&self, slot: SlotId) -> Option<PersonId> {
+        let owner = self.project().slot(slot)?.owner;
+        owner.filter(|owner| *owner != self.me())
+    }
+
+    /// What keeps me from changing the notes of a source. Once for each region.
+    fn notes_locks(&self, source: SourceId) -> impl Iterator<Item = &Slot> {
+        let clips = self.project.clips().filter(move |c| c.source == source);
+        let instruments = clips.filter_map(|c| self.project.instrument(c.sound_from));
+        instruments.filter(|slot| self.is_foreign(slot))
+    }
+
+    fn is_foreign(&self, slot: &Slot) -> bool {
+        slot.owner.is_some_and(|owner| owner != self.me)
+    }
+
+    fn locked(&self, slot: &Slot, what: String, advice: &'static str) -> EditError {
+        let owner = slot.owner.unwrap_or(self.me);
+        EditError::Locked {
+            owner,
+            owner_name: self.person_name(owner),
+            what,
+            advice,
+        }
+    }
+
+    fn check_notes(&self, source: SourceId) -> Result<(), EditError> {
+        match self.notes_locks(source).next() {
+            Some(slot) => Err(self.notes_locked(slot)),
+            None => Ok(()),
+        }
+    }
+
+    fn notes_locked(&self, slot: &Slot) -> EditError {
+        self.locked(
+            slot,
+            format!("“{}”, which plays these notes,", slot.device.name()),
+            "use an instrument track of your own, or choose Take Over if you have the plug-in",
+        )
+    }
+
+    /// Fails if the settings of the plug-in are somebody else's.
+    fn check_slot(&self, slot: &Slot) -> Result<(), EditError> {
+        match self.is_foreign(slot) {
+            true => Err(self.locked(
+                slot,
+                format!("“{}”", slot.device.name()),
+                "choose Take Over first if you have the plug-in",
+            )),
+            false => Ok(()),
+        }
+    }
+
+    /// Everybody may switch off or remove an effect, because that needs no
+    /// computer that has the plug-in.
+    fn check_slot_removal(&self, slot: &Slot) -> Result<(), EditError> {
+        match slot.device.is_instrument() {
+            true => self.check_slot(slot),
+            false => Ok(()),
+        }
+    }
+
+    // ---- finding things --------------------------------------------------
+
+    fn find_track(&self, id: TrackId) -> Result<&Track, EditError> {
+        self.project.track(id).ok_or(EditError::NoSuchTrack(id))
+    }
+
+    fn find_clip(&self, id: ClipId) -> Result<Clip, EditError> {
+        let clip = self.project.clip(id);
+        clip.cloned().ok_or(EditError::NoSuchClip(id))
+    }
+
+    fn find_clips(&self, ids: &[ClipId]) -> Result<Vec<Clip>, EditError> {
+        ids.iter().map(|id| self.find_clip(*id)).collect()
+    }
+
+    fn find_slot(&self, id: SlotId) -> Result<Slot, EditError> {
+        let slot = self.project.slot(id);
+        slot.cloned().ok_or(EditError::NoSuchSlot(id))
+    }
+
+    fn find_source(&self, id: SourceId) -> Result<&Source, EditError> {
+        self.project.source(id).ok_or(EditError::NoSuchSource(id))
+    }
+
+    /// Copies the values of an object, also those that only a newer Moss knows,
+    /// except for `skipped`.
+    fn copy_values(&mut self, from: ObjectId, to: ObjectId, skipped: &[Field]) {
+        let record = self.document.record(from);
+        let values: Vec<_> = (record.into_iter())
+            .flat_map(|record| record.entries())
+            .filter(|(field, entry)| !skipped.contains(field) && entry.value != Value::Unset)
+            .map(|(field, entry)| (field, entry.value.clone()))
+            .collect();
+        for (field, value) in values {
+            self.put(to, field, value);
+        }
+    }
+}
+
+fn check_kind(track: &Track, kind: TrackKind) -> Result<(), EditError> {
+    match (track.kind, kind) {
+        (TrackKind::Audio, TrackKind::Instrument) => Err(EditError::WrongKind(
+            "notes need a software instrument track; this is an audio track",
+        )),
+        (TrackKind::Instrument, TrackKind::Audio) => Err(EditError::WrongKind(
+            "audio needs an audio track; this is a software instrument track",
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn check_range(start: Ticks, length: Ticks) -> Result<(), EditError> {
+    if length <= 0 {
+        return Err(EditError::OutOfRange("a region cannot be empty"));
+    }
+    if start < 0 {
+        return Err(EditError::OutOfRange(
+            "a region cannot begin before the start of the project",
+        ));
+    }
+    if start.checked_add(length).is_none_or(|end| end > MAX_TIME) {
+        return Err(EditError::OutOfRange(
+            "this is beyond the longest time that a project can have",
+        ));
+    }
+    Ok(())
+}
+
+fn finite(value: f64) -> Result<f64, EditError> {
+    match value.is_finite() {
+        true => Ok(value),
+        false => Err(EditError::OutOfRange("this is not a number")),
+    }
+}
+
+/// "Move Region", "Move 3 Regions"
+fn title(verb: &str, count: usize, thing: &str) -> String {
+    match count {
+        1 => format!("{verb} {thing}"),
+        _ => format!("{verb} {count} {thing}s"),
+    }
+}
+
+/// Sort keys for `count` things between two others, with gaps for the next ones.
+/// `None` if there is no room left.
+fn keys_between(before: Option<i64>, after: Option<i64>, count: usize) -> Option<Vec<i64>> {
+    const GAP: i64 = 1 << 32;
+    let count = count as i64;
+    let (first, gap) = match (before, after) {
+        (None, None) => (0, GAP),
+        (Some(before), None) => (before.checked_add(GAP)?, GAP),
+        (None, Some(after)) => (after.checked_sub(GAP.checked_mul(count)?)?, GAP),
+        (Some(before), Some(after)) => {
+            let gap = after.checked_sub(before)? / (count + 1);
+            (before + gap, gap)
+        }
+    };
+    first.checked_add(gap.checked_mul(count)?)?;
+    (gap > 0).then(|| (0..count).map(|i| first + i * gap).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sort_keys_lie_between_their_neighbours() {
+        assert_eq!(keys_between(None, None, 2), Some(vec![0, 1 << 32]));
+        assert_eq!(keys_between(Some(0), Some(30), 2), Some(vec![10, 20]));
+        assert_eq!(keys_between(Some(7), Some(8), 1), None);
+        assert_eq!(keys_between(Some(8), Some(7), 1), None);
+        assert_eq!(keys_between(Some(i64::MAX), None, 1), None);
+        let first = keys_between(None, Some(5), 2).unwrap();
+        assert!(first[0] < first[1] && first[1] < 5);
+    }
+}

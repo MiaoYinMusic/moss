@@ -1,0 +1,1046 @@
+//! Part A as the window sees it: plugins in slots, files, renders, the bounce and
+//! the import. Without sound, windows or real plugins.
+
+mod support;
+
+use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use moss_engine::{AudioProcessor, NoteEvent, Transport};
+use moss_media::{Sound, write_wav};
+use moss_model::{
+    Bpm, ClipId, FileHash, NewNote, Plugin, SlotId, SourceId, TICKS_PER_QUARTER, TrackId,
+    TrackKind, UndoScope,
+};
+use moss_session::{
+    AudioConfig, BounceRange, FileState, Format, JobKind, KeyPress, LoadedPlugin, PluginHost,
+    RegionSound, Reply, SAMPLE_RATE, Session, SlotStatus,
+};
+use support::{FakePlugins, Rig, difference, effect, instrument, peak};
+
+const BEAT: i64 = TICKS_PER_QUARTER;
+const BAR: i64 = 4 * BEAT;
+
+/// Longer than it takes until a change of the settings is in the project.
+const REST: Duration = Duration::from_millis(1_800);
+
+fn note(start: i64, length: i64, key: u8) -> NewNote {
+    NewNote {
+        start,
+        length,
+        key,
+        velocity: 100,
+    }
+}
+
+/// A region of one bar at `start`, with a quarter note on the first beat.
+fn add_region(rig: &mut Rig, track: TrackId, start: i64, key: u8) -> (ClipId, SourceId) {
+    let clip = rig.edit(|editor| editor.add_midi_clip(track, start, BAR, ""));
+    let clip = clip.unwrap();
+    let source = rig.project().clip(clip).unwrap().source;
+    rig.edit(|editor| editor.add_notes(source, &[note(0, BEAT, key)]))
+        .unwrap();
+    (clip, source)
+}
+
+fn is_ready(session: &Session, slot: SlotId) -> bool {
+    session.slot_state(slot).status == SlotStatus::Ready
+}
+
+/// An instrument track with a region in the first bar, ready to play.
+fn song(rig: &mut Rig) -> (TrackId, SlotId, ClipId) {
+    let (track, slot) = rig.add_instrument("Keys");
+    let (clip, _) = add_region(rig, track, 0, 69);
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    (track, slot, clip)
+}
+
+/// Plays the first second from the start, and stops again.
+fn listen(rig: &mut Rig) -> Vec<f32> {
+    rig.play_from(0);
+    let mut heard = rig.play_for(Duration::from_millis(1_050));
+    // It comes in whole blocks.
+    heard.truncate(2 * 48_000);
+    rig.stop();
+    // Nothing sounds on into the next time.
+    rig.play_for(Duration::from_secs(1));
+    heard
+}
+
+fn state(session: &Session, slot: SlotId) -> Option<FileHash> {
+    session.project().slot(slot)?.state
+}
+
+/// Lets real time pass, for what does not depend on how much music is played.
+fn rest(rig: &mut Rig, time: Duration) {
+    let start = Instant::now();
+    rig.until("a rest", |_| start.elapsed() > time);
+}
+
+/// Long enough for an effect to fade out and to leave the engine.
+const MOMENT: Duration = Duration::from_millis(60);
+
+/// Until the settings of the plugin are in the project.
+fn until_saved(rig: &mut Rig, slot: SlotId) {
+    let old = state(rig, slot);
+    rig.until("the settings are saved", |session| {
+        state(session, slot) != old
+    });
+}
+
+fn bounce(rig: &mut Rig, name: &str, format: Format) -> Vec<f32> {
+    let path = rig.folder().join(name);
+    rig.bounce(&path, BounceRange::Song, format).unwrap();
+    rig.until("the bounce is done", |session| !has_job(session));
+    read(&path)
+}
+
+fn has_job(session: &Session) -> bool {
+    !session.jobs().is_empty()
+}
+
+fn read(path: &Path) -> Vec<f32> {
+    let sound = Sound::load(path, SAMPLE_RATE, |_| true).unwrap();
+    sound.samples.to_vec()
+}
+
+/// A sine of `seconds` in a file.
+fn write_tone(rig: &Rig, name: &str, seconds: f64) -> PathBuf {
+    let path = rig.folder().join(name);
+    let frames = (seconds * SAMPLE_RATE) as usize;
+    let samples: Vec<_> = (0..frames)
+        .flat_map(|frame| [0.5 * (frame as f32 * 0.05).sin(); 2])
+        .collect();
+    write_wav(&path, &samples, SAMPLE_RATE, 2, Format::Float32).unwrap();
+    path
+}
+
+fn tone_start() -> Vec<f32> {
+    (0..4_800)
+        .flat_map(|frame| [0.5 * (frame as f32 * 0.05).sin(); 2])
+        .collect()
+}
+
+// ---- plugins ------------------------------------------------------------------
+
+#[test]
+fn an_instrument_is_heard_once_it_is_ready() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot) = rig.add_instrument("Keys");
+    assert_eq!(rig.slot_state(slot).status, SlotStatus::Loading);
+    add_region(&mut rig, track, 0, 69);
+    rig.until("it is ready", |session| is_ready(session, slot));
+    let told = rig.changes.iter().any(|c| c.slots.contains(&slot));
+    assert!(told, "the window has to draw the slot again");
+    assert!(peak(&listen(&mut rig)) > 0.05);
+
+    rig.edit(|editor| editor.remove_slot(slot)).unwrap();
+    rest(&mut rig, MOMENT);
+    assert_eq!(peak(&listen(&mut rig)), 0.0);
+    assert!(rig.plugins.running().is_empty());
+}
+
+#[test]
+fn settings_are_saved_after_a_rest_and_come_back() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let before = listen(&mut rig);
+    rig.plugin().turn_knob(200);
+    until_saved(&mut rig, slot);
+    let after = listen(&mut rig);
+    assert!(difference(&before, &after) > 0.01);
+    let changes = rig.history().len();
+
+    rig.open();
+    rig.until("it is ready", |session| is_ready(session, slot));
+    assert_eq!(rig.plugin().knob(), 200);
+    assert_eq!(difference(&listen(&mut rig), &after), 0.0);
+    rig.play_for(Duration::from_millis(50));
+    rest(&mut rig, REST);
+    assert_eq!(rig.history().len(), changes, "nobody has changed anything");
+}
+
+#[test]
+fn a_change_that_changes_nothing_is_no_edit() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let changes = rig.history().len();
+    // As plugins do that report something after loading.
+    let plugin = rig.plugin();
+    plugin.turn_knob(plugin.knob());
+    rest(&mut rig, REST);
+    assert_eq!(state(&rig, slot), None);
+    assert_eq!(rig.history().len(), changes);
+}
+
+#[test]
+fn undo_also_turns_the_knob_back() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    rig.plugin().turn_knob(50);
+    until_saved(&mut rig, slot);
+    let fifty = state(&rig, slot);
+    rig.plugin().turn_knob(100);
+    until_saved(&mut rig, slot);
+
+    rig.undo(UndoScope::Everything).unwrap();
+    rig.until("the knob is back", |_| true);
+    let plugin = rig.plugin();
+    rig.until("the knob is back", |_| plugin.knob() == 50);
+    rest(&mut rig, REST);
+    assert_eq!(
+        state(&rig, slot),
+        fifty,
+        "the undo itself is no new setting"
+    );
+
+    // Before the first change, the plugin was as it starts.
+    drop(plugin);
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig, slot), None);
+    rig.until("it is as it starts", |session| is_ready(session, slot));
+    assert_eq!(rig.plugin().knob(), 0);
+    assert_eq!(rig.plugins.running().len(), 1);
+    rig.redo(UndoScope::Everything).unwrap();
+    let plugin = rig.plugin();
+    rig.until("the knob is turned again", |_| plugin.knob() == 50);
+}
+
+#[test]
+fn closing_keeps_the_last_turn_of_a_knob() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    rig.plugin().turn_knob(7);
+    rig.open();
+    assert!(state(&rig, slot).is_some());
+    rig.until("it is ready", |session| is_ready(session, slot));
+    assert_eq!(rig.plugin().knob(), 7);
+}
+
+#[test]
+fn a_crashed_instrument_comes_back_with_its_settings() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let (_, other) = rig.add_instrument("Bass");
+    rig.until("both are ready", |session| {
+        is_ready(session, slot) && is_ready(session, other)
+    });
+    let plugin = rig.plugins.running().remove(0);
+    plugin.turn_knob(120);
+    until_saved(&mut rig, slot);
+    let sound = listen(&mut rig);
+    plugin.crash();
+    rig.until("the crash is noticed", |session| {
+        matches!(session.slot_state(slot).status, SlotStatus::Crashed(_))
+    });
+    let notices = rig.notices();
+    assert!(notices[0].contains("Fake Organ"), "{notices:?}");
+    assert!(is_ready(&rig, other), "the others do not notice");
+    assert_eq!(peak(&listen(&mut rig)), 0.0);
+
+    drop(plugin);
+    rig.restart_plugin(slot).unwrap();
+    rig.until("it is ready", |session| is_ready(session, slot));
+    assert_eq!(difference(&listen(&mut rig), &sound), 0.0);
+    assert_eq!(rig.plugins.running().len(), 2);
+}
+
+#[test]
+fn a_crashed_effect_does_not_silence_the_track() {
+    let mut rig = Rig::new("Anna");
+    let (track, ..) = song(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("it is ready", |session| is_ready(session, gain));
+    rig.plugin().crash();
+    rig.until("the crash is noticed", |session| !is_ready(session, gain));
+    rig.play_for(Duration::from_millis(100));
+    assert!(peak(&listen(&mut rig)) > 0.05);
+}
+
+#[test]
+fn a_plugin_that_does_not_start_says_why_and_can_be_tried_again() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.is_broken.set(true);
+    let (track, slot) = rig.add_instrument("Keys");
+    add_region(&mut rig, track, 0, 69);
+    rig.until("it has failed", |session| {
+        matches!(session.slot_state(slot).status, SlotStatus::Crashed(_))
+    });
+    let SlotStatus::Crashed(why) = rig.slot_state(slot).status else {
+        unreachable!();
+    };
+    assert!(why.contains("it is broken"), "{why}");
+    assert!(rig.open_plugin_window(slot).is_err());
+    rig.plugins.is_broken.set(false);
+    rig.restart_plugin(slot).unwrap();
+    rig.until("it is ready", |session| is_ready(session, slot));
+    assert!(peak(&listen(&mut rig)) > 0.05);
+}
+
+#[test]
+fn a_plugin_that_is_not_installed_starts_once_it_is_found() {
+    let host = Rc::new(StrangeHost::default());
+    host.is_hidden.set(true);
+    let mut rig = strange_rig(&host);
+    let (track, slot) = rig.add_instrument("Keys");
+    rig.until("a moment", |_| true);
+    assert_eq!(rig.slot_state(slot).status, SlotStatus::NotInstalled);
+    let error = rig.open_plugin_window(slot).unwrap_err();
+    assert!(error.to_string().contains("not installed"), "{error}");
+    assert!(rig.render_track(track).is_err());
+    // The search for plugins goes on while projects are open.
+    host.is_hidden.set(false);
+    rig.until("it is ready", |session| is_ready(session, slot));
+}
+
+#[test]
+fn a_bypassed_effect_lets_the_sound_pass() {
+    let mut rig = Rig::new("Anna");
+    let (track, ..) = song(&mut rig);
+    let dry = listen(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("it is ready", |session| is_ready(session, gain));
+    rig.plugin().turn_knob(255);
+    // It fades in.
+    rig.play_for(Duration::from_millis(100));
+    assert_eq!(peak(&listen(&mut rig)), 0.0);
+    rig.bypass_plugin(gain, true).unwrap();
+    rig.play_for(Duration::from_millis(100));
+    assert_eq!(difference(&listen(&mut rig), &dry), 0.0);
+    rig.bypass_plugin(gain, false).unwrap();
+    rig.play_for(Duration::from_millis(100));
+    assert_eq!(peak(&listen(&mut rig)), 0.0);
+}
+
+#[test]
+fn a_deleted_track_plays_again_after_the_undo() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot, _) = song(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("it is ready", |session| is_ready(session, gain));
+    rig.plugin().turn_knob(100);
+    until_saved(&mut rig, gain);
+    let sound = listen(&mut rig);
+
+    rig.edit(|editor| editor.delete_tracks(&[track])).unwrap();
+    let plugins = rig.plugins.clone();
+    rig.until("the plugins are closed", |_| plugins.running().is_empty());
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.until("they are ready", |session| {
+        is_ready(session, slot) && is_ready(session, gain)
+    });
+    rig.play_for(Duration::from_millis(100));
+    assert_eq!(difference(&listen(&mut rig), &sound), 0.0);
+}
+
+#[test]
+fn a_new_instrument_takes_the_place_of_the_old_one() {
+    let mut rig = Rig::new("Anna");
+    let (track, old, _) = song(&mut rig);
+    rig.plugin().turn_knob(99);
+    until_saved(&mut rig, old);
+    let new = rig.insert_plugin(track, instrument(), None).unwrap();
+    rig.until("it is ready", |session| is_ready(session, new));
+    assert_eq!(rig.plugin().knob(), 0);
+    rig.play_for(Duration::from_millis(100));
+    assert_eq!(rig.plugins.running().len(), 1);
+    assert!(peak(&listen(&mut rig)) > 0.05);
+}
+
+#[test]
+fn windows_open_and_pass_on_keys() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot) = rig.add_instrument("Keys");
+    // As Logic does: inserting a plugin opens its window, as soon as it can.
+    rig.open_plugin_window(slot).unwrap();
+    rig.until("the window is open", |session| {
+        session.slot_state(slot).window_is_open
+    });
+    let key = KeyPress {
+        key_code: 49,
+        characters: " ".into(),
+        modifiers: 0,
+    };
+    rig.plugin().press_key(key.clone());
+    assert_eq!(rig.tick().keys, [key]);
+    rig.close_plugin_window(slot);
+    assert!(rig.tick().slots.contains(&slot));
+    assert!(!rig.slot_state(slot).window_is_open);
+    rig.open_plugin_window(slot).unwrap();
+    rig.tick();
+    rig.plugin().close_window();
+    assert!(rig.tick().slots.contains(&slot), "closed by the user");
+}
+
+// ---- plugins that are not so simple ---------------------------------------------
+
+/// Plugins whose order can be heard, and that take their time.
+#[derive(Default)]
+struct StrangeHost {
+    fakes: FakePlugins,
+    is_hidden: Cell<bool>,
+    /// New plugins wait until this is false.
+    is_stuck: Rc<Cell<bool>>,
+    /// Those that render do not keep up.
+    is_late: Cell<bool>,
+    loaded: RefCell<Vec<(String, bool)>>,
+}
+
+fn strange_rig(host: &Rc<StrangeHost>) -> Rig {
+    Rig::with_plugins("Anna", host.clone())
+}
+
+/// `+1` adds a constant, `x2` doubles what comes.
+fn arithmetic(id: u8, name: &str) -> Plugin {
+    Plugin {
+        class_id: [id; 16],
+        name: name.into(),
+        ..effect()
+    }
+}
+
+struct Arithmetic {
+    times: f32,
+    plus: f32,
+}
+
+impl AudioProcessor for Arithmetic {
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        for sample in left.iter_mut().chain(right) {
+            *sample = *sample * self.times + self.plus;
+        }
+    }
+}
+
+/// Like a fake one, but too slow for a render.
+struct Late(Box<dyn LoadedPlugin>);
+
+#[rustfmt::skip]
+impl LoadedPlugin for Late {
+    fn health(&self) -> moss_session::Health { self.0.health() }
+    fn changes(&self) -> u32 { self.0.changes() }
+    fn save_state(&self) -> Reply<Vec<u8>> { self.0.save_state() }
+    fn load_state(&self, state: Vec<u8>) -> Reply<()> { self.0.load_state(state) }
+    fn open_editor(&self) -> Reply<()> { self.0.open_editor() }
+    fn close_editor(&self) -> Reply<()> { self.0.close_editor() }
+    fn is_editor_open(&self) -> bool { self.0.is_editor_open() }
+    fn take_keys(&self) -> Vec<KeyPress> { self.0.take_keys() }
+    fn take_quit_request(&self) -> bool { self.0.take_quit_request() }
+    fn latency(&self) -> u32 { u32::MAX }
+    fn timing(&self) -> moss_host::Timing {
+        moss_host::Timing { late: 1, ..self.0.timing() }
+    }
+}
+
+impl PluginHost for StrangeHost {
+    fn is_installed(&self, plugin: &Plugin) -> bool {
+        !self.is_hidden.get() && self.fakes.is_installed(plugin)
+    }
+
+    fn load(
+        &self,
+        plugin: &Plugin,
+        config: AudioConfig,
+        offline: bool,
+    ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
+        (self.loaded.borrow_mut()).push((plugin.name.clone(), offline));
+        let mut reply = self.fakes.load(plugin, config, offline);
+        let is_stuck = self.is_stuck.clone();
+        let is_late = self.is_late.get();
+        let name = plugin.name.clone();
+        Box::pin(poll_fn(move |context| {
+            if is_stuck.get() {
+                return Poll::Pending;
+            }
+            let Poll::Ready(result) = reply.as_mut().poll(context) else {
+                return Poll::Pending;
+            };
+            Poll::Ready(result.map(|(plugin, processor)| {
+                let plugin = match is_late {
+                    true => Box::new(Late(plugin)) as Box<dyn LoadedPlugin>,
+                    false => plugin,
+                };
+                let arithmetic = |times, plus| Box::new(Arithmetic { times, plus }) as Box<_>;
+                let processor = match &*name {
+                    "+1" => arithmetic(1.0, 0.125),
+                    "x2" => arithmetic(2.0, 0.0),
+                    "x0" => arithmetic(0.0, 0.0),
+                    _ => processor,
+                };
+                (plugin, processor)
+            }))
+        }))
+    }
+}
+
+/// What an audio track without regions gives: the result of the arithmetic.
+fn result(rig: &mut Rig) -> f32 {
+    rest(rig, MOMENT);
+    let heard = rig.play_for(Duration::from_millis(20));
+    let last = heard[heard.len() - 1];
+    assert!(heard.iter().all(|sample| *sample == last), "it has settled");
+    last / 0.125
+}
+
+#[test]
+fn effects_work_in_their_order_wherever_they_are_put() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let add_track = |rig: &mut Rig| {
+        let track = rig.edit(|editor| editor.add_track(TrackKind::Audio, "", None));
+        track.unwrap()
+    };
+    let track = add_track(&mut rig);
+    let (plus, times) = (arithmetic(10, "+1"), arithmetic(11, "x2"));
+    let add = |rig: &mut Rig, plugin: &Plugin, index| {
+        let slot = rig.insert_plugin(track, plugin.clone(), index).unwrap();
+        rig.until("it is ready", |session| is_ready(session, slot));
+        slot
+    };
+    let first = add(&mut rig, &plus, None);
+    let second = add(&mut rig, &times, None);
+    assert_eq!(result(&mut rig), 2.0, "(0 + 1) * 2");
+    // Between the two, so that the last one has to make room.
+    let third = add(&mut rig, &plus, Some(1));
+    assert_eq!(result(&mut rig), 4.0, "(0 + 1 + 1) * 2");
+    rig.move_plugin(second, track, 0).unwrap();
+    assert_eq!(result(&mut rig), 2.0, "0 * 2 + 1 + 1");
+    rig.move_plugin(second, track, 1).unwrap();
+    assert_eq!(result(&mut rig), 3.0, "(0 + 1) * 2 + 1");
+    rig.remove_plugin(first).unwrap();
+    assert_eq!(result(&mut rig), 1.0, "0 * 2 + 1");
+
+    let other = add_track(&mut rig);
+    rig.move_plugin(third, other, 0).unwrap();
+    rig.move_plugin(second, other, 1).unwrap();
+    assert_eq!(result(&mut rig), 2.0, "(0 + 1) * 2 on another track");
+    assert_eq!(host.loaded.borrow().len(), 3, "nothing was started again");
+}
+
+#[test]
+fn a_track_has_room_for_eight_effects() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let track = rig.edit(|editor| editor.add_track(TrackKind::Audio, "", None));
+    let track = track.unwrap();
+    let slots: Vec<_> = (0..9)
+        .map(|_| rig.insert_plugin(track, arithmetic(10, "+1"), None))
+        .collect::<Result<_, _>>()
+        .unwrap();
+    rig.until("eight are ready", |session| {
+        slots[..8].iter().all(|slot| is_ready(session, *slot))
+    });
+    let SlotStatus::Crashed(why) = rig.slot_state(slots[8]).status else {
+        panic!("the ninth has no room");
+    };
+    assert!(why.contains('8'), "{why}");
+    assert_eq!(result(&mut rig), 8.0);
+    rig.remove_plugin(slots[3]).unwrap();
+    rig.until("now it has", |session| is_ready(session, slots[8]));
+    assert_eq!(result(&mut rig), 8.0);
+}
+
+#[test]
+fn slow_plugins_load_together_and_nobody_waits() {
+    let host = Rc::new(StrangeHost::default());
+    host.is_stuck.set(true);
+    let mut rig = strange_rig(&host);
+    let tracks: Vec<_> = (0..3).map(|_| rig.add_instrument("")).collect();
+    let start = Instant::now();
+    rig.play();
+    rig.play_for(Duration::from_millis(200));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(rig.playhead() > 0.0);
+    assert_eq!(host.loaded.borrow().len(), 3, "all at the same time");
+    // One that never ends can be removed.
+    let (track, slot) = tracks[0];
+    assert_eq!(rig.slot_state(slot).status, SlotStatus::Loading);
+    rig.remove_plugin(slot).unwrap();
+    rig.tick();
+    host.is_stuck.set(false);
+    rig.until("the others are ready", |session| {
+        tracks[1..].iter().all(|(_, slot)| is_ready(session, *slot))
+    });
+    assert!(rig.project().instrument(track).is_none());
+    assert_eq!(host.fakes.running().len(), 2);
+}
+
+#[test]
+fn a_wrong_latency_does_no_harm() {
+    let host = Rc::new(StrangeHost::default());
+    host.is_late.set(true);
+    let mut rig = strange_rig(&host);
+    let (_, slot) = rig.add_instrument("Keys");
+    rig.until("it is loaded", |session| {
+        session.slot_state(slot).latency > 0
+    });
+    let latency = rig.slot_state(slot).latency as usize;
+    assert_eq!(latency, moss_engine::MAX_LATENCY);
+}
+
+// ---- files ----------------------------------------------------------------------
+
+#[test]
+fn an_imported_file_is_heard_where_it_was_dropped() {
+    let mut rig = Rig::new("Anna");
+    // The extension is wrong, as it often is.
+    let tone = write_tone(&rig, "Tone.wave", 1.5);
+    rig.import_audio(&tone, None, BEAT).unwrap();
+    assert!(rig.jobs().iter().any(|job| job.kind == JobKind::Importing));
+    rig.until("it is imported", |session| {
+        session.project().clips().len() == 1 && !has_job(session)
+    });
+    let project = rig.project();
+    let clip = project.clips().next().unwrap();
+    assert_eq!((clip.start, &*clip.name), (BEAT, "Tone"));
+    assert_eq!(clip.length, 3 * BEAT);
+    assert_eq!(project.track(clip.track).unwrap().name, "Tone");
+    let (clip, track) = (clip.id, clip.track);
+    let recording = *project
+        .recording(project.clip(clip).unwrap().source)
+        .unwrap();
+    assert_eq!(recording.frames, 72_000);
+    assert_eq!(rig.file_state(recording.file), FileState::Ready);
+    assert_eq!(rig.region_sound(clip), Some(RegionSound::UpToDate));
+    let peaks = rig.peaks(recording.file).unwrap();
+    assert_eq!(peaks.frames(), 72_000);
+    // With the same name on every computer.
+    let stored = rig
+        .song()
+        .join("files")
+        .join(format!("{}.wav", recording.file));
+    assert!(stored.exists(), "{stored:?}");
+
+    let sound = listen(&mut rig);
+    assert_eq!(peak(&sound[..2 * 23_000]), 0.0);
+    assert!((peak(&sound[2 * 24_500..]) - 0.5).abs() < 0.01);
+
+    // Once more on the same track, all of it as one step.
+    let steps = rig.history().len();
+    rig.import_audio(&tone, Some(track), 2 * BAR).unwrap();
+    rig.until("it is imported", |session| {
+        session.project().clips().len() == 2
+    });
+    assert_eq!(rig.project().track_count(), 1);
+    assert_eq!(rig.history().len(), steps + 1);
+}
+
+#[test]
+fn several_files_come_in_the_order_in_which_they_were_dropped() {
+    let mut rig = Rig::new("Anna");
+    let long = write_tone(&rig, "Long.wav", 20.0);
+    let short = write_tone(&rig, "Short.wav", 0.1);
+    rig.import_audio(&long, None, 0).unwrap();
+    rig.import_audio(&short, None, 0).unwrap();
+    rig.until("both are there", |session| {
+        session.project().track_count() == 2
+    });
+    let tracks = rig.project().tracks_in_order();
+    let names: Vec<_> = tracks.iter().map(|track| &*track.name).collect();
+    assert_eq!(names, ["Long", "Short"]);
+}
+
+#[test]
+fn what_is_under_way_goes_into_the_copy() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot, _) = song(&mut rig);
+    rig.plugin().turn_knob(9);
+    let long = write_tone(&rig, "Long.wav", 20.0);
+    rig.import_audio(&long, None, 0).unwrap();
+    rig.render_track(track).unwrap();
+    let copy = rig.folder().join("Copy.moss");
+    rig.save_as(&copy).unwrap();
+    rig.until("all is done", |session| {
+        session.project().clips().len() == 2 && !has_job(session) && state(session, slot).is_some()
+    });
+    let project = rig.project();
+    let recordings = project
+        .clips()
+        .filter_map(|clip| project.recording(clip.source));
+    let mut files: Vec<_> = recordings.map(|recording| recording.file).collect();
+    let versions = project
+        .clips()
+        .flat_map(|clip| project.versions_of(clip.source));
+    files.extend(versions.map(|version| version.file));
+    files.extend(state(&rig, slot));
+    assert_eq!(files.len(), 3);
+    let there: Vec<_> = std::fs::read_dir(copy.join("files"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    for file in files {
+        let name = file.to_string();
+        assert!(there.iter().any(|other| other.starts_with(&name)), "{name}");
+    }
+}
+
+#[test]
+fn what_cannot_be_imported_says_why() {
+    let mut rig = Rig::new("Anna");
+    let tone = write_tone(&rig, "Tone.wav", 0.1);
+    let (track, _) = rig.add_instrument("Keys");
+    let error = rig.import_audio(&tone, Some(track), 0).unwrap_err();
+    assert!(error.to_string().contains("audio track"), "{error}");
+    let missing = rig.folder().join("Nothing.wav");
+    assert!(rig.import_audio(&missing, None, 0).is_err());
+
+    let text = rig.folder().join("Letter.wav");
+    std::fs::write(&text, b"Dear Anna, this is no sound at all.").unwrap();
+    rig.import_audio(&text, None, 0).unwrap();
+    rig.until("it has failed", |session| !has_job(session));
+    let notices = rig.notices();
+    assert!(notices[0].contains("Letter.wav"), "{notices:?}");
+    assert_eq!(rig.project().track_count(), 1);
+}
+
+#[test]
+fn files_are_there_again_after_opening() {
+    let mut rig = Rig::new("Anna");
+    let tone = write_tone(&rig, "Tone.wav", 1.0);
+    rig.import_audio(&tone, None, 0).unwrap();
+    rig.until("it is imported", |session| {
+        session.project().clips().len() == 1
+    });
+    rig.open();
+    let clip = rig.project().clips().next().unwrap().clone();
+    let file = rig.project().recording(clip.source).unwrap().file;
+    assert_eq!(rig.region_sound(clip.id), Some(RegionSound::Loading));
+    rig.until("it is loaded", |session| {
+        session.file_state(file) == FileState::Ready
+    });
+    assert!(rig.changes.iter().any(|c| c.files.contains(&file)));
+    let sound = listen(&mut rig);
+    // Two milliseconds of fade at the cut edge.
+    let (heard, tone) = (&sound[200..4_800], &tone_start()[200..4_800]);
+    assert!(difference(heard, tone) < 1e-4);
+
+    // A missing file is silent and marked, until it is found.
+    rig.close();
+    let stored = rig.song().join("files").join(format!("{file}.wav"));
+    let hidden = rig.folder().join("hidden.wav");
+    std::fs::rename(&stored, &hidden).unwrap();
+    rig.open();
+    rig.until("it is missed", |session| {
+        session.file_state(file) == FileState::Missing
+    });
+    assert_eq!(peak(&listen(&mut rig)), 0.0);
+    assert_eq!(rig.peaks(file), None);
+    std::fs::rename(&hidden, &stored).unwrap();
+    rig.until("it is found", |session| {
+        session.file_state(file) == FileState::Ready
+    });
+
+    rig.close();
+    std::fs::write(&stored, b"RIFF, or so it says, but then nothing").unwrap();
+    rig.open();
+    rig.until("it is damaged", |session| {
+        session.file_state(file) == FileState::Damaged
+    });
+    let notices = rig.notices();
+    assert!(notices.iter().any(|n| n.contains("Tone")), "{notices:?}");
+}
+
+// ---- bounce ---------------------------------------------------------------------
+
+#[test]
+fn the_bounce_is_the_same_after_opening_again() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot, _) = song(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    let tone = write_tone(&rig, "Tone.wav", 1.0);
+    rig.import_audio(&tone, None, BAR).unwrap();
+    rig.until("all is ready", |session| {
+        is_ready(session, gain) && session.project().clips().len() == 2
+    });
+    let [organ, quieter] = &rig.plugins.running()[..] else {
+        panic!("two plugins");
+    };
+    quieter.turn_knob(100);
+    // Right before the bounce: it belongs to it.
+    organ.turn_knob(200);
+    let first = bounce(&mut rig, "First.wav", Format::Float32);
+    assert!(rig.notices().last().unwrap().contains("First.wav"));
+    assert!(state(&rig, slot).is_some());
+    let seconds = first.len() as f64 / 2.0 / SAMPLE_RATE;
+    assert!((3.0..3.2).contains(&seconds), "{seconds}");
+    assert!((peak(&first[2 * 96_000..]) - 0.5).abs() < 0.01);
+
+    let heard = listen(&mut rig);
+    assert!(difference(&heard[..96_000], &first[..96_000]) < 1e-6);
+    rig.open();
+    let second = bounce(&mut rig, "Second.wav", Format::Float32);
+    assert_eq!(difference(&first, &second), 0.0);
+}
+
+#[test]
+fn a_bounce_can_be_shorter_and_can_be_stopped() {
+    let mut rig = Rig::new("Anna");
+    song(&mut rig);
+    let path = rig.folder().join("Part.wav");
+    let error = rig.bounce(&path, BounceRange::Cycle, Format::Pcm24);
+    assert!(error.unwrap_err().to_string().contains("cycle"));
+    rig.set_cycle(Some((0, BEAT)), true);
+    rig.bounce(&path, BounceRange::Cycle, Format::Pcm24)
+        .unwrap();
+    assert!(
+        rig.bounce(&path, BounceRange::Cycle, Format::Pcm24)
+            .is_err(),
+        "one at a time"
+    );
+    let jobs = rig.jobs();
+    assert_eq!(
+        (jobs[0].kind, &*jobs[0].name),
+        (JobKind::Bouncing, "Part.wav")
+    );
+    rig.until("it is done", |session| !has_job(session));
+    let frames = read(&path).len() / 2;
+    assert!((24_000..30_000).contains(&frames), "{frames}");
+
+    let long = rig.folder().join("Long.wav");
+    let range = BounceRange::Ticks(0, 4_000 * BAR);
+    rig.bounce(&long, range, Format::Pcm24).unwrap();
+    rig.until("it has begun", |session| {
+        session.jobs()[0].fraction.is_some_and(|share| share > 0.0)
+    });
+    rig.cancel_bounce();
+    rig.until("it has stopped", |session| !has_job(session));
+    assert!(!long.exists());
+    let nowhere = rig.folder().join("no/such/folder/Song.wav");
+    assert!(
+        rig.bounce(&nowhere, BounceRange::Song, Format::Pcm24)
+            .is_err()
+    );
+}
+
+#[test]
+fn the_bounce_says_what_is_wrong_with_it() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot, clip) = song(&mut rig);
+    rig.edit(|editor| editor.rename_clips(&[clip], "Verse"))
+        .unwrap();
+    rig.edit(|editor| editor.set_volume(track, 6.0)).unwrap();
+    rig.set_master_volume(6.0);
+    for (beat, key) in [(0, 60), (0, 64), (0, 67), (0, 71)] {
+        let source = rig.project().clip(clip).unwrap().source;
+        let notes = [note(beat, BEAT, key)];
+        rig.edit(|editor| editor.add_notes(source, &notes)).unwrap();
+    }
+    bounce(&mut rig, "Loud.wav", Format::Pcm24);
+    let notice = rig.notices().pop().unwrap();
+    assert!(notice.contains("too loud"), "{notice}");
+
+    rig.plugin().crash();
+    rig.until("the crash is noticed", |session| !is_ready(session, slot));
+    let silent = bounce(&mut rig, "Silent.wav", Format::Pcm24);
+    assert_eq!(peak(&silent), 0.0);
+    let notice = rig.notices().pop().unwrap();
+    assert!(notice.contains("Verse"), "{notice}");
+    assert!(notice.contains("no sound in it"), "{notice}");
+}
+
+// ---- renders --------------------------------------------------------------------
+
+/// Renders the regions of a track, and waits for it.
+fn render(rig: &mut Rig, track: TrackId) {
+    rig.render_track(track).unwrap();
+    rig.until("it is rendered", |session| {
+        session
+            .jobs()
+            .iter()
+            .all(|job| job.kind != JobKind::Rendering)
+    });
+}
+
+#[test]
+fn who_does_not_have_the_plugin_hears_its_file() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot, clip) = song(&mut rig);
+    let gain = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("it is ready", |session| is_ready(session, gain));
+    let [organ, quieter] = &rig.plugins.running()[..] else {
+        panic!("two plugins");
+    };
+    organ.turn_knob(150);
+    quieter.turn_knob(60);
+    let source = rig.project().clip(clip).unwrap().source;
+    // Over the end of the region, so that it has a tail.
+    let last = [note(3 * BEAT, BEAT, 72)];
+    rig.edit(|editor| editor.add_notes(source, &last)).unwrap();
+    let live = bounce(&mut rig, "Live.wav", Format::Float32);
+
+    render(&mut rig, track);
+    let notices = rig.notices();
+    assert!(notices.last().unwrap().contains("Keys"), "{notices:?}");
+    let project = rig.project();
+    let version = project.versions_of(source).next().unwrap().clone();
+    assert_eq!(version.slots, [slot, gain]);
+    assert_eq!((version.beat_zero, version.length), (0, BAR));
+    assert!(version.frames > 96_000, "the tail is there");
+    let recipe = project.recipe(source, track).unwrap();
+    assert_eq!(version.recipe, recipe);
+
+    rig.close();
+    rig.plugins.uninstall(&instrument());
+    rig.plugins.uninstall(&effect());
+    rig.open();
+    rig.until("the file is loaded", |session| {
+        session.region_sound(clip) == Some(RegionSound::UpToDate)
+    });
+    assert_eq!(rig.slot_state(slot).status, SlotStatus::NotInstalled);
+    let file = bounce(&mut rig, "File.wav", Format::Float32);
+    let frames = live.len().min(file.len());
+    assert!(difference(&live[..frames], &file[..frames]) < 1e-5);
+    assert!(peak(&file) > 0.05);
+}
+
+#[test]
+fn a_loud_render_is_turned_down_in_its_file_only() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, clip) = song(&mut rig);
+    for _ in 0..5 {
+        rig.insert_plugin(track, arithmetic(11, "x2"), None)
+            .unwrap();
+    }
+    let live = bounce(&mut rig, "Live.wav", Format::Float32);
+    assert!(peak(&live) > 2.0);
+    render(&mut rig, track);
+    let source = rig.project().clip(clip).unwrap().source;
+    let version = rig.project().versions_of(source).next().unwrap().clone();
+    assert!((version.gain - f64::from(peak(&live))).abs() < 1e-3);
+    let stored = rig
+        .song()
+        .join("files")
+        .join(format!("{}.wav", version.file));
+    assert!(peak(&read(&stored)) <= 1.0);
+
+    host.is_hidden.set(true);
+    rig.close();
+    rig.open();
+    rig.until("the file is loaded", |session| {
+        session.region_sound(clip) == Some(RegionSound::UpToDate)
+    });
+    let file = bounce(&mut rig, "File.wav", Format::Float32);
+    let frames = live.len().min(file.len());
+    assert!(difference(&live[..frames], &file[..frames]) < 1e-4);
+}
+
+#[test]
+fn a_render_that_did_not_keep_up_is_thrown_away() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, clip) = song(&mut rig);
+    host.is_late.set(true);
+    render(&mut rig, track);
+    let source = rig.project().clip(clip).unwrap().source;
+    assert_eq!(rig.project().versions_of(source).count(), 0);
+    let notice = rig.notices().pop().unwrap();
+    assert!(notice.contains("did not keep up"), "{notice}");
+    // Asking again is trying again.
+    host.is_late.set(false);
+    render(&mut rig, track);
+    assert_eq!(rig.project().versions_of(source).count(), 1);
+}
+
+#[test]
+fn a_silent_render_is_mentioned_once() {
+    let host = Rc::new(StrangeHost::default());
+    let mut rig = strange_rig(&host);
+    let (track, _, clip) = song(&mut rig);
+    let muffler = rig.insert_plugin(track, arithmetic(12, "x0"), None);
+    let muffler = muffler.unwrap();
+    rig.until("it is ready", |session| is_ready(session, muffler));
+    let told = |rig: &Rig| {
+        let notices = rig.notices();
+        let is_about_it = |notice: &&String| notice.contains("“Keys” made no sound");
+        notices.iter().filter(is_about_it).count()
+    };
+    render(&mut rig, track);
+    assert_eq!(told(&rig), 1, "{:?}", rig.notices());
+    // The others have what there is, and an empty region is silent with good reason.
+    let source = rig.project().clip(clip).unwrap().source;
+    assert_eq!(rig.project().versions_of(source).count(), 1);
+    let notes: Vec<_> = rig.project().notes(source).iter().map(|n| n.id).collect();
+    rig.edit(|editor| editor.delete_notes(source, &notes))
+        .unwrap();
+    render(&mut rig, track);
+    assert_eq!(rig.project().versions_of(source).count(), 2);
+    assert_eq!(told(&rig), 1);
+    // Who asks gets an answer each time.
+    rig.edit(|editor| editor.add_notes(source, &[note(0, BEAT, 60)]))
+        .unwrap();
+    render(&mut rig, track);
+    assert_eq!(told(&rig), 2);
+}
+
+#[test]
+fn what_cannot_be_rendered_says_why() {
+    let mut rig = Rig::new("Anna");
+    let voice = rig.edit(|editor| editor.add_track(TrackKind::Audio, "Voice", None));
+    let error = rig.render_track(voice.unwrap()).unwrap_err();
+    assert!(error.to_string().contains("instrument"), "{error}");
+    let empty = rig.edit(|editor| editor.add_track(TrackKind::Instrument, "", None));
+    assert!(rig.render_track(empty.unwrap()).is_err());
+    let (track, _) = rig.add_instrument("Keys");
+    render(&mut rig, track);
+    let notices = rig.notices();
+    assert!(notices[0].contains("no regions on “Keys”"), "{notices:?}");
+}
+
+#[test]
+fn a_track_is_rendered_again_if_the_user_wants_it() {
+    let mut rig = Rig::new("Anna");
+    let (track, _, clip) = song(&mut rig);
+    let source = rig.project().clip(clip).unwrap().source;
+    let (_, second) = add_region(&mut rig, track, BAR, 72);
+    for count in 1..=2 {
+        render(&mut rig, track);
+        // Each region once, though a new version is a reason to look again.
+        assert_eq!(rig.project().versions_of(second).count(), count);
+        let versions: Vec<_> = rig.project().versions_of(source).cloned().collect();
+        assert_eq!(versions.len(), count);
+        // The newest one is heard, by everybody.
+        let found = rig.project().clip(clip).unwrap();
+        let heard = rig.project().version_for(found).unwrap().0;
+        assert_eq!(heard.id, versions[count - 1].id);
+        let notices = rig.notices();
+        assert_eq!(notices.len(), count);
+        assert!(notices[count - 1].contains("“Keys” is rendered"));
+    }
+
+    // Not if nothing has become of it.
+    rig.plugins.is_broken.set(true);
+    render(&mut rig, track);
+    let notices = rig.notices();
+    assert_eq!(notices.len(), 4, "one for each region: {notices:?}");
+    let failed = |notice: &&String| notice.contains("could not be rendered");
+    assert_eq!(notices[2..].iter().filter(failed).count(), 2);
+    assert_eq!(rig.project().versions_of(source).count(), 2);
+}
+
+#[test]
+fn another_tempo_needs_another_file() {
+    let mut rig = Rig::new("Anna");
+    let (track, slot, clip) = song(&mut rig);
+    render(&mut rig, track);
+    rig.edit(|editor| editor.set_bpm(Bpm::new(90.0).unwrap()))
+        .unwrap();
+    render(&mut rig, track);
+    let source = rig.project().clip(clip).unwrap().source;
+    let versions: Vec<_> = rig.project().versions_of(source).cloned().collect();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[1].bpm.get(), 90.0);
+    assert!(versions[1].frames > versions[0].frames);
+    assert!(is_ready(&rig, slot));
+}

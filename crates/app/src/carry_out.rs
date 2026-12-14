@@ -1,0 +1,284 @@
+//! Which function of the window carries out which command.
+
+use gpui::prelude::*;
+use gpui::{Action, App, Context, Div, InteractiveElement, Window};
+use moss_model::{TrackKind, UndoScope};
+
+use crate::commands::*;
+use crate::entry::Subject;
+use crate::layout::{Lower, Side};
+use crate::shell::Shell;
+use crate::timeline::Timeline;
+
+/// One press of a zoom key.
+const ZOOM_STEP: f64 = 1.25;
+
+impl Shell {
+    pub fn with_actions(&self, root: Div, window: &Window, cx: &Context<Self>) -> Div {
+        if self.timeline.read(cx).dialog.is_some()
+            || self.entry.is_some()
+            || self.bounce_dialog.is_some()
+        {
+            return root;
+        }
+        let root = self.with_transport(root, cx);
+        let root = self.with_window(root, cx);
+        let root = self.with_regions(root, window, cx);
+        self.with_tracks(root, cx)
+    }
+
+    fn with_transport(&self, root: Div, cx: &Context<Self>) -> Div {
+        root.on_action(in_shell::<PlayOrStop>(cx, Self::play_or_stop))
+            .on_action(in_shell::<PlayFromSelection>(cx, Self::play_from_selection))
+            .on_action(in_shell::<Record>(cx, Self::record))
+            .when(
+                self.document.read(cx).session().transport().recording,
+                |root| root.on_action(in_shell::<DiscardRecording>(cx, Self::discard_recording)),
+            )
+            .on_action(in_shell::<ToggleCountIn>(cx, Self::toggle_count_in))
+            .on_action(in_shell::<ToggleMetronome>(cx, Self::toggle_metronome))
+            .on_action(in_shell::<GoToEndOfLastRegion>(
+                cx,
+                Self::go_to_end_of_last_region,
+            ))
+            .on_action(in_window::<GoToPosition>(cx, |this, window, cx| {
+                this.open_entry(Subject::Position, true, window, cx);
+            }))
+            .on_action(in_timeline::<GoToBeginning>(cx, |t, cx| t.go_to(0, cx)))
+            .on_action(in_timeline::<Rewind>(cx, Timeline::go_to_previous_bar))
+            .on_action(in_timeline::<Forward>(cx, Timeline::go_to_next_bar))
+            .on_action(in_timeline::<ToggleCycle>(cx, Timeline::toggle_cycle))
+            .when(
+                !self.document.read(cx).selection().regions.is_empty(),
+                |root| {
+                    root.on_action(in_timeline::<SetRoundedLocators>(cx, |t, cx| {
+                        t.set_locators(true, cx);
+                    }))
+                    .on_action(in_timeline::<SetLocators>(cx, |t, cx| {
+                        t.set_locators(false, cx);
+                    }))
+                },
+            )
+    }
+
+    /// Files, panels and the view. What works without a project is in `program`.
+    fn with_window(&self, root: Div, cx: &Context<Self>) -> Div {
+        root.on_action(|_: &CloseProject, _, cx| cx.defer(crate::program::close_project))
+            .on_action(in_shell::<Save>(cx, Self::save))
+            .on_action(in_window::<SaveAs>(cx, Self::save_as))
+            .on_action(in_shell::<ImportAudio>(cx, Self::choose_audio))
+            .on_action(in_window::<Bounce>(cx, Self::open_bounce))
+            .on_action(in_window::<Share>(cx, Self::open_share))
+            .on_action(in_shell::<ToggleInspector>(cx, Self::toggle_inspector))
+            .on_action(in_window::<ToggleMixer>(cx, |this, window, cx| {
+                this.toggle_lower(Lower::Mixer, window, cx);
+            }))
+            .on_action(in_window::<TogglePianoRoll>(cx, |this, window, cx| {
+                this.toggle_lower(Lower::PianoRoll, window, cx);
+            }))
+            .on_action(in_window::<ToggleEditor>(cx, |this, window, cx| {
+                this.toggle_lower(Lower::PianoRoll, window, cx);
+            }))
+            .on_action(in_shell::<ToggleUndoHistory>(cx, |this, cx| {
+                this.toggle_side(Side::History, cx);
+            }))
+            .on_action(in_shell::<TogglePeople>(cx, |this, cx| {
+                this.toggle_side(Side::People, cx);
+            }))
+            .on_action(in_shell::<ToggleMessages>(cx, |this, cx| {
+                this.toggle_side(Side::Messages, cx);
+            }))
+            .on_action(in_window::<ToggleMusicalTyping>(cx, Self::toggle_typing))
+            .on_action(in_shell::<TogglePluginWindows>(
+                cx,
+                Self::toggle_plugin_windows,
+            ))
+            .on_action(in_timeline::<ToggleSnap>(cx, Timeline::toggle_snap))
+            .on_action(in_timeline::<ToggleCatch>(cx, Timeline::toggle_catch))
+            .on_action(in_timeline::<ToggleGlobalTracks>(
+                cx,
+                Timeline::toggle_globals,
+            ))
+            .on_action(in_timeline::<ZoomToFit>(cx, Timeline::zoom_to_fit))
+            .on_action(in_timeline::<ZoomIn>(cx, |t, cx| t.zoom_by(ZOOM_STEP, cx)))
+            .on_action(in_timeline::<ZoomOut>(cx, |t, cx| {
+                t.zoom_by(1.0 / ZOOM_STEP, cx);
+            }))
+            .on_action(in_timeline::<ZoomVerticalIn>(cx, |t, cx| {
+                t.zoom_tracks_by(ZOOM_STEP as f32, cx);
+            }))
+            .on_action(in_timeline::<ZoomVerticalOut>(cx, |t, cx| {
+                t.zoom_tracks_by(1.0 / ZOOM_STEP as f32, cx);
+            }))
+    }
+
+    fn with_regions(&self, root: Div, window: &Window, cx: &Context<Self>) -> Div {
+        let w = self.document.read(cx);
+        let session = w.session();
+        let editor = session.editor();
+        let can_undo =
+            session.recording().is_some() || editor.undo_label(UndoScope::Edits).is_some();
+        let root = root
+            .when(can_undo, |root| {
+                root.on_action(in_shell::<Undo>(cx, |this, cx| {
+                    this.document.update(cx, |document, cx| document.undo(cx));
+                }))
+            })
+            .when(editor.redo_label(UndoScope::Edits).is_some(), |root| {
+                root.on_action(in_shell::<Redo>(cx, |this, cx| {
+                    this.document.update(cx, |document, cx| document.redo(cx));
+                }))
+            });
+        // Menus dispatch actions directly, without checking key contexts.
+        let t = self.timeline.read(cx);
+        if !self.focus.is_focused(window) && !t.focus.is_focused(window) {
+            return root;
+        }
+        let ids = &w.selection().regions;
+        // Each view owns its snapshot. A note copy supersedes any saved regions.
+        let can_paste = !self.roll.read(cx).has_clipboard()
+            && !t.clipboard.is_empty()
+            && w.selection().track.is_some();
+        let can_delete = !ids.is_empty() || t.selected_signature.is_some_and(|at| at > 0);
+        let root = root
+            .when(can_paste, |root| {
+                root.on_action(in_timeline::<Paste>(cx, |t, cx| t.paste(cx)))
+            })
+            .when(can_delete, |root| {
+                root.on_action(in_timeline::<DeleteSelection>(
+                    cx,
+                    Timeline::delete_selected,
+                ))
+            });
+        if w.project().clips().len() == 0 {
+            return root;
+        }
+        let root = root
+            .on_action(in_timeline::<SelectAll>(cx, |t, cx| t.select_all(cx)))
+            .on_action(in_timeline::<PreviousRegion>(cx, |t, cx| {
+                t.neighbor(false, cx)
+            }))
+            .on_action(in_timeline::<NextRegion>(cx, |t, cx| t.neighbor(true, cx)))
+            .when(w.can_split(), |root| {
+                root.on_action(in_timeline::<Split>(cx, |t, cx| {
+                    t.split(t.playhead(cx), cx)
+                }))
+            });
+        if ids.is_empty() {
+            return root;
+        }
+        let midi = w
+            .selected_regions()
+            .any(|c| c.kind == TrackKind::Instrument);
+        let mut selected = w.selected_regions();
+        let can_join = ids.len() >= 2
+            && selected
+                .next()
+                .is_some_and(|first| selected.all(|c| c.track == first.track));
+        root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
+            .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
+            .when(can_join, |root| {
+                root.on_action(in_timeline::<Join>(cx, |t, cx| t.join(cx)))
+            })
+            .on_action(in_timeline::<Repeat>(cx, |t, cx| t.repeat(cx)))
+            .on_action(in_timeline::<MuteRegions>(cx, |t, cx| t.mute_regions(cx)))
+            .on_action(in_timeline::<LoopRegions>(cx, |t, cx| t.loop_regions(cx)))
+            .when(ids.iter().any(|id| w.is_alias(*id)), |root| {
+                root.on_action(in_timeline::<Independent>(cx, |t, cx| {
+                    t.edit_selection(cx, |e, ids| e.make_independent(ids));
+                }))
+            })
+            .on_action(in_timeline::<MoveToPlayhead>(cx, |t, cx| {
+                t.move_to_playhead(cx);
+            }))
+            .when(midi, |root| {
+                root.on_action(in_shell::<Quantize>(cx, Self::quantize))
+                    .on_action(in_shell::<TransposeUp>(cx, |this, cx| {
+                        this.transpose(1, cx);
+                    }))
+                    .on_action(in_shell::<TransposeDown>(cx, |this, cx| {
+                        this.transpose(-1, cx);
+                    }))
+            })
+            .on_action(in_timeline::<NudgeLeft>(cx, |t, cx| t.nudge(-1, cx)))
+            .on_action(in_timeline::<NudgeRight>(cx, |t, cx| t.nudge(1, cx)))
+            .on_action(in_window::<RenameRegions>(cx, |this, window, cx| {
+                this.timeline
+                    .update(cx, |t, cx| t.rename_regions(window, cx));
+            }))
+    }
+
+    fn copy_regions(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if !self.document.read(cx).selection().regions.is_empty() {
+            self.timeline.update(cx, |t, cx| t.copy(cut, cx));
+            self.roll
+                .update(cx, crate::piano_roll::PianoRoll::clear_clipboard);
+        }
+    }
+
+    /// Makes the instruments mine that keep me from changing the selected regions.
+    fn take_over(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            let slots = w.instruments_of_others();
+            w.change(cx, |session| session.take_over_plugins(&slots));
+        });
+    }
+
+    fn with_tracks(&self, root: Div, cx: &Context<Self>) -> Div {
+        let root = root
+            .on_action(in_timeline::<NewTracks>(cx, |t, cx| t.new_tracks(cx)))
+            .on_action(in_timeline::<NewInstrument>(cx, |t, cx| {
+                t.add_track(TrackKind::Instrument, cx);
+            }))
+            .on_action(in_timeline::<NewAudio>(cx, |t, cx| {
+                t.add_track(TrackKind::Audio, cx);
+            }));
+        let w = self.document.read(cx);
+        let root = root.when(w.can_take_over(), |root| {
+            root.on_action(in_shell::<TakeOver>(cx, Self::take_over))
+        });
+        if w.selection().track.is_none() {
+            return root;
+        }
+        root.on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
+            t.duplicate_track(cx);
+        }))
+        .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
+        .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
+            this.timeline
+                .update(cx, |t, cx| t.rename_selected_track(window, cx));
+        }))
+        .on_action(in_timeline::<RenderTrack>(cx, |t, cx| t.render_track(cx)))
+        .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
+            t.step_track(-1, cx);
+        }))
+        .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
+        .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
+        .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
+        .on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx)))
+    }
+}
+
+/// A listener that carries out an action with a method of [`Shell`].
+fn in_shell<A: Action>(
+    cx: &Context<Shell>,
+    run: fn(&mut Shell, &mut Context<Shell>),
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |shell, _: &A, _, cx| run(shell, cx))
+}
+
+/// The same, for a method that needs the window, for example to move the focus.
+fn in_window<A: Action>(
+    cx: &Context<Shell>,
+    run: fn(&mut Shell, &mut Window, &mut Context<Shell>),
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |shell, _: &A, window, cx| run(shell, window, cx))
+}
+
+/// A listener that carries out an action with a method of [`Timeline`].
+fn in_timeline<A: Action>(
+    cx: &Context<Shell>,
+    run: fn(&mut Timeline, &mut Context<Timeline>),
+) -> impl Fn(&A, &mut Window, &mut App) + 'static {
+    cx.listener(move |shell, _: &A, _, cx| shell.timeline.update(cx, run))
+}
