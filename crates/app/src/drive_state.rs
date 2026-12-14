@@ -122,6 +122,18 @@ fn write_track(
         for note in notes {
             writeln!(out, "    note {note}")?;
         }
+        if let Some((folder, chosen)) = project.takes_of(clip).zip(clip.chosen) {
+            writeln!(out, "    plays {:?}", folder.name_of(chosen.choice))?;
+            for take in &folder.takes {
+                let (name, start, end) = (&take.name, take.start, take.end);
+                writeln!(out, "    take {name:?} {start}..{end}")?;
+            }
+            for section in project.sections(clip) {
+                let take = section.take.and_then(|id| folder.take(id));
+                let name = take.map_or("", |take| &take.name);
+                writeln!(out, "    part {name:?} {}..{}", section.start, section.end)?;
+            }
+        }
         if let Some(recording) = project.recording(clip.source) {
             let state = session.file_state(recording.file);
             let [a, b, c, d, ..] = recording.file.0;

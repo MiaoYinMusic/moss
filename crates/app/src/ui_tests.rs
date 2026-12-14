@@ -2,6 +2,7 @@
 //! real plugin involved.
 
 mod audio;
+mod takes;
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -114,7 +115,7 @@ impl<'a> Rig<'a> {
             timeline.areas.lanes.origin
                 + point(
                     px(timeline.viewport.x_of(tick as f64)),
-                    px(timeline.viewport.y_of_track(row) + 40.0),
+                    px(timeline.y_of_row(row) + 40.0),
                 )
         })
     }
@@ -1188,7 +1189,7 @@ fn dragging_the_lcd_beat_follows_a_new_signature_across_the_bar_line(cx: &mut Te
 
 impl Rig<'_> {
     fn header(&mut self, row: usize, x: f32, y: f32) -> Point<Pixels> {
-        self.timeline(|t| t.areas.headers.origin + point(px(x), px(t.viewport.y_of_track(row) + y)))
+        self.timeline(|t| t.areas.headers.origin + point(px(x), px(t.y_of_row(row) + y)))
     }
 
     fn selected_track(&self) -> TrackId {
@@ -1917,6 +1918,7 @@ fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestApp
             first_frame: 0,
             frames: 48_000,
             pass: 0,
+            previous: None,
         });
         cx.notify();
         assert_eq!(w.project().end(), end);

@@ -781,7 +781,7 @@ impl Shell {
             let at = timeline.snapped_tick_under(position, window.modifiers(), cx);
             let y = position.y - timeline.areas.lanes.top();
             let tracks = timeline.document.read(cx).project().tracks_in_order();
-            let track = (timeline.viewport.track_at(y.into()))
+            let track = (timeline.row_at(y.into()))
                 .and_then(|row| tracks.get(row))
                 .filter(|track| track.kind == TrackKind::Audio)
                 .map(|track| track.id);

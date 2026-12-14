@@ -7,6 +7,7 @@ use moss_model::{Clip, ClipId, EditError, Editor, FlexMode, Project, Ticks, Trac
 use moss_session::{Analysis, Changed, FileState, Session, SessionError};
 
 use crate::audio_editor::{AudioContent, AudioEditor, AudioEvent, AudioRegion};
+use crate::takes::pieces;
 use crate::timeline_paint::colors;
 use crate::workspace::Workspace;
 
@@ -96,25 +97,38 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
     // The colours are those of the tracks area.
     let row = (project.tracks_in_order().iter()).position(|t| t.id == track)?;
     let track = project.track(track)?;
-    let region = |clip: &Clip| {
+    // A comp shows what it is made of. The model says why it cannot be flexed.
+    let region = |clip: Clip| {
         let recording = *project.recording(clip.source)?;
-        let named = [&clip.name, &track.name];
+        let name = match clip.name.is_empty() {
+            true => track.name.clone(),
+            false => clip.name.clone(),
+        };
         let colour = clip.colour.or(track.colour);
         Some(AudioRegion {
             flex: project.flex(clip.source),
-            edges: project.flex_edges(clip)?,
+            edges: project.flex_edges(&clip)?,
             analysis: session.analysis(recording.file),
             peaks: w.peaks(recording.file),
             frames: session.frames(recording.file),
-            name: (named.into_iter().find(|name| !name.is_empty()))
-                .cloned()
-                .unwrap_or_default(),
+            name,
             colors: colors(row, colour, clip.muted || track.muted),
-            clip: clip.clone(),
+            clip,
             recording,
         })
     };
-    let mut regions: Vec<_> = project.clips_on(track.id).filter_map(region).collect();
+    let pieces = project.clips_on(track.id).flat_map(|clip| {
+        let choice = project.takes_of(clip).zip(clip.chosen);
+        let choice = choice.map(|(folder, chosen)| folder.name_of(chosen.choice));
+        let mut pieces = pieces(project, clip);
+        if let Some(choice) = choice {
+            for piece in &mut pieces {
+                piece.name = format!("{}: {choice}", piece.name);
+            }
+        }
+        pieces
+    });
+    let mut regions: Vec<_> = pieces.filter_map(region).collect();
     // The one that is heard where several overlap comes last.
     regions.sort_by_key(|region| region.clip.height());
     Some(AudioContent {

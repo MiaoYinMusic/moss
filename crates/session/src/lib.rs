@@ -33,7 +33,7 @@ mod transport;
 pub use error::SessionError;
 pub use plan::RegionSound;
 pub use profile::Profile;
-pub use recording::{InterruptedRecording, Keyboards, LiveEvent, RecordingPreview};
+pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
 pub use session::Session;
 pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
 pub use sounds::{

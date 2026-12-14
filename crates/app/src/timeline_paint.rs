@@ -24,6 +24,7 @@ use crate::icons::Icon;
 use crate::musical_time::Position;
 use crate::peaks::Waveform;
 use crate::ruler::marker_width;
+use crate::takes_paint;
 use crate::theme::{self, TrackColors};
 use crate::timeline::{Gesture, Timeline};
 use crate::track_header;
@@ -122,6 +123,7 @@ impl Element for TimelineElement {
                     window.set_window_cursor_style(CursorStyle::ClosedHand);
                 }
                 Some(Gesture::Cycle(drag)) => window.set_window_cursor_style(drag.cursor()),
+                Some(Gesture::Swipe(swipe)) => window.set_window_cursor_style(swipe.cursor()),
                 Some(Gesture::Playhead { .. }) => {}
                 None => {
                     if let Some(cursor) = timeline.cursor {
@@ -239,7 +241,7 @@ impl Painter<'_> {
             .paint_quad(fill(bounds, color).corner_radii(corners));
     }
 
-    fn column_ticks(&self, t: &Timeline) -> f64 {
+    pub fn column_ticks(&self, t: &Timeline) -> f64 {
         t.viewport.ticks_per_px() * f64::from(wave_column(&t.viewport, self.device_pixel))
     }
 
@@ -255,7 +257,7 @@ impl Painter<'_> {
     }
 
     /// A line exactly one device pixel wide.
-    fn vertical_line(&mut self, x: Pixels, top: Pixels, bottom: Pixels, color: Hsla) {
+    pub fn vertical_line(&mut self, x: Pixels, top: Pixels, bottom: Pixels, color: Hsla) {
         let x = self.window.pixel_snap(x);
         let width = px(self.device_pixel);
         self.rect(
@@ -275,7 +277,7 @@ impl Painter<'_> {
 
     /// Cuts the collected labels where `bounds`, which was drawn after them,
     /// covers them.
-    fn cover_labels(&mut self, bounds: Bounds<Pixels>) {
+    pub fn cover_labels(&mut self, bounds: Bounds<Pixels>) {
         for label in &mut self.labels[self.first_label..] {
             let clip = &mut label.clip;
             if !clip.intersects(&bounds) {
@@ -362,7 +364,8 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
 
     painter.rect(lanes, theme::window());
     for (index, _) in tracks.iter().enumerate() {
-        let lane = lane_bounds(index, viewport, lanes);
+        let mut lane = timeline.lane_bounds(index);
+        lane.size.height += px(timeline.takes_below(index));
         let color = if index % 2 == 0 {
             theme::lane()
         } else {
@@ -388,14 +391,16 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     let to = viewport.tick_at(lanes.size.width.into()).ceil() as Ticks;
     let copying = matches!(timeline.gesture, Some(Gesture::Region(d)) if d.copy);
     for index in 1..=tracks.len() {
-        let y = lanes.top() + px(viewport.y_of_track(index));
+        let y = lanes.top() + px(timeline.y_of_row(index));
         if y > lanes.top() && y < lanes.bottom() {
             painter.horizontal_line(y, lanes.left(), lanes.right(), theme::border());
         }
     }
     painter.clipped(lanes, |painter| {
         for (row, track) in tracks.iter().enumerate() {
-            if !lane_bounds(row, viewport, lanes).intersects(&lanes) {
+            let mut lane = timeline.lane_bounds(row);
+            lane.size.height += px(timeline.takes_below(row));
+            if !lane.intersects(&lanes) {
                 continue;
             }
             painter.first_label = painter.labels.len();
@@ -403,13 +408,13 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
                 if !copying && timeline.preview.iter().any(|c| c.id == clip.id) {
                     continue;
                 }
-                paint_clip(timeline, w, clip, row, w.is_selected(clip.id), painter);
+                paint_clip(timeline, w, clip, row, w.is_selected(clip.id), painter, cx);
             }
         }
         painter.first_label = 0;
         for clip in &timeline.preview {
             if let Some(row) = tracks.iter().position(|t| t.id == clip.track) {
-                paint_clip(timeline, w, clip, row, true, painter);
+                paint_clip(timeline, w, clip, row, true, painter, cx);
             }
         }
         for preview in w.recording() {
@@ -430,14 +435,6 @@ fn lines_on_screen(timeline: &Timeline, cx: &Context<Timeline>, draw: impl FnMut
         .tick_at(timeline.areas.lanes.size.width.into())
         .ceil() as Ticks;
     (timeline.grid).lines(bars, viewport.ticks_per_px(), left, right, draw);
-}
-
-fn lane_bounds(row: usize, viewport: &Viewport, lanes: Bounds<Pixels>) -> Bounds<Pixels> {
-    let top = lanes.top() + px(viewport.y_of_track(row));
-    Bounds::new(
-        point(lanes.left(), top),
-        size(lanes.size.width, px(viewport.track_height())),
-    )
 }
 
 pub fn colors(row: usize, colour: Option<u32>, muted: bool) -> TrackColors {
@@ -466,8 +463,16 @@ pub fn colors(row: usize, colour: Option<u32>, muted: bool) -> TrackColors {
     TrackColors { body, title, wave }
 }
 
-fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool, p: &mut Painter) {
-    let lane = lane_bounds(row, &t.viewport, t.areas.lanes);
+fn paint_clip(
+    t: &Timeline,
+    w: &Workspace,
+    c: &Clip,
+    row: usize,
+    selected: bool,
+    p: &mut Painter,
+    cx: &App,
+) {
+    let lane = t.lane_bounds(row);
     let project = w.project();
     let Some(track) = project.track(c.track) else {
         return;
@@ -481,6 +486,8 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
         .zip(peaks.as_deref())
         .map(|(r, peaks)| Waveform::recording(peaks, r, c, flex.as_ref(), p.column_ticks(t)));
     let notes = (c.kind == TrackKind::Instrument).then(|| project.notes(c.source));
+    let takes = project.takes_of(c).zip(c.chosen);
+    let sections = takes.map(|_| takes_paint::sections(t, w, c, cx));
     let owner = recording
         .map(|r| r.author)
         .or_else(|| project.instrument(c.sound_from)?.owner);
@@ -512,7 +519,10 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
         if let Some(notes) = &notes {
             body.notes(notes.iter().map(BarNote::from), start - c.source_start, p);
         }
-        if let Some(wave) = wave {
+        if let Some(sections) = sections.as_ref().filter(|_| stride == 1) {
+            takes_paint::comp(t, w, &body, c, sections, start - c.start, p);
+            body.fades(c, project.bpm().samples_per_tick(1000.), p);
+        } else if let Some(wave) = wave {
             body.wave(wave, start, end, p);
             body.fades(c, project.bpm().samples_per_tick(1000.), p);
         }
@@ -535,9 +545,30 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
                 (Icon::Cycle, c.looped != Loop::Off),
             ];
             let signs = signs.into_iter().filter(|(_, is_on)| *is_on);
-            body.title(signs.map(|(icon, _)| icon), format!("{status}{name}"), p);
+            let signs = signs.map(|(icon, _)| icon);
+            let Some((folder, chosen)) = takes else {
+                body.title(signs, format!("{status}{name}"), 0., p);
+                pass += stride;
+                continue;
+            };
+            let choice = folder.name_of(chosen.choice);
+            let indent = if pass == 0 { SIGN } else { 0. };
+            body.title(signs, format!("{status}{name}: {choice}"), indent, p);
+            if pass == 0 && body.bounds.top() - px(CLIP_TITLE_HEIGHT) >= t.areas.lanes.top() {
+                let top = body.bounds.top() - px(CLIP_TITLE_HEIGHT);
+                let title = Bounds::new(
+                    point(body.visible.left(), top),
+                    size(body.visible.size.width, px(CLIP_TITLE_HEIGHT)),
+                );
+                takes_paint::title_buttons(t, c, title, body.title, p);
+            }
         }
         pass += stride;
+    }
+    if let (Some((folder, _)), Some(sections)) = (takes, &sections)
+        && t.shows_takes(c.id)
+    {
+        takes_paint::lanes(t, w, c, folder, sections, row, (track, palette), p);
     }
 }
 
@@ -550,7 +581,26 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
     else {
         return;
     };
-    let lane = lane_bounds(row, &t.viewport, t.areas.lanes);
+    let lane = t.lane_bounds(row);
+    // The passes of the cycle, and what was there before.
+    let under = w.between(preview.track, preview.start, preview.end);
+    let under = under.filter(|clip| !clip.muted).map(|clip| {
+        let folder = w.project().takes_of(clip);
+        folder.map_or(1, |folder| folder.takes.len())
+    });
+    let take = under.max().unwrap_or(0) + preview.pass as usize + 1;
+    // What has just been recorded stays behind it, so one sees that it is kept.
+    if let Some((previous, peaks)) = preview.previous.zip(preview.peaks.as_ref()) {
+        let (start, end) = (previous.start, previous.end);
+        let colour = w.project().track(preview.track).and_then(|it| it.colour);
+        let palette = colors(row, colour, false);
+        if let Some(body) = region(t, lane, start, end, palette, false, p) {
+            let frames = previous.first_frame..previous.first_frame + previous.frames;
+            let wave = Waveform::preview(peaks, frames, end - start, p.column_ticks(t));
+            body.wave(wave, start, end, p);
+            body.title([].into_iter(), format!("Take {}", take - 1), 0., p);
+        }
+    }
     let palette = colors(row, Some(0xf4574c), false);
     let Some(body) = region(t, lane, preview.start, preview.end, palette, false, p) else {
         return;
@@ -565,7 +615,11 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
         );
         body.wave(wave, preview.start, preview.end, p);
     }
-    body.title([Icon::Record].into_iter(), "Recording".into(), p);
+    let name = match preview.notes.is_empty() && take > 1 {
+        true => format!("Take {take}"),
+        false => "Recording".into(),
+    };
+    body.title([Icon::Record].into_iter(), name, 0., p);
 }
 
 /// What a region shows of a note.
@@ -596,14 +650,15 @@ impl From<&NewNote> for BarNote {
     }
 }
 
-struct Body<'a> {
-    visible: Bounds<Pixels>,
-    bounds: Bounds<Pixels>,
-    lanes: Bounds<Pixels>,
-    viewport: &'a Viewport,
-    ink: Hsla,
+pub struct Body<'a> {
+    pub visible: Bounds<Pixels>,
+    /// Below the title.
+    pub bounds: Bounds<Pixels>,
+    pub lanes: Bounds<Pixels>,
+    pub viewport: &'a Viewport,
+    pub ink: Hsla,
     /// Of the name.
-    title: Hsla,
+    pub title: Hsla,
 }
 
 fn region<'a>(
@@ -695,13 +750,13 @@ fn wave_column(view: &Viewport, device_pixel: f32) -> f32 {
 }
 
 impl Body<'_> {
-    /// The `signs` come before the name.
-    fn title(&self, signs: impl Iterator<Item = Icon>, name: String, p: &mut Painter) {
+    /// The `signs` come before the name, and before them is room for `indent`.
+    fn title(&self, signs: impl Iterator<Item = Icon>, name: String, indent: f32, p: &mut Painter) {
         let top = self.bounds.top() - px(CLIP_TITLE_HEIGHT);
         if top < self.lanes.top() || self.visible.size.width <= px(MIN_LABEL_WIDTH) {
             return;
         }
-        let mut left = self.visible.left() + px(6.);
+        let mut left = self.visible.left() + px(6. + indent);
         for icon in signs {
             let center = point(left + px(5.), top + px(CLIP_TITLE_HEIGHT / 2.));
             p.icon(icon, center, 11., self.visible, self.title);
@@ -735,7 +790,7 @@ impl Body<'_> {
 
     // Columns are aligned in project time so scrolling never changes which
     // samples land in the same column.
-    fn wave(&self, wave: Waveform, start: Ticks, end: Ticks, p: &mut Painter) {
+    pub fn wave(&self, wave: Waveform, start: Ticks, end: Ticks, p: &mut Painter) {
         let visible = self.bounds.intersect(&self.lanes);
         if visible.size.height <= px(0.) {
             return;

@@ -35,6 +35,11 @@ pub struct ProjectChanged;
 
 impl EventEmitter<ProjectChanged> for Workspace {}
 
+/// These regions have just got new takes.
+pub struct Recorded(pub Vec<ClipId>);
+
+impl EventEmitter<Recorded> for Workspace {}
+
 /// The length of the cycle range before anybody has changed it.
 const CYCLE_BARS: i64 = 4;
 
@@ -255,6 +260,12 @@ impl Workspace {
         // Notes also go into a region that is there already.
         let regions = if new.is_empty() { on_tracks } else { new };
         if !regions.is_empty() {
+            let has_takes = |id: &ClipId| {
+                let clip = self.project().clip(*id);
+                clip.is_some_and(|clip| clip.chosen.is_some())
+            };
+            let with_takes = regions.iter().copied().filter(has_takes).collect();
+            cx.emit(Recorded(with_takes));
             let selected = self.selection.track.filter(|id| take.tracks.contains(id));
             let track = selected.or(take.tracks.first().copied());
             self.select(track, regions, cx);

@@ -46,6 +46,17 @@ pub struct RecordingPreview {
     pub frames: u64,
     /// Counts the passes of the cycle, from 0.
     pub pass: u32,
+    /// The pass before this one, which will be a take of its own. Only for audio.
+    pub previous: Option<PreviousPass>,
+}
+
+/// Fields as in [`RecordingPreview`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviousPass {
+    pub start: Ticks,
+    pub end: Ticks,
+    pub first_frame: u64,
+    pub frames: u64,
 }
 
 /// A recording that a crash has cut off.

@@ -457,6 +457,9 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<bool, EditE
         bpm: facts.bpm,
         takes: takes.collect(),
     };
+    if new.takes.is_empty() {
+        return Ok(false);
+    }
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());

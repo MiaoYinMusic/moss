@@ -1213,6 +1213,7 @@ mod tests {
             first_frame: 0,
             frames: 0,
             pass: 0,
+            previous: None,
         };
         assert_eq!(recording_notes(clip, Some(&take))[0].start, 2 * Q);
         take.track = TrackId::from_raw(3);

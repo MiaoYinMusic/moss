@@ -339,3 +339,27 @@ fn a_failed_create_does_not_remove_somebody_elses_file() {
     assert!(result.is_err());
     assert_eq!(fs::read(occupied).unwrap(), b"another take");
 }
+
+#[test]
+fn a_take_shorter_than_one_tick_after_a_tempo_change_is_empty() {
+    let (mut editor, track) = editor();
+    let take = written(track, 0, 30);
+    editor.set_bpm(Bpm::new(60.0).unwrap()).unwrap();
+    assert!(!land(&mut editor, &take).unwrap());
+    assert!(editor.project().clips().next().is_none());
+}
+
+#[test]
+fn a_count_in_before_bar_one_is_kept_out_of_the_comp() {
+    let (mut editor, track) = editor();
+    add_old(&mut editor, track, 0, 2);
+    let mut take = written(track, 0, 2 * BAR_FRAMES);
+    take.facts.segments[0].tick = -BAR as f64;
+    assert!(land(&mut editor, &take).unwrap());
+    let spans = editor.project().audio_spans(track);
+    assert_eq!(
+        (spans[0].start, spans[0].end, spans[0].first_frame),
+        (0, BAR, BAR_FRAMES)
+    );
+    assert_eq!(spans[1].file, FileHash([1; 32]));
+}

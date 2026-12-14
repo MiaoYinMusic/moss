@@ -496,6 +496,12 @@ fn a_comp_plays_parts_of_several_files_that_fade_into_each_other() {
     editor.set_clip_fades(&[clip], 10.0, 3_000.0).unwrap();
 
     let mut fake = Fake::default().with_file(file(2), 8 * FRAMES_PER_BAR);
+    let region = editor.project().clip(clip).unwrap();
+    let only_first = Fake::default().with_file(file(1), FRAMES_PER_BAR);
+    assert_eq!(
+        region_sound(editor.project(), &only_first, region),
+        RegionSound::Loading
+    );
     let needs = Planned::of_audio(editor.project(), &fake, track).needs;
     for number in [1, 2] {
         assert!(needs.iter().any(|need| need.file == file(number)));
@@ -632,4 +638,42 @@ fn a_plain_split_through_a_flexed_tone_reuses_the_vocoder_run() {
                 .all(|x| (x[2] - x[0]).abs() < 0.08)
         );
     }
+}
+
+#[test]
+fn renaming_a_take_reuses_the_plan_of_a_large_comp() {
+    let mut e = editor();
+    let track = e.add_track(TrackKind::Audio, "Voice", None).unwrap();
+    let takes = (0..200).map(|index| moss_model::NewTake {
+        start: 0,
+        end: BAR,
+        frame: (index * FRAMES_PER_BAR) as f64,
+    });
+    let new = moss_model::NewTakes {
+        file: file(1),
+        frames: 200 * FRAMES_PER_BAR,
+        bpm: e.project().bpm(),
+        takes: takes.collect(),
+    };
+    let id = e.record_takes(track, &new, "Voice").unwrap()[0];
+    let folder = e.project().takes_of(e.project().clip(id).unwrap()).unwrap();
+    let first = folder.takes[0].id;
+    let strokes = (0..500)
+        .map(|i| moss_model::Stroke {
+            start: i * BAR / 500,
+            end: (i + 1) * BAR / 500,
+            take: Some(folder.takes[i as usize % 200].id),
+        })
+        .collect::<Vec<_>>();
+    e.comp(id, &strokes).unwrap();
+    let mut planner = Planner::default();
+    let material = Fake::default().with_file(file(1), 1);
+    let before = plan(&mut planner, &e, &material);
+    assert_eq!(before.tracks[0].clips.len(), 500);
+    e.take_dirty();
+    e.rename_take(moss_model::Choice::Take(first), "Warm up")
+        .unwrap();
+    planner.forget(&e.take_dirty(), &[], &[]);
+    let after = plan(&mut planner, &e, &material);
+    assert!(Arc::ptr_eq(&before.tracks[0].clips, &after.tracks[0].clips));
 }

@@ -65,6 +65,10 @@ icons! {
     Invite = r##"<circle cx="10" cy="8" r="3.5"/><path d="M3.5 19.5c.3-3.5 3-5.6 6.5-5.6 1.2 0 2.3.2 3.2.7M18 13.5v6M15 16.5h6"/>"##;
     Chevron = r##"<path stroke-width="2.2" d="M7.5 10l4.5 4.5 4.5-4.5"/>"##;
     Close = r##"<path stroke-width="2" d="M7 7l10 10M17 7L7 17"/>"##;
+    TriangleRight = r##"<path fill="#000" stroke-width="2" d="M8.5 5.5v13l9-6.5z"/>"##;
+    TriangleDown = r##"<path fill="#000" stroke-width="2" d="M5.5 8.5h13l-6.5 9z"/>"##;
+    // Parts of two takes.
+    Swipe = r##"<path stroke-width="1.6" d="M3 8h18M3 16h18"/><path stroke-width="5" d="M5.5 8h5.5M13 16h5.5"/>"##;
     Check = r##"<path stroke-width="2.4" d="M5.5 12.5l4.3 4.3L18.5 8"/>"##;
     Power = r##"<path stroke-width="2.2" d="M12 4v7.5M7.3 7a7 7 0 1 0 9.4 0"/>"##;
     Alias = r##"<path stroke-width="2.4" d="M7 17L17 7M9.5 7H17v7.5"/>"##;

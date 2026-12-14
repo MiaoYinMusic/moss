@@ -52,6 +52,8 @@ pub mod share_dialog;
 mod shell;
 mod side_panel;
 pub mod start_window;
+mod takes;
+mod takes_paint;
 mod text_field;
 mod theme;
 pub mod timeline;

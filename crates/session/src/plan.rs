@@ -588,6 +588,17 @@ pub(crate) fn region_sound(
     clip: &Clip,
 ) -> RegionSound {
     if clip.kind == TrackKind::Audio {
+        if clip.chosen.is_some() {
+            for section in project.sections(clip) {
+                let Some(recording) = project.recording(section.source) else {
+                    return RegionSound::NoSound;
+                };
+                if material.file_state(recording.file) != FileState::Ready {
+                    return RegionSound::Loading;
+                }
+            }
+            return RegionSound::UpToDate;
+        }
         return match project.recording(clip.source) {
             Some(recording) => match material.file_state(recording.file) {
                 FileState::Ready => RegionSound::UpToDate,

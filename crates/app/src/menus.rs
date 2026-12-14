@@ -6,7 +6,7 @@ use gpui::{
     Action, Context, Div, Focusable, MouseButton, Pixels, Point, SharedString, Stateful, Window,
     anchored, deferred, div, point, prelude::*, px,
 };
-use moss_model::{ClipId, InputChannels, Loop, Ticks, TrackId, TrackKind};
+use moss_model::{Choice, ClipId, InputChannels, Loop, TakeId, Ticks, TrackId, TrackKind};
 
 use crate::audio_editor::AudioEvent;
 use crate::channel_strip::StripEvent;
@@ -43,6 +43,11 @@ pub enum Popup {
     },
     /// The selected regions.
     Region,
+    /// The takes of a region, and the one under the pointer.
+    Takes {
+        clip: ClipId,
+        take: Option<TakeId>,
+    },
     /// An empty place in the tracks area, with its track and the time there.
     Lane(Option<(TrackId, Ticks)>),
     /// The selected notes.
@@ -69,6 +74,7 @@ impl Popup {
             Self::Track
                 | Self::Inputs { .. }
                 | Self::Region
+                | Self::Takes { .. }
                 | Self::Lane(_)
                 | Self::Notes
                 | Self::Audio { .. }
@@ -86,6 +92,7 @@ impl Popup {
             Self::Track => "menu-track",
             Self::Inputs { .. } => "menu-inputs",
             Self::Region => "menu-region",
+            Self::Takes { .. } => "menu-takes",
             Self::Lane(_) => "menu-lane",
             Self::Notes => "menu-notes",
             Self::Audio { .. } => "menu-audio",
@@ -492,6 +499,7 @@ impl Shell {
             Popup::Track => self.track_items(cx),
             Popup::Inputs { track, channels } => self.input_items(track, channels, cx),
             Popup::Region => self.region_items(cx),
+            Popup::Takes { clip, take } => self.take_items(clip, take, cx),
             Popup::Lane(place) => self.lane_items(place, cx),
             Popup::Audio { marker, hit } => self.audio_items(marker, hit),
             Popup::Notes => vec![
@@ -668,8 +676,24 @@ impl Shell {
                 command::<ResetFlex>(false),
             ],
         };
+        let takes = match w.selected_regions().any(|clip| clip.chosen.is_some()) {
+            true => vec![
+                command::<ToggleTakes>(false),
+                command::<PreviousTake>(false),
+                command::<NextTake>(false),
+                command::<NewComp>(false),
+                command::<FlattenTakes>(false),
+                command::<UnpackTakes>(false),
+                command::<UnpackTakesToTracks>(false),
+            ],
+            false if !is_midi && w.selection().regions.len() > 1 => {
+                vec![command::<PackTakes>(false)]
+            }
+            false => Vec::new(),
+        };
         vec![
             self.take_over_item(cx),
+            takes,
             vec![
                 command::<Cut>(false),
                 command::<Copy>(false),
@@ -685,6 +709,57 @@ impl Shell {
             ],
             more,
             inside,
+        ]
+    }
+
+    /// What can be chosen, and what can be done with the one that is meant: the take
+    /// under the pointer, or else what the region plays.
+    fn take_items(&self, clip: ClipId, take: Option<TakeId>, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let w = self.document.read(cx);
+        let region = w.project().clip(clip);
+        let found = region.and_then(|region| {
+            let folder = w.project().takes_of(region)?;
+            Some((folder, region.chosen?.choice))
+        });
+        let Some((folder, chosen)) = found else {
+            return Vec::new();
+        };
+        let item = |id: Choice| {
+            let label = folder.name_of(id).to_owned();
+            choice(label, id == chosen, move |shell, cx| {
+                (shell.timeline).update(cx, |t, cx| t.choose_take(clip, id, cx));
+            })
+        };
+        let comps = folder.comps.iter().rev().map(|comp| Choice::Comp(comp.id));
+        let takes = folder.takes.iter().rev().map(|take| Choice::Take(take.id));
+        let meant = take.map_or(chosen, Choice::Take);
+        let name = folder.name_of(meant).to_owned();
+        let rename = {
+            let folder = folder.clone();
+            Item {
+                run: Rc::new(move |shell, window, cx| {
+                    (shell.timeline).update(cx, |t, cx| t.rename_take(&folder, meant, window, cx));
+                }),
+                ..choice(format!("Rename “{name}”…"), false, |_, _| {})
+            }
+        };
+        let delete = choice(format!("Delete “{name}”"), false, move |shell, cx| {
+            (shell.timeline).update(cx, |t, cx| t.delete_take(meant, cx));
+        });
+        let quick_swipe = self.timeline.read(cx).takes.quick_swipe;
+        vec![
+            comps.map(item).collect(),
+            takes.map(item).collect(),
+            vec![command::<NewComp>(false), rename, delete],
+            vec![
+                command::<FlattenTakes>(false),
+                command::<UnpackTakes>(false),
+                command::<UnpackTakesToTracks>(false),
+            ],
+            vec![
+                command::<ToggleTakes>(false),
+                command::<ToggleQuickSwipe>(quick_swipe),
+            ],
         ]
     }
 

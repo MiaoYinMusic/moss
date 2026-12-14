@@ -369,7 +369,7 @@ impl AudioEditor {
         Some(point(x, self.waves().center().y))
     }
 
-    fn regions(&self) -> &[AudioRegion] {
+    pub fn regions(&self) -> &[AudioRegion] {
         self.content.as_ref().map_or(&[], |c| &c.regions)
     }
 
@@ -409,6 +409,7 @@ impl AudioEditor {
             height: self.areas.lane.size.height.into(),
             end: ends.map(AudioRegion::until).max().unwrap_or(0),
             tracks: 1,
+            between: 0.0,
         }
     }
 
@@ -437,7 +438,7 @@ impl AudioEditor {
         };
         self.fit_pending = false;
         let extent = self.extent();
-        self.viewport.fit(start..end, 0..1, extent);
+        self.viewport.fit(start..end, 0..1, 0.0..0.0, extent);
     }
 
     fn tick(&self, x: Pixels) -> f64 {

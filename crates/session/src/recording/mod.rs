@@ -39,7 +39,7 @@ use moss_model::{
     EditError, InputChannels, NewControl, NewNote, Ticks, TrackId, TrackKind, UndoScope,
 };
 
-pub use api::{InterruptedRecording, LiveEvent, RecordingPreview};
+pub use api::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
 pub use keyboards::Keyboards;
 
 use crate::plan::{Overlay, note_kind};
@@ -1058,6 +1058,7 @@ fn preview_of_notes(core: &Core, take: &NoteTake) -> RecordingPreview {
         first_frame: 0,
         frames: 0,
         pass: take.pass(),
+        previous: None,
     }
 }
 
@@ -1065,7 +1066,8 @@ fn preview_of_notes(core: &Core, take: &NoteTake) -> RecordingPreview {
 fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview {
     let AudioTake { facts, peaks, .. } = take;
     let frames = peaks.as_ref().map_or(0, |peaks| peaks.frames() as u64);
-    let last = facts.stretches(frames).pop();
+    let mut stretches = facts.stretches(frames);
+    let last = stretches.last().copied();
     // Without any sound, no region grows.
     let heard = heard.filter(|_| take.frames() > 0);
     let heard = heard.map(|heard| (heard.tick, heard.pass)).or(facts.until);
@@ -1084,10 +1086,22 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         first_frame: 0,
         frames: 0,
         pass,
+        previous: None,
     };
+    let per_tick = facts.bpm.samples_per_tick(facts.rate);
+    stretches.retain(|stretch| stretch.pass + 1 == pass);
+    preview.previous = stretches.pop().map(|stretch| {
+        // Also what is not in the file yet.
+        let end = facts.cycle.map_or(stretch.end, |(_, end)| end);
+        PreviousPass {
+            start: stretch.start,
+            end,
+            first_frame: stretch.frame.max(0.0).round() as u64,
+            frames: ((end - stretch.start) as f64 * per_tick).round() as u64,
+        }
+    });
     // The file is a moment behind what is heard, also when the cycle jumps.
     if let Some(last) = last.filter(|last| last.pass == pass) {
-        let per_tick = facts.bpm.samples_per_tick(facts.rate);
         preview.start = last.start;
         preview.end = end.max(last.start);
         preview.first_frame = last.frame.max(0.0).round() as u64;

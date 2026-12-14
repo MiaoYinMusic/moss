@@ -6,7 +6,7 @@ use crate::timeline_paint::clip_title_bottom;
 use crate::workspace::Workspace;
 use gpui::{
     App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Window, point, px,
+    Window, point,
 };
 use moss_model::{
     Clip, ClipId, ClipTarget, EditError, Editor, Loop, MAX_TIME, Project, TICKS_PER_SHOWN_TICK,
@@ -158,7 +158,7 @@ impl Timeline {
     }
 
     pub fn split(&mut self, at: Ticks, cx: &mut Context<Self>) {
-        self.document.update(cx, |w, cx| {
+        let halves = self.document.update(cx, |w, cx| {
             let mut ids = w.selection().regions.clone();
             if ids.is_empty() {
                 ids.extend(
@@ -168,11 +168,17 @@ impl Timeline {
                         .map(|c| c.id),
                 );
             }
-            if let Some(right) = w.edit(cx, |e| e.split_clips(&ids, at)) {
-                ids.extend(right);
-                w.select(w.selection().track, ids, cx);
-            }
+            let right = w.edit(cx, |e| e.split_clips(&ids, at))?;
+            let halves = ids.iter().copied().zip(right.iter().copied()).collect();
+            ids.extend(right);
+            w.select(w.selection().track, ids, cx);
+            Some(halves)
         });
+        // Both halves show their takes, or none does.
+        let halves: Vec<(ClipId, ClipId)> = halves.unwrap_or_default();
+        let shown = halves.iter().filter(|(left, _)| self.shows_takes(*left));
+        let shown: Vec<_> = shown.map(|(_, right)| *right).collect();
+        self.show_takes(&shown, true, cx);
     }
 
     pub fn join(&mut self, cx: &mut Context<Self>) {
@@ -248,10 +254,8 @@ impl Timeline {
         });
     }
 
-    pub fn track_under(&self, p: Pt, cx: &Context<Self>) -> Option<TrackId> {
-        let row = self
-            .viewport
-            .track_at((p.y - self.areas.lanes.top()).into())?;
+    pub fn track_under(&self, p: Pt, cx: &App) -> Option<TrackId> {
+        let row = self.row_at((p.y - self.areas.lanes.top()).into())?;
         Some(
             self.document
                 .read(cx)
@@ -266,6 +270,10 @@ impl Timeline {
         if !self.areas.lanes.contains(&p) {
             return None;
         }
+        if self.y_in_row(p) >= self.viewport.track_height() {
+            // In the lanes of takes.
+            return None;
+        }
         let track = self.track_under(p, cx)?;
         let tick = self.tick_under(p).floor() as Ticks;
         self.document
@@ -274,13 +282,18 @@ impl Timeline {
             .next_back()
     }
 
+    /// How far it is below the top of its track.
+    fn y_in_row(&self, p: Pt) -> f32 {
+        let y = f32::from(p.y - self.areas.lanes.top());
+        self.row_at(y).map_or(y, |row| y - self.y_of_row(row))
+    }
+
     fn part(&self, c: &Clip, p: Pt, m: Modifiers) -> Part {
         let tick = self.tick_under(p);
         let edge = (self.viewport.ticks_per_px() * 8.).min(c.length as f64 / 3.);
         let left = tick - (c.start as f64) < edge;
         let right = (c.end() as f64 - tick).abs() < edge;
-        let y = (f32::from(p.y - self.areas.lanes.top()) - self.viewport.y_of_track(0))
-            % self.viewport.track_height();
+        let y = self.y_in_row(p);
         if c.kind == TrackKind::Audio && m.control && m.shift {
             if left {
                 return Part::FadeIn;
@@ -327,6 +340,10 @@ impl Timeline {
         self.before_drag = w.selection().clone();
         let track = self.track_under(p, cx).or(w.selection().track);
         self.selected_signature = None;
+        if self.press_takes(event, cx) {
+            return;
+        }
+        let w = self.document.read(cx);
         if let Some(c) = self.clip_under(p, cx) {
             let id = c.id;
             if self.scissors {
@@ -336,11 +353,13 @@ impl Timeline {
                 return;
             }
             if event.click_count == 2 {
-                let y = f32::from(p.y - self.areas.lanes.top()) - self.viewport.y_of_track(0);
+                let has_takes = c.chosen.is_some();
                 self.select(track, vec![id], cx);
                 let height = self.viewport.track_height();
-                if y % height < clip_title_bottom(height) {
+                if self.y_in_row(p) < clip_title_bottom(height) {
                     self.rename_regions(window, cx);
+                } else if has_takes {
+                    self.show_takes(&[id], !self.shows_takes(id), cx);
                 } else {
                     cx.emit(OpenEditor(id));
                 }
@@ -410,8 +429,8 @@ impl Timeline {
         let from = self.tick_under(area.origin).floor() as Ticks;
         let to = self.tick_under(area.bottom_right()).ceil() as Ticks;
         for (row, t) in w.project().tracks_in_order().iter().enumerate() {
-            let y = self.areas.lanes.top() + px(self.viewport.y_of_track(row));
-            if y < area.bottom() && y + px(self.viewport.track_height()) > area.top() {
+            let lane = self.lane_bounds(row);
+            if lane.top() < area.bottom() && lane.bottom() > area.top() {
                 ids.extend(w.between(t.id, from, to).map(|c| c.id));
             }
         }
@@ -472,9 +491,7 @@ impl Timeline {
         let index = |id| tracks.iter().position(|t| t.id == id);
         let mut rows = 0;
         if drag.part == Part::Move {
-            if let Some(row) = self
-                .viewport
-                .track_at((drag.now.y - self.areas.lanes.top()).into())
+            if let Some(row) = self.row_at((drag.now.y - self.areas.lanes.top()).into())
                 && let Some(home) = index(anchor.track)
             {
                 rows = row as isize - home as isize;
@@ -621,14 +638,14 @@ fn place(
 }
 
 fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
-    let Some(source) = project.source(c.source) else {
+    let Some((first, last)) = project.limits(c) else {
         return;
     };
     let min = TICKS_PER_SHOWN_TICK;
     let end = c.end();
     if left {
         let first = if c.kind == TrackKind::Audio {
-            source.start
+            first
         } else {
             -MAX_TIME
         };
@@ -641,7 +658,7 @@ fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
         c.length = (end - c.start).max(1);
     } else {
         let last = if c.kind == TrackKind::Audio {
-            source.end
+            last
         } else {
             MAX_TIME
         };
