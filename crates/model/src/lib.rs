@@ -17,6 +17,7 @@
 //! replicas can never disagree because of rounding. A clip shows a part of a
 //! [`Source`], in time of the source; see [`Clip`].
 
+mod arrange;
 mod bars;
 mod change;
 mod curve;
@@ -40,6 +41,7 @@ mod time;
 pub use tempo::TempoMap;
 mod value;
 
+pub use arrange::{Marker, SongSection};
 pub use bars::{Bar, Bars, Beat};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
@@ -52,8 +54,9 @@ pub use flex::{FlexMap, FlexMode, FlexPoint, flex_room};
 pub use folder::{FolderError, InputChannels, Local, ProjectFolder};
 pub use history::{HistoryEntry, UndoScope};
 pub use id::{
-    ChangeId, ClipId, CompId, ControlId, FileHash, FlexId, NoteId, ObjectId, ParseHashError,
-    PersonId, PointId, PrintId, SendId, SlotId, SourceId, TakeFolderId, TakeId, TrackId, VersionId,
+    ChangeId, ClipId, CompId, ControlId, FileHash, FlexId, MarkerId, NoteId, ObjectId,
+    ParseHashError, PersonId, PointId, PrintId, SendId, SlotId, SongSectionId, SourceId,
+    TakeFolderId, TakeId, TrackId, VersionId,
 };
 pub use mixing::{BusSend, Point};
 pub use play::{AudioSpan, Performance, PlayControl, PlayNote};

@@ -71,7 +71,7 @@ impl Editor {
         })
     }
 
-    fn put_signature(
+    pub(super) fn put_signature(
         &mut self,
         start: Ticks,
         signature: Option<TimeSignature>,

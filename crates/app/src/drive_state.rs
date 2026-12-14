@@ -42,6 +42,16 @@ fn write_all(out: &mut String, w: &Workspace) -> std::fmt::Result {
         project.bpm().get(),
         signatures.join(" ")
     )?;
+    for marker in project.markers() {
+        writeln!(out, "marker {} {:?}", marker.tick, marker.name)?;
+    }
+    for section in project.song_sections() {
+        writeln!(
+            out,
+            "section {}+{} {:?}",
+            section.start, section.length, section.name
+        )?;
+    }
     for (row, track) in project.strips_in_order().into_iter().enumerate() {
         write_track(out, session, project, row + 1, track)?;
     }

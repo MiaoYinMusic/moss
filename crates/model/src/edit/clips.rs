@@ -339,6 +339,7 @@ impl Editor {
             ..clip.placement()
         };
         self.put(to, Field::PLACEMENT, placement);
+        self.put(to, Field::LAYER_OFFSET, Value::Unset);
         // What lay before the start of the project must not come out now.
         if self.written_left(clip, to) != clip.source_start {
             self.put(to, Field::LEFT, clip.source_start);
@@ -405,7 +406,7 @@ impl Editor {
         })
     }
 
-    fn copy_of_source(
+    pub(super) fn copy_of_source(
         &mut self,
         source: SourceId,
         copies: &mut BTreeMap<SourceId, SourceId>,
@@ -503,7 +504,7 @@ impl Editor {
 
     /// The left edge of `to`, which looks like `clip`, as it is written. The
     /// project shows a later one where that lies before its start.
-    fn written_left(&self, clip: &Clip, to: ClipId) -> Ticks {
+    pub(super) fn written_left(&self, clip: &Clip, to: ClipId) -> Ticks {
         let record = self.document.record(to.0);
         let written = record.and_then(|record| record.integer(Field::LEFT));
         let limits = || self.project.limits(clip);
@@ -756,6 +757,8 @@ impl Editor {
             for clip in editor.find_clips(clips)? {
                 editor.put(clip.id, Field::FADE_IN, fade_in);
                 editor.put(clip.id, Field::FADE_OUT, fade_out);
+                editor.put(clip.id, Field::FADE_IN_BEFORE, Value::Unset);
+                editor.put(clip.id, Field::FADE_OUT_AFTER, Value::Unset);
             }
             Ok(())
         })

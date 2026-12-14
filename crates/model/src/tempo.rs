@@ -217,10 +217,24 @@ impl crate::Editor {
 pub(crate) struct ClipTime {
     pub song: TempoMap,
     pub source: TempoMap,
+    // A timeline tick can fall between two ticks of a slower recording.
+    // Keep the fraction at both ends until the corresponding edge is trimmed.
+    pub cuts: [Option<(Ticks, f64)>; 2],
 }
 
 impl ClipTime {
+    pub fn fraction(&self, tick: Ticks) -> f64 {
+        self.cuts
+            .iter()
+            .flatten()
+            .find(|(edge, _)| *edge == tick)
+            .map_or(0., |(_, frames)| *frames)
+    }
+
     pub fn ratio(&self) -> Option<f64> {
+        if self.cuts != [None, None] {
+            return None;
+        }
         Some(self.song.constant()?.get() / self.source.constant()?.get())
     }
 
@@ -228,7 +242,8 @@ impl ClipTime {
         if let Some(ratio) = self.ratio() {
             return at as f64 + (tick - zero as f64) * ratio;
         }
-        let frames = self.source.frames_at(tick) - self.source.frames_at(zero as f64);
+        let frames =
+            self.source.frames_at(tick) - self.source.frames_at(zero as f64) - self.fraction(zero);
         self.song.tick_at(self.song.frames_at(at as f64) + frames)
     }
 
@@ -238,13 +253,18 @@ impl ClipTime {
         }
         let frames = self.song.frames_at(tick) - self.song.frames_at(at as f64);
         self.source
-            .tick_at(self.source.frames_at(zero as f64) + frames)
+            .tick_at(self.source.frames_at(zero as f64) + self.fraction(zero) + frames)
     }
 
     pub fn edge(&self, at: Ticks, zero: Ticks, tick: Ticks) -> Ticks {
         if let Some(ratio) = self.ratio() {
             let scale = |t: Ticks| (t as f64 * ratio).round() as Ticks;
             return at + scale(tick) - scale(zero);
+        }
+        if self.cuts != [None, None] {
+            let frames =
+                self.source.frames_between(zero, tick) + self.fraction(tick) - self.fraction(zero);
+            return at + self.song.after_frames(at, frames).round() as Ticks;
         }
         self.timeline(at, zero, tick as f64).round() as Ticks
     }

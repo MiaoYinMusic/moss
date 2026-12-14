@@ -578,3 +578,75 @@ fn what_rings_on_behind_a_region_rings_on_for_the_other() {
     assert!(loudness(&sound, 4, 5) > 0.02);
     assert!(ben.region_sound(clip) == Some(RegionSound::UpToDate));
 }
+
+#[test]
+fn ben_rearranges_annas_song_without_her_instrument() {
+    let mut anna = Rig::new("Anna");
+    let (keys, _) = anna.add_instrument("Organ");
+    let (voice, _) = sing(&mut anna, 2);
+    let (verse, chorus) = anna
+        .edit(|e| {
+            e.add_points(Automated::Tempo, &[(BAR, 96.)])?;
+            e.add_points(Automated::Pan(voice), &[(0, -0.8), (2 * BAR, 0.8)])?;
+            let verse = e.add_song_section("Verse", BAR)?;
+            let chorus = e.add_song_section("Chorus", BAR)?;
+            Ok((verse, chorus))
+        })
+        .unwrap();
+    play_notes(&mut anna, keys, 0, &[60, 62]);
+    play_notes(&mut anna, keys, BAR, &[72, 69, 65]);
+    let mut ben = share(&mut anna);
+    let original = hear_the_same(&mut anna, &mut ben);
+    let versions = |rig: &Rig| {
+        let p = rig.project();
+        let mut files: Vec<_> = p
+            .clips_on(keys)
+            .map(|c| {
+                let (v, fit) = p.version_for(c).unwrap();
+                assert_eq!(fit, moss_model::Fit::Exact);
+                v.id
+            })
+            .collect();
+        files.sort_unstable();
+        files.dedup();
+        files
+    };
+    let renders = versions(&ben);
+    assert_eq!(renders.len(), 2);
+    let history = anna.history().len();
+    ben.edit(|e| e.move_song_sections(&[chorus], Some(verse)))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    let moved = hear_the_same(&mut anna, &mut ben);
+    assert_eq!(versions(&ben), renders);
+    assert_eq!(ben.project().bpm().get(), 96.);
+    assert_eq!(ben.project().audio_spans(voice)[0].first_frame, 96_000);
+    assert_same_sound(
+        &original[192_000 + 2048..192_000 + 90_000],
+        &moved[2048..90_000],
+    );
+
+    anna.edit(|e| e.rename_song_section(verse, "First verse"))
+        .unwrap();
+    ben.edit(|e| e.copy_song_sections(&[chorus], None)).unwrap();
+    anna.undo(moss_model::UndoScope::Edits).unwrap();
+    agree(&mut anna, &mut ben);
+    let copied = hear_the_same(&mut anna, &mut ben);
+    let names: Vec<_> = anna
+        .project()
+        .song_sections()
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(names, ["Chorus", "Verse", "Chorus"]);
+    assert_same_sound(
+        &copied[2048..90_000],
+        &copied[432_000 + 2048..432_000 + 90_000],
+    );
+    assert_eq!(versions(&anna), renders);
+    assert!(
+        !anna.history()[history..]
+            .iter()
+            .any(|h| h.label.starts_with("Render "))
+    );
+}
