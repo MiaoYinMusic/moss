@@ -513,7 +513,7 @@ impl Project {
             }
         };
         let stretch = if kind == TrackKind::Audio {
-            record.number(Field::STRETCH).unwrap_or(1.).clamp(0.25, 4.)
+            Clip::limit_stretch(record.number(Field::STRETCH).unwrap_or(1.))
         } else {
             1.
         };
@@ -546,9 +546,15 @@ impl Project {
 
         let source_tick = placement.source_tick.clamp(-MAX_TIME, MAX_TIME);
         let at = placement.at.clamp(-MAX_TIME, MAX_TIME);
-        let mut start = match time.ratio() {
-            Some(ratio) => at + ((from - source_tick) as f64 * ratio).round() as Ticks,
-            None => time.edge(at, source_tick, from),
+        // The placement anchors the source boundary heard at that time.
+        // Moving changes the anchor. A trim can change either edge independently.
+        let mut start = if reversed {
+            time.edge(at, to, source_tick)
+        } else {
+            match time.ratio() {
+                Some(ratio) => at + ((from - source_tick) as f64 * ratio).round() as Ticks,
+                None => time.edge(at, source_tick, from),
+            }
         };
         if kind == TrackKind::Audio && !follow_tempo {
             let cut = |field, edge| match record.raw(field) {
@@ -575,14 +581,21 @@ impl Project {
         if start < 0 {
             // Somebody moved it to the start while somebody else pulled out its
             // left edge. What lies before the start of the project is not heard.
-            if end > 0 {
+            if end <= 0 {
+                end -= start;
+            } else if reversed {
+                let frames = time.song.frames_between(start, 0) / stretch;
+                to = (time
+                    .source
+                    .tick_at(time.source.frames_at(to as f64) - frames)
+                    .round() as Ticks)
+                    .max(from + 1);
+            } else {
                 from = match time.ratio() {
                     Some(ratio) => from - (start as f64 / ratio).round() as Ticks,
                     None => time.source(start, from, 0.).round() as Ticks,
                 }
                 .min(to - 1);
-            } else {
-                end -= start;
             }
             start = 0;
         }

@@ -509,6 +509,10 @@ impl Project {
     ) -> Option<Vec<Printed>> {
         let candidates = self.prints.by_effect.get(segment.through.last()?)?;
         let pieces = self.pieces(passage)?;
+        // A partial print could contain another input across a junction,
+        // or read a reversed recording from the wrong end.
+        let whole = matches!(&passage.sound, PassageSound::Audio(spans) if spans.iter().any(|s|
+            s.reversed || s.cross_in != crate::FadeType::Out || s.cross_out != crate::FadeType::Out));
         let mut now = HashMap::new();
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
             now.insert(
@@ -525,6 +529,25 @@ impl Project {
                     .clone()
                     .all(|(id, hash)| now.get(id).is_none_or(|now| now == hash));
             (fits && is_here(print.file)).then_some(())?;
+            if whole {
+                let db = pieces.first()?.gain_db - print.pieces.first()?.gain_db;
+                if print.length != passage.end - passage.start
+                    || print.pieces.len() != pieces.len()
+                    || !pieces.iter().zip(&print.pieces).all(|(new, old)| {
+                        (new.gain_db - old.gain_db - db).abs() < 1e-9
+                            && *old
+                                == PrintPiece {
+                                    gain_db: old.gain_db,
+                                    ..*new
+                                }
+                    })
+                {
+                    return None;
+                }
+                let mut placed = self.placed(passage, print);
+                placed.gain *= 10f64.powf(db / 20.);
+                return Some(vec![placed]);
+            }
             let mut parts: Vec<Printed> = Vec::new();
             for (index, piece) in pieces.iter().enumerate() {
                 let part = print.part(self, passage, index, piece)?;
@@ -716,17 +739,6 @@ impl Print {
         index: usize,
         piece: &PrintPiece,
     ) -> Option<Printed> {
-        // Reusing an arbitrary sub-window of reversed or mixed audio would
-        // read the wrong end or another recording baked into the junction.
-        if let PassageSound::Audio(spans) = &passage.sound
-            && spans.iter().any(|s| {
-                s.reversed
-                    || s.cross_in != crate::FadeType::Out
-                    || s.cross_out != crate::FadeType::Out
-            })
-        {
-            return None;
-        }
         let map = match &passage.sound {
             PassageSound::Audio(spans) => spans[index].flex.as_ref().map(|(_, map)| map),
             PassageSound::Notes { .. } => None,

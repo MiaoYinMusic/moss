@@ -344,3 +344,132 @@ fn normalization_skips_silence_and_does_not_overwrite_concurrent_gain() {
     assert!(rig.take_levels().remove(0).1.is_err());
     assert_eq!(rig.project().clip(id).unwrap().gain_db, -7.);
 }
+
+#[test]
+fn equal_loudness_gain_includes_a_short_non_silent_region() {
+    for process in [GainProcess::PerTrackEqually, GainProcess::AllEqually] {
+        let mut rig = Rig::new("Anna");
+        let (id, _) = import(&mut rig);
+        let rest = rig.edit(|e| e.split_clips(&[id], BEAT / 2)).unwrap()[0];
+        let silence = rig.edit(|e| e.split_clips(&[rest], 7 * BEAT / 2)).unwrap()[0];
+        rig.normalize_regions(
+            &[id, rest, silence],
+            GainTarget {
+                process,
+                method: GainMethod::Loudness,
+                level: -14.,
+            },
+        )
+        .unwrap();
+        rig.until("loudness", |s| s.jobs().is_empty());
+        let result = rig.take_levels().remove(0).1.unwrap();
+        assert_eq!(result.skipped, [silence]);
+        let gain = |id| rig.project().clip(id).unwrap().gain_db;
+        assert_ne!(gain(rest), 0.);
+        assert_eq!(gain(id), gain(rest));
+    }
+}
+
+#[test]
+fn stretch_limits_still_bounce_after_a_tempo_change() {
+    for (percent, bpm, expected) in [(400., 90., 384000), (25., 150., 14400)] {
+        let mut rig = Rig::new("Anna");
+        let (id, _) = import(&mut rig);
+        rig.edit(|e| {
+            e.set_follow_tempo(&[id], true)?;
+            e.set_region_stretch(&[id], percent)
+        })
+        .unwrap();
+        tempo(&mut rig, bpm);
+        let sound = bounce_now(&mut rig);
+        click_at(&sound, expected);
+    }
+}
+
+#[test]
+fn separate_region_files_keep_both_crossfade_handles() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = import(&mut rig);
+    let track = rig.project().clip(a).unwrap().track;
+    let b = rig
+        .edit(|e| {
+            let b = e.copy_clips(
+                &[moss_model::ClipTarget {
+                    clip: a,
+                    track,
+                    start: 0,
+                }],
+                false,
+            )?[0];
+            e.trim_right(&[(a, 2 * BEAT)])?;
+            e.trim_left(&[(b, BEAT)])?;
+            e.move_clips(&[moss_model::ClipTarget {
+                clip: b,
+                track,
+                start: 2 * BEAT,
+            }])?;
+            e.set_fade_length(&[a], false, 1000.)?;
+            e.set_fade_type(&[a], moss_model::FadeType::EqP)?;
+            Ok(b)
+        })
+        .unwrap();
+    let original = bounce_now(&mut rig);
+    rig.take_finished();
+    let folder = rig.folder().join("Crossings");
+    std::fs::create_dir(&folder).unwrap();
+    rig.export_regions(
+        &[a, b],
+        &folder,
+        ExportOptions {
+            format: Format::Float32,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rig.until("crossfade export", |s| s.jobs().is_empty());
+    let files = rig.take_finished().remove(0).1.unwrap().files;
+    let mut mixed = vec![0.; original.len()];
+    for (path, (start, len)) in files.iter().zip([(0, 72000), (24000, 96000)]) {
+        let sound = Sound::load(path, SAMPLE_RATE, |_| true).unwrap().samples;
+        assert_eq!(sound.len(), 2 * len);
+        for (out, x) in mixed[2 * start..].iter_mut().zip(sound.iter()) {
+            *out += *x;
+        }
+    }
+    assert!(difference(&mixed, &original) < 1e-6);
+    rig.bounce_in_place(
+        BounceSource::Regions(vec![a, b]),
+        InPlaceOptions {
+            files: crate::FilesPerBounce::Region,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rig.until("crossfade bounce", |s| s.jobs().is_empty());
+    let ids = rig.take_finished().remove(0).1.unwrap().regions;
+    assert_eq!(rig.project().clip(ids[1]).unwrap().start, BEAT);
+    assert!(difference(&original, &bounce_now(&mut rig)) < 1e-5);
+}
+
+#[test]
+fn nothing_from_a_crossing_plays_past_the_shorter_region() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = import(&mut rig);
+    let track = rig.project().clip(a).unwrap().track;
+    rig.edit(|e| {
+        let b = e.copy_clips(
+            &[moss_model::ClipTarget {
+                clip: a,
+                track,
+                start: BEAT,
+            }],
+            false,
+        )?[0];
+        e.trim_right(&[(a, BEAT), (b, BEAT + BEAT / 2)])?;
+        e.set_fade_length(&[a], false, 1000.)?;
+        e.set_fade_type(&[a], moss_model::FadeType::X)
+    })
+    .unwrap();
+    let sound = play(&mut rig);
+    assert_eq!(peak(&sound[2 * 37000..]), 0.);
+}

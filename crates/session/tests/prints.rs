@@ -1464,3 +1464,40 @@ fn a_later_slot_edit_still_protects_the_region() {
     assert!(result.remarks.join(" ").contains("edited"));
     assert!(!rig.project().clip(clip).unwrap().muted);
 }
+
+/// The two hidden apps have no plug-ins. Supply an old print from the
+/// in-memory test host, then go offline before it can be replaced.
+#[test]
+#[ignore = "scripts/drive-regions.py provides a temporary loopback project"]
+fn drive_region_print_owner() {
+    let mut invite = String::new();
+    std::io::stdin().read_line(&mut invite).unwrap();
+    let invite = invite.trim();
+    assert!(invite.starts_with("moss://127.0.0.1:"));
+    let mut owner = Rig::without_project("Print owner");
+    owner.join(invite);
+    owner.until("the reversed region and its recording", |s| {
+        s.project()
+            .clips()
+            .any(|c| c.reversed && s.region_sound(c.id) == Some(RegionSound::UpToDate))
+    });
+    let track = owner.project().clips().find(|c| c.reversed).unwrap().track;
+    let slot = add_effect(&mut owner, track, effect(), 128);
+    owner.render_track(track).unwrap();
+    owner.until("the shared print", |s| {
+        let p = s.project();
+        let passages = p.passages(track);
+        let segments = p.segments(track);
+        !passages.is_empty()
+            && passages
+                .iter()
+                .all(|passage| p.exact_print(passage, &segments[0]).is_some())
+            && s.sharing().unsent == 0
+            && s.jobs().is_empty()
+    });
+    turn(&mut owner, slot, 64);
+    owner.until("the new settings", |s| {
+        s.sharing().unsent == 0 && s.jobs().is_empty()
+    });
+    owner.close();
+}

@@ -720,7 +720,13 @@ impl Block {
 
 impl Editor {
     /// Remove a covered interval with the same cuts as an arrangement edit.
-    pub(super) fn uncover(&mut self, c: &Clip, from: Ticks, to: Ticks) -> Result<(), EditError> {
+    pub(super) fn uncover(
+        &mut self,
+        c: &Clip,
+        from: Ticks,
+        to: Ticks,
+        crossed: bool,
+    ) -> Result<(), EditError> {
         let mut pieces = Vec::new();
         for (from, to) in [(c.start, from), (to, c.repeats_until)] {
             Block {
@@ -740,7 +746,7 @@ impl Editor {
             } else {
                 self.copy_piece(c, false, &mut Copies::default())?
             };
-            self.place_piece(c, id, piece)?;
+            self.place_piece(c, id, piece, crossed)?;
             if c.looped == Loop::UntilNext && piece.until > piece.pass + c.length {
                 self.put(id, Field::LOOP, Value::Loop(Loop::Until(piece.until)));
             }
@@ -758,6 +764,7 @@ impl Editor {
         let mut loops = Vec::new();
         let mut pieces = Vec::new();
         let clips: Vec<_> = self.project.clips().cloned().collect();
+        let crossings = self.project.crossing_owners(clips.iter().map(|c| c.track));
         for clip in clips {
             pieces.clear();
             for b in blocks {
@@ -778,7 +785,7 @@ impl Editor {
                 } else {
                     self.copy_piece(&clip, piece.block.copy, &mut copies)?
                 };
-                self.place_piece(&clip, id, piece)?;
+                self.place_piece(&clip, id, piece, crossings.contains(&clip.id))?;
                 if clip.chosen.is_some() && (piece.from != clip.start || piece.until < clip.end()) {
                     folders.push(id);
                 }
@@ -840,7 +847,13 @@ impl Editor {
         Ok(id)
     }
 
-    fn place_piece(&mut self, c: &Clip, id: ClipId, piece: Piece) -> Result<(), EditError> {
+    fn place_piece(
+        &mut self,
+        c: &Clip,
+        id: ClipId,
+        piece: Piece,
+        crossed: bool,
+    ) -> Result<(), EditError> {
         let Piece {
             block,
             pass,
@@ -870,11 +883,11 @@ impl Editor {
         } else if partial && c.fixed_pass {
             self.put(id, Field::PASS_LENGTH, Value::Unset);
         }
-        let left = self.cut_piece(c, id, piece, sound_end);
-        if id != c.id || block.by != 0 || from != c.start || c.reversed {
+        let anchor = self.cut_piece(c, id, piece, sound_end, crossed);
+        if id != c.id || block.by != 0 || pass != c.start || (from != pass && !c.reversed) {
             let placement = Placement {
                 at: from + block.by,
-                source_tick: left,
+                source_tick: anchor,
                 ..c.placement()
             };
             self.put(id, Field::PLACEMENT, placement);
@@ -897,7 +910,14 @@ impl Editor {
     }
 
     /// Both source edges are measured against the old, uncut pass.
-    fn cut_piece(&mut self, c: &Clip, id: ClipId, piece: Piece, sound_end: Ticks) -> Ticks {
+    fn cut_piece(
+        &mut self,
+        c: &Clip,
+        id: ClipId,
+        piece: Piece,
+        sound_end: Ticks,
+        crossed: bool,
+    ) -> Ticks {
         let Piece {
             pass, from, until, ..
         } = piece;
@@ -958,7 +978,18 @@ impl Editor {
                 before,
             );
         }
-        if cut_right {
+        if cut_right && crossed && one_pass == c.repeats_until {
+            // A centred fade loses its partner at the cut. Turning it into
+            // a normal fade would attenuate sound before the old crossing.
+            for field in [
+                Field::FADE_OUT,
+                Field::FADE_OUT_AFTER,
+                Field::FADE_TYPE,
+                Field::FADE_OUT_CURVE,
+            ] {
+                self.put(id, field, Value::Unset);
+            }
+        } else if cut_right {
             self.cut_fade(
                 id,
                 Field::FADE_OUT,
@@ -967,7 +998,7 @@ impl Editor {
                 after,
             );
         }
-        left
+        if c.reversed { right } else { left }
     }
 
     fn cut_fade(&mut self, id: ClipId, fade: Field, offset: Field, length: f64, beyond: f64) {

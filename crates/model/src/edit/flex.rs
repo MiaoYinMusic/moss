@@ -37,6 +37,17 @@ impl Editor {
             // Switched off, it is written as a negative number.
             let before = || Some(-now.flex.or(now.flex_before)?.number());
             let number = mode.map(FlexMode::number).or_else(before);
+            if now.flex.is_some() != mode.is_some() {
+                let anchors: Vec<_> = editor
+                    .project
+                    .clips_on(track)
+                    .filter(|c| c.reverse && c.chosen.is_none())
+                    .map(|c| (c.id, c.placement_for(mode.is_none())))
+                    .collect();
+                for (id, placement) in anchors {
+                    editor.put(id, Field::PLACEMENT, placement);
+                }
+            }
             editor.put(track, Field::FLEX, number);
             Ok(())
         })

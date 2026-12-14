@@ -158,7 +158,7 @@ impl Sounds {
                     levels.limited.len()
                 )),
                 Ok(levels) if !levels.skipped.is_empty() => core.notice(format!(
-                    "{} region(s) were silent or below the loudness gate. Their gain is unchanged.",
+                    "{} region(s) were silent, too short or below the loudness gate. Their gain is unchanged.",
                     levels.skipped.len()
                 )),
                 Ok(_) => core.notice("Normalized Region Gain."),
@@ -269,7 +269,9 @@ fn apply(
     core.editor
         .group_within(moss_sync::MAX_CHANGE, "Normalize Region Gain", |e| {
             for c in clips {
-                if !level(c).is_finite() {
+                // A short hit has a peak but no 400 ms loudness block.
+                // Keep its balance whenever the group has a reference.
+                if !result.regions[&c.id].peak_dbfs.is_finite() || !highest[&group(c)].is_finite() {
                     result.skipped.push(c.id);
                     continue;
                 }

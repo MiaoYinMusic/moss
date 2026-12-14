@@ -205,12 +205,6 @@ impl Editor {
         let mut places: Vec<Place> = Vec::new();
         let mut hidden = Vec::new();
         for clip in under {
-            // A fresh take must play forwards at recorded speed. Keep it
-            // separate when the existing region has a different clock.
-            if clip.reverse || clip.stretch != 1. {
-                places.clear();
-                continue;
-            }
             let bar = self.project.bars().at(clip.start).signature.bar_length();
             let goes_on = clip.repeats_until - end > TICKS_PER_SHOWN_TICK;
             // Somebody who stops shortly after the next region has begun does not
@@ -218,15 +212,17 @@ impl Editor {
             if clip.start > start && goes_on && end - clip.start < bar {
                 continue;
             }
-            // There is no half of a loop that would go on as before.
-            if clip.looped != Loop::Off && clip.start > start {
+            // A fresh take must run forwards at recorded speed. Like a
+            // loop, a region with a different clock cannot host that take.
+            let separate = clip.looped != Loop::Off || clip.reverse || clip.stretch != 1.;
+            if separate && clip.start > start {
                 self.mute_clips(&[clip.id], true)?;
                 continue;
             }
             // Whoever begins before the last region is quite over does not mean that
             // one.
             let is_rest = clip.start < start && clip.end() - start < bar;
-            if clip.looped != Loop::Off || (is_rest && clip.end() < end) {
+            if separate || (is_rest && clip.end() < end) {
                 // What lies under it would not be heard.
                 places.clear();
                 continue;
