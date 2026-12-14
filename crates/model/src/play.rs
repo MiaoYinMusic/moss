@@ -142,6 +142,46 @@ impl Project {
         performance
     }
 
+    /// What these regions of one track play without the others. Controllers start
+    /// with the values that the regions before them have left.
+    pub fn performance_alone(&self, clips: &[&Clip]) -> Performance {
+        let mut played = self.performance_of(clips.iter().copied());
+        let mut starts = BTreeMap::<_, BTreeSet<_>>::new();
+        for clip in clips {
+            starts
+                .entry(clip.sound_from)
+                .or_default()
+                .insert(clip.start);
+        }
+        let mut initial = Vec::new();
+        for (track, times) in starts {
+            let live = self
+                .clips_on(track)
+                .filter(|c| !c.muted && c.sound_from == track && c.pinned.is_none());
+            let curves = self.persistent_controllers(live);
+            for tick in times {
+                let first = played.controls.partition_point(|c| c.tick < tick);
+                for (&kind, curve) in &curves {
+                    let mut present = played.controls[first..]
+                        .iter()
+                        .take_while(|c| c.tick == tick);
+                    if curve.points()[0].0 < tick && !present.any(|c| c.kind == kind) {
+                        initial.push(PlayControl {
+                            tick,
+                            kind,
+                            amount: curve.at((tick - 1) as f64) as f32,
+                        });
+                    }
+                }
+            }
+        }
+        if !initial.is_empty() {
+            played.controls.extend(initial);
+            played.controls.sort_by_key(|c| c.tick);
+        }
+        played
+    }
+
     pub(crate) fn persistent_controllers<'a>(
         &self,
         clips: impl Iterator<Item = &'a Clip>,

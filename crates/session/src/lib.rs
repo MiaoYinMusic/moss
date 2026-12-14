@@ -22,6 +22,7 @@
 mod automation;
 mod effects;
 mod error;
+mod midi_files;
 mod ownership;
 mod plan;
 mod profile;

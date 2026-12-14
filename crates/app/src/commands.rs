@@ -40,6 +40,8 @@ actions!(
         SaveAs,
         Share,
         ImportAudio,
+        ImportMidi,
+        ExportMidi,
         Bounce,
         Minimize,
         ToggleSnap,
@@ -169,6 +171,8 @@ pub const COMMANDS: &[Command] = &[
     command::<SaveAs>("Save As…", "cmd-shift-s"),
     command::<Share>("Share…", ""),
     command::<ImportAudio>("Import Audio File…", "cmd-shift-i"),
+    command::<ImportMidi>("MIDI File…", "cmd-i"),
+    command::<ExportMidi>("Selection as MIDI File…", "alt-cmd-e"),
     command::<Bounce>("Bounce…", "cmd-b"),
     command::<Minimize>("Minimize", "cmd-m"),
     command::<ToggleSnap>("Snap to Grid", "cmd-g"),
@@ -507,7 +511,11 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             line(),
             item::<Share>(),
             line(),
-            item::<ImportAudio>(),
+            MenuItem::submenu(Menu::new("Import").items([
+                MenuItem::action("Audio File…", ImportAudio),
+                item::<ImportMidi>(),
+            ])),
+            MenuItem::submenu(Menu::new("Export").items([item::<ExportMidi>()])),
             item::<Bounce>(),
         ]),
         Menu::new("Edit").items([
@@ -648,6 +656,25 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+
+    #[test]
+    fn midi_file_menus_and_shortcuts() {
+        let file = app_menus(&[], None)
+            .into_iter()
+            .find(|m| m.name == "File")
+            .unwrap();
+        let contains = |menu: &str, label: &str, command: &dyn Action| {
+            file.items.iter().any(|item| {
+                matches!(item, MenuItem::Submenu(m)
+                if m.name == menu && m.items.iter().any(|item|
+                    matches!(item, MenuItem::Action { name, action, .. }
+                        if name.as_ref() == label && action.partial_eq(command))))
+            })
+        };
+        assert!(contains("Import", "MIDI File…", &ImportMidi));
+        assert!(contains("Export", "Selection as MIDI File…", &ExportMidi));
+        assert_eq!(Command::of::<ExportMidi>().key_hint(), "⌥⌘E");
+    }
 
     #[test]
     fn no_key_has_two_meanings() {
