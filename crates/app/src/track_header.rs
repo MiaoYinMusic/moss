@@ -30,6 +30,8 @@ enum Control {
 pub struct HeaderDrag {
     pub(crate) track: TrackId,
     pressed: Pt,
+    target: Option<TrackId>,
+    depth: usize,
     control: Control,
     moved: bool,
     collapse: bool,
@@ -77,6 +79,23 @@ fn rect(at: Pt, x: f32, y: f32, width: f32, height: f32) -> Rect {
 }
 
 impl Header {
+    fn indent(&mut self, depth: usize) {
+        let dx = px(9. * depth.min(4) as f32);
+        self.name.origin.x += dx;
+        self.name.size.width -= dx;
+        self.tile.origin.x += dx;
+        if !self.compact && depth > 0 {
+            let side = px(22.);
+            self.tile.origin.x = self
+                .tile
+                .origin
+                .x
+                .min(self.buttons[0].left() - side - px(4.));
+            self.tile.origin.y += (self.tile.size.height - side) / 2.;
+            self.tile.size = size(side, side);
+        }
+    }
+
     fn flex(&self) -> Rect {
         rect(self.name.top_right(), -86., 0., 86., 18.)
     }
@@ -272,7 +291,7 @@ impl Timeline {
             return;
         };
         if let Some(i) = self.row_of(id, cx).and_then(|i| i.checked_add_signed(step))
-            && let Some(t) = w.project().tracks_in_order().get(i)
+            && let Some(t) = w.session().visible_tracks(false).get(i)
         {
             let id = t.id;
             self.globals.selected = Selected::Nothing;
@@ -286,7 +305,7 @@ impl Timeline {
         let Some(focus) = w.session().selected_track() else {
             return;
         };
-        let rows = w.project().tracks_in_order();
+        let rows = w.session().visible_tracks(false);
         let Some(anchor) = rows.iter().position(|t| t.id == focus) else {
             return;
         };
@@ -413,7 +432,17 @@ impl Timeline {
         if self.press_lane_header(row, id, p, cx) {
             return;
         }
-        let layout = Header::new(self, row);
+        let mut layout = Header::new(self, row);
+        let session = self.document.read(cx).session();
+        let depth = session.project().ancestors(id).count();
+        let stack = session.project().stack_kind(id).is_some();
+        layout.indent(depth);
+        if stack && p.x < layout.tile.left() {
+            self.document.update(cx, |w, cx| {
+                w.toggle_stack(id, false, event.modifiers.alt, cx)
+            });
+            return;
+        }
         let alt = event.modifiers.alt;
         let track = self.document.read(cx).project().track(id);
         if !layout.compact
@@ -428,7 +457,7 @@ impl Timeline {
         }
         let has_regions = track.is_some_and(|track| track.kind.has_clips());
         if let Some(i) = layout.buttons.iter().position(|b| b.contains(&p))
-            && (i != 2 || has_regions)
+            && (i != 2 || has_regions || stack)
             && (i != 3 || track.is_some_and(|t| t.kind == TrackKind::Audio))
         {
             match i {
@@ -444,7 +473,10 @@ impl Timeline {
             let value = if alt { 0. } else { volume(p, layout.volume) };
             self.turn(Automated::Volume(id), value, false, cx);
             Control::Volume(value)
-        } else if !layout.compact && layout.pan.contains(&p) {
+        } else if !layout.compact
+            && track.is_some_and(|t| t.kind != TrackKind::Folder)
+            && layout.pan.contains(&p)
+        {
             let of = Automated::Pan(id);
             let initial = self.document.read(cx).session().value_of(of);
             let initial = initial.unwrap_or_default();
@@ -480,8 +512,7 @@ impl Timeline {
                 return;
             }
             self.moving_tracks = session
-                .project()
-                .tracks_in_order()
+                .visible_tracks(false)
                 .into_iter()
                 .filter(|t| session.strip_selected(t.id))
                 .map(|t| t.id)
@@ -491,6 +522,8 @@ impl Timeline {
         self.gesture = Some(Gesture::Header(HeaderDrag {
             track: id,
             pressed: p,
+            target: None,
+            depth: 0,
             control,
             moved: false,
             collapse,
@@ -505,12 +538,34 @@ impl Timeline {
         }
         match &mut d.control {
             Control::Order(i) => {
-                let y =
-                    f32::from(p.y - self.areas.headers.top()) + self.viewport.track_height() * 0.5;
-                *i = self
-                    .row_at(y)
-                    .unwrap_or_default()
-                    .min(self.document.read(cx).project().track_count());
+                let session = self.document.read(cx).session();
+                let rows = session.visible_tracks(false);
+                let y = f32::from(p.y - self.areas.headers.top());
+                let row = self.row_at(y).unwrap_or_default();
+                let fraction = (y - self.y_of_row(row)) / self.viewport.track_height();
+                *i = (row + usize::from(fraction >= 0.5)).min(rows.len());
+                d.target = rows.get(*i).and_then(|t| t.stack);
+                if let Some(t) = rows.get(row)
+                    && session.closed(t.id, false)
+                    && (0.25..0.75).contains(&fraction)
+                {
+                    d.target = Some(t.id);
+                    *i = row + 1;
+                } else if let Some(prev) = i.checked_sub(1).and_then(|n| rows.get(n)) {
+                    // At the foot of a stack the pointer chooses which level ends here.
+                    if let Some(parent) = prev.stack
+                        && d.target != Some(parent)
+                        && !rows.get(*i).is_some_and(|t| t.stack == Some(prev.id))
+                    {
+                        let x = f32::from(p.x - self.areas.headers.left());
+                        if x >= 28. {
+                            d.target = Some(parent);
+                        }
+                    }
+                }
+                d.depth = d
+                    .target
+                    .map_or(0, |p| 1 + session.project().ancestors(p).count());
             }
             Control::Volume(v) => {
                 *v = volume(p, Header::new(self, 0).volume);
@@ -541,7 +596,7 @@ impl Timeline {
                 }
                 return;
             }
-            let rows = w.project().tracks_in_order();
+            let rows = w.session().visible_tracks(false);
             let ids: Vec<_> = rows
                 .iter()
                 .filter(|t| moving.contains(&t.id))
@@ -560,10 +615,17 @@ impl Timeline {
                 .take(i)
                 .filter(|t| !moving.contains(&t.id))
                 .count();
-            let below = order.get(index).copied();
+            let below = order
+                .get(index)
+                .copied()
+                .filter(|&id| w.project().track(id).is_some_and(|t| t.stack == d.target));
             order.splice(index..index, ids.iter().copied());
-            if order.into_iter().ne(rows.iter().map(|t| t.id)) {
-                w.edit(cx, |e| e.move_tracks(&ids, below));
+            if order.into_iter().ne(rows.iter().map(|t| t.id))
+                || ids
+                    .iter()
+                    .any(|&id| w.project().track(id).is_some_and(|t| t.stack != d.target))
+            {
+                w.change(cx, |s| s.move_tracks_to(&ids, d.target, below));
             }
         });
     }
@@ -607,10 +669,11 @@ pub fn paint_header(
     t: &Timeline,
     index: usize,
     track: &Track,
+    rows: &[&Track],
     p: &mut Painter,
     cx: &Context<Timeline>,
 ) {
-    let layout = Header::new(t, index);
+    let mut layout = Header::new(t, index);
     let row = layout.row;
     let headers = t.areas.headers;
     if !row.intersects(&headers) {
@@ -618,10 +681,15 @@ pub fn paint_header(
     }
     let w = t.document.read(cx);
     let state = w.session().track_state(track.id);
+    let stack = w.project().stack_kind(track.id).is_some();
+    let depth = w.project().ancestors(track.id).count();
+    layout.indent(depth);
     let ready =
         w.session().live_tracks().contains(&track.id) && w.project().instrument(track.id).is_some();
     let recording = w.session().transport().recording
-        && w.recording().iter().any(|take| take.track == track.id);
+        && w.recording()
+            .iter()
+            .any(|take| w.session().visible_parent(take.track, false) == track.id);
     let value = |of| w.session().value_of(of).unwrap_or_default();
     let muted = value(Automated::Mute(track.id)) >= 0.5;
     let selected = w.session().strip_selected(track.id);
@@ -642,12 +710,67 @@ pub fn paint_header(
     // About 6 px for each digit, in the middle of what is left of the tile.
     let left = px(14. - 3.2 * number.len() as f32);
     let at = point(row.left() + left, middle - px(7.));
-    p.label(number, at, visible, theme::text_dim());
+    for (level, id) in w
+        .project()
+        .ancestors(track.id)
+        .chain([track.id].into_iter().filter(|_| stack))
+        .enumerate()
+    {
+        let level = if id == track.id {
+            depth
+        } else {
+            depth - 1 - level
+        };
+        let tint = w.project().track(id).and_then(|t| t.colour).map_or_else(
+            || {
+                theme::track(
+                    rows[..=index]
+                        .iter()
+                        .rposition(|t| t.id == id)
+                        .unwrap_or(index),
+                )
+                .wave
+            },
+            |c| gpui::rgb(c).into(),
+        );
+        p.rect(
+            rect(
+                row.origin,
+                level.min(4) as f32 * 6.,
+                0.,
+                3.,
+                row.size.height.into(),
+            ),
+            tint,
+        );
+    }
+    if stack {
+        let icon = if w.session().closed(track.id, false) {
+            Icon::TriangleRight
+        } else {
+            Icon::TriangleDown
+        };
+        p.icon(
+            icon,
+            point(layout.tile.left() - px(13.), middle),
+            16.,
+            visible,
+            theme::text(),
+        );
+    } else {
+        p.label(
+            number,
+            at + point(px(9. * depth.min(4) as f32), px(0.)),
+            visible,
+            theme::text_dim(),
+        );
+    }
     let tile = layout.tile;
     let width = f32::from(tile.size.width);
     let icon = match track.kind {
         TrackKind::Instrument => Icon::Keys,
         TrackKind::Audio => Icon::Wave,
+        TrackKind::Folder => Icon::Folder,
         TrackKind::Bus | TrackKind::Output => Icon::Mixer,
     };
     let quiet = muted || state.silenced_by_solo;
@@ -697,7 +820,9 @@ pub fn paint_header(
     .enumerate()
     {
         let b = layout.buttons[i];
-        if (i == 2 && !track.kind.has_clips()) || (i == 3 && track.kind != TrackKind::Audio) {
+        if (i == 2 && !track.kind.has_clips() && !stack)
+            || (i == 3 && track.kind != TrackKind::Audio)
+        {
             continue;
         }
         if i == 2 && locked && !state.armed {
@@ -745,16 +870,18 @@ pub fn paint_header(
             + px(END)
             + (groove.size.width - px(2. * END)) * fader_position(db) as f32;
         p.level_groove(groove, levels, knob);
-        let round = |center: Pt, size: f32| rect(center, -size / 2., -size / 2., size, size);
-        let center = layout.pan.center();
-        p.rounded(round(center, 21.), 10.5, theme::lcd());
-        p.rounded(round(center, 15.), 7.5, theme::lit());
-        let angle = pan as f32 * 2.35;
-        let dot = point(
-            center.x + px(5. * angle.sin()),
-            center.y - px(5. * angle.cos()),
-        );
-        p.rounded(round(dot, 3.), 1.5, theme::text());
+        if track.kind != TrackKind::Folder {
+            let round = |center: Pt, size: f32| rect(center, -size / 2., -size / 2., size, size);
+            let center = layout.pan.center();
+            p.rounded(round(center, 21.), 10.5, theme::lcd());
+            p.rounded(round(center, 15.), 7.5, theme::lit());
+            let angle = pan as f32 * 2.35;
+            let dot = point(
+                center.x + px(5. * angle.sin()),
+                center.y - px(5. * angle.cos()),
+            );
+            p.rounded(round(dot, 3.), 1.5, theme::text());
+        }
     }
     for header in t.lane_headers(index, track.id, cx) {
         paint_lane_header(t, &header, track, off, p, cx);
@@ -844,14 +971,15 @@ pub fn mode(mode: AutomationMode, is_ignored: bool, has_curves: bool) -> (&'stat
 pub fn insertion(t: &Timeline, p: &mut Painter) {
     if let Some(Gesture::Header(HeaderDrag {
         control: Control::Order(i),
+        depth,
         moved: true,
         ..
     })) = t.gesture
     {
         let y = t.areas.headers.top() + px(t.y_of_row(i));
-        let at = point(t.areas.headers.left(), y);
+        let at = point(t.areas.headers.left() + px(depth.min(4) as f32 * 9.), y);
         p.rect(
-            rect(at, 0., -1., t.areas.headers.size.width.into(), 2.),
+            rect(at, 0., -1., (t.areas.headers.right() - at.x).into(), 2.),
             theme::accent(),
         );
     }

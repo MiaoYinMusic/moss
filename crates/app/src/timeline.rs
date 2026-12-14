@@ -399,8 +399,8 @@ impl Timeline {
                 .max(self.end_of_globals(project))
                 .max(self.reached)
                 .max(recording.iter().map(|r| r.end).max().unwrap_or(0)),
-            tracks: project.track_count(),
-            between: self.lanes_above(project.track_count()),
+            tracks: self.document.read(cx).session().visible_tracks(false).len(),
+            between: self.lanes_above(self.document.read(cx).session().visible_tracks(false).len()),
         }
     }
 
@@ -528,17 +528,28 @@ impl Timeline {
         let before = self.viewport;
         let project = self.document.read(cx).project();
         let (time, rows) = if let Some((start, end)) = self.selection_range(cx) {
-            let rows = self
-                .document
-                .read(cx)
-                .selected_regions()
-                .filter_map(|c| self.row_of(c.track, cx));
-            let (a, b) = rows.fold((project.track_count(), 0), |(a, b), i| {
-                (a.min(i), b.max(i + 1))
+            let rows = self.document.read(cx).selected_regions().filter_map(|c| {
+                self.row_of(
+                    self.document
+                        .read(cx)
+                        .session()
+                        .visible_parent(c.track, false),
+                    cx,
+                )
             });
+            let (a, b) = rows.fold(
+                (
+                    self.document.read(cx).session().visible_tracks(false).len(),
+                    0,
+                ),
+                |(a, b), i| (a.min(i), b.max(i + 1)),
+            );
             (start..end, a..b)
         } else {
-            (0..project.end().max(1), 0..project.track_count())
+            (
+                0..project.end().max(1),
+                0..self.document.read(cx).session().visible_tracks(false).len(),
+            )
         };
         let extent = self.extent(cx);
         let between = self.lanes_above(rows.start)..self.lanes_above(rows.end);
@@ -770,7 +781,7 @@ impl Timeline {
     }
 
     pub fn row_of(&self, track: TrackId, cx: &Context<Self>) -> Option<usize> {
-        let tracks = self.document.read(cx).project().tracks_in_order();
+        let tracks = self.document.read(cx).session().visible_tracks(false);
         tracks.iter().position(|t| t.id == track)
     }
 }

@@ -106,6 +106,7 @@ struct Quantize {
 | 要改的 | 操作和参数 |
 | --- | --- |
 | 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Drums 的 `add_notes.drums` 用鼓名；读出的音符第五项也是鼓名 |
+| 轨道文件夹 | `create_track_stack` 给 `tracks`、`kind`（`folder` 或 `summing`）和可选的 `name`。`flatten_track_stack`、`convert_folder_stack` 给主轨 `track`。`move_tracks` 可给 `stack`，`null` 移到最外层。`read` 工程返回 `stack`，主轨另有 `stack_kind`、`subtracks`，受遥控的通道条有 `effective_volume_db`。复制或删除主轨包括所有子轨 |
 | 效果与路由 | `add_effect` 的 `effect` 可给厂商和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true` |
 | MIDI 效果 | 用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。`apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果 |
 | Sampler | `add_zone` 给 `slot` 和 `region`（整份源录音），或单独发带 `path` 的文件导入任务。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。`map_zones` 从 `first` 起逐键排列。`slice_region` 给 `region`，按起音切片并写出对应的 MIDI 音符 |
@@ -164,7 +165,7 @@ struct Quantize {
 
 | 类别 | 操作 |
 | --- | --- |
-| 轨道与发送 | `add_track`、`set_strip`、`delete_track`、`duplicate_track`、`move_tracks`、`group_into_bus`、`add_send`、`set_send`、`remove_send`、`add_output_bus`、`remove_output_bus` |
+| 轨道与发送 | `add_track`、`set_strip`、`delete_track`、`duplicate_track`、`move_tracks`、`create_track_stack`、`flatten_track_stack`、`convert_folder_stack`、`group_into_bus`、`add_send`、`set_send`、`remove_send`、`add_output_bus`、`remove_output_bus` |
 | 混音组 | `add_group`、`set_group`、`remove_group` |
 | 效果器 | `add_effect`、`set_effect`、`move_effect`、`replace_effect`、`remove_effect`、`set_parameter`、`set_midi_chord`、`apply_midi_effects` |
 | Sampler | `add_zone`、`set_zone`、`map_zones`、`remove_zone`、`slice_region` |

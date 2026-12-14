@@ -163,6 +163,12 @@ impl Mixing {
             strip.levels = levels;
             strip.peak_db = peak;
         }
+        strips.retain(|s| {
+            session
+                .visible_parent(TrackId::from_raw(s.track), true)
+                .raw()
+                == s.track
+        });
         self.mixer.update(cx, |m, cx| m.set_data(strips, cx));
         shown.each_ref().map(Option::as_ref) != [self.selected_strip(), self.output_strip(session)]
     }
@@ -566,12 +572,21 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
     };
     let mut strip = StripData {
         track: track.id.raw(),
+        closed: project
+            .stack_kind(track.id)
+            .map(|_| session.closed(track.id, true)),
+        stack: project
+            .ancestors(track.id)
+            .last()
+            .or_else(|| project.stack_kind(track.id).map(|_| track.id))
+            .map(TrackId::raw),
         name: track.name.clone(),
         color: track.colour.map_or(colour, |c| rgb(c).into()),
         kind: match track.kind {
             TrackKind::Instrument => StripKind::Instrument,
             TrackKind::Audio => StripKind::Audio,
             TrackKind::Bus => StripKind::Bus,
+            TrackKind::Folder => StripKind::Folder,
             TrackKind::Output => StripKind::Output,
         },
         slots: project

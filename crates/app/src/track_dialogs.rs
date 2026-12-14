@@ -6,10 +6,11 @@ use crate::timeline::Timeline;
 use crate::ui::Floating;
 use crate::{theme, ui};
 use gpui::{Context, Div, FontWeight, MouseButton, Window, div, prelude::*, px};
-use moss_model::{TrackId, TrackKind};
+use moss_model::{StackKind, TrackId, TrackKind};
 
 pub enum Dialog {
     New,
+    Stack,
     Delete(Vec<TrackId>),
     Rename(&'static str, ui::Editor),
 }
@@ -35,6 +36,40 @@ fn center() -> Div {
 }
 
 impl Timeline {
+    pub fn stack_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog = Some(Dialog::Stack);
+        cx.notify();
+    }
+
+    pub fn create_stack(&mut self, kind: StackKind, cx: &mut Context<Self>) {
+        self.dialog = None;
+        self.document.update(cx, |w, cx| {
+            let tracks = w.session().selected_tracks();
+            if let Some(id) = w.change(cx, |s| s.create_track_stack(&tracks, kind, "")) {
+                w.select_track(id, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    pub fn change_stack(&mut self, convert: bool, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            let Some(id) = w.stack_target() else {
+                return;
+            };
+            if convert {
+                if let Some(bus) = w.change(cx, |s| s.convert_folder_stack(id)) {
+                    w.select_track(bus, cx);
+                }
+            } else if let Some(ids) = w.change(cx, |s| s.flatten_track_stack(id))
+                && let Some(&first) = ids.first()
+            {
+                w.select_tracks(first, &ids, false, cx);
+            }
+        });
+        cx.notify();
+    }
+
     pub fn new_tracks(&mut self, cx: &mut Context<Self>) {
         self.dialog = Some(Dialog::New);
         cx.notify();
@@ -47,6 +82,7 @@ impl Timeline {
         if ids.is_empty() {
             return;
         }
+        ids = w.project().with_subtracks(&ids);
         if ids.len() > 1 || w.project().clips_on(ids[0]).next().is_some() {
             self.dialog = Some(Dialog::Delete(ids));
             cx.notify();
@@ -58,7 +94,7 @@ impl Timeline {
     fn delete_tracks(&mut self, ids: &[TrackId], cx: &mut Context<Self>) {
         self.dialog = None;
         self.document.update(cx, |w, cx| {
-            let tracks = w.project().tracks_in_order();
+            let tracks = w.session().visible_tracks(false);
             let i = tracks.iter().position(|t| ids.contains(&t.id)).unwrap_or(0);
             let next = tracks[i..]
                 .iter()
@@ -164,7 +200,14 @@ impl Timeline {
 
     /// What a project without tracks shows in their place.
     pub fn first_track(&self, cx: &Context<Self>) -> Option<Div> {
-        if self.dialog.is_some() || self.document.read(cx).project().track_count() > 0 {
+        if self.dialog.is_some()
+            || !self
+                .document
+                .read(cx)
+                .session()
+                .visible_tracks(false)
+                .is_empty()
+        {
             return None;
         }
         let choices = panel()
@@ -183,6 +226,39 @@ impl Timeline {
                 .w(px(268.))
                 .child(title(name))
                 .child(editor.field.clone()),
+            Dialog::Stack => panel()
+                .child(title("Create Track Stack"))
+                .child(
+                    div().flex().gap_2().children(
+                        [
+                            (
+                                "folder-stack",
+                                "Folder Stack",
+                                Icon::Folder,
+                                StackKind::Folder,
+                            ),
+                            (
+                                "summing-stack",
+                                "Summing Stack",
+                                Icon::Mixer,
+                                StackKind::Summing,
+                            ),
+                        ]
+                        .map(|(id, label, shape, kind)| {
+                            ui::button(id, label)
+                                .w(px(154.))
+                                .h(px(84.))
+                                .flex_col_reverse()
+                                .gap_2()
+                                .child(icon(shape, 26., theme::accent()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.focus.focus(window, cx);
+                                    this.create_stack(kind, cx);
+                                }))
+                        }),
+                    ),
+                )
+                .child(div().flex().justify_end().child(cancel)),
             Dialog::New => panel()
                 .child(title("New Track"))
                 .child(self.choices(cx))

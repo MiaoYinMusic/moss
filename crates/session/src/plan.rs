@@ -305,8 +305,10 @@ impl Planner {
             self.tracks.retain(|id, _| project.track(*id).is_some());
         }
         let buses = project.strips_in_order().into_iter();
-        let buses =
-            buses.filter(|strip| !strip.kind.has_clips() && material.includes_track(strip.id));
+        let buses = buses.filter(|strip| {
+            matches!(strip.kind, TrackKind::Bus | TrackKind::Output)
+                && material.includes_track(strip.id)
+        });
 
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
@@ -496,6 +498,21 @@ impl Mix {
         PlanTrack {
             key,
             side_chains,
+            remotes: project
+                .remote_faders(id)
+                .filter_map(|folder| {
+                    let t = project.track(folder)?;
+                    let volume = Automated::Volume(folder);
+                    let mute = Automated::Mute(folder);
+                    let mute_curve = curve(mute);
+                    Some(moss_engine::RemoteFader {
+                        gain: gain_of(held(volume).unwrap_or(t.volume_db)),
+                        volume: curve(volume),
+                        muted: held(mute).map_or(t.muted && mute_curve.is_none(), |v| v >= 0.5),
+                        mute: mute_curve,
+                    })
+                })
+                .collect(),
             gain: gain_of(held(volume).unwrap_or(track.volume_db)),
             pan: held(pan).unwrap_or(track.pan) as f32,
             muted: is_muted

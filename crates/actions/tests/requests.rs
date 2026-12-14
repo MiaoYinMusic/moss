@@ -336,6 +336,46 @@ fn finish(d: &mut Desk, s: &mut Rig, n: u64) -> Value {
     panic!("job {n} stalled");
 }
 
+#[test]
+fn agents_read_nested_levels_and_move_back_to_the_root() {
+    let (mut d, mut rig) = prepare();
+    let answer = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"create_track_stack","kind":"folder","tracks":["Organ"],"name":"Layers"},
+            {"do":"set_strip","track":"Layers","volume_db":-5}
+        ])),
+    )
+    .unwrap();
+    let folder = &answer["done"][0]["track"];
+    let look = d.look(&rig, &Pointing::default());
+    let tracks = look["tracks"].as_array().unwrap();
+    let organ = tracks.iter().find(|t| t["name"] == "Organ").unwrap();
+    let parent = tracks.iter().find(|t| t["id"] == *folder).unwrap();
+    assert_eq!(parent["stack_kind"], "folder");
+    assert_eq!(parent["subtracks"][0], organ["id"]);
+    assert_eq!(organ["effective_volume_db"], -5.);
+    assert_eq!(organ["stack"], *folder);
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"move_tracks","tracks":["Organ"],"stack":null}
+        ])),
+    )
+    .unwrap();
+    let organ = d
+        .read(
+            &rig,
+            &Pointing::default(),
+            json!({"kind":"strip","track":"Organ"}),
+        )
+        .unwrap();
+    assert_eq!(organ.get("stack"), Some(&Value::Null));
+    assert!(organ.get("effective_volume_db").is_none());
+}
+
 fn examples() -> (Desk, Rig) {
     let (mut d, mut rig) = prepare();
     let organ = rig
@@ -380,7 +420,8 @@ fn examples() -> (Desk, Rig) {
             {"do":"add_zone","slot":"s5","region":"r3"},
             {"do":"add_group","name":"Kit","tracks":["t1","t2"]},
             {"do":"set_strip","track":"Melody","flex":"pitch"},
-            {"do":"set_pitch","region":"r5","numbers":[1],"gain_db":-1}
+            {"do":"set_pitch","region":"r5","numbers":[1],"gain_db":-1},
+            {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"}
         ])),
     )
     .unwrap();
@@ -519,7 +560,10 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "add_track" => ("kind", json!("vocals")),
             "set_strip" => ("pan", json!(101)),
             "delete_track" | "duplicate_track" => ("track", json!("Stereo Out")),
-            "move_tracks" | "group_into_bus" | "duplicate_part" => ("tracks", json!([])),
+            "flatten_track_stack" | "convert_folder_stack" => ("track", json!("Bass")),
+            "create_track_stack" | "move_tracks" | "group_into_bus" | "duplicate_part" => {
+                ("tracks", json!([]))
+            }
             "add_send" => ("to", json!("Bass")),
             "set_send" => ("level_db", json!(12)),
             "remove_send" => ("send", json!("b999")),

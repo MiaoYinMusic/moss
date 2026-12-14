@@ -2359,3 +2359,56 @@ fn missing_sampler_layer_is_reported_and_kept() {
     );
     assert!(!rig.project().clip(clip).unwrap().muted);
 }
+
+#[test]
+fn stack_exports_follow_remote_faders_and_capture_a_single_bus() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = sing(&mut rig, 1);
+    let (b, _) = sing(&mut rig, 1);
+    let f = rig
+        .create_track_stack(&[a, b], moss_model::StackKind::Folder, "Pair")
+        .unwrap();
+    rig.edit(|e| e.set_volume(f, -9.)).unwrap();
+    let reference = bounce(&mut rig);
+    assert!(peak(&reference) > 0.01);
+    rig.take_finished();
+    rig.toggle_stack(f, false, false);
+    let folder = rig.folder().to_owned();
+    let mut options = ExportOptions {
+        format: Format::Float32,
+        ..Default::default()
+    };
+    options.render.include_volume_pan = true;
+    rig.export_tracks(&[f], &folder, options).unwrap();
+    done(&mut rig);
+    let files = rig.take_finished().pop().unwrap().1.unwrap().files;
+    assert_eq!(files.len(), 2);
+    let sum: Vec<_> = read(&files[0])
+        .iter()
+        .zip(read(&files[1]))
+        .map(|(a, b)| a + b)
+        .collect();
+    assert_same_sound(&reference, &sum);
+    let bus = rig.convert_folder_stack(f).unwrap();
+    rig.export_tracks(&[bus], &folder, options).unwrap();
+    done(&mut rig);
+    let files = rig.take_finished().pop().unwrap().1.unwrap().files;
+    assert_eq!(files.len(), 1);
+    assert_same_sound(&reference, &read(&files[0]));
+    let outer = rig
+        .create_track_stack(&[bus], moss_model::StackKind::Folder, "Outer")
+        .unwrap();
+    rig.edit(|e| e.set_volume(outer, -3.)).unwrap();
+    let before = bounce(&mut rig);
+    rig.take_finished();
+    rig.bounce_in_place(BounceSource::Tracks(vec![bus]), InPlaceOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert_eq!(result.tracks.len(), 1);
+    assert_eq!(
+        rig.project().track(result.tracks[0]).unwrap().stack,
+        Some(outer)
+    );
+    assert_same_sound(&before, &bounce(&mut rig));
+}

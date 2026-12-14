@@ -766,6 +766,20 @@ impl Editor {
             }
         }
         for track in self.project.tracks.values() {
+            if let Some(entry) = self.document.entry(track.id.0, Field::STACK)
+                && entry.value == Value::Object(bus.0)
+                && !born.contains(&track.id.0)
+                && theirs(entry.origin)
+            {
+                return Err(self.blocked(
+                    Some(entry.origin),
+                    format!(
+                        "moved {} into {}",
+                        self.describe(track.id.0),
+                        self.describe(bus.0)
+                    ),
+                ));
+            }
             if let Some((since, source, _, _)) = track.wanted_input
                 && source == bus
                 && !born.contains(&track.id.0)
@@ -1011,6 +1025,7 @@ impl Editor {
                 if matches!(
                     field,
                     Field::OUTPUT
+                        | Field::STACK
                         | Field::SEND_TO
                         | Field::SIDE_CHAIN
                         | Field::STRIP

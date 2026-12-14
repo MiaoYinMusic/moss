@@ -14,6 +14,7 @@ pub use pitch::{PITCH_VERSION, PitchEdit, PitchNote, PitchScale};
 mod routing;
 mod slots;
 mod song;
+mod stacks;
 mod takes;
 mod tempo;
 mod timing;
@@ -33,6 +34,16 @@ use crate::{
 };
 
 impl Editor {
+    fn audio_path(&self, id: TrackId) -> Result<&Track, EditError> {
+        let track = self.find_track(id)?;
+        if track.kind == TrackKind::Folder {
+            return Err(EditError::WrongKind(
+                "choose a subtrack or convert the folder to a summing stack",
+            ));
+        }
+        Ok(track)
+    }
+
     /// Who alone may change the notes of this source: the owner of an instrument
     /// that plays them, if that is not me. Only they can make the new sound.
     pub fn notes_locked_by(&self, source: SourceId) -> Option<PersonId> {
@@ -172,6 +183,7 @@ fn check_kind(track: &Track, kind: TrackKind) -> Result<(), EditError> {
         (TrackKind::Instrument, TrackKind::Audio) => Err(EditError::WrongKind(
             "audio needs an audio track; this is a software instrument track",
         )),
+        (TrackKind::Folder, _) => Err(EditError::WrongKind("choose a subtrack for the region")),
         (TrackKind::Bus | TrackKind::Output, _) => Err(EditError::WrongKind(
             "a bus has no regions; it plays what other tracks send into it",
         )),

@@ -161,6 +161,7 @@ pub enum EditError {
     OutOfRange(&'static str),
     /// It cannot be done, with the reason and what to do instead.
     Impossible(&'static str),
+    LowerFader(String),
     NothingToUndo,
     NothingToRedo,
     /// Somebody else has built on what would be undone or done again.
@@ -191,6 +192,10 @@ impl fmt::Display for EditError {
             Self::WrongKind(text) | Self::OutOfRange(text) | Self::Impossible(text) => {
                 f.write_str(text)
             }
+            Self::LowerFader(name) => write!(
+                f,
+                "lower the volume of ‘{name}’ before flattening to stay below +6 dB"
+            ),
             Self::NothingToUndo => f.write_str("there is nothing to undo"),
             Self::NothingToRedo => f.write_str("there is nothing to redo"),
             Self::UndoBlocked { label, who, what } => {

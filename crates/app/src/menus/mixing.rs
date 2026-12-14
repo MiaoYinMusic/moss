@@ -123,7 +123,11 @@ impl Shell {
         let choices = project
             .strips_in_order()
             .into_iter()
-            .filter(|t| t.id != TrackId::OUTPUT && !project.would_cycle(t.id, current.track))
+            .filter(|t| {
+                t.kind != moss_model::TrackKind::Folder
+                    && t.id != TrackId::OUTPUT
+                    && !project.would_cycle(t.id, current.track)
+            })
             .map(|t| item(Some(t.id), t.name.clone()));
         vec![vec![item(None, "None".into())], choices.collect()]
     }

@@ -100,7 +100,8 @@ impl Audio {
 fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
     let (project, session) = (w.project(), w.session());
     // The colours are those of the tracks area.
-    let row = (project.tracks_in_order().iter()).position(|t| t.id == track)?;
+    let row = (session.visible_tracks(false).iter())
+        .position(|t| t.id == session.visible_parent(track, false))?;
     let track = project.track(track)?;
     let region = |clip: Clip, take: Option<&Take>, period| {
         let recording = project.recording(clip.source)?.clone();

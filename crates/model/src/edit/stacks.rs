@@ -1,0 +1,308 @@
+use std::collections::BTreeSet;
+
+use crate::{
+    Automated, EditError, Editor, Field, MAX_VOLUME_DB, MIN_VOLUME_DB, Motion, StackKind, Ticks,
+    TrackId, TrackKind, Value,
+};
+
+impl Editor {
+    pub(super) fn place_in(&mut self, track: TrackId, stack: Option<TrackId>) {
+        self.put(
+            track,
+            Field::STACK,
+            stack.map_or(Value::Unset, |p| Value::Object(p.0)),
+        );
+    }
+
+    fn roots(&self, ids: &[TrackId]) -> Result<Vec<TrackId>, EditError> {
+        for &id in ids {
+            if self.find_track(id)?.kind == TrackKind::Output {
+                return Err(EditError::WrongKind("leave Stereo Out outside the stack"));
+            }
+        }
+        Ok(self.project.track_roots(ids))
+    }
+
+    pub fn create_track_stack(
+        &mut self,
+        tracks: &[TrackId],
+        kind: StackKind,
+        name: &str,
+    ) -> Result<TrackId, EditError> {
+        self.group("Create Track Stack", |e| {
+            let roots = e.roots(tracks)?;
+            let &first = roots
+                .first()
+                .ok_or(EditError::Impossible("select tracks to put in a stack"))?;
+            let parent = e.find_track(first)?.stack;
+            let home = e.project.home(first);
+            let id = match kind {
+                StackKind::Folder => e.add_track(TrackKind::Folder, name, None)?,
+                StackKind::Summing => {
+                    let name = if name.trim().is_empty() {
+                        let existing = e.project.strips_in_order();
+                        (1..)
+                            .map(|n| format!("Sum {n}"))
+                            .find(|s| existing.iter().all(|t| t.name != *s))
+                            .expect("more numbers than tracks")
+                    } else {
+                        name.to_owned()
+                    };
+                    let strips: Vec<_> = roots
+                        .iter()
+                        .flat_map(|&id| e.project.controlled_strips(id))
+                        .collect();
+                    let bus = e.group_into_bus(&strips, &name)?;
+                    e.set_output(&[bus], home)?;
+                    bus
+                }
+            };
+            e.place_in(id, parent);
+            e.order_tracks(&[id], parent, Some(first));
+            for &track in &roots {
+                e.place_in(track, Some(id));
+            }
+            e.order_tracks(&roots, Some(id), None);
+            Ok(id)
+        })
+    }
+
+    /// A drop specifies both the parent and the sibling immediately below it.
+    pub fn move_tracks_to(
+        &mut self,
+        tracks: &[TrackId],
+        stack: Option<TrackId>,
+        below: Option<TrackId>,
+    ) -> Result<(), EditError> {
+        self.group(&super::title("Move", tracks.len(), "Track"), |e| {
+            let mut roots = e.roots(tracks)?;
+            roots.sort_by_key(|id| tracks.iter().position(|t| t == id));
+            if let Some(parent) = stack {
+                if !matches!(
+                    e.find_track(parent)?.kind,
+                    TrackKind::Bus | TrackKind::Folder
+                ) {
+                    return Err(EditError::WrongKind("drop into a folder or a bus"));
+                }
+                if roots.contains(&parent)
+                    || e.project.ancestors(parent).any(|id| roots.contains(&id))
+                {
+                    return Err(EditError::Impossible(
+                        "move the stack outside its own subtracks",
+                    ));
+                }
+            }
+            if let Some(id) = below
+                && e.find_track(id)?.stack != stack
+            {
+                return Err(EditError::Impossible(
+                    "choose a position in the destination stack",
+                ));
+            }
+            let bus =
+                stack.filter(|&p| e.project.track(p).is_some_and(|t| t.kind == TrackKind::Bus));
+            let home = bus
+                .or_else(|| stack.map(|id| e.project.home(id)))
+                .unwrap_or(TrackId::OUTPUT);
+            for &id in &roots {
+                if e.find_track(id)?.stack == stack {
+                    continue;
+                }
+                let old_home = e.project.home(id);
+                let mut reroute = Vec::new();
+                for strip in e.project.controlled_strips(id) {
+                    if bus.is_some()
+                        || (old_home != home && e.find_track(strip)?.output == Some(old_home))
+                    {
+                        reroute.push(strip);
+                    }
+                }
+                if old_home != home {
+                    for child in e.project.descendants(id) {
+                        if e.find_track(child)?.output == Some(old_home)
+                            && !reroute.contains(&child)
+                        {
+                            reroute.push(child);
+                        }
+                    }
+                }
+                e.set_output(&reroute, home)?;
+                e.place_in(id, stack);
+            }
+            e.order_tracks(&roots, stack, below);
+            Ok(())
+        })
+    }
+
+    pub fn convert_folder_stack(&mut self, folder: TrackId) -> Result<TrackId, EditError> {
+        self.group("Convert Folder Stack to Summing Stack", |e| {
+            if e.find_track(folder)?.kind != TrackKind::Folder {
+                return Err(EditError::WrongKind("choose a folder stack to convert"));
+            }
+            let old = e.find_track(folder)?.clone();
+            let children = e.project.subtracks(folder).to_vec();
+            let groups: Vec<_> = e.project.groups_of(folder).map(|g| g.id).collect();
+            let bus = e.group_into_bus(&e.project.controlled_strips(folder), &old.name)?;
+            e.set_output(&[bus], e.project.home(folder))?;
+            e.copy_values(folder.0, bus.0, &[Field::BIRTH, Field::STACK]);
+            e.place_in(bus, old.stack);
+            for of in [Automated::Volume, Automated::Mute] {
+                e.copy_points(of(folder), of(bus))?;
+            }
+            for child in children {
+                e.place_in(child, Some(bus));
+            }
+            e.put(folder, Field::DELETED, true);
+            e.settle();
+            for group in groups {
+                e.set_group_membership(group, &[bus], true)?;
+            }
+            Ok(bus)
+        })
+    }
+
+    /// Returns the promoted tracks. Keep a used or processed summing bus intact.
+    pub fn flatten_track_stack(&mut self, id: TrackId) -> Result<Vec<TrackId>, EditError> {
+        self.group("Flatten Track Stack", |e| {
+            let track = e.find_track(id)?.clone();
+            let children = e.project.subtracks(id).to_vec();
+            let remove = match e.project.stack_kind(id) {
+                Some(StackKind::Folder) => {
+                    for child in e.project.controlled_strips(id) {
+                        e.merge_faders(id, child)?;
+                    }
+                    true
+                }
+                Some(StackKind::Summing) => {
+                    let home = e.project.home(id);
+                    let members: BTreeSet<_> = e.project.descendants(id).collect();
+                    let mut sources = Vec::new();
+                    let mut clean = track.volume_db == 0.
+                        && track.pan == 0.
+                        && !track.muted
+                        && track.output == Some(home)
+                        && track.input.is_none()
+                        && e.project.slots(id).is_empty()
+                        && e.project.sends(id).is_empty()
+                        && e.project.automated(id).is_empty();
+                    for t in e.project.strips_in_order() {
+                        if t.output == Some(id) {
+                            clean &= members.contains(&t.id);
+                            sources.push(t.id);
+                        }
+                        clean &= !e.project.sends(t.id).iter().any(|s| s.to == id)
+                            && !e
+                                .project
+                                .slots(t.id)
+                                .iter()
+                                .any(|s| s.side_chain == Some(id));
+                    }
+                    if clean {
+                        e.set_output(&sources, home)?;
+                    }
+                    clean
+                }
+                None => return Err(EditError::WrongKind("choose a track stack to flatten")),
+            };
+            for &child in &children {
+                e.place_in(child, track.stack);
+            }
+            e.order_tracks(&children, track.stack, Some(id));
+            if remove {
+                e.put(id, Field::DELETED, true);
+            } else {
+                e.put(id, Field::SHOWN, true);
+            }
+            Ok(children)
+        })
+    }
+
+    fn merge_faders(&mut self, folder: TrackId, id: TrackId) -> Result<(), EditError> {
+        let a = self.find_track(folder)?.clone();
+        let b = self.find_track(id)?.clone();
+        let combine = |x: f64, y: f64| {
+            if x <= MIN_VOLUME_DB || y <= MIN_VOLUME_DB {
+                Ok(MIN_VOLUME_DB)
+            } else if x + y > MAX_VOLUME_DB + 1e-9 {
+                Err(EditError::LowerFader(b.name.clone()))
+            } else {
+                Ok((x + y).clamp(MIN_VOLUME_DB, MAX_VOLUME_DB))
+            }
+        };
+        let fixed = combine(a.volume_db, b.volume_db)?;
+        for of in [Automated::Volume, Automated::Mute] {
+            let volume = matches!(of(id), Automated::Volume(_));
+            let remote = self.project.heard_curve(of(folder));
+            let own = self.project.curve(of(id));
+            if remote.is_none()
+                && (own.is_none() || (volume && a.volume_db == 0.) || (!volume && !a.muted))
+            {
+                continue;
+            }
+            if b.ignores_automation && remote.is_some() {
+                return Err(EditError::Impossible(
+                    "turn on subtrack automation before flattening an automated folder",
+                ));
+            }
+            let ticks: BTreeSet<_> = remote
+                .into_iter()
+                .chain(own)
+                .flat_map(|c| c.points().iter().map(|p| p.0))
+                .collect();
+            let at = |tick: Ticks| {
+                let x = remote.map_or(a.volume_db, |c| c.at(tick as f64));
+                let y = own.map_or(b.volume_db, |c| c.at(tick as f64));
+                if volume {
+                    combine(x, y)
+                } else {
+                    Ok(f64::from(
+                        remote.map_or(a.muted, |_| x >= 0.5) || own.map_or(b.muted, |_| y >= 0.5),
+                    ))
+                }
+            };
+            let mut merged = Vec::new();
+            for tick in ticks {
+                let value = at(tick)?;
+                if volume && let Some(&prev) = merged.last() {
+                    refine(&mut merged, prev, (tick, value), &at)?;
+                }
+                merged.push((tick, value));
+            }
+            self.drop_points(of(id), |_| true);
+            for (tick, value) in merged {
+                self.put_point(of(id), tick, value)?;
+            }
+        }
+        self.put(id, Field::VOLUME, fixed);
+        self.put(id, Field::MUTED, a.muted || b.muted);
+        Ok(())
+    }
+}
+
+// Below -20 dB, straight fader travel isn't straight in decibels. Subdivide
+// where a replacement segment would audibly deviate from the two faders.
+fn refine(
+    points: &mut Vec<(Ticks, f64)>,
+    (start, x): (Ticks, f64),
+    (end, y): (Ticks, f64),
+    at: &impl Fn(Ticks) -> Result<f64, EditError>,
+) -> Result<(), EditError> {
+    if end - start <= 1 {
+        return Ok(());
+    }
+    for n in [2, 1, 3] {
+        let tick = start + (end - start) * n / 4;
+        if tick == start || tick == end {
+            continue;
+        }
+        let db = at(tick)?;
+        let linear = Motion::Fader.between(x, y, (tick - start) as f64 / (end - start) as f64);
+        if (linear - db).abs() > 0.001 {
+            refine(points, (start, x), (tick, db), at)?;
+            points.push((tick, db));
+            refine(points, (tick, db), (end, y), at)?;
+            break;
+        }
+    }
+    Ok(())
+}

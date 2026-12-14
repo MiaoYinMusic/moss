@@ -272,6 +272,7 @@ impl Project {
             self.refresh_strip(*track);
         }
         if rerouted || !strips.is_empty() {
+            self.refresh_stacks(document, &mut dirty.tracks);
             let changed = self.refresh_routes();
             for id in &changed {
                 if let Some((from, _)) = self.track(*id).and_then(|t| t.input) {
@@ -412,6 +413,15 @@ impl Project {
         if !clips.is_empty() || !strips.is_empty() {
             for &track in &dirty.tracks {
                 self.refresh_region_points(track);
+            }
+        }
+        // A remote changes the sound and any detector fed by its strips.
+        for folder in dirty.tracks.clone() {
+            if self
+                .track(folder)
+                .is_some_and(|t| t.kind == TrackKind::Folder)
+            {
+                dirty.tracks.extend(self.controlled_strips(folder));
             }
         }
         // A changed source can invalidate a print on another strip.
@@ -834,6 +844,7 @@ fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
             ))
         }),
         no_output: record.flag(Field::OUTPUT),
+        stack: None,
         is_shown: kind.has_clips() || record.flag(Field::SHOWN),
         ignores_automation: record.flag(Field::IGNORES_AUTOMATION),
         wanted_output,

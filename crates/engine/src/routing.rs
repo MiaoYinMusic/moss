@@ -198,13 +198,19 @@ impl Level {
         jump: bool,
         changed: bool,
     ) {
-        if track.muted || send.is_some_and(|s| s.is_off) {
+        if track.muted || track.remotes.iter().any(|r| r.muted) || send.is_some_and(|s| s.is_off) {
             self.silence(jump);
             return;
         }
         let a = &track.automation;
         let curves = gain_curves(track, send);
-        let automated = a.mute.is_some() || curves.iter().any(Option::is_some);
+        let post = send.is_none_or(|s| s.tap != Tap::PreFader);
+        let automated = track
+            .remotes
+            .iter()
+            .any(|r| r.mute.is_some() || post && r.volume.is_some())
+            || a.mute.is_some()
+            || curves.iter().any(Option::is_some);
         if automated {
             // Moving a fader must not restart the glide of a pre-fader send.
             let tap = send.map_or(Tap::PostPan, |s| s.tap);
@@ -213,6 +219,13 @@ impl Level {
             self.edited |= !jump
                 && (changed
                     || !self.automated
+                    || track.remotes.len() != old.remotes.len()
+                    || track.remotes.iter().zip(&*old.remotes).any(|(r, b)| {
+                        !same_curve(r.mute.as_ref(), b.mute.as_ref())
+                            || post
+                                && (r.gain != b.gain
+                                    || !same_curve(r.volume.as_ref(), b.volume.as_ref()))
+                    })
                     || (tap != Tap::PreFader && a.volume.is_none() && track.gain != old.gain)
                     || (tap == Tap::PostPan && a.pan.is_none() && track.pan != old.pan)
                     || send.map(settings) != previous.map(settings)
@@ -258,19 +271,25 @@ impl Level {
             // Interpolate slow moves on the same grid for every buffer size.
             // A one-tick move can begin and end between these two samples.
             let exact = step.iter().any(|v| v.abs() > 0.001)
-                || gain_curves(track, send).into_iter().flatten().any(|curve| {
-                    let points = curve.points();
-                    let i = points.partition_point(|&(t, _)| t as f64 <= from);
-                    points.get(i).is_some_and(|&(t, _)| t as f64 <= to)
-                });
+                || gain_curves(track, send)
+                    .into_iter()
+                    .flatten()
+                    .chain(
+                        track
+                            .remotes
+                            .iter()
+                            .filter(|_| send.is_none_or(|s| s.tap != Tap::PreFader))
+                            .filter_map(|r| r.volume.as_ref()),
+                    )
+                    .any(|curve| {
+                        let points = curve.points();
+                        let i = points.partition_point(|&(t, _)| t as f64 <= from);
+                        points.get(i).is_some_and(|&(t, _)| t as f64 <= to)
+                    });
             for i in 0..count {
                 let frame = start + i;
                 let tick = timeline.at(delay, frame).tick;
-                let muted = track
-                    .automation
-                    .mute
-                    .as_ref()
-                    .is_some_and(|c| c.at(tick) >= 0.5);
+                let muted = track.muted_at(tick);
                 let target = if muted { 0.0 } else { 1.0 };
                 if self.first || self.edited {
                     self.open = target;
@@ -315,6 +334,9 @@ fn gains(track: &PlanTrack, send: Option<&PlanSend>, tick: f64) -> [f32; 2] {
             .volume
             .as_ref()
             .map_or(track.gain, |c| gain_of(c.at(tick)));
+        for r in &*track.remotes {
+            gain *= r.volume.as_ref().map_or(r.gain, |c| gain_of(c.at(tick)));
+        }
     }
     if !gain.is_finite() {
         return [0.0; 2];

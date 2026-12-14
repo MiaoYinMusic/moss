@@ -42,7 +42,8 @@ impl Field {
     /// Whether a bus or the main output has a row in the tracks area.
     pub const SHOWN: Self = Self(26);
     pub const IGNORES_AUTOMATION: Self = Self(27);
-    // 28 and 29 are kept for folders and groups of tracks.
+    /// The enclosing folder or summing bus.
+    pub const STACK: Self = Self(28);
 
     // Slots.
     pub const STRIP: Self = Self(30);
@@ -411,6 +412,8 @@ pub enum TrackKind {
     Bus,
     /// [`TrackId::OUTPUT`], which always exists and is never written down.
     Output,
+    /// A remote fader with no audio path of its own.
+    Folder,
 }
 
 impl TrackKind {

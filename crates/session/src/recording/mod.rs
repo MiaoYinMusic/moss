@@ -269,6 +269,26 @@ impl Recording {
         if !core.mix.armed_instruments.is_empty() {
             return core.mix.armed_instruments.iter().copied().collect();
         }
+        let project = core.editor.project();
+        if let Some(id) = core.mix.selected
+            && project.stack_kind(id) == Some(moss_model::StackKind::Summing)
+        {
+            if !core.mix.armed.is_empty() {
+                return Vec::new();
+            }
+            let mut tracks: Vec<_> = project
+                .descendants(id)
+                .filter(|&t| {
+                    core.track_kind(t) == Some(TrackKind::Instrument)
+                        && project
+                            .instrument(t)
+                            .is_none_or(|slot| core.editor.slot_locked_by(slot.id).is_none())
+                })
+                .collect();
+            // Performance looks up held notes by binary search.
+            tracks.sort_unstable();
+            return tracks;
+        }
         core.mix
             .selected
             .filter(|&id| core.track_kind(id) == Some(TrackKind::Instrument))

@@ -95,10 +95,12 @@ impl Notes {
         let region = (clip.start, clip.end());
         let offset = clip.to_timeline(0);
         // Both as in the tracks area.
-        let tracks = project.tracks_in_order();
-        let row = tracks.iter().position(|track| track.id == clip.track);
+        let tracks = session.visible_tracks(false);
+        let row = tracks
+            .iter()
+            .position(|track| track.id == session.visible_parent(clip.track, false));
         let row = row.unwrap_or(0);
-        let track = tracks.get(row);
+        let track = project.track(clip.track);
         let color = clip
             .colour
             .or_else(|| track?.colour)

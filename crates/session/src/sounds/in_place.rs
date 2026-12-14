@@ -135,6 +135,35 @@ fn sources_to_change(
                 keep_tracks.extend(piece.tracks.iter().copied());
                 continue;
             }
+            if let [id] = piece.tracks.as_slice()
+                && before.track(*id).is_some_and(|t| t.kind == TrackKind::Bus)
+            {
+                // Never remove unrelated inputs of a bus or newly arrived descendants.
+                let members = before.with_subtracks(&[*id]);
+                let inputs = before.upstream([*id]);
+                if members == current.with_subtracks(&[*id])
+                    && inputs == current.upstream([*id])
+                    && inputs.iter().all(|t| members.contains(t))
+                    && piece.clips.is_disjoint(&snapshot.missing)
+                    && members
+                        .iter()
+                        .all(|&t| before.clips_on(t).all(|c| piece.clips.contains(&c.id)))
+                    && members
+                        .iter()
+                        .all(|&t| snapshot.same_slots(current, t) && same_strip(before, current, t))
+                {
+                    if action == SourceAction::Delete {
+                        delete_tracks.insert(*id);
+                    } else {
+                        clips.extend(piece.clips.iter().copied().filter(|&id| {
+                            before.clip(id).is_some_and(|c| members.contains(&c.track))
+                        }));
+                    }
+                } else {
+                    changed = true;
+                }
+                continue;
+            }
             for &track in &piece.tracks {
                 if current.track(track).is_none() {
                     continue;

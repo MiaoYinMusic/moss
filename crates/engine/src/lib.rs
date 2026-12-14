@@ -34,7 +34,7 @@ pub use latency::{has_input, input_delay};
 pub use live::LiveInput;
 pub use plan::{
     Fade, MAX_SENDS, MAX_TRACKS, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote,
-    PlanParameter, PlanPrints, PlanSend, PlanTrack, Tap, TrackKey,
+    PlanParameter, PlanPrints, PlanSend, PlanTrack, RemoteFader, Tap, TrackKey,
 };
 pub use playhead::Heard;
 pub use processor::{

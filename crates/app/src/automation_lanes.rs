@@ -278,7 +278,7 @@ impl Timeline {
         }
         let w = self.document.read(cx);
         let project = w.project();
-        for track in project.tracks_in_order() {
+        for track in self.document.read(cx).session().visible_tracks(false) {
             let over = self.automation.over(track.id, project);
             let below: Vec<_> = self.automation.below(track.id, project).collect();
             for of in std::iter::once(over).chain(below) {

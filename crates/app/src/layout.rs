@@ -113,6 +113,8 @@ impl Layout {
 /// Everything that comes back when the project is opened again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavedWindow {
+    #[serde(skip)]
+    pub stacks: moss_session::StackView,
     pub layout: Layout,
     pub view: View,
     pub cycle: Option<(Ticks, Ticks)>,
@@ -134,7 +136,8 @@ impl SavedWindow {
     }
 
     pub fn with_extra(mut self, extra: &[u8]) -> Self {
-        if let Ok((automation, globals)) = postcard::from_bytes(extra) {
+        if let Ok(((automation, globals), rest)) = postcard::take_from_bytes(extra) {
+            self.stacks = postcard::from_bytes(rest).unwrap_or_default();
             self.view.shows_automation = automation;
             self.view.globals = globals;
         }
@@ -148,7 +151,7 @@ impl SavedWindow {
     }
 
     pub fn write_extra(&self) -> Vec<u8> {
-        postcard::to_stdvec(&(self.view.shows_automation, self.view.globals))
+        postcard::to_stdvec(&(self.view.shows_automation, self.view.globals, &self.stacks))
             .expect("only visibility flags")
     }
 }

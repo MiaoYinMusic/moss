@@ -18,7 +18,7 @@ impl Editor {
     ) -> Result<SlotId, EditError> {
         let label = format!("Add {}", device.name());
         self.edit(ChangeKind::Plugin, &label, |editor| {
-            let kind = editor.find_track(track)?.kind;
+            let kind = editor.audio_path(track)?.kind;
             if device.midi_effect().is_some() {
                 editor.midi_room(track)?;
             }
@@ -125,7 +125,7 @@ impl Editor {
         self.edit(ChangeKind::Plugin, "Duplicate Plug-in", |editor| {
             let old = editor.find_slot(slot)?;
             editor.check_slot(&old)?;
-            let kind = editor.find_track(track)?.kind;
+            let kind = editor.audio_path(track)?.kind;
             if old
                 .side_chain
                 .is_some_and(|from| editor.project.would_cycle(from, track))
@@ -178,7 +178,7 @@ impl Editor {
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Plugin, "Move Plug-in", |editor| {
             let old = editor.find_slot(slot)?;
-            editor.find_track(track)?;
+            editor.audio_path(track)?;
             editor.check_slot(&old)?;
             if old.side_chain.is_some_and(|from| editor.project.would_cycle(from, track)) {
                 return Err(EditError::Impossible("disconnect the side chain first to avoid a feedback loop"));

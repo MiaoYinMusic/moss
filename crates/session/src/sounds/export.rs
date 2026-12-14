@@ -408,8 +408,30 @@ impl BounceSource {
         let mut ids = BTreeSet::new();
         match self {
             Self::Tracks(selected) => {
-                for &track in selected {
-                    if project.clips_on(track).next().is_none() {
+                let stacks = selected.iter().any(|&id| project.stack_kind(id).is_some());
+                let selected = if stacks {
+                    project
+                        .track_roots(selected)
+                        .into_iter()
+                        .flat_map(|id| project.controlled_strips(id))
+                        .collect()
+                } else {
+                    selected.clone()
+                };
+                for track in selected {
+                    if project
+                        .track(track)
+                        .is_some_and(|t| t.kind == moss_model::TrackKind::Bus)
+                    {
+                        if in_place && grouping == FilesPerBounce::Region {
+                            return Err(SessionError::say(
+                                "Choose one file per track for a summing stack.",
+                            ));
+                        }
+                    } else if project.clips_on(track).next().is_none() {
+                        if stacks {
+                            continue;
+                        }
                         return Err(missing());
                     }
                     if !tracks.contains(&track) {
@@ -432,9 +454,37 @@ impl BounceSource {
                 }
             }
         }
+        let multiple = tracks.len() > 1;
         let mut pieces: Vec<Piece> = Vec::new();
         for track in tracks {
             let strip = project.track(track).ok_or_else(missing)?;
+            if project
+                .track(track)
+                .is_some_and(|t| t.kind == moss_model::TrackKind::Bus)
+            {
+                if grouping == FilesPerBounce::One && multiple {
+                    return Err(SessionError::say(
+                        "Choose one file per track to keep summing stacks separate.",
+                    ));
+                }
+                let sources = project.upstream([track]);
+                let clips: Vec<_> = project
+                    .clips()
+                    .filter(|c| sources.contains(&c.track))
+                    .collect();
+                let Some(start) = clips.iter().map(|c| c.start).min() else {
+                    continue;
+                };
+                let end = clips.iter().map(|c| c.repeats_until).max().unwrap_or(start);
+                pieces.push(Piece {
+                    name: strip.name.clone(),
+                    tracks: vec![track],
+                    clips: clips.iter().map(|c| c.id).collect(),
+                    range: (start, end),
+                    path: None,
+                });
+                continue;
+            }
             let mut clips: Vec<_> = project
                 .clips_on(track)
                 .filter(|c| ids.contains(&c.id))

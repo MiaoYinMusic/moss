@@ -44,8 +44,33 @@ impl Default for Plan {
     }
 }
 
+/// A folder controls each path up to the first bus, without receiving audio.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteFader {
+    pub gain: f32,
+    pub volume: Option<Curve>,
+    pub muted: bool,
+    pub mute: Option<Curve>,
+}
+
+impl PlanTrack {
+    pub(crate) fn muted_at(&self, tick: f64) -> bool {
+        self.muted
+            || self
+                .automation
+                .mute
+                .as_ref()
+                .is_some_and(|c| c.at(tick) >= 0.5)
+            || self
+                .remotes
+                .iter()
+                .any(|r| r.muted || r.mute.as_ref().is_some_and(|c| c.at(tick) >= 0.5))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PlanTrack {
+    pub remotes: Arc<[RemoteFader]>,
     pub key: TrackKey,
     /// Whether slot 0 holds an instrument that plays `notes` and `controls`. On
     /// an audio track, slot 0 is not used.
@@ -152,6 +177,7 @@ pub struct PlanParameter {
 impl Default for PlanTrack {
     fn default() -> Self {
         Self {
+            remotes: [].into(),
             key: 0,
             is_instrument: false,
             gain: 1.0,

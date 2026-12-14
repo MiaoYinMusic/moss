@@ -31,6 +31,13 @@ pub(super) const ACTIONS: &[Action] = &[
     action::<RemoveOutput>("remove_output_bus", GROUP, r#"{"track":"Organ"}"#),
     action::<DeleteTrack>("delete_track", GROUP, r#"{"track":"t1"}"#),
     action::<DuplicateTrack>("duplicate_track", GROUP, r#"{"track":"t1","content":true}"#),
+    action::<CreateStack>(
+        "create_track_stack",
+        GROUP,
+        r#"{"tracks":["t1"],"kind":"folder","name":"Keys"}"#,
+    ),
+    action::<FlattenStack>("flatten_track_stack", GROUP, r#"{"track":"Layers"}"#),
+    action::<ConvertStack>("convert_folder_stack", GROUP, r#"{"track":"Layers"}"#),
     action::<MoveTracks>("move_tracks", GROUP, r#"{"tracks":["t1"]}"#),
     action::<Group>(
         "group_into_bus",
@@ -276,8 +283,9 @@ struct DeleteTrack {
 impl Act for DeleteTrack {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let id = s.track(&self.track)?.id;
+        let affected = affected(s, &[id]);
         s.editor.delete_tracks(&[id])?;
-        Ok(json!({"deleted":s.name_of(Thing::Track(id))}))
+        Ok(json!({"deleted":s.name_of(Thing::Track(id)),"affected":affected}))
     }
 }
 
@@ -302,7 +310,8 @@ impl Act for DuplicateTrack {
                     .iter()
                     .any(|known| known.class() == d.class())
         };
-        for slot in s.editor.project().slots(id) {
+        let originals = s.project().with_subtracks(&[id]);
+        for slot in originals.iter().flat_map(|&t| s.editor.project().slots(t)) {
             if !installed(&slot.device) {
                 s.left_out.push(json!({
                     "slot":s.names.of(Thing::Slot(slot.id)), "reason":"Plug-in unavailable on this Mac."
@@ -315,19 +324,94 @@ impl Act for DuplicateTrack {
         }
         let mut regions = vec![];
         if self.content {
-            let targets: Vec<_> = s
-                .project()
-                .clips_on(id)
-                .map(|c| ClipTarget {
-                    clip: c.id,
-                    track,
-                    start: c.start,
+            let copies = s.project().with_subtracks(&[track]);
+            let targets: Vec<_> = originals
+                .into_iter()
+                .zip(copies)
+                .flat_map(|(id, track)| {
+                    s.project().clips_on(id).map(move |c| ClipTarget {
+                        clip: c.id,
+                        track,
+                        start: c.start,
+                    })
                 })
                 .collect();
             regions = s.editor.copy_clips(&targets, false)?;
         }
         Ok(
-            json!({"track":s.made(Thing::Track(track),self.r#as.as_deref())?,"regions":s.region_names(&regions)}),
+            json!({"track":s.made(Thing::Track(track),self.r#as.as_deref())?,"affected":affected(s,&[track]),"regions":s.region_names(&regions)}),
+        )
+    }
+}
+
+fn affected(s: &mut Stage, ids: &[TrackId]) -> Vec<String> {
+    s.project()
+        .with_subtracks(ids)
+        .into_iter()
+        .map(|id| s.name_of(Thing::Track(id)))
+        .collect()
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Stack {
+    Folder,
+    Summing,
+}
+
+/// Put tracks under a remote folder fader or a routed summing bus.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateStack {
+    tracks: Vec<TrackRef>,
+    kind: Stack,
+    name: Option<String>,
+    r#as: Option<String>,
+}
+impl Act for CreateStack {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let ids = s.tracks(&self.tracks)?;
+        let kind = match self.kind {
+            Stack::Folder => moss_model::StackKind::Folder,
+            Stack::Summing => moss_model::StackKind::Summing,
+        };
+        let id =
+            s.editor
+                .create_track_stack(&ids, kind, self.name.as_deref().unwrap_or_default())?;
+        Ok(
+            json!({"track":s.made(Thing::Track(id),self.r#as.as_deref())?,"affected":affected(s,&[id])}),
+        )
+    }
+}
+
+/// Promote the children. Keep a summing bus if it is still needed.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct FlattenStack {
+    track: TrackRef,
+}
+impl Act for FlattenStack {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let id = s.track(&self.track)?.id;
+        let affected = affected(s, &[id]);
+        s.editor.flatten_track_stack(id)?;
+        Ok(json!({"affected":affected,"kept_bus":s.project().track(id).is_some()}))
+    }
+}
+
+/// Replace a folder by a summing bus and route its children into it.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ConvertStack {
+    track: TrackRef,
+    r#as: Option<String>,
+}
+impl Act for ConvertStack {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let id = s.track(&self.track)?.id;
+        let bus = s.editor.convert_folder_stack(id)?;
+        Ok(
+            json!({"track":s.made(Thing::Track(bus),self.r#as.as_deref())?,"deleted":s.name_of(Thing::Track(id)),"affected":affected(s,&[bus])}),
         )
     }
 }
@@ -336,6 +420,9 @@ impl Act for DuplicateTrack {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct MoveTracks {
+    /// Parent folder or bus. Null moves to the top level.
+    #[serde(default, deserialize_with = "super::nullable")]
+    stack: Option<Option<TrackRef>>,
     tracks: Vec<TrackRef>,
     before: Option<TrackRef>,
 }
@@ -343,8 +430,13 @@ impl Act for MoveTracks {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let ids = s.tracks(&self.tracks)?;
         let before = self.before.map(|t| s.track(&t)).transpose()?.map(|t| t.id);
-        s.editor.move_tracks(&ids, before)?;
-        Ok(json!({"tracks":ids.len()}))
+        if let Some(parent) = self.stack {
+            let parent = parent.map(|t| s.track(&t)).transpose()?.map(|t| t.id);
+            s.editor.move_tracks_to(&ids, parent, before)?;
+        } else {
+            s.editor.move_tracks(&ids, before)?;
+        }
+        Ok(json!({"tracks":ids.len(),"affected":affected(s,&ids)}))
     }
 }
 
@@ -497,6 +589,14 @@ fn faders(
     }
     for id in members(s, lead, setting, linked) {
         let target = control(id);
+        if id != lead
+            && matches!(target, Automated::Pan(_))
+            && s.project()
+                .track(id)
+                .is_some_and(|t| t.kind == TrackKind::Folder)
+        {
+            continue;
+        }
         if s.project().heard_curve(target).is_some() {
             continue;
         }

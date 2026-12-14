@@ -32,6 +32,8 @@ const CAP: f32 = 11.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StripData {
+    pub closed: Option<bool>,
+    pub stack: Option<u128>,
     pub track: u128,
     pub name: String,
     pub color: Hsla,
@@ -59,6 +61,7 @@ pub struct StripData {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StripKind {
+    Folder,
     Instrument,
     Audio,
     /// Tracks and sends go into it.
@@ -473,7 +476,8 @@ impl ChannelStrip {
 }
 
 impl Render for ChannelStrip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let folder = self.controls.read(cx).data.kind == StripKind::Folder;
         let full = StyleRefinement::default().size_full();
         div()
             .relative()
@@ -498,7 +502,7 @@ impl Render for ChannelStrip {
                             .mr(px(7.))
                             .ml_auto()
                             .w(px(46.))
-                            .child(self.meter.clone().cached(full)),
+                            .when(!folder, |d| d.child(self.meter.clone().cached(full))),
                     )
                     .child(div().flex_none().h(px(FOOT - 26.))),
             )
@@ -1043,10 +1047,44 @@ impl Controls {
             .items_center()
             .justify_center()
             .gap(px(5.))
+            .when_some(d.closed, |label, closed| {
+                label.child(
+                    div()
+                        .id("stack-disclosure")
+                        .flex_none()
+                        .cursor_pointer()
+                        .child(icon(
+                            if closed {
+                                Icon::TriangleRight
+                            } else {
+                                Icon::TriangleDown
+                            },
+                            16.,
+                            theme::text(),
+                        ))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade())
+                                {
+                                    doc.update(cx, |w, cx| {
+                                        w.toggle_stack(
+                                            moss_model::TrackId::from_raw(track),
+                                            true,
+                                            e.modifiers.alt,
+                                            cx,
+                                        )
+                                    });
+                                }
+                            }),
+                        ),
+                )
+            })
             .children(match d.kind {
                 StripKind::Instrument => Some(icon(Icon::Keys, 14.0, theme::text_dim())),
                 StripKind::Audio => Some(icon(Icon::Wave, 14.0, theme::text_dim())),
-                StripKind::Bus | StripKind::Output => None,
+                StripKind::Bus | StripKind::Output | StripKind::Folder => None,
             })
             .child(div().min_w_0().truncate().child(d.name.clone()));
         div()
@@ -1469,6 +1507,7 @@ impl Controls {
                 }
             }
             StripKind::Audio => rack.child(input_slot(track, d.input.unwrap_or_default(), cx)),
+            StripKind::Folder => rack,
             StripKind::Bus => rack.child(strip_caption("Bus")),
             StripKind::Output => rack.child(strip_caption("Stereo Out")),
         };
@@ -1609,7 +1648,7 @@ impl Controls {
             .flex()
             .flex_col()
             .gap(px(2.));
-        if d.kind != StripKind::Output {
+        if !matches!(d.kind, StripKind::Output | StripKind::Folder) {
             let output = d.output.as_deref().unwrap_or("Stereo Out");
             rows = rows.child(
                 menu_slot("output-slot", output, cx, move |at, _| {
@@ -1911,9 +1950,17 @@ impl Render for Controls {
                     cx.emit(StripEvent::OpenMenu { track, at });
                 }
             }))
-            .child(self.inserts(cx))
+            .when_else(
+                self.data.kind == StripKind::Folder,
+                |d| d.child(self.rows.space()),
+                |d| d.child(self.inserts(cx)),
+            )
             .child(self.routing(cx))
-            .child(self.pan(cx))
+            .when_else(
+                self.data.kind == StripKind::Folder,
+                |d| d.child(div().flex_none().h(px(PAN_HEIGHT))),
+                |d| d.child(self.pan(cx)),
+            )
             .child(self.fader(cx))
             .child(self.footer(cx))
             // The release can arrive in the same frame as the press.

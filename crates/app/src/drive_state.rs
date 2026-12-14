@@ -100,6 +100,9 @@ fn write_track(
         if track.muted { " muted" } else { "" }
     )?;
     let name = |id| project.track(id).map_or("", |track: &Track| &track.name);
+    if let Some(parent) = track.stack {
+        writeln!(out, "  stack {:?}", name(parent))?;
+    }
     if let Some((from, pair)) = track.input {
         writeln!(out, "  input {:?} pair {}", name(from), pair + 1)?;
     }

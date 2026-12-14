@@ -194,7 +194,30 @@ impl Session {
         let curves: Vec<_> = (strips.iter())
             .flat_map(|strip| project.automated(*strip))
             .collect();
-        let action = self.below(90);
+        let stacks: Vec<_> = tracks
+            .iter()
+            .copied()
+            .filter(|&id| project.stack_kind(id).is_some())
+            .collect();
+        let action = self.below(98);
+        if action >= 90 {
+            let selected = self.some(&tracks);
+            let parent = self.pick(&stacks);
+            let e = &mut self.editors[who];
+            use crate::StackKind::*;
+            match (action, parent) {
+                (90, _) => drop(e.create_track_stack(&selected, Folder, "")?),
+                (91, _) => drop(e.create_track_stack(&selected, Summing, "")?),
+                (92, _) => e.move_tracks_to(&selected, parent, None)?,
+                (93, _) => e.move_tracks_to(&selected, None, None)?,
+                (94, Some(id)) => drop(e.flatten_track_stack(id)?),
+                (95, Some(id)) => drop(e.convert_folder_stack(id)?),
+                (96, Some(id)) if tracks.len() < 40 => drop(e.duplicate_track(id, |_| true)?),
+                (97, Some(id)) => e.delete_tracks(&[id])?,
+                _ => {}
+            }
+            return Ok(());
+        }
         if action >= 76 {
             return self.arrange(who, action);
         }

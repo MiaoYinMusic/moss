@@ -39,6 +39,8 @@ mod print;
 mod project;
 mod recipe;
 mod refresh;
+mod stacks;
+pub use stacks::StackKind;
 mod table;
 mod takes;
 mod tempo;

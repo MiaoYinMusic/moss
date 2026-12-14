@@ -67,6 +67,9 @@ impl Session {
             at,
             division: song.division,
         };
+        let mut after = self
+            .selected_track()
+            .filter(|&id| id != moss_model::TrackId::OUTPUT);
         let clips = self.edit(|editor| {
             crate::session::job_edit(editor, by, STEP, |editor| {
                 if empty {
@@ -74,7 +77,11 @@ impl Session {
                 }
                 song.tracks
                     .iter()
-                    .map(|track| import_track(editor, track, time))
+                    .map(|track| {
+                        let clip = import_track(editor, track, time, after)?;
+                        after = editor.project().clip(clip).map(|c| c.track);
+                        Ok(clip)
+                    })
                     .collect()
             })
         })?;
@@ -240,7 +247,12 @@ fn conductor(
     Ok(limited)
 }
 
-fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<ClipId, EditError> {
+fn import_track(
+    editor: &mut Editor,
+    track: &Track,
+    time: FileTime,
+    after: Option<moss_model::TrackId>,
+) -> Result<ClipId, EditError> {
     let bars = editor.project().bars();
     let start = bars.at(time.at).start;
     let mut end = time.tick(track.end)?;
@@ -283,7 +295,7 @@ fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<Cl
     if end > MAX_TIME {
         return Err(TOO_LONG);
     }
-    let id = editor.add_track(TrackKind::Instrument, &track.name, None)?;
+    let id = editor.add_track(TrackKind::Instrument, &track.name, after)?;
     let clip = editor.add_midi_clip(id, start, end - start, "")?;
     let source = editor
         .project()
@@ -885,7 +897,12 @@ mod tests {
             .edit(|editor| {
                 editor.group_within(100, STEP, |editor| {
                     let time = FileTime { at: 0, division: 7 };
-                    Ok(vec![import_track(editor, &example().tracks[0], time)?])
+                    Ok(vec![import_track(
+                        editor,
+                        &example().tracks[0],
+                        time,
+                        None,
+                    )?])
                 })
             })
             .unwrap_err();
@@ -954,7 +971,7 @@ mod tests {
                 ..Track::default()
             };
             let time = FileTime { at: 0, division: 1 };
-            let add = |e: &mut Editor| Ok(vec![import_track(e, &track, time)?]);
+            let add = |e: &mut Editor| Ok(vec![import_track(e, &track, time, None)?]);
             if count == 108_190 {
                 let before = e.document().clone();
                 assert!(e.group_within(MAX_CHANGE, STEP, add).is_err());

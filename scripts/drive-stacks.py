@@ -1,0 +1,131 @@
+"""scripts/drive-pair.sh target/stacks scripts/drive-stacks.py"""
+
+import math
+import json
+import re
+import select
+import subprocess
+import struct
+import wave
+
+
+def both(command):
+    together(command, command)
+
+
+binary = anna.child.args[0]
+profile = anna.folder / "settings"
+number = 0
+progress = []
+
+
+def send(method, params, notify=False):
+    global number
+    number += 1
+    msg = dict(jsonrpc="2.0", method=method, params=params)
+    if not notify:
+        msg["id"] = number
+    client.stdin.write((json.dumps(msg) + "\n").encode())
+    client.stdin.flush()
+    return number
+
+
+def receive(key):
+    while True:
+        assert select.select([client.stdout], [], [], 30)[0], f"No reply to {key}"
+        msg = json.loads(client.stdout.readline())
+        if msg.get("method") == "notifications/progress":
+            progress.append(msg["params"]["progressToken"])
+            continue
+        assert msg.get("id") == key and "result" in msg, msg
+        return msg["result"]
+
+
+def tool(name, **args):
+    key = send("tools/call", {"name": name, "arguments": args,
+                              "_meta": {"progressToken": name}})
+    result = receive(key)
+    data = json.loads(result["content"][0]["text"])
+    assert not result.get("isError"), data
+    return data
+
+
+def bounce(name):
+    both("key cmd-b")
+    both("choose " + name)
+    both("click #bounce-ok")
+    for player in (anna, ben):
+        player.until(f'Bounced to “{name}”')
+    _, _, peak, db = compare(name)
+    assert peak > 0 and db == -math.inf
+
+
+both("size 1440,900")
+with wave.open(str(anna.folder / "Pulse.wav"), "wb") as wav:
+    wav.setparams((1, 2, 48000, 0, "NONE", ""))
+    wav.writeframes(b"".join(struct.pack("<h", int(7000 * math.sin(i * math.tau / 240)))
+                             for i in range(96000)))
+for y in (243, 327):
+    anna.do(f"click 303,{y}", "choose Pulse.wav", "key cmd-shift-i", "wait-idle")
+for player in (anna, ben):
+    player.until(" here Ready")
+assert agree().count("    file ") == 2
+anna.do("key enter", "click 267,159", "wait-idle", "wait 0.3", "click #instrument-slot", "type Synth", "key enter",
+        "wait-idle", "click #effect-close")
+expect('slot "Synth" of "everybody"')
+
+print("1  Anna closes her folder while Ben adds the bass")
+anna.do("click 267,243", "key cmd-shift-d", "wait-idle", "shot dialog.png",
+        "click #folder-stack", "wait-idle", "shot open.png")
+expect('  stack "Folder 1"')
+both("wait-idle")
+together("click 239,243", "drag 267,411 267,290 350")
+assert agree().count('  stack "Folder 1"') == 2
+anna.do("move 850,325", "shot closed.png")
+ben.do("shot expanded.png")
+
+print("2  Ben records as Anna nests the folder")
+ben.do("click 267,159", "key cmd-k", "key r")
+ben.until("recording true")
+ben.do("wait 2.6", "keydown a")
+anna.do("click 267,243", "key cmd-shift-g")
+ben.do("keyup a", "key space", "key cmd-k")
+ben.until("recording false")
+nested = expect('  stack "Sum 1"')
+assert nested.count("    note ") == 1 and nested.count('  output "Sum 1"') == 2, nested
+ben.do("drag 417,352 400,352 300", "wait-idle", "move 850,325", "shot nested.png")
+assert re.search(r'"Folder 1" Folder -[0-9]', agree())
+anna.do("move 850,325", "key x", "wait-idle", "shot mixer.png", "key x")
+ben.do("key x", "wait-idle", "shot strips.png", "key x")
+bounce("layers.wav")
+
+print("3  The local agent creates and flattens a stack")
+anna.do("key cmd-,", "wait-idle", "window settings", 'click "Agents"', "size 640,480",
+        "wait-idle", "click #allow-agents", "wait 0.6", "key cmd-w", "window main")
+with subprocess.Popen([binary, "mcp", "--profile", str(profile)], stdin=subprocess.PIPE,
+                      stdout=subprocess.PIPE, bufsize=0) as client:
+    try:
+        receive(send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                    "clientInfo": {"name": "Stack test", "version": "1"}}))
+        send("notifications/initialized", {}, True)
+        first = send("tools/call", {"name": "look"})
+        anna.do('wait-for "wants to work"', "click #agent-allow")
+        assert not receive(first).get("isError")
+        result = tool("do", label="Group synth", actions=[
+            dict(do="create_track_stack", tracks=["Synth"], kind="folder", name="Keyboard layers")])
+        expect('  stack "Keyboard layers"')
+        folder = result["done"][0]["track"]
+        tracks = tool("look")["tracks"]
+        synth = next(t for t in tracks if t["name"] == "Synth")
+        assert synth["stack"] == folder and "effective_volume_db" in synth
+        ben.do("wait-idle", "shot agent.png")
+        tool("do", label="Ungroup synth", actions=[dict(do="flatten_track_stack", track=folder)])
+        assert '"Keyboard layers"' not in agree()
+    finally:
+        client.stdin.close()
+        try:
+            client.wait(3)
+        except subprocess.TimeoutExpired:
+            client.kill()
+bounce("final.wav")
+assert (anna.folder / "layers.wav").read_bytes() == (anna.folder / "final.wav").read_bytes()

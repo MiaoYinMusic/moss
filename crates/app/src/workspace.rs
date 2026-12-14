@@ -43,6 +43,12 @@ impl EventEmitter<Recorded> for Workspace {}
 /// The length of the cycle range before anybody has changed it.
 const CYCLE_BARS: i64 = 4;
 
+pub(crate) struct Overview {
+    pub start: Ticks,
+    pub end: Ticks,
+    pub clips: Vec<ClipId>,
+}
+
 pub struct Workspace {
     /// `None` only after [`close`](Self::close), when the window goes as well.
     session: Option<Session>,
@@ -303,7 +309,9 @@ impl Workspace {
             let with_takes = regions.iter().copied().filter(has_takes).collect();
             cx.emit(Recorded(with_takes));
             let selected = self.selection.track.filter(|id| take.tracks.contains(id));
-            let track = selected.or(take.tracks.first().copied());
+            let track = selected
+                .or(take.tracks.first().copied())
+                .map(|t| self.session().visible_parent(t, false));
             self.select(track, regions, cx);
         }
     }
@@ -386,11 +394,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let focus = self.session().selected_track().unwrap_or(id);
-        let order = if mixer {
-            self.project().strips_in_order()
-        } else {
-            self.project().tracks_in_order()
-        };
+        let order = self.session().visible_tracks(mixer);
         let index = |id| order.iter().position(|t| t.id == id);
         if m.shift
             && let (Some(a), Some(b)) = (index(focus), index(id))
@@ -468,6 +472,27 @@ impl Workspace {
         regions
     }
 
+    /// Explicit regions take priority over a whole stack, including an overview block.
+    pub fn midi_selection(&self) -> impl Iterator<Item = ClipId> + '_ {
+        let project = self.project();
+        let mains = self
+            .selection
+            .regions
+            .is_empty()
+            .then(|| self.session().selected_tracks());
+        self.selected_regions()
+            .chain(
+                mains
+                    .into_iter()
+                    .flatten()
+                    .filter(|&id| project.stack_kind(id).is_some())
+                    .flat_map(|id| project.descendants(id))
+                    .flat_map(|id| project.clips_on(id)),
+            )
+            .filter(|c| c.kind == TrackKind::Instrument)
+            .map(|c| c.id)
+    }
+
     pub fn selected_regions(&self) -> impl Iterator<Item = &Clip> {
         self.selection
             .regions
@@ -504,6 +529,53 @@ impl Workspace {
         self.session().recording()
     }
 
+    /// The same connected intervals are painted and hit-tested, even
+    /// when the first or last region is off screen.
+    pub(crate) fn overview(&self, main: TrackId) -> Vec<Overview> {
+        let mut clips: Vec<_> = self
+            .project()
+            .descendants(main)
+            .flat_map(|id| self.project().clips_on(id))
+            .collect();
+        clips.sort_by_key(|c| (c.start, c.id));
+        let mut blocks: Vec<Overview> = Vec::new();
+        for clip in clips {
+            if let Some(last) = blocks.last_mut()
+                && last.end >= clip.start
+            {
+                last.end = last.end.max(clip.repeats_until);
+                last.clips.push(clip.id);
+            } else {
+                blocks.push(Overview {
+                    start: clip.start,
+                    end: clip.repeats_until,
+                    clips: vec![clip.id],
+                });
+            }
+        }
+        blocks
+    }
+
+    pub fn stack_target(&self) -> Option<TrackId> {
+        let id = self.selection.track?;
+        self.project()
+            .stack_kind(id)
+            .map(|_| id)
+            .or(self.project().track(id)?.stack)
+    }
+
+    pub fn toggle_stack(&mut self, id: TrackId, mixer: bool, all: bool, cx: &mut Context<Self>) {
+        self.session_mut().toggle_stack(id, mixer, all);
+        self.selection.track = self.session().selected_track();
+        let selected: Vec<_> = self
+            .selected_regions()
+            .filter(|c| self.session().visible_parent(c.track, mixer) == c.track)
+            .map(|c| c.id)
+            .collect();
+        self.select(self.selection.track, selected, cx);
+        cx.notify();
+    }
+
     pub fn track_state(&self, track: TrackId) -> TrackState {
         let state = self.session().track_state(track);
         TrackState {
@@ -514,7 +586,7 @@ impl Workspace {
     }
 
     fn has_armed_track(&self) -> bool {
-        let tracks = self.project().tracks_in_order();
+        let tracks = self.project().strips_in_order();
         (tracks.iter()).any(|track| self.session().track_state(track.id).armed)
     }
 
@@ -525,7 +597,12 @@ impl Workspace {
         }
         let selected = (self.selection.track).and_then(|id| self.project().track(id));
         let is_free = !self.has_armed_track() && !self.session().transport().recording;
-        if is_free && selected.is_some_and(|track| !track.kind.has_clips()) {
+        if is_free
+            && selected.is_some_and(|track| {
+                !track.kind.has_clips()
+                    && self.project().stack_kind(track.id) != Some(moss_model::StackKind::Summing)
+            })
+        {
             self.complain(
                 "Select an audio or software instrument track to record.",
                 cx,
@@ -624,6 +701,7 @@ impl Workspace {
         } else {
             self.session().selected_strips(track)
         };
+        tracks = self.project().with_subtracks(&tracks);
         tracks.retain(|&id| {
             self.project().track(id).is_some_and(|t| t.kind.has_clips()) && !self.is_foreign(id)
         });
@@ -633,8 +711,20 @@ impl Workspace {
                 cx,
             );
         };
-        let on = !self.session().track_state(lead).armed;
+        let on = !self
+            .session()
+            .track_state(if self.project().stack_kind(track).is_some() {
+                track
+            } else {
+                lead
+            })
+            .armed;
         let audio = !self.session().audio_tracks(&tracks).is_empty();
+        let lead = if self.project().stack_kind(track).is_some() {
+            track
+        } else {
+            lead
+        };
         let arm = move |this: &mut Self, cx: &mut Context<Self>| {
             if let Err(error) = this
                 .session_mut()
@@ -726,7 +816,7 @@ impl Workspace {
             .expect("the window goes when its project is closed");
         session.reconcile_tracks();
         if session.selected_track().is_none() {
-            let first = session.project().tracks_in_order().first().map(|t| t.id);
+            let first = session.visible_tracks(false).first().map(|t| t.id);
             session.select_tracks(first, &[]);
         }
         self.selection.track = session.selected_track();

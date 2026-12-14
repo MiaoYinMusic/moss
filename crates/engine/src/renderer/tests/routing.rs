@@ -749,3 +749,80 @@ fn moving_the_fader_does_not_slow_an_automated_pre_fader_send() {
     let out = rig.run_left(512, 128);
     assert!((out[416] - 0.00025).abs() < 1e-7, "{}", out[416]);
 }
+
+#[test]
+fn remote_curves_follow_song_time_and_leave_pre_fader_sends_alone() {
+    let mut a = steady();
+    a.automation.volume = Curve::new(Motion::Fader, [(0, -8.), (BEAT, -2.)]);
+    let render = |a: PlanTrack| {
+        let mut rig = Rig::new(plan(120., vec![a, bus(2, None, 1.)]));
+        rig.send(Message::Play);
+        rig.run_left(26000, 113)
+    };
+    let dry = render(a.clone());
+    let remote = crate::RemoteFader {
+        gain: 1.,
+        volume: Curve::new(Motion::Fader, [(0, -3.), (BEAT, -7.)]),
+        muted: false,
+        mute: None,
+    };
+    a.remotes = [remote].into();
+    let mut sum = steady();
+    sum.automation.volume = Curve::new(Motion::Fader, [(0, -11.), (BEAT, -9.)]);
+    let expected = render(sum);
+    let heard = render(a.clone());
+    assert!(
+        heard
+            .iter()
+            .zip(&expected)
+            .all(|(x, y)| (x - y).abs() < 1e-6)
+    );
+    a.sends = [send(2, 1., Tap::PreFader)].into();
+    let sent = render(a.clone());
+    assert!(
+        sent.iter()
+            .zip(&heard)
+            .all(|(x, y)| (x - y - 0.25).abs() < 1e-6)
+    );
+    Arc::make_mut(&mut a.remotes)[0].mute = Curve::new(Motion::Step, [(0, 0.), (BEAT / 2, 1.)]);
+    assert!(render(a.clone())[13000..].iter().all(|&x| x == 0.));
+    a.remotes = [].into();
+    a.sends = [].into();
+    assert_eq!(render(a), dry);
+}
+
+#[test]
+fn remote_edits_and_reparenting_glide_through_automation() {
+    let mut a = steady();
+    a.automation.volume = Curve::new(Motion::Fader, [(0, 0.)]);
+    let mut rig = Rig::new(plan(120., vec![a.clone()]));
+    rig.send(Message::Play);
+    let mut out = rig.run_left(400, 64);
+    for gain in [Some(0.5), Some(0.2), None] {
+        a.remotes = gain
+            .into_iter()
+            .map(|gain| crate::RemoteFader {
+                gain,
+                volume: None,
+                muted: false,
+                mute: None,
+            })
+            .collect();
+        rig.send(Message::Plan(Compiled::new(
+            plan(120., vec![a.clone()]),
+            RATE,
+        )));
+        let mut samples = [0.; 1600];
+        let before = crate::realtime::violations_on_this_thread();
+        {
+            let _guard = crate::AudioThreadGuard::enter();
+            for chunk in samples.chunks_mut(102) {
+                rig.render(chunk, 2);
+            }
+        }
+        assert_eq!(crate::realtime::violations_on_this_thread(), before);
+        out.extend(samples.into_iter().step_by(2));
+        assert!((out.last().unwrap() - 0.25 * gain.unwrap_or(1.)).abs() < 1e-6);
+    }
+    assert!(steepest(&out) < 0.001);
+}

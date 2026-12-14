@@ -155,15 +155,6 @@ impl Default for MainOutput {
 }
 
 impl Project {
-    /// Tracks with clips, then the buses, then the main output: the order in the
-    /// mixer.
-    pub fn strips_in_order(&self) -> Vec<&Track> {
-        let mut strips: Vec<_> = self.tracks.values().collect();
-        strips.sort_by_key(|t| (t.kind == TrackKind::Bus, t.order, t.id));
-        strips.push(&self.main_output.0);
-        strips
-    }
-
     pub fn buses(&self) -> Vec<&Track> {
         let mut strips = self.strips_in_order();
         strips.retain(|track| track.kind == TrackKind::Bus);
@@ -499,7 +490,7 @@ impl Project {
                 track.input = input;
             }
             let output = outputs.get(&track.id).copied().unwrap_or(TrackId::OUTPUT);
-            let output = (!track.no_output).then_some(output);
+            let output = (!track.no_output && track.kind != TrackKind::Folder).then_some(output);
             if std::mem::replace(&mut track.output, output) != output
                 || self.routes.get(&track.id) != routes.get(&track.id)
             {
@@ -598,7 +589,11 @@ impl Project {
     }
 }
 
-fn leads_to(onward: &BTreeMap<TrackId, Vec<TrackId>>, from: TrackId, to: TrackId) -> bool {
+pub(crate) fn leads_to(
+    onward: &BTreeMap<TrackId, Vec<TrackId>>,
+    from: TrackId,
+    to: TrackId,
+) -> bool {
     let mut seen = BTreeSet::new();
     let mut ahead = vec![from];
     while let Some(track) = ahead.pop() {

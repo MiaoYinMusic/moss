@@ -93,6 +93,11 @@ impl Session {
     /// Arm or disarm this track and linked strips. Changes during a recording
     /// apply to the next one. The clicked track wins ties for an audio input.
     pub fn arm_track(&mut self, track: TrackId, on: bool) {
+        if self.project().stack_kind(track).is_some() {
+            let ids = self.selected_strips(track);
+            let _ = self.arm_for_recording(&ids, track, on, false);
+            return;
+        }
         let mut tracks = self.linked(track, moss_model::Field::GROUP_RECORD_ENABLE);
         tracks.remove(&track);
         // A group must not send the keyboard to a track without an instrument.
@@ -114,6 +119,10 @@ impl Session {
 
     /// Option-click bypasses both groups and the temporary strip selection.
     pub fn arm_track_exclusively(&mut self, track: TrackId, on: bool) {
+        if self.project().stack_kind(track).is_some() {
+            let _ = self.arm_for_recording(&[track], track, on, true);
+            return;
+        }
         if !self.can_arm(track) {
             return;
         }
@@ -134,7 +143,7 @@ impl Session {
                 .is_none_or(|s| self.core.editor.slot_locked_by(s.id).is_none())
     }
 
-    fn arm_one(&mut self, track: TrackId, on: bool) -> bool {
+    pub(crate) fn arm_one(&mut self, track: TrackId, on: bool) -> bool {
         if (on && !self.can_arm(track)) || self.track_state(track).armed == on {
             return false;
         }

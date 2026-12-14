@@ -355,6 +355,13 @@ impl Shell {
 
     fn with_tracks(&self, root: Div, cx: &Context<Self>) -> Div {
         let root = root
+            .on_action(in_timeline::<FollowTrackStacks>(cx, |t, cx| {
+                t.document.update(cx, |w, cx| {
+                    let on = !w.session().follows_stacks();
+                    w.session_mut().follow_stacks(on);
+                    cx.notify();
+                });
+            }))
             .on_action(in_timeline::<NewTracks>(cx, |t, cx| t.new_tracks(cx)))
             .on_action(in_timeline::<NewInstrument>(cx, |t, cx| {
                 t.add_track(TrackKind::Instrument, cx);
@@ -417,30 +424,54 @@ impl Shell {
         if track.kind == TrackKind::Output && selected.len() == 1 {
             return root.on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)));
         }
-        root.on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
-            t.duplicate_track(cx);
-        }))
-        .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
-        .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
-            this.timeline
-                .update(cx, |t, cx| t.rename_selected_track(window, cx));
-        }))
-        .on_action(in_timeline::<RenderTrack>(cx, |t, cx| t.render_track(cx)))
-        .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
-            t.step_track(-1, cx);
-        }))
-        .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
-        .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
-        .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
-        .when(!audio_ids.is_empty(), |root| {
-            root.on_action(in_timeline::<MonitorTrack>(cx, |t, cx| t.monitor_track(cx)))
-        })
-        .when(
-            selected
-                .iter()
-                .any(|&id| w.project().track(id).is_some_and(|t| t.kind.has_clips())),
-            |root| root.on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx))),
-        )
+        let target = w.stack_target();
+        root.on_action(in_timeline::<CreateTrackStack>(cx, Timeline::stack_dialog))
+            .on_action(in_timeline::<CreateFolderStack>(cx, |t, cx| {
+                t.create_stack(moss_model::StackKind::Folder, cx)
+            }))
+            .on_action(in_timeline::<CreateSummingStack>(cx, |t, cx| {
+                t.create_stack(moss_model::StackKind::Summing, cx)
+            }))
+            .when(target.is_some(), |root| {
+                root.on_action(in_timeline::<FlattenTrackStack>(cx, |t, cx| {
+                    t.change_stack(false, cx)
+                }))
+            })
+            .when(
+                target.is_some_and(|id| {
+                    w.project().stack_kind(id) == Some(moss_model::StackKind::Folder)
+                }),
+                |root| {
+                    root.on_action(in_timeline::<ConvertFolderStack>(cx, |t, cx| {
+                        t.change_stack(true, cx)
+                    }))
+                },
+            )
+            .on_action(in_timeline::<DuplicateTrack>(cx, |t, cx| {
+                t.duplicate_track(cx);
+            }))
+            .on_action(in_timeline::<DeleteTrack>(cx, |t, cx| t.ask_delete(cx)))
+            .on_action(in_window::<RenameTrack>(cx, |this, window, cx| {
+                this.timeline
+                    .update(cx, |t, cx| t.rename_selected_track(window, cx));
+            }))
+            .on_action(in_timeline::<RenderTrack>(cx, |t, cx| t.render_track(cx)))
+            .on_action(in_timeline::<PreviousTrack>(cx, |t, cx| {
+                t.step_track(-1, cx);
+            }))
+            .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
+            .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
+            .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
+            .when(!audio_ids.is_empty(), |root| {
+                root.on_action(in_timeline::<MonitorTrack>(cx, |t, cx| t.monitor_track(cx)))
+            })
+            .when(
+                selected.iter().any(|&id| {
+                    w.project().track(id).is_some_and(|t| t.kind.has_clips())
+                        || w.project().stack_kind(id).is_some()
+                }),
+                |root| root.on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx))),
+            )
     }
 }
 

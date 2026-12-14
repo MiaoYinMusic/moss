@@ -212,6 +212,8 @@ fn only_the_first_incompatible_gesture_makes_0_2_1_stop_reading() {
 
     // Any of these could be the first new feature. Some use only old
     // fields and value types, including a plain number for Stereo Out.
+    let folder = e.add_track(TrackKind::Folder, "", None).unwrap();
+    e.move_tracks_to(&[track], Some(folder), None).unwrap();
     let bus = e.add_track(TrackKind::Bus, "Room", None).unwrap();
     e.add_send(track, bus).unwrap();
     e.set_output(&[track], None).unwrap();
@@ -224,7 +226,7 @@ fn only_the_first_incompatible_gesture_makes_0_2_1_stop_reading() {
     });
     e.add_slot(track, gain, None, None).unwrap();
     let changes = e.take_outgoing();
-    assert_eq!(changes.len(), 7);
+    assert_eq!(changes.len(), 9);
     for change in changes {
         let bytes = change.to_bytes();
         assert_eq!(bytes[0], 2, "{}", change.label);

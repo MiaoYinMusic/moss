@@ -148,6 +148,14 @@ impl Snapshot {
         if mix {
             return vec![input(BTreeSet::new(), Role::Mix)];
         }
+        if let [id] = piece.tracks.as_slice()
+            && self
+                .project
+                .track(*id)
+                .is_some_and(|t| t.kind == moss_model::TrackKind::Bus)
+        {
+            return vec![input(self.project.upstream([*id]), Role::File)];
+        }
         let mut inputs = vec![input(piece.tracks.iter().copied().collect(), Role::File)];
         if !options.bypass_effects {
             let slots = piece.tracks.iter().flat_map(|id| self.project.slots(*id));
@@ -208,6 +216,22 @@ impl Snapshot {
         let mut plan = plans.next().unwrap_or_default();
         if inputs.iter().all(|input| input.role != Role::Mix) {
             for track in &mut plan.tracks {
+                if !is_piece(track.key) {
+                    let included = |key| inputs[0].tracks.iter().any(|&id| key_of(id) == key);
+                    track.output_is_off |= !track.output.is_some_and(included);
+                    for send in std::sync::Arc::make_mut(&mut track.sends) {
+                        send.is_off |= !included(send.to);
+                    }
+                    continue;
+                }
+                // A bounced track is a sibling. The same remote still controls it.
+                if piece.path.is_none() || !options.include_volume_pan {
+                    track.remotes = Default::default();
+                } else {
+                    for remote in std::sync::Arc::make_mut(&mut track.remotes) {
+                        remote.muted = false;
+                    }
+                }
                 track.output_is_off = false;
                 track.output = None;
                 track.sends = Default::default();

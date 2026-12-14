@@ -391,10 +391,9 @@ fn paint(
 }
 
 fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline>) {
-    let project = timeline.document.read(cx).project();
     let viewport = &timeline.viewport;
     let lanes = timeline.areas.lanes;
-    let tracks = project.tracks_in_order();
+    let tracks = timeline.document.read(cx).session().visible_tracks(false);
 
     painter.rect(lanes, theme::window());
     for (index, _) in tracks.iter().enumerate() {
@@ -437,6 +436,9 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
             if !lane.intersects(&lanes) {
                 continue;
             }
+            if w.session().closed(track.id, false) {
+                paint_overview(timeline, w, row, track, painter);
+            }
             painter.first_label = painter.labels.len();
             for clip in w.between(track.id, from, to) {
                 if !copying && timeline.preview.iter().any(|c| c.id == clip.id) {
@@ -449,6 +451,40 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         for clip in &timeline.preview {
             if let Some(row) = tracks.iter().position(|t| t.id == clip.track) {
                 paint_clip(timeline, w, clip, row, true, painter, cx);
+            }
+        }
+        for peer in w
+            .session()
+            .people()
+            .into_iter()
+            .filter(|p| !p.is_me && p.is_online)
+        {
+            let color = w.colour_of(peer.id).unwrap_or(theme::accent());
+            for (track, record) in [
+                (peer.selected_track, false),
+                (peer.recording, true),
+                (peer.also_recording, true),
+            ] {
+                let Some(id) = track else { continue };
+                let parent = w.session().visible_parent(id, false);
+                let Some(row) = tracks.iter().position(|t| t.id == parent) else {
+                    continue;
+                };
+                let lane = timeline.lane_bounds(row);
+                let x = lanes.left() + px(viewport.x_of(peer.playhead.unwrap_or_default()).max(0.));
+                let color = if record { theme::alarm() } else { color };
+                painter.vertical_line(x, lane.top(), lane.bottom(), color);
+                let label = if record {
+                    format!("● {}", peer.name)
+                } else {
+                    peer.name.clone()
+                };
+                painter.label(
+                    label,
+                    point(x + px(4.), lane.top() + px(2.)),
+                    lane.intersect(&lanes),
+                    color,
+                );
             }
         }
         for preview in w.recording() {
@@ -673,12 +709,119 @@ fn paint_clip(
     }
 }
 
+fn paint_overview(
+    t: &Timeline,
+    w: &Workspace,
+    row: usize,
+    main: &moss_model::Track,
+    p: &mut Painter,
+) {
+    let lane = t.lane_bounds(row);
+    let palette = colors(row, main.colour, false);
+    let x = |tick: Ticks| lane.left() + px(t.viewport.x_of(tick as f64));
+    let bounds = |start, end| {
+        Bounds::from_corners(
+            point(x(start), lane.top() + px(4.)),
+            point(x(end).max(x(start) + px(2.)), lane.bottom() - px(4.)),
+        )
+    };
+    let children: Vec<_> = w
+        .project()
+        .descendants(main.id)
+        .filter(|&id| w.project().clips_on(id).next().is_some())
+        .collect();
+    let step = f32::from(lane.size.height - px(16.)) / children.len().max(1) as f32;
+    for block in w.overview(main.id) {
+        let rect = bounds(block.start, block.end).intersect(&lane);
+        if rect.is_empty() {
+            continue;
+        }
+        let selected = block.clips.iter().any(|&id| w.is_selected(id));
+        p.rounded(
+            rect,
+            4.,
+            if selected {
+                palette.title
+            } else {
+                palette.body
+            },
+        );
+        for id in block.clips {
+            let Some(clip) = w.project().clip(id) else {
+                continue;
+            };
+            let Some(i) = children.iter().position(|&id| id == clip.track) else {
+                continue;
+            };
+            let y = lane.top() + px(8. + step * (i as f32 + 0.5));
+            let h = px((step * 0.41).clamp(0.5, 15.));
+            let bar = Bounds::from_corners(
+                point(x(clip.start) + px(2.), y - h),
+                point(x(clip.repeats_until) - px(2.), y + h),
+            )
+            .intersect(&rect);
+            if !bar.is_empty() {
+                let ink = if clip.muted {
+                    theme::text_dim()
+                } else if selected {
+                    theme::text()
+                } else {
+                    palette.wave
+                };
+                if h < px(4.) || clip.looped != Loop::Off {
+                    p.rounded(bar, 2., ink);
+                } else {
+                    p.rounded(bar, 2., ink.opacity(0.18));
+                    let body = Body {
+                        visible: bar,
+                        bounds: bar,
+                        lanes: t.areas.lanes,
+                        viewport: &t.viewport,
+                        ink,
+                        title: ink,
+                    };
+                    let project = w.project();
+                    if clip.kind == TrackKind::Instrument {
+                        let notes = project.notes(clip.source);
+                        body.notes(
+                            notes.iter().map(BarNote::from),
+                            clip.start - clip.source_start,
+                            p,
+                        );
+                    } else if let Some(rec) = project.recording(clip.source)
+                        && let Some(peaks) = w.peaks(rec.file)
+                    {
+                        let flex = project
+                            .track(clip.track)
+                            .and_then(|t| t.flex)
+                            .map(|_| project.flex(clip.source));
+                        let wave = Waveform::recording(
+                            &peaks,
+                            rec,
+                            clip,
+                            flex.as_ref(),
+                            p.column_ticks(t),
+                        );
+                        body.wave(wave.at_pass(clip.start), clip.start, clip.repeats_until, p);
+                    }
+                }
+            }
+            if let Some(moved) = t.preview.iter().find(|c| c.id == id) {
+                let shadow = bounds(moved.start, moved.repeats_until).intersect(&lane);
+                if !shadow.is_empty() {
+                    p.rounded(shadow, 3., palette.wave.opacity(0.4));
+                }
+            }
+        }
+    }
+}
+
 fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &mut Painter) {
     let Some(row) = w
-        .project()
-        .tracks_in_order()
+        .session()
+        .visible_tracks(false)
         .iter()
-        .position(|t| t.id == preview.track)
+        .position(|t| t.id == w.session().visible_parent(preview.track, false))
     else {
         return;
     };
@@ -1072,10 +1215,10 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
     painter.horizontal_line(y, headers.left(), headers.right(), theme::border());
     globals::paint::headers(timeline, painter, cx);
     track_header::tools(timeline, painter);
-    let project = timeline.document.read(cx).project();
+    let rows = timeline.document.read(cx).session().visible_tracks(false);
     painter.clipped(headers, |painter| {
-        for (i, track) in project.tracks_in_order().iter().enumerate() {
-            track_header::paint_header(timeline, i, track, painter, cx);
+        for (i, track) in rows.iter().enumerate() {
+            track_header::paint_header(timeline, i, track, &rows, painter, cx);
         }
     });
     track_header::insertion(timeline, painter);

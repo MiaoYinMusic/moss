@@ -18,6 +18,7 @@ pub type Levels = (u128, [f32; 2], f32);
 #[derive(Default)]
 pub struct Mixer {
     order: Vec<u128>,
+    stacks: Vec<Option<u128>>,
     strips: HashMap<u128, Entity<ChannelStrip>>,
     catalog: Rc<PluginCatalog>,
     rack_scroll: ScrollHandle,
@@ -37,6 +38,7 @@ impl Mixer {
         self.preferred_height = rows.preferred_height();
         let mut old = std::mem::take(&mut self.strips);
         self.order.clear();
+        self.stacks = strips.iter().map(|s| s.stack).collect();
         for data in strips {
             let track = data.track;
             let strip = if let Some(strip) = old.remove(&track) {
@@ -102,7 +104,26 @@ impl Render for Mixer {
             .when(self.order.is_empty(), |d| {
                 d.items_center().justify_center().child("No Tracks")
             })
-            .children(self.order.iter().map(|track| self.strips[track].clone()))
+            .children(self.order.iter().enumerate().map(|(i, track)| {
+                let stack = self.stacks[i];
+                div()
+                    .flex_none()
+                    .h_full()
+                    .relative()
+                    .child(self.strips[track].clone())
+                    .when(stack.is_some(), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .border_t_2()
+                                .border_b_2()
+                                .when(i == 0 || self.stacks[i - 1] != stack, |d| d.border_l_2())
+                                .when(self.stacks.get(i + 1) != Some(&stack), |d| d.border_r_2())
+                                .border_color(theme::accent()),
+                        )
+                    })
+            }))
     }
 }
 
@@ -664,6 +685,8 @@ pub(crate) mod examples {
         let peak_db = [-4.2, 1.2, -8., -21., -3., f32::NEG_INFINITY, -9., -0.5][i];
         let level = 10f32.powf(peak_db / 20.);
         StripData {
+            stack: None,
+            closed: None,
             track: i as u128,
             kind,
             slots,

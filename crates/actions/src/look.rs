@@ -282,22 +282,52 @@ fn strip(session: &Session, names: &mut Names, track: &Track, skip: usize) -> Va
     let mut about = json!({
         "id": names.of(Thing::Track(track.id)),
         "name": track.name,
+        "stack": track.stack.map(|id|names.of(Thing::Track(id))),
         "kind": match track.kind {
             TrackKind::Instrument => "instrument",
             TrackKind::Audio => "audio",
             TrackKind::Bus => "bus",
+            TrackKind::Folder => "folder",
             TrackKind::Output => "main output",
         },
         "colour":track.colour.map(|rgb|format!("#{rgb:06X}")),
         "volume_db": rounded(track.volume_db),
         "pan": (track.pan * 100.0).round(),
     });
+    if let Some(kind) = project.stack_kind(track.id) {
+        about["stack_kind"] = json!(match kind {
+            moss_model::StackKind::Folder => "folder",
+            moss_model::StackKind::Summing => "summing",
+        });
+        about["subtracks"] = json!(
+            project
+                .subtracks(track.id)
+                .iter()
+                .map(|&id| names.of(Thing::Track(id)))
+                .collect::<Vec<_>>()
+        );
+    }
+    if track.kind == TrackKind::Folder {
+        about.as_object_mut().map(|o| o.remove("pan"));
+    }
+    if project.remote_faders(track.id).next().is_some() {
+        let mut db = 0.;
+        for id in std::iter::once(track.id).chain(project.remote_faders(track.id)) {
+            let value = session.value_of(Automated::Volume(id)).unwrap_or_default();
+            if value <= moss_model::MIN_VOLUME_DB {
+                db = moss_model::MIN_VOLUME_DB;
+                break;
+            }
+            db += value;
+        }
+        about["effective_volume_db"] = json!(rounded(db));
+    }
     if track.muted {
         about["muted"] = json!(true);
     }
     if let Some(output) = track.output {
         about["output"] = json!(names.of(Thing::Track(output)));
-    } else if track.kind != TrackKind::Output {
+    } else if !matches!(track.kind, TrackKind::Output | TrackKind::Folder) {
         about["output"] = json!("No Output");
     }
     let midi = project.midi_slots(track.id);
