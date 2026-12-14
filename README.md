@@ -62,7 +62,7 @@ scripts/bundle.sh --open
 Choose **New Project**, give it a name and click **Create**.
 
 - **For keys**, press `⌥⌘S` for a software instrument track. Press `I` if the Inspector is hidden. Click **Instrument** on the channel strip and choose a VST3 instrument. Play a MIDI keyboard or press `⌘K` to play from the computer keyboard.
-- **For vocals**, press `⌥⌘A` for an audio track. Choose your input in **Settings → Audio**, close Settings and press `⌃R` to arm the selected track. Use direct monitoring on your audio interface to hear yourself.
+- **For vocals**, press `⌥⌘A` for an audio track. Choose your interface in **Settings → Audio**, then the input of the track in the first slot of its channel strip. Press `⌃R` to arm the selected track. Arm several tracks with different inputs to record them together. Use direct monitoring on your audio interface to hear yourself.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
 
@@ -153,7 +153,7 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 | Stage | Scope |
 | --- | --- |
 | Working today | MIDI and microphone recording, VST3, arranging, mixing, WAV bounce and sharing between two local copies |
-| Current limits | One tempo per song, one audio track recorded at a time, no software input monitoring |
+| Current limits | One tempo per song, no software input monitoring |
 | Next | Sharing across Macs and rendering effects added by a second person |
 | Planned | Volume and pan automation, sends and built-in effects on the main output |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
