@@ -83,7 +83,8 @@ ben.do("click 545,247", "wait-idle")
 ben.until('regions ["Pulse", "Pulse"]')
 ben.do("double 545,247", "wait-idle")
 ben.until('regions ["Pulse", "Pulse"]')
-ben.do("key escape", "wait-idle", "click 545,247 shift", "wait-idle")
+# The editor has taken the place of the mixer.
+ben.do("click #audio-close", "wait-idle", "key x", "wait-for #group-slot", "wait-idle")
 
 print("3  Only Anna suspends groups")
 anna.do("key shift-g", 'wait-for "Groups Off"', "shot suspended.png")
