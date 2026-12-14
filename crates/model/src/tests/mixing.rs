@@ -654,6 +654,10 @@ fn a_trimmed_loop_and_its_alias_show_the_same_events_but_play_every_pass() {
     e.loop_clips(&[clip], crate::Loop::Until(380)).unwrap();
     assert!(e.project().points(of).is_empty());
     assert_eq!(e.project().curve(of).unwrap().at(220.0), 0.25);
+    // A first point goes to the beginning of the region, also in a repeat.
+    assert_eq!(e.project().curve_start(of, 310), 140);
+    assert_eq!(e.project().curve_start(of, 90), 90);
+    assert_eq!(e.project().curve_start(Automated::Volume(track), 310), 0);
     let id = e.add_points(of, &[(240, 0.75)]).unwrap()[0];
     let event = e.project().controls(source)[1];
     assert_eq!((event.tick, event.id.raw()), (160, id.raw()));

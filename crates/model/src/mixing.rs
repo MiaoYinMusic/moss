@@ -120,6 +120,19 @@ impl Project {
             .max_by_key(|c| c.height())
     }
 
+    /// Where a new curve begins that somebody asks for at `tick`: with the song, or
+    /// with the region there if its points are in regions.
+    pub fn curve_start(&self, of: Automated, tick: Ticks) -> Ticks {
+        let track = self.track_of(of).and_then(|id| self.track(id));
+        match (of, track) {
+            (Automated::Parameter(..), Some(track)) if track.kind == TrackKind::Instrument => {
+                let region = self.parameter_region(track.id, tick);
+                region.map_or(tick, |clip| clip.start.max(clip.to_timeline(0)))
+            }
+            _ => 0,
+        }
+    }
+
     /// Where a latched ride must stop. Write starts only on existing lanes,
     /// even if a previous region still holds its last value.
     pub fn automation_end(&self, of: Automated, tick: Ticks, existing_only: bool) -> Option<Ticks> {

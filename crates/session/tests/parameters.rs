@@ -405,9 +405,15 @@ fn lane_names_follow_the_catalog_and_text_arrives_on_the_next_tick() {
     let p = rig.plugin();
     let knob = rig.plugin_parameters(slot).unwrap()[0].clone();
     let mut list = Vec::new();
-    for (id, title) in [(19, "Cutoff"), (12, "Meter"), (8, "Program"), (7, "Gain")] {
+    for (id, group, title) in [
+        (19, "Filter", "Cutoff"),
+        (12, "", "Meter"),
+        (8, "", "Program"),
+        (7, "Gain", "Gain 1"),
+    ] {
         let mut info = knob.clone();
         info.id = id;
+        info.group = group.to_owned();
         info.title = title.to_owned();
         info.is_read_only = id == 12;
         info.can_automate = id != 8;
@@ -421,7 +427,7 @@ fn lane_names_follow_the_catalog_and_text_arrives_on_the_next_tick() {
     let group = groups.iter().find(|g| g.slot == Some(slot)).unwrap();
     assert_eq!(
         group.items,
-        [(of(19), "Cutoff".into()), (of(7), "Gain".into())]
+        [(of(19), "Filter Cutoff".into()), (of(7), "Gain 1".into())]
     );
     assert_eq!(rig.text_of(of(19), 0.75), "75%");
     rig.tick();

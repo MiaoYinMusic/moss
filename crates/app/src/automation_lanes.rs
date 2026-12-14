@@ -45,6 +45,8 @@ pub struct Automation {
     /// The active curve and its selected points. Cut clears the points but
     /// leaves the lane active for Paste.
     selected: Option<(Automated, BTreeSet<PointId>)>,
+    /// The point that the last click made.
+    made: Option<PointId>,
     /// What the pencil has drawn so far.
     drawn: BTreeMap<Ticks, f64>,
     /// Times from the first copied point, and heights.
@@ -489,13 +491,15 @@ impl Timeline {
         self.select(Some(lane.track), vec![], cx);
         let of = lane.of;
         let under = self.what_is_under(&lane, p, cx);
+        let made = self.automation.made.take();
         let kind = match under {
             _ if self.tool == Tool::Pencil => {
                 self.automation.select(of, []);
                 self.automation.drawn.clear();
                 Kind::Draw
             }
-            Under::Point(id) if event.click_count == 2 => {
+            // A double-click on the line only makes a point.
+            Under::Point(id) if event.click_count == 2 && made != Some(id) => {
                 self.automation.select(of, []);
                 self.document
                     .update(cx, |w, cx| w.edit(cx, |e| e.delete_points(of, &[id])));
@@ -808,7 +812,9 @@ impl Timeline {
             Kind::New { .. } => {
                 let point = self.new_point(&drag, cx);
                 let new = document.update(cx, |w, cx| w.edit(cx, |e| e.add_points(of, &[point])));
-                self.automation.select(of, new.into_iter().flatten());
+                let new = new.unwrap_or_default();
+                self.automation.made = new.first().copied();
+                self.automation.select(of, new);
             }
             Kind::Range { extend } => {
                 let points = document.read(cx).project().points(of);
@@ -825,10 +831,11 @@ impl Timeline {
                     self.automation.select(of, ids);
                 } else if points.is_empty() {
                     // As in Logic, a click makes a curve that changes nothing yet.
-                    let value = document.read(cx).session().value_of(of);
-                    if let Some(value) = value {
-                        document
-                            .update(cx, |w, cx| w.edit(cx, |e| e.add_points(of, &[(0, value)])));
+                    let w = document.read(cx);
+                    let start = w.project().curve_start(of, drag.pressed_tick as Ticks);
+                    if let Some(value) = w.session().value_of(of) {
+                        let first = [(start, value)];
+                        document.update(cx, |w, cx| w.edit(cx, |e| e.add_points(of, &first)));
                     }
                 }
             }

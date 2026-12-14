@@ -354,7 +354,81 @@ impl IConnectionPointTrait for Component {
 struct Controller(TestPlugin);
 
 impl Class for Controller {
-    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping);
+    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping, IUnitInfo);
+}
+
+/// The plug-in itself and a filter in it.
+impl IUnitInfoTrait for Controller {
+    unsafe fn getUnitCount(&self) -> int32 {
+        2
+    }
+
+    unsafe fn getUnitInfo(&self, index: int32, info: *mut UnitInfo) -> tresult {
+        // SAFETY: the host passes a valid pointer.
+        let info = unsafe { &mut *info };
+        info.id = index;
+        parameters::text(&mut info.name, ["Root", "Filter"][index as usize]);
+        kResultOk
+    }
+
+    unsafe fn getProgramListCount(&self) -> int32 {
+        0
+    }
+
+    unsafe fn getProgramListInfo(&self, _: int32, _: *mut ProgramListInfo) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getProgramName(&self, _: ProgramListID, _: int32, _: *mut String128) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getProgramInfo(
+        &self,
+        _: ProgramListID,
+        _: int32,
+        _: vst3::Steinberg::Vst::CString,
+        _: *mut String128,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn hasProgramPitchNames(&self, _: ProgramListID, _: int32) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getProgramPitchName(
+        &self,
+        _: ProgramListID,
+        _: int32,
+        _: int16,
+        _: *mut String128,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getSelectedUnit(&self) -> UnitID {
+        0
+    }
+
+    unsafe fn selectUnit(&self, _: UnitID) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getUnitByBus(
+        &self,
+        _: MediaType,
+        _: BusDirection,
+        _: int32,
+        _: int32,
+        _: *mut UnitID,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn setUnitProgramData(&self, _: int32, _: int32, _: *mut IBStream) -> tresult {
+        kNotImplemented
+    }
 }
 
 impl IMidiMappingTrait for Controller {

@@ -39,7 +39,7 @@ pub type Reply = Result<Vec<u8>, String>;
 impl Request {
     pub fn reply_limit(&self) -> u64 {
         match self {
-            Self::Parameters => (MAX_PARAMETERS * (17 + 3 * (2 + MAX_TEXT))) as u64,
+            Self::Parameters => (MAX_PARAMETERS * (17 + 4 * (2 + MAX_TEXT))) as u64,
             Self::Values(ids) => ids.len() as u64 * 8,
             Self::TextOf(..) => MAX_TEXT as u64,
             Self::ValueOf(..) => 8,
@@ -236,7 +236,7 @@ pub fn encode_parameters(parameters: &[ParameterInfo]) -> Vec<u8> {
                 | (p.is_list as u8) << 3
                 | (p.is_bypass as u8) << 4,
         );
-        for field in [&p.title, &p.short_title, &p.units] {
+        for field in [&p.group, &p.title, &p.short_title, &p.units] {
             out.extend_from_slice(&(field.len() as u16).to_le_bytes());
             out.extend_from_slice(field.as_bytes());
         }
@@ -265,6 +265,7 @@ pub fn decode_parameters(mut body: &[u8]) -> Option<Vec<ParameterInfo>> {
             id,
             step_count,
             default_normalized,
+            group: text()?,
             title: text()?,
             short_title: text()?,
             units: text()?,
@@ -334,8 +335,9 @@ mod tests {
         assert_eq!(decode_value(&f64::NAN.to_le_bytes()), None);
         assert_eq!(decode_value(&1.1f64.to_le_bytes()), None);
         let mut body = vec![0; 17];
-        body.extend_from_slice(&[1, 0, b'a', 0, 0, 0, 0]);
-        assert_eq!(decode_parameters(&body).unwrap()[0].title, "a");
+        body.extend_from_slice(&[1, 0, b'a', 1, 0, b'b', 0, 0, 0, 0]);
+        let decoded = &decode_parameters(&body).unwrap()[0];
+        assert_eq!((&*decoded.group, &*decoded.title), ("a", "b"));
         for end in 1..body.len() {
             assert!(decode_parameters(&body[..end]).is_none());
         }

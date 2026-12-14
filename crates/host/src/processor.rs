@@ -583,6 +583,8 @@ mod tests {
         let catalog = crate::parameters::Catalog::read(fixture.instance.controller().unwrap());
         assert_eq!(catalog.parameters.len(), 6);
         assert!(catalog.get(1002).unwrap().is_list);
+        assert_eq!(catalog.get(1001).unwrap().group, "");
+        assert_eq!(catalog.get(1002).unwrap().group, "Filter");
         assert_eq!(catalog.get(1005).unwrap().title, "Parameter 1005");
         assert_eq!(catalog.get(1006).unwrap().title, "Parameter 1006");
         assert!(catalog.get(1007).is_err());

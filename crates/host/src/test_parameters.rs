@@ -20,6 +20,7 @@ pub fn describe(info: &mut ParameterInfo, index: i32, alternate: bool) {
         }
         1 => {
             text(&mut info.title, "Mode");
+            info.unitId = 1;
             info.stepCount = 3;
             info.flags |= flags::kIsList;
         }

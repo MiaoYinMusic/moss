@@ -6,18 +6,23 @@ use std::mem;
 use vst3::ComPtr;
 use vst3::Steinberg::Vst::ParameterInfo_::ParameterFlags_ as flags;
 use vst3::Steinberg::Vst::{
-    IEditController, IEditControllerTrait, ParameterInfo as Info, kNoParamId,
+    IEditController, IEditControllerTrait, IUnitInfo, IUnitInfoTrait, ParameterInfo as Info,
+    UnitInfo, kNoParamId, kRootUnitId,
 };
 use vst3::Steinberg::kResultOk;
 
 use crate::strings::from_utf16;
 
 pub const MAX_PARAMETERS: usize = 20_000;
+const MAX_GROUPS: i32 = 10_000;
 
 /// A VST3 parameter. Use the id for automation, since the order can change.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParameterInfo {
     pub id: u32,
+    /// The part of the plug-in that it belongs to, such as a filter. Can be empty.
+    /// Parameters of different parts often have the same title.
+    pub group: String,
     pub title: String,
     pub short_title: String,
     pub units: String,
@@ -51,9 +56,28 @@ pub struct Catalog {
     indices: HashMap<u32, usize>,
 }
 
+/// The parts of a plug-in by their numbers.
+fn groups(controller: &ComPtr<IEditController>) -> HashMap<i32, String> {
+    let Some(units) = controller.cast::<IUnitInfo>() else {
+        return HashMap::new();
+    };
+    // SAFETY: main thread, with a live controller.
+    let count = unsafe { units.getUnitCount() };
+    let groups = (0..count.min(MAX_GROUPS)).filter_map(|index| {
+        // SAFETY: zero initialises every field of this plain C struct.
+        let mut info: UnitInfo = unsafe { mem::zeroed() };
+        // SAFETY: main thread, the pointer is to a local.
+        let result = unsafe { units.getUnitInfo(index, &mut info) };
+        // The root is the plug-in itself.
+        (result == kResultOk && info.id != kRootUnitId).then(|| (info.id, label(&info.name)))
+    });
+    groups.collect()
+}
+
 impl Catalog {
     pub fn read(controller: &ComPtr<IEditController>) -> Self {
         let mut catalog = Self::default();
+        let groups = groups(controller);
         // SAFETY: main thread, with a live controller.
         let count = unsafe { controller.getParameterCount() };
         for index in 0..count.min(MAX_PARAMETERS as i32) {
@@ -73,6 +97,7 @@ impl Catalog {
             catalog.indices.insert(info.id, catalog.parameters.len());
             catalog.parameters.push(ParameterInfo {
                 id: info.id,
+                group: groups.get(&info.unitId).cloned().unwrap_or_default(),
                 title,
                 short_title: label(&info.shortTitle),
                 units: label(&info.units),

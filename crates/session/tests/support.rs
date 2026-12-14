@@ -440,6 +440,7 @@ impl LoadedPlugin for Loaded {
             }
             std::task::Poll::Ready(Ok(vec![ParameterInfo {
                 id: 7,
+                group: String::new(),
                 title: format!("Knob {revision}"),
                 short_title: "K".into(),
                 units: "%".into(),

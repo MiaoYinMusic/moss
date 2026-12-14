@@ -385,9 +385,12 @@ fn plugin_items(
 }
 
 fn title(info: &ParameterInfo) -> String {
-    match info.title.is_empty() {
+    let (group, title) = (&info.group, &info.title);
+    match title.is_empty() {
         true => format!("Parameter {}", info.id),
-        false => info.title.clone(),
+        false if group.is_empty() || title.starts_with(group.as_str()) => title.clone(),
+        false if group.ends_with(title.as_str()) => group.clone(),
+        false => format!("{group} {title}"),
     }
 }
 

@@ -202,6 +202,15 @@ fn double_click_sets_a_value_and_a_line_click_keeps_the_slope(cx: &mut TestAppCo
     assert!(r.points(VOLUME)[1].value < -30.);
     r.press("cmd-z", false);
     assert_eq!(r.ticks(VOLUME), [0, 4 * BEAT]);
+    // The second click does not take away what the first one has made.
+    let before = r.history_len();
+    r.double_click(middle);
+    assert_eq!(r.ticks(VOLUME), [0, 2 * BEAT, 4 * BEAT]);
+    assert_eq!(r.history_len(), before + 1);
+    let value = r.points(VOLUME)[1].value;
+    let point = r.on_curve(lane, 2 * BEAT, value);
+    r.double_click(point);
+    assert_eq!(r.ticks(VOLUME), [0, 4 * BEAT]);
 }
 
 #[gpui::test]
