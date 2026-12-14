@@ -86,9 +86,9 @@ The second profile starts out as **Second**. Change its name in **Settings → G
 
 ## Connect Claude Code or Codex
 
-Open a project. In **Settings → Agents**, turn on **Let agents on this Mac work in Moss**. Copy the command for your client, run it in Terminal and restart the client. The command uses this copy of Moss and its profile.
+Open a project. In **Settings → Agents**, turn on **Let agents on this Mac work in Moss**. Copy the command for your client, run it in Terminal and restart the client. The command uses this copy of Moss and its profile. Claude Code connects from any folder.
 
-Choose **Allow** in the project window only for a client you started. It can read the project, edit the song and import files that will be shared with collaborators. Try selecting notes and asking it to soften them. Click **AI** beside Share to disconnect. Use **History** to undo an agent edit. ⌘Z still undoes your own work. [Available actions](ACTIONS.md)
+Choose **Allow** in the project window only for a client you started. It can read the project, edit the song and import files that will be shared with collaborators. Try selecting notes and asking it to soften them. Click **AI** beside Share to disconnect. Use **History** to undo an agent edit. ⌘Z still undoes your own work. The agent cannot undo over your edits or replace your Redo. [Available actions](ACTIONS.md)
 
 ## Report a problem
 
@@ -139,7 +139,7 @@ To duck a bass line, open **Compressor** on Bass and choose the kick under **Sid
 
 ## Working together
 
-Both people can edit notes, presets, automation and sample zones on the three built-in instruments. Each Mac plays them locally. Drag a file or an audio region onto Sampler. To play slices from C1 upwards, right-click an audio region and choose **Convert to New Sampler Track**. The original stays muted until you unmute it or undo the conversion.
+Both people can edit notes, presets, automation and sample zones on the three built-in instruments. Each Mac plays them locally. Drag a file or an audio region onto Sampler. To play slices from C1 upwards, right-click an audio region and choose **Convert to New Sampler Track**. The slices keep the region’s start and repeats. The original stays muted until you unmute it or undo the conversion. If a sample is missing, bounces and measurements identify affected regions. Bounce in Place leaves those sources intact.
 
 For VST3 instruments, here's the design for two Macs. Today you can try both roles on one Mac.
 

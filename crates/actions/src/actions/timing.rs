@@ -160,8 +160,22 @@ impl Act for Align {
             .transpose()?;
         let within = within.unwrap_or(moss_model::TICKS_PER_WHOLE / 32) as f64;
         let strength = percent("strength", self.strength, 100.0)?;
-        let reference: Vec<f64> = onsets(stage, &self.to)?.iter().map(|o| o.at).collect();
-        let played: Vec<f64> = onsets(stage, &self.regions)?.iter().map(|o| o.at).collect();
+        let reference: Vec<f64> = reference_onsets(stage, &self.to)?
+            .iter()
+            .map(|o| o.at)
+            .collect();
+        // Only regions that can actually move should influence the anchors.
+        let chosen = stage.regions(&self.regions)?;
+        let regions = stage.retimings(&chosen)?;
+        let mut played = Vec::new();
+        for region in &regions {
+            if let Some(clip) = stage.project().clip(region.clip) {
+                let hits: Vec<_> = region.transients.iter().map(|&frame| (frame, 1.)).collect();
+                let onsets = stage.project().onsets(clip, &hits);
+                played.extend(onsets.iter().map(|o| o.at));
+            }
+        }
+        played.sort_unstable_by(f64::total_cmp);
         let anchors = Anchors::toward(&played, &reference, within);
         let tempo = stage.project().tempo();
         let ways = anchors
@@ -169,7 +183,7 @@ impl Act for Align {
             .iter()
             .map(|(from, to)| milliseconds(tempo, *from, *to).abs());
         let way = ways.sum::<f64>() / anchors.pairs().len().max(1) as f64;
-        let mut report = retime(stage, &self.regions, Moves::Beginnings, "Align", &|onset| {
+        let mut report = move_regions(stage, &regions, Moves::Beginnings, "Align", &|onset| {
             Onset {
                 at: onset.at + (anchors.place(onset.at) - onset.at) * strength,
                 ..onset
@@ -189,7 +203,7 @@ impl Act for ApplyGroove {
             percent("timing", self.timing, 100.0)?,
             percent("velocity", self.velocity, 0.0)?,
         );
-        let played = onsets(stage, &self.from)?;
+        let played = reference_onsets(stage, &self.from)?;
         let bars = stage.bars().clone();
         let groove = Groove::of(&played, &bars, step, self.bars.unwrap_or(1));
         let groove = groove.ok_or_else(|| {
@@ -283,17 +297,28 @@ fn retime(
 ) -> Result<Value, Problem> {
     let chosen = stage.regions(regions)?;
     let regions = stage.retimings(&chosen)?;
+    move_regions(stage, &regions, moves, label, to)
+}
+
+fn move_regions(
+    stage: &mut Stage,
+    regions: &[moss_model::Retiming],
+    moves: Moves,
+    label: &str,
+    to: &dyn Fn(Onset) -> Onset,
+) -> Result<Value, Problem> {
     let mut seen = std::collections::BTreeSet::new();
     let mut shared = Vec::new();
-    for r in &regions {
-        if let Some(c) = stage.project().clip(r.clip)
-            && ((c.kind == moss_model::TrackKind::Instrument && !seen.insert(c.source))
-                || c.repeats_until > c.end())
-        {
+    for r in regions {
+        let Some(c) = stage.project().clip(r.clip) else {
+            continue;
+        };
+        let can_share = c.kind == moss_model::TrackKind::Instrument || c.chosen.is_some();
+        if (can_share && !seen.insert(c.source)) || c.repeats_until > c.end() {
             shared.push(stage.name_of(crate::names::Thing::Region(r.clip)));
         }
     }
-    let done = stage.editor.retime(&regions, moves, label, to)?;
+    let done = stage.editor.retime(regions, moves, label, to)?;
     Ok(json!({
         "shared_or_looped":shared,
         "regions": regions.len(),
@@ -303,12 +328,25 @@ fn retime(
     }))
 }
 
-fn onsets(stage: &mut Stage, regions: &Regions) -> Result<Vec<Onset>, Problem> {
+fn reference_onsets(stage: &mut Stage, regions: &Regions) -> Result<Vec<Onset>, Problem> {
     let chosen = stage.regions(regions)?;
     let mut all = Vec::new();
     for clip in &chosen.clips {
-        let transients = stage.transients(clip)?;
-        all.extend(stage.project().onsets(clip, &transients));
+        let first = match crate::stage::onsets(stage.project(), stage.hits, clip) {
+            Ok(first) => first,
+            Err(e) if e.is_early => return Err(e),
+            Err(e) => {
+                stage.leave_out(&chosen, clip, e.text)?;
+                continue;
+            }
+        };
+        for (start, end) in clip.passes() {
+            let shift = (start - clip.start) as f64;
+            all.extend(first.iter().filter_map(|o| {
+                let at = o.at + shift;
+                (at < end as f64).then_some(Onset { at, ..*o })
+            }));
+        }
     }
     all.sort_unstable_by(|a, b| a.at.total_cmp(&b.at));
     Ok(all)

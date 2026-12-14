@@ -10,6 +10,13 @@ use crate::{
     PersonId, SendId, SlotId, SourceId, Take, TakeFolderId, TrackId, Value,
 };
 
+#[derive(Clone, Copy)]
+enum UndoBy {
+    Keyboard,
+    History,
+    Agent(u64),
+}
+
 #[derive(Default)]
 pub(crate) struct History {
     /// In the order in which they arrived here.
@@ -83,7 +90,9 @@ impl History {
             match &step.change.kind {
                 ChangeKind::Undo(undone) => {
                     self.undo.retain(|other| !undone.contains(other));
-                    self.redo.push(id);
+                    if !is_agent {
+                        self.redo.push(id);
+                    }
                 }
                 ChangeKind::Redo(undo) => {
                     self.redo.retain(|other| other != undo);
@@ -210,7 +219,7 @@ impl Editor {
             let step = self.history.next_undo(scope);
             let change = &step.ok_or(EditError::NothingToUndo)?.change;
             let (id, label) = (change.id, change.label.clone());
-            self.undo_steps(&[id], &format!("Undo {label}"), false)?;
+            self.undo_steps(&[id], &format!("Undo {label}"), UndoBy::Keyboard)?;
             if !self.history.undo.contains(&id) {
                 return Ok(label);
             }
@@ -231,10 +240,40 @@ impl Editor {
     /// task of an agent that worked for me. What I have done on top of it myself
     /// goes with it; what somebody else has done makes it fail.
     pub fn undo_changes(&mut self, ids: &[ChangeId]) -> Result<(), EditError> {
-        let mine = |id: &ChangeId| {
-            let step = self.history.step(*id);
-            step.is_some_and(|step| step.change.author.person == self.me)
+        self.undo_selected(ids, UndoBy::History)
+    }
+
+    /// Undo only the requested task. A later task of the same agent could
+    /// have overwritten a person's intervening edit. It must go first.
+    pub fn undo_agent_changes(
+        &mut self,
+        ids: &[ChangeId],
+        agent: crate::Agent,
+        task: u64,
+    ) -> Result<(), EditError> {
+        self.set_agent(Some(agent));
+        let result = self.undo_selected(ids, UndoBy::Agent(task));
+        self.set_agent(None);
+        result
+    }
+
+    fn can_undo(&self, id: ChangeId, by: UndoBy) -> bool {
+        let Some(step) = self.history.step(id) else {
+            return false;
         };
+        let author = &step.change.author;
+        author.person == self.me
+            && match by {
+                UndoBy::Keyboard => author.agent.is_none(),
+                UndoBy::History => true,
+                UndoBy::Agent(task) => author.agent.as_ref().is_some_and(|a| {
+                    a.task == task && self.agent.as_ref().is_some_and(|who| who.name == a.name)
+                }),
+            }
+    }
+
+    fn undo_selected(&mut self, ids: &[ChangeId], by: UndoBy) -> Result<(), EditError> {
+        let mine = |id: &ChangeId| self.can_undo(*id, by);
         if ids.is_empty() || !ids.iter().all(mine) {
             return Err(EditError::Impossible(
                 "only your own changes can be undone; use “Go Back to Here” to undo those of others",
@@ -244,7 +283,7 @@ impl Editor {
         ids.sort_unstable_by(|a, b| b.cmp(a));
         let label = self.history.step(ids[0]).map(|s| s.change.label.clone());
         let label = format!("Undo {}", label.unwrap_or_default());
-        self.undo_steps(&ids, &label, true)
+        self.undo_steps(&ids, &label, by)
     }
 
     /// Does again what was undone last, exactly. Returns its label.
@@ -259,10 +298,14 @@ impl Editor {
             let values = (step.change.writes.iter().zip(&step.before))
                 .map(|(write, before)| Restored::new(write.object, write.field, before.as_ref()))
                 .collect();
-            let with_agent = undone.iter().any(|id| self.is_my_agent(*id));
+            let by = if undone.iter().any(|id| self.is_my_agent(*id)) {
+                UndoBy::History
+            } else {
+                UndoBy::Keyboard
+            };
             self.edit(ChangeKind::Redo(undo), &format!("Redo {label}"), |editor| {
                 for id in &undone {
-                    editor.check_untouched(*id, with_agent)?;
+                    editor.check_untouched(*id, by)?;
                 }
                 let first = undone.first().copied().unwrap_or(undo);
                 editor.restore(first, values, &HashSet::new())
@@ -275,15 +318,10 @@ impl Editor {
     }
 
     /// `ids` are sorted, newest first.
-    fn undo_steps(
-        &mut self,
-        ids: &[ChangeId],
-        label: &str,
-        with_agent: bool,
-    ) -> Result<(), EditError> {
+    fn undo_steps(&mut self, ids: &[ChangeId], label: &str, by: UndoBy) -> Result<(), EditError> {
         self.edit(ChangeKind::Undo(ids.to_vec()), label, |editor| {
             for id in ids {
-                editor.check_untouched(*id, with_agent)?;
+                editor.check_untouched(*id, by)?;
             }
             for id in ids {
                 let Some(step) = editor.history.step(*id) else {
@@ -428,16 +466,12 @@ impl Editor {
     }
 
     /// Fails if somebody else has changed later what step `id` wrote, or
-    /// something about the objects that it created or split. With `with_agent`,
-    /// agents that work for me do not count as somebody else.
-    fn check_untouched(&self, id: ChangeId, with_agent: bool) -> Result<(), EditError> {
+    /// something about the objects that it created or split.
+    fn check_untouched(&self, id: ChangeId, by: UndoBy) -> Result<(), EditError> {
         let Some(step) = self.history.step(id) else {
             return Ok(());
         };
-        let is_mine = |origin: ChangeId| match with_agent {
-            true => self.is_mine(origin) || self.is_my_agent(origin),
-            false => self.is_mine(origin),
-        };
+        let is_mine = |origin| self.can_undo(origin, by);
         let theirs = |origin: ChangeId| origin > id && !is_mine(origin);
         let check = |object: ObjectId, entry: &Entry| {
             if !theirs(entry.origin) {
@@ -523,6 +557,9 @@ impl Editor {
                     points.iter().try_for_each(|point| check_all(point.id.0))?;
                 }
                 Some(Birth::Slot(_)) => {
+                    for (zone, _) in self.project.zones(SlotId(object)) {
+                        check_all(zone.0)?;
+                    }
                     for of in self.project.automated_knobs(SlotId(object)) {
                         let points = self.project.points(of);
                         points.iter().try_for_each(|point| check_all(point.id.0))?;
@@ -591,7 +628,7 @@ impl Editor {
         let author = who
             .and_then(|who| self.history.step(who))
             .map(|step| &step.change.author);
-        let what = match who.is_some_and(|who| self.is_mine(who)) {
+        let what = match self.agent.is_none() && who.is_some_and(|who| self.is_mine(who)) {
             // "You have", but "Anna has".
             true => what
                 .replacen("has ", "have ", 1)
@@ -610,7 +647,7 @@ impl Editor {
 
     /// "You", a name, or "Claude, for Anna".
     pub fn author_name(&self, author: &Author) -> String {
-        let person = match author.person == self.me {
+        let person = match self.agent.is_none() && author.person == self.me {
             true => "You".to_owned(),
             false => self.person_name(author.person),
         };

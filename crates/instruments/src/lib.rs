@@ -251,6 +251,15 @@ struct Player {
 
 impl Player {
     fn set(&mut self, i: usize, v: f64) {
+        // One Shot and Slice ignore note offs, but switching back to Classic
+        // must not put a voice into a loop after its key has gone up.
+        if self.kind == Instrument::Sampler && i == 16 && v == 0. && self.values[i] != 0. {
+            for voice in &mut self.voices {
+                if self.keys[voice.key as usize] != voice.serial {
+                    voice.released = true;
+                }
+            }
+        }
         self.targets[i] = v;
         if self.fresh || !matches!(self.controls.0[i].param.kind, Kind::Range { .. }) {
             self.values[i] = v;
@@ -413,8 +422,10 @@ impl Player {
             } => self.wheel = clean(f64::from(value)).clamp(0., 1.),
             NoteKind::PitchBend(v) => self.bend = clean(f64::from(v)).clamp(-1., 1.),
             NoteKind::Control {
-                controller: 120 | 123,
-                ..
+                controller: 120, ..
+            } => self.silence(),
+            NoteKind::Control {
+                controller: 123, ..
             } => self.reset(),
             _ => {}
         }
@@ -453,10 +464,29 @@ impl Player {
 }
 
 impl AudioProcessor for Player {
-    fn reset(&mut self) {
+    fn silence(&mut self) {
         self.voices.clear();
-        self.keys.fill(0);
         self.tail = [0.; 2];
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        match self.kind {
+            Instrument::Drums => {}
+            Instrument::Sampler if self.values[16] != 0. => {
+                // No envelope release in One Shot or Slice. Fade the cut.
+                while !self.voices.is_empty() {
+                    self.retire(0);
+                }
+            }
+            _ => {
+                for voice in &mut self.voices {
+                    voice.released = true;
+                    voice.sustained = false;
+                }
+            }
+        }
+        self.keys.fill(0);
         self.pedal = false;
         self.bend = 0.;
         self.wheel = 0.;

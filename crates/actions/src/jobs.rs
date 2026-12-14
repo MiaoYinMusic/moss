@@ -410,12 +410,7 @@ impl Jobs {
                         .ok_or_else(|| Problem::new("Save the project before measuring."))?,
                     &format!("moss-measure-{}", std::process::id()),
                 )?);
-                let result = render(
-                    s,
-                    &temp.0,
-                    track.map(|id| BounceSource::Tracks(vec![id])),
-                    range,
-                );
+                let result = s.render_measurement(&temp.0, track, range);
                 temporary = Some((temp, frames));
                 result
             }
@@ -537,7 +532,11 @@ impl Desk {
                     std::thread::Builder::new()
                         .name("Measure".into())
                         .spawn(move || {
-                            let answer = meter::measure(&path, frames, &worker);
+                            let answer =
+                                meter::measure(&path, frames, &worker).map(|mut levels| {
+                                    levels["remarks"] = json!(result.remarks);
+                                    levels
+                                });
                             let _ = std::fs::remove_file(path);
                             drop(temp);
                             let _ = send.send(answer);

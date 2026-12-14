@@ -135,9 +135,9 @@ pub(crate) fn info(p: &Parameter) -> Value {
         Kind::Switch => json!({"choices":["Off","On"],"range":[0,1],"unit":"switch"}),
     }
 }
-fn options(e: Effect) -> Problem {
-    let choices = e
-        .parameters()
+fn options(device: &Device) -> Problem {
+    let choices = moss_session::built_in_parameters(device)
+        .unwrap_or_default()
         .iter()
         .map(|p| {
             let range = match p.kind {
@@ -150,17 +150,20 @@ fn options(e: Effect) -> Problem {
         .collect::<Vec<_>>();
     Problem::new(format!(
         "choose a knob and value for {} from {}",
-        e.name(),
+        device.name(),
         choices.join(", ")
     ))
 }
-pub(super) fn knob(e: Effect, name: &str) -> Result<&'static Parameter, Problem> {
-    e.parameters()
+pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Problem> {
+    moss_session::built_in_parameters(device)
+        .ok_or_else(|| {
+            Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
+        })?
         .iter()
         .find(|p| title(p).eq_ignore_ascii_case(name))
-        .ok_or_else(|| options(e))
+        .ok_or_else(|| options(device))
 }
-pub(super) fn plain(e: Effect, p: &Parameter, value: &Value) -> Result<f64, Problem> {
+pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64, Problem> {
     value
         .as_f64()
         .or_else(|| p.parse_unclamped(value.as_str()?))
@@ -172,7 +175,7 @@ pub(super) fn plain(e: Effect, p: &Parameter, value: &Value) -> Result<f64, Prob
             }
         })
         .filter(|v| p.clamp(*v) == *v)
-        .ok_or_else(|| options(e))
+        .ok_or_else(|| options(device))
 }
 type Knobs = BTreeMap<String, Value>;
 fn apply(s: &mut Stage, id: SlotId, knobs: Option<Knobs>, new: bool) -> Result<(), Problem> {
@@ -180,11 +183,8 @@ fn apply(s: &mut Stage, id: SlotId, knobs: Option<Knobs>, new: bool) -> Result<(
         .project()
         .slot(id)
         .ok_or_else(|| Problem::new("choose a slot from look"))?;
-    let Some(e) = slot
-        .device
-        .built_in()
-        .and_then(|b| Effect::from_number(b.effect))
-    else {
+    let device = &slot.device;
+    if moss_session::built_in_parameters(device).is_none() {
         if knobs.is_some() {
             return Err(Problem::new(
                 "use set_parameter for one running VST3 parameter or write_automation",
@@ -192,17 +192,21 @@ fn apply(s: &mut Stage, id: SlotId, knobs: Option<Knobs>, new: bool) -> Result<(
         }
         return Ok(());
     };
-    let mut values = if new {
+    let mut values = if new
+        && let Some(e) = device
+            .built_in()
+            .and_then(|b| Effect::from_number(b.effect))
+    {
         Session::effect_defaults(s.project(), slot.track, e)
     } else {
         vec![]
     };
     for (name, v) in knobs.unwrap_or_default() {
-        let p = knob(e, &name)?;
+        let p = knob(device, &name)?;
         let value = if v.is_null() {
             None
         } else {
-            Some(plain(e, p, &v)?)
+            Some(plain(device, p, &v)?)
         };
         values.retain(|(id, _)| *id != p.id);
         values.push((p.id, value));

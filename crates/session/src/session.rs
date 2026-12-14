@@ -357,17 +357,20 @@ impl Session {
     }
 
     /// The same for gestures that depend on the hits in recordings. The second
-    /// argument tells them, or `None` while a file is not here or is still being
-    /// looked at: then fail, and try again after some ticks.
+    /// argument gives the analysis or the file state while it is unavailable.
     pub fn edit_with_hits<R>(
         &mut self,
         gesture: impl FnOnce(
             &mut Editor,
-            &dyn Fn(FileHash) -> Option<Arc<Analysis>>,
+            &dyn Fn(FileHash) -> Result<Arc<Analysis>, crate::FileState>,
         ) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
         let sounds = &self.sounds;
-        gesture(&mut self.core.editor, &|file| sounds.analysis(file))
+        gesture(&mut self.core.editor, &|file| {
+            sounds
+                .analysis(file)
+                .ok_or_else(|| crate::plan::Material::file_state(sounds, file))
+        })
     }
 
     /// For questions such as `slot_locked_by`, `undo_label`, `conflicts`, `me` and

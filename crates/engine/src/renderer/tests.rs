@@ -2205,3 +2205,35 @@ fn offline_output_pairs_dont_pass_through_the_main_inserts() {
         assert_eq!(sounding(&output), [0, 1]);
     }
 }
+
+#[test]
+fn wheel_is_chased_after_each_processor_reset() {
+    let mut track = instrument(&[]);
+    let wheel = NoteKind::Control {
+        controller: 1,
+        value: 1.,
+    };
+    track.controls = [PlanControl {
+        tick: T,
+        kind: wheel,
+    }]
+    .into();
+    let mut rig = Rig::new(plan(125., vec![track]));
+    rig.insert(0, Some(rig.recorder()));
+    rig.send(Message::Seek(10 * T));
+    rig.send(Message::Play);
+    rig.run(64, 64);
+    assert_eq!(rig.take_events(), [(0, 0, wheel)]);
+    rig.send(Message::Seek(20 * T));
+    rig.run(64, 64);
+    assert_eq!(rig.take_events(), [(64, 0, wheel)]);
+    rig.send(Message::Stop);
+    rig.run(64, 64);
+    rig.send(Message::Play);
+    rig.run(64, 64);
+    assert_eq!(rig.take_events(), [(192, 0, wheel)]);
+    rig.send(Message::Loop(Some((10 * T, 30 * T))));
+    rig.send(Message::Seek(10 * T));
+    rig.run(1000, 64);
+    assert_eq!(rig.take_events().iter().filter(|e| e.2 == wheel).count(), 3);
+}

@@ -252,6 +252,7 @@ pub(super) fn finish(
         .clip(id)
         .ok_or_else(|| SessionError::say("This region was removed. Select another region."))?;
     let (start, end) = piece.range;
+    let repeats_until = c.repeats_until;
     let mut cuts = match at {
         SliceAt::Hits => hits
             .iter()
@@ -277,19 +278,26 @@ pub(super) fn finish(
             "There are more than 92 slices. Split the region and try again.",
         ));
     }
-    // Round cuts on the very same clock as the MIDI starts, so there is
-    // neither a duplicated frame nor a gap at the original tempo.
+    // Match the engine's Stretch::frame_of, including its tolerance for
+    // tick conversion. Subtract absolute frames so both notes meet at the cut.
+    let note_frame = |tick| (p.tempo().frames_at(tick as f64) + 1e-3).floor() as u64;
     let frame = |t| {
         if t == end {
             zone.end
         } else {
-            p.tempo().frames_between(start, t).round() as u64
+            note_frame(t) - note_frame(start)
         }
     };
     let cuts: Vec<_> = cuts.into_iter().map(|t| (t, frame(t))).collect();
     let (track, clip) = core.editor.group("Convert to New Sampler Track", |e| {
         let (track, slot) = destination(e, target, &piece.name)?;
         e.turn_knobs(slot, &[(2040, Some(2.))])?;
+        let clip = e.add_midi_clip(track, start, end - start, &piece.name)?;
+        let midi = e
+            .project()
+            .clip(clip)
+            .ok_or(EditError::Impossible("choose a longer region"))?;
+        let (source, offset) = (midi.source, midi.source_start);
         let mut notes = Vec::new();
         for (key, w) in (36..=127).zip(cuts.windows(2)) {
             let mut slice = zone;
@@ -298,19 +306,16 @@ pub(super) fn finish(
             slice.keys = (key, key);
             e.add_zone(slot, slice)?;
             notes.push(NewNote {
-                start: w[0].0 - start,
+                start: offset + w[0].0 - start,
                 length: w[1].0 - w[0].0,
                 key,
                 velocity: 127,
             });
         }
-        let clip = e.add_midi_clip(track, start, end - start, &piece.name)?;
-        let source = e
-            .project()
-            .clip(clip)
-            .ok_or(EditError::Impossible("choose a longer region"))?
-            .source;
         e.add_notes(source, &notes)?;
+        if repeats_until > end {
+            e.loop_clips(&[clip], moss_model::Loop::Until(repeats_until))?;
+        }
         e.mute_clips(&[id], true)?;
         Ok((track, clip))
     })?;

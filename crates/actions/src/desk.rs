@@ -18,7 +18,7 @@ const MOST_ACTIONS: usize = 500;
 const REMEMBERED: usize = 100;
 
 /// Several actions that are one step in the history.
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     /// What the history says, such as "Swing the whole song". In the language of the person.
@@ -27,8 +27,7 @@ pub struct Request {
     /// parameters of that action. An action that makes something can give it a name with
     /// "as", and later actions of the request can use that name.
     pub actions: Vec<Value>,
-    /// A number of your own. A request that comes again with the same one is not carried
-    /// out twice.
+    /// Reuse only for a retry with the same label and actions.
     pub id: Option<String>,
 }
 
@@ -47,7 +46,7 @@ pub struct Desk {
     agent: String,
     names: Names,
     pub(crate) jobs: crate::jobs::Jobs,
-    answered: Vec<(String, Value)>,
+    answered: Vec<(Request, Value, u64)>,
     // Two clients can give the same display name. Each can undo only its own work.
     steps: BTreeSet<u64>,
 }
@@ -75,8 +74,15 @@ impl Desk {
         pointing: &Pointing,
         request: &Request,
     ) -> Result<Outcome, Problem> {
-        let known = |id: &String| self.answered.iter().find(|(other, _)| other == id);
-        if let Some((_, answer)) = request.id.as_ref().and_then(known) {
+        if request.id.is_some()
+            && let Some((original, answer, _)) =
+                self.answered.iter().find(|(r, _, _)| r.id == request.id)
+        {
+            if original != request {
+                return Err(Problem::new(
+                    "This id was used for another request. Choose a new id.",
+                ));
+            }
             return Ok(Outcome::Done(answer.clone()));
         }
         if request.actions.is_empty() || request.actions.len() > MOST_ACTIONS {
@@ -95,7 +101,6 @@ impl Desk {
         }
         let by = session.agent_edit(&self.agent, &request.label);
         let step = by.agent.task;
-        // What was named in a request that fails is not there.
         let mut names = self.names.clone();
         let mut new = BTreeMap::new();
         let mut reports = Vec::with_capacity(request.actions.len());
@@ -160,7 +165,10 @@ impl Desk {
         });
         match (problem, result) {
             (Some(problem), _) if problem.is_early => Ok(Outcome::NotYet(problem.text)),
-            (Some(problem), _) => Err(problem),
+            (Some(problem), _) => {
+                self.names.keep_existing(names, session.project());
+                Err(problem)
+            }
             (None, Err(error)) => Err(error.into()),
             (None, Ok(())) => {
                 let mut answer = json!({"done":reports,"names_are_data":true});
@@ -178,8 +186,8 @@ impl Desk {
                     self.steps.insert(step);
                 }
                 self.names = names;
-                if let Some(id) = &request.id {
-                    self.answered.push((id.clone(), answer.clone()));
+                if request.id.is_some() {
+                    self.answered.push((request.clone(), answer.clone(), step));
                     let old = self.answered.len().saturating_sub(REMEMBERED);
                     self.answered.drain(..old);
                 }
@@ -208,6 +216,9 @@ impl Desk {
                 "there is no step {step} that could be undone. The history tells what there is"
             )));
         }
-        Ok(session.edit(|editor| editor.undo_changes(&ids))?)
+        let by = session.agent_edit(&self.agent, "Undo");
+        session.edit(|editor| editor.undo_agent_changes(&ids, by.agent, step))?;
+        self.answered.retain(|(_, _, task)| *task != step);
+        Ok(())
     }
 }

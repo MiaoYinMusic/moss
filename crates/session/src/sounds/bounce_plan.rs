@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Snapshot {
     pub project: Project,
+    /// Sources that must survive even a partly audible bounce in place.
+    pub missing: BTreeSet<ClipId>,
     mix: Mix,
     live: BTreeSet<TrackId>,
     places: BTreeMap<SlotId, usize>,
@@ -70,6 +72,7 @@ impl Snapshot {
         }
         Self {
             project,
+            missing: BTreeSet::new(),
             mix: mixer,
             live,
             places,
@@ -163,7 +166,7 @@ impl Snapshot {
     }
 
     pub fn plan(
-        &self,
+        &mut self,
         sounds: &Sounds,
         piece: &Piece,
         options: RenderOptions,
@@ -173,12 +176,14 @@ impl Snapshot {
         let input = self.input(sounds, piece, options);
         let mut planner = Planner::for_bounce();
         let mut plan = planner.plan(&self.project, &input, &self.mix, None, false);
+        let mut missing = BTreeSet::new();
         notes.extend(remarks(
             &self.project,
             &self.mix,
             &input,
             &planner,
             multiple,
+            &mut missing,
         ));
         if !input.mix {
             for track in &mut plan.tracks {
@@ -261,6 +266,7 @@ impl Snapshot {
         {
             end = with_file_tails(&plan, self.project.tempo(), end);
         }
+        self.missing.extend(missing);
         (plan, parts, end)
     }
 }
@@ -353,6 +359,38 @@ impl Material for Input<'_> {
     }
 }
 
+/// A print already includes its samples. Otherwise only the zones actually
+/// triggered in the requested range matter, including overlapping layers.
+fn missing_samples(project: &Project, sounds: &Input, clip: &Clip) -> bool {
+    let Some(slot) = project.instrument(clip.track) else {
+        return false;
+    };
+    if slot.bypassed
+        || clip.pinned.is_some()
+        || clip.sound_from != clip.track
+        || crate::effects::instrument_of(&slot.device) != Some(crate::Instrument::Sampler)
+    {
+        return false;
+    }
+    let mut missing = project
+        .zones(slot.id)
+        .filter(|(_, z)| sounds.file_state(z.file) != FileState::Ready)
+        .peekable();
+    if missing.peek().is_none() {
+        return false;
+    }
+    let (start, end) = sounds.piece.range;
+    let played = project.performance_of([clip]);
+    missing.any(|(_, z)| {
+        played.notes.iter().any(|n| {
+            n.start < end
+                && n.end > start
+                && (z.keys.0..=z.keys.1).contains(&n.key)
+                && (z.velocities.0..=z.velocities.1).contains(&n.velocity)
+        })
+    })
+}
+
 /// What is in the project and will be missing in the bounce.
 fn remarks(
     project: &Project,
@@ -360,6 +398,7 @@ fn remarks(
     sounds: &Input,
     planner: &Planner,
     multiple: bool,
+    missing_ids: &mut BTreeSet<ClipId>,
 ) -> Vec<String> {
     let (start, end) = sounds.piece.range;
     let is_heard = |track: TrackId| {
@@ -389,10 +428,15 @@ fn remarks(
         } else {
             &clip.name
         };
-        match region_sound(project, sounds, clip, behind) {
-            RegionSound::NoSound | RegionSound::Loading => missing.push(name),
-            RegionSound::Older => older.push(name),
-            RegionSound::UpToDate | RegionSound::Pinned | RegionSound::WithoutEffects => {}
+        let state = region_sound(project, sounds, clip, behind);
+        if matches!(state, RegionSound::NoSound | RegionSound::Loading)
+            || (!behind.is_some_and(|b| b.is_printed) && missing_samples(project, sounds, clip))
+        {
+            missing.push(name);
+            missing_ids.insert(clip.id);
+        }
+        if state == RegionSound::Older {
+            older.push(name);
         }
     }
     if !sounds.bypass {

@@ -21,6 +21,7 @@
 
 mod automation;
 mod effects;
+pub use effects::{parameter as built_in_parameter, parameters as built_in_parameters};
 mod error;
 mod midi_files;
 mod ownership;

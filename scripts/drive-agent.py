@@ -94,6 +94,13 @@ def other_desk(step):
             assert select.select([other.stdout], [], [], 5)[0], "Second desk did not answer"
             result = json.loads(other.stdout.readline())["result"]
             assert bool(result.get("isError")) == (key == 3), result
+        batch = [dict(jsonrpc="2.0", id=4, method="ping"),
+                 dict(jsonrpc="2.0", method="notifications/initialized"),
+                 dict(jsonrpc="2.0", id=5, method="tools/call", params={"name": "look"})]
+        other.stdin.write((json.dumps(batch) + "\n").encode())
+        assert select.select([other.stdout], [], [], 5)[0], "No batch response"
+        replies = {reply["id"]: reply["result"] for reply in json.loads(other.stdout.readline())}
+        assert replies[4] == {} and not replies[5]["isError"], replies
         other.stdin.close()
         other.wait(3)
 
@@ -174,7 +181,26 @@ def story():
     assert "Build" in expect('slot "Reverb"')
     anna.do("shot working.png")
     other_desk(made["step"])
+    trial = dict(label="Try a quiet Synth", id="voice", actions=[
+        dict(do="add_effect", track="Low bass", effect="Synth", knobs={"Level": "-30 dB"},
+             **{"as": "voice"}),
+        dict(do="write_automation", target={"slot": "voice", "knob": "Cutoff"},
+             **{"from": "1", "to": "5", "line": ["400 Hz", "1200 Hz"]})])
+    voice = tool("do", **trial)
+    assert tool("do", **trial) == voice
+    reused = dict(trial, label="A different request")
+    conflict = receive(send("tools/call", {"name": "do", "arguments": reused}))
+    assert conflict["isError"] and "new id" in conflict["content"][0]["text"]
+    knobs = tool("read", kind="knobs", slot=voice["done"][0]["slot"])["items"]
+    assert any(k["name"] == "Level" and k["fixed"] == -30 for k in knobs)
+    points = tool("read", kind="automation", track="Low bass")["items"]
+    assert any(p["target"].get("knob") == "Cutoff" and p["value"] == 400 for p in points)
+    expect('slot "Synth" of "everybody"')
+    tool("undo", step=voice["step"])
+    assert tool("read", kind="history")["items"][0]["agent"] == "Claude Code"
     levels = complete(tool("measure", **{"from": "1", "to": "9"}))
+    assert any("Low bass" in remark for remark in levels["remarks"]), levels
+    assert 'Bounced to “Mix.wav”' not in anna.state()
     assert levels["loudness_lufs"] < 0 and levels["peak_dbfs"] < 0, levels
     print("Measured", levels)
     gain = max(-12, min(6, -22 - levels["loudness_lufs"]))

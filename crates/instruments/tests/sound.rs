@@ -106,7 +106,7 @@ fn every_block_and_extreme_knobs_are_realtime_safe() {
         for block in 1..=512 {
             {
                 let _guard = AudioThreadGuard::enter();
-                p.reset();
+                p.silence();
             }
             for param in kind.parameters() {
                 c.set(param.id, param.default)
@@ -117,7 +117,7 @@ fn every_block_and_extreme_knobs_are_realtime_safe() {
             );
         }
         for extreme in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
-            p.reset();
+            p.silence();
             for param in kind.parameters() {
                 c.set(param.id, extreme)
             }
@@ -150,7 +150,7 @@ fn a4_level_release_and_stealing() {
         assert!((rms(&x[..19200]) - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.001);
         assert!((rms(&x[22100..22700]) - 0.354).abs() < 0.01);
         assert_eq!(rms(&x[24801..]), 0.);
-        p.reset();
+        p.silence();
         let x = run(&mut *p, 450, 128, &[on(0, key), on(298, key)]);
         assert!((x[298] - x[297]).abs() < 0.07);
     }
@@ -334,4 +334,53 @@ fn measure_pads() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/instruments");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Drums.csv"), table).unwrap();
+}
+
+#[test]
+fn reset_releases_voices_but_silence_cuts_them() {
+    let before = allocation_violations();
+    for (kind, key) in [
+        (Instrument::Drums, 49),
+        (Instrument::Synth, 60),
+        (Instrument::Sampler, 60),
+    ] {
+        let (mut p, _) = create(kind, RATE, &[], vec![tone(440.)]);
+        run(&mut *p, 2400, 128, &[on(0, key)]);
+        {
+            let _guard = AudioThreadGuard::enter();
+            p.reset();
+        }
+        assert!(rms(&run(&mut *p, 512, 128, &[])) > 0.001, "{kind:?}");
+        p.silence();
+        assert_eq!(rms(&run(&mut *p, 512, 128, &[])), 0.);
+        let mute = NoteEvent {
+            offset: 512,
+            key: 0,
+            kind: NoteKind::Control {
+                controller: 120,
+                value: 0.,
+            },
+        };
+        let x = run(&mut *p, 1024, 128, &[on(0, key), mute]);
+        assert_eq!(rms(&x[512..]), 0.);
+    }
+    assert_eq!(before, allocation_violations());
+}
+
+#[test]
+fn classic_does_not_loop_a_released_one_shot() {
+    for mode in [1., 2.] {
+        let mut sample = tone(440.);
+        sample.0.sustain = Some((500, 1200));
+        let (mut p, controls) = create(Instrument::Sampler, RATE, &[(2040, mode)], vec![sample]);
+        let off = NoteEvent {
+            offset: 100,
+            key: 60,
+            kind: NoteKind::Off,
+        };
+        assert!(rms(&run(&mut *p, 512, 128, &[on(0, 60), off])[200..]) > 0.1);
+        controls.set(2040, 0.);
+        let x = run(&mut *p, 50000, 128, &[]);
+        assert_eq!(rms(&x[49000..]), 0.);
+    }
 }

@@ -49,7 +49,11 @@ pub(super) struct Written {
 
 impl Bouncing {
     pub fn new(id: JobId, core: &Core, sounds: &Sounds, request: Request) -> Self {
-        let snapshot = Snapshot::new(core, sounds, matches!(request.purpose, Purpose::Mix));
+        let snapshot = Snapshot::new(
+            core,
+            sounds,
+            request.pieces.first().is_some_and(|p| p.tracks.is_empty()),
+        );
         Self {
             id,
             request,
@@ -120,6 +124,7 @@ impl Bouncing {
             Ok(false) => None,
             Ok(true) => {
                 let text = match self.request.purpose {
+                    Purpose::Measure => return Some(Ok(std::mem::take(&mut self.result))),
                     Purpose::Mix => self.report(self.written[0].peak),
                     Purpose::Export => {
                         let count = self.written.len();
@@ -288,7 +293,7 @@ impl Bouncing {
                 if written.peak == 0.0 {
                     self.result.remarks.push(match self.request.purpose {
                         // The mix notice already names the file.
-                        Purpose::Mix => "There is no sound in it.".into(),
+                        Purpose::Mix | Purpose::Measure => "There is no sound in it.".into(),
                         _ => format!("There is no sound in “{}”.", piece.output_name()),
                     });
                 }

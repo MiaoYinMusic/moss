@@ -46,14 +46,16 @@ pub(crate) fn instrument_of(device: &Device) -> Option<crate::Instrument> {
     crate::Instrument::from_number(*number)
 }
 
-pub(crate) fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]> {
+/// The named controls of an effect or instrument built into this version of Moss.
+pub fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]> {
     if let Some(kind) = instrument_of(device) {
         return Some(kind.parameters());
     }
     Some(effect_of(device.built_in()?)?.parameters())
 }
 
-fn parameter(slot: &Slot, id: u16) -> Option<&'static moss_effects::Parameter> {
+/// A built-in control, shared by fixed settings and automation.
+pub fn parameter(slot: &Slot, id: u16) -> Option<&'static moss_effects::Parameter> {
     parameters(&slot.device)?.iter().find(|p| p.id == id)
 }
 

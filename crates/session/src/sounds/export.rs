@@ -145,6 +145,7 @@ impl Piece {
 
 pub(super) enum Purpose {
     Mix,
+    Measure,
     Export,
     Place(Placement),
     Sample(super::SampleTarget, Option<super::SliceAt>, ClipId),
@@ -172,6 +173,45 @@ impl Session {
         range: BounceRange,
         format: Format,
     ) -> Result<JobId, SessionError> {
+        self.render_mix(path, range, format, Purpose::Mix)
+    }
+
+    /// Render into a private folder for metering. The caller removes the file
+    /// after reading it. There is no exported file to announce to the user.
+    pub fn render_measurement(
+        &mut self,
+        folder: &Path,
+        track: Option<TrackId>,
+        range: BounceRange,
+    ) -> Result<JobId, SessionError> {
+        let format = Format::Float32;
+        if let Some(id) = track {
+            let options = ExportOptions {
+                format,
+                range,
+                render: RenderOptions {
+                    include_volume_pan: true,
+                    ..Default::default()
+                },
+            };
+            self.export(
+                BounceSource::Tracks(vec![id]),
+                folder,
+                options,
+                Purpose::Measure,
+            )
+        } else {
+            self.render_mix(&folder.join("Mix.wav"), range, format, Purpose::Measure)
+        }
+    }
+
+    fn render_mix(
+        &mut self,
+        path: &Path,
+        range: BounceRange,
+        format: Format,
+        purpose: Purpose,
+    ) -> Result<JobId, SessionError> {
         let range = self.bounce_range(range)?;
         if !path.parent().is_some_and(Path::is_dir) || path.file_name().is_none() {
             return Err(SessionError::say(
@@ -192,7 +232,7 @@ impl Session {
         self.enqueue(Request {
             pieces: vec![piece],
             skipped_muted: false,
-            purpose: Purpose::Mix,
+            purpose,
             format,
             render: RenderOptions {
                 include_tail: true,
@@ -208,7 +248,12 @@ impl Session {
         folder: &Path,
         options: ExportOptions,
     ) -> Result<JobId, SessionError> {
-        self.export(BounceSource::Tracks(tracks.to_vec()), folder, options)
+        self.export(
+            BounceSource::Tracks(tracks.to_vec()),
+            folder,
+            options,
+            Purpose::Export,
+        )
     }
 
     pub fn export_regions(
@@ -217,7 +262,12 @@ impl Session {
         folder: &Path,
         options: ExportOptions,
     ) -> Result<JobId, SessionError> {
-        self.export(BounceSource::Regions(regions.to_vec()), folder, options)
+        self.export(
+            BounceSource::Regions(regions.to_vec()),
+            folder,
+            options,
+            Purpose::Export,
+        )
     }
 
     fn export(
@@ -225,6 +275,7 @@ impl Session {
         source: BounceSource,
         folder: &Path,
         options: ExportOptions,
+        purpose: Purpose,
     ) -> Result<JobId, SessionError> {
         if !folder.is_dir() {
             return Err(SessionError::say(
@@ -273,7 +324,7 @@ impl Session {
             skipped_muted,
             render: options.render,
             format: options.format,
-            purpose: Purpose::Export,
+            purpose,
         })
     }
 
