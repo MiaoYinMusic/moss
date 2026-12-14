@@ -615,8 +615,10 @@ fn exported_tracks_add_up_even_if_muted_or_sent_to_a_bus() {
     rig.solo_tracks(&[voice], true);
     let folder = rig.folder().to_owned();
     std::fs::write(folder.join("Voi-ce.wav"), b"keep").unwrap();
-    let mut options = ExportOptions::default();
-    options.format = Format::Float32;
+    let mut options = ExportOptions {
+        format: Format::Float32,
+        ..ExportOptions::default()
+    };
     options.render.include_volume_pan = true;
     let job = rig.export_tracks(&[voice, keys], &folder, options).unwrap();
     let queued = rig.export_tracks(&[voice], &folder, options).unwrap();
@@ -674,9 +676,11 @@ fn in_place_keeps_the_mix_and_undo_restores_the_sources() {
         let reference = bounce(&mut rig);
         rig.take_finished();
         let before = rig.project().clone();
-        let mut options = InPlaceOptions::default();
+        let mut options = InPlaceOptions {
+            files: FilesPerBounce::Track,
+            ..InPlaceOptions::default()
+        };
         options.render.include_volume_pan = baked;
-        options.files = FilesPerBounce::Track;
         rig.bounce_in_place(BounceSource::Tracks(vec![voice, keys]), options)
             .unwrap();
         done(&mut rig);
@@ -718,8 +722,10 @@ fn export_cycle_bypass_normalize_and_cancel() {
     add_effect(&mut rig, track, effect(), 128);
     let folder = rig.folder().join("Exports");
     std::fs::create_dir(&folder).unwrap();
-    let mut options = ExportOptions::default();
-    options.range = BounceRange::Cycle;
+    let mut options = ExportOptions {
+        range: BounceRange::Cycle,
+        ..ExportOptions::default()
+    };
     assert!(rig.export_tracks(&[track], &folder, options).is_err());
     rig.set_cycle(Some((BEAT, 2 * BEAT)), true);
     options.render.normalize = Normalize::OverloadProtection;
@@ -755,9 +761,11 @@ fn tails_can_stay_hidden_and_replacement_spares_new_edits() {
     let mut rig = Rig::new("Anna");
     let (track, clip) = sing(&mut rig, 1);
     rig.insert_effect(track, Effect::Delay, None).unwrap();
-    let mut options = InPlaceOptions::default();
-    options.destination = Destination::Replace;
-    options.tail_in_region = false;
+    let options = InPlaceOptions {
+        destination: Destination::Replace,
+        tail_in_region: false,
+        ..InPlaceOptions::default()
+    };
     let source = BounceSource::Tracks(vec![track]);
     rig.bounce_in_place(source, options).unwrap();
     rig.edit(|e| e.rename_clips(&[clip], "Changed")).unwrap();
@@ -817,8 +825,10 @@ fn a_split_recording_exports_both_halves_and_can_replace_just_one() {
         assert_eq!(samples.len(), 96_000);
         assert_loud(&samples, 0, 2, 0.4);
     }
-    let mut options = InPlaceOptions::default();
-    options.destination = Destination::Replace;
+    let options = InPlaceOptions {
+        destination: Destination::Replace,
+        ..InPlaceOptions::default()
+    };
     rig.bounce_in_place(BounceSource::Regions(vec![last]), options)
         .unwrap();
     done(&mut rig);
@@ -836,9 +846,11 @@ fn cancelling_a_batch_or_closing_midway_publishes_nothing() {
     let mut rig = Rig::new("Anna");
     let (track, first) = sing(&mut rig, 1);
     let last = rig.edit(|e| e.split_clips(&[first], BEAT)).unwrap()[0];
-    let mut options = InPlaceOptions::default();
-    options.files = FilesPerBounce::Region;
-    options.source = SourceAction::Delete;
+    let options = InPlaceOptions {
+        files: FilesPerBounce::Region,
+        source: SourceAction::Delete,
+        ..InPlaceOptions::default()
+    };
     let id = rig
         .bounce_in_place(BounceSource::Tracks(vec![track]), options)
         .unwrap();
