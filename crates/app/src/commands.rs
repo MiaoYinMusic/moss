@@ -42,6 +42,11 @@ actions!(
         ImportAudio,
         ImportMidi,
         ExportMidi,
+        ExportTrack,
+        ExportAllTracks,
+        ExportRegions,
+        BounceRegions,
+        BounceTrack,
         Bounce,
         Minimize,
         ToggleSnap,
@@ -187,7 +192,12 @@ pub const COMMANDS: &[Command] = &[
     command::<ImportAudio>("Import Audio File…", "cmd-shift-i"),
     command::<ImportMidi>("MIDI File…", "cmd-i"),
     command::<ExportMidi>("Selection as MIDI File…", "alt-cmd-e"),
-    command::<Bounce>("Bounce…", "cmd-b"),
+    command::<ExportTrack>("1 Track as Audio File…", "cmd-e"),
+    command::<ExportAllTracks>("All Tracks as Audio Files…", "cmd-shift-e"),
+    command::<ExportRegions>("Regions as Audio Files…", ""),
+    command::<Bounce>("Project or Section…", "cmd-b"),
+    command::<BounceRegions>("Regions in Place…", "ctrl-b"),
+    command::<BounceTrack>("Track in Place…", "ctrl-cmd-b"),
     command::<Minimize>("Minimize", "cmd-m"),
     command::<ToggleSnap>("Snap to Grid", "cmd-g"),
     command::<ToggleCatch>("Catch Playhead Position", "`"),
@@ -546,8 +556,18 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
                 MenuItem::action("Audio File…", ImportAudio),
                 item::<ImportMidi>(),
             ])),
-            MenuItem::submenu(Menu::new("Export").items([item::<ExportMidi>()])),
-            item::<Bounce>(),
+            MenuItem::submenu(Menu::new("Export").items([
+                item::<ExportTrack>(),
+                item::<ExportAllTracks>(),
+                item::<ExportRegions>(),
+                line(),
+                item::<ExportMidi>(),
+            ])),
+            MenuItem::submenu(Menu::new("Bounce").items([
+                item::<Bounce>(),
+                item::<BounceRegions>(),
+                item::<BounceTrack>(),
+            ])),
         ]),
         Menu::new("Edit").items([
             item::<Undo>(),
@@ -720,6 +740,23 @@ mod tests {
         };
         assert!(contains("Import", "MIDI File…", &ImportMidi));
         assert!(contains("Export", "Selection as MIDI File…", &ExportMidi));
+        assert!(contains("Export", "1 Track as Audio File…", &ExportTrack));
+        assert!(contains(
+            "Export",
+            "All Tracks as Audio Files…",
+            &ExportAllTracks
+        ));
+        assert!(contains(
+            "Export",
+            "Regions as Audio Files…",
+            &ExportRegions
+        ));
+        assert!(contains("Bounce", "Regions in Place…", &BounceRegions));
+        assert!(contains("Bounce", "Track in Place…", &BounceTrack));
+        assert_eq!(Command::of::<ExportTrack>().key_hint(), "⌘E");
+        assert_eq!(Command::of::<ExportAllTracks>().key_hint(), "⇧⌘E");
+        assert_eq!(Command::of::<BounceRegions>().key_hint(), "⌃B");
+        assert_eq!(Command::of::<BounceTrack>().key_hint(), "⌃⌘B");
         assert_eq!(Command::of::<ExportMidi>().key_hint(), "⌥⌘E");
     }
 

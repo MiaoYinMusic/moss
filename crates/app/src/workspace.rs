@@ -196,6 +196,20 @@ impl Workspace {
     /// Carries on with everything that takes time, about 100 times a second.
     pub fn tick(&mut self, cx: &mut Context<Self>) -> Changed {
         let changed = self.session_mut().tick();
+        // Follow a replacement before refresh falls back to the first track.
+        if changed.jobs {
+            for (_, result) in self.session_mut().take_finished() {
+                if let Ok(result) = result
+                    && let Some(&track) = result.tracks.first()
+                    && self
+                        .selection
+                        .track
+                        .is_some_and(|id| self.project().track(id).is_none())
+                {
+                    self.select(Some(track), result.regions, cx);
+                }
+            }
+        }
         let project = &changed.project;
         if !project.is_empty() {
             self.refresh();

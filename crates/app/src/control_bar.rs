@@ -444,12 +444,22 @@ impl Shell {
             return Some(small.text_color(theme::alarm()).child(problem));
         }
         let job = self.jobs.bounce()?;
-        let cancel =
-            ui::button("cancel-bounce", "Cancel").on_click(cx.listener(|this, _, _, cx| {
-                this.document.update(cx, |w, cx| {
-                    w.with_session(cx, |session| session.cancel_bounce());
-                });
-            }));
+        let id = session.bounce_jobs().next().map(|(id, _)| id);
+        // A release on the next job must not finish the previous button's click.
+        let cancel = div().id(format!("cancel-{id:?}")).child(
+            ui::button("cancel-bounce", "Cancel").on_click(cx.listener(
+                move |this, event: &gpui::ClickEvent, _, cx| {
+                    if event.click_count() > 1 {
+                        return;
+                    }
+                    if let Some(id) = id {
+                        this.document.update(cx, |w, cx| {
+                            w.with_session(cx, |session| session.cancel(id));
+                        });
+                    }
+                },
+            )),
+        );
         let words = div()
             .flex()
             .items_center()

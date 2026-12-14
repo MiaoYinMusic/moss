@@ -210,6 +210,14 @@ impl Clip {
         self.start + self.length
     }
 
+    /// Whether nobody has edited it. A new tempo alone changes the length of what
+    /// does not follow it.
+    pub fn is_same_but_for_tempo(&self, other: &Self) -> bool {
+        let mut this = self.clone();
+        (this.length, this.time) = (other.length, other.time.clone());
+        this == *other
+    }
+
     /// Both halves must have length on the timeline and in the source.
     pub fn can_split_at(&self, at: Ticks) -> bool {
         let cut = self.to_source(at);

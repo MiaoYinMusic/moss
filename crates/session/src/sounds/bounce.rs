@@ -1,79 +1,105 @@
-//! Writes what is heard now into one file.
+//! One offline render at a time. Keep completed files private until the
+//! session accepts the whole job, so cancellation cannot publish late work.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use moss_engine::{Plan, Rendered, render_offline};
 use moss_media::{Format, write_wav};
-use moss_model::{Automated, Clip, Project, Ticks, TrackId};
+use moss_model::{NewRecording, Ticks};
 
 use super::Sounds;
-use super::api::Bounce;
+use super::bounce_plan::Snapshot;
+use super::export::{BounceResult, JobId, Normalize, Purpose, Request, file_key};
+use super::in_place;
 use super::offline::{Ensemble, Problem};
 use super::render::silence_nonsense;
 use super::task::Task;
-use crate::plan::{Need, Planner, RegionSound, region_sound};
-use crate::state::{Core, Mix};
+use super::temporary::TemporaryFile;
+use crate::plan::Need;
+use crate::state::{Core, file_hash};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
-/// How long it waits for plugins that are still loading, such as right after
-/// opening. Then it goes on without them, and says so.
 const PATIENCE: Duration = Duration::from_secs(60);
 
 pub(super) struct Bouncing {
-    bounce: Bounce,
+    pub id: JobId,
+    request: Request,
+    snapshot: Snapshot,
     since: Instant,
     step: Step,
-    /// What the user should know about the result.
-    remarks: Vec<String>,
+    written: Vec<Written>,
+    result: BounceResult,
 }
 
 enum Step {
-    /// The last turns of knobs get into the project, plugins get ready.
     Settling,
-    /// These are read from the disk.
     Reading(Vec<Need>),
-    /// Copies of the plugins start.
-    Preparing(Plan, Ensemble),
+    Preparing(Plan, Ensemble, Ticks),
     Rendering(Ensemble, Task<Rendered>),
-    /// Returns the peak.
-    Writing(Task<f32>),
+    Writing(Task<Written>),
+}
+
+pub(super) struct Written {
+    file: TemporaryFile,
+    pub recording: Option<NewRecording>,
+    pub peak: f32,
 }
 
 impl Bouncing {
-    pub fn new(bounce: Bounce) -> Result<Self, SessionError> {
-        let folder = bounce.path.parent().filter(|folder| folder.is_dir());
-        if folder.is_none() || bounce.path.file_name().is_none() {
-            return Err(SessionError::say(
-                "The folder for the bounce does not exist. Choose another one.",
-            ));
-        }
-        Ok(Self {
-            bounce,
+    pub fn new(id: JobId, core: &Core, sounds: &Sounds, request: Request) -> Self {
+        let snapshot = Snapshot::new(core, sounds, matches!(request.purpose, Purpose::Mix));
+        Self {
+            id,
+            request,
+            snapshot,
             since: Instant::now(),
             step: Step::Settling,
-            remarks: Vec::new(),
-        })
+            written: Vec::new(),
+            result: BounceResult::default(),
+        }
     }
 
-    fn name(&self) -> String {
-        let name = self.bounce.path.file_name().unwrap_or_default();
-        name.to_string_lossy().into_owned()
+    /// Save As can finish while the worker is still adding a recording
+    /// to the original store. Restart from the same snapshot in the new one.
+    pub fn store_changed(&mut self) {
+        if matches!(self.request.purpose, Purpose::Place(..)) {
+            self.written.clear();
+            self.result = BounceResult::default();
+            self.step = Step::Settling;
+        }
+    }
+
+    /// Pick up the last requested state even while another export is running.
+    pub fn settled(&mut self, core: &Core) {
+        self.snapshot.settle(core);
+    }
+
+    pub fn reserved(&self, path: &Path) -> bool {
+        let key = file_key(path);
+        self.request
+            .pieces
+            .iter()
+            .filter_map(|p| p.path.as_deref())
+            .any(|p| file_key(p) == key)
     }
 
     pub fn job(&self) -> Job {
         let fraction = match &self.step {
             Step::Rendering(_, task) => Some(0.95 * task.progress()),
             Step::Writing(_) => Some(0.95),
+            _ if !self.written.is_empty() => Some(0.0),
             _ => None,
         };
+        let done = self.written.len();
+        let pieces = &self.request.pieces;
         Job {
             kind: JobKind::Bouncing,
-            name: self.name(),
-            fraction,
+            name: pieces[done].name.clone(),
+            fraction: fraction.map(|f| (done as f32 + f) / pieces.len() as f32),
         }
     }
 
-    /// Files to load before all others.
     pub fn needs(&self) -> &[Need] {
         match &self.step {
             Step::Reading(needs) => needs,
@@ -81,135 +107,268 @@ impl Bouncing {
         }
     }
 
-    /// Returns `None` when it is over.
-    pub fn tick(mut self, core: &mut Core, sounds: &Sounds) -> Option<Self> {
+    pub fn tick(
+        &mut self,
+        core: &mut Core,
+        sounds: &Sounds,
+    ) -> Option<Result<BounceResult, String>> {
         match self.go_on(core, sounds) {
-            Ok(None) => Some(self),
-            Ok(Some(peak)) => {
-                core.notice(self.report(peak));
-                None
+            Ok(false) => None,
+            Ok(true) => {
+                let text = match self.request.purpose {
+                    Purpose::Mix => self.report(self.written[0].peak),
+                    Purpose::Export => {
+                        let count = self.written.len();
+                        let what = if count == 1 {
+                            let name = self.result.files[0].file_name().unwrap_or_default();
+                            format!("“{}”", name.to_string_lossy())
+                        } else {
+                            format!("{count} audio files")
+                        };
+                        format!("Exported {what}. {}", self.result.remarks.join(" "))
+                    }
+                    Purpose::Place(..) => {
+                        format!("Bounced in place. {}", self.result.remarks.join(" "))
+                    }
+                };
+                core.notice(text.trim_end());
+                Some(Ok(std::mem::take(&mut self.result)))
             }
             Err(error) => {
-                core.notice(format!("“{}” was not bounced. {error}", self.name()));
-                None
+                let text = self.failure(error);
+                core.notice(&text);
+                Some(Err(text))
             }
         }
     }
 
-    fn go_on(&mut self, core: &Core, sounds: &Sounds) -> Result<Option<f32>, SessionError> {
-        let (start, end) = self.bounce.range;
-        // The old take is silent only for the person who sings the new one, and
-        // nobody else knows about a fader that is still in a hand, or how loud this
-        // computer plays.
-        let mix = Mix {
-            recorded: Default::default(),
-            held: Default::default(),
-            held_parameters: Default::default(),
-            master_db: 0.0,
-            ..core.mix.clone()
+    fn failure(&self, error: SessionError) -> String {
+        let export = matches!(self.request.purpose, Purpose::Export);
+        let mut text = match self.request.pieces.get(self.written.len()) {
+            Some(piece) if export => format!("“{}” was not exported.", piece.output_name()),
+            Some(piece) => format!("“{}” was not bounced.", piece.name),
+            None if export => "The export could not be finished.".into(),
+            None => "The bounce could not be finished.".into(),
         };
+        if self.request.pieces.len() > 1 {
+            text += match self.request.purpose {
+                Purpose::Export if self.result.files.is_empty() => " No files were exported.",
+                Purpose::Export => " Some files remain in the folder.",
+                _ => " Nothing was changed.",
+            };
+        }
+        format!("{text} {error}")
+    }
+
+    fn go_on(&mut self, core: &mut Core, sounds: &Sounds) -> Result<bool, SessionError> {
+        let piece = &self.request.pieces[self.written.len()];
+        let options = self.request.render;
         self.step = match &mut self.step {
             Step::Settling => {
                 if !sounds.slots.is_settled() && self.since.elapsed() < PATIENCE {
-                    return Ok(None);
+                    return Ok(false);
                 }
-                let mut planner = Planner::for_bounce();
-                planner.plan(core.editor.project(), sounds, &mix, None, false);
-                let mut needs = planner.needs(start);
-                needs.retain(|need| need.start < end && need.end > start);
-                Step::Reading(needs)
+                self.snapshot.settle(core);
+                self.snapshot.skip_unavailable(core, sounds);
+                Step::Reading(self.snapshot.needs(sounds, piece, options))
             }
             Step::Reading(needs) => {
                 if !sounds.files.is_settled(needs)? {
-                    return Ok(None);
+                    return Ok(false);
                 }
-                let project = core.editor.project();
-                let mut planner = Planner::for_bounce();
-                let plan = planner.plan(project, sounds, &mix, None, false);
-                // The tempo or the version may have changed during a long stretch.
-                *needs = planner.needs(start);
-                needs.retain(|need| need.start < end && need.end > start);
+                // Loading a print can change which fallback files are needed.
+                *needs = self.snapshot.needs(sounds, piece, options);
                 if !sounds.files.is_settled(needs)? {
-                    return Ok(None);
+                    return Ok(false);
                 }
-                self.remarks = remarks(core, sounds, &planner, (start, end));
-                if end >= project.end() {
-                    // A live plug-in dies away after the range. A file stops with it, so
-                    // the range has to hold the tail that is in the file.
-                    let clips = plan.tracks.iter().flat_map(|track| {
-                        let prints = track.prints.iter().flat_map(|prints| &*prints.clips);
-                        track.clips.iter().chain(prints)
-                    });
-                    // A sound that is cut fades a moment longer than its region.
-                    let silent_from = clips.map(|clip| {
-                        let moment = project
-                            .tempo()
-                            .after_frames(clip.end, 0.005 * SAMPLE_RATE)
-                            .ceil() as Ticks;
-                        let frames = project.tempo().frames_between(clip.start, clip.end);
-                        let goes_on = clip.first_frame as f64 + frames;
-                        let is_cut = goes_on + 1.0 < (clip.samples.len() / 2) as f64;
-                        clip.end + if is_cut { moment } else { 0 }
-                    });
-                    self.bounce.range.1 = silent_from.max().map_or(end, |last| last.max(end));
-                }
-                let is_silent = |key| plan.tracks.iter().any(|t| t.key == key && t.muted);
-                let mut parts = sounds.slots.parts();
-                parts.retain(|part| !is_silent(part.track));
-                Step::Preparing(plan, Ensemble::new(parts))
+                let (plan, parts, end) = self.snapshot.plan(
+                    sounds,
+                    piece,
+                    options,
+                    &mut self.result.remarks,
+                    self.request.pieces.len() > 1,
+                );
+                Step::Preparing(plan, Ensemble::new(parts), end)
             }
-            Step::Preparing(plan, ensemble) => {
+            Step::Preparing(plan, ensemble, end) => {
                 match ensemble.prepare(core) {
                     Ok(true) => {}
-                    Ok(false) => return Ok(None),
+                    Ok(false) => return Ok(false),
                     Err(Problem::Failed(why)) => return Err(SessionError::Say(why)),
                     Err(Problem::Missing(_)) => {
                         return Err(SessionError::say(
-                            "The settings of a plug-in have not arrived yet. Wait a moment, and \
-                             bounce again.",
+                            "The settings of a plug-in have not arrived yet. Wait a moment and bounce again.",
                         ));
                     }
                 }
                 let plan = std::mem::take(plan);
                 let mut ensemble = std::mem::replace(ensemble, Ensemble::new(Vec::new()));
                 let processors = ensemble.take_processors();
+                let range = piece.range.0..*end;
                 let task = Task::start(move |signals| {
-                    let report = |progress| signals.report(progress);
-                    let range = start..end;
-                    let sound = render_offline(&plan, processors, range, SAMPLE_RATE, report);
-                    Ok(sound)
+                    Ok(render_offline(
+                        &plan,
+                        processors,
+                        range,
+                        SAMPLE_RATE,
+                        |progress| signals.report(progress),
+                    ))
                 });
                 Step::Rendering(ensemble, task)
             }
             Step::Rendering(ensemble, task) => {
                 let Some(rendered) = task.poll().transpose()? else {
-                    return Ok(None);
+                    return Ok(false);
                 };
                 if let Some(problem) = ensemble.problem() {
                     return Err(SessionError::Say(format!("{problem} Try again.")));
                 }
-                let (path, format) = (self.bounce.path.clone(), self.bounce.format);
+                let path = piece.path.clone();
+                let format = self.request.format;
+                let store = core.store.clone();
+                let bpm = self.snapshot.project.tempo().bpm_at(piece.range.0 as f64);
                 let mut samples = rendered.samples;
+                if !options.include_tail {
+                    samples.truncate(2 * rendered.tail_start);
+                }
                 Step::Writing(Task::start(move |signals| {
-                    let peak = silence_nonsense(&mut samples);
+                    let peak = normalize(&mut samples, options.normalize);
                     if !signals.report(0.0) {
                         return Err(SessionError::say("It was cancelled."));
                     }
-                    write_wav(path, &samples, SAMPLE_RATE, 2, format)?;
-                    Ok(peak)
+                    let file = match &path {
+                        Some(path) => TemporaryFile::beside(path)
+                            .map_err(|e| SessionError::Io("Choose a writable folder", e))?,
+                        None => TemporaryFile::new("wav"),
+                    };
+                    write_wav(file.path(), &samples, SAMPLE_RATE, 2, format)?;
+                    let recording = if path.is_none() {
+                        Some(NewRecording {
+                            file: file_hash(store.put_file(file.path())?),
+                            frames: (samples.len() / 2) as u64,
+                            beat_zero: 0,
+                            bpm: Some(bpm),
+                            follow_tempo: true,
+                        })
+                    } else {
+                        None
+                    };
+                    Ok(Written {
+                        file,
+                        recording,
+                        peak,
+                    })
                 }))
             }
-            Step::Writing(task) => return task.poll().transpose(),
+            Step::Writing(task) => {
+                let Some(written) = task.poll().transpose()? else {
+                    return Ok(false);
+                };
+                if written.peak == 0.0 {
+                    self.result.remarks.push(match self.request.purpose {
+                        // The mix notice already names the file.
+                        Purpose::Mix => "There is no sound in it.".into(),
+                        _ => format!("There is no sound in “{}”.", piece.output_name()),
+                    });
+                }
+                if written.peak > 1.0
+                    && self.request.format == Format::Pcm24
+                    && matches!(self.request.purpose, Purpose::Export)
+                {
+                    self.result.remarks.push(format!(
+                        "“{}” clipped. Try Overload Protection Only.",
+                        piece.name
+                    ));
+                }
+                self.written.push(written);
+                if self.written.len() == self.request.pieces.len() {
+                    self.finish(core)?;
+                    return Ok(true);
+                }
+                let next = &self.request.pieces[self.written.len()];
+                Step::Reading(self.snapshot.needs(sounds, next, options))
+            }
         };
-        Ok(None)
+        Ok(false)
+    }
+
+    fn finish(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        if self.request.skipped_muted {
+            self.result
+                .remarks
+                .push("Muted regions were skipped.".into());
+        }
+        if let Purpose::Place(options, tracks) = &self.request.purpose {
+            return in_place::place(
+                core,
+                &self.snapshot,
+                &self.request.pieces,
+                &mut self.written,
+                options,
+                *tracks,
+                &mut self.result,
+            );
+        }
+        if matches!(self.request.purpose, Purpose::Export)
+            && self
+                .request
+                .pieces
+                .iter()
+                .filter_map(|p| p.path.as_ref())
+                .any(|path| path.symlink_metadata().is_ok())
+        {
+            return Err(SessionError::say(
+                "A file with the same name appeared during export. Export again to choose a free name.",
+            ));
+        }
+        let mut published: Vec<Published> = Vec::new();
+        for (piece, written) in self.request.pieces.iter().zip(&self.written) {
+            let Some(path) = &piece.path else { continue };
+            let temp = written.file.path();
+            let identity = file_id(temp);
+            // A hard link fails if somebody has created the file in the meantime. Disks
+            // of other systems, such as those of many USB sticks, have none.
+            let result = match self.request.purpose {
+                Purpose::Mix => std::fs::rename(temp, path),
+                _ => {
+                    std::fs::hard_link(temp, path).or_else(|error| match path.symlink_metadata() {
+                        Ok(_) => Err(error),
+                        Err(_) => std::fs::rename(temp, path),
+                    })
+                }
+            };
+            if let Err(e) = result {
+                // A file somebody has replaced since publication is theirs.
+                for Published { path, original } in published {
+                    if original.is_none()
+                        || file_id(&path) != original
+                        || std::fs::remove_file(&path).is_err()
+                    {
+                        self.result.files.push(path);
+                    }
+                }
+                return Err(SessionError::Io(
+                    "Could not save the audio. Choose another folder",
+                    e,
+                ));
+            }
+            published.push(Published {
+                path: path.clone(),
+                original: identity,
+            });
+        }
+        self.result
+            .files
+            .extend(published.into_iter().map(|file| file.path));
+        Ok(())
     }
 
     fn report(&self, peak: f32) -> String {
-        let mut report = format!("Bounced to “{}”.", self.name());
+        let mut report = format!("Bounced to “{}”.", self.request.pieces[0].name);
         if peak > 1.0 {
             let over = 20.0 * peak.log10();
             report += &format!(" It is too loud: {over:.1} dB over 0 dB.");
-            report += match self.bounce.format {
+            report += match self.request.format {
                 Format::Pcm24 => {
                     " The peaks are cut off. Turn Stereo Out down by that much, and bounce again."
                 }
@@ -217,10 +376,7 @@ impl Bouncing {
                 Format::Float32 => " The file keeps the peaks, but most players cut them off.",
             };
         }
-        if peak == 0.0 {
-            report += " There is no sound in it.";
-        }
-        for remark in &self.remarks {
+        for remark in &self.result.remarks {
             report += " ";
             report += remark;
         }
@@ -228,87 +384,106 @@ impl Bouncing {
     }
 }
 
-/// What is in the project and will be missing in the bounce.
-fn remarks(
-    core: &Core,
-    sounds: &Sounds,
-    planner: &Planner,
-    (start, end): (i64, i64),
-) -> Vec<String> {
-    let project = core.editor.project();
-    let is_heard = |track: TrackId| {
-        let has_curve = project.heard_curve(Automated::Mute(track)).is_some();
-        let is_muted = project.track(track).is_none_or(|track| track.muted);
-        (!is_muted || has_curve) && !core.mix.solo.silences(track)
-    };
-    let is_heard_in_it = |clip: &&Clip| {
-        is_heard(clip.track) && !clip.muted && clip.start < end && clip.repeats_until > start
-    };
-    let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
-    for clip in project.clips().filter(is_heard_in_it) {
-        let behind = planner.behind(clip);
-        let silent = behind.into_iter().flat_map(|behind| &behind.missing);
-        let silent = silent.filter_map(|slot| project.slot(*slot));
-        effects.extend(silent.map(|slot| slot.device.name()));
-        match region_sound(project, sounds, clip, behind) {
-            RegionSound::NoSound | RegionSound::Loading => missing.push(&*clip.name),
-            RegionSound::Older => older.push(&*clip.name),
-            RegionSound::UpToDate | RegionSound::Pinned | RegionSound::WithoutEffects => {}
-        }
-    }
-    effects.extend(silent_effects(project, sounds, is_heard));
-    let remarks = [
-        (missing, "Not in it, because the sound is missing here"),
-        (
-            older,
-            "Not with the last edits, because their sound has not arrived",
-        ),
-        (effects, "Without these effects, which do not run here"),
-    ];
-    let remarks = remarks.into_iter().filter(|(names, _)| !names.is_empty());
-    (remarks.map(|(names, text)| format!("{text}: {}.", list(names)))).collect()
+struct Published {
+    path: std::path::PathBuf,
+    original: Option<(u64, u64)>,
 }
 
-/// Effects that are switched on, and neither run here nor are in the file of their
-/// track. The planner knows about those that other people print.
-fn silent_effects<'a>(
-    project: &'a Project,
-    sounds: &Sounds,
-    is_heard: impl Fn(TrackId) -> bool,
-) -> Vec<&'a str> {
-    let mut names = Vec::new();
-    for track in project.strips_in_order() {
-        if !is_heard(track.id) {
-            continue;
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let info = path.symlink_metadata().ok()?;
+    Some((info.dev(), info.ino()))
+}
+
+fn normalize(samples: &mut [f32], mode: Normalize) -> f32 {
+    let peak = silence_nonsense(samples);
+    let adjust = match mode {
+        Normalize::Off => false,
+        Normalize::OverloadProtection => peak > 1.0,
+        Normalize::On => peak > 0.0,
+    };
+    if adjust {
+        for sample in samples {
+            *sample /= peak;
         }
-        let in_file = match sounds.slots.plays_live(track.id) {
-            true => Vec::new(),
-            false => project.first_segment(track.id),
-        };
-        let segments = project.segments(track.id);
-        let printed = segments.last().map_or(&[][..], |last| &last.through);
-        let effects = project.slots(track.id).iter().filter(|slot| {
-            !slot.bypassed
-                && !printed.contains(&slot.id)
-                && !slot.device.is_instrument()
-                && !sounds.slots.is_playing(slot.id)
-                && !in_file.iter().any(|other| other.id == slot.id)
+        1.0
+    } else {
+        peak
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loading_instrument_is_not_restarted_after_the_deadline() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let (track, slot) = rig.add_instrument("Keys");
+        rig.edit(|e| {
+            e.set_slot_state(slot, moss_model::FileHash([42; 32]))?;
+            e.add_midi_clip(track, 0, 1000, "Notes")
+        })
+        .unwrap();
+        let folder = rig.folder().to_owned();
+        rig.export_tracks(&[track], &folder, Default::default())
+            .unwrap();
+        rig.tick();
+        assert!(!rig.sounds.slots.is_settled());
+        let job = rig.sounds.bouncing.front_mut().unwrap();
+        assert!(matches!(job.step, Step::Settling));
+        job.since -= PATIENCE;
+        rig.until("export without the missing settings", |s| {
+            s.bounce_jobs().next().is_none()
         });
-        names.extend(effects.map(|slot| slot.device.name()));
+        let result = rig.take_finished().pop().unwrap().1.unwrap();
+        assert!(result.files[0].exists());
+        assert!(result.remarks.join(" ").contains("no sound"));
     }
-    names
-}
 
-/// A few names, each once.
-fn list(mut names: Vec<&str>) -> String {
-    const MOST: usize = 5;
-    names.sort_unstable();
-    names.dedup();
-    let more = names.len().saturating_sub(MOST);
-    names.truncate(MOST);
-    let names: Vec<_> = names.iter().map(|name| format!("“{name}”")).collect();
-    match more {
-        0 => names.join(", "),
-        _ => format!("{} and {more} more", names.join(", ")),
+    #[test]
+    fn a_late_link_failure_rolls_back_earlier_files() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Keys");
+        let clips = rig
+            .edit(|e| {
+                Ok([
+                    e.add_midi_clip(track, 0, 1000, "First")?,
+                    e.add_midi_clip(track, 1000, 1000, "Last")?,
+                ])
+            })
+            .unwrap();
+        let folder = rig.folder().to_owned();
+        rig.export_regions(&clips, &folder, Default::default())
+            .unwrap();
+        let mut job = rig.sounds.bouncing.pop_front().unwrap();
+        for _ in 0..2 {
+            let file = TemporaryFile::beside(&folder.join("test")).unwrap();
+            job.written.push(Written {
+                file,
+                recording: None,
+                peak: 0.5,
+            });
+        }
+        job.request.pieces[1].path = Some(folder.join("gone/Last.wav"));
+        assert!(job.finish(&mut rig.core).is_err());
+        assert!(!folder.join("First.wav").exists());
+    }
+
+    #[test]
+    fn overload_protection_only_turns_down_and_silence_stays_silent() {
+        let mut quiet = [-0.5, 0.25];
+        normalize(&mut quiet, Normalize::OverloadProtection);
+        assert_eq!(quiet, [-0.5, 0.25]);
+        normalize(&mut quiet, Normalize::On);
+        assert_eq!(quiet, [-1., 0.5]);
+        let mut loud = [-2., 0.25];
+        normalize(&mut loud, Normalize::Off);
+        assert_eq!(loud, [-2., 0.25]);
+        normalize(&mut loud, Normalize::OverloadProtection);
+        assert_eq!(loud, [-1., 0.125]);
+        let mut silence = [0., f32::NAN];
+        normalize(&mut silence, Normalize::On);
+        assert_eq!(silence, [0., 0.]);
     }
 }

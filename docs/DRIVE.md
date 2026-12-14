@@ -102,3 +102,9 @@ MOSS_INSTRUMENT="Repro-1" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
 ```sh
 scripts/drive-pair.sh target/arrangement scripts/drive-arrangement.py
 ```
+
+`scripts/drive-export.py` 检查分轨导出和原位并轨：两边导出的文件相同，一个人并轨时另一个人照样改工程，并轨前后听到的一样：
+
+```sh
+scripts/drive-pair.sh target/export scripts/drive-export.py
+```
