@@ -9,6 +9,7 @@
 //! * `slots.rs`: which plugins run here, and where in the engine. `live.rs` is one
 //!   of them, `seat.rs` the way of its processor into the engine and out again,
 //!   and `keeper.rs` puts its settings into the project.
+//! * `own.rs`: Moss's own effects, which need no plugin.
 //! * `files.rs`: audio files, from the disk into memory.
 //! * `render.rs` makes files of notes, `bounce.rs` one of everything. Both use
 //!   plugins of their own, from `offline.rs`.
@@ -21,8 +22,11 @@ mod import;
 mod keeper;
 mod live;
 mod offline;
+mod own;
+mod parameters;
 mod plugins;
 mod render;
+mod rides;
 mod seat;
 mod slots;
 mod task;
@@ -39,6 +43,7 @@ use moss_model::{Dirty, FileHash, PersonId, Project, SlotId, TrackId};
 pub use api::{BounceRange, FileState, SlotState, SlotStatus};
 pub use files::Analysis;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
+pub(crate) use rides::RecordedRides;
 
 use crate::plan::{Material, Need, Samples, Shape};
 use crate::state::Core;
@@ -77,6 +82,7 @@ pub(crate) struct News {
 pub(crate) struct Sounds {
     files: Files,
     slots: Slots,
+    last_touched: Option<(SlotId, u32)>,
     renders: Renders,
     bouncing: Option<Bouncing>,
     imports: Imports,
@@ -102,6 +108,7 @@ impl Sounds {
         let has_edits = !around.dirty.tracks.is_empty();
         let tracks = (self.slots).tick(core, has_edits, around.is_shared, around.arrived);
 
+        self.tick_parameters(core, false);
         let mut files = Vec::new();
         if let Some((file, sound)) = self.imports.tick(core) {
             self.files.insert(file, sound);
@@ -151,6 +158,11 @@ impl Sounds {
 
     pub fn slot_state(&self, core: &Core, slot: SlotId) -> SlotState {
         self.slots.state(core, slot)
+    }
+
+    /// The knobs and levels of one of Moss's own effects, while it runs.
+    pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
+        self.slots.controls(slot)
     }
 
     /// Opens the window of a plugin or brings it to the front.
@@ -218,11 +230,15 @@ impl Sounds {
     /// not be imported any more, nor be kept for the next time.
     pub fn close(&mut self, core: &mut Core) -> Vec<String> {
         self.bouncing = None;
+        self.tick_parameters(core, true);
         self.renders = Renders::default();
         self.files = Files::default();
         self.slots.hurry();
         let start = Instant::now();
         while !(self.slots.is_saved() && self.imports.is_empty()) && start.elapsed() < LAST_WORDS {
+            if self.slots.is_setting() {
+                self.tick_parameters(core, true);
+            }
             self.slots.save(core);
             self.imports.tick(core);
             thread::sleep(Duration::from_millis(1));
@@ -247,6 +263,10 @@ impl Material for Sounds {
 
     fn is_here(&self, file: FileHash) -> bool {
         self.files.is_here(file)
+    }
+
+    fn place_of(&self, slot: SlotId) -> Option<usize> {
+        self.slots.place_of(slot)
     }
 }
 

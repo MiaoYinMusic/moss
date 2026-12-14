@@ -65,18 +65,20 @@ fn choice(info: &PluginInfo) -> PluginChoice {
         vendor: info.vendor.clone(),
         category: category.to_owned(),
         instrument: info.is_instrument(),
+        built_in: None,
     }
 }
 
 fn catalog_of(source: &PluginLibrary, system: &SystemPlugins) -> Rc<PluginCatalog> {
     let plugins = source.plugins();
     let progress = source.progress();
-    let catalog = PluginCatalog {
-        choices: plugins.iter().map(choice).collect(),
+    let mut catalog = PluginCatalog {
         recent: source.recent().iter().map(key).collect(),
         scanning: (!progress.paused && progress.done < progress.total)
             .then_some((progress.done, progress.total)),
+        ..PluginCatalog::default()
     };
+    catalog.choices.extend(plugins.iter().map(choice));
     system.add(plugins);
     Rc::new(catalog)
 }
@@ -112,6 +114,45 @@ pub(super) fn choose(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_fresh_catalogue_can_insert_and_replace_without_a_scanner(cx: &mut gpui::TestAppContext) {
+        use crate::bridge::{mixing::Mixing, support::Rig};
+        use crate::channel_strip::StripEvent;
+        use moss_model::TrackId;
+        use moss_session::Effect;
+
+        let mut rig = Rig::new("Sam");
+        cx.update(|cx| {
+            let library = Library::new(Rc::default(), cx);
+            let mut mixing = Mixing::new(&library, cx);
+            let catalog = library.catalog.read(cx).clone();
+            assert_eq!(catalog.choices.len(), Effect::ALL.len());
+            for (choice, &effect) in catalog.choices.iter().zip(Effect::ALL) {
+                assert_eq!(choice.built_in, Some(effect));
+                assert_eq!(choice.key, format!("moss:{}", effect.number()));
+                assert!(!choice.instrument);
+            }
+            let output = TrackId::OUTPUT;
+            let add = StripEvent::AddPlugin {
+                track: output.raw(),
+                choice: catalog.choices[0].clone(),
+                position: 0,
+            };
+            mixing.strip_event(&mut rig, &add, cx).unwrap();
+            let slot = rig.project().slots(output)[0].id;
+            assert_eq!(rig.effect(slot), Some(Effect::Gain));
+            let replace = StripEvent::ReplacePlugin {
+                slot: slot.raw(),
+                choice: catalog.choices[1].clone(),
+            };
+            mixing.strip_event(&mut rig, &replace, cx).unwrap();
+            let slots = rig.project().slots(output);
+            assert_eq!(slots.len(), 1);
+            assert_eq!(rig.effect(slots[0].id), Some(Effect::Eq));
+            assert!(catalog.recent.is_empty());
+        });
+    }
 
     #[test]
     fn class_ids_and_categories_distinguish_same_named_instruments_and_effects() {

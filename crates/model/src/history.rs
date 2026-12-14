@@ -6,8 +6,8 @@ use crate::editor::{EditError, Editor};
 use crate::table::{Entry, Record};
 use crate::value::Birth;
 use crate::{
-    Author, Change, ChangeId, ChangeKind, ClipId, CompId, Document, Field, ObjectId, PersonId,
-    SourceId, Take, TakeFolderId, TrackId, Value,
+    Author, Automated, Change, ChangeId, ChangeKind, ClipId, CompId, Document, Field, ObjectId,
+    PersonId, SendId, SlotId, SourceId, Take, TakeFolderId, TrackId, Value,
 };
 
 #[derive(Default)]
@@ -63,6 +63,11 @@ impl History {
 
     pub fn step(&self, id: ChangeId) -> Option<&Step> {
         self.places.get(&id).map(|place| &self.steps[*place])
+    }
+
+    pub fn arrived_since(&self, id: ChangeId, start: usize) -> Option<&Change> {
+        let place = *self.places.get(&id)?;
+        (place >= start).then(|| &self.steps[place].change)
     }
 
     pub fn set_number(&mut self, id: ChangeId, number: u64) {
@@ -299,7 +304,9 @@ impl Editor {
                         // If the value is older than this step, somebody has
                         // taken it back already.
                         let now = editor.document.entry(object, write.field)?;
-                        (!born.contains(&object) && now.origin >= *id)
+                        let restored_route = matches!(step.change.kind, ChangeKind::GoBack(_))
+                            && write.origin == Some(now.origin);
+                        (!born.contains(&object) && (now.origin >= *id || restored_route))
                             .then(|| Restored::new(object, write.field, before.as_ref()))
                     })
                     .collect();
@@ -461,7 +468,7 @@ impl Editor {
                 check(object, entry)?;
             }
         }
-        for object in born {
+        for object in born.iter().copied() {
             match self.birth(object) {
                 Some(Birth::Midi { .. }) => {
                     let notes = self.project.notes(SourceId(object));
@@ -500,10 +507,57 @@ impl Editor {
                     live.try_for_each(|part| check_all(*part))?;
                 }
                 Some(Birth::Track(_)) => {
-                    let slots = self.project.slots(TrackId(object));
+                    let track = TrackId(object);
+                    let slots = self.project.slots(track);
                     slots.iter().try_for_each(|slot| check_all(slot.id.0))?;
+                    let sends = self.project.sends(track);
+                    sends.iter().try_for_each(|send| check_all(send.id.0))?;
+                    for of in self.project.automated(track) {
+                        let points = self.project.points(of);
+                        points.iter().try_for_each(|point| check_all(point.id.0))?;
+                    }
+                    self.check_unused_bus(track, &born, &theirs)?;
+                }
+                Some(Birth::Send { .. }) => {
+                    let points = self.project.points(Automated::Level(SendId(object)));
+                    points.iter().try_for_each(|point| check_all(point.id.0))?;
+                }
+                Some(Birth::Slot(_)) => {
+                    for of in self.project.automated_knobs(SlotId(object)) {
+                        let points = self.project.points(of);
+                        points.iter().try_for_each(|point| check_all(point.id.0))?;
+                    }
                 }
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Fails if somebody else has sent something into a bus that is about to go.
+    fn check_unused_bus(
+        &self,
+        bus: TrackId,
+        born: &HashSet<ObjectId>,
+        theirs: &impl Fn(ChangeId) -> bool,
+    ) -> Result<(), EditError> {
+        let outputs = self.project.tracks.values().filter_map(|track| {
+            let (_, to) = track.wanted_output?;
+            let entry = self.document.entry(track.id.0, Field::OUTPUT)?;
+            Some((track.id, to, entry.origin))
+        });
+        let sends = self.project.sends.values().filter_map(|send| {
+            let chosen = self.document.entry(send.id.0, Field::SEND_TO);
+            let origin = match chosen {
+                Some(entry) if entry.value != Value::Unset => entry.origin,
+                _ => self.creator(send.id.0)?,
+            };
+            Some((send.track, send.to, origin))
+        });
+        for (track, to, origin) in outputs.chain(sends) {
+            if to == bus && !born.contains(&track.0) && theirs(origin) {
+                let what = format!("has sent {} into that bus", self.describe(track.0));
+                return Err(self.blocked(Some(origin), what));
             }
         }
         Ok(())
@@ -577,6 +631,9 @@ impl Editor {
         if object == ObjectId::PROJECT {
             return "the project".to_owned();
         }
+        if object == TrackId::OUTPUT.0 {
+            return "the main output".to_owned();
+        }
         if object.as_signature().is_some() {
             return "the time signature".to_owned();
         }
@@ -599,6 +656,11 @@ impl Editor {
                     _ => "the comp".to_owned(),
                 };
             }
+            Some(Birth::Send { to, .. }) => {
+                let bus = self.project.track(*to).map_or("a bus", |bus| &bus.name);
+                return format!("the send to “{bus}”");
+            }
+            Some(Birth::Point { .. }) => return "the automation".to_owned(),
             Some(Birth::Version(_)) => "the version",
             Some(Birth::Person) => "the name",
             None => "it",
@@ -682,8 +744,11 @@ impl Editor {
         }
         let mut values = Vec::new();
         for (object, record) in self.document.objects() {
-            // Only the project itself and time signatures are never created.
-            let is_fixed = object == ObjectId::PROJECT || object.as_signature().is_some();
+            // Only the project itself, the main output and time signatures are never
+            // created.
+            let is_fixed = object == ObjectId::PROJECT
+                || object == TrackId::OUTPUT.0
+                || object.as_signature().is_some();
             match record.birth() {
                 // Renders are never wrong, and people stay who they are.
                 Some(Birth::Version(_) | Birth::Person) => continue,
@@ -705,7 +770,19 @@ impl Editor {
         values.sort_by_key(|(object, field, _)| (*object, *field));
         self.edit(ChangeKind::GoBack(id), "Go Back", |editor| {
             for (object, field, value) in values {
-                editor.put(object, field, value);
+                // A restored connection must win exactly the same circles as before.
+                if matches!(field, Field::OUTPUT | Field::SEND_TO)
+                    && matches!(value, Value::Object(_))
+                    && let Some(entry) = past.entry(object, field)
+                    && editor
+                        .document
+                        .entry(object, field)
+                        .is_none_or(|now| now.origin != entry.origin || now.value != value)
+                {
+                    editor.put_from(object, field, value, Some(entry.origin));
+                } else {
+                    editor.put(object, field, value);
+                }
             }
             Ok(())
         })

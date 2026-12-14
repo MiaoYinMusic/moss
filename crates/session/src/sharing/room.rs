@@ -158,7 +158,7 @@ impl Room {
         }
         let is_told = self.tell(core, client, playing, tick);
         if is_told && !playing {
-            core.engine.seek(tick);
+            core.seek(tick);
         }
         is_told
     }
@@ -257,7 +257,7 @@ impl Room {
             if core.transport.playing {
                 core.stop_playing();
             }
-            core.engine.seek(ticks(command.beat));
+            core.seek(ticks(command.beat));
             return;
         }
         let plays = core.transport.playing && self.start.is_none();

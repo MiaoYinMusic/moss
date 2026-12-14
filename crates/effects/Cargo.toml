@@ -1,0 +1,9 @@
+[package]
+name = "moss-effects"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Moss's built-in stereo effects."
+
+[dependencies]
+moss-engine.workspace = true

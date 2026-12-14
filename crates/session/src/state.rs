@@ -1,15 +1,17 @@
 //! What the parts of a session share, and the small public types.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use moss_engine::{Engine, TrackKey};
 use moss_host::KeyPress;
 use moss_media::Store;
-use moss_model::{Dirty, Editor, FileHash, InputChannels, SlotId, Ticks, TrackId, TrackKind};
+use moss_model::{
+    Automated, Dirty, Editor, FileHash, InputChannels, Project, SlotId, Ticks, TrackId, TrackKind,
+};
 
-use crate::{Keyboards, PluginHost, Profile, SessionError, Transport};
+use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
 
 /// What a session needs that lives longer than one project.
 pub struct Setup {
@@ -82,6 +84,8 @@ pub struct Changed {
     pub files: BTreeSet<FileHash>,
     /// The status or the window of their plugins.
     pub slots: BTreeSet<SlotId>,
+    /// A parameter list, value, display string or gesture changed.
+    pub parameters: BTreeSet<SlotId>,
     /// What [`Session::jobs`](crate::Session::jobs) returns.
     pub jobs: bool,
     /// The connection, the people, or who leads when listening together.
@@ -109,7 +113,7 @@ pub struct TrackState {
     pub soloed: bool,
     /// Only audio tracks are armed. The selected instrument track always is.
     pub armed: bool,
-    /// Another track is soloed and this one is not.
+    /// Another track is soloed, and this one has nothing to do with it.
     pub silenced_by_solo: bool,
 }
 
@@ -147,8 +151,12 @@ pub(crate) struct Core {
     pub plugins: Rc<dyn PluginHost>,
     pub keyboards: Rc<Keyboards>,
     pub preferences: Preferences,
+    pub note_rides: Option<crate::sounds::RecordedRides>,
     pub transport: Transport,
     pub mix: Mix,
+    /// Goes up whenever the playhead starts, stops or goes somewhere else by a
+    /// command. At the end of the cycle it does not.
+    pub jumps: u64,
     /// Parts say here what is different; the next `tick` returns it.
     pub changed: Changed,
 }
@@ -158,6 +166,8 @@ pub(crate) struct Core {
 pub(crate) struct Mix {
     pub selected: Option<TrackId>,
     pub soloed: BTreeSet<TrackId>,
+    /// What follows from that, and from where the tracks go.
+    pub solo: Solo,
     /// No two of them record from the same input, as in Logic.
     pub armed: BTreeSet<TrackId>,
     /// The audio tracks that are being recorded. Their old regions are silent, as in
@@ -166,20 +176,80 @@ pub(crate) struct Mix {
     /// What the user has chosen. Ask [`Core::input_of`].
     pub inputs: BTreeMap<TrackId, InputChannels>,
     pub master_db: f64,
-    /// Faders that are being dragged.
-    pub dragged: HashMap<TrackId, Dragged>,
+    /// Faders and knobs that are in a hand, or that go on with their last value
+    /// while automation is written. Counts instead of their curve and of what is in
+    /// the project.
+    pub held: BTreeMap<Automated, f64>,
+    pub held_parameters: BTreeSet<(SlotId, u32)>,
+    /// Those that are not Read.
+    pub modes: BTreeMap<TrackId, AutomationMode>,
     /// The engine does not know the newest state yet.
     pub is_new: bool,
 }
 
-/// A fader under the mouse. Its value is heard, and not in the project yet.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Dragged {
-    pub volume_db: Option<f64>,
-    pub pan: Option<f64>,
-    /// Volume and pan in the project when this began. When they are others, the new
-    /// value has come, or somebody else has set one.
-    pub before: (f64, f64),
+/// Which ways are open while something is soloed.
+///
+/// Whoever solos a voice also wants to hear its reverb, and whoever solos the reverb
+/// wants to hear what goes into it, but nothing else. So the sound takes a way if it
+/// comes from a soloed strip or from one that lies behind it, or if it goes to a
+/// soloed strip or to one that lies before it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Solo {
+    is_on: bool,
+    behind: BTreeSet<TrackId>,
+    before: BTreeSet<TrackId>,
+}
+
+impl Solo {
+    fn new(project: &Project, soloed: &BTreeSet<TrackId>) -> Self {
+        if soloed.is_empty() {
+            return Self::default();
+        }
+        let strips = project.strips_in_order();
+        let ids = || strips.iter().map(|strip| strip.id);
+        let reaches = |from, to| project.reaches(from, to);
+        Self {
+            is_on: true,
+            behind: ids()
+                .filter(|to| soloed.iter().any(|from| reaches(*from, *to)))
+                .collect(),
+            before: ids()
+                .filter(|from| soloed.iter().any(|to| reaches(*from, *to)))
+                .collect(),
+        }
+    }
+
+    /// Whether the sound of one strip goes into another.
+    pub fn lets_through(&self, from: TrackId, to: TrackId) -> bool {
+        !self.is_on || self.behind.contains(&from) || self.before.contains(&to)
+    }
+
+    /// Whether nothing of it is heard.
+    pub fn silences(&self, track: TrackId) -> bool {
+        self.is_on && !self.behind.contains(&track) && !self.before.contains(&track)
+    }
+}
+
+impl Mix {
+    /// After a change of the solos or of the project.
+    pub fn update_solo(&mut self, project: &Project) {
+        let solo = Solo::new(project, &self.soloed);
+        self.is_new |= solo != self.solo;
+        self.solo = solo;
+    }
+
+    pub fn mode_of(&self, project: &Project, of: Automated) -> AutomationMode {
+        let track = project.track_of(of);
+        let mode = track.and_then(|track| self.modes.get(&track));
+        mode.copied().unwrap_or_default()
+    }
+
+    /// Whether moves of it go into its curve.
+    pub fn writes(&self, project: &Project, of: Automated) -> bool {
+        let track = project.track_of(of).and_then(|track| project.track(track));
+        let is_heard = track.is_some_and(|track| !track.ignores_automation);
+        is_heard && self.mode_of(project, of) != AutomationMode::Read
+    }
 }
 
 impl Core {

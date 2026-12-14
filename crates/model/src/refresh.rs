@@ -9,16 +9,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::flex::FlexMarker;
+use crate::mixing::{MainOutput, send};
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::table::Record;
 use crate::takes::folder_of;
 use crate::value::{Birth, VersionBirth};
 use crate::{
-    Bpm, Choice, Clip, ClipId, CompId, Control, ControlId, ControlKind, Device, Dirty, Document,
-    Field, FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note, NoteId, ObjectId, Person, PersonId,
-    Project, Recipe, Recording, SAMPLE_RATE, Slot, SlotId, Source, SourceId, SourceKind,
-    TICKS_PER_QUARTER, TakeFolderId, TakeId, Ticks, TimeSignature, Track, TrackId, TrackKind,
-    Value, Version, VersionId,
+    Automated, Bpm, Choice, Clip, ClipId, CompId, Control, ControlId, ControlKind, Device, Dirty,
+    Document, Field, FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note, NoteId, ObjectId, Person,
+    PersonId, PointId, Project, Recipe, Recording, SAMPLE_RATE, SendId, Slot, SlotId, Source,
+    SourceId, SourceKind, TICKS_PER_QUARTER, TakeFolderId, TakeId, Ticks, TimeSignature, Track,
+    TrackId, TrackKind, Value, Version, VersionId,
 };
 
 /// What a clip shows if two people have trimmed it to nothing.
@@ -41,12 +42,16 @@ impl Project {
     ) -> Dirty {
         let mut dirty = Dirty::default();
         let mut strips = BTreeSet::new();
+        let mut sounds = BTreeSet::new();
         let mut clips = BTreeSet::new();
         let mut sources = BTreeSet::new();
         let mut notes: BTreeMap<SourceId, Vec<NoteId>> = BTreeMap::new();
         let mut controls: BTreeMap<SourceId, Vec<ControlId>> = BTreeMap::new();
         let mut markers: BTreeMap<SourceId, Vec<FlexId>> = BTreeMap::new();
+        let mut points: BTreeMap<Automated, Vec<PointId>> = BTreeMap::new();
         let mut take_folders = BTreeSet::new();
+        // Something may go somewhere else now.
+        let mut rerouted = false;
         // A clip can arrive before the take or comp it refers to.
         let mut new_member = false;
         // Whether a clip that is hidden may have got what it was missing.
@@ -64,14 +69,29 @@ impl Project {
                 dirty.other = true;
                 continue;
             }
+            if id == TrackId::OUTPUT.0 {
+                self.main_output = MainOutput(main_output(Some(record)));
+                dirty.tracks.insert(TrackId::OUTPUT);
+                continue;
+            }
             if let Some(tick) = id.as_signature() {
                 self.refresh_signature(tick, record);
                 dirty.time = true;
                 continue;
             }
             match record.birth() {
+                // There is only one, and nobody creates it.
+                Some(Birth::Track(TrackKind::Output)) => {}
                 Some(Birth::Track(kind)) => {
                     let id = TrackId(id);
+                    rerouted = true;
+                    if *kind == TrackKind::Instrument
+                        && self.track(id).map(|t| t.ignores_automation)
+                            != (!record.is_deleted())
+                                .then(|| record.flag(Field::IGNORES_AUTOMATION))
+                    {
+                        sounds.insert(id);
+                    }
                     let was_there = if record.is_deleted() {
                         self.tracks.remove(&id).is_some()
                     } else {
@@ -107,6 +127,17 @@ impl Project {
                 }
                 Some(Birth::Control { source, .. }) => {
                     controls.entry(*source).or_default().push(ControlId(id));
+                }
+                Some(Birth::Send { track, to }) => {
+                    let id = SendId(id);
+                    match send(id, *track, *to, record) {
+                        Some(send) => drop(self.sends.insert(id, send)),
+                        None => drop(self.sends.remove(&id)),
+                    }
+                    rerouted = true;
+                }
+                Some(Birth::Point { of, .. }) => {
+                    points.entry(*of).or_default().push(PointId(id));
                 }
                 Some(Birth::FlexMarker { source, .. }) => {
                     markers.entry(*source).or_default().push(FlexId(id));
@@ -160,6 +191,17 @@ impl Project {
 
         for track in &strips {
             self.refresh_strip(*track);
+        }
+        if rerouted {
+            let changed = self.refresh_routes();
+            dirty.tracks.extend(changed);
+        }
+        for (of, ids) in points {
+            self.refresh_points(of, ids, document);
+            dirty.tracks.extend(self.track_of(of));
+            if matches!(of, Automated::Knob(..)) {
+                sounds.extend(self.track_of(of));
+            }
         }
         for (source, mut ids) in notes {
             ids.sort_unstable();
@@ -246,12 +288,25 @@ impl Project {
         }
         if !clips.is_empty() {
             self.refresh_clips(&clips, document, &mut dirty);
+            // Moving a region can change the values inherited by a clip
+            // that borrows the instrument on another track.
+            sounds.extend(&dirty.tracks);
         }
-        if !strips.is_empty() {
-            // Clips that borrow an instrument sound different, too.
-            let borrowers = (self.clips.values()).filter(|clip| strips.contains(&clip.sound_from));
+        // A built-in effect with automation can change where the rendered
+        // segment ends, also for clips that borrow this instrument.
+        dirty.tracks.extend(&strips);
+        sounds.extend(&strips);
+        if !sounds.is_empty() {
+            let borrowers = self
+                .clips
+                .values()
+                .filter(|clip| sounds.contains(&clip.sound_from));
             dirty.tracks.extend(borrowers.map(|clip| clip.track));
-            dirty.tracks.extend(strips);
+        }
+        if !clips.is_empty() || !strips.is_empty() {
+            for &track in &dirty.tracks {
+                self.refresh_region_points(track);
+            }
         }
         dirty
     }
@@ -364,7 +419,8 @@ impl Project {
         let Value::Placement(placement) = record.raw(Field::PLACEMENT) else {
             return None;
         };
-        self.track(placement.track)?;
+        self.track(placement.track)
+            .filter(|track| track.kind.has_clips())?;
         let take = record.object(Field::TAKE);
         let takes = take.and_then(|take| self.chosen(take, document));
         let source = match takes {
@@ -402,7 +458,7 @@ impl Project {
         // Notes may be followed by silence, a recording ends where it ends.
         let (first, last) = match kind {
             TrackKind::Instrument => (-MAX_TIME, MAX_TIME),
-            TrackKind::Audio => (whole_start, whole_end),
+            _ => (whole_start, whole_end),
         };
         let left = record.integer(Field::LEFT).unwrap_or(whole_start);
         let right = record.integer(Field::RIGHT);
@@ -513,8 +569,13 @@ fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
     let volume = record.number(Field::VOLUME).unwrap_or(0.0);
     let flex = match kind {
         TrackKind::Audio => record.integer(Field::FLEX).unwrap_or(0),
-        TrackKind::Instrument => 0,
+        _ => 0,
     };
+    let output = record.entry(Field::OUTPUT);
+    let wanted_output = output.and_then(|entry| match entry.value {
+        Value::Object(to) => Some((entry.origin, TrackId(to))),
+        _ => None,
+    });
     Track {
         id,
         name: record.text(Field::NAME).to_owned(),
@@ -526,6 +587,28 @@ fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
         muted: record.flag(Field::MUTED),
         flex: FlexMode::from_number(flex),
         flex_before: FlexMode::from_number(flex.saturating_neg()),
+        // The routes are worked out when all tracks are there.
+        output: None,
+        is_shown: kind.has_clips() || record.flag(Field::SHOWN),
+        ignores_automation: record.flag(Field::IGNORES_AUTOMATION),
+        wanted_output,
+    }
+}
+
+/// The main output with what people have set. It is the last strip, and below all
+/// tracks if it is shown there.
+pub(crate) fn main_output(record: Option<&Record>) -> Track {
+    let empty = Record::default();
+    let record = record.unwrap_or(&empty);
+    let name = match record.text(Field::NAME) {
+        "" => "Stereo Out",
+        name => name,
+    };
+    Track {
+        name: name.to_owned(),
+        order: record.integer(Field::ORDER).unwrap_or(i64::MAX),
+        wanted_output: None,
+        ..track(TrackId::OUTPUT, TrackKind::Output, record)
     }
 }
 
@@ -539,7 +622,14 @@ fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
         device: device.clone(),
         bypassed: record.flag(Field::BYPASSED),
         state: record.file(Field::STATE),
-        owner: record.object(Field::OWNER).map(PersonId),
+        owner: match device {
+            Device::Vst3(_) => record.object(Field::OWNER).map(PersonId),
+            Device::BuiltIn(_) => None,
+        },
+        knobs: match device {
+            Device::Vst3(_) => BTreeMap::new(),
+            Device::BuiltIn(_) => record.knobs(),
+        },
         position: *position,
         created: record.created(),
     })
@@ -573,7 +663,7 @@ fn note(id: NoteId, document: &Document) -> Option<Note> {
     })
 }
 
-fn control(id: ControlId, document: &Document) -> Option<Control> {
+pub(crate) fn control(id: ControlId, document: &Document) -> Option<Control> {
     let record = document.record(id.0)?;
     let Some(Birth::Control {
         tick, kind, amount, ..

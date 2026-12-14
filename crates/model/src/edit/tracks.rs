@@ -1,8 +1,8 @@
 use super::{finite, keys_between, title};
 use crate::value::Birth;
 use crate::{
-    ChangeKind, Device, EditError, Editor, Field, MAX_VOLUME_DB, MIN_VOLUME_DB, SlotId, TrackId,
-    TrackKind, Value,
+    Automated, ChangeKind, Device, EditError, Editor, Field, MAX_VOLUME_DB, MIN_VOLUME_DB, SlotId,
+    TrackId, TrackKind, Value,
 };
 
 impl Editor {
@@ -17,6 +17,10 @@ impl Editor {
         let label = match kind {
             TrackKind::Audio => "New Audio Track",
             TrackKind::Instrument => "New Software Instrument Track",
+            TrackKind::Bus => "New Bus",
+            TrackKind::Output => {
+                return Err(EditError::Impossible("a project has one main output"));
+            }
         };
         self.edit(ChangeKind::Edit, label, |editor| {
             let name = match name.trim() {
@@ -39,8 +43,9 @@ impl Editor {
         let word = match kind {
             TrackKind::Audio => "Audio",
             TrackKind::Instrument => "Inst",
+            TrackKind::Bus | TrackKind::Output => "Bus",
         };
-        let tracks = self.project.tracks_in_order();
+        let tracks = self.project.strips_in_order();
         let mut names = (1..).map(|number| format!("{word} {number}"));
         names
             .find(|name| tracks.iter().all(|track| track.name != *name))
@@ -120,12 +125,15 @@ impl Editor {
         })
     }
 
-    /// Its clips are hidden with it, and come back with it.
+    /// Its clips are hidden with it, and come back with it. What went into a bus
+    /// goes to the main output then.
     pub fn delete_tracks(&mut self, tracks: &[TrackId]) -> Result<(), EditError> {
         let label = title("Delete", tracks.len(), "Track");
         self.edit(ChangeKind::Edit, &label, |editor| {
             for track in tracks {
-                editor.find_track(*track)?;
+                if editor.find_track(*track)?.kind == TrackKind::Output {
+                    return Err(EditError::Impossible("the main output cannot be deleted"));
+                }
                 editor.put(*track, Field::DELETED, true);
             }
             Ok(())
@@ -142,6 +150,9 @@ impl Editor {
     ) -> Result<TrackId, EditError> {
         self.edit(ChangeKind::Edit, "Duplicate Track", |editor| {
             let old = editor.find_track(track)?.clone();
+            if old.kind == TrackKind::Output {
+                return Err(EditError::Impossible("a project has one main output"));
+            }
             let new = TrackId(editor.new_id());
             editor.put(new, Field::BIRTH, Birth::Track(old.kind));
             editor.copy_values(track.0, new.0, &[Field::BIRTH, Field::ORDER]);
@@ -158,6 +169,11 @@ impl Editor {
                 if slot.owner.is_some() {
                     editor.put(copy, Field::OWNER, Value::Object(editor.me.0));
                 }
+                editor.copy_slot_curves(slot.id, copy, old.kind)?;
+            }
+            editor.copy_sends(track, new)?;
+            for of in [Automated::Volume, Automated::Pan, Automated::Mute] {
+                editor.copy_points(of(track), of(new))?;
             }
             Ok(new)
         })

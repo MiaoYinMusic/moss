@@ -5,8 +5,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::{
-    Clip, ClipId, ControlKind, FileHash, FlexMap, FlexMode, Project, SAMPLE_RATE, Section,
-    SourceId, TakeId, Ticks, TrackId, TrackKind,
+    Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Motion, Project, SAMPLE_RATE,
+    Section, SourceId, TakeId, Ticks, TrackId, TrackKind,
 };
 
 /// A note in time of the project.
@@ -34,6 +34,8 @@ pub struct Performance {
     /// Sorted by time. They include what a region needs when it starts in the
     /// middle of its source, and pedals going up at the end of a region.
     pub controls: Vec<PlayControl>,
+    /// VST3 parameters in project time. Only Parameter keys occur here.
+    pub parameters: BTreeMap<ControlKind, Curve>,
 }
 
 /// A stretch of a file on an audio track. Those of one track never overlap.
@@ -122,6 +124,67 @@ impl Project {
 
     /// What an instrument plays for these regions together.
     pub fn performance_of<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Performance {
+        let windows = Self::windows(clips);
+        let mut performance = Performance {
+            parameters: self.play_parameters(&windows),
+            ..Performance::default()
+        };
+        let mut releases = Vec::new();
+        for window in windows {
+            self.play_notes(window, &mut performance.notes);
+            self.play_controls(window, &mut performance.controls, &mut releases);
+        }
+        performance.notes = one_per_key(performance.notes);
+        // The pedal of one region goes up before that of the next goes down.
+        releases.append(&mut performance.controls);
+        releases.sort_by_key(|control| control.tick);
+        performance.controls = releases;
+        performance
+    }
+
+    pub(crate) fn persistent_controllers<'a>(
+        &self,
+        clips: impl Iterator<Item = &'a Clip>,
+    ) -> BTreeMap<ControlKind, Curve> {
+        let persists = |kind: ControlKind| kind.motion() == Motion::Step && !kind.is_held();
+        let clips = clips.filter(|c| self.controls(c.source).iter().any(|c| persists(c.kind)));
+        let mut played = Vec::new();
+        let mut releases = Vec::new();
+        for window in Self::windows(clips) {
+            self.play_controls(window, &mut played, &mut releases);
+        }
+        let mut lanes = BTreeMap::<_, Vec<_>>::new();
+        for event in played.into_iter().filter(|c| persists(c.kind)) {
+            lanes
+                .entry(event.kind)
+                .or_default()
+                .push((event.tick, f64::from(event.amount)));
+        }
+        lanes
+            .into_iter()
+            .filter_map(|(kind, points)| {
+                Curve::new(Motion::Step, points).map(|curve| (kind, curve))
+            })
+            .collect()
+    }
+
+    pub(crate) fn parameters_of<'a>(
+        &self,
+        clips: impl Iterator<Item = &'a Clip>,
+    ) -> BTreeMap<ControlKind, Curve> {
+        // A track without parameter events need not expand its loops.
+        let clips = clips.filter(|c| {
+            self.events.get(&c.source).is_some_and(|events| {
+                events
+                    .controls
+                    .iter()
+                    .any(|c| matches!(c.kind, ControlKind::Parameter { .. }))
+            })
+        });
+        self.play_parameters(&Self::windows(clips))
+    }
+
+    fn windows<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Window> {
         let mut windows: Vec<_> = (clips.into_iter())
             .flat_map(|clip| {
                 let (source, start) = (clip.source, clip.source_start);
@@ -146,18 +209,41 @@ impl Project {
             continues
         });
 
-        let mut performance = Performance::default();
-        let mut releases = Vec::new();
-        for window in windows {
-            self.play_notes(window, &mut performance.notes);
-            self.play_controls(window, &mut performance.controls, &mut releases);
+        windows
+    }
+
+    /// A lane in source time, including the parts outside the visible region.
+    pub fn parameter_curve(&self, source: SourceId, kind: ControlKind) -> Option<Curve> {
+        let controls = self.controls(source);
+        let lane = controls.iter().filter(|c| c.kind == kind);
+        Curve::new(kind.motion(), lane.map(|c| (c.tick, f64::from(c.amount))))
+    }
+
+    fn play_parameters(&self, windows: &[Window]) -> BTreeMap<ControlKind, Curve> {
+        // Windows are grouped by source. Build its curves just once even if a
+        // short region repeats thousands of times.
+        let mut lanes = BTreeMap::<_, Vec<_>>::new();
+        for group in windows.chunk_by(|a, b| a.source == b.source) {
+            let mut source = BTreeMap::<_, Vec<_>>::new();
+            for c in self.controls(group[0].source).iter() {
+                if matches!(c.kind, ControlKind::Parameter { .. }) {
+                    source
+                        .entry(c.kind)
+                        .or_default()
+                        .push((c.tick, f64::from(c.amount)));
+                }
+            }
+            for (kind, points) in source {
+                if let Some(curve) = Curve::new(Motion::Straight, points) {
+                    let lane = lanes.entry(kind).or_default();
+                    lane.extend(group.iter().map(|w| (*w, curve.clone())));
+                }
+            }
         }
-        performance.notes = one_per_key(performance.notes);
-        // The pedal of one region goes up before that of the next goes down.
-        releases.append(&mut performance.controls);
-        releases.sort_by_key(|control| control.tick);
-        performance.controls = releases;
-        performance
+        lanes
+            .into_iter()
+            .filter_map(|(kind, mut lane)| parameter_lane(&mut lane).map(|curve| (kind, curve)))
+            .collect()
     }
 
     fn play_notes(&self, window: Window, played: &mut Vec<PlayNote>) {
@@ -195,11 +281,17 @@ impl Project {
         let first = controls.partition_point(|c| window.zero + c.tick < window.from);
         let end = controls.partition_point(|c| window.zero + c.tick < window.to);
         let mut last = BTreeMap::new();
-        for control in &controls[..first] {
+        for control in controls[..first]
+            .iter()
+            .filter(|c| c.kind.motion() == Motion::Step)
+        {
             last.insert(control.kind, control.amount);
         }
         played.extend((last.iter()).map(|(kind, amount)| play(window.from, *kind, *amount)));
-        for control in &controls[first..end] {
+        for control in controls[first..end]
+            .iter()
+            .filter(|c| c.kind.motion() == Motion::Step)
+        {
             last.insert(control.kind, control.amount);
             played.push(play(
                 window.zero + control.tick,
@@ -364,11 +456,42 @@ impl ControlKind {
     /// Whether it would go on sounding after its region if nobody let go.
     fn is_held(self) -> bool {
         match self {
+            Self::Parameter { .. } => false,
             Self::PitchBend | Self::Pressure => true,
             // Modulation wheel and pedals.
             Self::Controller(number) => number == 1 || (64..=69).contains(&number),
         }
     }
+}
+
+/// Like another stroke of the same key, the next region with this parameter
+/// takes over. Equal starts follow the same stable window order as controllers.
+fn parameter_lane(lane: &mut [(Window, Curve)]) -> Option<Curve> {
+    lane.sort_by_key(|(w, _)| w.from);
+    let mut points = Vec::new();
+    for (i, (window, curve)) in lane.iter().enumerate() {
+        let Window { zero, from, to, .. } = *window;
+        let next = lane.get(i + 1).map(|(w, _)| w.from);
+        let end = next.map_or(to, |at| to.min(at - 1));
+        if end < from {
+            continue;
+        }
+        let at = |tick: Ticks| curve.at((tick - zero) as f64);
+        points.push((from, at(from)));
+        if end > from {
+            let all = curve.points();
+            let first = all.partition_point(|p| p.0 + zero <= from);
+            let last = all.partition_point(|p| p.0 + zero < end);
+            points.extend(all[first..last].iter().map(|(t, v)| (t + zero, *v)));
+            points.push((end, at(end)));
+        }
+        if let Some(start) = next
+            && start - 1 > end
+        {
+            points.push((start - 1, at(end)));
+        }
+    }
+    Curve::new(Motion::Straight, points)
 }
 
 /// An instrument has one of each key. If regions on top of each other ask for

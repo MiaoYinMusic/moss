@@ -1,8 +1,8 @@
 use super::keys_between;
 use crate::value::Birth;
 use crate::{
-    ChangeKind, Device, EditError, Editor, Field, FileHash, PersonId, Slot, SlotId, TrackId,
-    TrackKind, Value,
+    Automated, ChangeKind, Device, EditError, Editor, Field, FileHash, PersonId, Slot, SlotId,
+    TrackId, TrackKind, Value,
 };
 
 impl Editor {
@@ -20,9 +20,9 @@ impl Editor {
         self.edit(ChangeKind::Plugin, &label, |editor| {
             let kind = editor.find_track(track)?.kind;
             if device.is_instrument() {
-                if kind == TrackKind::Audio {
+                if kind != TrackKind::Instrument {
                     return Err(EditError::WrongKind(
-                        "instruments need a software instrument track; this is an audio track",
+                        "instruments need a software instrument track; this is another kind of track",
                     ));
                 }
                 if let Some(old) = editor.project.instrument(track).cloned() {
@@ -32,7 +32,9 @@ impl Editor {
             }
             let slot = SlotId(editor.new_id());
             editor.put(slot, Field::BIRTH, Birth::Slot(Box::new(device.clone())));
-            editor.put(slot, Field::OWNER, Value::Object(editor.me.0));
+            if let Device::Vst3(_) = device {
+                editor.put(slot, Field::OWNER, Value::Object(editor.me.0));
+            }
             editor.put(slot, Field::STATE, state);
             match device.is_instrument() {
                 true => editor.put(slot, Field::STRIP, Value::Strip(track, 0)),
@@ -82,12 +84,61 @@ impl Editor {
             }
             editor.put(slot, Field::DELETED, true);
             let new = SlotId(editor.new_id());
+            if let Device::Vst3(_) = device {
+                editor.put(new, Field::OWNER, Value::Object(editor.me.0));
+            }
             editor.put(new, Field::BIRTH, Birth::Slot(Box::new(device)));
-            editor.put(new, Field::OWNER, Value::Object(editor.me.0));
             editor.put(new, Field::STATE, state);
             editor.put(new, Field::STRIP, Value::Strip(old.track, old.position));
             Ok(new)
         })
+    }
+
+    /// Copies an effect and its track automation. Instrument parameters stay
+    /// with their regions, even when copied to another instrument track.
+    pub fn duplicate_slot(
+        &mut self,
+        slot: SlotId,
+        track: TrackId,
+        index: usize,
+    ) -> Result<SlotId, EditError> {
+        self.edit(ChangeKind::Plugin, "Duplicate Plug-in", |editor| {
+            let old = editor.find_slot(slot)?;
+            editor.check_slot(&old)?;
+            let kind = editor.find_track(track)?.kind;
+            if old.device.is_instrument() {
+                return Err(EditError::Impossible(
+                    "duplicate the track to copy its instrument",
+                ));
+            }
+            let copy = editor.add_slot(track, old.device, Some(index), old.state)?;
+            editor.copy_values(slot.0, copy.0, &[Field::BIRTH, Field::STRIP, Field::OWNER]);
+            editor.copy_slot_curves(slot, copy, kind)?;
+            Ok(copy)
+        })
+    }
+
+    pub(super) fn copy_slot_curves(
+        &mut self,
+        from: SlotId,
+        to: SlotId,
+        target: TrackKind,
+    ) -> Result<(), EditError> {
+        let source = self.find_track(self.find_slot(from)?.track)?.kind;
+        let lanes: Vec<_> = self.project.automated_knobs(from).collect();
+        for lane in lanes {
+            let copy = match lane {
+                Automated::Knob(_, id) => Automated::Knob(to, id),
+                Automated::Parameter(_, id)
+                    if source != TrackKind::Instrument && target != TrackKind::Instrument =>
+                {
+                    Automated::Parameter(to, id)
+                }
+                _ => continue,
+            };
+            self.copy_points(lane, copy)?;
+        }
+        Ok(())
     }
 
     /// Moves an effect that is mine to `index` among the effects of a track.
@@ -143,6 +194,33 @@ impl Editor {
         self.edit(ChangeKind::Plugin, &label, |editor| {
             editor.check_slot(&old)?;
             editor.put(slot, Field::STATE, state);
+            Ok(())
+        })
+    }
+
+    /// Turns knobs of a built-in effect. What they mean, and in which range they
+    /// are, is in `moss-effects`. `None` puts a knob back where it was at first.
+    pub fn turn_knobs(
+        &mut self,
+        slot: SlotId,
+        knobs: &[(u16, Option<f64>)],
+    ) -> Result<(), EditError> {
+        let old = self.find_slot(slot)?;
+        if old.device.built_in().is_none() {
+            return Err(EditError::WrongKind(
+                "this plug-in keeps its settings itself; change them in its window",
+            ));
+        }
+        let label = format!("Change {}", old.device.name());
+        self.edit(ChangeKind::Plugin, &label, |editor| {
+            for (knob, value) in knobs {
+                let field = Field::parameter(*knob);
+                let field = field.ok_or(EditError::OutOfRange("there is no such knob"))?;
+                let value = value.map(super::finite).transpose()?;
+                if value != old.knobs.get(knob).copied() {
+                    editor.put(slot, field, value);
+                }
+            }
             Ok(())
         })
     }

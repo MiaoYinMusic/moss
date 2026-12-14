@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
-use moss_model::{Bars, Bpm, Ticks};
+use moss_model::{Bars, Bpm, Curve, Ticks};
 
+use crate::automation::{Timeline, TrackState};
+use crate::graph::Graph;
 use crate::processor::NoteKind;
 
 /// Names a track for as long as the app runs, and longer: the engine keeps the
@@ -19,9 +21,11 @@ pub type TrackKey = u128;
 pub struct Plan {
     pub bpm: Bpm,
     pub bars: Bars,
-    /// Of the whole mix, as a factor.
+    /// How loud the mix is played here, as a factor. It comes after everything
+    /// else, and the metronome is not affected.
     pub master_gain: f32,
-    /// At most [`MAX_TRACKS`], each with a key of its own.
+    /// Also buses and the main output. At most [`MAX_TRACKS`], each with a key of
+    /// its own. The order does not matter.
     pub tracks: Vec<PlanTrack>,
 }
 
@@ -58,6 +62,68 @@ pub struct PlanTrack {
     /// Sorted by start. Clips that overlap sound together. On an instrument
     /// track, they go into the effects along with the instrument.
     pub clips: Arc<[PlanClip]>,
+    /// The track that its signal goes into, before the effects there. `None`: it
+    /// is heard.
+    ///
+    /// No way along outputs and sends leads back to where it began. If one does,
+    /// the engine leaves out the part of it that goes to a track further up.
+    pub output: Option<TrackKey>,
+    /// Nothing goes to `output`, because something else is soloed. Sends go on.
+    pub output_is_off: bool,
+    /// At most [`MAX_SENDS`].
+    pub sends: Arc<[PlanSend]>,
+    pub automation: PlanAutomation,
+}
+
+/// More sends than this of one track are not played.
+pub const MAX_SENDS: usize = 8;
+
+/// A copy of a track's signal that goes into another track.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanSend {
+    pub to: TrackKey,
+    /// As a factor.
+    pub gain: f32,
+    /// In decibels. Counts instead of `gain` where there is one.
+    pub curve: Option<Curve>,
+    pub tap: Tap,
+    /// It is bypassed, or something else is soloed.
+    pub is_off: bool,
+}
+
+/// Where a send takes the signal from. It is silent in all three if the track is
+/// muted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tap {
+    #[default]
+    PostPan,
+    PostFader,
+    /// After the effects.
+    PreFader,
+}
+
+/// What changes by itself while the track plays. Each curve counts instead of the
+/// fixed value in [`PlanTrack`], also while nothing plays.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlanAutomation {
+    /// In decibels.
+    pub volume: Option<Curve>,
+    /// From -1 to 1.
+    pub pan: Option<Curve>,
+    /// Muted at 0.5 and above. `PlanTrack::muted` mutes all the same.
+    pub mute: Option<Curve>,
+    /// Sorted by slot and parameter, without duplicates.
+    pub parameters: Arc<[PlanParameter]>,
+}
+
+/// A knob of a plug-in that turns by itself. The plug-in is told by
+/// [`NoteKind::Parameter`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanParameter {
+    pub slot: usize,
+    pub parameter: u32,
+    /// From 0 to 1.
+    pub curve: Curve,
 }
 
 impl Default for PlanTrack {
@@ -71,6 +137,10 @@ impl Default for PlanTrack {
             notes: [].into(),
             controls: [].into(),
             clips: [].into(),
+            output: None,
+            output_is_off: false,
+            sends: [].into(),
+            automation: PlanAutomation::default(),
         }
     }
 }
@@ -113,7 +183,7 @@ impl PlanNote {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlanControl {
     pub tick: Ticks,
-    /// `On` and `Off` are ignored here.
+    /// `On`, `Off` and `Parameter` are ignored here.
     pub kind: NoteKind,
 }
 
@@ -176,6 +246,16 @@ impl PlanClip {
     }
 }
 
+/// The main thread shares equal curves so the callback need only compare
+/// the storage, even on a send with a whole song's worth of points.
+pub(crate) fn same_curve(a: Option<&Curve>, b: Option<&Curve>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::ptr::eq(a.points(), b.points()),
+        _ => false,
+    }
+}
+
 /// Whether two lists of clips sound the same.
 pub(crate) fn same_clips(a: &Arc<[PlanClip]>, b: &Arc<[PlanClip]>) -> bool {
     Arc::ptr_eq(a, b) || (a.len() == b.len() && a.iter().zip(&**b).all(|(a, b)| a.is_same(b)))
@@ -189,7 +269,7 @@ pub(crate) const PITCH_BEND: usize = 129;
 /// Where to remember the value of a controller. `None` for notes.
 pub(crate) fn control_of(kind: NoteKind) -> Option<(usize, f32)> {
     match kind {
-        NoteKind::On { .. } | NoteKind::Off => None,
+        NoteKind::On { .. } | NoteKind::Off | NoteKind::Parameter { .. } => None,
         NoteKind::Control { controller, value } => Some((usize::from(controller & 127), value)),
         NoteKind::Pressure(value) => Some((PRESSURE, value)),
         NoteKind::PitchBend(value) => Some((PITCH_BEND, value)),
@@ -209,13 +289,16 @@ pub(crate) fn event_of(control: usize, value: f32) -> NoteKind {
 }
 
 /// A plan with what the audio thread should not have to work out.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Compiled {
     pub plan: Plan,
     /// The keys of the tracks with their places in the plan, sorted.
     places: Vec<(TrackKey, usize)>,
     /// For each track.
     pub facts: Vec<Facts>,
+    pub graph: Graph,
+    pub timeline: Timeline,
+    pub states: Vec<TrackState>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -249,7 +332,18 @@ impl Compiled {
         places.sort_unstable();
         places.dedup_by_key(|(key, _)| *key);
         let facts = plan.tracks.iter().map(Facts::of).collect();
+        let graph = Graph::new(&plan.tracks, &places);
+        let timeline = Timeline::new(&plan.tracks);
+        let states = plan
+            .tracks
+            .iter()
+            .zip(&graph.nodes)
+            .map(|(track, node)| TrackState::new(track, node.has_input))
+            .collect();
         Box::new(Self {
+            graph,
+            timeline,
+            states,
             plan,
             places,
             facts,

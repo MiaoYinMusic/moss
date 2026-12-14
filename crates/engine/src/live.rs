@@ -83,6 +83,9 @@ impl Default for LiveQueue {
 
 impl LiveQueue {
     pub fn push(&self, nanos: u64, kind: NoteKind, key: u8) -> bool {
+        if let NoteKind::Parameter { .. } = kind {
+            return false;
+        }
         let mut n = self.tail.load(Relaxed);
         let slot = loop {
             let slot = &self.slots[n as usize % CAPACITY];
@@ -124,7 +127,8 @@ impl LiveQueue {
 /// Puts an event into one word: the value, a tag, the controller and the key.
 fn pack(kind: NoteKind, key: u8) -> u64 {
     let (tag, controller, value) = match kind {
-        NoteKind::Off => (0, 0, 0.0),
+        // Nobody plays a parameter: `push` has kept it out.
+        NoteKind::Off | NoteKind::Parameter { .. } => (0, 0, 0.0),
         NoteKind::On { velocity } => (1, 0, velocity),
         NoteKind::Control { controller, value } => (2, controller, value),
         NoteKind::PitchBend(value) => (3, 0, value),

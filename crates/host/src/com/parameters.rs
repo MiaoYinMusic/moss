@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::ptr;
+use std::rc::Rc;
 
 use vst3::Steinberg::Vst::{
     IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, ParamID,
@@ -14,47 +15,110 @@ use super::interface;
 /// one is used, so running out merely makes a displayed value a little older.
 const MAX_POINTS: usize = 16;
 
+#[derive(Clone, Copy)]
+struct Point {
+    id: ParamID,
+    offset: int32,
+    value: ParamValue,
+    order: usize,
+    played: bool,
+}
+
+type Points = Rc<RefCell<Vec<Point>>>;
+
 /// The parameter changes of one block. Used by one thread at a time; allocates
 /// only in [`new`](Self::new).
 pub struct ParameterChanges {
     queues: Box<[ComWrapper<ParameterQueue>]>,
     used: Cell<usize>,
+    input: Option<Points>,
 }
 
 impl ParameterChanges {
     /// A list with room for `capacity` different parameters.
     pub fn new(capacity: usize) -> ComWrapper<Self> {
-        Self::with_points(capacity, MAX_POINTS)
+        ComWrapper::new(Self {
+            queues: (0..capacity)
+                .map(|_| ParameterQueue::new(MAX_POINTS))
+                .collect(),
+            used: Cell::new(0),
+            input: None,
+        })
     }
 
-    pub fn with_points(capacity: usize, points: usize) -> ComWrapper<Self> {
+    /// All input queues borrow ranges of one array. A block can use all the
+    /// space for one parameter, or have as many parameters as points.
+    pub fn input(capacity: usize) -> ComWrapper<Self> {
+        let points = Rc::new(RefCell::new(Vec::with_capacity(capacity)));
         ComWrapper::new(Self {
-            queues: (0..capacity).map(|_| ParameterQueue::new(points)).collect(),
+            queues: (0..capacity)
+                .map(|_| ParameterQueue::input(points.clone()))
+                .collect(),
             used: Cell::new(0),
+            input: Some(points),
         })
     }
 
     pub fn clear(&self) {
         self.used.set(0);
+        if let Some(input) = &self.input {
+            input.borrow_mut().clear();
+        }
     }
 
-    /// Sets a parameter for the whole block. An earlier value in the same block
-    /// is replaced. Returns `false` if the list is full.
-    pub fn set(&self, id: ParamID, value: ParamValue) -> bool {
-        self.set_at(id, 0, value)
+    pub fn push(&self, id: ParamID, offset: int32, value: ParamValue, played: bool) {
+        let Some(input) = &self.input else { return };
+        let mut points = input.borrow_mut();
+        let order = points.len();
+        if order < points.capacity() && value.is_finite() {
+            points.push(Point {
+                id,
+                offset,
+                value: value.clamp(0.0, 1.0),
+                order,
+                played,
+            });
+        }
     }
 
-    pub fn set_at(&self, id: ParamID, offset: int32, value: ParamValue) -> bool {
-        self.queue_for(id)
-            .is_some_and(|index| self.queues[index].add(offset, value).is_some())
+    /// The order breaks ties without the allocation of a stable sort.
+    pub fn prepare(&self) {
+        let Some(input) = &self.input else { return };
+        let mut points = input.borrow_mut();
+        points.sort_unstable_by_key(|p| (p.id, p.offset, p.order));
+        // Vec::dedup_by keeps the first. At the same sample the last wins.
+        points.dedup_by(|next, first| {
+            if (next.id, next.offset) != (first.id, first.offset) {
+                return false;
+            }
+            *first = *next;
+            true
+        });
+        let mut start = 0;
+        for group in points.chunk_by(|a, b| a.id == b.id) {
+            let queue = &self.queues[self.used.get()];
+            queue.id.set(group[0].id);
+            queue.start.set(start);
+            queue.len.set(group.len());
+            start += group.len();
+            self.used.set(self.used.get() + 1);
+        }
     }
 
-    /// The last value of every parameter in the list.
+    fn last_points(&self) -> impl Iterator<Item = Point> {
+        self.queues[..self.used.get()]
+            .iter()
+            .filter_map(|queue| queue.point(queue.len.get().checked_sub(1)?))
+    }
+
+    pub fn played_values(&self) -> impl Iterator<Item = (ParamID, ParamValue)> {
+        self.last_points()
+            .filter(|p| p.played)
+            .map(|p| (p.id, p.value))
+    }
+
     pub fn newest_values(&self) -> impl Iterator<Item = (ParamID, ParamValue)> {
-        self.queues[..self.used.get()].iter().filter_map(|queue| {
-            let (_, value) = *queue.points.borrow().last()?;
-            Some((queue.id.get(), value))
-        })
+        self.last_points().map(|p| (p.id, p.value))
     }
 
     /// The index of the queue for `id`, which is appended if necessary.
@@ -67,6 +131,7 @@ impl ParameterChanges {
         let queue = self.queues.get(used)?;
         queue.id.set(id);
         queue.points.borrow_mut().clear();
+        queue.len.set(0);
         self.used.set(used + 1);
         Some(used)
     }
@@ -95,7 +160,7 @@ impl IParameterChangesTrait for ParameterChanges {
         id: *const ParamID,
         index: *mut int32,
     ) -> *mut IParamValueQueue {
-        if id.is_null() {
+        if self.input.is_some() || id.is_null() {
             return ptr::null_mut();
         }
         // SAFETY: the caller provides a valid pointer.
@@ -113,26 +178,55 @@ impl IParameterChangesTrait for ParameterChanges {
 /// The values of one parameter within a block.
 struct ParameterQueue {
     id: Cell<ParamID>,
-    /// Sorted by sample offset. Never grows beyond its initial capacity.
-    points: RefCell<Vec<(int32, ParamValue)>>,
+    points: Points,
+    start: Cell<usize>,
+    len: Cell<usize>,
+    writable: bool,
 }
 
 impl ParameterQueue {
     fn new(capacity: usize) -> ComWrapper<Self> {
         ComWrapper::new(Self {
-            id: Cell::new(0),
-            points: RefCell::new(Vec::with_capacity(capacity)),
+            id: Cell::default(),
+            points: Rc::new(RefCell::new(Vec::with_capacity(capacity))),
+            start: Cell::default(),
+            len: Cell::default(),
+            writable: true,
         })
     }
 
-    /// Returns the index of the new point, or `None` if the queue is full.
+    fn input(points: Points) -> ComWrapper<Self> {
+        ComWrapper::new(Self {
+            id: Cell::default(),
+            points,
+            start: Cell::default(),
+            len: Cell::default(),
+            writable: false,
+        })
+    }
+
+    fn point(&self, index: usize) -> Option<Point> {
+        (index < self.len.get()).then(|| self.points.borrow()[self.start.get() + index])
+    }
+
     fn add(&self, offset: int32, value: ParamValue) -> Option<usize> {
+        if !self.writable || !value.is_finite() {
+            return None;
+        }
         let mut points = self.points.borrow_mut();
-        let index = points.partition_point(|(o, _)| *o < offset);
-        if points.get(index).is_some_and(|(o, _)| *o == offset) {
-            points[index].1 = value;
+        let index = points.partition_point(|p| p.offset < offset);
+        let point = Point {
+            id: self.id.get(),
+            offset,
+            value: value.clamp(0.0, 1.0),
+            order: 0,
+            played: false,
+        };
+        if points.get(index).is_some_and(|p| p.offset == offset) {
+            points[index] = point;
         } else if points.len() < points.capacity() {
-            points.insert(index, (offset, value));
+            points.insert(index, point);
+            self.len.set(points.len());
         } else {
             return None;
         }
@@ -150,15 +244,14 @@ impl IParamValueQueueTrait for ParameterQueue {
     }
 
     unsafe fn getPointCount(&self) -> int32 {
-        self.points.borrow().len() as int32
+        self.len.get() as int32
     }
 
     unsafe fn getPoint(&self, index: int32, offset: *mut int32, value: *mut ParamValue) -> tresult {
-        let points = self.points.borrow();
-        match usize::try_from(index).ok().and_then(|i| points.get(i)) {
+        match usize::try_from(index).ok().and_then(|i| self.point(i)) {
             Some(point) if !offset.is_null() && !value.is_null() => {
                 // SAFETY: the caller provides valid pointers.
-                unsafe { (*offset, *value) = *point };
+                unsafe { (*offset, *value) = (point.offset, point.value) };
                 kResultOk
             }
             _ => kInvalidArgument,
@@ -183,16 +276,18 @@ mod tests {
     use vst3::ComRef;
 
     #[test]
-    fn keeps_one_value_per_parameter() {
-        let changes = ParameterChanges::new(2);
-        assert!(changes.set(5, 0.1));
-        assert!(changes.set(6, 0.2));
-        assert!(changes.set(5, 0.3));
-        assert!(!changes.set(7, 0.4), "the list is full");
+    fn keeps_one_value_per_parameter_and_sample() {
+        let changes = ParameterChanges::input(3);
+        changes.push(5, 0, 0.1, true);
+        changes.push(6, 0, 0.2, true);
+        changes.push(5, 0, 0.3, true);
+        changes.push(7, 0, 0.4, true);
+        changes.prepare();
         assert!(changes.newest_values().eq([(5, 0.3), (6, 0.2)]));
         changes.clear();
         assert_eq!(changes.newest_values().count(), 0);
-        assert!(changes.set(7, 0.5));
+        changes.push(7, 0, 0.5, true);
+        changes.prepare();
         assert!(changes.newest_values().eq([(7, 0.5)]));
     }
 

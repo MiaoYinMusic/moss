@@ -1,19 +1,21 @@
 //! One bridge per project. The window supplies its selected regions and
 //! forwards events from both panels. The session owns track selection.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use gpui::{App, Entity, Subscription, prelude::*, rgb};
 use moss_model::{
-    Author, Clip, ClipId, EditError, Editor, Loop, MIN_VOLUME_DB, NoteId, Slot, SlotId, SourceId,
-    TICKS_PER_QUARTER, Track, TrackId, TrackKind, VersionId,
+    Author, Automated, Clip, ClipId, EditError, Editor, Loop, MIN_VOLUME_DB, NoteId, SendId, Slot,
+    SlotId, SourceId, TICKS_PER_QUARTER, Track, TrackId, TrackKind, VersionId,
 };
 use moss_session::{Changed, Meters, RegionSound, Session, SessionError, SlotStatus};
 
 use super::audio;
 use super::library::{self, Library};
-use crate::channel_strip::{SlotData, SlotState, StripData, StripEvent, StripKind};
+use crate::channel_strip::{
+    AutomationData, Positions, SendData, SlotData, SlotState, StripData, StripEvent, StripKind,
+};
 use crate::inspector::{Inspector, Quantize, RegionData, RegionEvent, RegionVersion};
 use crate::mixer::{Levels, Mixer};
 use crate::plugin_menu::PluginCatalog;
@@ -27,7 +29,10 @@ pub struct Mixing {
     selection: Vec<ClipId>,
     regions: Vec<RegionData>,
     levels: Vec<Levels>,
-    muted_master: Option<f64>,
+    /// Tracks whose faders were in a hand in the last frame.
+    held: BTreeSet<TrackId>,
+    /// One of Moss's own effects that somebody has just put into a strip.
+    pub new_effect: Option<SlotId>,
 }
 
 impl Mixing {
@@ -51,7 +56,8 @@ impl Mixing {
             selection: Vec::new(),
             regions: Vec::new(),
             levels: Vec::new(),
-            muted_master: None,
+            held: BTreeSet::new(),
+            new_effect: None,
         }
     }
 
@@ -88,18 +94,26 @@ impl Mixing {
                 refresh = true;
             }
         }
-        if refresh && let Some(output) = self.strips.last() {
-            let selected = self
-                .strips
-                .iter()
-                .find(|s| s.selected)
-                .map(|s| self.with_levels(s));
+        if refresh && let Some(output) = self.output_strip(session) {
+            let selected = self.selected_strip().map(|s| self.with_levels(s));
             let output = self.with_levels(output);
             self.inspector.update(cx, |i, cx| {
                 i.set_data(self.regions.clone(), selected, output, None, cx)
             });
         }
         Ok(())
+    }
+
+    fn selected_strip(&self) -> Option<&StripData> {
+        self.strips.iter().find(|strip| strip.selected)
+    }
+
+    /// The strip that the sound of the selected one goes to.
+    fn output_strip(&self, session: &Session) -> Option<&StripData> {
+        let selected = self.selected_strip().map(|s| TrackId::from_raw(s.track));
+        let track = selected.and_then(|id| session.project().track(id)?.output);
+        let wanted = track.unwrap_or(TrackId::OUTPUT).raw();
+        self.strips.iter().find(|strip| strip.track == wanted)
     }
 
     fn with_levels(&self, strip: &StripData) -> StripData {
@@ -115,17 +129,15 @@ impl Mixing {
     fn refresh_strips(&mut self, session: &Session, cx: &mut App) -> bool {
         let mut strips: Vec<_> = session
             .project()
-            .tracks_in_order()
+            .strips_in_order()
             .into_iter()
             .enumerate()
             .map(|(i, track)| strip(session, track, i))
             .collect();
-        strips.push(output(session, self.muted_master));
         if strips == self.strips {
             return false;
         }
-        let refresh = strips.last() != self.strips.last()
-            || strips.iter().find(|s| s.selected) != self.strips.iter().find(|s| s.selected);
+        let shown = [self.selected_strip(), self.output_strip(session)].map(|strip| strip.cloned());
         if self
             .strips
             .iter()
@@ -149,7 +161,7 @@ impl Mixing {
             strip.peak_db = peak;
         }
         self.mixer.update(cx, |m, cx| m.set_data(strips, cx));
-        refresh
+        shown.each_ref().map(Option::as_ref) != [self.selected_strip(), self.output_strip(session)]
     }
 
     /// Meter reads consume peaks. Reuse the returned master reading for the
@@ -157,14 +169,13 @@ impl Mixing {
     pub fn frame(&mut self, session: &Session, cx: &mut App) -> Meters {
         let meters = session.take_meters();
         for (track, levels, peak) in &mut self.levels {
-            *levels = track.map_or(meters.levels, |id| {
-                let id = TrackId::from_raw(id);
-                // Keep draining playback peaks while the meter shows the microphone.
-                let playback = session.take_track_levels(id);
-                session.take_input_level(id).unwrap_or(playback)
-            });
+            let id = TrackId::from_raw(*track);
+            // Keep draining playback peaks while the meter shows the microphone.
+            let playback = session.take_track_levels(id);
+            *levels = session.take_input_level(id).unwrap_or(playback);
             *peak = peak.max(20. * levels[0].max(levels[1]).log10());
         }
+        self.follow(session, cx);
         self.mixer
             .update(cx, |m, cx| m.set_levels(&self.levels, cx));
         self.inspector
@@ -176,22 +187,51 @@ impl Mixing {
         &self.levels
     }
 
-    fn preview(
-        &self,
-        session: &Session,
-        id: TrackId,
-        db: Option<f32>,
-        pan: Option<f32>,
-        cx: &mut App,
-    ) {
-        if let Some(track) = session.project().track(id) {
-            let db = db.unwrap_or_else(|| volume(track.volume_db));
-            let pan = pan.unwrap_or(track.pan as f32);
-            self.mixer
-                .update(cx, |m, cx| m.preview(id.raw(), db, pan, cx));
-            self.inspector
-                .update(cx, |i, cx| i.preview(id.raw(), db, pan, cx));
+    /// Faders and switches go to where curves and hands move them.
+    fn follow(&mut self, session: &Session, cx: &mut App) {
+        let held = session.held_tracks();
+        let left = std::mem::replace(&mut self.held, held.clone());
+        for strip in 0..self.strips.len() {
+            let StripData {
+                track, automation, ..
+            } = self.strips[strip];
+            let track = TrackId::from_raw(track);
+            let has_curves = automation.has_curves && !automation.is_ignored;
+            if has_curves || held.contains(&track) || left.contains(&track) {
+                self.show(session, track, cx);
+            }
         }
+    }
+
+    /// Puts the faders of one strip where they are heard, in both panels.
+    fn show(&mut self, session: &Session, track: TrackId, cx: &mut App) {
+        let strip = self.strips.iter_mut().find(|s| s.track == track.raw());
+        let (Some(strip), Some(track)) = (strip, session.project().track(track)) else {
+            return;
+        };
+        let positions = positions(session, track);
+        strip.set_positions(&positions);
+        let id = strip.track;
+        self.mixer.update(cx, |m, cx| m.follow(id, &positions, cx));
+        self.inspector
+            .update(cx, |i, cx| i.follow(id, &positions, cx));
+    }
+
+    /// A fader or a knob is moved by hand, until `finished`.
+    fn turn(
+        &mut self,
+        session: &mut Session,
+        of: Automated,
+        value: f32,
+        finished: bool,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        let result = turn(session, of, value, finished);
+        // Perhaps it goes back to its curve.
+        if let Some(track) = session.project().track_of(of) {
+            self.show(session, track, cx);
+        }
+        result.map_err(sentence)
     }
 
     pub fn strip_event(
@@ -204,64 +244,35 @@ impl Mixing {
         let track_id = TrackId::from_raw;
         let slot_id = SlotId::from_raw;
         match *event {
-            Select(track) => session.select_track(track.map(track_id)),
+            Select(track) => session.select_track(Some(track_id(track))),
             // The window opens it.
             OpenMenu { track, .. } => session.select_track(Some(track_id(track))),
             SetVolume {
-                track: Some(track),
+                track,
                 db,
                 finished,
-            } => {
-                let id = track_id(track);
-                session.drag_fader(id, (!finished).then_some(f64::from(db)), None);
-                if finished {
-                    let result = session.edit(|e| e.set_volume(id, db.into()));
-                    self.preview(session, id, None, None, cx);
-                    result.map_err(sentence)?;
-                } else {
-                    self.preview(session, id, Some(db), None, cx);
-                }
-            }
-            SetVolume {
-                track: None, db, ..
-            } => {
-                // Muting the master must never undo the launch flag --mute.
-                if let Some(saved) = &mut self.muted_master {
-                    *saved = f64::from(db).max(MIN_VOLUME_DB);
-                    session.set_master_volume(MIN_VOLUME_DB);
-                } else {
-                    session.set_master_volume(db.into());
-                }
-            }
+            } => self.turn(
+                session,
+                Automated::Volume(track_id(track)),
+                db,
+                finished,
+                cx,
+            )?,
             SetPan {
-                track: Some(track),
+                track,
                 pan,
                 finished,
-            } => {
-                let id = track_id(track);
-                session.drag_fader(id, None, (!finished).then_some(f64::from(pan)));
-                if finished {
-                    let result = session.edit(|e| e.set_pan(id, pan.into()));
-                    self.preview(session, id, None, None, cx);
-                    result.map_err(sentence)?;
-                } else {
-                    self.preview(session, id, None, Some(pan), cx);
-                }
+            } => self.turn(session, Automated::Pan(track_id(track)), pan, finished, cx)?,
+            SetSendLevel { send, db, finished } => {
+                let of = Automated::Level(SendId::from_raw(send));
+                self.turn(session, of, db, finished, cx)?;
             }
-            SetPan { track: None, .. } => return Err("Choose a track to adjust its pan.".into()),
-            SetMute {
-                track: Some(track),
-                muted,
-            } => session
-                .edit(|e| e.mute_tracks(&[track_id(track)], muted))
+            BypassSend { send, bypassed } => session
+                .edit(|e| e.bypass_send(SendId::from_raw(send), bypassed))
                 .map_err(sentence)?,
-            SetMute { track: None, muted } => {
-                if muted {
-                    self.muted_master.get_or_insert(session.master_volume());
-                    session.set_master_volume(MIN_VOLUME_DB);
-                } else if let Some(db) = self.muted_master.take() {
-                    session.set_master_volume(db);
-                }
+            SetMute { track, muted } => {
+                let of = Automated::Mute(track_id(track));
+                self.turn(session, of, f32::from(u8::from(muted)), true, cx)?;
             }
             SetSolo { track, soloed } => session.solo_tracks(&[track_id(track)], soloed),
             ClearSolo => session.solo_nothing(),
@@ -276,8 +287,8 @@ impl Mixing {
                 }
                 session.arm_track(id, armed);
             }
-            // The window opens it.
-            OpenInputs { .. } => {}
+            // The window opens them.
+            OpenInputs { .. } | OpenSends { .. } | OpenOutputs { .. } | OpenAutomation { .. } => {}
             SetInput { track, input } => session
                 .set_track_input(track_id(track), input)
                 .map_err(sentence)?,
@@ -299,6 +310,18 @@ impl Mixing {
                 session
                     .edit(|e| e.set_follow_tempo(&clips, follow))
                     .map_err(sentence)?;
+            }
+            AddPlugin {
+                track,
+                ref choice,
+                position,
+            } if let Some(effect) = choice.built_in => {
+                let slot = session.insert_effect(track_id(track), effect, Some(position));
+                self.new_effect = Some(slot.map_err(sentence)?);
+            }
+            ReplacePlugin { slot, ref choice } if let Some(effect) = choice.built_in => {
+                let slot = session.replace_with_effect(slot_id(slot), effect);
+                self.new_effect = Some(slot.map_err(sentence)?);
             }
             AddPlugin {
                 track,
@@ -362,6 +385,29 @@ impl Mixing {
     }
 }
 
+/// A fader or a knob is moved by hand, until `finished`. That alone is a click or a
+/// typed value.
+pub fn turn(
+    session: &mut Session,
+    of: Automated,
+    value: f32,
+    finished: bool,
+) -> Result<(), SessionError> {
+    // At the bottom of a fader it is off.
+    let value = match value {
+        f32::NEG_INFINITY => MIN_VOLUME_DB,
+        value => f64::from(value),
+    };
+    if finished && !session.is_held(of) {
+        return session.set_value(of, value);
+    }
+    session.hold(of, value);
+    match finished {
+        true => session.release(of),
+        false => Ok(()),
+    }
+}
+
 /// Moves notes and hits to the grid, in one step.
 pub fn quantize(session: &mut Session, regions: &[ClipId], grid: i64) -> Result<(), String> {
     let is_midi = |id: &ClipId| {
@@ -401,49 +447,63 @@ fn volume(db: f64) -> f32 {
     }
 }
 
-fn output(session: &Session, muted: Option<f64>) -> StripData {
-    StripData {
-        track: None,
-        name: "Stereo Out".into(),
-        color: theme::text_dim(),
-        kind: StripKind::Output,
-        slots: vec![],
-        volume_db: volume(muted.unwrap_or_else(|| session.master_volume())),
-        pan: 0.,
-        muted: muted.is_some(),
-        soloed: false,
-        silenced_by_solo: false,
-        armed: None,
-        input: None,
-        levels: [0.; 2],
-        peak_db: f32::NEG_INFINITY,
-        selected: false,
+fn positions(session: &Session, track: &Track) -> Positions {
+    let value = |of| session.value_of(of).unwrap_or_default();
+    let sends = session.project().sends(track.id).iter();
+    Positions {
+        volume_db: volume(value(Automated::Volume(track.id))),
+        pan: value(Automated::Pan(track.id)) as f32,
+        muted: value(Automated::Mute(track.id)) >= 0.5,
+        sends: sends
+            .map(|send| volume(value(Automated::Level(send.id))))
+            .collect(),
     }
 }
 
 fn strip(session: &Session, track: &Track, index: usize) -> StripData {
+    let project = session.project();
     let state = session.track_state(track.id);
     let audio = track.kind == TrackKind::Audio;
-    StripData {
-        track: Some(track.id.raw()),
+    let name_of = |id| {
+        let track = project.track(id);
+        track.map_or_else(String::new, |track| track.name.clone())
+    };
+    let sends = project.sends(track.id).iter().map(|send| SendData {
+        id: send.id.raw(),
+        to: name_of(send.to),
+        level_db: 0.,
+        tap: send.tap,
+        bypassed: send.bypassed,
+    });
+    let colour = match track.kind {
+        TrackKind::Output => theme::text_dim(),
+        _ => theme::track(index).wave,
+    };
+    let mut strip = StripData {
+        track: track.id.raw(),
         name: track.name.clone(),
-        color: track
-            .colour
-            .map_or_else(|| theme::track(index).wave, |c| rgb(c).into()),
-        kind: if audio {
-            StripKind::Audio
-        } else {
-            StripKind::Instrument
+        color: track.colour.map_or(colour, |c| rgb(c).into()),
+        kind: match track.kind {
+            TrackKind::Instrument => StripKind::Instrument,
+            TrackKind::Audio => StripKind::Audio,
+            TrackKind::Bus => StripKind::Bus,
+            TrackKind::Output => StripKind::Output,
         },
-        slots: session
-            .project()
+        slots: project
             .slots(track.id)
             .iter()
             .map(|slot| slot_data(session, slot))
             .collect(),
-        volume_db: volume(track.volume_db),
-        pan: track.pan as f32,
-        muted: track.muted,
+        sends: sends.collect(),
+        output: track.output.map(name_of),
+        automation: AutomationData {
+            mode: session.automation_mode(track.id),
+            has_curves: !project.automated(track.id).is_empty(),
+            is_ignored: track.ignores_automation,
+        },
+        volume_db: 0.,
+        pan: 0.,
+        muted: false,
         soloed: state.soloed,
         silenced_by_solo: state.silenced_by_solo,
         armed: audio.then_some(state.armed),
@@ -451,7 +511,9 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
         levels: [0.; 2],
         peak_db: f32::NEG_INFINITY,
         selected: state.selected,
-    }
+    };
+    strip.set_positions(&positions(session, track));
+    strip
 }
 
 fn slot_data(session: &Session, slot: &Slot) -> SlotData {
@@ -776,7 +838,7 @@ mod tests {
             p.mixing.frame(&p.session, cx);
             assert_eq!(
                 p.mixing.levels()[0],
-                (Some(track.raw()), [0.; 2], f32::NEG_INFINITY)
+                (track.raw(), [0.; 2], f32::NEG_INFINITY)
             );
         });
     }
@@ -1025,21 +1087,23 @@ mod tests {
             assert!(p.session.project().slot(second).is_none());
             p.strip(
                 &StripEvent::SetMute {
-                    track: None,
+                    track: TrackId::OUTPUT.raw(),
                     muted: true,
                 },
                 cx,
             );
-            assert_eq!(p.session.master_volume(), MIN_VOLUME_DB);
-            assert_eq!(p.mixing.strips.last().unwrap().volume_db, -6.);
+            // For everybody, unlike the volume of this computer in the control bar.
+            assert!(p.session.project().track(TrackId::OUTPUT).unwrap().muted);
+            assert_eq!(p.session.master_volume(), -6.);
+            assert!(p.mixing.strips.last().unwrap().muted);
             p.strip(
                 &StripEvent::SetMute {
-                    track: None,
+                    track: TrackId::OUTPUT.raw(),
                     muted: false,
                 },
                 cx,
             );
-            assert_eq!(p.session.master_volume(), -6.);
+            assert!(!p.session.project().track(TrackId::OUTPUT).unwrap().muted);
         });
     }
 

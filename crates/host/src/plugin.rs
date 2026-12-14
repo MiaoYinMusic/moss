@@ -1,21 +1,27 @@
 //! The main-thread half of a plugin. Only used in plugin processes.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use moss_engine::AudioProcessor;
 use objc2::MainThreadMarker;
 use rtrb::{Consumer, Producer, RingBuffer};
-use vst3::Steinberg::Vst::IEditControllerTrait;
+use vst3::ComPtr;
 use vst3::Steinberg::Vst::RestartFlags_::{
-    kIoChanged, kLatencyChanged, kMidiCCAssignmentChanged, kReloadComponent,
+    kIoChanged, kLatencyChanged, kMidiCCAssignmentChanged, kParamTitlesChanged,
+    kParamValuesChanged, kReloadComponent,
 };
+use vst3::Steinberg::Vst::{IEditController, IEditControllerTrait};
+use vst3::Steinberg::kResultOk;
 
 use crate::editor::Editor;
 use crate::edits::Edit;
+use crate::gestures::{EditQueue, ParameterEdit, TimedEdit};
 use crate::instance::Instance;
 use crate::main_thread::MainThreadDrop;
+use crate::parameters::{self, Catalog};
 use crate::processor::{OutputValue, Processor};
 use crate::state::State;
 use crate::{AudioConfig, HostError, PluginInfo, module};
@@ -41,6 +47,11 @@ pub struct Plugin {
     edits: RefCell<Producer<Edit>>,
     output_values: RefCell<Consumer<OutputValue>>,
     main_thread: MainThreadMarker,
+    catalog: RefCell<Option<Rc<Catalog>>>,
+    pub parameter_revision: Cell<u32>,
+    pending: RefCell<HashMap<u32, f64>>,
+    last_display: Cell<Option<Instant>>,
+    outgoing: RefCell<VecDeque<TimedEdit>>,
 }
 
 impl Plugin {
@@ -52,7 +63,7 @@ impl Plugin {
         info: &PluginInfo,
         config: AudioConfig,
         offline: bool,
-    ) -> Result<(Plugin, Box<dyn AudioProcessor>), HostError> {
+    ) -> Result<(Plugin, Box<Processor>), HostError> {
         let main_thread = MainThreadMarker::new().ok_or(HostError::NotMainThread)?;
         let factory = module::load(&info.path)?;
         let mut instance = Instance::new(factory, &info.class_id)?;
@@ -77,6 +88,11 @@ impl Plugin {
             edits: RefCell::new(edits),
             output_values: RefCell::new(output_values),
             main_thread,
+            catalog: RefCell::default(),
+            parameter_revision: Cell::default(),
+            pending: RefCell::default(),
+            last_display: Cell::default(),
+            outgoing: RefCell::default(),
         };
         Ok((plugin, Box::new(processor)))
     }
@@ -96,13 +112,11 @@ impl Plugin {
     /// Passes parameter edits from the editor to the audio thread and values
     /// reported by the audio thread to the editor, and completes closing or
     /// resizing the editor window by the user.
-    pub fn idle(&self) {
-        self.instance
-            .handler
-            .edits
-            .send(&mut self.edits.borrow_mut());
-        self.show_output_values();
+    pub fn idle(&self, queue: &EditQueue) {
         self.handle_restart_requests();
+        self.collect_values();
+        self.forward_edits(queue);
+        self.show_values();
 
         if let Some(editor) = self.current_editor() {
             editor.follow_window();
@@ -111,28 +125,171 @@ impl Plugin {
         }
     }
 
-    fn show_output_values(&self) {
-        let Some(controller) = self.instance.controller() else {
-            return;
-        };
-        // Bounded, since the audio thread keeps adding values.
+    fn collect_values(&self) {
+        let state = self.instance.states_loaded();
+        let mut pending = self.pending.borrow_mut();
+        let mut outputs = self.output_values.borrow_mut();
         for _ in 0..PARAMETER_RING {
-            let output = self.output_values.borrow_mut().pop();
-            let Ok(output) = output else {
-                return;
-            };
-            // Many plugins share the values between their halves, so an outdated
-            // one would overwrite the state that was just loaded.
-            if output.states_loaded == self.instance.states_loaded() {
-                // SAFETY: main thread, no pointers.
-                unsafe { controller.setParamNormalized(output.id, output.value) };
+            let Ok(output) = outputs.pop() else { break };
+            if output.states_loaded == state {
+                pending.insert(output.id, output.value);
             }
         }
+        self.instance.playback.collect(state, &mut pending);
+    }
+
+    fn show_values(&self) {
+        if self.pending.borrow().is_empty()
+            || self
+                .last_display
+                .get()
+                .is_some_and(|time| time.elapsed() < Duration::from_millis(33))
+        {
+            return;
+        }
+        self.last_display.set(Some(Instant::now()));
+        let pending = self.pending.take();
+        if let Some(controller) = self.instance.controller() {
+            for (id, value) in pending {
+                self.show(controller, id, value);
+            }
+        }
+    }
+
+    fn show(&self, controller: &ComPtr<IEditController>, id: u32, value: f64) -> bool {
+        self.instance.handler.setting(id, || {
+            // SAFETY: main thread, no pointers.
+            unsafe { controller.setParamNormalized(id, value) == kResultOk }
+        })
+    }
+
+    /// Drain even when the app is behind, so playing the instrument keeps
+    /// responding to the window. Merge per tick without crossing boundaries.
+    fn forward_edits(&self, queue: &EditQueue) {
+        let handler = &self.instance.handler;
+        let mut outgoing = self.outgoing.borrow_mut();
+        let events = handler.gestures.take();
+        for event in &events {
+            if let ParameterEdit::Moved(id, value) = event.edit {
+                handler.edits.record(id, value);
+                self.pending.borrow_mut().remove(&id);
+            }
+        }
+        handler.edits.send(&mut self.edits.borrow_mut());
+        if !events.is_empty() {
+            outgoing.extend(events);
+            let mut seen = HashSet::new();
+            // Keep the original timestamp and position of each last move.
+            let slice = outgoing.make_contiguous();
+            slice.reverse();
+            outgoing.retain(|event| match event.edit {
+                ParameterEdit::Moved(id, _) => seen.insert(id),
+                ParameterEdit::Touched(id) | ParameterEdit::Released(id) => {
+                    seen.remove(&id);
+                    true
+                }
+            });
+            outgoing.make_contiguous().reverse();
+            outgoing.truncate(4096);
+        }
+        while let Some(&event) = outgoing.front() {
+            if !queue.push(event) {
+                break;
+            }
+            outgoing.pop_front();
+        }
+    }
+
+    pub fn catalog(&self) -> Rc<Catalog> {
+        self.handle_restart_requests();
+        if let Some(catalog) = self.catalog.borrow().clone() {
+            return catalog;
+        }
+        let catalog = Rc::new(
+            self.instance
+                .controller()
+                .map(Catalog::read)
+                .unwrap_or_default(),
+        );
+        self.catalog.replace(Some(catalog.clone()));
+        catalog
+    }
+
+    fn controller(&self) -> Result<&ComPtr<IEditController>, String> {
+        self.instance
+            .controller()
+            .ok_or_else(|| "This plug-in has no parameter controller.".into())
+    }
+
+    pub fn values(&self, ids: &[u32]) -> Result<Vec<f64>, String> {
+        let catalog = self.catalog();
+        self.collect_values();
+        let mut values = Vec::with_capacity(ids.len());
+        for &id in ids {
+            catalog.get(id)?;
+            let value = self.pending.borrow().get(&id).copied();
+            let value = match value {
+                Some(value) => value,
+                // SAFETY: main thread, the id was returned by the controller.
+                None => unsafe { self.controller()?.getParamNormalized(id) },
+            };
+            values.push(
+                parameters::normalized(value).ok_or("The plug-in returned an invalid value.")?,
+            );
+        }
+        Ok(values)
+    }
+
+    pub fn text_of(&self, id: u32, value: f64) -> Result<String, String> {
+        self.catalog().get(id)?;
+        parameters::text_of(self.controller()?, id, value)
+    }
+
+    pub fn value_of(&self, id: u32, text: &str) -> Result<f64, String> {
+        self.catalog().get(id)?;
+        parameters::value_of(self.controller()?, id, text)
+    }
+
+    pub fn setting(&self) -> bool {
+        self.instance.handler.edits.waiting()
+    }
+
+    pub fn take_refusal(&self) -> bool {
+        self.instance.handler.edits.take_refusal()
+    }
+
+    pub fn set_parameter(&self, id: u32, value: f64) -> Result<(), String> {
+        if self.catalog().get(id)?.is_read_only {
+            return Err("This parameter is read-only. Choose another parameter.".into());
+        }
+        if self.edits.borrow().is_full() {
+            return Err("The plug-in is busy. Try again.".into());
+        }
+        if !self.show(self.controller()?, id, value) {
+            return Err("The plug-in refused this parameter value. Try another value.".into());
+        }
+        self.collect_values();
+        self.pending.borrow_mut().remove(&id);
+        let handler = &self.instance.handler;
+        let edit = handler.edits.app_edit(id, value);
+        // Only this thread pushes, and the server prevents nested requests.
+        let _ = self.edits.borrow_mut().push(edit);
+        handler.count_change();
+        Ok(())
+    }
+
+    fn invalidate_parameters(&self) {
+        self.catalog.take();
+        self.parameter_revision
+            .set(self.parameter_revision.get().wrapping_add(1));
     }
 
     /// Reloading and changing buses would require taking back the processor.
     fn handle_restart_requests(&self) {
         let flags = self.instance.handler.take_restart_flags();
+        if flags & (kParamTitlesChanged | kParamValuesChanged | kReloadComponent) != 0 {
+            self.invalidate_parameters();
+        }
         if flags & kMidiCCAssignmentChanged != 0 {
             self.instance.midi.refresh(self.instance.controller());
         }
@@ -187,9 +344,14 @@ impl Plugin {
     /// Restores settings saved by the same plugin, on any machine.
     ///
     /// Damaged data and data of other plugins is rejected.
-    pub fn load_state(&self, state: &[u8]) -> Result<(), HostError> {
+    pub fn load_state(&self, state: &[u8], queue: &EditQueue) -> Result<(), HostError> {
         let state = State::decode(state, &self.info.class_id)?;
+        // Preserve gesture boundaries for the app even when the newly loaded
+        // state supersedes the values waiting for the processor.
+        self.forward_edits(queue);
         let result = self.instance.load_state(&state);
+        self.pending.borrow_mut().clear();
+        self.invalidate_parameters();
         // The next block may follow the reply immediately, especially offline.
         self.handle_restart_requests();
         result

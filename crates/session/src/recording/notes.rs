@@ -70,7 +70,7 @@ impl Hands {
         self.keys.clear();
         self.controls.retain(|kind, _| match kind {
             ControlKind::Controller(number) => !(64..=69).contains(number),
-            ControlKind::PitchBend | ControlKind::Pressure => false,
+            ControlKind::PitchBend | ControlKind::Pressure | ControlKind::Parameter { .. } => false,
         });
     }
 }
@@ -91,6 +91,7 @@ struct Move {
 
 /// A recording of notes. Times are on the timeline.
 pub(super) struct NoteTake {
+    pub rides: Option<crate::sounds::RecordedRides>,
     pub track: TrackId,
     pub track_name: String,
     pub from: Ticks,
@@ -145,6 +146,7 @@ impl NoteTake {
             Some(_) => 0,
         };
         let mut take = Self {
+            rides: None,
             track,
             track_name,
             from,
@@ -254,7 +256,10 @@ impl NoteTake {
     }
 
     fn turn(&mut self, kind: ControlKind, amount: f32, place: Place) {
-        let (Place { pass, tick }, text) = (place, KindText(kind));
+        let Some(text) = KindText::of(kind) else {
+            return;
+        };
+        let Place { pass, tick } = place;
         (self.diary).add(format_args!("move = {pass} {tick} {text} {amount}"));
         self.moves.push(Move {
             place,
@@ -621,6 +626,7 @@ fn seam(editor: &Editor, clip: ClipId, end: Ticks) -> Option<Ticks> {
 /// The same that the model does not let sound on after the end of a region.
 fn is_held(kind: ControlKind) -> bool {
     match kind {
+        ControlKind::Parameter { .. } => false,
         ControlKind::PitchBend | ControlKind::Pressure => true,
         ControlKind::Controller(number) => number == 1 || (64..=69).contains(&number),
     }
@@ -639,7 +645,7 @@ fn control_of(kind: NoteKind) -> Option<(ControlKind, f32)> {
         }
         NoteKind::PitchBend(value) => Some((ControlKind::PitchBend, value)),
         NoteKind::Pressure(value) => Some((ControlKind::Pressure, value)),
-        NoteKind::On { .. } | NoteKind::Off => None,
+        NoteKind::On { .. } | NoteKind::Off | NoteKind::Parameter { .. } => None,
     }
 }
 

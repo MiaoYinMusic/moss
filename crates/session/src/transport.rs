@@ -31,6 +31,7 @@ impl Transport {
 impl Core {
     /// Plays from `tick`, on this computer only.
     pub fn play_from(&mut self, tick: Ticks) {
+        self.jumps += 1;
         self.engine.seek(tick);
         self.engine.play();
         self.transport.playing = true;
@@ -38,9 +39,16 @@ impl Core {
     }
 
     pub fn stop_playing(&mut self) {
+        self.jumps += 1;
         self.engine.stop();
         self.transport.playing = false;
         self.changed.transport = true;
+    }
+
+    /// Moves the playhead, whether it plays or not.
+    pub fn seek(&mut self, tick: Ticks) {
+        self.jumps += 1;
+        self.engine.seek(tick);
     }
 
     /// The cycle of the user, or that of the room while following it.
@@ -89,7 +97,7 @@ impl Session {
     /// start of the cycle or of the project.
     pub fn stop(&mut self) {
         if self.core.transport.recording {
-            self.recording.stop(&mut self.core);
+            self.punch_out();
         } else if !self.core.transport.playing {
             let cycle = self.core.transport.active_cycle();
             return self.seek(cycle.map_or(0, |(start, _)| start));
@@ -114,7 +122,7 @@ impl Session {
         let tick = tick.clamp(0, moss_model::MAX_TIME);
         self.punch_out();
         if !self.sharing.seek(&mut self.core, tick) {
-            self.core.engine.seek(tick);
+            self.core.seek(tick);
         }
     }
 
@@ -144,7 +152,7 @@ impl Session {
     /// goes on playing.
     pub fn record(&mut self) -> Result<(), SessionError> {
         if self.core.transport.recording {
-            self.recording.stop(&mut self.core);
+            self.punch_out();
             return Ok(());
         }
         // The plan stands still during a recording, so it must be up to date.
@@ -174,6 +182,7 @@ impl Session {
     /// Ends a recording without keeping it, and stops.
     pub fn cancel_recording(&mut self) {
         let was_recording = self.core.transport.recording;
+        self.sounds.end_note_rides(&mut self.core);
         self.recording.cancel(&mut self.core);
         if was_recording {
             self.core.stop_playing();
@@ -183,6 +192,7 @@ impl Session {
     /// Ends a recording and keeps it, because the playhead goes somewhere else.
     fn punch_out(&mut self) {
         if self.core.transport.recording {
+            self.sounds.end_note_rides(&mut self.core);
             self.recording.stop(&mut self.core);
         }
     }

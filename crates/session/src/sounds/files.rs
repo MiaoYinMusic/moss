@@ -713,8 +713,8 @@ fn method(mode: FlexMode) -> Method {
 /// What the user calls a file: the name of a region that plays it.
 fn name_of(project: &Project, file: FileHash) -> String {
     let plays = |clip: &&moss_model::Clip| match clip.kind {
-        TrackKind::Audio => project.files_of(clip).contains(&file),
         TrackKind::Instrument => (project.versions_of(clip.source)).any(|v| v.file == file),
+        _ => project.files_of(clip).contains(&file),
     };
     let clip = project.clips().find(plays);
     clip.map_or_else(|| "A region".to_owned(), |clip| clip.name.clone())

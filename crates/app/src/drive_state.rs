@@ -4,8 +4,8 @@
 use std::fmt::Write;
 
 use gpui::App;
-use moss_model::{MIN_VOLUME_DB, Project, Track};
-use moss_session::{Session, SharingStatus};
+use moss_model::{Automated, MIN_VOLUME_DB, Project, Track, TrackId};
+use moss_session::{AutomationMode, Session, SharingStatus};
 
 use crate::program;
 use crate::workspace::Workspace;
@@ -42,7 +42,7 @@ fn write_all(out: &mut String, w: &Workspace) -> std::fmt::Result {
         project.bpm().get(),
         signatures.join(" ")
     )?;
-    for (row, track) in project.tracks_in_order().into_iter().enumerate() {
+    for (row, track) in project.strips_in_order().into_iter().enumerate() {
         write_track(out, session, project, row + 1, track)?;
     }
     // From here on it is different on every computer.
@@ -76,6 +76,29 @@ fn write_track(
         track.pan,
         if track.muted { " muted" } else { "" }
     )?;
+    let name = |id| project.track(id).map_or("", |track: &Track| &track.name);
+    if let Some(to) = track.output
+        && to != TrackId::OUTPUT
+    {
+        writeln!(out, "  output {:?}", name(to))?;
+    }
+    for send in project.sends(track.id) {
+        let bypassed = if send.bypassed { " bypassed" } else { "" };
+        let level = session.text_of(Automated::Level(send.id), send.level_db);
+        let (to, tap) = (name(send.to), send.tap);
+        writeln!(out, "  send {to:?} {level} {tap:?}{bypassed}")?;
+    }
+    for of in project.automated(track.id) {
+        let points = project.points(of);
+        let points = points.iter();
+        let points = points.map(|it| format!("{} {}", it.tick, session.text_of(of, it.value)));
+        let points: Vec<_> = points.collect();
+        let name = session.name_of(of).unwrap_or_default();
+        writeln!(out, "  curve {name:?} {}", points.join(", "))?;
+    }
+    if track.ignores_automation {
+        writeln!(out, "  automation off")?;
+    }
     for slot in project.slots(track.id) {
         let owner = slot.owner.and_then(|id| project.person(id));
         let state = session.slot_state(slot.id);
@@ -87,6 +110,13 @@ fn write_track(
             if slot.state.is_some() { "kept" } else { "none" },
             if slot.bypassed { " bypassed" } else { "" },
         )?;
+        let effect = session.effect(slot.id);
+        for (id, value) in &slot.knobs {
+            if let Some(knob) = effect.and_then(|effect| effect.parameter(*id)) {
+                let (group, name) = (knob.group, knob.name);
+                writeln!(out, "    knob {group:?} {name:?} {}", knob.text(*value))?;
+            }
+        }
         let window = if state.window_is_open {
             ", window open"
         } else {
@@ -159,6 +189,15 @@ fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
         session.master_volume(),
     )?;
     let name = |id| project.track(id).map(|track: &Track| track.name.as_str());
+    for track in project.strips_in_order() {
+        if session.track_state(track.id).soloed {
+            writeln!(out, "solo {:?}", track.name)?;
+        }
+        let mode = session.automation_mode(track.id);
+        if mode != AutomationMode::Read {
+            writeln!(out, "mode {:?} {mode:?}", track.name)?;
+        }
+    }
     let selected: Vec<_> = w
         .selected_regions()
         .map(|clip| clip.name.as_str())
@@ -206,4 +245,27 @@ fn write_people(out: &mut String, session: &Session) -> std::fmt::Result {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::support::Rig;
+
+    #[test]
+    fn solo_is_visible_only_in_the_local_part_of_the_state() {
+        let rig = Rig::without_project("solo");
+        let session = Session::with_editor(moss_model::demo::editor(0, 7), rig.setup()).unwrap();
+        let drums = session.project().tracks_in_order()[1].id;
+        let mut workspace = Workspace::demo(session);
+        let mut before = String::new();
+        write_all(&mut before, &workspace).unwrap();
+        workspace.session_mut().solo_tracks(&[drums], true);
+        let mut after = String::new();
+        write_all(&mut after, &workspace).unwrap();
+        let (shared, local) = after.split_once("\ntransport ").unwrap();
+        assert_eq!(shared, before.split_once("\ntransport ").unwrap().0);
+        assert!(!before.contains("\nsolo "));
+        assert!(local.lines().any(|line| line == "solo \"Drums\""));
+    }
 }

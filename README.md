@@ -117,7 +117,9 @@ Import audio with `⇧⌘I`, trim regions and add fades. Turn on **Follow Tempo*
 
 To fix the timing of a recording, select it and press `E`. Moss marks the hits it hears in the waveform. Press `⌃F` to turn on Flex, then drag a hit to where it belongs, or press `Q` to move all of them to the grid. **Slice at Transient Markers** in the **Functions** menu cuts a loop into its hits. The recording itself never changes, and the person you share the project with hears the same result.
 
-Press `X` for the Mixer, add effects in **Audio FX** and adjust level and pan. `⌘B` bounces the cycle range or the whole song to WAV.
+Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, reverb, delay, limiter and gain, next to your VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
+
+Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV.
 
 ![Mixer channel strips with plug-in slots, pan controls and volume faders](docs/images/mixer.png)
 
@@ -132,7 +134,7 @@ flowchart LR
     C -->|Sync| D["Editable audio on the other Mac"]
 ```
 
-Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. For now, any other effect is heard only on the Mac of the person who added it. That includes effects on audio tracks.
+Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. Moss's own effects run on both Macs, so both people hear them. For now, any other VST3 effect is heard only on a Mac that has it. That includes effects on audio tracks, buses and the main output.
 
 MIDI regions follow the latest sound by default. To keep an earlier version for just one region, select it and choose **Version** in the Inspector. To render again, choose **Track → Render Track for Others**.
 
@@ -142,9 +144,10 @@ The person who adds a plug-in owns that slot. Both people can see the notes.
 | --- | --- |
 | Moving, splitting or trimming regions | Either person |
 | Fades on audio regions | Either person |
-| Track volume, pan and mute | Either person |
+| Track volume, pan and mute, and their automation | Either person |
+| Buses, sends and built-in effects | Either person |
 | MIDI notes, quantization and transposition | The instrument owner, or whoever takes over |
-| Plug-in settings or replacement | The owner of that slot |
+| VST3 settings or replacement | The owner of that slot |
 | Bypassing or removing an effect | Either person |
 | Solo and record enable | Each person independently |
 
@@ -154,10 +157,10 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI and microphone recording, VST3, arranging, mixing, WAV bounce and sharing between two local copies |
+| Working today | MIDI and microphone recording, VST3, arranging, automation, buses and sends, built-in effects, WAV bounce and sharing between two local copies |
 | Current limits | One tempo per song, no software input monitoring |
 | Next | Sharing across Macs and rendering effects added by a second person |
-| Planned | Volume and pan automation, sends and built-in effects on the main output |
+| Planned | MIDI file import and export, stem export, tempo changes |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
 
@@ -175,9 +178,10 @@ Moss is written in Rust with GPUI. Each VST3 instance runs in its own process so
 | `moss-media` | Audio files, waveform data and storage by content hash |
 | `moss-midi` | CoreMIDI keyboard and controller input |
 | `moss-stretch` | Time stretching without changing pitch, flex markers and finding hits |
+| `moss-effects` | The built-in EQ, compressor, reverb, delay, limiter and gain |
 | `moss-sync` | Project edits, file transfers, presence and shared playback over TCP |
 
-Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md) and [architecture](ARCHITECTURE.md) in Chinese.
+Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md), [mixing design](MIXING.md) and [architecture](ARCHITECTURE.md) in Chinese.
 
 ## Development
 

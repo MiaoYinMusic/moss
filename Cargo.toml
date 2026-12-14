@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/model",
     "crates/engine",
+    "crates/effects",
     "crates/host",
     "crates/media",
     "crates/midi",
@@ -22,6 +23,7 @@ publish = false
 [workspace.dependencies]
 moss-model = { path = "crates/model" }
 moss-engine = { path = "crates/engine" }
+moss-effects = { path = "crates/effects" }
 moss-host = { path = "crates/host" }
 moss-media = { path = "crates/media" }
 moss-midi = { path = "crates/midi" }

@@ -8,11 +8,12 @@ use std::{
 
 use gpui::{
     App, Bounds, ClickEvent, Context, Div, Entity, EventEmitter, Hsla, MouseButton, MouseDownEvent,
-    Pixels, Point, ScrollEvent, Stateful, StyleRefinement, Window, canvas, div, fill, point,
-    prelude::*, px, relative, rgb, size,
+    Pixels, Point, ScrollEvent, ScrollHandle, Stateful, StyleRefinement, Window, canvas, div, fill,
+    point, prelude::*, px, relative, rgb, size,
 };
 
-use moss_model::InputChannels;
+use moss_model::{InputChannels, MIN_VOLUME_DB, Tap, fader_decibels, fader_position};
+use moss_session::AutomationMode;
 
 use crate::icons::{Icon, icon};
 pub use crate::plugin_menu::PluginChoice;
@@ -22,17 +23,25 @@ use crate::{theme, ui};
 pub const WIDTH: f32 = 112.;
 const MAX_FX: usize = 8;
 const ROW: f32 = 21.;
-const PAN_HEIGHT: f32 = 46.;
+const PAN_HEIGHT: f32 = 44.;
+const ROUTING: f32 = ROW * 2.;
+const MIN_FADER: f32 = 120.;
+const MIN_RACK: f32 = 49.;
 const FOOT: f32 = 84.;
 const CAP: f32 = 11.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StripData {
-    pub track: Option<u128>,
+    pub track: u128,
     pub name: String,
     pub color: Hsla,
     pub kind: StripKind,
     pub slots: Vec<SlotData>,
+    pub sends: Vec<SendData>,
+    /// The name of the strip that the sound goes to. The main output has none.
+    pub output: Option<String>,
+    pub automation: AutomationData,
+    /// Where the fader is now, which a curve or a hand may have moved.
     pub volume_db: f32,
     pub pan: f32,
     pub muted: bool,
@@ -51,7 +60,41 @@ pub struct StripData {
 pub enum StripKind {
     Instrument,
     Audio,
+    /// Tracks and sends go into it.
+    Bus,
+    /// Stereo Out, where everything ends.
     Output,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SendData {
+    pub id: u128,
+    /// The name of the bus.
+    pub to: String,
+    /// Minus infinity is off.
+    pub level_db: f32,
+    pub tap: Tap,
+    pub bypassed: bool,
+}
+
+/// Where everything on a strip is that a curve or a hand can move.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Positions {
+    pub volume_db: f32,
+    pub pan: f32,
+    pub muted: bool,
+    /// The levels of the sends, in their order.
+    pub sends: Vec<f32>,
+}
+
+/// What the automation of a track does on this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AutomationData {
+    pub mode: AutomationMode,
+    /// Something on it has a curve.
+    pub has_curves: bool,
+    /// Switched off for everybody: the curves are there, and nothing follows them.
+    pub is_ignored: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,19 +123,30 @@ pub enum SlotState {
 /// An instrument has its own slot at position zero.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StripEvent {
-    Select(Option<u128>),
+    Select(u128),
+    /// With `finished: false` the fader is in a hand. Every gesture ends with
+    /// `finished: true`. That alone is a click, the wheel or a typed value.
     SetVolume {
-        track: Option<u128>,
+        track: u128,
         db: f32,
         finished: bool,
     },
     SetPan {
-        track: Option<u128>,
+        track: u128,
         pan: f32,
         finished: bool,
     },
+    SetSendLevel {
+        send: u128,
+        db: f32,
+        finished: bool,
+    },
+    BypassSend {
+        send: u128,
+        bypassed: bool,
+    },
     SetMute {
-        track: Option<u128>,
+        track: u128,
         muted: bool,
     },
     SetSolo {
@@ -144,7 +198,23 @@ pub enum StripEvent {
         slot: u128,
     },
     ResetPeak {
-        track: Option<u128>,
+        track: u128,
+    },
+    /// The menu of a send, or of the empty slot below them.
+    OpenSends {
+        track: u128,
+        send: Option<u128>,
+        at: Point<Pixels>,
+    },
+    /// The menu with the places that the sound can go to.
+    OpenOutputs {
+        track: u128,
+        at: Point<Pixels>,
+    },
+    /// The menu with Read, Touch, Latch and Write.
+    OpenAutomation {
+        track: u128,
+        at: Point<Pixels>,
     },
     /// The menu of the input slot.
     OpenInputs {
@@ -163,21 +233,87 @@ pub enum StripEvent {
 }
 
 impl StripData {
+    pub fn positions(&self) -> Positions {
+        Positions {
+            volume_db: self.volume_db,
+            pan: self.pan,
+            muted: self.muted,
+            sends: self.sends.iter().map(|send| send.level_db).collect(),
+        }
+    }
+
+    /// Returns whether that changes anything.
+    pub fn set_positions(&mut self, new: &Positions) -> bool {
+        self.follow(new, None)
+    }
+
+    fn follow(&mut self, new: &Positions, held: Option<Field>) -> bool {
+        let mut changed = self.muted != new.muted;
+        self.muted = new.muted;
+        let mut apply = |field, value: &mut f32, next| {
+            if Some(field) != held && *value != next {
+                *value = next;
+                changed = true;
+            }
+        };
+        apply(Field::Volume, &mut self.volume_db, new.volume_db);
+        apply(Field::Pan, &mut self.pan, new.pan);
+        for (send, level) in self.sends.iter_mut().zip(&new.sends) {
+            apply(Field::Send(send.id), &mut send.level_db, *level);
+        }
+        changed
+    }
+
+    fn value_mut(&mut self, field: Field) -> Option<&mut f32> {
+        match field {
+            Field::Volume => Some(&mut self.volume_db),
+            Field::Pan => Some(&mut self.pan),
+            Field::Send(id) => self
+                .sends
+                .iter_mut()
+                .find(|s| s.id == id)
+                .map(|s| &mut s.level_db),
+            Field::Name => None,
+        }
+    }
+
     fn effects(&self) -> impl Iterator<Item = &SlotData> {
         self.slots.iter().filter(|s| !s.instrument)
     }
 
-    pub(crate) fn rows(&self) -> usize {
-        (self.effects().count() + 1).clamp(3, MAX_FX)
+    pub(crate) fn rows(&self) -> RackRows {
+        RackRows {
+            effects: (self.effects().count() + 1).min(MAX_FX),
+            sends: self.sends.len(),
+        }
     }
 }
 
-fn insert_height(rows: usize) -> f32 {
-    12. + ROW * (1 + rows) as f32
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RackRows {
+    effects: usize,
+    sends: usize,
 }
 
-pub(crate) fn min_height(rows: usize) -> f32 {
-    insert_height(rows) + PAN_HEIGHT + 158. + FOOT
+impl RackRows {
+    pub fn include(mut self, other: Self) -> Self {
+        self.effects = self.effects.max(other.effects);
+        self.sends = self.sends.max(other.sends);
+        self
+    }
+
+    fn height(self) -> f32 {
+        // Input, effects, sends and a shallower empty send slot.
+        7. + ROW * (1 + self.effects + self.sends) as f32 + 16.
+    }
+
+    fn space(self) -> Div {
+        div().h(px(self.height())).min_h(px(MIN_RACK))
+    }
+}
+
+pub(crate) fn min_height() -> f32 {
+    MIN_RACK + ROUTING + PAN_HEIGHT + MIN_FADER + FOOT
 }
 
 /// Keep the expensive controls and the small meter in separate cache entries.
@@ -185,7 +321,7 @@ pub(crate) fn min_height(rows: usize) -> f32 {
 pub struct ChannelStrip {
     controls: Entity<Controls>,
     meter: Entity<Meter>,
-    rows: usize,
+    rows: RackRows,
 }
 
 impl EventEmitter<StripEvent> for ChannelStrip {}
@@ -199,8 +335,9 @@ impl ChannelStrip {
         let controls = cx.new(|_| Controls {
             data,
             rows,
+            scroll: ScrollHandle::new(),
             catalog: Rc::default(),
-            drag: None,
+            drag: Rc::default(),
             edit: None,
             menu: None,
         });
@@ -215,16 +352,19 @@ impl ChannelStrip {
         }
     }
 
-    pub(crate) fn align(&mut self, rows: usize, cx: &mut Context<Self>) {
+    pub(crate) fn align(&mut self, rows: RackRows, scroll: &ScrollHandle, cx: &mut Context<Self>) {
         self.rows = rows;
-        self.controls.update(cx, |controls, _| controls.rows = rows);
+        self.controls.update(cx, |controls, _| {
+            controls.rows = rows;
+            controls.scroll = scroll.clone();
+        });
     }
 
     pub fn set_data(&mut self, data: StripData, cx: &mut Context<Self>) {
         self.update(data.rows(), data, cx);
     }
 
-    pub(crate) fn update(&mut self, rows: usize, data: StripData, cx: &mut Context<Self>) {
+    pub(crate) fn update(&mut self, rows: RackRows, mut data: StripData, cx: &mut Context<Self>) {
         self.rows = rows;
         self.meter.update(cx, |meter, cx| {
             if meter.track != data.track {
@@ -238,17 +378,24 @@ impl ChannelStrip {
             // Levels have their own view. A meter change must not rebuild the inserts.
             controls.data.levels = data.levels;
             controls.data.peak_db = data.peak_db;
+            let same = controls.data.track == data.track;
+            if let Some(drag) = controls.drag.get() {
+                // A send may have moved to another row during a shared edit.
+                if same && let Some(value) = data.value_mut(drag.field) {
+                    *value = drag.value;
+                } else {
+                    controls.finish(cx);
+                }
+            }
             if controls.rows == rows && controls.data == data {
                 return;
             }
-            if controls.data.track != data.track {
-                controls.drag = None;
+            let deleted = matches!(controls.edit, Some((Field::Send(id), _))
+                if !data.sends.iter().any(|s| s.id == id));
+            if !same || deleted {
                 controls.edit = None;
             }
-            if controls.data.track != data.track
-                || controls.data.slots != data.slots
-                || controls.data.kind != data.kind
-            {
+            if !same || controls.data.slots != data.slots || controls.data.kind != data.kind {
                 controls.menu = None;
             }
             controls.data = data;
@@ -257,13 +404,13 @@ impl ChannelStrip {
         });
     }
 
-    /// Reflect a drag on the other copy of this strip without emitting an event.
-    pub(crate) fn preview(&self, db: f32, pan: f32, cx: &mut App) {
+    /// Faders follow curves, and the other copy of this strip. Emits no event.
+    pub(crate) fn follow(&self, positions: &Positions, cx: &mut App) {
         self.controls.update(cx, |controls, cx| {
-            let data = &mut controls.data;
-            if (data.volume_db, data.pan) != (db, pan) {
-                data.volume_db = db;
-                data.pan = pan;
+            if controls
+                .data
+                .follow(positions, controls.drag.get().map(|d| d.field))
+            {
                 cx.notify();
             }
         });
@@ -293,46 +440,51 @@ impl Render for ChannelStrip {
             .flex_none()
             .w(px(WIDTH))
             .h_full()
-            .min_h(px(min_height(self.rows)))
+            .min_h(px(min_height()))
             .child(self.controls.clone().cached(full.clone()))
+            // The meter and the fader must gain height together when the rack fits.
             .child(
                 div()
                     .absolute()
-                    .top(px(insert_height(self.rows) + PAN_HEIGHT))
-                    .bottom(px(FOOT - 26.))
-                    .right(px(7.))
-                    .w(px(46.))
-                    .child(self.meter.clone().cached(full)),
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.rows.space())
+                    .child(div().flex_none().h(px(ROUTING + PAN_HEIGHT)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h(px(MIN_FADER + 26.))
+                            .mr(px(7.))
+                            .ml_auto()
+                            .w(px(46.))
+                            .child(self.meter.clone().cached(full)),
+                    )
+                    .child(div().flex_none().h(px(FOOT - 26.))),
             )
     }
 }
 
-// The lower third covers silence to -20. The upper part gives small changes
-// near unity enough travel, with 0 dB at 83% of the way up.
 pub(crate) fn fraction(db: f32) -> f32 {
-    if db <= -20. {
-        0.3 * 10f32.powf((db + 20.) / 40.)
-    } else {
-        0.3 + 0.7 * (db.min(6.) + 20.) / 26.
-    }
+    fader_position(db.into()) as f32
 }
 
+/// At the bottom it is off.
 pub(crate) fn decibels(fraction: f32) -> f32 {
-    let x = fraction.clamp(0., 1.);
-    if x <= 0.3 {
-        40. * (x / 0.3).log10() - 20.
-    } else {
-        ((x - 0.3) * 26. / 0.7 - 20.).min(6.)
+    match fader_decibels(fraction.into()) {
+        MIN_VOLUME_DB => f32::NEG_INFINITY,
+        db => db as f32,
     }
 }
 
 pub(crate) fn db_text(db: f32) -> String {
     if !db.is_finite() {
-        "−∞".into()
-    } else if db > 0. {
-        format!("+{db:.1}")
-    } else {
-        format!("{db:.1}")
+        return "−∞".into();
+    }
+    // A value on a curve can be a little beside zero.
+    match (db * 10.).round() / 10. {
+        0. => "0.0".into(),
+        db => format!("{}{db:.1}", if db > 0. { "+" } else { "" }),
     }
 }
 
@@ -344,24 +496,28 @@ fn pan_number(pan: f32) -> i32 {
 enum Field {
     Volume,
     Pan,
+    Send(u128),
     Name,
 }
 
+#[derive(Clone, Copy)]
 struct Drag {
     field: Field,
     last_y: Pixels,
+    // Keep travel below the first audible dB, so small Shift moves add up.
+    position: f32,
     value: f32,
     travel: f32,
-    moved: bool,
 }
 
 struct Controls {
     data: StripData,
-    rows: usize,
+    rows: RackRows,
+    scroll: ScrollHandle,
     catalog: Rc<PluginCatalog>,
     menu: Option<(Point<Pixels>, Entity<PluginMenu>)>,
     edit: Option<(Field, ui::Editor)>,
-    drag: Option<Drag>,
+    drag: Rc<Cell<Option<Drag>>>,
 }
 
 impl Controls {
@@ -374,7 +530,12 @@ impl Controls {
 
     fn edit(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
         let value = match field {
-            Field::Volume => self.data.volume_db.to_string(),
+            Field::Volume | Field::Send(_) => {
+                let Some(db) = self.data.value_mut(field).copied() else {
+                    return;
+                };
+                db.to_string()
+            }
             Field::Pan => pan_number(self.data.pan).to_string(),
             Field::Name => self.data.name.clone(),
         };
@@ -385,9 +546,7 @@ impl Controls {
             move |this: &mut Self, text, cx| {
                 match field {
                     Field::Name => {
-                        let Some(track) = this.data.track else {
-                            return false;
-                        };
+                        let track = this.data.track;
                         if text.is_empty() {
                             return false;
                         }
@@ -398,7 +557,7 @@ impl Controls {
                             });
                         }
                     }
-                    Field::Volume => {
+                    Field::Volume | Field::Send(_) => {
                         let Ok(db) = text.parse::<f32>() else {
                             return false;
                         };
@@ -431,22 +590,36 @@ impl Controls {
 
     fn change(&mut self, field: Field, value: f32, finished: bool, cx: &mut Context<Self>) {
         let track = self.data.track;
-        if field == Field::Pan {
-            self.data.pan = value;
-            cx.emit(StripEvent::SetPan {
-                track,
-                pan: value,
-                finished,
-            });
-        } else {
-            self.data.volume_db = value;
-            cx.emit(StripEvent::SetVolume {
+        let Some(current) = self.data.value_mut(field) else {
+            return;
+        };
+        *current = value;
+        let event = match field {
+            Field::Volume => StripEvent::SetVolume {
                 track,
                 db: value,
                 finished,
-            });
-        }
+            },
+            Field::Pan => StripEvent::SetPan {
+                track,
+                pan: value,
+                finished,
+            },
+            Field::Send(send) => StripEvent::SetSendLevel {
+                send,
+                db: value,
+                finished,
+            },
+            Field::Name => return,
+        };
+        cx.emit(event);
         cx.notify();
+    }
+
+    fn finish(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.drag.take() {
+            self.change(drag.field, drag.value, true, cx);
+        }
     }
 
     fn press(
@@ -457,66 +630,75 @@ impl Controls {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.drag = None;
+        self.finish(cx);
         if event.modifiers.alt {
             return self.change(field, 0., true, cx);
         }
         if event.click_count == 2 {
             return self.edit(field, window, cx);
         }
-        let value = if field == Field::Pan {
-            self.data.pan
-        } else {
-            fraction(self.data.volume_db)
+        let Some(value) = self.data.value_mut(field).copied() else {
+            return;
         };
-        self.drag = Some(Drag {
+        self.drag.set(Some(Drag {
             field,
             last_y: event.position.y,
+            position: if field == Field::Pan {
+                value
+            } else {
+                fraction(value)
+            },
             travel,
             value,
-            moved: false,
-        });
-        cx.notify();
+        }));
+        // Holding still must override a curve, even before the first move.
+        self.change(field, value, false, cx);
     }
 
     fn drag(&mut self, position: Option<Point<Pixels>>, fine: bool, cx: &mut Context<Self>) {
-        let Some(drag) = &mut self.drag else { return };
-        if let Some(position) = position {
-            let dy = (drag.last_y - position.y) / px(drag.travel);
-            drag.last_y = position.y;
-            let min = if drag.field == Field::Pan { -1. } else { 0. };
-            let next = (drag.value + dy * if fine { 0.1 } else { 1. }).clamp(min, 1.);
-            if next == drag.value {
-                return;
-            }
-            drag.value = next;
-            drag.moved = true;
+        let Some(position) = position else {
+            return self.finish(cx);
+        };
+        let Some(mut drag) = self.drag.get() else {
+            return;
+        };
+        let dy = (drag.last_y - position.y) / px(drag.travel);
+        drag.last_y = position.y;
+        let step = dy * if fine { 0.1 } else { 1. };
+        if step == 0. {
+            return;
         }
         let field = drag.field;
-        let value = if field == Field::Pan {
-            drag.value
+        let min = if field == Field::Pan { -1. } else { 0. };
+        drag.position = (drag.position + step).clamp(min, 1.);
+        let next = if field == Field::Pan {
+            drag.position
         } else {
-            decibels(drag.value)
+            decibels(drag.position)
         };
-        let moved = drag.moved;
-        if position.is_none() {
-            self.drag = None;
-            cx.notify();
-        }
-        if moved {
-            self.change(field, value, position.is_none(), cx);
+        let changed = next != drag.value;
+        drag.value = next;
+        self.drag.set(Some(drag));
+        if changed {
+            self.change(field, next, false, cx);
         }
     }
 
-    fn wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn wheel(&mut self, field: Field, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(12.));
         if delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
             return;
         }
         cx.stop_propagation();
+        if self.drag.get().is_some() {
+            return;
+        }
+        let Some(value) = self.data.value_mut(field).copied() else {
+            return;
+        };
         let step = delta.y / px(if event.modifiers.shift { 6000. } else { 600. });
-        let db = decibels(fraction(self.data.volume_db) + step);
-        self.change(Field::Volume, db, true, cx);
+        let db = decibels(fraction(value) + step);
+        self.change(field, db, true, cx);
     }
 
     fn pan(&self, cx: &Context<Self>) -> Div {
@@ -533,9 +715,6 @@ impl Controls {
             .flex()
             .items_center()
             .justify_center();
-        if self.data.kind == StripKind::Output {
-            return row.child(strip_caption("Stereo"));
-        }
         if let Some(field) = self.field(Field::Pan) {
             return row.px_2().child(field);
         }
@@ -625,11 +804,12 @@ impl Controls {
             .id("fader")
             .debug_selector(|| "fader".into())
             .flex_1()
+            .min_h(px(MIN_FADER))
             .relative()
             .w(px(65.))
             .ml(px(5.))
             .cursor_row_resize()
-            .on_scroll(cx.listener(Self::wheel))
+            .on_scroll(cx.listener(|this, e, _, cx| this.wheel(Field::Volume, e, cx)))
             .child(drawing)
             .child(
                 div()
@@ -674,6 +854,7 @@ impl Controls {
                 .when(d.selected && !on, |d| d.bg(theme::panel()))
         };
         let muted = d.muted;
+        let is_output = d.kind == StripKind::Output;
         let mut switches = div()
             .flex()
             .items_center()
@@ -682,7 +863,7 @@ impl Controls {
             .h(px(28.))
             .child(
                 button("M", muted, theme::mute())
-                    .when(track.is_some(), |d| d.rounded_r_none())
+                    .when(!is_output, |d| d.rounded_r_none())
                     .when(d.silenced_by_solo && !muted, |d| {
                         d.text_color(theme::mute())
                             .border_1()
@@ -695,7 +876,7 @@ impl Controls {
                         })
                     })),
             );
-        if let Some(track) = track {
+        if !is_output {
             let soloed = d.soloed;
             let solo = button("S", soloed, theme::cycle()).rounded_l_none();
             switches =
@@ -726,6 +907,7 @@ impl Controls {
     fn footer(&self, cx: &Context<Self>) -> Div {
         let d = &self.data;
         let track = d.track;
+        let is_output = d.kind == StripKind::Output;
         let volume = div()
             .id("volume")
             .debug_selector(|| "volume".into())
@@ -741,7 +923,7 @@ impl Controls {
                 MouseButton::Left,
                 cx.listener(|this, e, w, cx| this.press(Field::Volume, e, 180., w, cx)),
             )
-            .on_scroll(cx.listener(Self::wheel))
+            .on_scroll(cx.listener(|this, e, _, cx| this.wheel(Field::Volume, e, cx)))
             .child(db_text(d.volume_db));
         let name = d.name.clone();
         let label = div()
@@ -756,7 +938,7 @@ impl Controls {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    if event.click_count == 2 && track.is_some() {
+                    if event.click_count == 2 && !is_output {
                         this.edit(Field::Name, window, cx);
                     } else {
                         cx.emit(StripEvent::Select(track));
@@ -770,7 +952,7 @@ impl Controls {
             .children(match d.kind {
                 StripKind::Instrument => Some(icon(Icon::Keys, 14.0, theme::text_dim())),
                 StripKind::Audio => Some(icon(Icon::Wave, 14.0, theme::text_dim())),
-                StripKind::Output => None,
+                StripKind::Bus | StripKind::Output => None,
             })
             .child(div().min_w_0().truncate().child(d.name.clone()));
         div()
@@ -1015,65 +1197,285 @@ impl Controls {
             )))
     }
 
-    fn inserts(&self, cx: &Context<Self>) -> Div {
+    fn inserts(&self, cx: &Context<Self>) -> Stateful<Div> {
         let d = &self.data;
+        let track = d.track;
         let mut rack = div()
-            .h(px(insert_height(self.rows)))
             .flex_none()
+            .h(px(self.rows.height()))
             .flex()
             .flex_col()
             .px(px(7.))
             .pt(px(7.))
             .gap(px(2.));
-        let Some(track) = d.track else {
-            return rack.child(strip_caption("Stereo Out"));
+        rack = match d.kind {
+            StripKind::Instrument => {
+                let instrument = d.slots.iter().find(|s| s.instrument);
+                rack.child(self.slot(track, true, 0, instrument, cx))
+            }
+            StripKind::Audio => rack.child(input_slot(track, d.input.unwrap_or_default(), cx)),
+            StripKind::Bus => rack.child(strip_caption("Bus")),
+            StripKind::Output => rack.child(strip_caption("Stereo Out")),
         };
-        rack = if d.kind == StripKind::Instrument {
-            rack.child(self.slot(track, true, 0, d.slots.iter().find(|s| s.instrument), cx))
-        } else {
-            rack.children(d.input.map(|input| input_slot(track, input, cx)))
-        };
-        for (position, slot) in d.effects().map(Some).chain([None]).take(MAX_FX).enumerate() {
-            rack = rack.child(self.slot(track, false, position, slot, cx));
+        let effects = d.effects().map(Some).chain([None]).take(MAX_FX);
+        rack = rack.child(
+            div()
+                .flex_none()
+                .h(px(ROW * self.rows.effects as f32 - 2.))
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(
+                    effects
+                        .enumerate()
+                        .map(|(i, slot)| self.slot(track, false, i, slot, cx)),
+                ),
+        );
+        if d.kind != StripKind::Output {
+            let empty = menu_slot("new-send", "Sends", cx, move |at, _| {
+                StripEvent::OpenSends {
+                    track,
+                    send: None,
+                    at,
+                }
+            })
+            .h(px(14.))
+            .line_height(px(14.))
+            .bg(theme::lcd())
+            .text_color(theme::text_dim());
+            rack = rack
+                .children(d.sends.iter().map(|send| self.send(send, cx)))
+                .child(empty);
         }
-        rack
+        let scroll = self.scroll.clone();
+        self.rows
+            .space()
+            .id("rack")
+            .debug_selector(|| "rack".into())
+            .overflow_y_scroll()
+            .restrict_scroll_to_axis()
+            .track_scroll(&self.scroll)
+            .on_scroll(move |event, window, _| {
+                // A wheel event invalidates just one strip. The other cached
+                // racks share its offset and need to be painted too.
+                if scroll.max_offset().y > px(0.) && event.delta.pixel_delta(px(12.)).y != px(0.) {
+                    window.refresh();
+                }
+            })
+            .child(rack)
+    }
+
+    fn send(&self, send: &SendData, cx: &Context<Self>) -> Stateful<Div> {
+        let track = self.data.track;
+        let id = send.id;
+        let field = Field::Send(id);
+        let row = div()
+            .id(format!("send-{id}"))
+            .debug_selector(|| format!("send-{id}"))
+            .flex_none()
+            .h(px(19.))
+            .flex()
+            .items_center()
+            .gap(px(2.));
+        if let Some(editor) = self.field(field) {
+            return row.child(editor);
+        }
+        let held = self.drag.get().is_some_and(|d| d.field == field);
+        let bypassed = send.bypassed;
+        let name = menu_slot("send-slot", &send.to, cx, move |at, alt| {
+            if alt {
+                StripEvent::BypassSend {
+                    send: id,
+                    bypassed: !bypassed,
+                }
+            } else {
+                StripEvent::OpenSends {
+                    track,
+                    send: Some(id),
+                    at,
+                }
+            }
+        })
+        .flex_1()
+        .min_w_0()
+        .bg(theme::card())
+        .when(bypassed, |d| d.text_color(theme::text_dim()))
+        .tooltip(ui::tip(format!(
+            "{} · {} dB",
+            send.to,
+            db_text(send.level_db)
+        )));
+        let level = fraction(send.level_db);
+        let color = send.color();
+        let knob = div()
+            .id("send-level")
+            .debug_selector(|| "send-level".into())
+            .relative()
+            .flex_none()
+            .w(px(22.))
+            .h_full()
+            .cursor_row_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e, w, cx| this.press(field, e, 150., w, cx)),
+            )
+            .on_scroll(cx.listener(move |this, e, _, cx| this.wheel(field, e, cx)))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        paint_send(bounds.center(), level, color, window);
+                    },
+                )
+                .size_full(),
+            );
+        row.child(name.when(held, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(5.))
+                    .bg(theme::lcd())
+                    .text_color(color)
+                    .text_center()
+                    .child(format!("{} dB", db_text(send.level_db))),
+            )
+        }))
+        .child(ui::findable(knob, "send-level", send.to.clone()))
+    }
+
+    fn routing(&self, cx: &Context<Self>) -> Div {
+        let d = &self.data;
+        let track = d.track;
+        let mut rows = div()
+            .flex_none()
+            .h(px(ROUTING))
+            .px(px(7.))
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        if d.kind != StripKind::Output {
+            let output = d.output.as_deref().unwrap_or("Stereo Out");
+            rows = rows.child(
+                menu_slot("output-slot", output, cx, move |at, _| {
+                    StripEvent::OpenOutputs { track, at }
+                })
+                .tooltip(ui::tip(output.to_owned())),
+            );
+        }
+        let (label, color) = d.automation.label();
+        rows.child(
+            menu_slot("automation-slot", label, cx, move |at, _| {
+                StripEvent::OpenAutomation { track, at }
+            })
+            .mt_auto()
+            .mb(px(2.))
+            .bg(theme::lcd())
+            .text_color(color),
+        )
     }
 }
 
-/// Where the sound of an audio track comes from. The others in a shared project have
-/// their own devices, so everybody chooses for themselves.
-fn input_slot(track: u128, input: InputChannels, cx: &Context<Controls>) -> Stateful<Div> {
-    let label = input.to_string();
-    let open = move |at, cx: &mut Context<Controls>| cx.emit(StripEvent::OpenInputs { track, at });
+impl AutomationData {
+    fn label(self) -> (&'static str, Hsla) {
+        crate::track_header::mode(self.mode, self.is_ignored, self.has_curves)
+    }
+}
+
+impl SendData {
+    fn color(&self) -> Hsla {
+        if self.bypassed {
+            theme::text_dim()
+        } else if self.tap == Tap::PostPan {
+            theme::accent()
+        } else {
+            theme::mute()
+        }
+    }
+}
+
+fn paint_send(center: Point<Pixels>, level: f32, color: Hsla, window: &mut Window) {
+    let at = |level: f32, radius: f32| {
+        let angle = (level * 2. - 1.) * 2.35;
+        center + point(px(radius * angle.sin()), px(-radius * angle.cos()))
+    };
+    let face = Bounds::centered_at(center, size(px(12.), px(12.)));
+    window.paint_quad(fill(face, theme::lit()).corner_radii(px(6.)));
+    for (end, color) in [(1., theme::lcd()), (level, color)] {
+        if end > 0. {
+            let mut arc = gpui::PathBuilder::stroke(px(2.));
+            arc.move_to(at(0., 8.));
+            arc.arc_to(
+                point(px(8.), px(8.)),
+                px(0.),
+                end * 4.7 > std::f32::consts::PI,
+                true,
+                at(end, 8.),
+            );
+            if let Ok(path) = arc.build() {
+                window.paint_path(path, color);
+            }
+        }
+    }
+    let dot = Bounds::centered_at(at(level, 4.), size(px(2.), px(2.)));
+    window.paint_quad(fill(dot, theme::text()).corner_radii(px(1.)));
+}
+
+fn menu_slot(
+    id: &'static str,
+    label: &str,
+    cx: &Context<Controls>,
+    action: impl Fn(Point<Pixels>, bool) -> StripEvent + Copy + 'static,
+) -> Stateful<Div> {
+    // A click reports the pointer, which can be anywhere inside the row.
+    let corner = Rc::new(Cell::new(Point::default()));
+    let bounds = corner.clone();
+    let menu = corner.clone();
     let slot = div()
-        .id("input-slot")
-        .debug_selector(|| "input-slot".into())
+        .id(id)
+        .debug_selector(|| id.into())
         .relative()
         .flex_none()
-        .w_full()
         .h(px(19.))
         .px_1()
         .rounded(px(5.))
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(4.))
         .text_size(px(11.))
         .line_height(px(18.))
         .cursor_pointer()
         .bg(theme::control_hover())
         .hover(|d| d.bg(theme::lit()))
-        .tooltip(ui::tip("What this track records from"))
+        .child(
+            canvas(move |b, _, _| bounds.set(b.bottom_left()), |_, _, _, _| ())
+                .absolute()
+                .inset_0(),
+        )
         .on_any_mouse_down(cx.listener(move |_, event: &MouseDownEvent, _, cx| {
             if ui::wants_menu(event) {
                 cx.stop_propagation();
-                open(event.position, cx);
+                cx.emit(action(menu.get(), false));
             }
         }))
-        .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| open(event.position(), cx)));
-    ui::findable(slot, "input-slot", label.clone())
-        .child(div().min_w_0().truncate().child(label))
-        .child(icon(Icon::Chevron, 9.0, theme::text_dim()))
+        .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
+            if !event.modifiers().control {
+                cx.emit(action(corner.get(), event.modifiers().alt));
+            }
+        }));
+    ui::findable(slot, id, label.to_owned())
+        .child(div().min_w_0().truncate().child(label.to_owned()))
+}
+
+/// Where the sound of an audio track comes from. The others in a shared project have
+/// their own devices, so everybody chooses for themselves.
+fn input_slot(track: u128, input: InputChannels, cx: &Context<Controls>) -> Stateful<Div> {
+    menu_slot("input-slot", &input.to_string(), cx, move |at, _| {
+        StripEvent::OpenInputs { track, at }
+    })
+    .gap(px(4.))
+    .tooltip(ui::tip("What this track records from"))
+    .child(icon(Icon::Chevron, 9.0, theme::text_dim()))
 }
 
 fn strip_caption(text: &'static str) -> Div {
@@ -1166,22 +1568,27 @@ impl Render for Controls {
                 theme::panel()
             })
             .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                if let Some(track) = this.data.track.filter(|_| ui::wants_menu(event)) {
-                    let at = event.position;
+                if ui::wants_menu(event) {
+                    let (track, at) = (this.data.track, event.position);
                     cx.emit(StripEvent::OpenMenu { track, at });
                 }
             }))
             .child(self.inserts(cx))
+            .child(self.routing(cx))
             .child(self.pan(cx))
             .child(self.fader(cx))
             .child(self.footer(cx))
-            .when(self.drag.is_some(), |d| {
+            // The release can arrive in the same frame as the press.
+            .child({
+                let drag = self.drag.clone();
                 let view = cx.weak_entity();
-                d.child(ui::pointer_tracker(move |position, window, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        this.drag(position, window.modifiers().shift, cx)
-                    });
-                }))
+                ui::pointer_tracker(move |position, window, cx| {
+                    if drag.get().is_some() {
+                        let _ = view.update(cx, |this, cx| {
+                            this.drag(position, window.modifiers().shift, cx)
+                        });
+                    }
+                })
             })
             .when_some(self.menu.clone(), |d, (at, menu)| {
                 d.child(ui::popup_at(at, menu.clone(), move |_, w, cx| {
@@ -1214,7 +1621,7 @@ impl Bar {
 
 struct Meter {
     visible: Rc<Cell<bool>>,
-    track: Option<u128>,
+    track: u128,
     bars: [Bar; 2],
     peak_db: f32,
     last: Instant,
@@ -1348,6 +1755,12 @@ mod tests {
     use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext};
 
     #[test]
+    fn a_level_beside_zero_has_no_sign() {
+        let texts = [-0.04, 0.04, -0.06, 1.5, f32::NEG_INFINITY].map(db_text);
+        assert_eq!(texts, ["0.0", "0.0", "-0.1", "+1.5", "−∞"]);
+    }
+
+    #[test]
     fn fader_scale_and_pan_endpoints() {
         assert_eq!(decibels(0.), f32::NEG_INFINITY);
         assert!(fraction(-20.) < 0.5);
@@ -1427,6 +1840,14 @@ mod tests {
         let start = center(cx, "fader");
         let none = Modifiers::default();
         cx.simulate_mouse_down(start, MouseButton::Left, none);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::SetVolume {
+                track: 0,
+                db: -6.5,
+                finished: false
+            }
+        );
         let to = start + point(px(190.), px(-20.));
         cx.simulate_mouse_move(
             to,
@@ -1460,7 +1881,7 @@ mod tests {
         assert_eq!(
             events.try_recv().unwrap(),
             StripEvent::SetVolume {
-                track: Some(0),
+                track: 0,
                 db,
                 finished: true
             }
@@ -1471,7 +1892,7 @@ mod tests {
         assert_eq!(
             events.try_recv().unwrap(),
             StripEvent::SetVolume {
-                track: Some(0),
+                track: 0,
                 db: 0.,
                 finished: true
             }
@@ -1487,6 +1908,216 @@ mod tests {
     }
 
     #[gpui::test]
+    fn holding_still_overrides_only_the_held_control(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 1);
+        let mut events = cx.events(&view);
+        for (id, field) in [
+            ("fader", Field::Volume),
+            ("pan", Field::Pan),
+            ("send-level", Field::Send(101)),
+        ] {
+            let mut initial = strip(1);
+            initial.sends.truncate(1);
+            view.update(cx, |v, cx| v.set_data(initial.clone(), cx));
+            cx.run_until_parked();
+            let at = center(cx, id);
+            let none = Modifiers::default();
+            let event = |finished| match field {
+                Field::Volume => StripEvent::SetVolume {
+                    track: 1,
+                    db: -1.,
+                    finished,
+                },
+                Field::Pan => StripEvent::SetPan {
+                    track: 1,
+                    pan: 0.,
+                    finished,
+                },
+                _ => StripEvent::SetSendLevel {
+                    send: 101,
+                    db: -12.,
+                    finished,
+                },
+            };
+            cx.simulate_mouse_down(at, MouseButton::Left, none);
+            assert_eq!(events.try_recv().unwrap(), event(false));
+            let positions = |cx: &VisualTestContext| {
+                cx.read(|cx| view.read(cx).controls.read(cx).data.positions())
+            };
+            let mut next = Positions {
+                volume_db: -20.,
+                pan: 1.,
+                muted: true,
+                sends: vec![-30.],
+            };
+            view.update(cx, |v, cx| v.follow(&next, cx));
+            let mut expected = next.clone();
+            match field {
+                Field::Volume => expected.volume_db = -1.,
+                Field::Pan => expected.pan = 0.,
+                _ => expected.sends[0] = -12.,
+            }
+            assert_eq!(positions(cx), expected);
+            next.volume_db = 4.;
+            next.pan = -1.;
+            next.sends[0] = 0.;
+            initial.set_positions(&next);
+            view.update(cx, |v, cx| v.set_data(initial, cx));
+            cx.simulate_mouse_up(at, MouseButton::Left, none);
+            assert_eq!(events.try_recv().unwrap(), event(true));
+            view.update(cx, |v, cx| v.follow(&next, cx));
+            assert_eq!(positions(cx), next);
+            assert!(events.try_recv().is_err());
+        }
+    }
+
+    #[gpui::test]
+    fn send_follows_a_fader_curve_and_keeps_its_identity(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 1);
+        let mut events = cx.events(&view);
+        let mut data = strip(1);
+        data.sends.truncate(1);
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let from = center(cx, "send-level");
+        let none = Modifiers::default();
+        let level = |db, finished| StripEvent::SetSendLevel {
+            send: 101,
+            db,
+            finished,
+        };
+        cx.simulate_mouse_down(from, MouseButton::Left, none);
+        assert_eq!(events.try_recv().unwrap(), level(-12., false));
+        let fine = from - point(px(0.), px(15.));
+        cx.simulate_mouse_move(
+            fine,
+            MouseButton::Left,
+            Modifiers {
+                shift: true,
+                ..none
+            },
+        );
+        let db = decibels(fraction(-12.) + 0.01);
+        assert_eq!(events.try_recv().unwrap(), level(db, false));
+        let mut reordered = strip(1);
+        reordered.sends.reverse();
+        view.update(cx, |v, cx| v.set_data(reordered, cx));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let data = &view.read(cx).controls.read(cx).data;
+            assert_eq!(data.positions().sends, [f32::NEG_INFINITY, db]);
+        });
+        let end = fine - point(px(30.), px(15.));
+        cx.simulate_mouse_move(end, MouseButton::Left, none);
+        let db = decibels(fraction(-12.) + 0.01 + 0.1);
+        assert_eq!(events.try_recv().unwrap(), level(db, false));
+        cx.simulate_mouse_up(end, MouseButton::Left, none);
+        assert_eq!(events.try_recv().unwrap(), level(db, true));
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn send_reset_wheel_and_typed_values_commit_once(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 1);
+        let mut events = cx.events(&view);
+        let mut data = strip(1);
+        data.sends.truncate(1);
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let level = |db| StripEvent::SetSendLevel {
+            send: 101,
+            db,
+            finished: true,
+        };
+        let position = center(cx, "send-level");
+        cx.simulate_click(
+            position,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(events.try_recv().unwrap(), level(0.));
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        });
+        assert_eq!(
+            events.try_recv().unwrap(),
+            level(decibels(fraction(0.) - 0.02))
+        );
+        enter(cx, "send-level", "6.1");
+        assert!(cx.debug_bounds("text-field").is_some());
+        cx.simulate_keystrokes("escape");
+        for (text, db) in [("-9.5", -9.5), ("-inf", f32::NEG_INFINITY)] {
+            enter(cx, "send-level", text);
+            assert_eq!(events.try_recv().unwrap(), level(db));
+        }
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn release_before_the_next_frame_ends_the_hold(cx: &mut TestAppContext) {
+        use gpui::{MouseUpEvent, PlatformInput};
+        let (view, cx) = setup(cx, 0);
+        let mut events = cx.events(&view);
+        let position = center(cx, "fader");
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    position,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                PlatformInput::MouseUp(MouseUpEvent {
+                    position,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+        });
+        for finished in [false, true] {
+            assert_eq!(
+                events.try_recv().unwrap(),
+                StripEvent::SetVolume {
+                    track: 0,
+                    db: -6.5,
+                    finished
+                }
+            );
+        }
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn double_click_closes_an_outstanding_press_before_typing(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 0);
+        let mut events = cx.events(&view);
+        let at = center(cx, "fader");
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        enter(cx, "fader", "-4");
+        for (db, finished) in [(-6.5, false), (-6.5, true), (-4., true)] {
+            assert_eq!(
+                events.try_recv().unwrap(),
+                StripEvent::SetVolume {
+                    track: 0,
+                    db,
+                    finished
+                }
+            );
+        }
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
     fn text_values_validate_and_escape_does_not_commit(cx: &mut TestAppContext) {
         let (strip, cx) = setup(cx, 1);
         let mut events = cx.events(&strip);
@@ -1495,7 +2126,7 @@ mod tests {
             assert_eq!(
                 events.try_recv().unwrap(),
                 StripEvent::SetVolume {
-                    track: Some(1),
+                    track: 1,
                     db,
                     finished: true
                 }
@@ -1512,7 +2143,7 @@ mod tests {
             assert_eq!(
                 events.try_recv().unwrap(),
                 StripEvent::SetPan {
-                    track: Some(1),
+                    track: 1,
                     pan,
                     finished: true
                 }
@@ -1617,6 +2248,10 @@ mod tests {
             matches!(events.try_recv(),Ok(StripEvent::AddPlugin {choice,..}) if choice.instrument && choice.category=="Keys")
         );
         click(cx, "Audio FX");
+        assert!(cx.debug_bounds("menu-Moss").is_some());
+        for _ in moss_session::Effect::ALL {
+            cx.simulate_keystrokes("down");
+        }
         cx.simulate_keystrokes("down enter");
         assert_eq!(
             events.try_recv().unwrap(),
@@ -1629,22 +2264,215 @@ mod tests {
     }
 
     #[gpui::test]
+    fn slot_menus_open_at_the_lower_left_and_option_bypasses(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 1);
+        let mut data = strip(1);
+        data.sends.truncate(1);
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let mut events = cx.events(&view);
+        let track = 1;
+        for id in [
+            "input-slot",
+            "send-slot",
+            "new-send",
+            "output-slot",
+            "automation-slot",
+        ] {
+            let bounds = cx.debug_bounds(id).unwrap();
+            let at = bounds.bottom_left();
+            let event = match id {
+                "input-slot" => StripEvent::OpenInputs { track, at },
+                "send-slot" => StripEvent::OpenSends {
+                    track,
+                    send: Some(101),
+                    at,
+                },
+                "new-send" => StripEvent::OpenSends {
+                    track,
+                    send: None,
+                    at,
+                },
+                "output-slot" => StripEvent::OpenOutputs { track, at },
+                _ => StripEvent::OpenAutomation { track, at },
+            };
+            cx.simulate_click(bounds.center(), Modifiers::default());
+            assert_eq!(events.try_recv().unwrap(), event, "{id}");
+        }
+        let name = center(cx, "send-slot");
+        cx.simulate_click(
+            name,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::BypassSend {
+                send: 101,
+                bypassed: true
+            }
+        );
+        assert!(events.try_recv().is_err());
+    }
+
+    #[cfg(feature = "drive")]
+    #[gpui::test]
+    fn drive_can_find_each_send_by_its_bus_name(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 1);
+        let controls = cx.update(|window, cx| {
+            cx.set_global(ui::Registry::default());
+            window.refresh();
+            window.draw(cx).clear(cx);
+            cx.remove_global::<ui::Registry>().0
+        });
+        let mut events = cx.events(&view);
+        for (id, text) in [
+            ("send-slot", "Room"),
+            ("send-level", "Room"),
+            ("send-slot", "Long Echo"),
+            ("send-level", "Long Echo"),
+            ("new-send", "Sends"),
+            ("output-slot", "Stereo Out"),
+            ("automation-slot", "Touch"),
+        ] {
+            let control = controls
+                .iter()
+                .find(|c| c.id == id && c.text == text)
+                .unwrap();
+            assert!(!control.bounds.is_empty());
+            if id == "send-slot" {
+                cx.simulate_click(control.bounds.center(), Modifiers::default());
+                assert_eq!(
+                    events.try_recv().unwrap(),
+                    StripEvent::OpenSends {
+                        track: 1,
+                        send: Some(if text == "Room" { 101 } else { 102 }),
+                        at: control.bounds.bottom_left(),
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn send_taps_and_automation_modes_have_distinct_colours() {
+        let mut send = strip(1).sends.remove(0);
+        assert_eq!(send.color(), theme::accent());
+        for tap in [Tap::PostFader, Tap::PreFader] {
+            send.tap = tap;
+            assert_eq!(send.color(), theme::mute());
+        }
+        send.bypassed = true;
+        assert_eq!(send.color(), theme::text_dim());
+        assert_eq!(
+            AutomationData::default().label(),
+            ("Read", theme::text_dim())
+        );
+        for (i, label, color) in [
+            (0, "Read", theme::accent()),
+            (1, "Touch", theme::cycle()),
+            (2, "Latch", theme::cycle()),
+            (3, "Write", theme::alarm()),
+        ] {
+            let mut automation = strip(i).automation;
+            assert_eq!(automation.label(), (label, color));
+            automation.is_ignored = true;
+            assert_eq!(automation.label(), ("Off", theme::text_dim()));
+            automation.is_ignored = false;
+            assert_eq!(automation.label(), (label, color));
+        }
+    }
+
+    #[gpui::test]
+    fn bus_has_effects_sends_and_solo_but_no_recording(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 6);
+        let mut events = cx.events(&view);
+        for id in ["input-slot", "Instrument", "R"] {
+            assert!(cx.debug_bounds(id).is_none(), "{id}");
+        }
+        for id in ["Audio FX", "pan", "output-slot", "automation-slot", "S"] {
+            assert!(cx.debug_bounds(id).is_some(), "{id}");
+        }
+        click(cx, "new-send");
+        assert!(matches!(
+            events.try_recv(),
+            Ok(StripEvent::OpenSends {
+                track: 6,
+                send: None,
+                ..
+            })
+        ));
+    }
+
+    #[gpui::test]
+    fn moss_effects_work_without_a_scan_and_never_appear_as_instruments(cx: &mut TestAppContext) {
+        use moss_session::Effect;
+        let (view, cx) = setup(cx, 5);
+        let mut events = cx.events(&view);
+        view.update(cx, |v, cx| v.set_catalog(Rc::default(), cx));
+        click(cx, "Instrument");
+        assert!(cx.debug_bounds("menu-Moss").is_none());
+        cx.simulate_input("Moss");
+        cx.simulate_keystrokes("enter escape");
+        assert!(events.try_recv().is_err());
+        click(cx, "Audio FX");
+        let heading = cx.debug_bounds("menu-Moss").unwrap();
+        assert!(heading.bottom() <= cx.debug_bounds("menu-Gain").unwrap().top());
+        click(cx, "menu-Moss");
+        cx.simulate_keystrokes("up enter");
+        let StripEvent::AddPlugin {
+            track: 5,
+            choice,
+            position: 0,
+        } = events.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(choice.built_in, Some(Effect::Gain));
+        assert_eq!(choice.key, "moss:0");
+        view.update(cx, |v, cx| v.set_data(strip(0), cx));
+        cx.run_until_parked();
+        let menu = center(cx, "slot-3") + point(px(40.), px(0.));
+        cx.simulate_click(menu, Modifiers::default());
+        cx.simulate_input("moss REV");
+        cx.simulate_keystrokes("enter");
+        let StripEvent::ReplacePlugin { slot: 3, choice } = events.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(choice.built_in, Some(Effect::Reverb));
+        assert_eq!(choice.key, "moss:3");
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
     fn output_has_no_track_actions_and_reset_names_the_output(cx: &mut TestAppContext) {
         let (strip, cx) = setup(cx, 7);
         let mut events = cx.events(&strip);
-        for id in ["Audio FX", "Instrument", "S", "R"] {
+        for id in ["Audio FX", "pan", "automation-slot"] {
+            assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+        }
+        for id in [
+            "Instrument",
+            "S",
+            "R",
+            "new-send",
+            "send-slot",
+            "output-slot",
+        ] {
             assert!(cx.debug_bounds(id).is_none());
         }
         click(cx, "peak");
         assert_eq!(
             events.try_recv().unwrap(),
-            StripEvent::ResetPeak { track: None }
+            StripEvent::ResetPeak { track: 7 }
         );
         click(cx, "M");
         assert_eq!(
             events.try_recv().unwrap(),
             StripEvent::SetMute {
-                track: None,
+                track: 7,
                 muted: true
             }
         );
@@ -1767,13 +2595,21 @@ mod tests {
         let to = from + point(px(0.), px(40.));
         let none = Modifiers::default();
         cx.simulate_mouse_down(from, MouseButton::Left, none);
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::SetPan {
+                track: 1,
+                pan: 0.,
+                finished: false
+            }
+        );
         cx.simulate_mouse_move(to, MouseButton::Left, none);
         cx.simulate_mouse_up(to, MouseButton::Left, none);
         for finished in [false, true] {
             assert_eq!(
                 events.try_recv().unwrap(),
                 StripEvent::SetPan {
-                    track: Some(1),
+                    track: 1,
                     pan: -0.5,
                     finished
                 }
@@ -1783,7 +2619,7 @@ mod tests {
         assert_eq!(
             events.try_recv().unwrap(),
             StripEvent::SetPan {
-                track: Some(1),
+                track: 1,
                 pan: 0.,
                 finished: true
             }

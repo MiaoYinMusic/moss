@@ -1,7 +1,6 @@
 //! The document: a table of values in which the latest writer wins.
 
-use std::collections::HashMap;
-use std::collections::hash_map;
+use std::collections::{BTreeMap, HashMap, hash_map};
 
 use crate::value::Birth;
 use crate::{Change, ChangeId, Field, FileHash, ObjectId, Ticks, Value};
@@ -182,6 +181,18 @@ impl Record {
 
     pub fn colour(&self) -> Option<u32> {
         (self.integer(Field::COLOUR)).and_then(|rgb| u32::try_from(rgb).ok())
+    }
+
+    /// The knobs of a built-in effect that somebody has turned.
+    pub fn knobs(&self) -> BTreeMap<u16, f64> {
+        let values = self.entries().filter_map(|(field, entry)| {
+            let Value::Number(value) = entry.value else {
+                return None;
+            };
+            let knob = field.as_parameter()?;
+            value.is_finite().then_some((knob, value))
+        });
+        values.collect()
     }
 
     pub fn raw(&self, field: Field) -> &Value {

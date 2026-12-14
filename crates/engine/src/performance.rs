@@ -49,6 +49,20 @@ struct Raw {
     rank: Rank,
 }
 
+/// Only the resolved events must survive while a processor works. The
+/// temporary list used for sorting can be shared by all tracks.
+pub(crate) struct Scratch(EventList<Raw>);
+
+impl Scratch {
+    pub fn new() -> Self {
+        Self(EventList::new(Raw {
+            event: UNUSED,
+            source: Source::Plan,
+            rank: Rank::Release,
+        }))
+    }
+}
+
 /// The state of an instrument's keys and controllers, and its next events.
 pub(crate) struct Performance {
     /// Start and end of the note of the plan that holds each key.
@@ -68,7 +82,7 @@ pub(crate) struct Performance {
 
     raw: EventList<Raw>,
     raw_controls: usize,
-    events: EventList<NoteEvent>,
+    pub events: Vec<NoteEvent>,
 }
 
 /// The part of the plan that falls into a block.
@@ -91,13 +105,12 @@ impl Performance {
             release_plan: false,
             release_live: false,
             chase: true,
-            raw: EventList::new(Raw {
-                event: UNUSED,
-                source: Source::Plan,
-                rank: Rank::Release,
-            }),
+            raw: EventList {
+                events: Box::default(),
+                len: 0,
+            },
             raw_controls: 0,
-            events: EventList::new(UNUSED),
+            events: Vec::with_capacity(MAX_EVENTS),
         }
     }
 
@@ -148,7 +161,9 @@ impl Performance {
         controls_used: usize,
         window: Option<Window<impl Fn(Ticks) -> u32>>,
         live: &[NoteEvent],
+        scratch: &mut Scratch,
     ) {
+        std::mem::swap(&mut self.raw, &mut scratch.0);
         self.raw.clear();
         self.raw_controls = 0;
         self.let_go();
@@ -164,6 +179,7 @@ impl Performance {
         }
         self.raw.sort_by_key(|raw| (raw.event.offset, raw.rank));
         self.resolve();
+        std::mem::swap(&mut self.raw, &mut scratch.0);
     }
 
     pub fn events(&self) -> &[NoteEvent] {
@@ -431,6 +447,7 @@ mod tests {
         let mut dice = Dice(7);
         for _ in 0..300 {
             let mut performance = Performance::new();
+            let mut scratch = Scratch::new();
             let mut track = random_track(&mut dice);
             let mut down = [false; 128];
             let mut held_live = [false; 128];
@@ -486,7 +503,7 @@ mod tests {
                         _ => {}
                     }
                 }
-                performance.prepare(&track, 6, window, live);
+                performance.prepare(&track, 6, window, live, &mut scratch);
                 from = until;
                 let events = performance.events();
                 assert!(events.len() <= MAX_EVENTS && events.is_sorted_by_key(|e| e.offset));
@@ -533,6 +550,7 @@ mod tests {
             ..PlanTrack::default()
         };
         let mut performance = Performance::new();
+        let mut scratch = Scratch::new();
         let live = [event(0, 5, NoteKind::On { velocity: 1.0 }); MAX_LIVE];
         for from in [0.0, 5.0, 10.0] {
             let window = Window {
@@ -540,7 +558,7 @@ mod tests {
                 until: from + 5.0,
                 offset_of: |_| 0,
             };
-            performance.prepare(&track, 1, Some(window), &live);
+            performance.prepare(&track, 1, Some(window), &live, &mut scratch);
             if from == 5.0 {
                 assert_eq!(performance.controls[PITCH_BEND], 1.0);
             }
@@ -551,7 +569,7 @@ mod tests {
             until: 20.0,
             offset_of: |_| 0,
         };
-        performance.prepare(&track, 1, Some(window), &[]);
+        performance.prepare(&track, 1, Some(window), &[], &mut scratch);
         assert_eq!((performance.by_plan, performance.by_live), (0, 0));
     }
 }

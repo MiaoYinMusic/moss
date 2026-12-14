@@ -19,6 +19,8 @@
 //! which has what they share, and `session.rs` carries between them what one has
 //! for another.
 
+mod automation;
+mod effects;
 mod error;
 mod ownership;
 mod plan;
@@ -30,6 +32,7 @@ mod sounds;
 mod state;
 mod transport;
 
+pub use automation::{AutomationMode, Movable};
 pub use error::SessionError;
 pub use plan::RegionSound;
 pub use profile::Profile;
@@ -44,10 +47,15 @@ pub use state::{Changed, Job, JobKind, Output, Preferences, Setup, TrackState};
 pub use transport::Transport;
 
 // What the window needs from the crates below, so that it can name it.
+pub use moss_effects::{
+    Effect, Kind, Meters as EffectMeters, Parameter, Unit, compressor_curve, eq_response,
+};
 pub use moss_engine::{
     DeviceInfo, Meters, OfflineInput, OutputInfo, input_devices, output_devices,
 };
-pub use moss_host::{AudioConfig, Health, KeyPress, PluginError, PluginInfo};
+pub use moss_host::{
+    AudioConfig, Health, KeyPress, ParameterEdit, ParameterInfo, PluginError, PluginInfo, TimedEdit,
+};
 pub use moss_media::{Format, Peaks};
 pub use moss_midi::{InputId, InputInfo, MidiEvent};
 pub use moss_stretch::Transient;

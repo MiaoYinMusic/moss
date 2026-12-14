@@ -14,7 +14,7 @@ use crate::table::Entry;
 use crate::value::Birth;
 use crate::{
     Agent, Author, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field, ObjectId, Person,
-    PersonId, Project, SlotId, SourceId, TrackId, Value,
+    PersonId, Project, SendId, SlotId, SourceId, TrackId, Value,
 };
 
 /// An open project: what it contains, its history, and all the edits.
@@ -104,6 +104,7 @@ pub enum EditError {
     NoSuchTrack(TrackId),
     NoSuchClip(ClipId),
     NoSuchSlot(SlotId),
+    NoSuchSend(SendId),
     NoSuchSource(SourceId),
     /// Only its owner may change it.
     Locked {
@@ -140,6 +141,7 @@ impl fmt::Display for EditError {
             Self::NoSuchTrack(_) => f.write_str("this track has been deleted"),
             Self::NoSuchClip(_) => f.write_str("this region has been deleted"),
             Self::NoSuchSlot(_) => f.write_str("this plug-in has been removed"),
+            Self::NoSuchSend(_) => f.write_str("this send has been removed"),
             Self::NoSuchSource(_) => f.write_str("the contents of this region are missing"),
             Self::Locked {
                 owner_name,
@@ -309,6 +311,15 @@ impl Editor {
         self.edit(ChangeKind::Edit, label, edits)
     }
 
+    /// The same for changes of plug-ins, which Cmd-Z leaves alone.
+    pub fn group_for_plugins<R>(
+        &mut self,
+        label: &str,
+        edits: impl FnOnce(&mut Self) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        self.edit(ChangeKind::Plugin, label, edits)
+    }
+
     /// Marks the state in the history, as Cmd-S does. Everything is on disk
     /// already; this also waits until the disk has really written it.
     pub fn save(&mut self) -> Result<(), EditError> {
@@ -379,6 +390,7 @@ impl Editor {
     ) -> Result<(), EditError> {
         assert!(self.draft.is_none(), "received a change within an edit");
         let mut touched = Vec::new();
+        let mut rebuild = false;
         let mut result = Ok(());
         for (number, change) in changes {
             let id = change.id;
@@ -394,11 +406,20 @@ impl Editor {
                 }
             }
             if is_new {
-                self.merge(change, &mut touched);
+                rebuild |= self.merge(change, &mut touched);
             }
             self.number(id, number);
         }
-        if !touched.is_empty() {
+        if rebuild {
+            // A reused id can change its kind or parent. The winning birth
+            // alone cannot tell refresh which old indexes to clear.
+            self.dirty.tracks.extend(self.project.tracks.keys());
+            self.project = Project::of(&self.document);
+            self.dirty.tracks.extend(self.project.tracks.keys());
+            self.dirty.tracks.insert(TrackId::OUTPUT);
+            self.dirty.other = true;
+            self.dirty.time = true;
+        } else if !touched.is_empty() {
             let dirty = self.project.refresh(&self.document, touched);
             self.dirty.add(dirty);
         }
@@ -425,7 +446,9 @@ impl Editor {
     }
 
     /// Adds a change that exists already, without showing it yet.
-    fn merge(&mut self, change: Change, touched: &mut Vec<ObjectId>) {
+    /// Returns whether a conflicting birth requires rebuilding the project.
+    fn merge(&mut self, change: Change, touched: &mut Vec<ObjectId>) -> bool {
+        let mut rebuild = false;
         self.clock.see(change.id.time);
         let is_mine = change.author.person == self.me;
         let mut before = Vec::new();
@@ -439,11 +462,18 @@ impl Editor {
                 stamp: change.id,
                 origin: write.origin.unwrap_or(change.id),
             };
+            let conflicting = write.field == Field::BIRTH
+                && self
+                    .document
+                    .entry(write.object, Field::BIRTH)
+                    .is_some_and(|old| old.value != write.value);
             if self.document.write(write.object, write.field, entry) {
+                rebuild |= conflicting;
                 touched.push(write.object);
             }
         }
         self.history.push(Step::new(change, before), self.me);
+        rebuild
     }
 
     // ---- making a change -------------------------------------------------
@@ -465,6 +495,12 @@ impl Editor {
             ));
         }
         if is_whole {
+            // A later time would make the log unreadable from this edit on.
+            if self.clock.last >= crate::change::LATEST {
+                return Err(EditError::Impossible(
+                    "the project clock has reached its limit. Restore a backup from before the invalid timestamp",
+                ));
+            }
             let id = ChangeId {
                 time: self.clock.next(),
                 session: self.session,
@@ -591,6 +627,7 @@ impl Editor {
                 }
             }
         }
+        let mut restored = Vec::new();
         writes.retain(|(write, before)| {
             let is_new = match before {
                 Some(before) => {
@@ -600,10 +637,18 @@ impl Editor {
                 None => write.value != Value::Unset,
             };
             if !is_new {
-                (self.document).restore(write.object, write.field, before.clone());
+                self.document
+                    .restore(write.object, write.field, before.clone());
+                restored.push(write.object);
             }
             is_new
         });
+        // The original writer can decide which route wins a circle.
+        if !restored.is_empty() {
+            draft
+                .dirty
+                .add(self.project.refresh(&self.document, restored));
+        }
         if writes.is_empty() && draft.change.kind != ChangeKind::Save {
             return Ok(());
         }

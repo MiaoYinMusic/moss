@@ -1,0 +1,431 @@
+//! The plug-in supplies times on the host clock. Keep the ride on the song
+//! clock until the hand lets go, then let the model place its points.
+
+use std::collections::BTreeMap;
+
+use moss_engine::{Heard, host_time_from_nanos};
+use moss_host::ParameterEdit;
+use moss_model::{Automated, Editor, MAX_TIME, SlotId, TICKS_PER_QUARTER, Ticks, TrackId};
+
+use crate::automation::{Pass, RAMP, TOLERANCE};
+use crate::state::Core;
+use crate::{AutomationMode, SessionError};
+
+#[derive(Default)]
+pub(super) struct Hands {
+    rides: BTreeMap<u32, Ride>,
+    returns: Vec<(u32, f64)>,
+}
+
+/// Lives with the take, independently of the plug-in processes.
+pub(crate) struct RecordedRides {
+    pub track: TrackId,
+    finished: Vec<Ride>,
+}
+
+impl RecordedRides {
+    pub fn new(track: TrackId) -> Self {
+        Self {
+            track,
+            finished: Vec::new(),
+        }
+    }
+
+    pub fn land(&self, editor: &mut Editor) -> Vec<String> {
+        let mut notices = Vec::new();
+        let mut outside = false;
+        for ride in &self.finished {
+            let project = editor.project();
+            if project.track(self.track).is_none() || project.track_of(ride.of) != Some(self.track)
+            {
+                outside = true;
+                continue;
+            }
+            outside |= ride.passes.iter().any(|pass| {
+                pass.points.iter().any(|&(tick, _)| {
+                    !project.clips_on(self.track).any(|c| {
+                        !c.muted
+                            && c.pinned.is_none()
+                            && c.sound_from == self.track
+                            && (c.start..c.repeats_until).contains(&tick)
+                    })
+                })
+            });
+            // A removed or locked plug-in must never cost the musician the notes.
+            if let Some(message) = ride.write(editor) {
+                notices.push(message);
+            }
+        }
+        if outside {
+            notices.push("Some automation was skipped because there was no MIDI region there. Add a MIDI region or choose a time inside one.".to_owned());
+        }
+        notices
+    }
+}
+
+struct Ride {
+    cycle: Option<(Ticks, Ticks)>,
+    began: moss_model::AutomationPass,
+    track: TrackId,
+    of: Automated,
+    mode: AutomationMode,
+    jumps: u64,
+    fixed: Option<f64>,
+    value: Option<f64>,
+    // Some plug-ins only send moves. Count half a second on the engine's clock.
+    deadline: Option<u64>,
+    latched_until: Option<Ticks>,
+    pass: u32,
+    passes: Vec<Pass>,
+    stopped: Option<Ticks>,
+}
+
+fn mode(core: &Core, track: TrackId) -> AutomationMode {
+    if core
+        .editor
+        .project()
+        .track(track)
+        .is_none_or(|t| t.ignores_automation)
+    {
+        return AutomationMode::Read;
+    }
+    core.mix.modes.get(&track).copied().unwrap_or_default()
+}
+
+fn position(core: &Core, time: u64) -> Heard {
+    core.engine.heard_at(time).unwrap_or_else(|| Heard {
+        tick: core.engine.playhead(),
+        pass: 0,
+        playing: core.transport.playing,
+    })
+}
+
+impl Hands {
+    pub fn held(&self, id: u32) -> bool {
+        self.rides.contains_key(&id)
+    }
+
+    pub fn in_hand(&self, id: u32) -> bool {
+        self.rides
+            .get(&id)
+            .is_some_and(|r| r.latched_until.is_none())
+    }
+
+    pub fn writing(&self, id: u32) -> Option<&[(Ticks, f64)]> {
+        Some(&self.rides.get(&id)?.passes.last()?.points)
+    }
+
+    pub fn let_go(&mut self, core: &mut Core, slot: SlotId, id: u32, time: u64, cancel: bool) {
+        if !cancel {
+            self.edit(core, slot, time, ParameterEdit::Released(id), None);
+            return;
+        }
+        if let Some(ride) = self.rides.get_mut(&id) {
+            ride.stopped = None;
+            if ride.passes.is_empty() {
+                // Cancelling a stopped touch also returns to the curve in writing modes.
+                ride.mode = AutomationMode::Read;
+                if core.editor.project().heard_curve(ride.of).is_none()
+                    && let Some(fixed) = ride.fixed
+                {
+                    self.returns.push((id, fixed));
+                }
+            }
+        }
+        self.finish(core, id);
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.rides.keys().copied()
+    }
+
+    pub fn take_returns(&mut self) -> Vec<(u32, f64)> {
+        std::mem::take(&mut self.returns)
+    }
+
+    pub fn edit(
+        &mut self,
+        core: &mut Core,
+        slot: SlotId,
+        time: u64,
+        edit: ParameterEdit,
+        fixed: Option<f64>,
+    ) {
+        let at = position(core, time);
+        let (id, moved) = match edit {
+            ParameterEdit::Released(id) => return self.release(core, id, at),
+            ParameterEdit::Touched(id) => (id, None),
+            ParameterEdit::Moved(id, value) => (id, Some(value)),
+        };
+        // The child may send a whole queue after the UI has been busy.
+        // Two isolated moves in that queue are still separate gestures.
+        if let Some(deadline) = self
+            .rides
+            .get(&id)
+            .and_then(|r| r.deadline)
+            .filter(|t| *t <= time)
+        {
+            self.release(core, id, position(core, deadline));
+        }
+        let project = core.editor.project();
+        let Some(track) = project.slot(slot).and_then(|s| project.track(s.track)) else {
+            return;
+        };
+        self.returns.retain(|(parameter, _)| *parameter != id);
+        let implicit = moved.is_some()
+            && self
+                .rides
+                .get(&id)
+                .is_none_or(|r| r.deadline.is_some() || r.latched_until.is_some());
+        let ride = self.rides.entry(id).or_insert_with(|| Ride {
+            cycle: core.transport.active_cycle(),
+            began: core.editor.begin_automation(),
+            track: track.id,
+            of: Automated::Parameter(slot, id),
+            mode: mode(core, track.id),
+            jumps: core.jumps,
+            fixed,
+            value: None,
+            deadline: None,
+            latched_until: None,
+            pass: at.pass,
+            passes: Vec::new(),
+            stopped: None,
+        });
+        ride.latched_until = None;
+        ride.deadline = implicit.then(|| time.saturating_add(host_time_from_nanos(500_000_000)));
+        if let Some(value) = moved {
+            if !at.playing {
+                ride.stopped = Some(at.tick.round() as Ticks);
+            }
+            ride.note(core, at, value);
+            ride.value = Some(value);
+        }
+    }
+
+    fn release(&mut self, core: &mut Core, id: u32, at: Heard) {
+        let Some(ride) = self.rides.get_mut(&id) else {
+            return;
+        };
+        let end = core
+            .editor
+            .project()
+            .automation_end(ride.of, at.tick as Ticks, false)
+            .or_else(|| {
+                core.note_rides
+                    .as_ref()
+                    .filter(|r| r.track == ride.track)
+                    .map(|_| MAX_TIME)
+            });
+        if let Some(value) = ride.value {
+            // Rounding a release up must not start a ride in the next region.
+            let mut release = at;
+            if end == Some(at.tick.round() as Ticks) {
+                release.tick = at.tick.floor();
+            }
+            ride.note(core, release, value);
+        }
+        if !ride.passes.is_empty()
+            && matches!(ride.mode, AutomationMode::Latch | AutomationMode::Write)
+            && let Some(end) = end
+        {
+            ride.deadline = None;
+            ride.latched_until = Some(end);
+            return;
+        }
+        self.finish(core, id);
+    }
+
+    fn finish(&mut self, core: &mut Core, id: u32) {
+        let Some(ride) = self.rides.remove(&id) else {
+            return;
+        };
+        let project = core.editor.project();
+        if project.track_of(ride.of) != Some(ride.track) {
+            return;
+        }
+        if ride.mode == AutomationMode::Read {
+            if let Some(curve) = project.heard_curve(ride.of) {
+                self.returns.push((id, curve.at(core.engine.playhead())));
+            }
+        } else if let Some(take) = &mut core.note_rides
+            && take.track == ride.track
+            && !ride.passes.is_empty()
+        {
+            take.finished.push(ride);
+        } else if let Some(message) = ride.write(&mut core.editor) {
+            core.notice(message);
+        }
+    }
+
+    /// Write starts at the current position of every existing curve, even
+    /// before the first touch. A region ride stops at that region's edge.
+    pub fn begin_write(&mut self, core: &mut Core, slot: SlotId, track: TrackId) {
+        if !core.transport.playing || mode(core, track) != AutomationMode::Write {
+            return;
+        }
+        let now = core.engine.host_time();
+        let here = position(core, now);
+        if !here.playing || here.tick < 0.0 {
+            return;
+        }
+        for of in core.editor.project().automated(track) {
+            let Automated::Parameter(found, id) = of else {
+                continue;
+            };
+            if found != slot || self.held(id) {
+                continue;
+            }
+            let project = core.editor.project();
+            let Some(curve) = project.heard_curve(of) else {
+                continue;
+            };
+            let Some(end) = project.automation_end(of, here.tick as Ticks, true) else {
+                continue;
+            };
+            let value = curve.at(here.tick);
+            self.edit(
+                core,
+                slot,
+                now,
+                ParameterEdit::Moved(id, value),
+                Some(value),
+            );
+            if let Some(ride) = self.rides.get_mut(&id) {
+                ride.deadline = None;
+                ride.latched_until = Some(end);
+                self.returns.push((id, value));
+            }
+        }
+    }
+
+    pub fn tick(&mut self, core: &mut Core, slot: SlotId, closing: bool) {
+        if self.rides.is_empty() {
+            return;
+        }
+        let now = core.engine.host_time();
+        let here = position(core, now);
+        for id in self.ids().collect::<Vec<_>>() {
+            if let Some(deadline) = self.rides[&id].deadline.filter(|t| *t <= now) {
+                self.release(core, id, position(core, deadline));
+                core.changed.parameters.insert(slot);
+            }
+            let Some(ride) = self.rides.get_mut(&id) else {
+                continue;
+            };
+            let jumped = ride.jumps != core.jumps;
+            let at_end = ride
+                .latched_until
+                .is_some_and(|end| here.tick >= end as f64);
+            if (!jumped || !core.transport.playing)
+                && let Some(value) = ride.value
+            {
+                ride.note(core, here, value);
+            }
+            if closing
+                || at_end
+                || (jumped && ride.mode != AutomationMode::Read)
+                || ride.mode != mode(core, ride.track)
+                || (!core.transport.playing && !ride.passes.is_empty())
+            {
+                self.finish(core, id);
+                core.changed.parameters.insert(slot);
+            }
+        }
+    }
+}
+
+impl Ride {
+    fn note(&mut self, core: &Core, at: Heard, value: f64) {
+        if !at.playing
+            || self.mode == AutomationMode::Read
+            || at.tick < 0.0
+            || (self.jumps != core.jumps && core.transport.playing)
+        {
+            return;
+        }
+        self.cycle = core.transport.active_cycle();
+        let mut tick = at.tick.round() as Ticks;
+        if let Some((_, end)) = core.transport.active_cycle()
+            && at.tick <= end as f64
+        {
+            tick = tick.min(end - 1);
+        }
+        if let Some(end) = self.latched_until {
+            tick = tick.min(end - 1);
+        }
+        if tick >= MAX_TIME && self.passes.is_empty() {
+            return;
+        }
+        if at.pass > self.pass
+            && let Some((start, end)) = core.transport.active_cycle()
+            && let Some(previous) = self.passes.last_mut()
+        {
+            let last = self.value.unwrap_or(value);
+            previous.note(end - 1, last);
+            // An entire cycle overwrites earlier passes of the same cycle.
+            if previous.start == start {
+                let newest = self.passes.len() - 1;
+                let mut index = 0;
+                self.passes.retain(|p| {
+                    let keep = index == newest || p.start < start || p.last() >= end;
+                    index += 1;
+                    keep
+                });
+            }
+            // If a tick missed several complete cycles, they all held the
+            // same value. Only the last of those complete passes matters.
+            if at.pass - self.pass > 1 {
+                let mut whole = Pass::new(self.began, start, last);
+                whole.note(end - 1, last);
+                self.passes.push(whole);
+            }
+            self.passes.push(Pass::new(self.began, start, last));
+        }
+        self.pass = at.pass;
+        match self.passes.last_mut() {
+            Some(pass) => pass.note(tick, value),
+            None => self.passes.push(Pass::new(self.began, tick, value)),
+        }
+    }
+
+    fn write(&self, editor: &mut Editor) -> Option<String> {
+        let value = self.value?;
+        let mut owner = None;
+        let cycle = self.cycle;
+        let result = editor.group("Write Automation", |editor| {
+            let Some(first) = self.passes.first() else {
+                if let Some(tick) = self.stopped {
+                    editor.write_automation_point(self.of, tick, value)?;
+                }
+                return Ok(());
+            };
+            let fixed = self.fixed.unwrap_or(first.points[0].1);
+            let ramp =
+                (RAMP * editor.project().bpm().get() / 60.0 * TICKS_PER_QUARTER as f64) as Ticks;
+            for (i, pass) in self.passes.iter().enumerate() {
+                let return_time = match self.mode {
+                    AutomationMode::Touch if i + 1 == self.passes.len() => {
+                        let last = pass.last();
+                        cycle
+                            .filter(|(_, end)| last < *end)
+                            .map_or(ramp, |(_, end)| ramp.min(end - last))
+                    }
+                    _ => 1,
+                };
+                let points = self.of.thinned(&pass.points, TOLERANCE);
+                let skipped =
+                    editor.write_ride_since(pass.began, self.of, &points, fixed, return_time)?;
+                owner = owner.or(skipped);
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
+            return Some(SessionError::from(error).to_string());
+        }
+        let name = editor.name_of(owner?);
+        Some(format!(
+            "This region belongs to {name}. Choose Take Over or write automation in a region of your own."
+        ))
+    }
+}

@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use moss_engine::AudioProcessor;
-use moss_host::Timing;
+use moss_host::{ParameterInfo, TimedEdit, Timing};
 use moss_model::Plugin;
 use moss_session::{AudioConfig, Health, KeyPress, LoadedPlugin, PluginHost, Reply};
 
@@ -114,5 +114,29 @@ impl LoadedPlugin for WithoutWindow {
 
     fn timing(&self) -> Timing {
         self.plugin.timing()
+    }
+
+    fn take_edits(&self) -> Vec<TimedEdit> {
+        self.plugin.take_edits()
+    }
+
+    fn parameter_revision(&self) -> u32 {
+        self.plugin.parameter_revision()
+    }
+
+    fn parameters(&self) -> Reply<Vec<ParameterInfo>> {
+        self.plugin.parameters()
+    }
+
+    fn parameter_values(&self, ids: &[u32]) -> Reply<Vec<f64>> {
+        self.plugin.parameter_values(ids)
+    }
+
+    fn text_of(&self, id: u32, value: f64) -> Reply<String> {
+        self.plugin.text_of(id, value)
+    }
+
+    fn set_parameter(&self, id: u32, value: f64) -> Reply<()> {
+        self.plugin.set_parameter(id, value)
     }
 }

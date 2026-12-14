@@ -460,7 +460,7 @@ impl Editor {
                 let wanted = clip.to_source((*tick).clamp(0, MAX_TIME));
                 let first = match clip.kind {
                     TrackKind::Instrument => -MAX_TIME,
-                    TrackKind::Audio => editor.find_limits(&clip)?.0,
+                    _ => editor.find_limits(&clip)?.0,
                 };
                 let latest = clip.source_end - SHORTEST;
                 let cut = wanted.clamp(first.min(latest), latest);
@@ -514,7 +514,7 @@ impl Editor {
                 let wanted = clip.to_source((*tick).clamp(0, MAX_TIME));
                 let last = match clip.kind {
                     TrackKind::Instrument => MAX_TIME,
-                    TrackKind::Audio => editor.find_limits(&clip)?.1,
+                    _ => editor.find_limits(&clip)?.1,
                 };
                 let earliest = clip.source_start + SHORTEST;
                 let end = wanted.clamp(earliest, last.max(earliest));
@@ -649,6 +649,16 @@ impl Editor {
                     amount: control.amount,
                 };
                 editor.put_control(source, &control)?;
+            }
+            for (kind, curve) in played.parameters {
+                for &(tick, value) in curve.points() {
+                    let control = NewControl {
+                        tick: tick - bar.start,
+                        kind,
+                        amount: value as f32,
+                    };
+                    editor.put_control(source, &control)?;
+                }
             }
             let joined = ClipId(editor.new_id());
             editor.put(joined, Field::BIRTH, Birth::Clip);

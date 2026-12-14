@@ -163,11 +163,7 @@ impl RemoteProcessor {
             self.missed.record(notes);
             return false;
         }
-        let mut notes = notes;
-        if self.missed.iter().count() + notes.len() > MAX_EVENTS {
-            self.missed.record(notes);
-            notes = &[];
-        }
+        let notes = &notes[..notes.len().min(MAX_EVENTS)];
         let all_notes = self.missed.iter().chain(notes.iter().copied());
         if !process
             .shared
@@ -204,6 +200,7 @@ struct MissedNotes {
     /// For the keys in `pressed`.
     velocities: [f32; 128],
     controllers: [Option<NoteKind>; CONTROLLERS],
+    parameters: Vec<(u32, f32)>,
 }
 
 impl Default for MissedNotes {
@@ -214,11 +211,13 @@ impl Default for MissedNotes {
             pressed: 0,
             velocities: [0.0; 128],
             controllers: [None; CONTROLLERS],
+            parameters: Vec::with_capacity(MAX_EVENTS),
         }
     }
 }
 
 impl MissedNotes {
+    /// Values of parameters stay: nobody will send them again.
     fn reset(&mut self) {
         self.released = self.held;
         self.pressed = 0;
@@ -231,7 +230,7 @@ impl MissedNotes {
     }
 
     fn record(&mut self, notes: &[NoteEvent]) {
-        for note in notes {
+        for note in notes.iter().take(MAX_EVENTS) {
             let key = note.key & 127;
             match note.kind {
                 NoteKind::On { velocity } => {
@@ -241,6 +240,18 @@ impl MissedNotes {
                 NoteKind::Off => {
                     self.released |= self.held & (1 << key);
                     self.pressed &= !(1 << key);
+                }
+                NoteKind::Parameter { id, value } => {
+                    if !value.is_finite() {
+                        continue;
+                    }
+                    // Keep the first MAX_EVENTS distinct ids until delivery.
+                    // Even when full, later values of those ids still replace.
+                    if let Some(pair) = self.parameters.iter_mut().find(|p| p.0 == id) {
+                        pair.1 = value;
+                    } else if self.parameters.len() < MAX_EVENTS {
+                        self.parameters.push((id, value));
+                    }
                 }
                 kind => {
                     if let Some((number, _)) = controller(kind) {
@@ -252,19 +263,19 @@ impl MissedNotes {
     }
 
     fn sent(&mut self, notes: &[NoteEvent]) {
-        // Releases and controls always fit. At most two retriggered keys
-        // can spill over, so leave those pressed for the next block.
-        const _: () = assert!(128 + CONTROLLERS <= MAX_EVENTS);
-        let deferred = self
-            .iter()
-            .skip(MAX_EVENTS)
-            .fold(0u128, |bits, note| bits | (1 << note.key));
-        // With live notes present, the entire list fit without folding.
-        self.record(notes);
-        self.held = (self.held & !self.released) | (self.pressed & !deferred);
+        self.held = (self.held & !self.released) | self.pressed;
+        for note in notes {
+            let bit = 1u128 << (note.key & 127);
+            match note.kind {
+                NoteKind::On { .. } => self.held |= bit,
+                NoteKind::Off => self.held &= !bit,
+                _ => {}
+            }
+        }
         self.released = 0;
-        self.pressed = deferred;
+        self.pressed = 0;
         self.controllers.fill(None);
+        self.parameters.clear();
     }
 
     /// The events that lead to the same keys being down.
@@ -285,7 +296,11 @@ impl MissedNotes {
             .iter()
             .flatten()
             .map(move |&kind| event(0, kind));
-        released.chain(controls).chain(pressed)
+        let parameters = self
+            .parameters
+            .iter()
+            .map(move |&(id, value)| event(0, NoteKind::Parameter { id, value }));
+        released.chain(controls).chain(pressed).chain(parameters)
     }
 }
 
@@ -448,6 +463,30 @@ mod tests {
         missed.sent(&[]);
         assert_eq!(missed.held, u128::MAX);
         assert_eq!(missed.iter().count(), 0);
+    }
+
+    #[test]
+    fn missed_parameters_keep_updating_even_at_the_limit() {
+        let mut missed = MissedNotes::default();
+        let point = |id, value| event(0, NoteKind::Parameter { id, value });
+        for id in 0..=MAX_EVENTS as u32 {
+            missed.record(&[point(id, 0.25)]);
+        }
+        missed.record(&[point(0, 0.5), point(0, f32::NAN)]);
+        assert_eq!(missed.iter().count(), MAX_EVENTS);
+        assert_eq!(missed.iter().next(), Some(point(0, 0.5)));
+        assert_eq!(
+            missed.iter().last(),
+            Some(point(MAX_EVENTS as u32 - 1, 0.25))
+        );
+        missed.sent(&[]);
+        assert!(missed.iter().next().is_none());
+        missed.record(&[point(0, 0.25)]);
+        missed.reset();
+        let parameters = missed
+            .iter()
+            .filter(|e| matches!(e.kind, NoteKind::Parameter { .. }));
+        assert!(parameters.eq([point(0, 0.25)]));
     }
 
     #[test]

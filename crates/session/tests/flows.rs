@@ -19,8 +19,8 @@ use moss_engine::AudioProcessor;
 use moss_media::Sound;
 use moss_midi::Message;
 use moss_model::{
-    Bpm, Clip, ClipId, ClipTarget, EditError, Fit, Loop, NewNote, Plugin, SlotId, SourceId,
-    TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
+    Automated, Bpm, Clip, ClipId, ClipTarget, EditError, Fit, Loop, NewNote, Plugin, SlotId,
+    SourceId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_session::{
     AudioConfig, BounceRange, FileState, Format, JobKind, LiveEvent, LoadedPlugin, MidiEvent,
@@ -571,11 +571,10 @@ fn one_person_makes_a_song() {
 
     // The mixer: a fader moves, and its place is written when it is let go.
     for db in [-1.0, -2.0, -3.0] {
-        anna.drag_fader(keys_track, Some(db), None);
+        anna.hold(Automated::Volume(keys_track), db);
         anna.play_for(TICK);
     }
-    anna.edit(|editor| editor.set_volume(keys_track, -3.0))
-        .unwrap();
+    anna.release(Automated::Volume(keys_track)).unwrap();
     anna.edit(|editor| editor.set_pan(voice_track, 0.3))
         .unwrap();
 
@@ -1912,4 +1911,93 @@ fn who_closes_right_after_joining_gets_the_rest_later() {
     cleo.open();
     cleo.plugins.uninstall(&instrument());
     hear_the_same(&mut anna, &mut cleo);
+}
+
+#[test]
+fn region_parameters_reach_the_same_frame_live_in_a_bounce_and_for_ben() {
+    use moss_model::{ControlKind, NewControl};
+    let mut anna = Rig::new("Anna");
+    let (track, _) = ready_instrument(&mut anna, "Keys");
+    let first = anna.insert_plugin(track, effect(), None).unwrap();
+    anna.bypass_plugin(first, true).unwrap();
+    let gain = anna.insert_plugin(track, effect(), None).unwrap();
+    anna.until("gain", |s| is_ready(s, gain));
+    let region = add_region(
+        &mut anna,
+        track,
+        0,
+        BAR,
+        "Keys",
+        &[(0, 69), (1, 69), (2, 69)],
+    );
+    let source = clip(&anna, region).source;
+    let kind = ControlKind::Parameter {
+        device: effect().class_id,
+        nth: 1,
+        parameter: 7,
+    };
+    let point = |tick, amount| NewControl { tick, kind, amount };
+    let points = [
+        point(0, 0.0),
+        point(BEAT, 1.0),
+        point(2 * BEAT, 1.0),
+        point(2 * BEAT + 1, 0.0),
+    ];
+    anna.edit(|e| e.add_controls(source, &points)).unwrap();
+    let live = listen(&mut anna, BAR_TIME);
+    let bounced = bounce(&mut anna);
+    anna.render_track(track).unwrap();
+    anna.until("the render is published", |s| {
+        s.project().versions_of(source).next().is_some()
+    });
+    anna.save().unwrap();
+    // Give Ben exactly the shared parts, leaving his identity and plug-ins local.
+    let mut ben = Rig::without_project("Ben");
+    ben.plugins.uninstall(&instrument());
+    ben.plugins.uninstall(&effect());
+    std::fs::create_dir_all(ben.song().join("files")).unwrap();
+    std::fs::copy(
+        anna.song().join("changes.log"),
+        ben.song().join("changes.log"),
+    )
+    .unwrap();
+    for file in std::fs::read_dir(anna.song().join("files")).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), ben.song().join("files").join(file.file_name())).unwrap();
+    }
+    ben.open();
+    assert_ne!(anna.editor().me(), ben.editor().me());
+    ben.until("the published file is ready", is_complete);
+    assert_same_sound(&bounced, &bounce(&mut ben), 1e-5);
+    for samples in [&live, &bounced] {
+        assert!(peak(&samples[..2 * 1000]) > 0.04);
+        assert!(peak(&samples[2 * 24000..2 * 48000]) < 1e-6);
+        assert!(peak(&samples[2 * 48010..2 * 49000]) > 0.04);
+    }
+    assert_same_sound(&live, &bounced, 1e-5);
+    // Ben can turn his own effect but cannot write into Anna's region.
+    let mut own = effect();
+    own.class_id = [5; 16];
+    let slot = ben.insert_plugin(track, own, None).unwrap();
+    ben.until("Ben's effect", |s| is_ready(s, slot));
+    ben.set_automation_mode(&[track], moss_session::AutomationMode::Touch);
+    ben.play();
+    ben.play_for(Duration::from_millis(50));
+    ben.set_plugin_parameter(slot, 7, 0.25).unwrap();
+    ben.play_for(Duration::from_millis(650));
+    assert_eq!(
+        ben.notices()
+            .iter()
+            .filter(|n| n.contains("belongs to Anna"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        ben.project().controls(source),
+        anna.project().controls(source)
+    );
+    anna.play_from(BEAT);
+    assert!(peak(&anna.play_for(Duration::from_millis(250))) < 1e-6);
+    anna.seek(2 * BEAT);
+    assert!(peak(&anna.play_for(Duration::from_millis(250))) > 0.04);
 }

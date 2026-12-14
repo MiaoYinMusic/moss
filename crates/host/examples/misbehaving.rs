@@ -4,11 +4,14 @@
 //! the setting, a number that is also the plugin's whole state. Some notes and
 //! states trigger faults, see below.
 
+#[path = "../src/test_parameters.rs"]
+mod parameters;
+
 use std::ffi::{CStr, c_char, c_void};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use std::{env, process, ptr, thread};
 
@@ -166,6 +169,9 @@ impl IPluginFactoryTrait for Factory {
             mode: AtomicI32::new(-1),
             handler: AtomicPtr::new(ptr::null_mut()),
             loading: Arc::default(),
+            values: (0..20_000).map(|_| AtomicU64::default()).collect(),
+            processed: AtomicU64::default(),
+            displays: AtomicU32::default(),
         });
         let plugin = plugin.to_com_ptr::<IComponent>();
         unsafe { *object = plugin.map_or(ptr::null_mut(), ComPtr::into_raw).cast() };
@@ -181,6 +187,9 @@ struct Plugin {
     handler: AtomicPtr<IComponentHandler>,
     /// How many sounds are being loaded in the background.
     loading: Arc<AtomicU32>,
+    values: Box<[AtomicU64]>,
+    processed: AtomicU64,
+    displays: AtomicU32,
 }
 
 impl Plugin {
@@ -350,6 +359,7 @@ impl IAudioProcessorTrait for Plugin {
     }
 
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
+        // SAFETY: the host supplies live buffers and borrowed lists for this call.
         unsafe {
             let data = &*data;
             if data.processMode != self.mode.load(Relaxed) {
@@ -373,6 +383,21 @@ impl IAudioProcessorTrait for Plugin {
                         self.held.fetch_sub(1, Relaxed);
                     }
                 }
+            }
+            if let Some(changes) = ComRef::from_raw(data.inputParameterChanges) {
+                for i in 0..changes.getParameterCount() {
+                    if let Some(queue) = ComRef::from_raw(changes.getParameterData(i))
+                        && queue.getParameterId() == 1001
+                    {
+                        let mut value = 0.0;
+                        let mut offset = 0;
+                        queue.getPoint(queue.getPointCount() - 1, &mut offset, &mut value);
+                        self.processed.store(value.to_bits(), Relaxed);
+                    }
+                }
+            }
+            if data.numSamples == 0 {
+                return kResultOk;
             }
             let channel = |bus: *mut AudioBusBuffers, index: usize| {
                 *(*bus).__field0.channelBuffers32.add(index)
@@ -461,29 +486,63 @@ impl IEditControllerTrait for Plugin {
     }
 
     unsafe fn getParameterCount(&self) -> int32 {
-        0
+        i32::MAX
     }
 
-    unsafe fn getParameterInfo(&self, _index: int32, _info: *mut ParameterInfo) -> tresult {
-        kNotImplemented
+    unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
+        if index >= 20_000 {
+            die();
+        }
+        let alternate = self.values[3].load(Relaxed) != 0;
+        // SAFETY: the host supplies a zeroed parameter description.
+        parameters::describe(unsafe { &mut *info }, index, alternate);
+        kResultOk
     }
 
     unsafe fn getParamStringByValue(
         &self,
-        _id: ParamID,
-        _value: ParamValue,
-        _string: *mut String128,
+        id: ParamID,
+        value: ParamValue,
+        string: *mut String128,
     ) -> tresult {
-        kNotImplemented
+        if id == 1008 {
+            die();
+        }
+        if id != 1001 {
+            return kResultFalse;
+        }
+        // SAFETY: the host supplies a writable String128.
+        parameters::text(
+            unsafe { &mut *string },
+            &format!("{:.1} dB", value * 24.0 - 18.0),
+        );
+        kResultOk
     }
 
     unsafe fn getParamValueByString(
         &self,
-        _id: ParamID,
-        _string: *mut TChar,
-        _value: *mut ParamValue,
+        id: ParamID,
+        string: *mut TChar,
+        value: *mut ParamValue,
     ) -> tresult {
-        kNotImplemented
+        let mut units = Vec::new();
+        for i in 0..128 {
+            // SAFETY: the host supplies a terminated string.
+            let unit = unsafe { *string.add(i) };
+            if unit == 0 {
+                break;
+            }
+            units.push(unit);
+        }
+        if id == 1001
+            && let Some(db) = String::from_utf16_lossy(&units).strip_suffix(" dB")
+            && let Ok(db) = db.parse::<f64>()
+        {
+            // SAFETY: the host supplies a result pointer.
+            unsafe { *value = (db + 18.0) / 24.0 };
+            return kResultOk;
+        }
+        kResultFalse
     }
 
     unsafe fn normalizedParamToPlain(&self, _id: ParamID, value: ParamValue) -> ParamValue {
@@ -494,11 +553,40 @@ impl IEditControllerTrait for Plugin {
         value
     }
 
-    unsafe fn getParamNormalized(&self, _id: ParamID) -> ParamValue {
-        0.0
+    unsafe fn getParamNormalized(&self, id: ParamID) -> ParamValue {
+        match id {
+            1003 => f64::from(self.displays.load(Relaxed)) / 1000.0,
+            1010 => f64::from_bits(self.values[0].load(Relaxed)),
+            1007 => f64::from_bits(self.processed.load(Relaxed)),
+            _ => f64::from_bits(self.values[(id - 1001) as usize].load(Relaxed)),
+        }
     }
 
-    unsafe fn setParamNormalized(&self, _id: ParamID, _value: ParamValue) -> tresult {
+    unsafe fn setParamNormalized(&self, id: ParamID, value: ParamValue) -> tresult {
+        if objc2::MainThreadMarker::new().is_none() {
+            die();
+        }
+        if !(1001..=21000).contains(&id) || id == 1009 {
+            return kResultFalse;
+        }
+        self.values[(id - 1001) as usize].store(value.to_bits(), Relaxed);
+        if id == 1001 {
+            self.displays.fetch_add(1, Relaxed);
+        }
+        // SAFETY: the handler remains valid until withdrawn on this thread.
+        unsafe {
+            if let Some(handler) = ComRef::from_raw(self.handler.load(Relaxed)) {
+                // Echo even programmatic changes to catch feedback.
+                handler.beginEdit(id);
+                handler.performEdit(id, value);
+                handler.endEdit(id);
+                if id == 1004 {
+                    handler.restartComponent(
+                        RestartFlags_::kParamTitlesChanged | RestartFlags_::kParamValuesChanged,
+                    );
+                }
+            }
+        }
         kResultOk
     }
 
@@ -512,6 +600,20 @@ impl IEditControllerTrait for Plugin {
     }
 
     unsafe fn createView(&self, _name: FIDString) -> *mut IPlugView {
+        // SAFETY: the handler outlives both this call and its scoped worker.
+        if let Some(handler) = unsafe { ComRef::from_raw(self.handler.load(Relaxed)) } {
+            // SAFETY: these calls have no pointer arguments.
+            unsafe {
+                handler.beginEdit(1001);
+                for i in 0..=2000 {
+                    handler.performEdit(1001, f64::from(i) / 4000.0);
+                }
+                handler.endEdit(1001);
+                thread::scope(|scope| {
+                    scope.spawn(move || handler.performEdit(1002, 0.75));
+                });
+            }
+        }
         let view = ComWrapper::new(View).to_com_ptr::<IPlugView>();
         view.map_or(ptr::null_mut(), ComPtr::into_raw)
     }

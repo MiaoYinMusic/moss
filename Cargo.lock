@@ -3048,6 +3048,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "moss-effects",
  "moss-engine",
  "moss-host",
  "moss-media",
@@ -3060,6 +3061,13 @@ dependencies = [
  "serde",
  "sha2",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "moss-effects"
+version = "0.2.1"
+dependencies = [
+ "moss-engine",
 ]
 
 [[package]]
@@ -3120,6 +3128,7 @@ dependencies = [
 name = "moss-session"
 version = "0.2.1"
 dependencies = [
+ "moss-effects",
  "moss-engine",
  "moss-host",
  "moss-media",

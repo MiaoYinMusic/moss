@@ -18,7 +18,10 @@ pub fn controller(kind: NoteKind) -> Option<(usize, f64)> {
         }
         NoteKind::Pressure(value) => (kAfterTouch as usize, f64::from(value)),
         NoteKind::PitchBend(value) => (kPitchBend as usize, (f64::from(value) + 1.0) * 0.5),
-        NoteKind::Control { .. } | NoteKind::On { .. } | NoteKind::Off => return None,
+        NoteKind::Control { .. }
+        | NoteKind::On { .. }
+        | NoteKind::Off
+        | NoteKind::Parameter { .. } => return None,
     };
     value.is_finite().then_some((number, value.clamp(0.0, 1.0)))
 }

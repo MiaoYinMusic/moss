@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use moss_engine::{MAX_SLOTS, Plan, PlanTrack, Rendered, render_offline};
+use moss_engine::{
+    MAX_SLOTS, Plan, PlanAutomation, PlanParameter, PlanTrack, Rendered, render_offline,
+};
 use moss_media::{Format, Store, write_wav};
 use moss_model::{
     Bars, Bpm, Device, EditError, FileHash, Loop, NewVersion, PersonId, Project, RenderJob, SlotId,
@@ -16,7 +18,8 @@ use super::offline::{Ensemble, Part, Problem};
 use super::slots::{Slots, WhyNot, why_not_here};
 use super::task::{Signals, Task};
 use super::temporary::TemporaryFile;
-use crate::plan::{plan_controls, plan_notes};
+use crate::effects::{effect_of, knobs_of};
+use crate::plan::{plan_controls, plan_notes, region_parameters};
 use crate::state::{Core, file_hash, key_of};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
@@ -130,7 +133,7 @@ impl Renders {
             self.touched.extend(touched);
         }
         if dirty.time {
-            let all = project.tracks_in_order();
+            let all = project.strips_in_order();
             self.touched.extend(all.iter().map(|track| (track.id, now)));
         }
         if is_new || !dirty.is_empty() || !around.arrived.is_empty() {
@@ -194,13 +197,13 @@ impl Renders {
     /// those who are not there.
     fn jobs_to_do(&self, core: &Core) -> Vec<RenderJob> {
         let (project, me) = (core.editor.project(), core.editor.me());
-        let is_installed = |device: &Device| {
-            let Device::Vst3(plugin) = device;
-            core.plugins.is_installed(plugin)
+        let is_installed = |device: &Device| match device {
+            Device::Vst3(plugin) => core.plugins.is_installed(plugin),
+            Device::BuiltIn(effect) => effect_of(effect).is_some(),
         };
-        let has_same_version = |device: &Device| {
-            let Device::Vst3(plugin) = device;
-            core.plugins.has_same_version(plugin)
+        let has_same_version = |device: &Device| match device {
+            Device::Vst3(plugin) => core.plugins.has_same_version(plugin),
+            Device::BuiltIn(effect) => effect_of(effect).is_some(),
         };
         let is_online = |person| self.online.contains(&person);
         let asked = self.asked.iter();
@@ -384,9 +387,10 @@ impl Renders {
         for slot in slots {
             let why = why_not_here(core, slot.id);
             let is_away = slot.owner.is_none_or(|owner| !self.online.contains(&owner));
-            let Device::Vst3(plugin) = &slot.device;
+            let plugin = slot.device.vst3();
             // Somebody who is not there leaves it to whoever has the same plug-in.
-            let can_stand_in = is_away && core.plugins.has_same_version(plugin);
+            let can_stand_in =
+                is_away && plugin.is_none_or(|plugin| core.plugins.has_same_version(plugin));
             if let Some(why) = why
                 && !(matches!(why, WhyNot::SomebodyElses { .. }) && can_stand_in)
             {
@@ -437,8 +441,12 @@ impl Renders {
 
 impl Waiting {
     fn is_current(&self, project: &Project) -> bool {
-        let recipe = project.recipe(self.job.source, self.job.sound_from);
-        recipe.as_ref() == Some(&self.job.recipe)
+        project.clips().any(|clip| {
+            clip.source == self.job.source
+                && clip.sound_from == self.job.sound_from
+                && clip.pinned.is_none()
+                && project.render_job(clip).as_ref() == Some(&self.job)
+        })
     }
 }
 
@@ -449,12 +457,12 @@ impl Render {
         let plan = plan(project, job)?;
         let part = |(place, slot): (usize, &SlotId)| {
             let slot = project.slot(*slot)?;
-            let Device::Vst3(plugin) = &slot.device;
             Some(Part {
                 track: key_of(job.sound_from),
                 place,
-                plugin: plugin.clone(),
+                device: slot.device.clone(),
                 settings: slot.state,
+                knobs: knobs_of(slot),
             })
         };
         // There is no room for more, also while it plays.
@@ -506,27 +514,14 @@ impl Render {
 /// The regions that a track plays, whether they have a file or not, without those that
 /// have got a new one since the user has asked.
 fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
-    let slots: Vec<_> = (project.first_segment(track).iter())
-        .map(|slot| slot.id)
-        .collect();
-    let mut sources = BTreeSet::new();
-    let clips = project.clips().filter(|clip| {
-        clip.kind == TrackKind::Instrument
-            && clip.sound_from == track
-            && clip.pinned.is_none()
-            && sources.insert(clip.source)
-    });
-    let jobs = clips.filter_map(|clip| {
-        let recipe = project.recipe(clip.source, track)?;
-        (!asked.done.contains(&recipe.full)).then(|| RenderJob {
-            source: clip.source,
-            sound_from: track,
-            slots: slots.clone(),
-            recipe,
-            length: project.source(clip.source).map_or(1, |source| source.end),
+    project
+        .clips()
+        .filter(|clip| {
+            clip.kind == TrackKind::Instrument && clip.sound_from == track && clip.pinned.is_none()
         })
-    });
-    jobs.collect()
+        .filter_map(|clip| project.render_job(clip))
+        .filter(|job| !asked.done.contains(&job.recipe.full))
+        .collect()
 }
 
 fn failed(error: SessionError) -> Problem {
@@ -544,7 +539,23 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
     (clip.start, clip.length, clip.repeats_until) = (0, job.length, job.length);
     (clip.source_start, clip.source_end) = (0, job.length);
     clip.looped = Loop::Off;
-    let performance = project.performance_of([&clip]);
+    let mut performance = project.performance_of([&clip]);
+    let mut controls = Vec::new();
+    for (&kind, &value) in &job.initial {
+        if matches!(kind, moss_model::ControlKind::Parameter { .. }) {
+            performance
+                .parameters
+                .insert(kind, moss_model::Curve::new(kind.motion(), [(0, value)])?);
+        } else {
+            controls.push(moss_model::PlayControl {
+                tick: 0,
+                kind,
+                amount: value as f32,
+            });
+        }
+    }
+    controls.append(&mut performance.controls);
+    performance.controls = controls;
     let mut bars = Bars::default();
     bars.set(0, Some(signature));
     Some(Plan {
@@ -554,6 +565,24 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
             gain: 1.0,
             notes: plan_notes(&performance),
             controls: plan_controls(&performance),
+            automation: PlanAutomation {
+                parameters: {
+                    let slots = &job.slots;
+                    let mut knobs: Vec<_> = region_parameters(project, job.sound_from, performance)
+                        .filter_map(|(id, parameter, curve)| {
+                            let slot = slots.iter().take(MAX_SLOTS).position(|s| *s == id)?;
+                            Some(PlanParameter {
+                                slot,
+                                parameter,
+                                curve,
+                            })
+                        })
+                        .collect();
+                    knobs.sort_by_key(|p| (p.slot, p.parameter));
+                    knobs.into()
+                },
+                ..PlanAutomation::default()
+            },
             ..PlanTrack::default()
         }],
         bpm: project.bpm(),
@@ -592,4 +621,56 @@ pub(super) fn silence_nonsense(samples: &mut [f32]) -> f32 {
         }
         peak.max(sample.abs())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support::Rig;
+    use moss_model::{Automated, ControlKind, NewControl, TICKS_PER_WHOLE as BAR};
+
+    #[test]
+    fn a_render_starts_with_the_live_knob_and_expression_but_not_the_pedal() {
+        let mut rig = Rig::new("Anna");
+        let (track, slot) = rig.add_instrument("Organ");
+        let first = rig.edit(|e| e.add_midi_clip(track, 0, BAR, "")).unwrap();
+        let second = rig.edit(|e| e.add_midi_clip(track, BAR, BAR, "")).unwrap();
+        let source = rig.project().clip(first).unwrap().source;
+        let knob = Automated::Parameter(slot, 7);
+        rig.edit(|e| e.add_points(knob, &[(1, 0.25), (BAR / 2, 0.75)]))
+            .unwrap();
+        let cc = |number| NewControl {
+            tick: 0,
+            kind: ControlKind::Controller(number),
+            amount: 0.5,
+        };
+        rig.edit(|e| e.add_controls(source, &[cc(11), cc(64)]))
+            .unwrap();
+        let project = rig.project();
+        let job = project.render_job(project.clip(second).unwrap()).unwrap();
+        let rendered = plan(project, &job).unwrap();
+        let strip = &rendered.tracks[0];
+        assert_eq!(strip.automation.parameters.len(), 1);
+        let param = &strip.automation.parameters[0];
+        assert_eq!((param.slot, param.parameter), (0, 7));
+        assert_eq!(param.curve.points(), &[(0, 0.75)]);
+        assert_eq!(strip.controls.len(), 1);
+        assert_eq!(strip.controls[0].tick, 0);
+        assert_eq!(
+            strip.controls[0].kind,
+            moss_engine::NoteKind::Control {
+                controller: 11,
+                value: 0.5
+            }
+        );
+        let work = Waiting {
+            job,
+            name: String::new(),
+            tracks: [track].into(),
+        };
+        assert!(work.is_current(project));
+        rig.edit(|e| e.add_points(knob, &[(BAR - 1, 0.125)]))
+            .unwrap();
+        assert!(!work.is_current(rig.project()));
+    }
 }

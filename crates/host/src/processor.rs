@@ -1,11 +1,12 @@
 //! The audio-thread half of a plugin.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 use std::{mem, ptr};
 
-use moss_engine::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
+use moss_engine::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 use rtrb::{Consumer, Producer};
 use vst3::ComWrapper;
 use vst3::Steinberg::Vst::ProcessContext_::StatesAndFlags_ as flags;
@@ -21,6 +22,10 @@ use crate::edits::Edit;
 use crate::instance::{BusLayout, Buses, Instance};
 use crate::main_thread::MainThreadDrop;
 use crate::midi::{CONTROLLERS, controller};
+
+/// A full live block plus all retriggers, controllers and parameters that
+/// could have accumulated while the child was busy.
+pub const BLOCK_EVENTS: usize = MAX_EVENTS + 2 * 128 + CONTROLLERS + MAX_EVENTS;
 
 /// Parameter edits applied per block. The rest waits for the next block, so a
 /// burst cannot make a single block expensive.
@@ -47,6 +52,7 @@ pub struct Processor {
     /// Required by the interface, but not routed anywhere.
     output_events: ComWrapper<EventList>,
     parameters: ComWrapper<ParameterChanges>,
+    played: HashMap<u32, usize>,
     output_parameters: ComWrapper<ParameterChanges>,
     edits: Consumer<Edit>,
     output_values: Producer<OutputValue>,
@@ -75,24 +81,55 @@ impl Processor {
             sample_rate,
             inputs: BusBuffers::new(buses.inputs),
             outputs: BusBuffers::new(buses.outputs),
-            notes: EventList::new(MAX_EVENTS),
+            notes: EventList::new(MAX_EVENTS + 2 * 128),
             output_events: EventList::new(MAX_EVENTS),
-            parameters: ParameterChanges::with_points(MAX_EDITS + CONTROLLERS, MAX_EVENTS + 1),
+            played: HashMap::with_capacity(crate::MAX_PARAMETERS),
+            parameters: ParameterChanges::input(MAX_EDITS + BLOCK_EVENTS),
             output_parameters: ParameterChanges::new(MAX_OUTPUT_PARAMETERS),
             edits,
             output_values,
         }
     }
 
-    fn receive_edits(&mut self) {
+    fn receive_edits(&mut self) -> bool {
+        let mut from_app = false;
         self.parameters.clear();
         for _ in 0..MAX_EDITS {
             let Ok(edit) = self.edits.pop() else {
-                return;
+                break;
             };
+            from_app |= edit.from_app;
             if self.instance.handler.edits.is_current(&edit) {
-                self.parameters.set(edit.id, edit.value);
+                self.parameters.push(edit.id, 0, edit.value, false);
             }
+        }
+        from_app
+    }
+
+    /// With no stream, use the VST3 parameter flush on the same audio
+    /// thread. There are no audio buses, samples or transport to advance.
+    pub fn flush_if_idle(&mut self) {
+        if !self.instance.handler.edits.waiting() || self.edits.is_empty() {
+            return;
+        }
+        let from_app = self.receive_edits();
+        self.parameters.prepare();
+        self.output_parameters.clear();
+        self.notes.clear();
+        self.output_events.clear();
+        // SAFETY: all-zero is valid for this C struct. Null buses and context
+        // denote a parameter-only call.
+        let mut data: ProcessData = unsafe { mem::zeroed() };
+        data.processMode = self.instance.process_mode;
+        data.symbolicSampleSize = kSample32 as i32;
+        data.inputEvents = interface(&self.notes);
+        data.outputEvents = interface(&self.output_events);
+        data.inputParameterChanges = interface(&self.parameters);
+        data.outputParameterChanges = interface(&self.output_parameters);
+        // SAFETY: all populated pointers live for this call.
+        let result = unsafe { self.instance.processor.process(&mut data) };
+        if from_app {
+            self.instance.handler.edits.finish(result == kResultOk);
         }
     }
 }
@@ -111,17 +148,25 @@ impl AudioProcessor for Processor {
         self.inputs.clear(frames);
         self.inputs.write_main(left, right);
         self.outputs.clear(frames);
-        self.receive_edits();
+        let from_app = self.receive_edits();
         self.notes.clear();
-        for note in notes {
+        for note in notes.iter().take(BLOCK_EVENTS) {
             if let Some((number, value)) = controller(note.kind) {
                 if let Some(id) = self.instance.midi.parameter(number) {
-                    self.parameters.set_at(id, note.offset as i32, value);
+                    self.parameters.push(id, note.offset as i32, value, true);
                 }
             } else {
                 self.notes.push_note(note);
             }
         }
+        // Automation wins ties with MIDI even if the engine delivered it first.
+        for note in notes.iter().take(BLOCK_EVENTS) {
+            if let NoteKind::Parameter { id, value } = note.kind {
+                self.parameters
+                    .push(id, note.offset as i32, f64::from(value), true);
+            }
+        }
+        self.parameters.prepare();
         self.output_events.clear();
         self.output_parameters.clear();
 
@@ -144,8 +189,16 @@ impl AudioProcessor for Processor {
         // during the call.
         let result = unsafe { self.instance.processor.process(&mut data) };
 
+        if from_app {
+            self.instance.handler.edits.finish(result == kResultOk);
+        }
         if result == kResultOk {
             self.outputs.read_main(left, right);
+            for (id, value) in self.parameters.played_values() {
+                self.instance
+                    .playback
+                    .played(&mut self.played, id, value, states_loaded);
+            }
         } else {
             left.fill(0.0);
             right.fill(0.0);
@@ -468,6 +521,139 @@ mod tests {
     }
 
     #[test]
+    fn plays_sorted_points_with_automation_winning_ties() {
+        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
+        let point = |offset, id, value| NoteEvent {
+            offset,
+            key: 0,
+            kind: NoteKind::Parameter { id, value },
+        };
+        let notes = [
+            point(5, 64, 2.0),
+            point(2, 64, 0.25),
+            NoteEvent {
+                offset: 2,
+                key: 0,
+                kind: NoteKind::Control {
+                    controller: 64,
+                    value: 0.75,
+                },
+            },
+            point(1, 65, -1.0),
+            point(3, 65, 0.5),
+            point(6, 64, f32::NAN),
+            point(7, 66, f32::INFINITY),
+        ];
+        let before = ALLOCATIONS.get();
+        fixture.process(&notes);
+        assert_eq!(ALLOCATIONS.get(), before);
+        {
+            let script = fixture.plugin.script();
+            assert_eq!(
+                script.seen_points,
+                [(64, 2, 0.25), (64, 5, 1.0), (65, 1, 0.0), (65, 3, 0.5)]
+            );
+            assert_eq!(script.seen_edits, [(64, 1.0), (65, 0.5)]);
+        }
+        let mut pending = HashMap::new();
+        fixture.instance.playback.collect(0, &mut pending);
+        assert_eq!(pending, HashMap::from([(64, 1.0), (65, 0.5)]));
+    }
+
+    #[test]
+    fn every_event_can_have_a_different_id_without_allocating() {
+        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
+        let events = std::array::from_fn::<_, MAX_EVENTS, _>(|i| NoteEvent {
+            offset: (i % FRAMES) as u32,
+            key: 0,
+            kind: NoteKind::Parameter {
+                id: i as u32,
+                value: 0.5,
+            },
+        });
+        let before = ALLOCATIONS.get();
+        fixture.process(&events);
+        assert_eq!(ALLOCATIONS.get(), before);
+        assert_eq!(fixture.plugin.script().seen_points.len(), MAX_EVENTS);
+    }
+
+    #[test]
+    fn catalog_handles_bad_utf16_and_flags() {
+        let fixture = Fixture::new(&[], &[MAIN_STEREO]);
+        let catalog = crate::parameters::Catalog::read(fixture.instance.controller().unwrap());
+        assert_eq!(catalog.parameters.len(), 6);
+        assert!(catalog.get(1002).unwrap().is_list);
+        assert_eq!(catalog.get(1001).unwrap().group, "");
+        assert_eq!(catalog.get(1002).unwrap().group, "Filter");
+        assert_eq!(catalog.get(1005).unwrap().title, "Parameter 1005");
+        assert_eq!(catalog.get(1006).unwrap().title, "Parameter 1006");
+        assert!(catalog.get(1007).is_err());
+    }
+
+    #[test]
+    fn callbacks_during_audio_are_allocation_free_and_ignore_host_updates() {
+        use crate::ParameterEdit::*;
+        use vst3::Steinberg::Vst::{IComponentHandler2Trait, IComponentHandlerTrait};
+        let fixture = Fixture::new(&[], &[MAIN_STEREO]);
+        let handler = &fixture.instance.handler;
+        let before = ALLOCATIONS.get();
+        // SAFETY: the test handler lives throughout, no pointer arguments.
+        unsafe {
+            handler.setting(1, || {
+                handler.beginEdit(1);
+                handler.performEdit(1, 0.25);
+                handler.endEdit(1);
+                handler.setDirty(1);
+            });
+            handler.performEdit(2, f64::INFINITY);
+            handler.performEdit(3, 1.5);
+        }
+        assert_eq!(ALLOCATIONS.get(), before);
+        assert_eq!(handler.changes(), 1);
+        assert!(
+            handler
+                .gestures
+                .take()
+                .iter()
+                .map(|e| e.edit)
+                .eq([Moved(3, 1.0)])
+        );
+    }
+
+    #[test]
+    fn a_running_processor_applies_app_edits_to_the_next_block() {
+        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
+        let edit = fixture.instance.handler.edits.app_edit(1001, 0.875);
+        fixture.edits.push(edit).unwrap();
+        assert!(fixture.instance.handler.edits.waiting());
+        let before = ALLOCATIONS.get();
+        fixture.process(&[]);
+        assert_eq!(ALLOCATIONS.get(), before);
+        assert_eq!(fixture.plugin.script().seen_points, [(1001, 0, 0.875)]);
+        assert!(!fixture.instance.handler.edits.waiting());
+        fixture.process(&[]);
+        assert!(fixture.plugin.script().seen_points.is_empty());
+    }
+
+    #[test]
+    fn idle_edits_flush_once_and_report_processor_refusal() {
+        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
+        fixture.plugin.script().failing_call = Some("process");
+        let edits = &fixture.instance.handler.edits;
+        fixture.edits.push(edits.app_edit(1001, 0.25)).unwrap();
+        let before = ALLOCATIONS.get();
+        fixture.processor.flush_if_idle();
+        assert_eq!(ALLOCATIONS.get(), before);
+        assert!(edits.take_refusal());
+        assert!(!edits.waiting());
+        assert_eq!(fixture.plugin.script().seen_points, [(1001, 0, 0.25)]);
+        assert!(fixture.plugin.script().seen_inputs.is_empty());
+        fixture.plugin.script().seen_points.clear();
+        fixture.processor.flush_if_idle();
+        assert!(fixture.plugin.script().seen_points.is_empty());
+    }
+
+    #[test]
     fn mapped_controls_share_edit_queues_without_allocating_or_losing_pedal_up() {
         let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
         fixture.instance.handler.edits.record(64, 0.5);
@@ -537,12 +723,12 @@ mod tests {
 
         let before = ALLOCATIONS.get();
         for _ in 0..2 {
-            fixture.process(&[note; MAX_EVENTS + 1]);
+            fixture.process(&[note; MAX_EVENTS + 2 * 128 + 1]);
         }
         assert_eq!(ALLOCATIONS.get(), before);
 
         let script = fixture.plugin.script();
-        assert_eq!(script.seen_notes, MAX_EVENTS as i32);
+        assert_eq!(script.seen_notes, (MAX_EVENTS + 2 * 128) as i32);
         // The second block got the edits that the first had no room for.
         assert_eq!(script.seen_edits.len(), MAX_EDITS);
         assert_eq!(script.seen_edits[0], (MAX_EDITS as ParamID, 0.5));

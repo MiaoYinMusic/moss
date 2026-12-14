@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Re
 use std::time::{Duration, Instant};
 
 use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use moss_host::{ParameterEdit, ParameterInfo, TimedEdit};
 use moss_model::{Plugin, SlotId, TrackId, TrackKind};
 use moss_session::{
     AudioConfig, Changed, Health, KeyPress, Keyboards, LoadedPlugin, Output, PluginError,
@@ -328,6 +329,15 @@ impl PluginHost for FakePlugins {
             settings: settings.clone(),
             editor_is_open: Cell::new(false),
             keys: RefCell::default(),
+            edits: RefCell::default(),
+            revision: Cell::default(),
+            requests: Cell::default(),
+            reads: Cell::default(),
+            catalog: RefCell::default(),
+            delay_list: Cell::default(),
+            delay_set: Cell::default(),
+            refuse: Cell::default(),
+            sets: RefCell::default(),
         });
         if !offline {
             self.started.borrow_mut().push(Rc::downgrade(&fake));
@@ -347,6 +357,15 @@ pub struct FakePlugin {
     settings: Arc<Settings>,
     editor_is_open: Cell<bool>,
     keys: RefCell<Vec<KeyPress>>,
+    edits: RefCell<Vec<TimedEdit>>,
+    pub revision: Cell<u32>,
+    pub requests: Cell<u32>,
+    pub reads: Cell<u32>,
+    pub catalog: RefCell<Option<Vec<ParameterInfo>>>,
+    pub delay_list: Cell<bool>,
+    pub delay_set: Cell<bool>,
+    pub refuse: Cell<bool>,
+    pub sets: RefCell<Vec<(u32, f64)>>,
 }
 
 #[derive(Default)]
@@ -361,6 +380,13 @@ impl FakePlugin {
     pub fn turn_knob(&self, value: u8) {
         self.settings.knob.store(value, Relaxed);
         self.settings.changes.fetch_add(1, Relaxed);
+    }
+
+    pub fn gesture(&self, host_nanos: u64, edit: ParameterEdit) {
+        if let ParameterEdit::Moved(7, value) = edit {
+            self.turn_knob((value * 255.0).round() as u8);
+        }
+        self.edits.borrow_mut().push(TimedEdit { host_nanos, edit });
     }
 
     pub fn knob(&self) -> u8 {
@@ -395,6 +421,67 @@ impl Loaded {
 }
 
 impl LoadedPlugin for Loaded {
+    fn take_edits(&self) -> Vec<TimedEdit> {
+        self.0.edits.take()
+    }
+    fn parameter_revision(&self) -> u32 {
+        self.0.revision.get()
+    }
+    fn parameters(&self) -> Reply<Vec<ParameterInfo>> {
+        let fake = self.0.clone();
+        fake.requests.set(fake.requests.get() + 1);
+        let revision = fake.revision.get();
+        Box::pin(future::poll_fn(move |_| {
+            if fake.delay_list.get() {
+                return std::task::Poll::Pending;
+            }
+            if let Some(list) = fake.catalog.borrow().as_ref() {
+                return std::task::Poll::Ready(Ok(list.clone()));
+            }
+            std::task::Poll::Ready(Ok(vec![ParameterInfo {
+                id: 7,
+                group: String::new(),
+                title: format!("Knob {revision}"),
+                short_title: "K".into(),
+                units: "%".into(),
+                step_count: 255,
+                default_normalized: 0.0,
+                can_automate: true,
+                is_read_only: false,
+                is_hidden: false,
+                is_list: false,
+                is_bypass: false,
+            }]))
+        }))
+    }
+    fn parameter_values(&self, ids: &[u32]) -> Reply<Vec<f64>> {
+        self.0.reads.set(self.0.reads.get() + 1);
+        self.reply(Ok(vec![f64::from(self.0.knob()) / 255.0; ids.len()]))
+    }
+    fn text_of(&self, id: u32, value: f64) -> Reply<String> {
+        let unit = if id == 7 { "%" } else { " Hz" };
+        self.reply(Ok(format!("{:.0}{unit}", value * 100.0)))
+    }
+    fn set_parameter(&self, id: u32, value: f64) -> Reply<()> {
+        if id != 7 {
+            return self.reply(Err("No such knob"));
+        }
+        let fake = self.0.clone();
+        Box::pin(future::poll_fn(move |_| {
+            if fake.delay_set.get() {
+                return std::task::Poll::Pending;
+            }
+            if fake.refuse.get() {
+                return std::task::Poll::Ready(Err(PluginError::Refused(
+                    "Choose another value.".into(),
+                )));
+            }
+            fake.sets.borrow_mut().push((id, value));
+            fake.turn_knob((value * 255.0).round() as u8);
+            std::task::Poll::Ready(Ok(()))
+        }))
+    }
+
     fn health(&self) -> Health {
         match self.0.settings.has_crashed.load(Relaxed) {
             true => Health::Ended("crashed".into()),
@@ -512,6 +599,10 @@ impl FakeOrgan {
                     tone.is_held = tone.is_down || (tone.is_held && self.sustain);
                 }
             }
+            NoteKind::Parameter { id: 7, value } => self
+                .settings
+                .knob
+                .store((value * 255.0).round() as u8, Relaxed),
             NoteKind::PitchBend(value) => self.bend = f64::from(value),
             _ => {}
         }
@@ -573,19 +664,25 @@ impl AudioProcessor for FakeGain {
     fn process(
         &mut self,
         _: &Transport,
-        _: &[NoteEvent],
+        notes: &[NoteEvent],
         _: Instant,
         left: &mut [f32],
         right: &mut [f32],
     ) {
-        let gain = 1.0 - f32::from(self.0.knob.load(Relaxed)) / 255.0;
-        let gain = if self.0.has_crashed.load(Relaxed) {
-            0.0
-        } else {
-            gain
-        };
-        for sample in left.iter_mut().chain(right) {
-            *sample *= gain;
+        let mut notes = notes.iter().peekable();
+        for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
+            while let Some(note) = notes.next_if(|n| n.offset as usize <= i) {
+                if let NoteKind::Parameter { id: 7, value } = note.kind {
+                    self.0.knob.store((value * 255.0).round() as u8, Relaxed);
+                }
+            }
+            let gain = if self.0.has_crashed.load(Relaxed) {
+                0.0
+            } else {
+                1.0 - f32::from(self.0.knob.load(Relaxed)) / 255.0
+            };
+            *l *= gain;
+            *r *= gain;
         }
     }
 }

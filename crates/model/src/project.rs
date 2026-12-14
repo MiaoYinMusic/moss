@@ -5,11 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::flex::FlexMarker;
+use crate::mixing::{MainOutput, Points};
 use crate::takes::Members;
 use crate::{
-    Bars, Bpm, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind, Device, FileHash, FlexMap,
-    FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, SlotId, SourceId, TakeFolder,
-    TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind, VersionId,
+    Automated, Bars, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
+    Device, FileHash, FlexMap, FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, SendId,
+    SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind,
+    VersionId,
 };
 
 /// The loudest setting of a track, as in Logic Pro.
@@ -40,6 +42,14 @@ pub struct Track {
     pub flex: Option<FlexMode>,
     /// How they were heard before that was switched off.
     pub flex_before: Option<FlexMode>,
+    /// The bus that it goes into, or [`TrackId::OUTPUT`]. `None` only for that one.
+    pub output: Option<TrackId>,
+    /// Whether it has a row in the tracks area. Tracks with clips always do.
+    pub is_shown: bool,
+    /// Its faders and knobs stay where they are, whatever its curves say.
+    pub ignores_automation: bool,
+    /// What somebody has chosen, and when. It may not be there any more.
+    pub(crate) wanted_output: Option<(ChangeId, TrackId)>,
 }
 
 /// A plug-in on a track.
@@ -54,6 +64,9 @@ pub struct Slot {
     /// Only this person may change the settings, and the notes that an
     /// instrument plays. `None`: everybody.
     pub owner: Option<PersonId>,
+    /// Where the knobs of a built-in effect are. Those that nobody has turned are
+    /// not in it.
+    pub knobs: BTreeMap<u16, f64>,
     pub(crate) position: i64,
     /// Of two instruments on one track, the one that was added last plays.
     pub(crate) created: ChangeId,
@@ -278,7 +291,19 @@ pub struct Project {
     pub(crate) name: String,
     pub(crate) bpm: Bpm,
     pub(crate) bars: Bars,
+    /// Without the main output.
     pub(crate) tracks: BTreeMap<TrackId, Track>,
+    pub(crate) main_output: MainOutput,
+    /// All that are not deleted, also those that lead nowhere.
+    pub(crate) sends: BTreeMap<SendId, BusSend>,
+    /// The sends that are heard, by the track that they come from.
+    pub(crate) routes: BTreeMap<TrackId, Vec<BusSend>>,
+    /// Curves with at least one point, also of what is deleted.
+    pub(crate) points: BTreeMap<Automated, Points>,
+    /// First-pass events and the complete played curves, by instrument track.
+    pub(crate) region_points: BTreeMap<TrackId, BTreeMap<Automated, Points>>,
+    /// MIDI controllers that keep their value across region boundaries.
+    pub(crate) controllers: BTreeMap<TrackId, BTreeMap<ControlKind, crate::Curve>>,
     /// All that are not deleted, also those that do not play.
     pub(crate) slots: BTreeMap<SlotId, Slot>,
     /// The slots that play, in order. Also of deleted tracks, because clips may
@@ -341,19 +366,27 @@ impl Project {
         &self.bars
     }
 
+    /// Also buses and the main output.
     pub fn track(&self, id: TrackId) -> Option<&Track> {
-        self.tracks.get(&id)
+        match id {
+            TrackId::OUTPUT => Some(&self.main_output.0),
+            id => self.tracks.get(&id),
+        }
     }
 
-    /// Tracks in display order.
+    /// The rows of the tracks area. [`Project::strips_in_order`] has everything
+    /// that is in the mixer.
     pub fn tracks_in_order(&self) -> Vec<&Track> {
-        let mut tracks: Vec<_> = self.tracks.values().collect();
+        let all = self.tracks.values().chain([&self.main_output.0]);
+        let mut tracks: Vec<_> = all.filter(|track| track.is_shown).collect();
         tracks.sort_by_key(|t| (t.order, t.id));
         tracks
     }
 
+    /// How many rows the tracks area has.
     pub fn track_count(&self) -> usize {
-        self.tracks.len()
+        let all = self.tracks.values().chain([&self.main_output.0]);
+        all.filter(|track| track.is_shown).count()
     }
 
     /// The plug-ins of a track in the order of the signal: the instrument if
@@ -365,6 +398,27 @@ impl Project {
 
     pub fn slot(&self, id: SlotId) -> Option<&Slot> {
         self.slots.get(&id)
+    }
+
+    /// The nth instance of this VST3 class, including bypassed slots.
+    pub fn parameter_slot(&self, track: TrackId, device: [u8; 16], nth: u8) -> Option<SlotId> {
+        self.instances(track, device).nth(usize::from(nth))
+    }
+
+    /// The address used by region automation. Built-in effects have none.
+    pub fn parameter_device(&self, slot: SlotId) -> Option<([u8; 16], u8)> {
+        let found = self.slot(slot)?;
+        let device = found.device.vst3()?.class_id;
+        let nth = self
+            .instances(found.track, device)
+            .position(|id| id == slot)?;
+        Some((device, nth.try_into().ok()?))
+    }
+
+    fn instances(&self, track: TrackId, device: [u8; 16]) -> impl Iterator<Item = SlotId> {
+        self.slots(track)
+            .iter()
+            .filter_map(move |slot| (slot.device.vst3()?.class_id == device).then_some(slot.id))
     }
 
     pub fn instrument(&self, track: TrackId) -> Option<&Slot> {

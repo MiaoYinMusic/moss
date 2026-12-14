@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use moss_model::{Device, PersonId, Project, Slot, SlotId, TrackId};
+use moss_model::{PersonId, Project, Slot, SlotId, TrackId};
 
 use crate::state::Core;
 use crate::{Session, SessionError};
@@ -13,8 +13,8 @@ impl Session {
     pub fn take_over_plugins(&mut self, wanted: &[SlotId]) -> Result<(), SessionError> {
         let (project, editor) = (self.project(), self.editor());
         let is_installed = |slot: &Slot| {
-            let Device::Vst3(plugin) = &slot.device;
-            self.core.plugins.is_installed(plugin)
+            let plugin = slot.device.vst3();
+            plugin.is_none_or(|plugin| self.core.plugins.is_installed(plugin))
         };
         let mut slots = Vec::new();
         for id in wanted {
@@ -100,6 +100,6 @@ impl Belongings {
 }
 
 fn all_slots(project: &Project) -> impl Iterator<Item = &Slot> {
-    let tracks = project.tracks_in_order().into_iter();
+    let tracks = project.strips_in_order().into_iter();
     tracks.flat_map(|track| project.slots(track.id))
 }

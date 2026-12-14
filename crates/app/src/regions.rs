@@ -1,7 +1,7 @@
 //! Region selection and gestures. Only the preview moves until mouse-up.
 
 use crate::region_clipboard::Clipboard;
-use crate::timeline::{Gesture, OpenEditor, Timeline, passed_threshold};
+use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::timeline_paint::clip_title_bottom;
 use crate::workspace::Workspace;
 use gpui::{
@@ -14,6 +14,9 @@ use moss_model::{
 };
 
 type Pt = Point<Pixels>;
+
+const NO_REGIONS: &str =
+    "This channel cannot hold regions. Choose an audio or software instrument track.";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Band {
@@ -241,11 +244,18 @@ impl Timeline {
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if self.copy_points(cx) {
+            if cut {
+                self.delete_selected(cx);
+            }
+            return cx.notify();
+        }
         let w = self.document.read(cx);
         if w.selection().regions.is_empty() {
             return;
         }
         self.clipboard = Clipboard::copy(w);
+        self.automation.copied.clear();
         cx.notify();
         if cut {
             self.delete_selected(cx);
@@ -254,9 +264,20 @@ impl Timeline {
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         let at = self.playhead(cx);
+        if !self.automation.copied.is_empty() {
+            return self.paste_points(at, cx);
+        }
         self.document.update(cx, |w, cx| {
-            if let Some(track) = w.selection().track
-                && let Some(ids) = w.edit(cx, |e| self.clipboard.paste(e, track, at))
+            let Some(track) = w.selection().track else {
+                return;
+            };
+            if w.project()
+                .track(track)
+                .is_some_and(|t| !t.kind.has_clips())
+            {
+                return w.complain(NO_REGIONS, cx);
+            }
+            if let Some(ids) = w.edit(cx, |e| self.clipboard.paste(e, track, at))
                 && !ids.is_empty()
             {
                 w.select(Some(track), ids, cx);
@@ -329,7 +350,7 @@ impl Timeline {
 
     pub fn region_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
         let c = self.clip_under(p, cx)?;
-        if self.scissors {
+        if self.tool == Tool::Scissors {
             return Some(CursorStyle::Crosshair);
         }
         Some(match self.part(c, p, Modifiers::default()) {
@@ -350,13 +371,13 @@ impl Timeline {
         self.before_drag = w.selection().clone();
         let track = self.track_under(p, cx).or(w.selection().track);
         self.selected_signature = None;
-        if self.press_takes(event, cx) {
+        if self.press_curve(event, cx) || self.press_takes(event, cx) {
             return;
         }
         let w = self.document.read(cx);
         if let Some(c) = self.clip_under(p, cx) {
             let id = c.id;
-            if self.scissors {
+            if self.tool == Tool::Scissors {
                 let at = self.snapped_tick_under(p, m, cx);
                 self.select(track, vec![id], cx);
                 self.split(at, cx);
@@ -394,12 +415,14 @@ impl Timeline {
                 copy: false,
                 alias: false,
             }));
-        } else if event.click_count == 2
+        } else if (event.click_count == 2 || self.tool == Tool::Pencil)
             && let Some(id) = self.track_under(p, cx)
-            && w.project()
-                .track(id)
-                .is_some_and(|t| t.kind == TrackKind::Instrument)
+            && let Some(kind) = w.project().track(id).map(|t| t.kind)
+            && kind != TrackKind::Audio
         {
+            if !kind.has_clips() {
+                return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
+            }
             let start = self.snapped_tick_under(p, m, cx);
             self.add_region(id, start, cx);
         } else {
@@ -561,6 +584,19 @@ impl Timeline {
 
     pub fn release_region(&mut self, drag: RegionDrag, cx: &mut Context<Self>) {
         let preview = std::mem::take(&mut self.preview);
+        // Dropping on a bus must not move the region along its original track.
+        if drag.part == Part::Move
+            && !preview.is_empty()
+            && let Some(id) = self.track_under(drag.now, cx)
+            && self
+                .document
+                .read(cx)
+                .project()
+                .track(id)
+                .is_some_and(|t| !t.kind.has_clips())
+        {
+            return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
+        }
         self.document.update(cx, |w, cx| {
             let Some(c) = w.project().clip(drag.id) else {
                 return;

@@ -201,14 +201,29 @@ impl NoteTake {
 }
 
 /// As it is in the file.
-pub(super) struct KindText(pub ControlKind);
+pub(super) enum KindText {
+    Controller(u8),
+    PitchBend,
+    Pressure,
+}
+
+impl KindText {
+    pub fn of(kind: ControlKind) -> Option<Self> {
+        match kind {
+            ControlKind::Controller(n) => Some(Self::Controller(n)),
+            ControlKind::PitchBend => Some(Self::PitchBend),
+            ControlKind::Pressure => Some(Self::Pressure),
+            ControlKind::Parameter { .. } => None,
+        }
+    }
+}
 
 impl fmt::Display for KindText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            ControlKind::Controller(number) => write!(f, "{number}"),
-            ControlKind::PitchBend => f.write_str("bend"),
-            ControlKind::Pressure => f.write_str("pressure"),
+        match self {
+            Self::Controller(number) => write!(f, "{number}"),
+            Self::PitchBend => f.write_str("bend"),
+            Self::Pressure => f.write_str("pressure"),
         }
     }
 }

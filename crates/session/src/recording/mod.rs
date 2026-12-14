@@ -279,6 +279,7 @@ impl Recording {
                 // Without its file, a crash would take it along. That is no reason not
                 // to record.
                 let _ = take.write_to(&unfinished_folder(core));
+                core.note_rides = Some(crate::sounds::RecordedRides::new(track));
                 Running::Notes(Box::new(take))
             }
         };
@@ -328,7 +329,10 @@ impl Recording {
         self.hear(core);
         let heard = core.engine.heard_at(core.engine.host_time());
         match self.take.take() {
-            Some(Running::Notes(take)) => self.arrive_with_notes(core, *take),
+            Some(Running::Notes(mut take)) => {
+                take.rides = core.note_rides.take();
+                self.arrive_with_notes(core, *take);
+            }
             Some(Running::Audio(mut takes)) => {
                 for take in &mut takes {
                     take.stop(place_of(heard));
@@ -370,6 +374,7 @@ impl Recording {
     /// Ends the recording and throws it away, also one whose file is being
     /// completed. Its file goes to where that of [`discard`](Self::discard) does.
     pub fn cancel(&mut self, core: &mut Core) {
+        core.note_rides = None;
         match self.take.take() {
             Some(Running::Audio(takes)) => self.throw_away(takes),
             Some(Running::Notes(mut take)) => {
@@ -504,7 +509,19 @@ impl Recording {
         if self.disk_is_full {
             return Err(EditError::Disk(std::io::ErrorKind::StorageFull.into()));
         }
-        take.land(&mut core.editor)
+        let (landed, notices) = core.editor.group("Record", |editor| {
+            let landed = take.land(editor)?;
+            let notices = take
+                .rides
+                .as_ref()
+                .map(|rides| rides.land(editor))
+                .unwrap_or_default();
+            Ok((landed, notices))
+        })?;
+        for message in notices {
+            core.notice(message);
+        }
+        Ok(landed)
     }
 
     /// Tries again what the disk has refused, from time to time.
@@ -636,9 +653,11 @@ impl Recording {
                     velocity: f32::from(note.velocity) / 127.0,
                 })),
                 controls: (controls.iter())
-                    .map(|control| PlanControl {
-                        tick: control.tick,
-                        kind: note_kind(control.kind, control.amount),
+                    .filter_map(|control| {
+                        Some(PlanControl {
+                            tick: control.tick,
+                            kind: note_kind(control.kind, control.amount)?,
+                        })
                     })
                     .collect(),
             }

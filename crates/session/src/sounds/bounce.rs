@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use moss_engine::{Plan, Rendered, render_offline};
 use moss_media::{Format, write_wav};
-use moss_model::{Clip, Project, TrackId};
+use moss_model::{Automated, Clip, Project, TrackId};
 
 use super::Sounds;
 use super::api::Bounce;
@@ -98,9 +98,14 @@ impl Bouncing {
 
     fn go_on(&mut self, core: &Core, sounds: &Sounds) -> Result<Option<f32>, SessionError> {
         let (start, end) = self.bounce.range;
-        // The old take is silent only for the person who sings the new one.
+        // The old take is silent only for the person who sings the new one, and
+        // nobody else knows about a fader that is still in a hand, or how loud this
+        // computer plays.
         let mix = Mix {
             recorded: Default::default(),
+            held: Default::default(),
+            held_parameters: Default::default(),
+            master_db: 0.0,
             ..core.mix.clone()
         };
         self.step = match &mut self.step {
@@ -193,7 +198,7 @@ impl Bouncing {
             report += &format!(" It is too loud: {over:.1} dB over 0 dB.");
             report += match self.bounce.format {
                 Format::Pcm24 => {
-                    " The peaks are cut off. Turn the master down by that much, and bounce again."
+                    " The peaks are cut off. Turn Stereo Out down by that much, and bounce again."
                 }
                 // Nothing is lost, but nobody can play it like that.
                 Format::Float32 => " The file keeps the peaks, but most players cut them off.",
@@ -214,8 +219,9 @@ impl Bouncing {
 fn remarks(core: &Core, sounds: &Sounds, (start, end): (i64, i64)) -> Vec<String> {
     let project = core.editor.project();
     let is_heard = |track: TrackId| {
+        let has_curve = project.heard_curve(Automated::Mute(track)).is_some();
         let is_muted = project.track(track).is_none_or(|track| track.muted);
-        !is_muted && !core.mix.is_silenced_by_solo(track)
+        (!is_muted || has_curve) && !core.mix.solo.silences(track)
     };
     let is_heard_in_it = |clip: &&Clip| {
         is_heard(clip.track) && !clip.muted && clip.start < end && clip.repeats_until > start
@@ -249,7 +255,7 @@ fn silent_effects<'a>(
     is_heard: impl Fn(TrackId) -> bool,
 ) -> Vec<&'a str> {
     let mut names = Vec::new();
-    for track in project.tracks_in_order() {
+    for track in project.strips_in_order() {
         if !is_heard(track.id) {
             continue;
         }

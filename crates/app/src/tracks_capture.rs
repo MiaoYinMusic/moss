@@ -64,10 +64,7 @@ pub fn capture(show: &str, args: &Args) -> Result<(), String> {
                 if show == "tracks-small" {
                     t.zoom_tracks_by(0.25, cx);
                 }
-                t.set_levels(
-                    &[(Some(2), [0.7, 0.6], -3.), (Some(3), [0.25, 0.34], -8.)],
-                    cx,
-                );
+                t.set_levels(&[(2, [0.7, 0.6], -3.), (3, [0.25, 0.34], -8.)], cx);
                 t
             })
         })

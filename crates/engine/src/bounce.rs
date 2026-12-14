@@ -105,7 +105,7 @@ pub fn render_offline(
         is_cancelled = !progress(rendered as f32 / length as f32);
     }
     let latency = job.renderer.latency();
-    let _ = to_audio.push(Message::Stop);
+    let _ = to_audio.push(Message::Tail);
     if !is_cancelled {
         is_cancelled = !job.render_tail(latency + length, &mut progress);
     }
@@ -178,18 +178,27 @@ impl Job {
         let fade = frames_of(FADE_SECONDS);
         // The frame after the last loud one.
         let mut audible = end;
+        let mut quiet_from = end;
         while self.samples.len() / 2 < longest {
             let frames = (longest - self.samples.len() / 2).min(MAX_BLOCK);
             if let Some(loud) = self.render(frames) {
                 audible = audible.max(loud + 1);
             }
-            if self.samples.len() / 2 >= audible + patience {
+            // An echo may still have to pass through downstream processors.
+            if self.renderer.has_pending_echo() {
+                quiet_from = self.samples.len() / 2;
+            }
+            if self.samples.len() / 2 >= audible.max(quiet_from) + patience {
                 self.samples.truncate(2 * audible);
                 return true;
             }
             if !progress(1.0) {
                 return false;
             }
+        }
+        if audible <= longest - fade {
+            self.samples.truncate(2 * audible);
+            return true;
         }
         let start = self.samples.len() - 2 * fade;
         for (i, frame) in self.samples[start..]
@@ -237,6 +246,10 @@ mod tests {
     }
 
     impl AudioProcessor for Echo {
+        fn reset(&mut self) {
+            self.line.fill(0.0);
+        }
+
         fn process(
             &mut self,
             _: &Transport,
@@ -374,6 +387,23 @@ mod tests {
                 assert!(!rendered.is_cancelled);
             }
         }
+    }
+
+    #[test]
+    fn an_echo_on_a_bus_rings_out_without_limiting_or_resetting() {
+        let mut plan = song();
+        plan.tracks[0].output = Some(3);
+        plan.tracks.push(PlanTrack {
+            key: 3,
+            gain: 2.0,
+            ..PlanTrack::default()
+        });
+        let processors = vec![(3, 1, Echo::boxed(37, 30_000, 0.5))];
+        let rendered = render_offline(&plan, processors, 2 * BEAT..3 * BEAT, RATE, go_on);
+        assert_eq!(rendered.samples[..2], [2.0; 2]);
+        assert!(rendered.tail_start < 30_000);
+        assert_eq!(rendered.samples[60_000..60_002], [1.0; 2]);
+        assert_eq!(rendered.samples[2 * 60_037], 0.5);
     }
 
     #[test]

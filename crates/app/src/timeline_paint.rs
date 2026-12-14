@@ -12,13 +12,14 @@ use std::time::Instant;
 use gpui::{
     App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Element, ElementId,
     Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point,
-    ScrollEvent, SharedString, Style, TextAlign, TextRun, TransformationMatrix, Window, fill, font,
-    point, px, relative, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PinchEvent, Pixels,
+    Point, ScrollEvent, SharedString, Style, TextAlign, TextRun, TransformationMatrix, Window,
+    fill, font, point, px, relative, size,
 };
 use moss_model::{Clip, Loop, NewNote, Note, TICKS_PER_SHOWN_TICK, Ticks, TrackKind};
 use moss_session::RecordingPreview;
 
+use crate::automation_paint;
 use crate::grid::{Line, bars_between};
 use crate::icons::Icon;
 use crate::musical_time::Position;
@@ -124,6 +125,7 @@ impl Element for TimelineElement {
                 }
                 Some(Gesture::Cycle(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Swipe(swipe)) => window.set_window_cursor_style(swipe.cursor()),
+                Some(Gesture::Curve(drag)) => window.set_window_cursor_style(drag.cursor()),
                 Some(Gesture::Playhead { .. }) => {}
                 None => {
                     if let Some(cursor) = timeline.cursor {
@@ -239,6 +241,36 @@ impl Painter<'_> {
         self.quads += 1;
         self.window
             .paint_quad(fill(bounds, color).corner_radii(corners));
+    }
+
+    /// A line through these points.
+    pub fn line(&mut self, points: &[Point<Pixels>], width: f32, color: Hsla) {
+        self.path(PathBuilder::stroke(px(width)), points, color);
+    }
+
+    /// What is between a line and the height `bottom`.
+    pub fn area(&mut self, line: &[Point<Pixels>], bottom: Pixels, color: Hsla) {
+        let (Some(first), Some(last)) = (line.first(), line.last()) else {
+            return;
+        };
+        let mut outline = line.to_vec();
+        outline.extend([point(last.x, bottom), point(first.x, bottom), *first]);
+        self.path(PathBuilder::fill(), &outline, color);
+    }
+
+    fn path(&mut self, mut path: PathBuilder, points: &[Point<Pixels>], color: Hsla) {
+        let [first, rest @ ..] = points else {
+            return;
+        };
+        path.move_to(*first);
+        for point in rest {
+            path.line_to(*point);
+        }
+        // Fails only for a path without any length.
+        if let Ok(path) = path.build() {
+            self.quads += 1;
+            self.window.paint_path(path, color);
+        }
     }
 
     pub fn column_ticks(&self, t: &Timeline) -> f64 {
@@ -365,7 +397,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     painter.rect(lanes, theme::window());
     for (index, _) in tracks.iter().enumerate() {
         let mut lane = timeline.lane_bounds(index);
-        lane.size.height += px(timeline.takes_below(index));
+        lane.size.height += px(timeline.lanes_below(index));
         let color = if index % 2 == 0 {
             theme::lane()
         } else {
@@ -399,7 +431,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     painter.clipped(lanes, |painter| {
         for (row, track) in tracks.iter().enumerate() {
             let mut lane = timeline.lane_bounds(row);
-            lane.size.height += px(timeline.takes_below(row));
+            lane.size.height += px(timeline.lanes_below(row));
             if !lane.intersects(&lanes) {
                 continue;
             }
@@ -419,6 +451,9 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         }
         for preview in w.recording() {
             paint_recording(timeline, w, preview, painter);
+        }
+        for (row, track) in tracks.iter().enumerate() {
+            automation_paint::lanes(timeline, row, track, painter, cx);
         }
     });
     if let Some(Gesture::Band(band)) = timeline.gesture {

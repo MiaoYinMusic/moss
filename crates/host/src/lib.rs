@@ -26,12 +26,15 @@ mod editor;
 mod edits;
 mod error;
 mod factory;
+mod gestures;
 mod info;
 mod instance;
 mod library;
 mod main_thread;
 mod midi;
 mod module;
+mod parameters;
+mod playback;
 mod plugin;
 mod process;
 mod processor;
@@ -44,8 +47,10 @@ mod window;
 
 use error::HostError;
 
+pub use gestures::{ParameterEdit, TimedEdit};
 pub use info::{AudioConfig, PluginInfo, PluginKind};
 pub use library::{Bundle, BundleState, PluginLibrary, ScanProgress, default_plugin_dirs};
+pub use parameters::{MAX_PARAMETERS, ParameterInfo};
 pub use process::{
     Health, KeyPress, PluginError, PluginProcess, RetiredPlugin, Timing, make_realtime, wait_for,
 };

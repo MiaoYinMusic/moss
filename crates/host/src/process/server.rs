@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use moss_engine::{AudioProcessor, AudioThreadGuard, MAX_BLOCK};
 use objc2::rc::{Retained, autoreleasepool};
@@ -40,6 +40,7 @@ use super::realtime::make_realtime;
 use super::settling::{Settling, Usage};
 use super::shared::{QUIT, SharedMemory};
 use crate::plugin::Plugin;
+use crate::processor::Processor;
 use crate::window::EditorWindow;
 use crate::{AudioConfig, module};
 
@@ -206,7 +207,7 @@ impl Server {
         }
         let plugin = self.plugin.borrow().clone();
         if let Some(plugin) = plugin {
-            plugin.idle();
+            plugin.idle(&self.shared.edits);
             self.publish(&plugin);
         }
         while let Ok(request) = self.requests.try_recv() {
@@ -223,12 +224,30 @@ impl Server {
     /// Deals with the next request, or sends the reply to the last one. Returns
     /// whether there may be more to do now.
     fn go_on(&self) -> bool {
+        // A save immediately after setting a parameter must see the change
+        // even when the engine is stopped. Keep running the event loop.
+        if self.plugin.borrow().as_ref().is_some_and(|p| p.setting()) {
+            self.shared.wake_plugin();
+            return false;
+        }
         let is_settling = self.is_settling();
         // What is rendered before the sounds are there would be silent.
-        if is_settling && self.reply.borrow().is_some() {
+        if self.is_offline.get() && is_settling && self.reply.borrow().is_some() {
             return false;
         }
         if let Some(reply) = self.reply.take() {
+            self.shared.setting.store(0, Ordering::Relaxed);
+            if self
+                .plugin
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.take_refusal())
+            {
+                return self.send(&Err(
+                    "The processor refused the edit. Check the parameter value and try again."
+                        .into(),
+                ));
+            }
             return self.send(&reply);
         }
         // Some plugins crash if they get settings while they load their first sound.
@@ -240,7 +259,16 @@ impl Server {
             return false;
         };
         let loads = matches!(request, Request::Load(..) | Request::LoadState(_));
+        let setting = matches!(request, Request::SetParameter(..));
         let reply = self.handle(request);
+        if setting && reply.is_ok() {
+            // Each edit increments changes(), even with the stream stopped.
+            let edit = self.shared.changes.load(Ordering::Relaxed).max(1);
+            self.shared.setting.store(edit, Ordering::Relaxed);
+            self.shared.wake_plugin();
+            self.reply.replace(Some(reply));
+            return false;
+        }
         if loads && reply.is_ok() {
             let is_offline = self.is_offline.get();
             let patience = if is_offline {
@@ -303,6 +331,9 @@ impl Server {
         self.shared
             .latency
             .store(plugin.latency(), Ordering::Release);
+        self.shared
+            .parameter_revision
+            .store(plugin.parameter_revision.get(), Ordering::Release);
         let closed = self.shared.publish_editor(plugin.is_editor_open());
         self.shared
             .changes
@@ -352,9 +383,22 @@ impl Server {
                 self.publish(&plugin);
                 Ok(Vec::new())
             }
+            Request::Parameters => Ok(protocol::encode_parameters(&plugin.catalog().parameters)),
+            Request::Values(ids) => Ok(plugin
+                .values(&ids)?
+                .into_iter()
+                .flat_map(f64::to_le_bytes)
+                .collect()),
+            Request::TextOf(id, value) => Ok(plugin.text_of(id, value)?.into_bytes()),
+            Request::ValueOf(id, text) => Ok(plugin.value_of(id, &text)?.to_le_bytes().to_vec()),
+            Request::SetParameter(id, value) => {
+                plugin.set_parameter(id, value)?;
+                self.publish(&plugin);
+                Ok(Vec::new())
+            }
             Request::SaveState => plugin.save_state().map_err(|error| error.to_string()),
             Request::LoadState(state) => {
-                let result = plugin.load_state(&state);
+                let result = plugin.load_state(&state, &self.shared.edits);
                 self.publish(&plugin);
                 done(result)
             }
@@ -398,9 +442,19 @@ fn receive_requests(mut socket: UnixStream) -> Receiver<Option<Request>> {
     receiver
 }
 
+trait HostedProcessor: AudioProcessor {
+    fn flush(&mut self);
+}
+
+impl HostedProcessor for Processor {
+    fn flush(&mut self) {
+        self.flush_if_idle();
+    }
+}
+
 /// Calls the plugin's processor whenever the app sends a block.
 struct AudioThread {
-    thread: JoinHandle<Box<dyn AudioProcessor>>,
+    thread: JoinHandle<Box<dyn HostedProcessor>>,
     shared: &'static SharedMemory,
     stop: Arc<AtomicBool>,
 }
@@ -408,7 +462,7 @@ struct AudioThread {
 impl AudioThread {
     fn start(
         shared: &'static SharedMemory,
-        mut processor: Box<dyn AudioProcessor>,
+        mut processor: Box<dyn HostedProcessor>,
         config: AudioConfig,
         offline: bool,
     ) -> Self {
@@ -431,8 +485,9 @@ impl AudioThread {
                 if !offline && !make_realtime(period(current)) {
                     eprintln!("moss-host: the audio thread did not become real-time");
                 }
+                let mut last_block = None;
                 while !stop.load(Ordering::Relaxed) {
-                    shared.serve(STOP_INTERVAL, |block| {
+                    let served = shared.serve(STOP_INTERVAL, |block| {
                         let _guard = AudioThreadGuard::enter();
                         let next = frames();
                         // Some devices ask for a few frames more or less each time.
@@ -448,6 +503,14 @@ impl AudioThread {
                             block.right,
                         );
                     });
+                    // A wake for an edit can fall between two callbacks.
+                    // Allow the next block to carry it while audio is running.
+                    if served {
+                        last_block = Some(Instant::now());
+                    } else if last_block.is_none_or(|at| at.elapsed() >= 2 * period(current)) {
+                        let _guard = AudioThreadGuard::enter();
+                        processor.flush();
+                    }
                 }
                 processor
             }
@@ -461,7 +524,7 @@ impl AudioThread {
 
     /// Returns the processor, so that it is dropped on the main thread. Waits for
     /// the block that is being processed.
-    fn stop(self) -> Option<Box<dyn AudioProcessor>> {
+    fn stop(self) -> Option<Box<dyn HostedProcessor>> {
         self.stop.store(true, Ordering::Relaxed);
         self.shared.wake_plugin();
         // Fails if the thread has panicked. Then there is nothing left to drop.
@@ -543,13 +606,16 @@ fn main_menu(target: &MenuTarget, main_thread: MainThreadMarker) -> Retained<NSM
 #[cfg(test)]
 mod tests {
     use std::sync::OnceLock;
-    use std::time::Instant;
 
     use moss_engine::{NoteEvent, Transport};
 
     use super::*;
 
     struct Period;
+
+    impl HostedProcessor for Period {
+        fn flush(&mut self) {}
+    }
 
     impl AudioProcessor for Period {
         fn process(

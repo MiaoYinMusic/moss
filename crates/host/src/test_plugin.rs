@@ -13,6 +13,9 @@ use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 
 use crate::factory::Factory;
 
+#[path = "test_parameters.rs"]
+mod parameters;
+
 pub const COMPONENT_ID: [u8; 16] = [1; 16];
 const CONTROLLER_ID: [u8; 16] = [2; 16];
 
@@ -37,6 +40,7 @@ pub struct Script {
     /// notes, and the parameter changes.
     pub seen_inputs: Vec<f32>,
     pub seen_notes: i32,
+    pub seen_points: Vec<(ParamID, i32, ParamValue)>,
     pub seen_edits: Vec<(ParamID, ParamValue)>,
 }
 
@@ -50,7 +54,8 @@ impl TestPlugin {
             outputs: outputs.to_vec(),
             // Enough for `process` to work without allocating.
             seen_inputs: Vec::with_capacity(64),
-            seen_edits: Vec::with_capacity(512),
+            seen_edits: Vec::with_capacity(4096),
+            seen_points: Vec::with_capacity(4096),
             ..Script::default()
         })))
     }
@@ -271,6 +276,7 @@ impl IAudioProcessorTrait for Component {
         let mut script = self.0.script();
         script.seen_inputs.clear();
         script.seen_edits.clear();
+        script.seen_points.clear();
         // SAFETY: the host passes valid data.
         unsafe {
             let data = &*data;
@@ -304,11 +310,16 @@ impl IAudioProcessorTrait for Component {
             for index in 0..changes.getParameterCount() {
                 let queue = ComRef::from_raw(changes.getParameterData(index)).unwrap();
                 let (mut offset, mut value) = (0, 0.0);
-                queue.getPoint(queue.getPointCount() - 1, &mut offset, &mut value);
                 let id = queue.getParameterId();
+                for i in 0..queue.getPointCount() {
+                    queue.getPoint(i, &mut offset, &mut value);
+                    script.seen_points.push((id, offset, value));
+                }
                 script.seen_edits.push((id, value));
-                let queue = echo.addParameterData(&(id + ECHO), &mut offset);
-                let queue = ComRef::from_raw(queue).unwrap();
+                let queue = echo.addParameterData(&id.wrapping_add(ECHO), &mut offset);
+                let Some(queue) = ComRef::from_raw(queue) else {
+                    continue;
+                };
                 for offset in 0..data.numSamples {
                     queue.addPoint(offset, value, ptr::null_mut());
                 }
@@ -343,7 +354,81 @@ impl IConnectionPointTrait for Component {
 struct Controller(TestPlugin);
 
 impl Class for Controller {
-    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping);
+    type Interfaces = (IEditController, IConnectionPoint, IMidiMapping, IUnitInfo);
+}
+
+/// The plug-in itself and a filter in it.
+impl IUnitInfoTrait for Controller {
+    unsafe fn getUnitCount(&self) -> int32 {
+        2
+    }
+
+    unsafe fn getUnitInfo(&self, index: int32, info: *mut UnitInfo) -> tresult {
+        // SAFETY: the host passes a valid pointer.
+        let info = unsafe { &mut *info };
+        info.id = index;
+        parameters::text(&mut info.name, ["Root", "Filter"][index as usize]);
+        kResultOk
+    }
+
+    unsafe fn getProgramListCount(&self) -> int32 {
+        0
+    }
+
+    unsafe fn getProgramListInfo(&self, _: int32, _: *mut ProgramListInfo) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getProgramName(&self, _: ProgramListID, _: int32, _: *mut String128) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getProgramInfo(
+        &self,
+        _: ProgramListID,
+        _: int32,
+        _: vst3::Steinberg::Vst::CString,
+        _: *mut String128,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn hasProgramPitchNames(&self, _: ProgramListID, _: int32) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getProgramPitchName(
+        &self,
+        _: ProgramListID,
+        _: int32,
+        _: int16,
+        _: *mut String128,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getSelectedUnit(&self) -> UnitID {
+        0
+    }
+
+    unsafe fn selectUnit(&self, _: UnitID) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn getUnitByBus(
+        &self,
+        _: MediaType,
+        _: BusDirection,
+        _: int32,
+        _: int32,
+        _: *mut UnitID,
+    ) -> tresult {
+        kNotImplemented
+    }
+
+    unsafe fn setUnitProgramData(&self, _: int32, _: int32, _: *mut IBStream) -> tresult {
+        kNotImplemented
+    }
 }
 
 impl IMidiMappingTrait for Controller {
@@ -387,11 +472,13 @@ impl IEditControllerTrait for Controller {
     }
 
     unsafe fn getParameterCount(&self) -> int32 {
-        0
+        6
     }
 
-    unsafe fn getParameterInfo(&self, _index: int32, _info: *mut ParameterInfo) -> tresult {
-        kNotImplemented
+    unsafe fn getParameterInfo(&self, index: int32, info: *mut ParameterInfo) -> tresult {
+        // SAFETY: the host supplies a zeroed parameter description.
+        parameters::describe(unsafe { &mut *info }, index, false);
+        kResultOk
     }
 
     unsafe fn getParamStringByValue(

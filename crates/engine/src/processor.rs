@@ -34,11 +34,24 @@ pub trait AudioProcessor: Send {
         Duration::ZERO
     }
 
+    /// During a bounce, keep rendering through a silent gap before an echo.
+    /// The overall tail limit still applies.
+    fn has_pending_echo(&self) -> bool {
+        false
+    }
+
     /// Called on the audio thread before a callback is split into blocks.
     fn begin_callback(&mut self, _frames: usize) {}
 
     /// Called on the audio thread before the next block after a stop, jump or loop.
+    /// Notes that are held end. An echo or the tail of a reverb rings on.
     fn reset(&mut self) {}
+
+    /// Called on the audio thread when no more blocks follow for a while, because
+    /// it was switched off. What would still ring is out of date by then.
+    fn silence(&mut self) {
+        self.reset();
+    }
 
     /// Processes one block in place.
     ///
@@ -138,4 +151,10 @@ pub enum NoteKind {
     PitchBend(f32),
     /// Channel pressure in `0.0..=1.0`.
     Pressure(f32),
+    /// A parameter of the plugin itself, from 0 to 1. Between two of these in one
+    /// block, the plugin may go from one value to the next in a straight line.
+    Parameter {
+        id: u32,
+        value: f32,
+    },
 }

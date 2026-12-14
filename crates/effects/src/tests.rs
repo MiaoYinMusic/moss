@@ -1,0 +1,883 @@
+use super::*;
+use moss_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
+use std::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
+
+#[global_allocator]
+static ALLOCATOR: CheckedAllocator = CheckedAllocator;
+
+const RATE: f64 = 48000.;
+const TRANSPORT: Transport = Transport {
+    playing: true,
+    bpm: 120.,
+    position_beats: 0.,
+    time_signature: (4, 4),
+    bar_start_beats: 0.,
+    position_samples: 0,
+    continuous_samples: 0,
+    loop_beats: None,
+};
+
+fn process(p: &mut dyn AudioProcessor, t: &Transport, l: &mut [f32], r: &mut [f32]) {
+    let deadline = Instant::now();
+    for (left, right) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+        p.process(t, &[], deadline, left, right);
+    }
+}
+fn render(p: &mut dyn AudioProcessor, x: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let mut left = x.to_vec();
+    let mut right = x.to_vec();
+    process(p, &TRANSPORT, &mut left, &mut right);
+    (left, right)
+}
+fn impulse(n: usize) -> Vec<f32> {
+    let mut x = vec![0.; n];
+    x[0] = 1.;
+    x
+}
+fn noise(n: usize) -> Vec<f32> {
+    let mut seed = 1234_u32;
+    (0..n)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed as i32) as f32 / 2147483648.
+        })
+        .collect()
+}
+fn event(offset: u32, id: u32, value: f32) -> NoteEvent {
+    NoteEvent {
+        offset,
+        key: 0,
+        kind: NoteKind::Parameter { id, value },
+    }
+}
+
+#[test]
+fn catalog_and_knob_laws() {
+    for (i, &effect) in Effect::ALL.iter().enumerate() {
+        assert_eq!(Effect::from_number(i as u16), Some(effect));
+        let params = effect.parameters();
+        for (j, p) in params.iter().enumerate() {
+            assert!(!params[..j].iter().any(|q| q.id == p.id));
+            assert_eq!(effect.parameter(p.id), Some(p));
+            assert_eq!(p.clamp(p.default), p.default);
+            assert_eq!(p.clamp(f64::NAN), p.default);
+            assert_eq!(p.from_unit(f64::NAN), p.default);
+            assert!(p.parse("NaN").is_none() && p.parse("∞").is_none());
+            let tolerance = if let Kind::Range {
+                unit,
+                min,
+                mid,
+                max,
+            } = p.kind
+            {
+                assert_eq!(p.clamp(f64::INFINITY), max);
+                assert_eq!(p.clamp(f64::NEG_INFINITY), min);
+                assert!((p.to_unit(mid) - 0.5).abs() < 1e-12);
+                match unit {
+                    Unit::Decibels | Unit::Percent => 0.05,
+                    Unit::Factor => 0.0005,
+                    Unit::Hertz => 0.5,
+                    _ => 0.005,
+                }
+            } else {
+                0.
+            };
+            let mut prev = f64::NEG_INFINITY;
+            for k in 0..=256 {
+                let pos = k as f64 / 256.;
+                let x = p.from_unit(pos);
+                assert!(x >= prev);
+                prev = x;
+                let u = p.to_unit(x);
+                assert!((0.0..=1.).contains(&u));
+                if matches!(p.kind, Kind::Range { .. }) {
+                    assert!((u - pos).abs() < 1e-10);
+                }
+                let shown = p.text(x);
+                let back = p.parse(&shown).unwrap();
+                let tol = if matches!(
+                    p.kind,
+                    Kind::Range {
+                        unit: Unit::Hertz,
+                        ..
+                    }
+                ) && x < 1000.
+                {
+                    0.05
+                } else {
+                    tolerance
+                };
+                assert!((back - x).abs() <= tol + 1e-9, "{p:?} {x} {shown}");
+            }
+        }
+    }
+    assert_eq!(Effect::from_number(6), None);
+    assert_eq!(
+        Effect::Eq.parameter(301).unwrap().parse("1.2k"),
+        Some(1200.)
+    );
+    assert_eq!(Effect::Gain.parameter(3).unwrap().parse(" OFF "), Some(0.));
+    assert_eq!(
+        Effect::Compressor.parameter(1).unwrap().parse("3:1"),
+        Some(3.)
+    );
+    assert_eq!(Effect::Delay.parameter(1).unwrap().parse("1/8 t"), Some(9.));
+}
+
+#[test]
+fn manual_takeover_history_and_meters() {
+    let (mut p, c) = create(Effect::Gain, RATE, &[(0, -6.), (0, 0.), (88, 12.)]);
+    assert_eq!(c.recent(&mut []), 0);
+    let mut x = [1.; 512];
+    p.process(
+        &TRANSPORT,
+        &[event(20, 65536, 1.), event(45, 0, 0.)],
+        Instant::now(),
+        &mut x,
+        &mut [0.; 512],
+    );
+    assert_eq!(&x[..45], &[1.; 45]);
+    assert!((x[45] - (1. - 1. / 960.)).abs() < 1e-7);
+    assert_eq!(c.get(0), 0.);
+    assert_eq!(c.heard(0), -96.);
+    let mut recent = [0.; 13];
+    assert_eq!(c.recent(&mut recent), 13);
+    assert_eq!(recent, std::array::from_fn(|i| x[499 + i] * 0.5));
+    assert_eq!(c.meters().input, [1., 0.]);
+    assert_eq!(c.meters().output, [1., 0.]);
+    assert_eq!(render(&mut *p, &[1.; 960]).0[959], 0.);
+    c.clone().set(0, 0.);
+    assert_eq!(render(&mut *p, &[1.; 960]).0[959], 1.);
+    assert_eq!(c.heard(0), 0.);
+    let data = noise(20000);
+    render(&mut *p, &data);
+    assert_eq!(c.recent(&mut recent), 13);
+    assert_eq!(recent, data[19987..]);
+    render(&mut *p, &vec![0.; 48001]);
+    assert_eq!(c.recent(&mut recent), 0);
+    drop(p);
+    c.set(0, -120.);
+    assert_eq!(c.get(0), -96.);
+}
+
+#[test]
+fn gain_matrix_and_rapid_edits() {
+    for (id, expected) in [
+        (1, [0., -0.5]),
+        (2, [1.75, -1.25]),
+        (3, [0.25, 0.25]),
+        (4, [-1., -0.5]),
+        (5, [1., 0.5]),
+        (6, [-0.5, 1.]),
+    ] {
+        let (mut p, _) = create(
+            Effect::Gain,
+            RATE,
+            &[(id, if id == 2 { 200. } else { 100. })],
+        );
+        let (mut l, mut r) = ([1.], [-0.5]);
+        process(&mut *p, &TRANSPORT, &mut l, &mut r);
+        assert_eq!([l[0], r[0]], expected);
+    }
+    let (mut p, c) = create(Effect::Gain, RATE, &[]);
+    let mut prev = render(&mut *p, &[1.]).0[0];
+    for i in 0..80 {
+        c.set(4, (i % 2) as f64);
+        c.set(0, if i % 3 == 0 { -96. } else { 0. });
+        for x in render(&mut *p, &[1.; 137]).0 {
+            // Both endpoints lie in [-1,1], with 960 steps plus f32 rounding.
+            assert!((x - prev).abs() <= 2. / 960. + f32::EPSILON);
+            prev = x;
+        }
+    }
+}
+
+fn response(signal: &[f32], hz: f64, rate: f64) -> f64 {
+    let (mut re, mut im) = (0., 0.);
+    for (i, &sample) in signal.iter().enumerate() {
+        let (s, c) = (TAU * hz * i as f64 / rate).sin_cos();
+        re += f64::from(sample) * c;
+        im += f64::from(sample) * s;
+    }
+    20. * re.hypot(im).log10()
+}
+
+fn analogue(band: u16, r: f64, q: f64, gain: f64) -> f64 {
+    let a = db(gain * 0.5);
+    let power = |w: f64, d: f64| (w * w - r * r).powi(2) + (w * r / d).powi(2);
+    let low = power(a.sqrt(), q) / power(1. / a.sqrt(), q);
+    let ratio = match band {
+        1 => r.powi(4) / power(1., q),
+        8 => 1. / power(1., q),
+        2 => low,
+        7 => a.powi(4) / low,
+        _ => power(1., q / a) / power(1., q * a),
+    };
+    10. * ratio.log10()
+}
+
+#[test]
+fn eq_impulse_matches_analogue_and_panel() {
+    let input = noise(4000);
+    let (mut p, _) = create(Effect::Eq, RATE, &[]);
+    assert_eq!(render(&mut *p, &input).0, input);
+    for rate in [44100., 48000., 96000.] {
+        for band in 1..=8 {
+            let id = band * 100;
+            let q = if (3..=6).contains(&band) {
+                1.3
+            } else {
+                FRAC_1_SQRT_2
+            };
+            let gain = if band == 1 || band == 8 {
+                0.
+            } else if band % 2 == 0 {
+                12.
+            } else {
+                -12.
+            };
+            for center in [800., 10000., 15000., 18000.] {
+                let (mut p, c) = create(
+                    Effect::Eq,
+                    rate,
+                    &[(id, 1.), (id + 1, center), (id + 2, gain), (id + 3, q)],
+                );
+                let ir = render(&mut *p, &impulse(4096)).0;
+                for hz in [
+                    center * 0.25,
+                    center * 0.8,
+                    center,
+                    center * 1.1,
+                    rate * 0.46,
+                    rate * 0.49,
+                ] {
+                    let want = analogue(band, hz / center, q, gain);
+                    let panel = eq_response(&|i| c.get(i), rate, hz);
+                    let actual = response(&ir, hz, rate);
+                    assert!(
+                        (actual - panel).abs() < 0.003,
+                        "band {band} {center} hz {hz} actual {actual} panel {panel}"
+                    );
+                    assert!(
+                        (actual - want).abs() < 1.,
+                        "band {band} rate {rate} center {center} hz {hz} actual {actual} want {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cuts_follow_butterworth_slopes() {
+    for band in [100, 800] {
+        for choice in 0..=2 {
+            let (mut p, _) = create(
+                Effect::Eq,
+                RATE,
+                &[(band, 1.), (band + 1, 1000.), (band + 2, choice as f64)],
+            );
+            let ir = render(&mut *p, &impulse(4096)).0;
+            for r in [0.5, 1., 2.] {
+                let ratio: f64 = if band == 100 { 1. / r } else { r };
+                let want = -10. * (1. + ratio.powi(4 << choice)).log10();
+                assert!((response(&ir, r * 1000., RATE) - want).abs() < 0.05);
+            }
+        }
+    }
+}
+
+#[test]
+fn compressor_static_curve_and_time_constants() {
+    for level in [-24., -20., -18., -15., -9., 0.] {
+        let (mut p, c) = create(Effect::Compressor, RATE, &[]);
+        let x = db(level) as f32;
+        let y = render(&mut *p, &[x; 9600]).0[9599];
+        let actual = 20. * f64::from(y).log10();
+        let panel = compressor_curve(&|i| c.get(i), level);
+        assert!((actual - panel).abs() < 0.001);
+        if level >= -15. {
+            assert!((actual - (-18. + (level + 18.) * 0.25)).abs() < 0.001);
+        }
+        if level <= -21. {
+            assert!((actual - level).abs() < 0.001);
+        }
+        assert!((f64::from(c.meters().reduction) - (level - actual)).abs() < 0.001);
+    }
+    let (mut p, _) = create(Effect::Compressor, RATE, &[(2, 0.), (4, 50.)]);
+    let step = render(&mut *p, &[1.; 9600]).0;
+    let release = render(&mut *p, &[0.01; 2400]).0;
+    let e = (-1_f64).exp();
+    assert!((20. * f64::from(step[479]).log10() + 13.5 * (1. - e)).abs() < 0.001);
+    assert!((20. * f64::from(release[2399]).log10() + 40. + 13.5 * e).abs() < 0.001);
+}
+
+#[test]
+fn delay_times_and_tempo_changes() {
+    for (sync, note, ms, location) in [
+        (1., 9., 1., 8000),
+        (1., 14., 1., 36000),
+        (1., 1., 1., 1500),
+        (0., 0., 1., 48),
+        (0., 0., 2000., 96000),
+    ] {
+        let (mut p, _) = create(
+            Effect::Delay,
+            RATE,
+            &[(0, sync), (1, note), (2, ms), (3, 0.), (10, 0.), (11, 100.)],
+        );
+        let mut x = impulse(location + 512);
+        let (l, r) = render(&mut *p, &x);
+        x.rotate_right(location);
+        assert!(l == x && r == x, "expected a single echo at {location}");
+    }
+    let (mut p, _) = create(Effect::Delay, RATE, &[(3, 0.), (10, 0.), (11, 100.)]);
+    render(&mut *p, &[0.; 80]);
+    let (mut l, mut r) = (impulse(25000), impulse(25000));
+    process(
+        &mut *p,
+        &Transport {
+            bpm: 60.,
+            ..TRANSPORT
+        },
+        &mut l,
+        &mut r,
+    );
+    assert_eq!(l[24000], 1.);
+    assert_eq!(l[12000], 0.);
+}
+
+#[test]
+fn ping_pong_and_runaway_feedback() {
+    let (mut p, _) = create(
+        Effect::Delay,
+        RATE,
+        &[
+            (0, 0.),
+            (2, 10.),
+            (3, 110.),
+            (4, 1.),
+            (6, 20.),
+            (7, 20000.),
+            (10, 0.),
+            (11, 100.),
+        ],
+    );
+    let (l, r) = render(&mut *p, &impulse(1500));
+    assert_eq!([l[480], r[480]], [1., 0.]);
+    assert!(r[960] > 0.7 && l[960] == 0.);
+    assert!(l[1440] > 0.6);
+    let mut peak = 0_f32;
+    for block in 0..5625 {
+        let mut x = [0.; 512];
+        let mut y = [0.; 512];
+        process(&mut *p, &TRANSPORT, &mut x, &mut y);
+        for sample in x.into_iter().chain(y) {
+            assert!(sample.abs() < 1.601);
+            if block >= 5500 {
+                peak = peak.max(sample.abs());
+            }
+        }
+    }
+    assert!(
+        peak > 0.3,
+        "test must keep the feedback oscillating, got {peak}"
+    );
+}
+
+// A narrow measurement band around 800 Hz, followed by backwards energy
+// integration. Fit the slope between -5 and -35 dB to exclude the onset.
+fn tail(l: &[f32], r: &[f32], rate: f64) -> (f64, f64) {
+    let mut energy = Vec::new();
+    let (mut ll, mut rr, mut lr) = (0., 0., 0.);
+    let angle = TAU * 800. / rate;
+    let radius = (-PI * 160. / rate).exp();
+    let mut previous = [0.; 2];
+    let mut older = [0.; 2];
+    for (i, (&a, &b)) in l.iter().zip(r).enumerate() {
+        let frame = [f64::from(a), f64::from(b)];
+        if i >= (rate * 0.12) as usize {
+            ll += frame[0] * frame[0];
+            rr += frame[1] * frame[1];
+            lr += frame[0] * frame[1];
+        }
+        let mut sum = 0.;
+        for j in 0..2 {
+            let y = frame[j] + 2. * radius * angle.cos() * previous[j] - radius * radius * older[j];
+            sum += (y - older[j]).powi(2);
+            older[j] = previous[j];
+            previous[j] = y;
+        }
+        energy.push(sum);
+    }
+    let mut total = 0.;
+    for e in energy.iter_mut().rev() {
+        total += *e;
+        *e = total;
+    }
+    let at = |level: f64| energy.partition_point(|e| *e > total * db(2. * level)) as f64 / rate;
+    (2. * (at(-35.) - at(-5.)), lr / (ll * rr).sqrt())
+}
+
+#[test]
+fn reverb_decay_and_stereo_field() {
+    for (kind, decay, size, rate) in [
+        (1., 0.2, 100., RATE),
+        (2., 0.2, 100., RATE),
+        (0., 0.6, 100., 44100.),
+        (1., 2.4, 100., RATE),
+        (2., 1.8, 100., 96000.),
+        (1., 6., 50., RATE),
+        (1., 20., 100., RATE),
+    ] {
+        let (mut p, _) = create(
+            Effect::Reverb,
+            rate,
+            &[(0, kind), (1, size), (2, decay), (10, 0.), (11, 100.)],
+        );
+        let (l, r) = render(&mut *p, &impulse(((decay + 0.4) * rate) as usize));
+        let (rt, corr) = tail(&l, &r, rate);
+        eprintln!("type {kind} {decay}s measured {rt:.3}s correlation {corr:.3}");
+        assert!((rt / decay - 1.).abs() < 0.15);
+        assert!(corr.abs() < 0.2);
+        let energy = |time: f64| {
+            let i = (time * rate) as usize;
+            l[i..i + (0.1 * rate) as usize]
+                .iter()
+                .map(|v| v * v)
+                .sum::<f32>()
+        };
+        assert!(energy(0.1) > energy(0.1 + decay * 0.5) * 100.);
+        assert!(energy(0.1 + decay) < energy(0.1) * 0.00001);
+    }
+}
+
+// Independent 8x reconstruction with an 80-tap Hann-windowed sinc.
+fn reconstructed_peak(x: &[f32]) -> f64 {
+    let mut peak = 0_f64;
+    for phase in 1..8 {
+        let kernel: [f64; 80] = std::array::from_fn(|i| {
+            let t = PI * (i as f64 - 39. - phase as f64 / 8.);
+            t.sin() / t * 0.5 * (1. + (t / 40.).cos())
+        });
+        for samples in x.windows(80) {
+            let y = samples
+                .iter()
+                .zip(&kernel)
+                .map(|(&a, &b)| f64::from(a) * b)
+                .sum::<f64>();
+            peak = peak.max(y.abs());
+        }
+    }
+    peak
+}
+
+#[test]
+fn limiter_latency_and_true_peaks() {
+    for rate in [44100., 48000., 96000.] {
+        let (mut p, c) = create(Effect::Limiter, rate, &[(1, -3.)]);
+        let latency = (rate * 0.002).round() as usize;
+        assert_eq!(p.latency() as usize, latency);
+        let mut quiet = impulse(512);
+        quiet[0] = 0.1;
+        assert_eq!(render(&mut *p, &quiet).0[latency], 0.1);
+        for freq in [0., 0.125, 0.25, 0.375, 0.457, 0.475, 0.49, -1.] {
+            p.silence();
+            let mut input = noise(4800);
+            for (i, x) in input.iter_mut().enumerate() {
+                *x = if freq == 0. {
+                    *x * 10.
+                } else if freq < 0. {
+                    if i % 32 < 16 { 10. } else { -10. }
+                } else {
+                    (10. * (TAU * freq * i as f64 + PI / 4.).sin()) as f32
+                };
+            }
+            input.extend([0.; 400]);
+            let y = render(&mut *p, &input).0;
+            let peak = y.iter().map(|&v| v.abs()).fold(0_f32, f32::max);
+            assert!(f64::from(peak) <= db(-3.));
+            assert!(c.meters().reduction > 15.);
+            let tp = 20. * reconstructed_peak(&y).log10();
+            assert!((-5.0..=-2.9).contains(&tp), "{rate} {freq} peak {tp} dB");
+        }
+    }
+}
+
+fn preset(effect: Effect) -> &'static [(u16, f64)] {
+    match effect {
+        Effect::Gain => &[(0, -3.), (2, 150.)],
+        Effect::Eq => &[
+            (100, 1.),
+            (202, 3.),
+            (302, -4.),
+            (402, 6.),
+            (502, 2.),
+            (602, -5.),
+            (702, 4.),
+            (800, 1.),
+        ],
+        Effect::Delay => &[(0, 0.), (2, 12.), (8, 20.)],
+        Effect::Compressor => &[(10, 1.), (20, 1.)],
+        Effect::Reverb => &[(3, 0.)],
+        Effect::Limiter => &[(0, 12.)],
+    }
+}
+
+#[test]
+fn event_stream_is_independent_of_block_size() {
+    let input = noise(18000);
+    for &effect in Effect::ALL {
+        let run = |block: usize| {
+            let params = effect.parameters();
+            let (mut p, _) = create(effect, RATE, preset(effect));
+            let mut l = input.clone();
+            let mut r = noise(l.len());
+            r.reverse();
+            let mut offset = 0;
+            let mut n = 0;
+            for (i, (left, right)) in l.chunks_mut(block).zip(r.chunks_mut(block)).enumerate() {
+                let mut notes = Vec::new();
+                while offset < i * block + left.len() {
+                    notes.push(event(
+                        (offset - i * block) as u32,
+                        params[n % params.len()].id.into(),
+                        ((n * 29) % 101) as f32 * 0.01,
+                    ));
+                    n += 1;
+                    offset += 157;
+                }
+                p.process(&TRANSPORT, &notes, Instant::now(), left, right);
+            }
+            (l, r)
+        };
+        let reference = run(512);
+        for size in [1, 31, 213, 511] {
+            let actual = run(size);
+            assert!(reference == actual, "{effect:?} block {size}");
+        }
+    }
+}
+
+#[test]
+fn realtime_reset_silence_and_bad_inputs() {
+    let before = allocation_violations();
+    for &effect in Effect::ALL {
+        let (mut p, c) = create(effect, RATE, preset(effect));
+        c.recent(&mut []);
+        let mut l = [0.1; 512];
+        l[1] = f32::NAN;
+        l[2] = f32::INFINITY;
+        let mut r = l;
+        let deadline = Instant::now();
+        let events = [event(31, effect.parameters()[0].id.into(), 0.7)];
+        {
+            let _guard = AudioThreadGuard::enter();
+            p.process(&TRANSPORT, &events, deadline, &mut l, &mut r);
+        }
+        assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+        let y = render(&mut *p, &[0.1; 512]).0;
+        assert!(y.iter().any(|x| x.abs() > 0.00001), "{effect:?}");
+        {
+            let _guard = AudioThreadGuard::enter();
+            p.silence();
+            l.fill(0.);
+            r.fill(0.);
+            for _ in 0..40 {
+                p.process(&TRANSPORT, &[], deadline, &mut l, &mut r);
+                assert!(l.iter().chain(&r).all(|x| *x == 0.));
+            }
+        }
+    }
+    assert_eq!(allocation_violations(), before);
+}
+
+#[test]
+#[ignore = "run with --release -- --ignored --nocapture"]
+fn cost_per_stereo_second() {
+    let input = noise(48000);
+    for &effect in Effect::ALL {
+        let (mut p, _) = create(effect, RATE, preset(effect));
+        let mut x = input.clone();
+        let mut y = input.clone();
+        process(&mut *p, &TRANSPORT, &mut x, &mut y);
+        let mut elapsed = std::time::Duration::ZERO;
+        for _ in 0..24 {
+            x.copy_from_slice(&input);
+            y.copy_from_slice(&input);
+            let start = Instant::now();
+            process(&mut *p, &TRANSPORT, &mut x, &mut y);
+            elapsed += start.elapsed();
+            std::hint::black_box((&x, &y));
+        }
+        let ms = elapsed.as_secs_f64() * 1000. / 24.;
+        p.silence();
+        x.fill(0.);
+        y.fill(0.);
+        process(&mut *p, &TRANSPORT, &mut x, &mut y);
+        let start = Instant::now();
+        for _ in 0..24 {
+            process(&mut *p, &TRANSPORT, &mut x, &mut y);
+        }
+        let idle = start.elapsed().as_secs_f64() * 1000. / 24.;
+        eprintln!(
+            "{effect:?} {ms:.3} ms ({:.3}% of a core), silent {idle:.3} ms",
+            ms * 0.1
+        );
+    }
+}
+
+#[test]
+fn upper_bells_are_not_cramped() {
+    for gain in [-24., -12., 6., 12., 24.] {
+        for center in [10000., 14000., 16000., 18000.] {
+            for q in [0.1, 0.5, 1., 2., 4., 10., 100.] {
+                let (_, c) = create(Effect::Eq, RATE, &[(301, center), (302, gain), (303, q)]);
+                for hz in [center, center * 0.8, center * 1.10, 20000., 22000., 23000.] {
+                    let panel = eq_response(&|id| c.get(id), RATE, hz);
+                    let want = analogue(3, hz / center, q, gain);
+                    assert!(
+                        (panel - want).abs() < 1.,
+                        "{center} {gain} Q {q} at {hz} Hz {panel} vs {want}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tails_reach_silence_and_wake_again() {
+    for &effect in Effect::ALL {
+        let (mut p, _) = create(effect, RATE, preset(effect));
+        let (mut l, mut r) = ([0.; 512], [0.; 512]);
+        l[0] = 1.;
+        r[0] = 1.;
+        process(&mut *p, &TRANSPORT, &mut l, &mut r);
+        let mut energy = 0.;
+        for _ in 0..1500 {
+            l.fill(0.);
+            r.fill(0.);
+            process(&mut *p, &TRANSPORT, &mut l, &mut r);
+            energy += l.iter().map(|x| x * x).sum::<f32>();
+        }
+        if matches!(effect, Effect::Reverb | Effect::Delay) {
+            assert!(energy > 1e-5);
+        }
+        assert!(l.iter().chain(&r).all(|&v| v == 0.), "{effect:?}");
+        l[0] = 0.5;
+        process(&mut *p, &TRANSPORT, &mut l, &mut r);
+        assert!(l.iter().any(|v| v.abs() > 1e-6), "{effect:?}");
+    }
+}
+
+#[test]
+fn changing_taps_and_level_controls_are_continuous() {
+    // A 100 Hz sine of amplitude 0.5 changes by at most pi*f/rate per
+    // frame. A crossfade between two such taps adds at most 1/960.
+    let (mut p, c) = create(
+        Effect::Delay,
+        RATE,
+        &[(0, 0.), (2, 5.), (3, 0.), (10, 0.), (11, 100.)],
+    );
+    let mut prev = 0.;
+    for block in 0..120 {
+        if block > 20 {
+            c.set(2, if block % 2 == 0 { 5. } else { 20. });
+        }
+        let x: [f32; 271] = std::array::from_fn(|i| {
+            (0.5 * (TAU * 100. * (block * 271 + i) as f64 / RATE).sin()) as f32
+        });
+        for sample in render(&mut *p, &x).0 {
+            assert!((sample - prev).abs() <= (PI * 100. / RATE + 1. / 960.) as f32 + 1e-6);
+            prev = sample;
+        }
+    }
+    // Unit DC, maximum change no more than the linear gain range per ramp.
+    for (effect, id, lo, hi, range) in [
+        (Effect::Eq, 0, -24., 24., 16.),
+        (Effect::Reverb, 10, 0., 100., 1.),
+        (Effect::Compressor, 8, 0., 100., 1.),
+    ] {
+        let (mut p, c) = create(effect, RATE, &[(11, 0.)]);
+        let mut prev = render(&mut *p, &[1.; 16000]).0[15999];
+        for i in 0..60 {
+            c.set(id, if i % 2 == 0 { lo } else { hi });
+            for sample in render(&mut *p, &[1.; 119]).0 {
+                assert!(
+                    (sample - prev).abs() <= range / 960. + 2e-6,
+                    "{effect:?} {sample} {prev}"
+                );
+                prev = sample;
+            }
+        }
+    }
+}
+
+#[test]
+fn compressor_link_detector_and_side_chain() {
+    // A strong left channel ducks the quiet right only when linked.
+    for link in [0., 100.] {
+        let (mut p, _) = create(Effect::Compressor, RATE, &[(11, link)]);
+        let (mut l, mut r) = ([1.; 9000], [0.01; 9000]);
+        process(&mut *p, &TRANSPORT, &mut l, &mut r);
+        let expected = if link == 0. { 0.01 } else { 0.01 * l[8999] };
+        assert!((r[8999] - expected).abs() < 1e-6);
+    }
+    // A sparse pulse train has much lower RMS than peak level.
+    let pulses: Vec<f32> = (0..24000)
+        .map(|i| if i % 48 == 0 { 1. } else { 0. })
+        .collect();
+    let amount = |detector| {
+        let (mut p, c) = create(Effect::Compressor, RATE, &[(3, 0.1), (10, detector)]);
+        render(&mut *p, &pulses);
+        c.meters().reduction
+    };
+    assert!(amount(0.) > amount(1.) + 6.);
+    let (mut p, c) = create(Effect::Compressor, RATE, &[(12, 150.), (4, 10.)]);
+    assert!((render(&mut *p, &[0.8; 12000]).0[11999] - 0.8).abs() < 1e-5);
+    c.set(12, 0.);
+    assert!(render(&mut *p, &[0.8; 12000]).0[11999] < 0.3);
+}
+
+#[test]
+fn delay_offset_and_longest_note() {
+    let (mut p, _) = create(Effect::Delay, RATE, &[(5, 25.), (10, 0.), (11, 100.)]);
+    let (l, r) = render(&mut *p, &impulse(13000));
+    assert_eq!([l[9000], r[9000], r[12000]], [1., 0., 1.]);
+    // A dotted whole note at the project minimum tempo is 18 seconds.
+    let (mut p, _) = create(Effect::Delay, RATE, &[(1, 20.), (10, 0.), (11, 100.)]);
+    let (mut l, mut r) = (impulse(864001), vec![0.; 864001]);
+    process(
+        &mut *p,
+        &Transport {
+            bpm: 20.,
+            ..TRANSPORT
+        },
+        &mut l,
+        &mut r,
+    );
+    assert_eq!(l[864000], 1.);
+    assert!(l[..864000].iter().all(|&v| v == 0.));
+}
+
+#[test]
+fn echoes_ring_on_after_a_jump() {
+    for effect in [Effect::Delay, Effect::Reverb] {
+        let (mut p, _) = create(effect, RATE, preset(effect));
+        render(&mut *p, &noise(24_000));
+        p.reset();
+        let tail = render(&mut *p, &[0.0; 24_000]).0;
+        assert!(tail.iter().any(|x| x.abs() > 0.001), "{effect:?}");
+    }
+}
+
+#[test]
+fn a_silenced_effect_plays_like_a_fresh_one_but_keeps_its_knobs() {
+    let input = noise(18000);
+    for &effect in Effect::ALL {
+        let (mut p, c) = create(effect, RATE, preset(effect));
+        let reference = render(&mut *p, &input);
+        let parameter = &effect.parameters()[0];
+        let first = parameter.id;
+        p.process(
+            &TRANSPORT,
+            &[event(1, first.into(), 0.85)],
+            Instant::now(),
+            &mut [0.3; 217],
+            &mut [0.7; 217],
+        );
+        p.silence();
+        assert_eq!(c.heard(first), parameter.from_unit(0.85_f32.into()));
+        c.set(first, c.get(first));
+        assert!(render(&mut *p, &input) == reference, "{effect:?}");
+    }
+}
+
+#[test]
+fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
+    use moss_engine::{Plan, PlanClip, PlanTrack, render_offline};
+    let clip = PlanClip {
+        start: 0,
+        end: 100,
+        first_frame: 0,
+        gain: 1.,
+        samples: [0.5, 0.5].into(),
+        fade_in: Default::default(),
+        fade_out: Default::default(),
+    };
+    let plan = Plan {
+        tracks: vec![
+            PlanTrack {
+                key: 1,
+                clips: [clip].into(),
+                output: Some(2),
+                ..Default::default()
+            },
+            PlanTrack {
+                key: 2,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let (delay, _) = create(
+        Effect::Delay,
+        RATE,
+        &[(1, 20.), (3, 0.), (10, 0.), (11, 100.)],
+    );
+    let rendered = render_offline(&plan, vec![(2, 1, delay)], 0..100, RATE, |_| true);
+    assert_eq!(rendered.samples.len() / 2, 144001);
+    assert_eq!(rendered.samples[288000..], [0.5; 2]);
+}
+
+#[test]
+fn limiter_holds_between_samples_when_the_ceiling_comes_down() {
+    // Quarter-rate tone with both peaks halfway between samples.
+    for rate in [44100., 48000., 96000., 192000.] {
+        let (mut p, controls) = create(Effect::Limiter, rate, &[(1, 0.)]);
+        let input = [5., 5., -5., -5.].repeat(1200);
+        render(&mut *p, &input);
+        controls.set(1, -24.);
+        let y = render(&mut *p, &input).0;
+        let end = (rate * 0.020).round() as usize;
+        assert!(y[end..].iter().all(|&x| f64::from(x.abs()) <= db(-24.)));
+        // The first reconstruction is half a sample past the end of the glide.
+        let peak = reconstructed_peak(&y[end - 39..end + 200]);
+        assert!(peak <= db(-24.), "{rate} Hz: {} dB", 20. * peak.log10());
+    }
+}
+
+#[test]
+fn every_knob_can_cross_its_range_in_one_sample() {
+    for rate in [44100., 48000., 88200., 96000., 176400., 192000.] {
+        for &effect in Effect::ALL {
+            let (mut processor, controls) = create(effect, rate, preset(effect));
+            let mut events = vec![];
+            for (i, param) in effect.parameters().iter().enumerate() {
+                for (j, value) in [0., 1., 0., 1.].into_iter().enumerate() {
+                    events.push(event((4 * i + j) as u32, param.id.into(), value));
+                }
+            }
+            let mut peak = 0_f32;
+            for block in 0..12 {
+                let mut l = [0.0; 512];
+                if block < 2 {
+                    l[0] = 1000.;
+                    l[1] = -1000.;
+                }
+                let mut r = l;
+                let notes = if block == 0 { &events[..] } else { &[] };
+                processor.process(&TRANSPORT, notes, Instant::now(), &mut l, &mut r);
+                for x in l.into_iter().chain(r) {
+                    assert!(x.is_finite());
+                    peak = peak.max(x.abs());
+                }
+            }
+            assert!(peak < 1_000_000., "{rate} {effect:?} peak {peak}");
+            for p in effect.parameters() {
+                assert_eq!(controls.heard(p.id), p.from_unit(1.));
+            }
+        }
+    }
+}

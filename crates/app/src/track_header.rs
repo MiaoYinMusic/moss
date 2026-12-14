@@ -1,12 +1,19 @@
 //! Header controls use the same geometry for hit testing and painting.
 
+use crate::automation_lanes::{LANE_HEIGHT, Lane};
+use crate::automation_paint;
+use crate::bridge::mixing::turn;
 use crate::icons::Icon;
+use crate::menus::{OpenMenu, Popup};
 use crate::mixer::Levels;
 use crate::theme;
 use crate::timeline::{Gesture, Timeline, passed_threshold};
 use crate::timeline_paint::{Painter, colors};
-use gpui::{Bounds, Context, Corners, MouseDownEvent, Pixels, Point, Window, point, px, size};
-use moss_model::{Track, TrackId, TrackKind};
+use gpui::{
+    App, Bounds, Context, Corners, Hsla, MouseDownEvent, Pixels, Point, Window, point, px, size,
+};
+use moss_model::{Automated, Track, TrackId, TrackKind, fader_decibels, fader_position};
+use moss_session::AutomationMode;
 
 type Pt = Point<Pixels>;
 type Rect = Bounds<Pixels>;
@@ -20,7 +27,7 @@ enum Control {
 
 #[derive(Clone, Copy, Debug)]
 pub struct HeaderDrag {
-    track: TrackId,
+    pub(crate) track: TrackId,
     pressed: Pt,
     control: Control,
     moved: bool,
@@ -37,6 +44,20 @@ struct Header {
     pan: Rect,
     compact: bool,
 }
+
+/// What one changes a lane of automation with, next to it.
+struct LaneHeader {
+    lane: Lane,
+    /// Shows the lanes below the track.
+    triangle: Option<Rect>,
+    parameter: Rect,
+    mode: Option<Rect>,
+    add: Option<Rect>,
+    remove: Option<Rect>,
+}
+
+/// With automation, a track has one row more if it is at least as high.
+const ROOM_FOR_LANE: f32 = 78.0;
 
 /// Mute and solo share one shape, and this is half of it.
 const BUTTON: (f32, f32) = (25., 19.);
@@ -57,6 +78,9 @@ impl Header {
         let (w, h) = BUTTON;
         let (tile, left, buttons, y) = match compact {
             true => (18., 52., width - 8. - 3. * w - 6., middle - h / 2.),
+            false if t.automation.is_shown && height >= ROOM_FOR_LANE => {
+                (30., 66., 66., middle - 13.)
+            }
             false => (30., 66., 66., middle + 2.),
         };
         let name = match compact {
@@ -64,31 +88,132 @@ impl Header {
             false => rect(at, left, y - 23., width - left - 10., 18.),
         };
         Self {
-            row: rect(at, 0., 0., width, height + t.takes_below(index)),
+            row: rect(at, 0., 0., width, height + t.lanes_below(index)),
             tile: rect(at, 28., middle - tile / 2., tile, tile),
             name,
             buttons: [0., w, 2. * w + 6.].map(|dx| rect(at, buttons + dx, y, w, h)),
             volume: rect(at, 153., y + (h - VOLUME.1) / 2., VOLUME.0, VOLUME.1),
-            pan: rect(at, 221., middle + 1., 21., 21.),
+            pan: rect(at, 221., y - 1., 21., 21.),
             compact,
         }
     }
 }
 
 impl Timeline {
+    fn lane_headers(&self, row: usize, track: TrackId, cx: &App) -> Vec<LaneHeader> {
+        let headers = self.areas.headers;
+        let height = self.viewport.track_height();
+        let project = self.document.read(cx).project();
+        let lanes = self.automation_lanes(row, track, project).into_iter();
+        let header = |lane: Lane| {
+            let top = f32::from(lane.bounds.top() - headers.top());
+            let at = headers.origin;
+            if lane.index > 0 {
+                let y = top + (LANE_HEIGHT - 19.) / 2.;
+                return Some(LaneHeader {
+                    lane,
+                    triangle: None,
+                    parameter: rect(at, 66., y, 128., 19.),
+                    mode: None,
+                    add: Some(rect(at, 200., y, 19., 19.)),
+                    remove: Some(rect(at, 222., y, 19., 19.)),
+                });
+            }
+            let y = self.y_of_row(row) + height / 2. + 12.;
+            (height >= ROOM_FOR_LANE).then(|| LaneHeader {
+                lane,
+                triangle: Some(rect(at, 8., y, 19., 19.)),
+                parameter: rect(at, 66., y, 122., 19.),
+                mode: Some(rect(at, 192., y, 50., 19.)),
+                add: None,
+                remove: None,
+            })
+        };
+        lanes.filter_map(header).collect()
+    }
+
+    /// Returns whether the press was on something that belongs to a lane.
+    fn press_lane_header(
+        &mut self,
+        row: usize,
+        id: TrackId,
+        p: Pt,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let below = |b: Rect| point(b.left(), b.bottom() + px(2.));
+        for header in self.lane_headers(row, id, cx) {
+            let hit = |b: Option<Rect>| b.filter(|b| b.contains(&p));
+            let index = header.lane.index;
+            let (popup, at) = if hit(header.triangle).is_some() {
+                self.toggle_automation_lanes(id, cx);
+                return true;
+            } else if hit(header.add).is_some() {
+                self.add_automation_lane(id, cx);
+                return true;
+            } else if hit(header.remove).is_some() {
+                self.remove_automation_lane(header.lane, cx);
+                return true;
+            } else if let Some(b) = hit(Some(header.parameter)) {
+                let popup = Popup::Parameters {
+                    track: id,
+                    lane: index,
+                };
+                (popup, below(b))
+            } else if let Some(b) = hit(header.mode) {
+                (Popup::AutomationMode(id), below(b))
+            } else if header.lane.index > 0 && p.y >= header.lane.bounds.top() {
+                if p.y < header.lane.bounds.bottom() {
+                    self.document
+                        .update(cx, |w, cx| w.select(Some(id), vec![], cx));
+                    return true;
+                }
+                continue;
+            } else {
+                continue;
+            };
+            self.document
+                .update(cx, |w, cx| w.select(Some(id), vec![], cx));
+            cx.emit(OpenMenu { popup, at });
+            return true;
+        }
+        false
+    }
+
+    /// Moves a fader or a knob of a track, until `finished`.
+    fn turn(&self, of: Automated, value: f64, finished: bool, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            if finished {
+                w.change(cx, |session| turn(session, of, value as f32, true));
+            } else if let Err(error) = turn(w.session_mut(), of, value as f32, false) {
+                w.complain(error.to_string(), cx);
+            }
+            cx.notify();
+        });
+    }
+
+    /// What was in the hand goes back to where it was.
+    pub fn cancel_header(&mut self, d: HeaderDrag, cx: &mut Context<Self>) {
+        let of = match d.control {
+            Control::Order(_) => return,
+            Control::Volume(_) => Automated::Volume(d.track),
+            Control::Pan { .. } => Automated::Pan(d.track),
+        };
+        self.document.update(cx, |w, cx| {
+            w.with_session(cx, |session| session.cancel_hold(of));
+        });
+    }
+
     pub fn set_levels(&mut self, levels: &[Levels], cx: &mut Context<Self>) {
         let mut changed = false;
         for (track, values, _) in levels {
-            if let Some(track) = track {
-                let id = TrackId::from_raw(*track);
-                let old = self.levels.get(&id).copied().unwrap_or_default();
-                // Falls slowly: a device may deliver less often than this is drawn.
-                let value = [0, 1].map(|side| {
-                    let level = values[side].clamp(0., 1.).max(old[side] * 0.83);
-                    if level < 0.001 { 0. } else { level }
-                });
-                changed |= self.levels.insert(id, value) != Some(value);
-            }
+            let id = TrackId::from_raw(*track);
+            let old = self.levels.get(&id).copied().unwrap_or_default();
+            // Falls slowly: a device may deliver less often than this is drawn.
+            let value = [0, 1].map(|side| {
+                let level = values[side].clamp(0., 1.).max(old[side] * 0.83);
+                if level < 0.001 { 0. } else { level }
+            });
+            changed |= self.levels.insert(id, value) != Some(value);
         }
         if changed {
             cx.notify();
@@ -174,12 +299,11 @@ impl Timeline {
     }
 
     fn mute(&self, id: TrackId, cx: &mut Context<Self>) {
-        self.document.update(cx, |w, cx| {
-            if let Some(t) = w.project().track(id) {
-                let muted = !t.muted;
-                w.edit(cx, |e| e.mute_tracks(&[id], muted));
-            }
-        });
+        let of = Automated::Mute(id);
+        let now = self.document.read(cx).session().value_of(of);
+        if let Some(now) = now {
+            self.turn(of, f64::from(now < 0.5), true, cx);
+        }
     }
 
     pub fn solo_track(&mut self, cx: &mut Context<Self>) {
@@ -199,11 +323,13 @@ impl Timeline {
     }
 
     pub fn press_tools(&mut self, p: Pt, cx: &mut Context<Self>) {
-        let [new, duplicate] = tool_buttons(self);
+        let [new, duplicate, automation] = tool_buttons(self);
         if new.contains(&p) {
             self.new_tracks(cx);
         } else if duplicate.contains(&p) {
             self.duplicate_track(cx);
+        } else if automation.contains(&p) {
+            self.toggle_automation(cx);
         }
     }
 
@@ -220,9 +346,16 @@ impl Timeline {
         let Some(row) = self.row_of(id, cx) else {
             return;
         };
+        if self.press_lane_header(row, id, p, cx) {
+            return;
+        }
         let layout = Header::new(self, row);
         let alt = event.modifiers.alt;
-        if let Some(i) = layout.buttons.iter().position(|b| b.contains(&p)) {
+        let track = self.document.read(cx).project().track(id);
+        let has_regions = track.is_some_and(|track| track.kind.has_clips());
+        if let Some(i) = layout.buttons.iter().position(|b| b.contains(&p))
+            && (i != 2 || has_regions)
+        {
             match i {
                 0 => self.mute(id, cx),
                 1 => self.document.update(cx, |w, cx| w.toggle_solo(id, alt, cx)),
@@ -231,18 +364,16 @@ impl Timeline {
             return;
         }
         let control = if !layout.compact && layout.volume.contains(&p) {
-            Control::Volume(if alt { 0. } else { volume(p, layout.volume) })
+            let value = if alt { 0. } else { volume(p, layout.volume) };
+            self.turn(Automated::Volume(id), value, false, cx);
+            Control::Volume(value)
         } else if !layout.compact && layout.pan.contains(&p) {
-            let initial = self
-                .document
-                .read(cx)
-                .project()
-                .track(id)
-                .map_or(0., |t| t.pan);
-            Control::Pan {
-                initial,
-                value: if alt { 0. } else { initial },
-            }
+            let of = Automated::Pan(id);
+            let initial = self.document.read(cx).session().value_of(of);
+            let initial = initial.unwrap_or_default();
+            let value = if alt { 0. } else { initial };
+            self.turn(of, value, false, cx);
+            Control::Pan { initial, value }
         } else {
             self.selected_signature = None;
             self.document.update(cx, |w, cx| w.select_track(id, cx));
@@ -259,7 +390,7 @@ impl Timeline {
         }));
     }
 
-    pub fn move_header(&self, mut d: HeaderDrag, p: Pt, cx: &Context<Self>) -> HeaderDrag {
+    pub fn move_header(&self, mut d: HeaderDrag, p: Pt, cx: &mut Context<Self>) -> HeaderDrag {
         d.moved |= passed_threshold(d.pressed, p);
         if !d.moved {
             return d;
@@ -273,10 +404,14 @@ impl Timeline {
                     .unwrap_or_default()
                     .min(self.document.read(cx).project().track_count());
             }
-            Control::Volume(v) => *v = volume(p, Header::new(self, 0).volume),
+            Control::Volume(v) => {
+                *v = volume(p, Header::new(self, 0).volume);
+                self.turn(Automated::Volume(d.track), *v, false, cx);
+            }
             Control::Pan { initial, value } => {
                 let delta = p - d.pressed;
                 *value = (*initial + f32::from(delta.x - delta.y) as f64 / 64.).clamp(-1., 1.);
+                self.turn(Automated::Pan(d.track), *value, false, cx);
             }
         }
         d
@@ -284,6 +419,11 @@ impl Timeline {
 
     pub fn release_header(&mut self, d: HeaderDrag, cx: &mut Context<Self>) {
         let id = d.track;
+        match d.control {
+            Control::Volume(v) => return self.turn(Automated::Volume(id), v, true, cx),
+            Control::Pan { value, .. } => return self.turn(Automated::Pan(id), value, true, cx),
+            Control::Order(_) => {}
+        }
         self.document.update(cx, |w, cx| match d.control {
             Control::Order(i) if d.moved => {
                 let tracks = w.project().tracks_in_order();
@@ -296,13 +436,7 @@ impl Timeline {
                 let below = tracks.get(i).map(|t| t.id);
                 w.edit(cx, |e| e.move_tracks(&[id], below));
             }
-            Control::Order(_) => {}
-            Control::Volume(v) => {
-                w.edit(cx, |e| e.set_volume(id, v));
-            }
-            Control::Pan { value, .. } => {
-                w.edit(cx, |e| e.set_pan(id, value));
-            }
+            _ => {}
         });
     }
 }
@@ -314,35 +448,30 @@ const END: f32 = VOLUME.1 / 2.;
 fn volume(p: Pt, area: Rect) -> f64 {
     let usable = area.size.width - px(2. * END);
     let x = f64::from((p.x - area.left() - px(END)) / usable).clamp(0., 1.);
-    if x <= 0.3 {
-        (40. * (x / 0.3).log10() - 20.).max(-96.)
-    } else {
-        (x - 0.3) * 26. / 0.7 - 20.
-    }
+    fader_decibels(x)
 }
 
-fn fraction(db: f64) -> f32 {
-    if db <= -20. {
-        0.3 * 10f32.powf((db as f32 + 20.) / 40.)
-    } else {
-        0.3 + 0.7 * (db as f32 + 20.) / 26.
-    }
-}
-
-/// Above the headers: one for new tracks, and one that duplicates a track.
-fn tool_buttons(t: &Timeline) -> [Rect; 2] {
+/// Above the headers: one for new tracks, one that duplicates a track, and one that
+/// shows automation.
+fn tool_buttons(t: &Timeline) -> [Rect; 3] {
     let origin = point(t.areas.headers.left(), t.areas.cycle.top());
     let height = f32::from(t.areas.seek.bottom() - origin.y);
-    [8., 40.].map(|x| rect(origin, x, (height - 22.) / 2., 28., 22.))
+    [8., 40., 72.].map(|x| rect(origin, x, (height - 22.) / 2., 28., 22.))
 }
 
 pub fn tools(t: &Timeline, p: &mut Painter) {
-    for (b, icon) in tool_buttons(t)
-        .into_iter()
-        .zip([Icon::Plus, Icon::Duplicate])
-    {
-        p.rounded(b, 5., theme::control());
-        p.icon(icon, b.center(), 15., b, theme::text());
+    let icons = [
+        (Icon::Plus, false),
+        (Icon::Duplicate, false),
+        (Icon::Automation, t.automation.is_shown),
+    ];
+    for (b, (icon, is_on)) in tool_buttons(t).into_iter().zip(icons) {
+        let (back, colour) = match is_on {
+            true => (theme::accent_soft(), theme::accent()),
+            false => (theme::control(), theme::text()),
+        };
+        p.rounded(b, 5., back);
+        p.icon(icon, b.center(), 15., b, colour);
     }
 }
 
@@ -361,6 +490,8 @@ pub fn paint_header(
     }
     let w = t.document.read(cx);
     let state = w.track_state(track.id);
+    let value = |of| w.session().value_of(of).unwrap_or_default();
+    let muted = value(Automated::Mute(track.id)) >= 0.5;
     let selected = w.selection().track == Some(track.id);
     let color = colors(index, track.colour, false).wave;
     let visible = row.intersect(&headers);
@@ -378,8 +509,9 @@ pub fn paint_header(
     let icon = match track.kind {
         TrackKind::Instrument => Icon::Keys,
         TrackKind::Audio => Icon::Wave,
+        TrackKind::Bus | TrackKind::Output => Icon::Mixer,
     };
-    let quiet = track.muted || state.silenced;
+    let quiet = muted || state.silenced;
     let back = if quiet { theme::control_hover() } else { color };
     p.rounded(tile, width * 0.25, back);
     p.icon(icon, tile.center(), width * 0.66, visible, theme::on(back));
@@ -399,7 +531,7 @@ pub fn paint_header(
         false => theme::control(),
     };
     for (i, (label, on, lit)) in [
-        ("M", track.muted, theme::mute()),
+        ("M", muted, theme::mute()),
         ("S", state.soloed, theme::cycle()),
         ("R", state.armed, theme::alarm()),
     ]
@@ -407,6 +539,9 @@ pub fn paint_header(
     .enumerate()
     {
         let b = layout.buttons[i];
+        if i == 2 && !track.kind.has_clips() {
+            continue;
+        }
         if i == 2 && locked {
             // Nobody else can play it.
             p.icon(Icon::Lock, b.center(), 13., visible, theme::text_dim());
@@ -434,26 +569,19 @@ pub fn paint_header(
         let at = point(b.center().x - px(half), b.center().y - px(7.));
         p.label(label, at, visible, fg);
     }
-    if !track.muted && !state.soloed {
+    if !muted && !state.soloed {
         let line = layout.buttons[1];
         let line = rect(line.origin, 0., 4., 1., f32::from(line.size.height) - 8.);
         p.rect(line, theme::divider());
     }
     if !layout.compact {
-        let mut db = track.volume_db;
-        let mut pan = track.pan;
-        if let Some(Gesture::Header(d)) = t.gesture
-            && d.track == track.id
-        {
-            match d.control {
-                Control::Volume(v) => db = v,
-                Control::Pan { value, .. } => pan = value,
-                _ => {}
-            }
-        }
+        let db = value(Automated::Volume(track.id));
+        let pan = value(Automated::Pan(track.id));
         let groove = layout.volume;
         let levels = t.levels.get(&track.id).copied().unwrap_or_default();
-        let knob = groove.left() + px(END) + (groove.size.width - px(2. * END)) * fraction(db);
+        let knob = groove.left()
+            + px(END)
+            + (groove.size.width - px(2. * END)) * fader_position(db) as f32;
         p.level_groove(groove, levels, knob);
         let round = |center: Pt, size: f32| rect(center, -size / 2., -size / 2., size, size);
         let center = layout.pan.center();
@@ -466,8 +594,88 @@ pub fn paint_header(
         );
         p.rounded(round(dot, 3.), 1.5, theme::text());
     }
+    for header in t.lane_headers(index, track.id, cx) {
+        paint_lane_header(t, &header, track, off, p, cx);
+    }
     if row.bottom() < headers.bottom() {
         p.horizontal_line(row.bottom(), row.left(), row.right(), theme::border());
+    }
+}
+
+fn paint_lane_header(
+    t: &Timeline,
+    header: &LaneHeader,
+    track: &Track,
+    back: Hsla,
+    p: &mut Painter,
+    cx: &Context<Timeline>,
+) {
+    let w = t.document.read(cx);
+    let session = w.session();
+    let visible = |b: Rect| b.intersect(&t.areas.headers);
+    let (of, b) = (header.lane.of, header.parameter);
+    if header.lane.index > 0 {
+        let row = header.lane.bounds.top();
+        let headers = t.areas.headers;
+        p.horizontal_line(row, headers.left(), headers.right(), theme::border());
+    }
+    p.rounded(b, 4., back);
+    let colour = match w.project().heard_curve(of) {
+        Some(_) => automation_paint::colour(of),
+        None => theme::text_dim(),
+    };
+    p.rounded(rect(b.origin, 6., 6.5, 6., 6.), 3., colour);
+    let (name, effect) = t.automation.name_of(of);
+    let value = session.value_of(of).map(|value| session.text_of(of, value));
+    // There is seldom room for all of it. The name of the effect comes last.
+    let parts = [Some(name), value.as_deref(), effect];
+    let text = parts.into_iter().flatten().collect::<Vec<_>>().join("  ");
+    let mut room = visible(b);
+    room.size.width -= px(16.);
+    p.label(
+        text,
+        b.origin + point(px(17.), px(2.5)),
+        room,
+        theme::text(),
+    );
+    let chevron = point(b.right() - px(9.), b.center().y);
+    p.icon(Icon::Chevron, chevron, 9., visible(b), theme::text_dim());
+    if let Some(b) = header.triangle {
+        let icon = match t.automation.is_open(track.id) {
+            true => Icon::TriangleDown,
+            false => Icon::TriangleRight,
+        };
+        p.icon(icon, b.center(), 9., visible(b), theme::text_dim());
+    }
+    if let Some(b) = header.mode {
+        let has_curves = !w.project().automated(track.id).is_empty();
+        let (text, colour) = mode(
+            session.automation_mode(track.id),
+            track.ignores_automation,
+            has_curves,
+        );
+        p.rounded(b, 4., back);
+        let width = text.len() as f32 * 6.;
+        let at = point(b.center().x - px(width / 2.), b.top() + px(2.5));
+        p.label(text, at, visible(b), colour);
+    }
+    for (b, icon) in [(header.add, Icon::Plus), (header.remove, Icon::Close)] {
+        if let Some(b) = b {
+            p.rounded(b, 4., back);
+            p.icon(icon, b.center(), 11., visible(b), theme::text());
+        }
+    }
+}
+
+/// How the mode of a track is written: a warning where something can be changed.
+pub fn mode(mode: AutomationMode, is_ignored: bool, has_curves: bool) -> (&'static str, Hsla) {
+    match mode {
+        _ if is_ignored => ("Off", theme::text_dim()),
+        AutomationMode::Read if has_curves => ("Read", theme::accent()),
+        AutomationMode::Read => ("Read", theme::text_dim()),
+        AutomationMode::Touch => ("Touch", theme::cycle()),
+        AutomationMode::Latch => ("Latch", theme::cycle()),
+        AutomationMode::Write => ("Write", theme::alarm()),
     }
 }
 

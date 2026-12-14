@@ -6,11 +6,13 @@ use std::time::Instant;
 
 use moss_model::Ticks;
 
+use crate::automation::{Automation, Knobs, Timeline};
 use crate::clips::{Fades, Stretch, add_clips, add_started_clips, skip_past};
-use crate::mixer::{DelayLine, Fader, Tail, pan_gains};
-use crate::performance::{Performance, Window};
-use crate::plan::{Facts, PlanClip, PlanTrack, TrackKey};
-use crate::processor::{AudioProcessor, MAX_BLOCK, NoteEvent, Transport};
+use crate::mixer::{DelayLine, Fader, Tail};
+use crate::performance::{Performance, Scratch, Window};
+use crate::plan::{Compiled, Facts, PlanClip, PlanTrack, TrackKey};
+use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, NoteEvent, Transport};
+use crate::routing::Routes;
 
 /// The instrument and the effects after it.
 pub const MAX_SLOTS: usize = 9;
@@ -55,6 +57,8 @@ struct Slot {
     /// How much of the processed sound is in the mix: 0 if bypassed, else 1, and
     /// shortly something in between.
     wet: f32,
+    knobs: Knobs,
+    latency: usize,
 }
 
 impl Slot {
@@ -67,7 +71,7 @@ impl Slot {
     }
 }
 
-type Stereo = [[f32; MAX_BLOCK]; 2];
+pub(crate) type Stereo = [[f32; MAX_BLOCK]; 2];
 
 pub(crate) struct Track {
     pub key: TrackKey,
@@ -92,14 +96,18 @@ pub(crate) struct Track {
 
     /// Audio clips that join the signal after the instrument.
     clips: Box<Stereo>,
-    has_clips: bool,
+    clips_pending: usize,
     clips_delay: DelayLine,
     tail: Tail,
 
     delay: DelayLine,
-    fader: Fader,
-    /// The fader does not glide to its first place.
-    is_new: bool,
+    pub routes: Routes,
+    residual: Fader,
+    meter_on_output: bool,
+    pub arrival: usize,
+    pub pending: usize,
+    slot_time: usize,
+    pub needs_history: bool,
     peaks: [f32; 2],
     bypass_step: f32,
     /// Nothing was rendered yet, so nothing can click.
@@ -123,12 +131,17 @@ impl Track {
             signal: silence(),
             dry: silence(),
             clips: silence(),
-            has_clips: false,
+            clips_pending: 0,
             clips_delay: DelayLine::new(),
             tail: Tail::new(Fades::new(sample_rate).jump as usize),
             delay: DelayLine::new(),
-            fader: Fader::new(sample_rate),
-            is_new: true,
+            routes: Routes::new(sample_rate),
+            residual: Fader::new(sample_rate),
+            meter_on_output: false,
+            arrival: 0,
+            pending: 0,
+            slot_time: 0,
+            needs_history: false,
             peaks: [0.0; 2],
             bypass_step: (1.0 / (BYPASS_SECONDS * sample_rate)) as f32,
             is_unheard: true,
@@ -156,6 +169,7 @@ impl Track {
         let Some(place) = self.slots.get_mut(slot) else {
             return processor;
         };
+        place.knobs.forget();
         // An effect fades in.
         let at_once = slot == 0 || self.is_unheard;
         place.wet = if at_once && !place.bypassed { 1.0 } else { 0.0 };
@@ -174,41 +188,47 @@ impl Track {
     }
 
     /// Takes over what the plan says about this track.
-    pub fn follow(&mut self, track: &PlanTrack) {
-        let gain = if track.muted { 0.0 } else { track.gain };
-        let gain = if gain.is_finite() { gain } else { 0.0 };
-        let gains = pan_gains(track.pan).map(|side| side * gain);
-        if std::mem::take(&mut self.is_new) {
-            self.fader.jump(gains);
-        } else {
-            self.fader.glide(gains);
+    pub fn follow(&mut self, previous: &PlanTrack, plan: &mut Compiled) {
+        self.routes
+            .follow(previous, plan, self.place, self.is_unheard);
+        if let Some(i) = self.place {
+            let track = &plan.plan.tracks[i];
+            self.is_instrument = track.is_instrument;
+            self.performance.follow(track);
         }
-        self.is_instrument = track.is_instrument;
-        self.performance.follow(track);
     }
 
-    pub fn measure_latency(&self) -> usize {
-        (self.slots.iter().skip(usize::from(!self.is_instrument)))
-            .map(|slot| self.latency_of(slot))
-            .fold(0, usize::saturating_add)
+    pub fn measure_latency(&mut self, frames: usize) {
+        self.arrival = 0;
+        self.latency = 0;
+        self.needs_history = false;
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            if let Some(processor) = &mut slot.processor {
+                processor.begin_callback(frames);
+            }
+            slot.latency = match &slot.processor {
+                Some(p) if (i != 0 || self.is_instrument) && slot.is_active() => {
+                    p.latency() as usize
+                }
+                _ => 0,
+            };
+            self.latency = (self.latency + slot.latency).min(MAX_LATENCY);
+        }
     }
 
-    fn latency_of(&self, slot: &Slot) -> usize {
-        match &slot.processor {
-            Some(processor) if slot.is_active() => processor.latency() as usize,
-            _ => 0,
-        }
+    pub fn input_time(&self) -> usize {
+        (self.arrival + self.slots[0].latency).min(MAX_LATENCY)
     }
 
     /// Playback has stopped or jumped. The instrument lets go of what the plan
     /// holds, and with `stop_live` of everything.
-    pub fn let_go(&mut self, stop_live: bool) {
+    pub fn let_go(&mut self, stop_live: bool, tail: bool) {
         self.performance.release_plan();
         self.performance.chase();
         if stop_live {
             self.performance.release_live();
         }
-        if stop_live || !self.performance.is_played_live() {
+        if !tail && (stop_live || !self.performance.is_played_live()) {
             self.processors().for_each(|processor| processor.reset());
         }
     }
@@ -216,11 +236,11 @@ impl Track {
     /// The track is no longer in the plan. It fades out, and then it can go.
     pub fn leave(&mut self) {
         self.is_leaving = true;
-        self.fader.glide([0.0; 2]);
+        self.routes.leave();
     }
 
     pub fn has_faded_out(&self) -> bool {
-        self.fader.is_silent()
+        self.routes.edges.iter().all(|e| e.level.is_silent())
     }
 
     /// Crossfades from some clips to others during the next moment. The new ones
@@ -255,20 +275,10 @@ impl Track {
         }
     }
 
-    /// Writes down what the track has to play in this block, and lets the first
-    /// processor begin with it.
-    pub fn start(
-        &mut self,
-        track: &PlanTrack,
-        facts: Facts,
-        window: Option<Window<impl Fn(Ticks) -> u32>>,
-        live: &[NoteEvent],
-        block: &Block,
-    ) {
-        self.is_unheard = false;
-        self.performance
-            .prepare(track, facts.controls_used, window, live);
-
+    /// Own clips wait for the latest input. On instrument tracks the
+    /// incoming edges also wait for slot zero before joining the signal.
+    pub fn prepare_input(&mut self, track: &PlanTrack, facts: Facts, block: &Block) -> &mut Stereo {
+        let delay = self.input_time();
         let frames = block.frames;
         let clips = if self.is_instrument {
             &mut self.clips
@@ -279,8 +289,8 @@ impl Track {
         let (left, right) = (&mut left[..frames], &mut right[..frames]);
         left.fill(0.0);
         right.fill(0.0);
-        self.has_clips = !track.clips.is_empty() || !self.tail.is_empty();
-        if self.has_clips {
+        let has_clips = !track.clips.is_empty() || !self.tail.is_empty();
+        if has_clips {
             if let Some(from) = block.from {
                 let (stretch, fades) = (block.stretch, block.fades);
                 let clips = skip_past(&track.clips, facts.longest_clip, stretch, from, fades);
@@ -288,19 +298,59 @@ impl Track {
             }
             self.tail.add_to(left, right);
         }
+        if has_clips || self.clips_pending > 0 {
+            self.clips_pending = if has_clips {
+                delay
+            } else {
+                self.clips_pending.saturating_sub(frames)
+            };
+            self.clips_delay.process(delay, left, right);
+        }
+        clips
+    }
+
+    pub fn start(
+        &mut self,
+        automation: &mut Automation,
+        facts: Facts,
+        window: Option<Window<impl Fn(Ticks) -> u32>>,
+        live: &[NoteEvent],
+        scratch: &mut Scratch,
+        block: &Block,
+    ) {
+        self.is_unheard = false;
+        let extra = std::mem::take(&mut automation.state.residual);
+        if extra != [0.0; 2] {
+            let now = self.residual.value();
+            self.residual.jump([0, 1].map(|i| now[i] + extra[i]));
+            self.residual.glide([0.0; 2]);
+        }
+        let frames = block.frames;
+        if !self.residual.is_silent() {
+            let [l, r] = if self.is_instrument {
+                &mut *self.clips
+            } else {
+                &mut *self.signal
+            };
+            self.residual
+                .add_to([1.0; 2], &mut l[..frames], &mut r[..frames]);
+        }
         if self.is_instrument {
+            self.performance
+                .prepare(automation.track, facts.controls_used, window, live, scratch);
             self.signal[0][..frames].fill(0.0);
             self.signal[1][..frames].fill(0.0);
         }
 
+        self.slot_time = if self.is_instrument { 0 } else { self.arrival };
         self.stage = usize::from(!self.is_instrument);
         self.has_begun = false;
-        self.skip_empty_slots(frames);
-        self.begin(block);
+        self.skip_empty_slots(automation);
+        self.begin(block, automation);
     }
 
     /// Lets the processor of the current slot begin, if it can.
-    fn begin(&mut self, block: &Block) {
+    fn begin(&mut self, block: &Block, automation: &mut Automation) {
         let Some(slot) = self.slots.get_mut(self.stage) else {
             return;
         };
@@ -310,7 +360,16 @@ impl Track {
             self.dry[0][..block.frames].copy_from_slice(left);
             self.dry[1][..block.frames].copy_from_slice(right);
         }
-        let notes = notes_for(self.stage, &self.performance);
+        if self.stage != 0 {
+            self.performance.events.clear();
+        }
+        slot.knobs.add(
+            self.stage,
+            self.slot_time,
+            automation,
+            &mut self.performance.events,
+        );
+        let notes = self.performance.events();
         if let Some(processor) = &mut slot.processor {
             self.has_begun = processor.begin(block.transport, notes, block.deadline, left, right);
         }
@@ -318,7 +377,7 @@ impl Track {
 
     /// Goes on with the block, and waits for processors until `until` at most.
     /// Returns whether it is done.
-    pub fn go_on(&mut self, block: &Block, until: Instant) -> bool {
+    pub fn go_on(&mut self, block: &Block, until: Instant, automation: &mut Automation) -> bool {
         while let Some(slot) = self.slots.get_mut(self.stage) {
             let [left, right] = &mut *self.signal;
             let (left, right) = (&mut left[..block.frames], &mut right[..block.frames]);
@@ -332,18 +391,19 @@ impl Track {
                         right.fill(0.0);
                     }
                 } else {
-                    let notes = notes_for(self.stage, &self.performance);
+                    let notes = self.performance.events();
                     processor.process(block.transport, notes, block.deadline, left, right);
                 }
             }
-            self.leave_slot(block.frames);
-            self.begin(block);
+            self.leave_slot(automation);
+            self.begin(block, automation);
         }
         true
     }
 
     /// The processor of the current slot is done.
-    fn leave_slot(&mut self, frames: usize) {
+    fn leave_slot(&mut self, automation: &mut Automation) {
+        let frames = automation.frames;
         self.has_begun = false;
         let slot = &mut self.slots[self.stage];
         let [left, right] = &mut *self.signal;
@@ -368,53 +428,135 @@ impl Track {
                 && let Some(processor) = &mut slot.processor
             {
                 // It will not see the ends of its notes.
-                processor.reset();
+                processor.silence();
             }
         }
-        self.add_clips_after(self.stage, frames);
+        self.advance(automation);
         self.stage += 1;
-        self.skip_empty_slots(frames);
+        self.skip_empty_slots(automation);
     }
 
-    fn skip_empty_slots(&mut self, frames: usize) {
+    fn skip_empty_slots(&mut self, automation: &mut Automation) {
         while let Some(slot) = self.slots.get(self.stage)
             && !slot.is_active()
         {
-            self.add_clips_after(self.stage, frames);
+            self.advance(automation);
             self.stage += 1;
         }
     }
 
-    /// The audio clips of an instrument track join after the instrument, and wait
-    /// as long as its notes take.
-    fn add_clips_after(&mut self, stage: usize, frames: usize) {
-        if stage != 0 || !self.has_clips {
+    fn advance(&mut self, automation: &mut Automation) {
+        if self.stage != 0 {
+            self.slot_time = (self.slot_time + self.slots[self.stage].latency).min(MAX_LATENCY);
             return;
         }
-        let latency = self.latency_of(&self.slots[0]);
-        let [left, right] = &mut *self.clips;
-        let (left, right) = (&mut left[..frames], &mut right[..frames]);
-        self.clips_delay.process(latency, left, right);
-        for (signal, clips) in self.signal.iter_mut().zip([left, right]) {
-            for (signal, clip) in signal.iter_mut().zip(clips) {
-                *signal += *clip;
+        let frames = automation.frames;
+        self.slot_time = self.input_time();
+        if let Some(delay) = &mut automation.state.instrument_delay {
+            let [l, r] = &mut *self.signal;
+            delay.process(self.arrival, &mut l[..frames], &mut r[..frames]);
+        }
+        for (signal, clips) in self.signal.iter_mut().zip(&*self.clips) {
+            for (sample, clip) in signal[..frames].iter_mut().zip(clips) {
+                *sample += *clip;
             }
         }
     }
 
-    /// Adds the finished block to the mix, `delay` frames late.
-    pub fn mix_into(&mut self, delay: usize, mix: &mut Stereo, frames: usize) {
-        let [left, right] = &mut *self.signal;
-        let (left, right) = (&mut left[..frames], &mut right[..frames]);
-        self.delay.process(delay, left, right);
-        if self.fader.is_silent() {
+    pub fn finish(&mut self, automation: &Automation) {
+        let n = automation.frames;
+        self.delay.store(
+            self.needs_history,
+            &self.signal[0][..n],
+            &self.signal[1][..n],
+        );
+        // Reuse the output samples when they are exactly what the strip
+        // meter needs. Rerouting and compensation must not move the meter.
+        self.meter_on_output = !automation.track.output_is_off
+            && self.routes.edges.iter().any(|r| {
+                r.send.is_none()
+                    && !r.fading
+                    && r.delay == 0
+                    && r.old_delay.unwrap_or(0) == 0
+                    && r.level == self.routes.meter
+            });
+        if !self.meter_on_output {
+            let [left, right] = &mut *self.dry;
+            left[..n].copy_from_slice(&self.signal[0][..n]);
+            right[..n].copy_from_slice(&self.signal[1][..n]);
+            self.routes.meter.apply(
+                automation.track,
+                None,
+                automation.timeline,
+                self.latency,
+                &mut left[..n],
+                &mut right[..n],
+            );
+            for (peak, channel) in self.peaks.iter_mut().zip(&*self.dry) {
+                for sample in &channel[..n] {
+                    *peak = peak.max(sample.abs());
+                }
+            }
+        }
+    }
+
+    pub fn mix_into(
+        &mut self,
+        edge: usize,
+        track: &PlanTrack,
+        timeline: &Timeline,
+        mix: &mut Stereo,
+        frames: usize,
+    ) {
+        let single = self.routes.edges.len() == 1;
+        let route = &mut self.routes.edges[edge];
+        if route.held {
+            let [left, right] = mix;
+            route
+                .level
+                .fade_last(route.last, &mut left[..frames], &mut right[..frames]);
             return;
         }
-        self.fader.apply(left, right);
+        let old = route.old_delay.replace(route.delay).unwrap_or(route.delay);
+        let delayed = old != 0 || route.delay != 0;
+        let buffer = if single {
+            &mut self.signal
+        } else {
+            if !delayed {
+                for (dry, signal) in self.dry.iter_mut().zip(&*self.signal) {
+                    dry[..frames].copy_from_slice(&signal[..frames]);
+                }
+            }
+            &mut self.dry
+        };
+        let [left, right] = &mut **buffer;
+        let (left, right) = (&mut left[..frames], &mut right[..frames]);
+        if delayed {
+            self.delay.tap(route.delay, old, left, right);
+        }
+        route.last = [left[frames - 1], right[frames - 1]];
+        route.level.apply(
+            track,
+            route.send,
+            timeline,
+            self.latency + route.delay,
+            left,
+            right,
+        );
+        let meter = self.meter_on_output && route.send.is_none() && !route.fading;
+        if meter {
+            self.routes.meter = route.level;
+        }
         for ((channel, mix), peak) in [left, right].into_iter().zip(mix).zip(&mut self.peaks) {
-            for (sample, mix) in channel.iter().zip(mix) {
-                *mix += sample;
-                *peak = peak.max(sample.abs());
+            if meter {
+                for (sample, mix) in channel.iter().zip(mix) {
+                    *mix += sample;
+                    *peak = peak.max(sample.abs());
+                }
+            } else {
+                for (sample, mix) in channel.iter().zip(mix) {
+                    *mix += sample;
+                }
             }
         }
     }
@@ -429,12 +571,5 @@ impl Track {
 impl Track {
     pub fn last_sample(&self) -> f32 {
         self.signal[0][0]
-    }
-}
-
-fn notes_for(slot: usize, performance: &Performance) -> &[NoteEvent] {
-    match slot {
-        0 => performance.events(),
-        _ => &[],
     }
 }
