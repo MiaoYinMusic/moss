@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Bpm, ClipTarget, ControlKind, Loop, NewControl, PlayControl};
+use crate::{Bpm, ClipTarget, ControlKind, Loop, MAX_TIME, NewControl, PlayControl};
 
 /// `(start, end, key)`
 fn played(editor: &Editor, track: TrackId) -> Vec<(Ticks, Ticks, u8)> {
@@ -129,8 +129,8 @@ fn controllers_are_caught_up_with_and_let_go() {
         e.project().performance(track).controls,
         [
             // What was set before the edge, and only the last of it.
-            play(BAR, volume, 0.5),
             play(BAR, pedal, 1.0),
+            play(BAR, volume, 0.5),
             play(BAR + BEAT, ControlKind::PitchBend, -1.0),
             // Nothing is left hanging after the region.
             play(2 * BAR, pedal, 0.0),
@@ -483,6 +483,8 @@ fn all_controller_operations_respect_the_instrument_owner() {
         b.write_controls(source, KNOB, 0..20, &[(0, 0.5)], 0.0),
         b.thin_controls(source, KNOB, 0.1).map(drop),
         b.delete_control_kind(source, KNOB),
+        b.place_controls(source, &[point], "Move"),
+        b.draw_controls(source, ControlKind::PitchBend, 0..20, &[(0, 0.5)]),
     ] {
         assert!(matches!(result, Err(crate::EditError::Locked { .. })));
     }
@@ -519,4 +521,211 @@ fn a_later_region_takes_over_only_its_own_parameter() {
     assert!(played.parameters[&KNOB].at((BAR - 1) as f64) > 0.49);
     assert_eq!(played.parameters[&KNOB].at(BAR as f64), 0.25);
     assert_eq!(played.parameters[&other].at(BAR as f64), 0.5);
+}
+
+fn midi(tick: Ticks, kind: ControlKind, amount: f32) -> NewControl {
+    NewControl { tick, kind, amount }
+}
+
+/// The events of one kind.
+fn lane(e: &Editor, source: crate::SourceId, kind: ControlKind) -> Vec<(Ticks, f32)> {
+    let controls = e.project().controls(source);
+    let lane = controls.iter().filter(|c| c.kind == kind);
+    lane.map(|c| (c.tick, c.amount)).collect()
+}
+
+#[test]
+fn a_drawn_course_has_no_event_that_changes_nothing() {
+    let bend = ControlKind::PitchBend;
+    let volume = ControlKind::Controller(7);
+    let pedal = ControlKind::Controller(64);
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = clip_with(&mut e, track, 0, &[]);
+    let source = e.project().clip(clip).unwrap().source;
+    let steps = [(0, 0.0), (BEAT, 0.5), (2 * BEAT, 0.5), (3 * BEAT, -1.0)];
+    // The wheel is at rest before its first event, and goes back there.
+    e.draw_controls(source, bend, 0..BAR, &steps).unwrap();
+    let drawn = [(BEAT, 0.5), (3 * BEAT, -1.0), (BAR, 0.0)];
+    assert_eq!(lane(&e, source, bend), drawn);
+    // Nobody knows how loud it was before.
+    e.draw_controls(source, volume, 0..BAR, &[(0, 0.0)])
+        .unwrap();
+    assert_eq!(lane(&e, source, volume), [(0, 0.0)]);
+    // What is outside of the range is heard as before, with or without an event
+    // where the range ends.
+    let part = BEAT + 10..3 * BEAT;
+    e.draw_controls(source, bend, part, &[(2 * BEAT, 0.25)])
+        .unwrap();
+    let expected = [(BEAT, 0.5), (2 * BEAT, 0.25), (3 * BEAT, -1.0), (BAR, 0.0)];
+    assert_eq!(lane(&e, source, bend), expected);
+    let part = BEAT..2 * BEAT + 10;
+    e.draw_controls(source, bend, part, &[(BEAT, 1.0)]).unwrap();
+    let expected = [
+        (BEAT, 1.0),
+        (2 * BEAT + 10, 0.25),
+        (3 * BEAT, -1.0),
+        (BAR, 0.0),
+    ];
+    assert_eq!(lane(&e, source, bend), expected);
+    // Without steps, what was before goes on.
+    e.draw_controls(source, bend, 2 * BEAT..BAR, &[]).unwrap();
+    assert_eq!(lane(&e, source, bend), [(BEAT, 1.0), (BAR, 0.0)]);
+    // Nothing plays after the end of the source, so nothing is written there.
+    let end = e.project().source(source).unwrap().end;
+    e.draw_controls(source, pedal, BEAT..2 * BEAT, &[(BEAT, 1.0)])
+        .unwrap();
+    e.draw_controls(source, pedal, end - BEAT..end, &[(end - BEAT, 1.0)])
+        .unwrap();
+    let presses = [(BEAT, 1.0), (2 * BEAT, 0.0), (end - BEAT, 1.0)];
+    assert_eq!(lane(&e, source, pedal), presses);
+    assert_eq!(lane(&e, source, volume), [(0, 0.0)]);
+}
+
+#[test]
+fn what_cannot_be_drawn_leaves_everything_as_it_is() {
+    let bend = ControlKind::PitchBend;
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = clip_with(&mut e, track, 0, &[]);
+    let source = e.project().clip(clip).unwrap().source;
+    e.add_controls(source, &[midi(10, bend, 0.5)]).unwrap();
+    for (kind, range, step) in [
+        (bend, 0..20, (20, 0.0)),
+        (bend, 5..20, (4, 0.0)),
+        (bend, 20..20, (20, 0.0)),
+        (bend, -1..20, (0, 0.0)),
+        (bend, 0..MAX_TIME + 1, (0, 0.0)),
+        (bend, 0..20, (0, -1.1)),
+        (bend, 0..20, (0, f64::NAN)),
+        (ControlKind::Pressure, 0..20, (0, -0.1)),
+        (ControlKind::Controller(128), 0..20, (0, 0.0)),
+        (KNOB, 0..20, (0, 0.0)),
+    ] {
+        let result = e.draw_controls(source, kind, range.clone(), &[step]);
+        assert!(result.is_err(), "{kind:?} {range:?} {step:?}");
+    }
+    assert_eq!(lane(&e, source, bend), [(10, 0.5)]);
+}
+
+#[test]
+fn placed_events_push_others_of_their_kind_out_of_the_way() {
+    let bend = ControlKind::PitchBend;
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = clip_with(&mut e, track, 0, &[]);
+    let source = e.project().clip(clip).unwrap().source;
+    let wheel = ControlKind::Controller(1);
+    let events = [10, 20, 30, 40, 50].map(|tick| midi(tick, bend, 0.1));
+    e.add_controls(source, &events).unwrap();
+    e.add_controls(source, &[midi(35, wheel, 0.5)]).unwrap();
+    let old = e.project().controls(source);
+    let moved: Vec<_> = (old.iter())
+        .filter(|c| [20, 30].contains(&c.tick))
+        .map(|c| crate::Control {
+            tick: c.tick + 10,
+            amount: -0.5,
+            ..*c
+        })
+        .collect();
+    let passed = crate::passed_controls(&old, &moved);
+    assert_eq!(passed.len(), 1);
+    e.place_controls(source, &moved, "Change Pitch Bend")
+        .unwrap();
+    let expected = [(10, 0.1), (30, -0.5), (40, -0.5), (50, 0.1)];
+    assert_eq!(lane(&e, source, bend), expected);
+    assert_eq!(lane(&e, source, wheel), [(35, 0.5)]);
+    e.undo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(old, e.project().controls(source));
+    // Between them, only the one that they come to lie on goes.
+    let outer: Vec<_> = (old.iter())
+        .filter(|c| [10, 40].contains(&c.tick))
+        .map(|c| crate::Control {
+            tick: c.tick + 10,
+            ..*c
+        })
+        .collect();
+    e.place_controls(source, &outer, "Move").unwrap();
+    let ticks: Vec<_> = lane(&e, source, bend).iter().map(|c| c.0).collect();
+    assert_eq!(ticks, [20, 30, 50]);
+    e.undo(crate::UndoScope::Edits).unwrap();
+    // Nothing goes if one of the places is impossible.
+    let wrong = crate::Control {
+        amount: 2.0,
+        ..moved[1]
+    };
+    assert!(e.place_controls(source, &[wrong], "Move").is_err());
+    assert_eq!(old, e.project().controls(source));
+}
+
+#[test]
+fn thinning_keeps_where_a_controller_comes_to_rest() {
+    let bend = ControlKind::PitchBend;
+    let pedal = ControlKind::Controller(64);
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = clip_with(&mut e, track, 0, &[]);
+    let source = e.project().clip(clip).unwrap().source;
+    let sweep = [0.5, 0.501, 0.502, 0.01, 0.0, 0.001, 0.0, 0.3, 0.301];
+    let events: Vec<_> = (sweep.iter().enumerate())
+        .map(|(i, amount)| midi(i as Ticks * 10, bend, *amount))
+        .collect();
+    e.add_controls(source, &events).unwrap();
+    let half = [(0, 63.0), (10, 64.0), (20, 65.0), (30, 63.0), (40, 62.0)];
+    let events = half.map(|(tick, number)| midi(tick, pedal, number / 127.0));
+    e.add_controls(source, &events).unwrap();
+    // Only the part that is asked for.
+    assert_eq!(e.thin_controls_in(source, bend, 0..30, 0.01).unwrap(), 1);
+    assert_eq!(lane(&e, source, bend)[..2], [(0, 0.5), (20, 0.502)]);
+    assert_eq!(e.thin_controls(source, bend, 0.01).unwrap(), 3);
+    let expected = [(0, 0.5), (30, 0.01), (40, 0.0), (70, 0.3), (80, 0.301)];
+    assert_eq!(lane(&e, source, bend), expected);
+    // It still goes down and up at the same moments.
+    assert_eq!(e.thin_controls(source, pedal, 0.02).unwrap(), 1);
+    let expected = [(0, 63.0), (10, 64.0), (30, 63.0), (40, 62.0)];
+    assert_eq!(
+        lane(&e, source, pedal),
+        expected.map(|(tick, number)| (tick, number / 127.0))
+    );
+}
+
+#[test]
+fn a_region_knows_where_its_controllers_stand() {
+    let volume = ControlKind::Controller(7);
+    let pan = ControlKind::Controller(10);
+    let pedal = ControlKind::Controller(64);
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let first = clip_with(&mut e, track, 0, &[]);
+    let clip = clip_with(&mut e, track, 4 * BAR, &[]);
+    let of = |e: &Editor, clip| e.project().clip(clip).unwrap().source;
+    let before = |e: &Editor, clip| {
+        let project = e.project();
+        project.controllers_before(project.clip(clip).unwrap())
+    };
+    let source = of(&e, first);
+    e.add_controls(
+        source,
+        &[
+            midi(0, volume, 0.2),
+            midi(BAR, volume, 0.6),
+            midi(BAR, pedal, 1.0),
+            midi(BAR, pan, 0.4),
+            // It is never played.
+            midi(3 * BAR, volume, 0.9),
+        ],
+    )
+    .unwrap();
+    let source = of(&e, clip);
+    e.add_controls(source, &[midi(0, volume, 0.1), midi(BEAT, pedal, 1.0)])
+        .unwrap();
+    assert!(before(&e, first).is_empty());
+    // The pedal goes up where a region ends.
+    assert_eq!(before(&e, clip), [(volume, 0.6), (pan, 0.4)].into());
+    // What has been cut off at the left comes later.
+    e.trim_left(&[(clip, 4 * BAR + 2 * BEAT)]).unwrap();
+    let expected = [(volume, 0.1), (pan, 0.4), (pedal, 1.0)];
+    assert_eq!(before(&e, clip), expected.into());
+    e.mute_clips(&[first], true).unwrap();
+    assert_eq!(before(&e, clip), [(volume, 0.1), (pedal, 1.0)].into());
 }

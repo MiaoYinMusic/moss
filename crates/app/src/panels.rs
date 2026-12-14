@@ -11,6 +11,7 @@ pub enum Wanted {
     Folder,
     /// One or more files.
     Audio,
+    Midi,
 }
 
 /// Empty if the user has cancelled.
@@ -19,15 +20,17 @@ pub fn open(wanted: Wanted, cx: &App) -> Task<Result<Vec<PathBuf>, String>> {
     if let Some(answer) = crate::drive::panel_answer(cx) {
         return cx.spawn(async move |_| Ok(vec![answer.await.into()]));
     }
+    let media = matches!(wanted, Wanted::Audio | Wanted::Midi);
     let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: wanted == Wanted::Audio,
-        directories: wanted != Wanted::Audio,
-        multiple: wanted == Wanted::Audio,
+        files: media,
+        directories: !media,
+        multiple: media,
         prompt: Some(
             match wanted {
                 Wanted::Project => "Open",
                 Wanted::Folder => "Choose",
                 Wanted::Audio => "Import",
+                Wanted::Midi => "Import MIDI",
             }
             .into(),
         ),

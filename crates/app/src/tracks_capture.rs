@@ -40,7 +40,7 @@ pub fn capture(show: &str, args: &Args) -> Result<(), String> {
                 if !empty {
                     let track = TrackId::from_raw(7);
                     w.select(Some(track), vec![ClipId::from_raw(0x1001)], cx);
-                    w.toggle_arm(track, cx);
+                    w.toggle_arm(track, false, cx);
                     w.example_recording = Some(RecordingPreview {
                         track,
                         start: 3 * BAR,

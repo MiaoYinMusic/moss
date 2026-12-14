@@ -167,8 +167,14 @@ impl Session {
     /// regions stay silent in the copy. For somebody who does not want to wait, or if
     /// nobody is there who has them.
     pub fn save_as_it_is(&mut self, path: &Path) -> Result<(), SessionError> {
-        if self.core.transport.recording || self.recording.is_finishing() {
+        if self.core.transport.recording {
             return Err(SessionError::say("Stop recording first."));
+        }
+        // One that the disk refuses lands in the copy.
+        if self.recording.is_being_written() {
+            return Err(SessionError::say(
+                "The last recording is still being written. Try again in a moment.",
+            ));
         }
         if self.recording.is_recovering() {
             return Err(SessionError::say(
@@ -328,7 +334,7 @@ impl Session {
         TrackState {
             selected: mix.selected == Some(track),
             soloed: mix.soloed.contains(&track),
-            armed: mix.armed.contains(&track),
+            armed: mix.armed_instrument == Some(track) || mix.armed.contains(&track),
             silenced_by_solo: mix.solo.silences(track),
         }
     }
@@ -428,7 +434,7 @@ impl Session {
         self.recording.hear(core);
         self.sharing.receive(core);
         let arrived = self.sharing.take_arrived();
-        self.recording.tick(core);
+        self.recording.tick(core, &mut self.sounds);
         self.automation.tick(core);
 
         let mut dirty = core.editor.take_dirty();
@@ -455,6 +461,7 @@ impl Session {
         }
         let changes = core.editor.take_outgoing();
         let missing = self.sounds.missing();
+        self.sharing.show_recording(self.recording.main_tracks());
         self.sharing.send(core, changes, &missing);
 
         if core.tidy_up(&dirty) {
@@ -532,9 +539,18 @@ impl Core {
             found.is_some_and(|track| track.kind == TrackKind::Audio)
         };
         let armed: BTreeSet<_> = mix.armed.iter().copied().filter(is_audio).collect();
+        // Somebody else can take the instrument over. Then it cannot be played here.
+        let instrument = mix.armed_instrument.filter(|id| {
+            let slot = project.instrument(*id);
+            let is_mine = slot.is_none_or(|slot| self.editor.slot_locked_by(slot.id).is_none());
+            let track = project.track(*id);
+            track.is_some_and(|track| track.kind == TrackKind::Instrument) && is_mine
+        });
         let selected = mix.selected.filter(is_there);
         mix.modes.retain(|track, _| is_there(track));
-        let is_same = (&soloed, &armed, selected) == (&mix.soloed, &mix.armed, mix.selected);
+        let is_same = (&soloed, &armed, selected, instrument)
+            == (&mix.soloed, &mix.armed, mix.selected, mix.armed_instrument);
+        mix.armed_instrument = instrument;
         (mix.soloed, mix.armed, mix.selected) = (soloed, armed, selected);
         if !dirty.tracks.is_empty() {
             mix.update_solo(project);

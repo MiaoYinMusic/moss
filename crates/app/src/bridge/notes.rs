@@ -4,11 +4,12 @@ use std::sync::Arc;
 
 use gpui::{App, Entity, rgb};
 use moss_model::{
-    Clip, ClipId, EditError, Editor, MAX_TIME, NewNote, Note, NoteId, Project, SourceId, Ticks,
-    TrackId, TrackKind,
+    Clip, ClipId, Control, EditError, Editor, MAX_TIME, NewNote, Note, NoteId, Project, SourceId,
+    Ticks, TrackId, TrackKind,
 };
 use moss_session::{Changed, LiveEvent, RecordingPreview, Session, SessionError};
 
+use super::controllers;
 use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::piano_roll::{PianoRoll, RollContent, RollEvent, RollNote};
 use crate::theme;
@@ -17,6 +18,7 @@ use crate::theme;
 pub struct Notes {
     region: Option<(ClipId, SourceId)>,
     source_notes: Option<Arc<Vec<Note>>>,
+    source_controls: Option<Arc<Vec<Control>>>,
     track: Option<TrackId>,
     live: Live,
 }
@@ -32,9 +34,9 @@ impl Notes {
         typing: Option<&Entity<MusicalTyping>>,
         cx: &mut App,
     ) {
-        if self.track != session.selected_track() {
+        if self.track != session.live_track() {
             self.release_all(session, roll, typing, cx);
-            self.track = session.selected_track();
+            self.track = session.live_track();
         }
         let clip = selected
             .iter()
@@ -49,7 +51,11 @@ impl Notes {
         if (switched || changed.recording || !changed.project.is_empty())
             && let Some(clip) = clip
         {
-            let notes = recording_notes(clip, session.recording().first());
+            let take = session
+                .recording()
+                .iter()
+                .find(|take| take.track == clip.track);
+            let notes = recording_notes(clip, take);
             roll.update(cx, |roll, cx| roll.set_recording(notes, cx));
         }
         if switched || changed.transport || changed.recording {
@@ -74,6 +80,7 @@ impl Notes {
         self.region = clip.map(|c| (c.id, c.source));
         let Some(clip) = clip else {
             self.source_notes = None;
+            self.source_controls = None;
             if roll.read(cx).content().is_some() {
                 roll.update(cx, |r, cx| r.set_content(None, cx));
             }
@@ -85,6 +92,12 @@ impl Notes {
             .source_notes
             .as_ref()
             .is_some_and(|n| Arc::ptr_eq(n, &notes) || (n.is_empty() && notes.is_empty()));
+        let controls = project.controls(clip.source);
+        let same_controls = self
+            .source_controls
+            .as_ref()
+            .is_some_and(|c| Arc::ptr_eq(c, &controls) || (c.is_empty() && controls.is_empty()));
+        let before = project.controllers_before(clip);
         let region = (clip.start, clip.end());
         let offset = clip.to_timeline(0);
         // Both as in the tracks area.
@@ -112,6 +125,7 @@ impl Notes {
         roll.update(cx, |r, cx| r.set_right_limit(limit, cx));
         let old = roll.read(cx).content();
         if same_notes
+            && same_controls
             && old.is_some_and(|c| {
                 c.id == clip.id.raw()
                     && &c.name == name
@@ -119,6 +133,7 @@ impl Notes {
                     && c.offset == offset
                     && c.locked_by == locked_by
                     && c.color == color
+                    && c.before == before
                     && &c.bars == project.bars()
             })
         {
@@ -139,6 +154,7 @@ impl Notes {
                 .collect()
         };
         self.source_notes = Some(notes);
+        self.source_controls = Some(controls.clone());
         let content = RollContent {
             id: clip.id.raw(),
             name: name.clone(),
@@ -146,6 +162,8 @@ impl Notes {
             region,
             offset,
             notes: display,
+            controls,
+            before,
             bars: project.bars().clone(),
             locked_by,
         };
@@ -185,11 +203,18 @@ impl Notes {
                 session.seek(tick);
                 self.frame(session, roll, cx);
             }
-            RollEvent::PreviewOn { key, velocity } => self
-                .live
-                .preview(Some((key, velocity)), |e| session.play_live(e)),
+            RollEvent::PreviewOn { key, velocity } => {
+                // With the sound of the region, not with that of an armed track.
+                let clip = self.region.and_then(|(id, _)| session.project().clip(id));
+                let track = clip.map(|clip| clip.sound_from);
+                if session.audition(track) {
+                    let key = Some((key, velocity));
+                    self.live.preview(key, |e| session.play_live(e));
+                }
+            }
             RollEvent::Close | RollEvent::PreviewOff { .. } => {
-                self.live.preview(None, |e| session.play_live(e))
+                self.live.preview(None, |e| session.play_live(e));
+                session.audition(None);
             }
             _ => {
                 let clip = self
@@ -199,6 +224,19 @@ impl Notes {
                     })
                     .ok_or("Select a MIDI region to edit its notes.")?
                     .clone();
+                if let RollEvent::Controls {
+                    verb,
+                    kind,
+                    ref edit,
+                } = *event
+                {
+                    let selection = session
+                        .edit(|editor| controllers::edit(editor, &clip, verb, kind, edit))
+                        .map_err(|e| SessionError::from(e).to_string())?;
+                    self.refresh(session, session.project().clip(clip.id), roll, cx);
+                    roll.update(cx, |r, cx| r.select_controls(&selection, cx));
+                    return Ok(());
+                }
                 let head = in_first_pass(&clip, session.playhead()).round() as Ticks;
                 let selection = session
                     .edit(|editor| edit(editor, &clip, head, event))
@@ -227,7 +265,7 @@ impl Notes {
         self.live.typing(*event, |e| session.play_live(e));
     }
 
-    /// Release notes on the old instrument before session routing changes.
+    /// Selecting a different strip must not release keys on an armed instrument.
     pub fn select_track(
         &mut self,
         session: &mut Session,
@@ -237,9 +275,11 @@ impl Notes {
         cx: &mut App,
     ) {
         if session.selected_track() != track {
-            self.release_all(session, roll, typing, cx);
             session.select_track(track);
-            self.track = track;
+            if self.track != session.live_track() {
+                self.release_all(session, roll, typing, cx);
+                self.track = session.live_track();
+            }
         }
     }
 
@@ -253,6 +293,7 @@ impl Notes {
         cx: &mut App,
     ) {
         self.live.release(|e| session.play_live(e));
+        session.audition(None);
         roll.update(cx, |r, cx| r.cancel(cx));
         if let Some(panel) = typing {
             panel.update(cx, |p, cx| p.release_all(cx));
@@ -1249,6 +1290,31 @@ mod tests {
         bridge.typing_event(&mut rig, &events.try_recv().unwrap());
         assert_ne!(bridge.live.held, 0);
         cx.update(|_, cx| bridge.release_all(&mut rig, &roll, Some(&typing), cx));
+        assert_eq!(bridge.live.held, 0);
+    }
+
+    #[gpui::test]
+    fn selecting_the_microphone_does_not_release_a_held_note(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Sal");
+        let (instrument, _) = rig.add_instrument("Keys");
+        let voice = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        rig.arm_track(instrument, true);
+        let roll = cx.new(PianoRoll::new);
+        let mut bridge = Notes::default();
+        cx.update(|cx| bridge.select_track(&mut rig, Some(instrument), &roll, None, cx));
+        bridge.typing_event(
+            &mut rig,
+            &TypingEvent::NoteOn {
+                key: 60,
+                velocity: 80,
+            },
+        );
+        cx.update(|cx| bridge.select_track(&mut rig, Some(voice), &roll, None, cx));
+        assert_ne!(bridge.live.held, 0);
+        assert_eq!(rig.live_track(), Some(instrument));
+        bridge.typing_event(&mut rig, &TypingEvent::NoteOff { key: 60 });
         assert_eq!(bridge.live.held, 0);
     }
 

@@ -142,10 +142,86 @@ impl Project {
         performance
     }
 
-    pub(crate) fn persistent_controllers<'a>(
-        &self,
-        clips: impl Iterator<Item = &'a Clip>,
-    ) -> BTreeMap<ControlKind, Curve> {
+    /// What these regions of one track play without the others. Controllers start
+    /// with the values that the regions before them have left.
+    pub fn performance_alone(&self, clips: &[&Clip]) -> Performance {
+        let mut played = self.performance_of(clips.iter().copied());
+        let mut starts = BTreeMap::<_, BTreeSet<_>>::new();
+        for clip in clips {
+            starts
+                .entry(clip.sound_from)
+                .or_default()
+                .insert(clip.start);
+        }
+        let mut initial = Vec::new();
+        for (track, times) in starts {
+            let live = self
+                .clips_on(track)
+                .filter(|c| !c.muted && c.sound_from == track && c.pinned.is_none());
+            let mut events = self.persistent_events(live);
+            events.sort_by_key(|c| c.tick);
+            let mut past = events.iter().enumerate().peekable();
+            let mut last = BTreeMap::<_, Vec<usize>>::new();
+            for tick in times {
+                while let Some((i, c)) = past.next_if(|(_, c)| c.tick < tick) {
+                    let indices = last.entry(c.kind).or_default();
+                    if indices.first().is_some_and(|&j| events[j].tick != c.tick) {
+                        indices.clear();
+                    }
+                    indices.push(i);
+                }
+                let first = played.controls.partition_point(|c| c.tick < tick);
+                let present: BTreeSet<_> = played.controls[first..]
+                    .iter()
+                    .take_while(|c| c.tick == tick)
+                    .map(|c| c.kind)
+                    .collect();
+                let mut indices: Vec<_> = last
+                    .iter()
+                    .filter(|(kind, _)| !present.contains(kind))
+                    .flat_map(|(_, indices)| indices.iter().copied())
+                    .collect();
+                indices.sort_unstable();
+                initial.extend(
+                    indices
+                        .into_iter()
+                        .map(|i| PlayControl { tick, ..events[i] }),
+                );
+            }
+        }
+        if !initial.is_empty() {
+            initial.append(&mut played.controls);
+            initial.sort_by_key(|c| c.tick);
+            played.controls = initial;
+        }
+        played
+    }
+
+    /// Where MIDI controllers stand when a region begins, before its own events:
+    /// from a part that has been cut off, or from regions before it. Those that are
+    /// not here are at rest if their kind [is held](ControlKind::is_held), and
+    /// nobody can know the others.
+    pub fn controllers_before(&self, clip: &Clip) -> BTreeMap<ControlKind, f32> {
+        let earlier = self.clips_on(clip.sound_from).filter(|c| {
+            c.start < clip.start && !c.muted && c.sound_from == c.track && c.pinned.is_none()
+        });
+        // Between two ticks, because an event at the start belongs to this region.
+        let before = clip.start as f64 - 0.5;
+        let mut values: BTreeMap<_, _> = (self.persistent_controllers(earlier).into_iter())
+            .filter(|(_, curve)| (curve.points()[0].0 as f64) < before)
+            .map(|(kind, curve)| (kind, curve.at(before) as f32))
+            .collect();
+        let controls = self.controls(clip.source);
+        let cut_off = (controls.iter()).take_while(|c| c.tick < clip.source_start);
+        values.extend(
+            cut_off
+                .filter(|c| c.kind.motion() == Motion::Step)
+                .map(|c| (c.kind, c.amount)),
+        );
+        values
+    }
+
+    fn persistent_events<'a>(&self, clips: impl Iterator<Item = &'a Clip>) -> Vec<PlayControl> {
         let persists = |kind: ControlKind| kind.motion() == Motion::Step && !kind.is_held();
         let clips = clips.filter(|c| self.controls(c.source).iter().any(|c| persists(c.kind)));
         let mut played = Vec::new();
@@ -153,8 +229,16 @@ impl Project {
         for window in Self::windows(clips) {
             self.play_controls(window, &mut played, &mut releases);
         }
+        played.retain(|c| persists(c.kind));
+        played
+    }
+
+    pub(crate) fn persistent_controllers<'a>(
+        &self,
+        clips: impl Iterator<Item = &'a Clip>,
+    ) -> BTreeMap<ControlKind, Curve> {
         let mut lanes = BTreeMap::<_, Vec<_>>::new();
-        for event in played.into_iter().filter(|c| persists(c.kind)) {
+        for event in self.persistent_events(clips) {
             lanes
                 .entry(event.kind)
                 .or_default()
@@ -285,21 +369,27 @@ impl Project {
             .iter()
             .filter(|c| c.kind.motion() == Motion::Step)
         {
-            last.insert(control.kind, control.amount);
+            last.insert(control.kind, control);
         }
-        played.extend((last.iter()).map(|(kind, amount)| play(window.from, *kind, *amount)));
+        // Replay the last tick of each lane in source order. RPN selection
+        // and deselection can both occur on that tick, around Data Entry.
+        for c in &controls[..first] {
+            if last.get(&c.kind).is_some_and(|event| event.tick == c.tick) {
+                played.push(play(window.from, c.kind, c.amount));
+            }
+        }
         for control in controls[first..end]
             .iter()
             .filter(|c| c.kind.motion() == Motion::Step)
         {
-            last.insert(control.kind, control.amount);
+            last.insert(control.kind, control);
             played.push(play(
                 window.zero + control.tick,
                 control.kind,
                 control.amount,
             ));
         }
-        let held = (last.into_iter()).filter(|(kind, amount)| kind.is_held() && *amount != 0.0);
+        let held = (last.into_iter()).filter(|(kind, c)| kind.is_held() && c.amount != 0.0);
         releases.extend(held.map(|(kind, _)| play(window.to, kind, 0.0)));
     }
 
@@ -453,8 +543,12 @@ impl AudioSpan {
 }
 
 impl ControlKind {
-    /// Whether it would go on sounding after its region if nobody let go.
-    fn is_held(self) -> bool {
+    /// A pedal that is pressed at least this far is down.
+    pub const PEDAL_DOWN: f32 = 64.0 / 127.0;
+
+    /// Whether it would go on sounding after its region if nobody let go. Moss lets
+    /// go of it there, so each region begins with it at rest.
+    pub fn is_held(self) -> bool {
         match self {
             Self::Parameter { .. } => false,
             Self::PitchBend | Self::Pressure => true,

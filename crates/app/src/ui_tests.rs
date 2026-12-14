@@ -1475,6 +1475,7 @@ fn the_record_button_of_a_strip_arms_and_disarms(cx: &mut TestAppContext) {
         let event = crate::channel_strip::StripEvent::SetArmed {
             track: track.raw(),
             armed,
+            exclusive: false,
         };
         r.cx.update(|_, cx| shell.update(cx, |shell, cx| shell.strip_event(&event, cx)));
         r.cx.run_until_parked();
@@ -1522,7 +1523,8 @@ fn each_audio_track_chooses_its_input_in_its_strip(cx: &mut TestAppContext) {
 
     // Both at once. The second stays armed although another one is selected.
     for track in [first, second] {
-        r.document.update(r.cx, |w, cx| w.toggle_arm(track, cx));
+        r.document
+            .update(r.cx, |w, cx| w.toggle_arm(track, false, cx));
     }
     assert!(r.state(first).armed && r.state(second).armed);
     let before: Vec<_> = r.project(|p| p.clips().map(|clip| clip.id).collect());
@@ -1619,11 +1621,27 @@ fn the_key_r_records_on_the_selected_audio_track(cx: &mut TestAppContext) {
     r.press("r", false);
     r.press("cmd-.", false);
     for armed in [false, true] {
-        r.document.update(r.cx, |w, cx| w.toggle_arm(second, cx));
+        r.document
+            .update(r.cx, |w, cx| w.toggle_arm(second, false, cx));
         assert_eq!(r.state(second).armed, armed);
     }
     select(&mut r, first);
     assert!(r.state(second).armed);
+
+    // Also if the user then arms an instrument, to play and sing together.
+    r.document
+        .update(r.cx, |w, _| w.session_mut().disarm_tracks());
+    select(&mut r, second);
+    r.press("r", false);
+    r.press("cmd-.", false);
+    let keys = r.document.update(r.cx, |w, _| {
+        let add = |e: &mut moss_model::Editor| e.add_track(TrackKind::Instrument, "Keys", None);
+        w.session_mut().edit(add).unwrap()
+    });
+    r.document
+        .update(r.cx, |w, cx| w.toggle_arm(keys, false, cx));
+    select(&mut r, keys);
+    assert!(r.state(second).armed && r.state(keys).armed);
 }
 
 #[gpui::test]
@@ -1775,6 +1793,33 @@ fn piano_roll_edits_notes_without_deleting_the_region(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("region-editor").is_none());
     r.press("backspace", false);
     assert!(r.project(|p| p.clip(MIDI).is_none()));
+}
+
+#[gpui::test]
+fn the_pedal_is_played_in_the_strip_of_the_piano_roll(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.click_widget("roll-strip");
+    r.frames();
+    r.click_widget("roll-show-sustain");
+    r.frames();
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let old = r.project(|p| p.controls(source).len());
+    let at = r.center("roll-strip") + point(px(300.0), px(10.0));
+    r.click(at);
+    assert_eq!(r.project(|p| p.controls(source).len()), old + 2);
+    // The region is selected, too, but the keys are for the strip.
+    r.press("backspace", false);
+    assert!(r.project(|p| p.clip(MIDI).is_some()));
+    assert_eq!(r.project(|p| p.controls(source).len()), old);
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.controls(source).len()), old + 2);
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.controls(source).len()), old);
+    r.press("cmd-shift-z", false);
+    assert_eq!(r.project(|p| p.controls(source).len()), old + 2);
 }
 
 #[gpui::test]

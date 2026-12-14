@@ -209,14 +209,20 @@ impl AudioTake {
         self.result.is_some()
     }
 
+    /// Keep the writer's answer until the log accepts the entire recording.
+    /// Report writer errors separately, after placing the other tracks.
+    pub fn place(&mut self, editor: &mut Editor) -> Result<bool, EditError> {
+        let Some(Ok(written)) = &mut self.result else {
+            return Ok(false);
+        };
+        // Only this side knows when it was stopped.
+        written.facts.until = self.facts.until;
+        land(editor, written)
+    }
+
     /// The file, or why there is none, once the writer is done.
     pub fn take_result(&mut self) -> Option<Result<Written, MediaError>> {
-        let mut result = self.result.take()?;
-        if let Ok(written) = &mut result {
-            // Only this side knows when it was stopped.
-            written.facts.until = self.facts.until;
-        }
-        Some(result)
+        self.result.take()
     }
 
     /// Whether the file is complete and has nothing in it.

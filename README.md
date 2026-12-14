@@ -157,10 +157,10 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI and microphone recording, VST3, arranging, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce and sharing between two local copies |
+| Working today | MIDI file import and export, MIDI and microphone recording, VST3, arranging, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce and sharing between two local copies |
 | Current limits | One tempo per song, no software input monitoring |
 | Next | Sharing across Macs |
-| Planned | MIDI file import and export, stem export, tempo changes |
+| Planned | Stem export, tempo changes |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
 

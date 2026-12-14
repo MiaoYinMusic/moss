@@ -2,9 +2,13 @@
 //!
 //! ```text
 //! keyboards ──┬──► engine (heard at once)
-//!             └──► NoteTake ───────────────────────────────► region of notes
-//! inputs ────────► Writer (a thread each) ► file ► store ──► regions of audio
+//!             └──► NoteTake + plug-in rides ────────┐
+//! inputs ────────► Writer per track ► file ► store ─┴─► one Record edit
 //! ```
+//!
+//! A pass can have both. At punch-out the notes wait for the writers. The
+//! diary protects them on disk and the overlay plays them until the same plan
+//! update that brings in the finished regions.
 //!
 //! * `api.rs`: what the window calls.
 //! * `keyboards.rs`: MIDI input, for as long as Moss runs.
@@ -50,7 +54,7 @@ use moss_engine::{PlanControl, PlanNote};
 use notes::{Beginning, Hands, NoteTake};
 use place::Facts;
 use recovery::Unfinished;
-use take::{AudioTake, Written};
+use take::AudioTake;
 
 /// How long closing a project waits for the last samples, and then for the disk.
 const LAST_SAMPLES: Duration = Duration::from_millis(300);
@@ -61,7 +65,7 @@ const LAST_FILE: Duration = Duration::from_millis(700);
 const RETRY_NANOS: u64 = 1_000_000_000;
 
 const KEPT: &str = " It is kept as an interrupted recording, so you can try again.";
-const NO_INPUT: &str = "Nothing comes from the input, so nothing is recorded. Check whether the \
+const NO_INPUT: &str = "Nothing comes from the input. Check whether the \
                         microphone is switched on, or choose another input in the settings.";
 
 #[derive(Default)]
@@ -70,6 +74,8 @@ pub(crate) struct Recording {
     played: Option<mpsc::Receiver<Played>>,
     /// The track that the engine plays live.
     live_track: Option<TrackId>,
+    /// The track of notes that somebody clicks in an editor, as long as they sound.
+    auditioned: Option<TrackId>,
     hands: Hands,
     was_playing: bool,
 
@@ -84,18 +90,15 @@ pub(crate) struct Recording {
     /// The same for each channel of the input.
     tested: RefCell<Vec<f32>>,
 
-    /// Runs while `transport.recording` is true.
-    take: Option<Running>,
-    /// The takes of a recording that has been stopped, as long as one of their files
-    /// is not complete.
-    finishing: Vec<AudioTake>,
+    running: Takes,
+    /// Frozen at stop, until every writer has answered and the edit is on disk.
+    finishing: Takes,
     /// The user has undone that recording already.
     is_undone: bool,
     /// Thrown away, but their files are still being closed.
     unwanted: Vec<AudioTake>,
-    /// Notes that the disk has refused, and when to try again, in host time.
-    unsaved: Vec<NoteTake>,
-    retry_at: u64,
+    /// The disk refused the edit. Retry the whole recording in host time.
+    retry_at: Option<u64>,
     /// For tests: the disk refuses everything.
     #[cfg(test)]
     disk_is_full: bool,
@@ -108,10 +111,10 @@ pub(crate) struct Recording {
     overlay: Option<Option<Overlay>>,
 }
 
-enum Running {
-    Notes(Box<NoteTake>),
-    /// One for each track, all started at the same time.
-    Audio(Vec<AudioTake>),
+#[derive(Default)]
+struct Takes {
+    notes: Option<NoteTake>,
+    audio: Vec<AudioTake>,
 }
 
 /// See [`NoteTake::repeated`].
@@ -131,23 +134,28 @@ impl Recording {
 
     /// Takes what was played since the last tick, updates the preview, and puts
     /// recordings into the project whose files are complete.
-    pub fn tick(&mut self, core: &mut Core) {
+    pub fn tick(&mut self, core: &mut Core, sounds: &mut crate::sounds::Sounds) {
         self.hear(core);
-        if let Some(Running::Audio(takes)) = &mut self.take {
-            let done = takes.iter_mut().map(AudioTake::look);
-            if done.fold(false, BitOr::bitor) {
-                self.end_by_itself(core);
-            }
+        let done = self.running.audio.iter_mut().map(AudioTake::look);
+        if done.fold(false, BitOr::bitor) {
+            // An unplugged device or a failed writer ends the whole performance.
+            sounds.end_note_rides(core);
+            self.stop(core);
         }
         self.listen_for_silence(core);
         self.look_at_finishing(core);
         let mut recovering = std::mem::take(&mut self.recovering);
-        for mut take in recovering.extract_if(.., AudioTake::look) {
-            self.arrive(core, std::slice::from_mut(&mut take));
+        for take in recovering.extract_if(.., AudioTake::look) {
+            self.arrive(
+                core,
+                Takes {
+                    notes: None,
+                    audio: vec![take],
+                },
+            );
         }
         self.recovering = recovering;
         self.unwanted.retain_mut(|take| !take.is_put_away());
-        self.land_unsaved(core);
         self.look_at_input(core);
         self.update_overlay();
         self.update_previews(core);
@@ -160,7 +168,7 @@ impl Recording {
         if was_playing && !core.transport.playing {
             self.hands.let_go();
         }
-        if let Some(Running::Notes(take)) = &mut self.take {
+        if let Some(take) = &mut self.running.notes {
             let heard = core.engine.heard_at(core.engine.host_time());
             let cycle = core.transport.active_cycle();
             take.look(heard, core.engine.playhead(), cycle);
@@ -168,14 +176,14 @@ impl Recording {
         while let Some(played) = self.played.as_ref().and_then(|p| p.try_recv().ok()) {
             self.play(&played);
         }
-        if let Some(Running::Notes(take)) = &mut self.take {
+        if let Some(take) = &mut self.running.notes {
             take.write_down(core.engine.host_time());
         }
     }
 
     fn play(&mut self, played: &Played) {
         self.hands.play(played);
-        if let Some(Running::Notes(take)) = &mut self.take {
+        if let Some(take) = &mut self.running.notes {
             take.play(played);
         }
     }
@@ -204,15 +212,36 @@ impl Recording {
         }
     }
 
-    /// Another track is selected, armed or gone: `core.mix` says which. Releases
-    /// the keys that are held, and tells the engine the live track.
+    /// Plays `track` live until it is called with `None`, whatever is armed or selected.
+    /// `false` while notes are recorded: they must not get there.
+    pub fn audition(&mut self, core: &mut Core, track: Option<TrackId>) -> bool {
+        let is_allowed = self.running.notes.is_none();
+        let track = track.filter(|_| is_allowed);
+        if self.auditioned != track {
+            self.auditioned = track;
+            self.track_changed(core);
+        }
+        is_allowed
+    }
+
+    /// What the next recording of notes goes to.
+    fn instrument(core: &Core) -> Option<TrackId> {
+        core.mix.armed_instrument.or_else(|| {
+            let selected = core.mix.selected;
+            selected.filter(|id| core.track_kind(*id) == Some(TrackKind::Instrument))
+        })
+    }
+
+    /// What the keyboards play. A recording stays on its track, whatever is selected
+    /// meanwhile.
+    pub fn keyboard_track(&self, core: &Core) -> Option<TrackId> {
+        let recorded = self.running.notes.as_ref().map(|take| take.track);
+        recorded.or_else(|| Self::instrument(core))
+    }
+
+    /// Another track is selected, armed or gone. Release the keys held on the old one.
     pub fn track_changed(&mut self, core: &mut Core) {
-        // A recording stays on its track, whatever is selected meanwhile.
-        let track = match &self.take {
-            Some(Running::Notes(take)) => Some(take.track),
-            _ => (core.mix.selected)
-                .filter(|track| core.track_kind(*track) == Some(TrackKind::Instrument)),
-        };
+        let track = self.auditioned.or_else(|| self.keyboard_track(core));
         if track != self.live_track {
             self.hear(core);
             self.live_track = track;
@@ -236,54 +265,67 @@ impl Recording {
     /// Records from `from` on, with a count-in if nothing plays yet. Sets
     /// `core.transport` and tells the engine.
     pub fn start(&mut self, core: &mut Core, from: Ticks) -> Result<(), SessionError> {
-        let what = what_to_record(core)?;
+        self.audition(core, None);
+        let instrument = Self::instrument(core);
+        let tracks = &core.mix.armed;
+        let instrument = match instrument {
+            Some(track) => match check_instrument(core, track) {
+                Ok(()) => Some(track),
+                // Merely selecting someone else's instrument must not stop the band.
+                Err(_) if core.mix.armed_instrument.is_none() && !tracks.is_empty() => None,
+                Err(error) => return Err(error),
+            },
+            None if tracks.is_empty() => return Err(no_track(core)),
+            None => None,
+        };
         self.hear(core);
         let project = core.editor.project();
-        let name = |track| (project.track(track)).map_or(String::new(), |track| track.name.clone());
-        let bars = project.bars().clone();
+        let name = |track| {
+            project
+                .track(track)
+                .map_or(String::new(), |track| track.name.clone())
+        };
         let is_playing = core.transport.playing;
         let count_in = core.preferences.count_in_bars;
         let heard = core.engine.heard_at(core.engine.host_time());
+        let first_pass = heard
+            .filter(|h| h.playing && is_playing)
+            .map_or(0, |h| h.pass);
 
-        let take = match what {
-            Target::Audio(tracks) => {
-                let heard = heard.filter(|heard| heard.playing && is_playing);
-                let facts = (tracks.iter()).map(|track| Facts {
-                    track: *track,
-                    track_name: name(*track),
-                    from,
-                    bpm: project.bpm(),
-                    cycle: core.transport.active_cycle(),
-                    first_pass: heard.map_or(0, |heard| heard.pass),
-                    rate: SAMPLE_RATE,
-                    segments: Vec::new(),
-                    until: None,
-                });
-                let takes = self.start_audio(core, facts.collect())?;
-                core.mix.recorded = tracks;
-                core.mix.is_new = true;
-                Running::Audio(takes)
-            }
-            Target::Notes(track) => {
-                // The engine counts in the bars of the signature at `from`.
-                let bar = bars.at(from).signature.bar_length();
-                let beginning = Beginning {
-                    track,
-                    track_name: name(track),
-                    from,
-                    starts_at: (!is_playing).then_some(from - Ticks::from(count_in) * bar),
-                    heard,
-                    grid: core.preferences.input_quantize,
-                };
-                let mut take = NoteTake::new(beginning, bars, &self.hands);
-                // Without its file, a crash would take it along. That is no reason not
-                // to record.
-                let _ = take.write_to(&unfinished_folder(core));
-                core.note_rides = Some(crate::sounds::RecordedRides::new(track));
-                Running::Notes(Box::new(take))
-            }
-        };
-        self.take = Some(take);
+        // Start the fallible writers before opening a diary or changing the mixer.
+        if !tracks.is_empty() {
+            let facts = tracks.iter().map(|track| Facts {
+                track: *track,
+                track_name: name(*track),
+                from,
+                bpm: project.bpm(),
+                cycle: core.transport.active_cycle(),
+                first_pass,
+                rate: SAMPLE_RATE,
+                segments: Vec::new(),
+                until: None,
+            });
+            self.running.audio = self.start_audio(core, facts.collect())?;
+            core.mix.recorded.clone_from(tracks);
+            core.mix.is_new = true;
+        }
+        if let Some(track) = instrument {
+            let bars = project.bars().clone();
+            let bar = bars.at(from).signature.bar_length();
+            let beginning = Beginning {
+                track,
+                track_name: name(track),
+                from,
+                starts_at: (!is_playing).then_some(from - Ticks::from(count_in) * bar),
+                heard,
+                grid: core.preferences.input_quantize,
+            };
+            let mut take = NoteTake::new(beginning, bars, &self.hands);
+            // Without its file a crash would take it along. Still record.
+            let _ = take.write_to(&unfinished_folder(core));
+            core.note_rides = Some(crate::sounds::RecordedRides::new(track));
+            self.running.notes = Some(take);
+        }
         self.track_changed(core);
         if !is_playing {
             core.engine.record(from, count_in);
@@ -323,23 +365,25 @@ impl Recording {
         AudioTake::start(&folder, facts, &core.store, || input.start_takes(&channels))
     }
 
-    /// Ends the recording, but not the playing. Notes are in the project when this
-    /// returns; audio follows in one of the next ticks.
+    /// Freeze both at the same stop. Without audio, the edit can land at once.
     pub fn stop(&mut self, core: &mut Core) {
         self.hear(core);
         let heard = core.engine.heard_at(core.engine.host_time());
-        match self.take.take() {
-            Some(Running::Notes(mut take)) => {
-                take.rides = core.note_rides.take();
-                self.arrive_with_notes(core, *take);
+        for take in &mut self.running.audio {
+            if !take.look() && !take.is_unplugged() {
+                take.stop(place_of(heard));
             }
-            Some(Running::Audio(mut takes)) => {
-                for take in &mut takes {
-                    take.stop(place_of(heard));
-                }
-                self.finishing = takes;
+        }
+        if let Some(notes) = &mut self.running.notes {
+            notes.rides = core.note_rides.take();
+            // A crash while the last samples are on the way must not lose the last keys.
+            if !self.running.audio.is_empty() {
+                let _ = notes.save();
             }
-            None => {}
+        }
+        self.finishing = std::mem::take(&mut self.running);
+        if self.finishing.audio.is_empty() {
+            self.complete(core);
         }
         self.after_end(core);
     }
@@ -355,46 +399,29 @@ impl Recording {
         self.update_previews(core);
     }
 
-    /// The input was unplugged, or the disk is full. Ends the other takes, too.
-    fn end_by_itself(&mut self, core: &mut Core) {
-        let heard = core.engine.heard_at(core.engine.host_time());
-        let Some(Running::Audio(mut takes)) = self.take.take() else {
-            return;
-        };
-        for take in &mut takes {
-            if !take.look() && !take.is_unplugged() {
-                take.stop(place_of(heard));
-            }
-        }
-        self.finishing = takes;
-        self.look_at_finishing(core);
-        self.after_end(core);
-    }
-
-    /// Ends the recording and throws it away, also one whose file is being
-    /// completed. Its file goes to where that of [`discard`](Self::discard) does.
+    /// Ends a recording and throws it away, including files still being closed.
     pub fn cancel(&mut self, core: &mut Core) {
         core.note_rides = None;
-        match self.take.take() {
-            Some(Running::Audio(takes)) => self.throw_away(takes),
-            Some(Running::Notes(mut take)) => {
-                let is_there = !take.is_empty() && take.save().is_ok();
-                match take.path().filter(|_| is_there) {
-                    Some(path) => drop(recovery::discard(path)),
-                    None => take.remove_file(),
-                }
-            }
-            None => {}
-        }
+        let running = std::mem::take(&mut self.running);
+        self.throw_away(running);
         let finishing = std::mem::take(&mut self.finishing);
         self.throw_away(finishing);
         self.is_undone = false;
         self.after_end(core);
     }
 
-    fn throw_away(&mut self, takes: Vec<AudioTake>) {
-        takes.iter().for_each(AudioTake::throw_away);
-        self.unwanted.extend(takes);
+    fn throw_away(&mut self, takes: Takes) {
+        self.retry_at = None;
+        if let Some(mut take) = takes.notes {
+            // On a full disk the file still has nearly everything.
+            let _ = take.save();
+            match take.path().filter(|_| !take.is_empty()) {
+                Some(path) => drop(recovery::discard(path)),
+                None => take.remove_file(),
+            }
+        }
+        takes.audio.iter().for_each(AudioTake::throw_away);
+        self.unwanted.extend(takes.audio);
     }
 
     /// Undoes a recording that was stopped, but is not in the project yet: it gets
@@ -404,6 +431,7 @@ impl Recording {
         // not be done again.
         self.forget_undone();
         self.is_undone = self.is_finishing();
+        self.update_overlay();
         self.update_previews(core);
         self.is_undone
     }
@@ -411,6 +439,7 @@ impl Recording {
     /// Takes the last [`undo`](Self::undo) back, as long as that has not happened.
     pub fn redo(&mut self, core: &mut Core) -> bool {
         let was_undone = std::mem::take(&mut self.is_undone);
+        self.update_overlay();
         self.update_previews(core);
         was_undone
     }
@@ -423,9 +452,34 @@ impl Recording {
         }
     }
 
-    /// Audio that was stopped is not in the project yet.
+    /// What others are told about: the instrument, because they could take it over,
+    /// and the first audio track. Until everything is in the project, or the disk
+    /// refuses it.
+    pub fn main_tracks(&self) -> [Option<TrackId>; 2] {
+        let takes = match self.is_being_written() {
+            true => &self.finishing,
+            false => &self.running,
+        };
+        [
+            takes.notes.as_ref().map(|take| take.track),
+            takes.audio.first().map(|take| take.facts.track),
+        ]
+    }
+
+    /// A stopped recording is not in the project yet.
     pub fn is_finishing(&self) -> bool {
-        !self.finishing.is_empty()
+        !self.finishing.audio.is_empty() || self.finishing.notes.is_some()
+    }
+
+    /// Its files are not complete yet.
+    pub fn is_being_written(&self) -> bool {
+        self.is_finishing() && !self.is_refused()
+    }
+
+    /// Its files are complete, but the disk has no room for the edit. It is tried again
+    /// and again, also in a copy of the project on another disk.
+    pub fn is_refused(&self) -> bool {
+        self.retry_at.is_some()
     }
 
     /// Somebody has asked for an interrupted recording, and its file is on the way.
@@ -435,41 +489,43 @@ impl Recording {
 
     /// Puts the last recording into the project when all its files are complete.
     fn look_at_finishing(&mut self, core: &mut Core) {
-        let done = self.finishing.iter_mut().map(AudioTake::look);
-        if done.fold(true, BitAnd::bitand) && self.is_finishing() {
+        if !self.is_finishing() || self.retry_at.is_some_and(|at| core.engine.host_time() < at) {
+            return;
+        }
+        let done = self.finishing.audio.iter_mut().map(AudioTake::look);
+        if done.fold(true, BitAnd::bitand) {
             self.complete(core);
         }
     }
 
-    /// All files of the last recording are in the store.
     fn complete(&mut self, core: &mut Core) {
-        let mut takes = std::mem::take(&mut self.finishing);
-        for take in &takes {
-            let has_begun = (take.facts.until).is_some_and(|until| take.facts.has_begun(until));
-            if take.is_empty() && has_begun && !take.is_known_to_be_silent {
-                core.notice(NO_INPUT);
-            }
+        let takes = std::mem::take(&mut self.finishing);
+        // A ride alone can make a step, and empty inputs may make none. Never
+        // undo the edit before this one. New local edits are unsent until tick.
+        let last_change = |core: &Core| core.editor.unsent().last().map(|change| change.id);
+        let before = self.is_undone.then(|| last_change(core));
+        let had_audio = !takes.audio.is_empty();
+        self.arrive(core, takes);
+        // Keep the input open until the last samples arrived.
+        if had_audio {
+            self.track_changed(core);
         }
-        let landed = self.arrive(core, &mut takes);
-        if std::mem::take(&mut self.is_undone)
-            && landed
+        if self.is_finishing() {
+            return;
+        }
+        self.is_undone = false;
+        if before.is_some_and(|id| id != last_change(core))
             && let Err(error) = core.editor.undo(UndoScope::Edits)
         {
             core.notice(SessionError::from(error).to_string());
         }
-        self.update_previews(core);
-        // The input was kept open for this, also if no track is armed any more.
-        self.track_changed(core);
     }
 
     /// Says it if the input delivers nothing. Some need a moment until they do.
     fn listen_for_silence(&mut self, core: &mut Core) {
         let now = core.engine.host_time();
         let heard = core.engine.heard_at(now).filter(|heard| heard.playing);
-        let Some(Running::Audio(takes)) = &mut self.take else {
-            return;
-        };
-        for take in takes {
+        for take in &mut self.running.audio {
             if take.is_silent(now)
                 && !take.is_known_to_be_silent
                 && heard.is_some_and(|heard| take.facts.has_begun((heard.tick, heard.pass)))
@@ -480,131 +536,127 @@ impl Recording {
         }
     }
 
-    /// Puts notes into the project. If that is not possible, they are kept until it
-    /// is.
-    fn arrive_with_notes(&mut self, core: &mut Core, mut take: NoteTake) {
-        let Err(error) = self.land(core, &take) else {
-            return take.remove_file();
+    /// A failed placement rolls back only its own nested group. A failed log
+    /// append rolls back the entire edit, so keep all its inputs for the retry.
+    fn arrive(&mut self, core: &mut Core, mut takes: Takes) {
+        let together = core.editor.group("Record", |editor| {
+            let notes = takes.notes.as_ref().map(|take| {
+                take.land(editor).map(|_| {
+                    take.rides
+                        .as_ref()
+                        .map(|rides| rides.land(editor))
+                        .unwrap_or_default()
+                })
+            });
+            let audio = takes
+                .audio
+                .iter_mut()
+                .map(|take| take.place(editor))
+                .collect::<Vec<_>>();
+            #[cfg(test)]
+            if self.disk_is_full {
+                return Err(EditError::Disk(std::io::ErrorKind::StorageFull.into()));
+            }
+            Ok((notes, audio))
+        });
+        let (notes, audio) = match together {
+            Ok(landed) => landed,
+            Err(error) => return self.refused(core, takes, error),
         };
-        let is_disk = matches!(error, EditError::Disk(_));
-        let error = SessionError::from(error);
-        let mut text = format!("The recording could not be put into the project. {error}");
-        // Perhaps there is room for this file, or there was until now.
-        let _ = take.save();
-        let kept = take.path();
-        let kept = kept.and_then(|path| recovery::look_at(path, core.editor.project()));
-        if is_disk {
-            text += " Moss keeps it and tries again, so do not close the project before.";
-            self.unsaved.push(take);
-        } else if let Some(kept) = kept {
-            text += KEPT;
-            self.interrupted.push(kept);
-            core.changed.recording = true;
+        if let Some((mut take, result)) = takes.notes.zip(notes) {
+            let retried = self.retry_at.take().is_some();
+            match result {
+                Err(error) => self.keep_notes(core, &mut take, &error.into()),
+                Ok(notices) => {
+                    if retried && !self.is_undone {
+                        core.notice("The last recording is in the project now.");
+                    }
+                    take.remove_file();
+                    for message in notices {
+                        core.notice(message);
+                    }
+                }
+            }
         }
-        core.notice(text);
+        self.finish_audio(core, takes.audio, audio);
     }
 
-    fn land(&self, core: &mut Core, take: &NoteTake) -> Result<bool, EditError> {
-        #[cfg(test)]
-        if self.disk_is_full {
-            return Err(EditError::Disk(std::io::ErrorKind::StorageFull.into()));
-        }
-        let (landed, notices) = core.editor.group("Record", |editor| {
-            let landed = take.land(editor)?;
-            let notices = take
-                .rides
-                .as_ref()
-                .map(|rides| rides.land(editor))
-                .unwrap_or_default();
-            Ok((landed, notices))
-        })?;
-        for message in notices {
-            core.notice(message);
-        }
-        Ok(landed)
-    }
-
-    /// Tries again what the disk has refused, from time to time.
-    fn land_unsaved(&mut self, core: &mut Core) {
-        let now = core.engine.host_time();
-        if self.unsaved.is_empty() || now < self.retry_at {
+    fn refused(&mut self, core: &mut Core, mut takes: Takes, error: EditError) {
+        if matches!(error, EditError::Disk(_))
+            && let Some(take) = &mut takes.notes
+        {
+            let _ = take.save();
+            if self.retry_at.is_none() {
+                let error = SessionError::from(error);
+                core.notice(format!(
+                    "The recording could not be put into the project. {error} Moss keeps it and \
+                     tries again. Keep the project open and free some disk space."
+                ));
+            }
+            self.retry_at = Some(core.engine.host_time() + host_time_from_nanos(RETRY_NANOS));
+            self.finishing = takes;
             return;
         }
-        self.retry_at = now + host_time_from_nanos(RETRY_NANOS);
-        let unsaved = std::mem::take(&mut self.unsaved);
-        for take in unsaved {
-            match self.land(core, &take) {
-                Ok(_) => {
-                    take.remove_file();
-                    core.notice("The last recording is in the project now.");
-                }
-                Err(_) => self.unsaved.push(take),
-            }
+        let error = SessionError::from(error);
+        if let Some(mut take) = takes.notes {
+            self.retry_at = None;
+            self.keep_notes(core, &mut take, &error);
+        }
+        for take in takes.audio {
+            self.keep_after(core, &take.path, &error);
         }
     }
 
-    /// Puts files into the project that are in the store, as one step, or tells the
-    /// user why not, and how to get them back. Returns whether there is a step.
-    fn arrive(&mut self, core: &mut Core, takes: &mut [AudioTake]) -> bool {
-        let mut files = Vec::with_capacity(takes.len());
-        for take in takes {
-            match take.take_result() {
-                Some(Ok(written)) => files.push((&take.path, written)),
-                Some(Err(error)) => self.keep_after(core, &take.path, &error.into()),
-                None => {}
+    fn keep_notes(&mut self, core: &mut Core, take: &mut NoteTake, error: &SessionError) {
+        let _ = take.save();
+        match take.path() {
+            Some(path) => self.keep_after(core, path, error),
+            None => core.notice(error.to_string()),
+        }
+    }
+
+    fn finish_audio(
+        &mut self,
+        core: &mut Core,
+        takes: Vec<AudioTake>,
+        placements: Vec<Result<bool, EditError>>,
+    ) {
+        let mut unplugged = false;
+        let mut lost = 0.0_f64;
+        for (mut take, placed) in takes.into_iter().zip(placements) {
+            let has_begun = take
+                .facts
+                .until
+                .is_some_and(|until| take.facts.has_begun(until));
+            if take.is_empty() && has_begun && !take.is_known_to_be_silent {
+                core.notice(NO_INPUT);
+            }
+            match (placed, take.take_result()) {
+                (Err(error), _) => self.keep_after(core, &take.path, &error.into()),
+                (_, Some(Err(error))) => self.keep_after(core, &take.path, &error.into()),
+                (Ok(placed), Some(Ok(written))) => {
+                    unplugged |= written.was_unplugged;
+                    lost = lost.max(written.lost as f64 / written.facts.rate);
+                    let place = written.facts.without_place(written.frames);
+                    match place.filter(|_| !placed) {
+                        Some(facts) => self.keep_without_place(core, &take.path, &facts),
+                        None => take::remove(&take.path),
+                    }
+                }
+                // On close a writer may still be working. Leave its file for recovery.
+                (_, None) => {}
             }
         }
-        if files.iter().any(|(_, written)| written.was_unplugged) {
+        if unplugged {
             core.notice(
                 "The input was disconnected. What was recorded until then is in the project.",
             );
-        } else {
-            let seconds = |written: &Written| written.lost as f64 / written.facts.rate;
-            let lost = files.iter().map(|(_, written)| seconds(written));
-            let lost = lost.fold(0.0, f64::max);
-            if lost > 0.0 {
-                core.notice(format!(
-                    "{lost:.2} seconds of the recording are silent, because the Mac was too busy. \
-                     Close other apps or choose a larger buffer."
-                ));
-            }
+        } else if lost > 0.0 {
+            core.notice(format!(
+                "{lost:.2} seconds of the recording are silent, because the Mac was too busy. \
+                 Close other apps or choose a larger buffer."
+            ));
         }
-
-        // Each nested group rolls back its own failed placement. Commit all the
-        // successful ones together, even if a track could not be restored.
-        let together = core.editor.group("Record", |editor| {
-            Ok(files
-                .iter()
-                .map(|(_, written)| take::land(editor, written))
-                .collect::<Vec<_>>())
-        });
-        let landed = match together {
-            Ok(landed) => landed,
-            Err(error) => {
-                let error = SessionError::from(error);
-                for (path, _) in files {
-                    self.keep_after(core, path, &error);
-                }
-                return false;
-            }
-        };
-        let mut recorded = false;
-        for ((path, written), landed) in files.into_iter().zip(landed) {
-            let is_there = match landed {
-                Ok(is_there) => is_there,
-                Err(error) => {
-                    self.keep_after(core, path, &error.into());
-                    continue;
-                }
-            };
-            recorded |= is_there;
-            let place = written.facts.without_place(written.frames);
-            match place.filter(|_| !is_there) {
-                Some(facts) => self.keep_without_place(core, path, &facts),
-                None => take::remove(path),
-            }
-        }
-        recorded
     }
 
     fn keep_after(&mut self, core: &mut Core, path: &Path, error: &SessionError) {
@@ -629,16 +681,21 @@ impl Recording {
         core.notice(text);
     }
 
-    /// What the plan must add to the project while recording with the cycle on.
+    /// What the plan must add during cycles and while the files are being completed.
     /// `None` unless it is different from the last time.
     pub fn take_overlay(&mut self) -> Option<Option<Overlay>> {
         self.overlay.take()
     }
 
     fn update_overlay(&mut self) {
-        let (track, new) = match &self.take {
-            Some(Running::Notes(take)) => (take.track, take.repeated()),
-            _ => (TrackId::from_raw(0), None),
+        let (track, new) = if let Some(take) = &self.running.notes {
+            (take.track, take.repeated())
+        } else if let Some(take) = &self.finishing.notes
+            && !self.is_undone
+        {
+            (take.track, Some(take.finished()))
+        } else {
+            (TrackId::from_raw(0), None)
         };
         if new == self.repeated {
             return;
@@ -672,16 +729,18 @@ impl Recording {
     fn update_previews(&mut self, core: &mut Core) {
         let heard = core.engine.heard_at(core.engine.host_time());
         let heard = heard.filter(|heard| heard.playing);
-        let audio = |takes: &[AudioTake], heard| {
-            let previews = takes.iter().map(|take| preview_of_audio(take, heard));
-            previews.collect()
+        let (takes, heard) = if self.is_finishing() {
+            (&self.finishing, None)
+        } else {
+            (&self.running, heard)
         };
-        let new = match &self.take {
-            Some(Running::Notes(take)) => vec![preview_of_notes(core, take)],
-            Some(Running::Audio(takes)) => audio(takes, heard),
-            None if !self.is_undone => audio(&self.finishing, None),
-            None => Vec::new(),
-        };
+        let mut new = Vec::new();
+        if !self.is_undone {
+            if let Some(notes) = &takes.notes {
+                new.push(preview_of_notes(core, notes));
+            }
+            new.extend(takes.audio.iter().map(|take| preview_of_audio(take, heard)));
+        }
         // Comparing waveforms would take longer than drawing them.
         core.changed.recording |= !new.is_empty() || !self.previews.is_empty();
         self.previews = new;
@@ -843,7 +902,8 @@ impl Recording {
 
     /// Also while the last samples are on their way.
     fn is_recording_audio(&self) -> bool {
-        matches!(self.take, Some(Running::Audio(_))) || self.is_finishing()
+        !self.running.audio.is_empty()
+            || (!self.finishing.audio.is_empty() && self.is_being_written())
     }
 
     /// An input that was unplugged is opened again for the next recording.
@@ -916,7 +976,7 @@ impl Recording {
         let failed = |error| SessionError::Io("The recording could not be recovered", error);
         if recovery::has_notes(path) {
             let take = notes::read(path, core.editor.project().bars()).map_err(failed)?;
-            self.land(core, &take)?;
+            take.land(&mut core.editor)?;
             // What cannot be removed is offered after the next start.
             let _ = std::fs::remove_file(path);
             self.interrupted.remove(place);
@@ -946,7 +1006,7 @@ impl Recording {
     /// The project closes. Ends a recording and waits for its file, a second at
     /// most, so that it is in the project.
     pub fn close(&mut self, core: &mut Core) {
-        if self.take.is_some() {
+        if core.transport.recording {
             self.stop(core);
         }
         let until = |time| Instant::now() + time;
@@ -954,10 +1014,10 @@ impl Recording {
             let done = takes.iter_mut().map(|take| take.wait(end));
             done.fold(true, BitAnd::bitand)
         };
-        if !wait(&mut self.finishing, until(LAST_SAMPLES)) {
+        if !wait(&mut self.finishing.audio, until(LAST_SAMPLES)) {
             // This ends all takes with what has arrived.
             self.input = None;
-            wait(&mut self.finishing, until(LAST_FILE));
+            wait(&mut self.finishing.audio, until(LAST_FILE));
         }
         if self.is_finishing() {
             // A file that is not complete is found when the project is opened again.
@@ -965,8 +1025,14 @@ impl Recording {
         }
         let mut recovering = std::mem::take(&mut self.recovering);
         wait(&mut recovering, until(LAST_FILE));
-        for take in &mut recovering {
-            self.arrive(core, std::slice::from_mut(take));
+        for take in recovering {
+            self.arrive(
+                core,
+                Takes {
+                    notes: None,
+                    audio: vec![take],
+                },
+            );
         }
         let mut unwanted = std::mem::take(&mut self.unwanted);
         unwanted.retain_mut(|take| !take.is_put_away());
@@ -974,8 +1040,6 @@ impl Recording {
         for take in &mut unwanted {
             take.is_put_away();
         }
-        self.retry_at = 0;
-        self.land_unsaved(core);
         self.input = None;
         self.played = None;
     }
@@ -983,37 +1047,34 @@ impl Recording {
     /// What the disk has refused until the end, with the names of the tracks. It is
     /// offered after the next start if at least its file could be written.
     pub fn lost(&mut self) -> Vec<String> {
-        let mut unsaved = std::mem::take(&mut self.unsaved);
-        unsaved.retain_mut(|take| take.save().is_err());
-        let names = unsaved.into_iter().map(|take| take.track_name);
-        names
-            .map(|name| format!("the recording on “{name}”"))
-            .collect()
+        if let Some(take) = &mut self.finishing.notes
+            && take.save().is_err()
+        {
+            return vec![format!("the recording on “{}”", take.track_name)];
+        }
+        Vec::new()
     }
 }
 
-enum Target {
-    Audio(BTreeSet<TrackId>),
-    Notes(TrackId),
-}
-
-/// The tracks to record on, if that is possible.
-fn what_to_record(core: &Core) -> Result<Target, SessionError> {
-    let project = core.editor.project();
-    if !core.mix.armed.is_empty() {
-        return Ok(Target::Audio(core.mix.armed.clone()));
-    }
-    let Some(track) = core.mix.selected.and_then(|track| project.track(track)) else {
-        return Err(SessionError::say(
-            "Select a software instrument track to record notes, or arm an audio track.",
+fn no_track(core: &Core) -> SessionError {
+    if let Some(track) = core
+        .mix
+        .selected
+        .and_then(|id| core.editor.project().track(id))
+        && track.kind == TrackKind::Audio
+    {
+        return SessionError::say(format!(
+            "Arm “{}” with its R button first, and then record.",
+            track.name
         ));
-    };
-    let name = &track.name;
-    if track.kind == TrackKind::Audio {
-        return Err(SessionError::say(format!(
-            "Arm “{name}” with its R button first, and then record."
-        )));
     }
+    SessionError::say("Select a software instrument track to record notes, or arm an audio track.")
+}
+
+fn check_instrument(core: &Core, track: TrackId) -> Result<(), SessionError> {
+    let project = core.editor.project();
+    let track = project.track(track).ok_or_else(|| no_track(core))?;
+    let name = &track.name;
     let Some(slot) = project.instrument(track.id) else {
         return Err(SessionError::say(format!(
             "“{name}” has no instrument. Choose one for it, and then record."
@@ -1029,7 +1090,7 @@ fn what_to_record(core: &Core) -> Result<Target, SessionError> {
                      the plug-in",
         }));
     }
-    Ok(Target::Notes(track.id))
+    Ok(())
 }
 
 /// A position for [`AudioTake::stop`].

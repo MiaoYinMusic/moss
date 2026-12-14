@@ -1,0 +1,873 @@
+//! MIDI file gestures shared by the window and headless callers.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use moss_media::midi_file::{self, Control, Note, Song, Track};
+use moss_model::{
+    Bpm, Clip, ClipId, ControlKind, EditError, Editor, MAX_TIME, NewControl, NewNote, PlayControl,
+    Project, TICKS_PER_QUARTER, Ticks, TimeSignature, TrackKind,
+};
+use moss_sync::MAX_CHANGE;
+
+use crate::{Session, SessionError};
+
+const DIVISION: u16 = 960;
+const STEP: &str = "Import MIDI File";
+const TOO_LONG: EditError = EditError::OutOfRange(
+    "the MIDI file would extend past the end of the project. Move it earlier or import a shorter section",
+);
+
+impl Session {
+    /// File tick zero lands at `at`, even between bar lines. One undo per file.
+    pub fn import_midi_file(
+        &mut self,
+        path: &Path,
+        at: Ticks,
+    ) -> Result<Vec<ClipId>, SessionError> {
+        if !(0..MAX_TIME).contains(&at) {
+            return Err(TOO_LONG.into());
+        }
+        let mut song = midi_file::read(path)?;
+        let mut skipped = Vec::new();
+        let before = song.tracks.len();
+        song.tracks.retain(|track| !track.notes.is_empty());
+        if song.tracks.is_empty() {
+            return Err(SessionError::say("Choose a MIDI file with notes in it."));
+        }
+        let empty = self.project().clips().next().is_none();
+        // Bound work before building the draft, especially the repeated updates
+        // to track order and the bar map. The actual wire size is checked below.
+        let events: usize = song
+            .tracks
+            .iter()
+            .map(|t| t.notes.len() + t.controls.len())
+            .sum();
+        let names: usize = song.tracks.iter().map(|t| t.name.len()).sum();
+        if names > MAX_CHANGE / 2
+            || events > MAX_CHANGE / 16
+            || song.tracks.len() > 1024
+            || (empty && song.signatures.len() > 4096)
+        {
+            return Err(SessionError::say(
+                "This MIDI file is too large. Import it in parts.",
+            ));
+        }
+        let time = FileTime {
+            at,
+            division: song.division,
+        };
+        let clips = self.edit(|editor| {
+            editor.group_within(MAX_CHANGE, STEP, |editor| {
+                if empty {
+                    conductor(editor, &song, time, &mut skipped)?;
+                }
+                song.tracks
+                    .iter()
+                    .map(|track| import_track(editor, track, time))
+                    .collect()
+            })
+        })?;
+        // Those at the first tick are one change, and in an empty project it counts.
+        let first = song.tempos.first().filter(|_| empty).map(|tempo| tempo.0);
+        let later = song.tempos.iter().filter(|tempo| Some(tempo.0) != first);
+        let tempos = later.count();
+        for (count, what) in [
+            (tempos, "tempo events"),
+            (
+                if empty { 0 } else { song.signatures.len() },
+                "time signatures",
+            ),
+            (song.program_changes, "program changes"),
+            (song.key_pressures, "key pressure events"),
+            (song.sysex_packets, "system exclusive packets"),
+            (before - song.tracks.len(), "tracks without notes"),
+            (
+                song.missing_tracks,
+                "tracks that are missing because the file ends early",
+            ),
+        ] {
+            if count != 0 {
+                skipped.push(format!("{what} ({count})"));
+            }
+        }
+        if !skipped.is_empty() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.core.notice(format!(
+                "MIDI import of “{name}” left out {}.",
+                skipped.join(", ")
+            ));
+        }
+        Ok(clips)
+    }
+
+    /// Write exactly the requested MIDI regions. The project is unchanged.
+    pub fn export_midi_file(&self, clips: &[ClipId], path: &Path) -> Result<(), SessionError> {
+        let song = export(self.project(), clips)?;
+        midi_file::write(path, &song)?;
+        Ok(())
+    }
+
+    /// The window also posts omissions in the next tick's notices.
+    pub fn export_midi_file_with_notice(
+        &mut self,
+        clips: &[ClipId],
+        path: &Path,
+    ) -> Result<(), SessionError> {
+        self.export_midi_file(clips, path)?;
+        let project = self.project();
+        if clips.iter().filter_map(|id| project.clip(*id)).any(|c| {
+            project
+                .controls(c.source)
+                .iter()
+                .any(|p| matches!(p.kind, ControlKind::Parameter { .. }))
+        }) {
+            self.core.notice("The MIDI file leaves out plug-in parameter automation. Bounce to audio to keep its sound.");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FileTime {
+    at: Ticks,
+    division: u16,
+}
+
+impl FileTime {
+    // Round positions, including note ends, exactly once from the same origin.
+    fn tick(self, time: u64) -> Result<Ticks, EditError> {
+        let division = u128::from(self.division);
+        let scaled = (u128::from(time) * TICKS_PER_QUARTER as u128 + division / 2) / division;
+        if scaled > (MAX_TIME - self.at) as u128 {
+            return Err(TOO_LONG);
+        }
+        Ok(self.at + scaled as Ticks)
+    }
+}
+
+/// Until the project can follow changes, the first one counts. Of several at the same
+/// tick, that is the last.
+fn initial_tempo(song: &Song) -> Option<u32> {
+    let first = song.tempos.first()?.0;
+    let at_once = song.tempos.iter().take_while(|tempo| tempo.0 == first);
+    at_once.last().map(|tempo| tempo.1)
+}
+
+fn midi_bpm(micros: u32) -> Result<Bpm, EditError> {
+    let micros = f64::from(micros);
+    let bpm = 60_000_000.0 / micros;
+    let invalid = EditError::OutOfRange(
+        "the initial MIDI tempo must be between 20 and 400 BPM. Adjust it before importing",
+    );
+    if !(Bpm::MIN..=Bpm::MAX).contains(&bpm) {
+        return Err(invalid);
+    }
+    // Only discard precision if the file would store exactly the same tempo.
+    let rounded = (bpm * 1000.0).round() / 1000.0;
+    let bpm = if (60_000_000.0 / rounded).round() == micros {
+        rounded
+    } else {
+        bpm
+    };
+    Bpm::new(bpm).ok_or(invalid)
+}
+
+fn conductor(
+    editor: &mut Editor,
+    song: &Song,
+    time: FileTime,
+    skipped: &mut Vec<String>,
+) -> Result<(), EditError> {
+    // What a short file does not say stays as it was set in the project.
+    if let Some(micros) = initial_tempo(song) {
+        editor.set_bpm(midi_bpm(micros)?)?;
+    }
+    let mut changes = BTreeMap::new();
+    let mut unsupported = 0;
+    for &(tick, beats, power) in &song.signatures {
+        let unit = 1u8.checked_shl(power.into()).unwrap_or(0);
+        if let Some(signature) = TimeSignature::new(beats, unit) {
+            changes.insert(time.tick(tick)?, signature);
+        } else {
+            unsupported += 1;
+        }
+    }
+    if unsupported > 0 {
+        skipped.push(format!("unsupported time signatures ({unsupported})"));
+    }
+    if changes.is_empty() {
+        return Ok(());
+    }
+    // Deleting the last region leaves the old signature map in place.
+    // Replace it from file tick zero, keeping any bars before the import.
+    changes
+        .entry(time.at)
+        .or_insert_with(TimeSignature::default);
+    let obsolete: Vec<_> = editor
+        .project()
+        .bars()
+        .signatures()
+        .map(|(at, _)| at)
+        .filter(|at| *at > time.at && !changes.contains_key(at))
+        .collect();
+    for at in obsolete {
+        editor.set_signature(at, None)?;
+    }
+    for (at, signature) in changes {
+        editor.set_signature(at, Some(signature))?;
+    }
+    Ok(())
+}
+
+fn import_track(editor: &mut Editor, track: &Track, time: FileTime) -> Result<ClipId, EditError> {
+    let bars = editor.project().bars();
+    let start = bars.at(time.at).start;
+    let mut end = time.tick(track.end)?;
+    let mut notes = Vec::with_capacity(track.notes.len());
+    for note in &track.notes {
+        let on = time.tick(note.start)?;
+        let off = time.tick(note.end)?.max(on + 1);
+        end = end.max(off);
+        notes.push(NewNote {
+            start: on - start,
+            length: off - on,
+            key: note.key,
+            velocity: note.velocity,
+        });
+    }
+    let mut controls = Vec::with_capacity(track.controls.len());
+    for &(tick, control) in &track.controls {
+        let tick = time.tick(tick)?;
+        let (kind, amount) = match control {
+            // "All notes off" and the like have numbers of controllers, but are none.
+            Control::Controller(120.., _) => continue,
+            Control::Controller(number, value) => {
+                (ControlKind::Controller(number), f32::from(value) / 127.0)
+            }
+            Control::Pressure(value) => (ControlKind::Pressure, f32::from(value) / 127.0),
+            Control::PitchBend(bend) => (
+                ControlKind::PitchBend,
+                f32::from(bend) / if bend < 0 { 8192.0 } else { 8191.0 },
+            ),
+        };
+        // The track end already includes the last control. A message
+        // exactly on a bar line must not add a silent bar to every loop.
+        controls.push(NewControl {
+            tick: tick - start,
+            kind,
+            amount,
+        });
+    }
+    let end = bars.at(end - 1).end;
+    if end > MAX_TIME {
+        return Err(TOO_LONG);
+    }
+    let id = editor.add_track(TrackKind::Instrument, &track.name, None)?;
+    let clip = editor.add_midi_clip(id, start, end - start, "")?;
+    let source = editor
+        .project()
+        .clip(clip)
+        .ok_or(EditError::NoSuchClip(clip))?
+        .source;
+    editor.add_notes(source, &notes)?;
+    editor.add_controls(source, &controls)?;
+    Ok(clip)
+}
+
+fn export(project: &Project, ids: &[ClipId]) -> Result<Song, EditError> {
+    let mut groups = BTreeMap::<_, Vec<&Clip>>::new();
+    let mut first = MAX_TIME;
+    let mut end = 0;
+    for id in ids.iter().copied().collect::<BTreeSet<_>>() {
+        let clip = project.clip(id).ok_or(EditError::NoSuchClip(id))?;
+        if clip.kind != TrackKind::Instrument {
+            return Err(EditError::WrongKind(
+                "select only MIDI regions to export a MIDI file",
+            ));
+        }
+        groups.entry(clip.track).or_default().push(clip);
+        first = first.min(clip.start);
+        end = end.max(clip.repeats_until);
+    }
+    if groups.is_empty() {
+        return Err(EditError::Impossible("select MIDI regions to export"));
+    }
+    let bar = project.bars().at(first);
+    let tick = |at| {
+        ((at - bar.start) * i64::from(DIVISION) + TICKS_PER_QUARTER / 2) as u64
+            / TICKS_PER_QUARTER as u64
+    };
+    let mut song = Song {
+        division: DIVISION,
+        tempos: vec![(0, (60_000_000.0 / project.bpm().get()).round() as u32)],
+        ..Song::default()
+    };
+    let changes = project
+        .bars()
+        .signatures()
+        .filter(|(at, _)| *at > bar.start && *at < end);
+    for (at, sig) in std::iter::once((bar.start, bar.signature)).chain(changes) {
+        song.signatures
+            .push((tick(at), sig.beats(), sig.unit().trailing_zeros() as u8));
+    }
+
+    for track in project.tracks_in_order() {
+        let Some(clips) = groups.remove(&track.id) else {
+            continue;
+        };
+        let mut part = Track {
+            name: track.name.clone(),
+            ..Track::default()
+        };
+        for clip in &clips {
+            part.end = part.end.max(tick(clip.repeats_until));
+        }
+        let played = project.performance_alone(&clips);
+        for note in played.notes {
+            let start = tick(note.start);
+            part.notes.push(Note {
+                start,
+                end: tick(note.end).max(start + 1),
+                key: note.key,
+                velocity: note.velocity,
+            });
+        }
+        for event in played.controls {
+            if let Some(value) = control(event) {
+                part.controls.push((tick(event.tick), value));
+            }
+        }
+        song.tracks.push(part);
+    }
+    Ok(song)
+}
+
+fn control(event: PlayControl) -> Option<Control> {
+    let value = (event.amount * 127.0).round() as u8;
+    Some(match event.kind {
+        ControlKind::Controller(number) => Control::Controller(number, value),
+        ControlKind::Pressure => Control::Pressure(value),
+        ControlKind::PitchBend => {
+            let scale = if event.amount < 0.0 { 8192.0 } else { 8191.0 };
+            Control::PitchBend((event.amount * scale).round() as i16)
+        }
+        ControlKind::Parameter { .. } => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SharingStatus;
+    use crate::support::{Rig, until};
+    use moss_model::{Clock, Loop, Person, PersonId, UndoScope};
+
+    const Q: Ticks = TICKS_PER_QUARTER;
+
+    fn example() -> Song {
+        let track = |name: &str, key| Track {
+            name: name.into(),
+            notes: vec![Note {
+                start: 1,
+                end: 7,
+                key,
+                velocity: 93,
+            }],
+            controls: vec![
+                (0, Control::Controller(11, 99)),
+                (1, Control::PitchBend(-4096)),
+                (2, Control::Pressure(90)),
+                (6, Control::PitchBend(0)),
+                (6, Control::Pressure(0)),
+            ],
+            end: 7,
+        };
+        Song {
+            division: 7,
+            tempos: vec![(0, 600_000), (7, 500_000), (14, 400_000)],
+            signatures: vec![(0, 3, 2), (21, 7, 3)],
+            tracks: vec![track("Piano", 60), track("Bass", 42)],
+            ..Song::default()
+        }
+    }
+
+    fn import(rig: &mut Rig, at: Ticks) -> Vec<ClipId> {
+        let path = rig.folder().join("song.mid");
+        midi_file::write(&path, &example()).unwrap();
+        rig.import_midi_file(&path, at).unwrap()
+    }
+
+    #[test]
+    fn one_step_with_absolute_rounding_and_song_settings() {
+        let mut r = Rig::new("Mo");
+        let before = r.project().clone();
+        let ids = import(&mut r, 0);
+        assert_eq!(ids.len(), 2);
+        let after = r.project().clone();
+        assert_eq!(after.bpm().get(), 100.0);
+        assert_eq!(after.bars().at(0).end, 3 * Q);
+        assert_eq!(after.bars().signature_at(3 * Q), TimeSignature::new(7, 8));
+        for (id, name) in ids.iter().zip(["Piano", "Bass"]) {
+            let clip = after.clip(*id).unwrap();
+            assert_eq!(after.track(clip.track).unwrap().name, name);
+            assert_eq!((clip.start, clip.end()), (0, 3 * Q));
+            let note = after.notes(clip.source)[0];
+            assert_eq!((note.start, note.end(), note.velocity), (2194, Q, 93));
+            assert_eq!(after.controls(clip.source).len(), 5);
+        }
+        assert!(r.tick().notices.join(" ").contains("tempo events (2)"));
+        assert_eq!(r.undo(UndoScope::Edits).unwrap(), "Import MIDI File");
+        // Deleted sources remain available for redo.
+        assert_eq!(r.project().bars(), before.bars());
+        assert_eq!(r.project().bpm(), before.bpm());
+        assert_eq!(r.project().track_count(), 0);
+        assert_eq!(r.project().clips().len(), 0);
+        r.redo(UndoScope::Edits).unwrap();
+        assert_eq!(r.project(), &after);
+
+        r.edit(|e| e.set_bpm(Bpm::new(130.0).unwrap())).unwrap();
+        let ids = import(&mut r, 4 * Q);
+        let clip = r.project().clip(ids[0]).unwrap();
+        assert_eq!((clip.start, clip.end()), (3 * Q, 3 * Q + 7 * Q / 2));
+        assert_eq!(
+            r.project().performance(clip.track).notes[0].start,
+            4 * Q + 2194
+        );
+        assert_eq!(r.project().bpm().get(), 130.0);
+        assert_eq!(r.project().bars(), after.bars());
+        let notice = r.tick().notices.join(" ");
+        assert!(notice.contains("song.mid"));
+        assert!(notice.contains("tempo events (3)") && notice.contains("time signatures (2)"));
+    }
+
+    #[test]
+    fn controller_order_survives_import_playback_trim_and_export() {
+        let mut r = Rig::new("Mo");
+        let path = r.folder().join("sequence.mid");
+        let mut song = example();
+        song.tracks.truncate(1);
+        let sequence = [
+            (121, 0),
+            (101, 0),
+            (100, 0),
+            (6, 12),
+            (38, 0),
+            (101, 127),
+            (100, 127),
+            (11, 90),
+        ];
+        song.tracks[0].controls = sequence
+            .map(|(cc, value)| (0, Control::Controller(cc, value)))
+            .to_vec();
+        midi_file::write(&path, &song).unwrap();
+        let id = r.import_midi_file(&path, 0).unwrap()[0];
+        let track = r.project().clip(id).unwrap().track;
+        // A reset is no value that could be carried over.
+        let expected = &song.tracks[0].controls[1..];
+        let live = || {
+            r.project()
+                .performance(track)
+                .controls
+                .into_iter()
+                .map(|event| (event.tick as u64, control(event).unwrap()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(live(), expected);
+        r.export_midi_file(&[id], &path).unwrap();
+        assert_eq!(midi_file::read(&path).unwrap().tracks[0].controls, expected);
+
+        r.edit(|e| e.trim_left(&[(id, Q / 2)])).unwrap();
+        let next = r.edit(|e| e.add_midi_clip(track, 3 * Q, Q, "")).unwrap();
+        for (clip, tick) in [(id, 480), (next, 0)] {
+            r.export_midi_file(&[clip], &path).unwrap();
+            let controls = &midi_file::read(&path).unwrap().tracks[0].controls;
+            assert_eq!(
+                controls,
+                &expected.iter().map(|&(_, c)| (tick, c)).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_tempo_counts_and_later_changes_are_reported() {
+        for (tempos, bpm, omitted) in [
+            (vec![(0, 500_000), (0, 400_000)], 150.0, 0),
+            // Some write it a little late.
+            (vec![(1, 400_000), (2, 300_000)], 150.0, 1),
+            (vec![], 90.0, 0),
+        ] {
+            let mut r = Rig::new("Mo");
+            r.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
+            let path = r.folder().join("tempo.mid");
+            let song = Song {
+                tempos,
+                ..example()
+            };
+            midi_file::write(&path, &song).unwrap();
+            r.import_midi_file(&path, 0).unwrap();
+            assert_eq!(r.project().bpm().get(), bpm);
+            let notice = r.tick().notices.join(" ");
+            match omitted {
+                0 => assert!(!notice.contains("tempo events"), "{notice}"),
+                _ => assert!(notice.contains(&format!("tempo events ({omitted})"))),
+            }
+        }
+    }
+
+    #[test]
+    fn tempo_rounding_keeps_the_original_microseconds() {
+        for (micros, bpm) in [
+            (461_538, 130.0),
+            (618_557, 97.0),
+            (2_345_678, 60_000_000.0 / 2_345_678.0),
+        ] {
+            let mut r = Rig::new("Mo");
+            let path = r.folder().join("tempo.mid");
+            let song = Song {
+                tempos: vec![(0, micros)],
+                ..example()
+            };
+            midi_file::write(&path, &song).unwrap();
+            let ids = r.import_midi_file(&path, 0).unwrap();
+            assert_eq!(r.project().bpm().get(), bpm);
+            r.export_midi_file(&ids, &path).unwrap();
+            assert_eq!(midi_file::read(&path).unwrap().tempos, song.tempos);
+        }
+    }
+
+    #[test]
+    fn replacing_a_deleted_song_keeps_earlier_bars_and_undo_restores_the_map() {
+        let mut r = Rig::new("Mo");
+        let clips = import(&mut r, 0);
+        r.edit(|e| e.delete_clips(&clips)).unwrap();
+        let old = r.project().bars().clone();
+        let path = r.folder().join("plain.mid");
+        let song = Song {
+            signatures: vec![(21, 5, 2)],
+            ..example()
+        };
+        midi_file::write(&path, &song).unwrap();
+        let at = Q + 123;
+        let ids = r.import_midi_file(&path, at).unwrap();
+        let bars = r.project().bars();
+        assert_eq!(bars.signature_at(0), TimeSignature::new(3, 4));
+        assert_eq!(bars.signature_at(at), TimeSignature::new(4, 4));
+        assert_eq!(bars.signature_at(3 * Q), None);
+        assert_eq!(bars.signatures().count(), 3);
+        let clip = r.project().clip(ids[0]).unwrap();
+        assert_eq!(
+            r.project().performance(clip.track).notes[0].start,
+            at + 2194
+        );
+        r.undo(UndoScope::Edits).unwrap();
+        assert_eq!(r.project().bars(), &old);
+
+        // A file that does not say anything about it leaves it alone.
+        let song = Song {
+            signatures: vec![],
+            ..example()
+        };
+        midi_file::write(&path, &song).unwrap();
+        r.import_midi_file(&path, 0).unwrap();
+        assert_eq!(r.project().bars(), &old);
+    }
+
+    #[test]
+    fn controllers_at_the_final_bar_line_do_not_add_a_bar() {
+        let mut r = Rig::new("Mo");
+        let path = r.folder().join("end.mid");
+        let mut song = example();
+        song.tracks[0].controls = [123, 121, 7, 11]
+            .map(|cc| (21, Control::Controller(cc, 0)))
+            .to_vec();
+        song.tracks[0].end = 21;
+        midi_file::write(&path, &song).unwrap();
+        let ids = r.import_midi_file(&path, 0).unwrap();
+        let clip = r.project().clip(ids[0]).unwrap();
+        assert_eq!(clip.end(), 3 * Q);
+        assert_eq!(r.project().controls(clip.source).len(), 2);
+    }
+
+    #[test]
+    fn a_failure_on_the_last_track_leaves_no_history_or_changes() {
+        let mut r = Rig::new("Mo");
+        let path = r.folder().join("late.mid");
+        let mut song = example();
+        song.tracks[1].end = 20_000_000;
+        midi_file::write(&path, &song).unwrap();
+        let before = r.editor().document().clone();
+        let history = r.editor().history();
+        assert!(r.import_midi_file(&path, 0).is_err());
+        assert_eq!(r.editor().document(), &before);
+        assert_eq!(r.editor().history(), history);
+        assert!(r.tick().notices.is_empty());
+        assert!(r.export_midi_file(&[], &path).is_err());
+        assert_eq!(midi_file::read(&path).unwrap(), song);
+    }
+
+    #[test]
+    fn selection_plays_trimmed_transposed_repeats_with_controller_state() {
+        let mut r = Rig::new("Mo");
+        let (track, _) = r.add_instrument("Keys");
+        let clip = r
+            .edit(|e| {
+                let old = e.add_midi_clip(track, 0, 4 * Q, "")?;
+                let source = e.project().clip(old).unwrap().source;
+                e.add_controls(
+                    source,
+                    &[
+                        NewControl {
+                            tick: 1,
+                            kind: ControlKind::Controller(11),
+                            amount: 1.0,
+                        },
+                        NewControl {
+                            tick: 1,
+                            kind: ControlKind::Controller(64),
+                            amount: 1.0,
+                        },
+                    ],
+                )?;
+                e.set_signature(4 * Q, TimeSignature::new(3, 4))?;
+                e.set_signature(7 * Q, TimeSignature::new(5, 8))?;
+                e.set_signature(10 * Q, TimeSignature::new(4, 4))?;
+                let clip = e.add_midi_clip(track, 4 * Q, 3 * Q, "")?;
+                let source = e.project().clip(clip).unwrap().source;
+                let notes = e.add_notes(
+                    source,
+                    &[NewNote {
+                        start: 0,
+                        length: 3 * Q,
+                        key: 60,
+                        velocity: 70,
+                    }],
+                )?;
+                e.move_notes(source, &notes, 0, 12)?;
+                e.add_controls(
+                    source,
+                    &[
+                        NewControl {
+                            tick: 0,
+                            kind: ControlKind::Controller(7),
+                            amount: 0.5,
+                        },
+                        NewControl {
+                            tick: Q,
+                            kind: ControlKind::Parameter {
+                                device: [1; 16],
+                                nth: 0,
+                                parameter: 1,
+                            },
+                            amount: 1.0,
+                        },
+                    ],
+                )?;
+                e.trim_left(&[(clip, 5 * Q)])?;
+                e.loop_clips(&[clip], Loop::Until(8 * Q))?;
+                Ok(clip)
+            })
+            .unwrap();
+        let path = r.folder().join("selected.mid");
+        r.export_midi_file_with_notice(&[clip], &path).unwrap();
+        assert!(r.tick().notices.join(" ").contains("parameter automation"));
+        let song = midi_file::read(&path).unwrap();
+        assert_eq!(song.division, 960);
+        assert_eq!(song.signatures, [(0, 3, 2), (2880, 5, 3)]);
+        assert_eq!(song.tracks[0].name, "Keys");
+        assert_eq!(
+            song.tracks[0].notes,
+            [
+                Note {
+                    start: 960,
+                    end: 2880,
+                    key: 72,
+                    velocity: 70
+                },
+                Note {
+                    start: 2880,
+                    end: 3840,
+                    key: 72,
+                    velocity: 70
+                },
+            ]
+        );
+        let cc = &song.tracks[0].controls;
+        assert!(cc.contains(&(960, Control::Controller(11, 127))));
+        assert!(cc.contains(&(960, Control::Controller(7, 64))));
+        assert!(cc.contains(&(2880, Control::Controller(7, 64))));
+        assert_eq!(cc.len(), 3);
+    }
+
+    #[test]
+    fn a_pedal_release_on_the_bar_line_does_not_add_silence() {
+        let mut r = Rig::new("Mo");
+        let path = r.folder().join("pedal.mid");
+        let mut song = example();
+        song.tracks[0].controls = vec![
+            (0, Control::Controller(64, 127)),
+            (21, Control::Controller(64, 0)),
+        ];
+        song.tracks[0].end = 21;
+        midi_file::write(&path, &song).unwrap();
+        let clips = r.import_midi_file(&path, 0).unwrap();
+        assert_eq!(r.project().clip(clips[0]).unwrap().end(), 3 * Q);
+        r.export_midi_file(&clips, &path).unwrap();
+        assert_eq!(
+            midi_file::read(&path).unwrap().tracks[0].controls[1],
+            (2880, Control::Controller(64, 0))
+        );
+    }
+
+    #[test]
+    fn midi_round_trip_keeps_the_performance() {
+        let mut a = Rig::new("Mo");
+        let mut b = Rig::new("Ben");
+        let ids = import(&mut a, 0);
+        let path = a.folder().join("selection.mid");
+        a.export_midi_file(&ids, &path).unwrap();
+        let song = midi_file::read(&path).unwrap();
+        assert_eq!(song.tempos, [(0, 600_000)]);
+        assert_eq!(song.tracks.len(), 2);
+        assert_eq!(song.tracks[1].name, "Bass");
+        assert_eq!(song.tracks[1].notes[0].end, 960);
+        assert_eq!(
+            song.tracks[1]
+                .controls
+                .iter()
+                .map(|c| c.1)
+                .collect::<Vec<_>>(),
+            example().tracks[1]
+                .controls
+                .iter()
+                .map(|c| c.1)
+                .collect::<Vec<_>>()
+        );
+        let ids = b.import_midi_file(&path, 0).unwrap();
+        let path2 = b.folder().join("again.mid");
+        b.export_midi_file(&ids, &path2).unwrap();
+        assert_eq!(midi_file::read(&path2).unwrap(), song);
+    }
+
+    #[test]
+    fn the_serialized_import_and_undo_merge_on_another_computer() {
+        fn deliver(from: &mut Rig, to: &mut Rig) {
+            let changes = from.core.editor.take_outgoing();
+            let start = to.editor().seen() + 1;
+            let received = (start..).zip(changes.iter().map(|change| {
+                let bytes = change.to_bytes();
+                assert!(bytes.len() <= MAX_CHANGE);
+                moss_model::Change::from_bytes(&bytes).unwrap()
+            }));
+            to.core.editor.receive(received).unwrap();
+        }
+        let mut a = Rig::new("Anna");
+        let mut b = Rig::new("Ben");
+        deliver(&mut a, &mut b);
+        deliver(&mut b, &mut a);
+        import(&mut a, 0);
+        deliver(&mut a, &mut b);
+        assert_eq!(a.project(), b.project());
+        assert_eq!(b.project().clips().len(), 2);
+        a.undo(UndoScope::Edits).unwrap();
+        deliver(&mut a, &mut b);
+        assert_eq!(a.project(), b.project());
+        assert_eq!(b.project().clips().len(), 0);
+    }
+
+    #[test]
+    fn the_size_guard_rolls_back_the_draft_before_sending() {
+        let mut r = Rig::new("Mo");
+        let before = r.editor().document().clone();
+        let count = r.editor().unsent().count();
+        let error = r
+            .edit(|editor| {
+                editor.group_within(100, STEP, |editor| {
+                    let time = FileTime { at: 0, division: 7 };
+                    Ok(vec![import_track(editor, &example().tracks[0], time)?])
+                })
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("several parts"));
+        assert_eq!(r.editor().document(), &before);
+        assert_eq!(r.editor().unsent().count(), count);
+    }
+
+    #[test]
+    fn both_people_get_the_import_and_the_undo() {
+        fn agree(a: &mut Rig, b: &mut Rig) {
+            until([a, b], "both have all changes", |[a, b]| {
+                let done = |r: &Rig| {
+                    r.sharing().status == SharingStatus::Connected && r.sharing().unsent == 0
+                };
+                done(a) && done(b) && a.editor().document() == b.editor().document()
+            });
+            assert_eq!(a.project(), b.project());
+        }
+        let mut a = Rig::new("Anna");
+        let mut b = Rig::without_project("Ben");
+        a.share().unwrap();
+        a.until("ready to invite", |s| {
+            s.sharing().status == SharingStatus::Connected && s.sharing().unsent == 0
+        });
+        b.join(&a.sharing().invite.clone().unwrap());
+        agree(&mut a, &mut b);
+        let ids = import(&mut a, 0);
+        agree(&mut a, &mut b);
+        assert!(ids.iter().all(|id| b.project().clip(*id).is_some()));
+        a.undo(UndoScope::Edits).unwrap();
+        agree(&mut a, &mut b);
+        assert_eq!(b.project().clips().len(), 0);
+    }
+
+    // Fixed ten-byte session id and a quarter note every beat. Run explicitly
+    // to measure the share limit without making every test run build a long song.
+    #[test]
+    #[ignore = "measures the 4 MiB sharing boundary"]
+    fn sharing_boundary() {
+        for count in [108_189, 108_190] {
+            let me = Person {
+                id: PersonId::from_raw(1),
+                name: "Mo".into(),
+                colour: None,
+            };
+            let editor = || {
+                Editor::with_session(
+                    me.clone(),
+                    0x8901_2345_6789_abcd,
+                    Clock::fixed(1_800_000_000_000),
+                )
+            };
+            let mut e = editor();
+            let track = Track {
+                name: "Keys".into(),
+                notes: (0..count)
+                    .map(|i| Note {
+                        start: i,
+                        end: i + 1,
+                        key: 60,
+                        velocity: 90,
+                    })
+                    .collect(),
+                end: count,
+                ..Track::default()
+            };
+            let time = FileTime { at: 0, division: 1 };
+            let add = |e: &mut Editor| Ok(vec![import_track(e, &track, time)?]);
+            if count == 108_190 {
+                let before = e.document().clone();
+                assert!(e.group_within(MAX_CHANGE, STEP, add).is_err());
+                assert_eq!(e.document(), &before);
+                e = editor();
+                e.group_within(usize::MAX, STEP, add).unwrap();
+            } else {
+                e.group_within(MAX_CHANGE, STEP, add).unwrap();
+            }
+            let bytes = e.take_outgoing().last().unwrap().to_bytes().len();
+            e.undo(UndoScope::Edits).unwrap();
+            let undo = e.take_outgoing().last().unwrap().to_bytes().len();
+            assert_eq!(bytes <= MAX_CHANGE, count == 108_189);
+            eprintln!("{count} notes, {bytes} bytes, undo {undo} bytes");
+        }
+    }
+}

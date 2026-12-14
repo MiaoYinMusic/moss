@@ -29,7 +29,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use moss_model::{Change, ChangeError, ChangeId, FileHash, PersonId, Ticks};
+use moss_model::{Change, ChangeError, ChangeId, FileHash, PersonId, Ticks, TrackId};
 use moss_sync::{Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
 pub use api::{FollowState, PersonState, SharingState, SharingStatus};
@@ -293,6 +293,12 @@ impl Sharing {
 
     // ---- what goes out ------------------------------------------------------
 
+    /// The tracks of the instrument and the voice that I am recording, for the others to
+    /// see.
+    pub fn show_recording(&mut self, tracks: [Option<TrackId>; 2]) {
+        self.people.recording = tracks;
+    }
+
     /// Last in each tick: the changes of this computer since the last call, files
     /// that are needed here, and what others can see of me. Without a connection,
     /// the changes wait in the editor.
@@ -304,7 +310,6 @@ impl Sharing {
             self.files.look_again();
             self.send_changes(core, changes);
         }
-        self.people.look_at_me(core);
         if let Some(client) = connected(&self.client, &self.state) {
             self.files.tick(core, client, missing);
             self.people.tell(core, client, self.room.is_following());

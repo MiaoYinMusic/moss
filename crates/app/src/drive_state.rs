@@ -152,6 +152,10 @@ fn write_track(
         for note in notes {
             writeln!(out, "    note {note}")?;
         }
+        for control in project.controls(clip.source).iter() {
+            let (tick, kind, amount) = (control.tick, control.kind, control.amount);
+            writeln!(out, "    control {tick} {kind:?} {amount:.4}")?;
+        }
         if let Some((folder, chosen)) = project.takes_of(clip).zip(clip.chosen) {
             writeln!(out, "    plays {:?}", folder.name_of(chosen.choice))?;
             for take in &folder.takes {
@@ -233,14 +237,21 @@ fn write_people(out: &mut String, session: &Session) -> std::fmt::Result {
         (follow.leader).and_then(|id| Some(session.project().person(id)?.name.as_str()))
     )?;
     for person in session.people() {
+        let recording = [person.recording, person.also_recording].into_iter();
+        let recording = recording.filter_map(|track| session.project().track(track?));
+        let recording: Vec<_> = recording.map(|track| track.name.as_str()).collect();
         writeln!(
             out,
-            "person {:?}{}{}{}{}",
+            "person {:?}{}{}{}{}{}",
             person.name,
             if person.is_me { " me" } else { "" },
             if person.is_online { " online" } else { "" },
             if person.is_playing { " playing" } else { "" },
             if person.is_following { " together" } else { "" },
+            match recording.is_empty() {
+                true => String::new(),
+                false => format!(" recording {recording:?}"),
+            },
         )?;
     }
     Ok(())

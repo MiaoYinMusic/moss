@@ -71,7 +71,7 @@ pub struct InterruptedRecording {
 }
 
 impl Session {
-    /// Selects the track that is played live and on which the key R records.
+    /// Selects the live instrument unless one is explicitly armed.
     pub fn select_track(&mut self, track: Option<TrackId>) {
         if self.core.mix.selected != track {
             self.core.mix.selected = track;
@@ -84,24 +84,35 @@ impl Session {
         self.core.mix.selected
     }
 
-    /// Arms an audio track for recording, or disarms it. All armed tracks are recorded
-    /// at the same time. Others that record from the same input are disarmed.
+    /// Record on one instrument and any number of audio inputs. Arming another
+    /// instrument or the same audio input moves only that part of the recording.
+    /// Changes during a recording apply to the next one.
     pub fn arm_track(&mut self, track: TrackId, on: bool) {
-        let is_audio = self.core.track_kind(track) == Some(TrackKind::Audio);
-        if is_audio && on != self.core.mix.armed.contains(&track) {
-            if on {
-                self.arm_alone(track);
-            } else {
+        if self.track_state(track).armed == on {
+            return;
+        }
+        match self.core.track_kind(track) {
+            Some(TrackKind::Instrument) => self.core.mix.armed_instrument = on.then_some(track),
+            Some(TrackKind::Audio) if on => self.arm_alone(track),
+            Some(TrackKind::Audio) => {
                 self.core.mix.armed.remove(&track);
             }
-            self.core.changed.tracks = true;
-            self.recording.track_changed(&mut self.core);
+            _ => return,
         }
+        self.core.changed.tracks = true;
+        self.recording.track_changed(&mut self.core);
+    }
+
+    /// The track the engine routes the keyboard to. This follows selection
+    /// unless an instrument is armed or a note recording is in progress.
+    pub fn live_track(&self) -> Option<TrackId> {
+        self.recording.keyboard_track(&self.core)
     }
 
     pub fn disarm_tracks(&mut self) {
-        if !self.core.mix.armed.is_empty() {
-            self.core.mix.armed.clear();
+        let mix = &mut self.core.mix;
+        if mix.armed_instrument.take().is_some() || !mix.armed.is_empty() {
+            mix.armed.clear();
             self.core.changed.tracks = true;
             self.recording.track_changed(&mut self.core);
         }
@@ -154,10 +165,17 @@ impl Session {
         self.core.remember_inputs()
     }
 
-    /// Plays the selected track from the keyboard of the computer. Every key that
+    /// Plays the live instrument from the keyboard of the computer. Every key that
     /// goes down must come up, also when the window loses the focus.
     pub fn play_live(&mut self, event: LiveEvent) {
         self.recording.play_live(&mut self.core, event);
+    }
+
+    /// Notes that are clicked in an editor sound on `track`, whatever is armed or
+    /// selected, until this is called with `None`. Returns `false` while notes are
+    /// recorded: do not play any then, because they would get into the recording.
+    pub fn audition(&mut self, track: Option<TrackId>) -> bool {
+        self.recording.audition(&mut self.core, track)
     }
 
     /// The regions that are being recorded, one on each track. They are there from the

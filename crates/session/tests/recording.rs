@@ -1175,7 +1175,7 @@ fn samples_that_are_no_numbers_do_not_end_a_take() {
 
 #[test]
 fn a_recording_is_not_lost_when_the_disk_refuses_it() {
-    let mut singer = Singer::new();
+    let (mut singer, keys) = duet();
     let files = singer.rig.song().join("files");
     let allow_writing = |is_allowed: bool| {
         use std::os::unix::fs::PermissionsExt;
@@ -1183,12 +1183,14 @@ fn a_recording_is_not_lost_when_the_disk_refuses_it() {
         std::fs::set_permissions(&files, std::fs::Permissions::from_mode(mode)).unwrap();
     };
     singer.rig.record().unwrap();
-    singer.sing(BAR_TIME + BEAT_TIME, 0.2);
+    singer.listen(BAR_TIME);
+    verse(&mut singer, 62);
     allow_writing(false);
     singer.rig.stop();
     singer.wait();
     allow_writing(true);
     assert!(singer.clips().is_empty());
+    assert_eq!(played(&singer.rig, keys)[0].2, 62);
     let notices = singer.rig.notices().join("\n");
     assert!(
         notices.contains("kept as an interrupted recording"),
@@ -1266,17 +1268,32 @@ fn another_microphone_cannot_be_chosen_while_recording() {
 }
 
 #[test]
-fn only_audio_tracks_are_armed() {
+fn one_instrument_and_audio_inputs_can_be_armed_independently() {
     let (mut rig, track) = pianist();
-    rig.arm_track(track, true);
     assert!(!rig.track_state(track).armed);
+    assert_eq!(rig.live_track(), Some(track));
+    let (other, _) = rig.add_instrument("Organ");
+    rig.arm_track(other, true);
+    assert_eq!(rig.live_track(), Some(other));
+    rig.arm_track(track, true);
+    assert!(rig.track_state(track).armed && !rig.track_state(other).armed);
+    assert_eq!(rig.take_input_level(track), None);
     let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
     let voice = voice.unwrap();
     rig.arm_track(voice, true);
     assert!(rig.track_state(voice).armed);
-    // What is armed comes before what is selected, and there is no input.
+    rig.select_track(Some(voice));
+    assert_eq!(rig.live_track(), Some(track));
+    // No input. Do not start a partial pass or leave a diary.
     assert!(rig.record().is_err());
+    assert!(rig.recording().is_empty());
+    let _input = rig.use_offline_input(1);
+    rig.record().unwrap();
+    assert_eq!(rig.recording().len(), 2);
+    rig.cancel_recording();
     rig.disarm_tracks();
+    assert_eq!(rig.live_track(), None);
+    rig.select_track(Some(track));
     rig.record().unwrap();
     assert_eq!(rig.recording()[0].track, track);
 }
@@ -1311,4 +1328,369 @@ fn a_copy_takes_interrupted_recordings_along() {
         assert!(store.contains(&moss_media::Hash(file.0)), "{project:?}");
     }
     assert_eq!(count(), 2);
+}
+
+// ---- a singer at the keyboard ------------------------------------------------
+
+fn duet() -> (Singer, TrackId) {
+    let (rig, keys) = pianist();
+    (Singer::on(rig), keys)
+}
+
+fn verse(singer: &mut Singer, key: u8) {
+    press(&singer.rig, key);
+    singer.sing(BEAT_TIME, 0.25);
+    release(&singer.rig, key);
+}
+
+#[test]
+fn notes_and_voice_are_one_edit_even_when_undone_before_the_file_arrives() {
+    for early in [false, true] {
+        let (mut singer, keys) = duet();
+        let before = singer.rig.history().len();
+        singer.rig.record().unwrap();
+        assert_eq!(singer.rig.recording().len(), 2);
+        singer.listen(BAR_TIME);
+        verse(&mut singer, 62);
+        singer.rig.stop();
+        assert_eq!(singer.rig.recording().len(), 2);
+        assert_eq!(singer.rig.project().clips().len(), 0);
+        if !early {
+            singer.wait();
+            assert_eq!(singer.rig.history().len(), before + 1);
+            assert_eq!(singer.rig.project().clips().len(), 2);
+        }
+        assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+        assert!(singer.rig.recording().is_empty());
+        if early {
+            assert!(singer.rig.can_redo_recording());
+            singer.listen(3 * TICK);
+            singer.rig.until("the undo reached the log", |s| {
+                s.editor().redo_label(UndoScope::Edits) == Some("Record")
+            });
+        }
+        assert_eq!(singer.rig.project().clips().len(), 0);
+        assert_eq!(singer.rig.redo(UndoScope::Edits).unwrap(), "Record");
+        assert_eq!(singer.clips().len(), 1);
+        assert_eq!(played(&singer.rig, keys)[0].2, 62);
+    }
+}
+
+#[test]
+fn cycles_merge_notes_and_keep_each_audio_pass() {
+    let (mut singer, keys) = duet();
+    singer.rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    singer.rig.record().unwrap();
+    singer.listen(BAR_TIME);
+    for key in [60, 64, 67] {
+        verse(&mut singer, key);
+        singer.listen(BAR_TIME - BEAT_TIME);
+    }
+    singer.listen(TICK);
+    singer.rig.stop();
+    singer.rig.undo(UndoScope::Edits).unwrap();
+    singer.rig.redo(UndoScope::Edits).unwrap();
+    assert_eq!(singer.rig.recording().len(), 2);
+    singer.wait();
+    let clip = only_clip(&singer.rig, keys);
+    let notes = singer.rig.project().notes(clip.source);
+    assert_eq!(
+        notes.iter().map(|n| n.key).collect::<Vec<_>>(),
+        [60, 64, 67]
+    );
+    let voice = only_clip(&singer.rig, singer.track);
+    assert_eq!(
+        singer.rig.project().takes_of(&voice).unwrap().takes.len(),
+        3
+    );
+    singer.rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(singer.rig.project().clips().len(), 0);
+}
+
+#[test]
+fn discarding_or_closing_in_the_middle_applies_to_both() {
+    for discard in [true, false] {
+        let (mut singer, keys) = duet();
+        singer.rig.record().unwrap();
+        singer.listen(BAR_TIME);
+        verse(&mut singer, 61);
+        if discard {
+            singer.rig.cancel_recording();
+            assert!(singer.rig.recording().is_empty());
+            assert!(!singer.rig.transport().playing);
+            singer.listen(3 * TICK);
+        }
+        singer.rig.open();
+        assert!(singer.rig.interrupted_recordings().is_empty());
+        assert_eq!(singer.clips().is_empty(), discard);
+        assert_eq!(played(&singer.rig, keys).is_empty(), discard);
+        if !discard {
+            assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+            assert_eq!(singer.rig.project().clips().len(), 0);
+        }
+    }
+}
+
+#[test]
+fn unplugging_keeps_the_keyboard_and_the_voice_until_then() {
+    let (mut singer, keys) = duet();
+    singer.rig.record().unwrap();
+    singer.listen(BAR_TIME);
+    verse(&mut singer, 63);
+    singer.microphone.disconnect();
+    singer.rig.until("the pass is complete", |s| {
+        !s.transport().recording && s.recording().is_empty()
+    });
+    assert_eq!(played(&singer.rig, keys)[0].2, 63);
+    assert_eq!(singer.clips().len(), 1);
+    assert!(singer.rig.notices().join(" ").contains("disconnected"));
+    singer.rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(singer.rig.project().clips().len(), 0);
+}
+
+#[test]
+fn deleting_either_track_during_a_duet_keeps_both_parts() {
+    for delete_keys in [true, false] {
+        let (mut singer, keys) = duet();
+        singer.rig.arm_track(keys, true);
+        singer.rig.record().unwrap();
+        singer.listen(BAR_TIME);
+        let deleted = if delete_keys { keys } else { singer.track };
+        singer.rig.edit(|e| e.delete_tracks(&[deleted])).unwrap();
+        singer.rig.tick();
+        assert!(!singer.rig.track_state(deleted).armed);
+        verse(&mut singer, 66);
+        singer.rig.stop();
+        singer.wait();
+        let project = singer.rig.project();
+        let find = |kind| project.clips().find(|clip| clip.kind == kind).unwrap();
+        assert_eq!(project.notes(find(TrackKind::Instrument).source)[0].key, 66);
+        assert!(project.recording(find(TrackKind::Audio).source).is_some());
+        assert!(project.track(deleted).is_none());
+        singer.rig.undo(UndoScope::Edits).unwrap();
+        assert_eq!(singer.rig.project().clips().len(), 0);
+        assert_eq!(singer.rig.project().track_count(), 1);
+    }
+}
+
+#[test]
+fn an_instrument_that_somebody_takes_over_never_blocks_the_singer() {
+    let (mut singer, keys) = duet();
+    let slot = singer.rig.project().instrument(keys).unwrap().id;
+    let (bass, _) = singer.rig.add_instrument("Bass");
+    singer.rig.arm_track(keys, true);
+    singer.rig.select_track(Some(bass));
+    assert_eq!(singer.rig.live_track(), Some(keys));
+    let ben = Person {
+        id: PersonId::generate(),
+        name: "Ben".into(),
+        colour: None,
+    };
+    singer
+        .rig
+        .edit(|e| {
+            e.introduce(&ben)?;
+            e.hand_over_slot(slot, ben.id)
+        })
+        .unwrap();
+    singer.rig.tick();
+    assert!(!singer.rig.track_state(keys).armed);
+    assert_eq!(singer.rig.live_track(), Some(bass));
+    // Its selection is no reason to stop the band either.
+    singer.rig.select_track(Some(keys));
+    singer.rig.record().unwrap();
+    assert_eq!(singer.rig.recording().len(), 1);
+    assert_eq!(singer.rig.recording()[0].track, singer.track);
+    singer.listen(BAR_TIME);
+    verse(&mut singer, 66);
+    singer.rig.stop();
+    singer.wait();
+    assert!(played(&singer.rig, keys).is_empty());
+    assert_eq!(singer.clips().len(), 1);
+    singer.rig.disarm_tracks();
+    assert!(singer.rig.record().unwrap_err().to_string().contains("Ben"));
+    assert!(!singer.rig.transport().recording);
+}
+
+#[test]
+fn a_clicked_note_sounds_with_its_own_instrument_and_gets_into_no_recording() {
+    let (mut rig, keys) = pianist();
+    let (bass, _) = rig.add_instrument("Bass");
+    // Only the bass can be heard.
+    rig.edit(|e| e.mute_tracks(&[keys], true)).unwrap();
+    rig.set_preferences(Preferences {
+        metronome_while_recording: false,
+        ..Preferences::default()
+    })
+    .unwrap();
+    rig.arm_track(keys, true);
+    rig.play_for(BEAT_TIME);
+    let play = |rig: &mut Rig, key| {
+        press(rig, key);
+        let sound = support::peak(&rig.play_for(BEAT_TIME));
+        release(rig, key);
+        rig.play_for(BEAT_TIME);
+        sound
+    };
+    assert_eq!(play(&mut rig, 60), 0.0);
+    assert!(rig.audition(Some(bass)));
+    assert_eq!(rig.live_track(), Some(keys), "the keyboards stay there");
+    assert!(play(&mut rig, 60) > 0.01);
+    rig.audition(None);
+    assert_eq!(play(&mut rig, 60), 0.0);
+
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME);
+    assert!(!rig.audition(Some(bass)));
+    rig.play_for(BAR_TIME);
+    assert_eq!(play(&mut rig, 60), 0.0);
+    rig.stop();
+    let recorded: Vec<_> = played(&rig, keys).iter().map(|note| note.2).collect();
+    assert_eq!(recorded, [60]);
+}
+
+#[test]
+fn a_knob_still_in_hand_lands_with_both_parts_of_the_punch() {
+    use moss_session::{AutomationMode, ParameterEdit};
+    let (mut singer, keys) = duet();
+    singer
+        .rig
+        .set_automation_mode(&[keys], AutomationMode::Touch);
+    singer.rig.play();
+    singer.listen(5 * TICK);
+    singer.rig.record().unwrap();
+    verse(&mut singer, 60);
+    let plugin = singer.rig.plugin();
+    plugin.gesture(100_000_000, ParameterEdit::Touched(7));
+    plugin.gesture(150_000_000, ParameterEdit::Moved(7, 0.75));
+    singer.rig.record().unwrap();
+    assert!(singer.rig.transport().playing);
+    singer.wait();
+    let source = only_clip(&singer.rig, keys).source;
+    assert!(singer.rig.project().controls(source).iter().any(|c| {
+        matches!(c.kind, ControlKind::Parameter { parameter: 7, .. }) && c.amount == 0.75
+    }));
+    assert_eq!(singer.rig.project().notes(source).len(), 1);
+    assert_eq!(singer.clips().len(), 1);
+    singer.rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(singer.rig.project().clips().len(), 0);
+}
+
+#[test]
+fn a_crash_while_finishing_offers_even_the_last_key() {
+    let (mut singer, keys) = duet();
+    singer.rig.record().unwrap();
+    singer.listen(BAR_TIME + BEAT_TIME);
+    singer.rig.until("the audio is on disk", |s| {
+        s.recording()
+            .iter()
+            .any(|r| r.peaks.as_ref().is_some_and(|p| p.frames() > 100_000))
+    });
+    press(&singer.rig, 72);
+    singer.listen(3 * TICK);
+    singer.rig.stop();
+    // Leave exactly what was on disk before the last buffer arrived.
+    let folder = singer.rig.song().join("unfinished");
+    let snapshot: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = std::fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect();
+    singer.rig.cancel_recording();
+    singer.listen(3 * TICK);
+    singer.rig.close();
+    for (path, bytes) in snapshot {
+        std::fs::write(path, bytes).unwrap();
+    }
+    singer.rig.open();
+    let found = singer.rig.interrupted_recordings().to_vec();
+    assert_eq!(found.len(), 2);
+    for take in found {
+        singer.rig.recover_recording(&take.path).unwrap();
+    }
+    assert_eq!(played(&singer.rig, keys)[0].2, 72);
+    singer
+        .rig
+        .until("both parts recovered", |s| s.project().clips().len() == 2);
+    assert_eq!(singer.clips().len(), 1);
+}
+
+#[test]
+fn two_people_each_record_a_duet_and_receive_the_other_performance() {
+    let mut anna = Rig::new("Anna");
+    anna.share().unwrap();
+    anna.until("ready to invite", |s| {
+        s.sharing().status == moss_session::SharingStatus::Connected && s.sharing().unsent == 0
+    });
+    let mut ben = Rig::without_project("Ben");
+    ben.join(anna.sharing().invite.as_deref().unwrap());
+    let mut a = Singer::on(anna);
+    let mut b = Singer::on(ben);
+    let (organ, _) = a.rig.add_instrument("Organ");
+    let (piano, _) = b.rig.add_instrument("Piano");
+    a.rig.arm_track(organ, true);
+    b.rig.select_track(Some(piano));
+    support::until([&mut a.rig, &mut b.rig], "all tracks shared", |[a, b]| {
+        a.project().track_count() == 4 && a.project() == b.project()
+    });
+    a.rig.record().unwrap();
+    b.rig.record().unwrap();
+    a.listen(BAR_TIME);
+    b.listen(BAR_TIME);
+    let voices = [a.track, b.track];
+    support::until(
+        [&mut a.rig, &mut b.rig],
+        "both see where the other records",
+        |[a, b]| {
+            let on = |rig: &Rig, name: &str| {
+                let people = rig.people();
+                let person = people.into_iter().find(|person| person.name == name);
+                person.and_then(|person| person.recording.zip(person.also_recording))
+            };
+            on(a, "Ben") == Some((piano, voices[1])) && on(b, "Anna") == Some((organ, voices[0]))
+        },
+    );
+    verse(&mut a, 60);
+    press(&b.rig, 67);
+    b.sing(BEAT_TIME, 0.4);
+    release(&b.rig, 67);
+    a.rig.stop();
+    b.rig.stop();
+    a.listen(4 * TICK);
+    b.listen(4 * TICK);
+    support::until(
+        [&mut a.rig, &mut b.rig],
+        "both edits and files arrived",
+        |rigs| {
+            rigs.iter().all(|rig| {
+                let project = rig.project();
+                project.clips().len() == 4
+                    && voices.iter().all(|id| {
+                        project.clips_on(*id).next().is_some_and(|clip| {
+                            let file = project.recording(clip.source).unwrap().file;
+                            rig.file_state(file) == moss_session::FileState::Ready
+                        })
+                    })
+            })
+        },
+    );
+    for rig in [&a.rig, &b.rig] {
+        assert_eq!(played(rig, organ)[0].2, 60);
+        assert_eq!(played(rig, piano)[0].2, 67);
+    }
+    a.rig.undo(UndoScope::Edits).unwrap();
+    support::until(
+        [&mut a.rig, &mut b.rig],
+        "only Ben's pass remains",
+        |rigs| {
+            rigs.iter().all(|rig| {
+                rig.project().clips().len() == 2
+                    && rig.project().clips_on(piano).count() == 1
+                    && rig.project().clips_on(voices[1]).count() == 1
+            })
+        },
+    );
 }

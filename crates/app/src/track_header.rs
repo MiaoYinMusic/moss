@@ -317,7 +317,7 @@ impl Timeline {
     pub fn arm_track(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             if let Some(id) = w.selection().track {
-                w.toggle_arm(id, cx);
+                w.toggle_arm(id, false, cx);
             }
         });
     }
@@ -359,7 +359,7 @@ impl Timeline {
             match i {
                 0 => self.mute(id, cx),
                 1 => self.document.update(cx, |w, cx| w.toggle_solo(id, alt, cx)),
-                _ => self.document.update(cx, |w, cx| w.toggle_arm(id, cx)),
+                _ => self.document.update(cx, |w, cx| w.toggle_arm(id, alt, cx)),
             }
             return;
         }
@@ -489,7 +489,11 @@ pub fn paint_header(
         return;
     }
     let w = t.document.read(cx);
-    let state = w.track_state(track.id);
+    let state = w.session().track_state(track.id);
+    let ready =
+        w.session().live_track() == Some(track.id) && w.project().instrument(track.id).is_some();
+    let recording = w.session().transport().recording
+        && w.recording().iter().any(|take| take.track == track.id);
     let value = |of| w.session().value_of(of).unwrap_or_default();
     let muted = value(Automated::Mute(track.id)) >= 0.5;
     let selected = w.selection().track == Some(track.id);
@@ -511,7 +515,7 @@ pub fn paint_header(
         TrackKind::Audio => Icon::Wave,
         TrackKind::Bus | TrackKind::Output => Icon::Mixer,
     };
-    let quiet = muted || state.silenced;
+    let quiet = muted || state.silenced_by_solo;
     let back = if quiet { theme::control_hover() } else { color };
     p.rounded(tile, width * 0.25, back);
     p.icon(icon, tile.center(), width * 0.66, visible, theme::on(back));
@@ -533,7 +537,7 @@ pub fn paint_header(
     for (i, (label, on, lit)) in [
         ("M", muted, theme::mute()),
         ("S", state.soloed, theme::cycle()),
-        ("R", state.armed, theme::alarm()),
+        ("R", state.armed || recording, theme::alarm()),
     ]
     .into_iter()
     .enumerate()
@@ -542,7 +546,7 @@ pub fn paint_header(
         if i == 2 && !track.kind.has_clips() {
             continue;
         }
-        if i == 2 && locked {
+        if i == 2 && locked && !state.armed {
             // Nobody else can play it.
             p.icon(Icon::Lock, b.center(), 13., visible, theme::text_dim());
             continue;
@@ -558,9 +562,9 @@ pub fn paint_header(
         p.shape(b, corners, bg);
         let fg = if on {
             theme::on(lit)
-        } else if i == 0 && state.silenced {
+        } else if i == 0 && state.silenced_by_solo {
             theme::mute()
-        } else if i == 2 {
+        } else if i == 2 && (ready || track.kind == TrackKind::Audio) {
             theme::alarm()
         } else {
             theme::text()
