@@ -159,10 +159,9 @@ impl Mixing {
         for (track, levels, peak) in &mut self.levels {
             *levels = track.map_or(meters.levels, |id| {
                 let id = TrackId::from_raw(id);
-                let [left, right] = session.take_track_levels(id);
-                // Nobody hears the input, but whoever sets its gain must see it.
-                let input = session.take_input_level(id).unwrap_or_default();
-                [left.max(input[0]), right.max(input[1])]
+                // Keep draining playback peaks while the meter shows the microphone.
+                let playback = session.take_track_levels(id);
+                session.take_input_level(id).unwrap_or(playback)
             });
             *peak = peak.max(20. * levels[0].max(levels[1]).log10());
         }

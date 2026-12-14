@@ -372,3 +372,61 @@ fn a_file_without_a_place_is_offered() {
     });
     assert_eq!(rig.project().clips().next().unwrap().start, BAR);
 }
+
+#[test]
+fn a_bad_placement_leaves_one_undo_step_for_the_other_tracks() {
+    let mut rig = Rig::new("Anna");
+    for (name, from) in [("One", 0), ("Two", moss_model::MAX_TIME), ("Three", 0)] {
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Audio, name, None))
+            .unwrap();
+        let path = rig.folder().join(format!("{name}.caf"));
+        let mut file = moss_media::Recorder::create(&path, SAMPLE_RATE, 1).unwrap();
+        file.append(&[0.1; 4800]).unwrap();
+        file.finish().unwrap();
+        let mut facts = Facts::of_lost_file(SAMPLE_RATE, rig.project().bpm());
+        facts.track = track;
+        facts.from = from;
+        facts.segments[0].tick = from as f64;
+        let mut take = AudioTake::of_file(&path, facts, 4800, rig.core.store.clone()).unwrap();
+        assert!(take.wait(Instant::now() + crate::support::LIMIT));
+        rig.recording.finishing.push(take);
+    }
+    rig.tick();
+    assert_eq!(rig.interrupted_recordings().len(), 1);
+    assert_eq!(rig.project().clips().len(), 2);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(rig.project().clips().len(), 0);
+    assert_eq!(rig.redo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(rig.project().clips().len(), 2);
+}
+
+#[test]
+fn a_crash_with_no_output_still_offers_each_microphone() {
+    let (mut rig, _, _) = singer();
+    let second = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Room", None))
+        .unwrap();
+    let mut stereo = rig.use_offline_input(2);
+    rig.set_track_input(
+        second,
+        InputChannels {
+            first: 1,
+            stereo: false,
+        },
+    )
+    .unwrap();
+    rig.arm_track(second, true);
+    rig.record().unwrap();
+    // As in a_file_without_a_place_is_offered, the song never moves.
+    stereo.feed(&vec![0.1; 2 * 48_000], rig.host_time());
+    stereo.disconnect();
+    let Some(Running::Audio(takes)) = rig.recording.take.take() else {
+        panic!()
+    };
+    for mut take in takes {
+        assert!(take.wait(Instant::now() + crate::support::LIMIT));
+    }
+    rig.open();
+    assert_eq!(rig.interrupted_recordings().len(), 2);
+}

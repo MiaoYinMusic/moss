@@ -394,6 +394,7 @@ impl Session {
 
     /// Uses other settings at once. If a device cannot be opened, the old ones stay.
     pub fn set_preferences(&mut self, new: Preferences) -> Result<(), SessionError> {
+        self.recording.check_preferences(&self.core, &new)?;
         let old = self.core.preferences.clone();
         if (&new.output, new.buffer_frames) != (&old.output, old.buffer_frames)
             && !self.core.is_offline
@@ -404,7 +405,7 @@ impl Session {
         self.core.preferences = new;
         let result = self.recording.preferences_changed(&mut self.core, &old);
         if result.is_err() {
-            self.core.preferences.input = old.input;
+            self.core.preferences = old;
         }
         self.core.update_metronome();
         self.core.changed.devices = true;

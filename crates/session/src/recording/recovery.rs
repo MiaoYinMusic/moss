@@ -45,10 +45,12 @@ impl Unfinished {
         }
         let note = fs::read_to_string(note_of(path)).ok();
         let facts = note.as_deref().and_then(Facts::parse);
-        Ok(Self {
-            facts: facts.unwrap_or_else(|| Facts::of_lost_file(rate, bpm)),
-            frames: bytes / (4 * u64::from(channels)),
-        })
+        let facts = facts.unwrap_or_else(|| Facts::of_lost_file(rate, bpm));
+        let frames = bytes / (4 * u64::from(channels));
+        // A crash may have prevented the session from placing a file recorded
+        // while the output was stalled. Offer it just as on a normal stop.
+        let facts = facts.without_place(frames).unwrap_or(facts);
+        Ok(Self { facts, frames })
     }
 
     /// How long the music is, without the count-in.

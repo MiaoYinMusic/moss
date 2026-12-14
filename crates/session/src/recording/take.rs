@@ -102,7 +102,8 @@ impl AudioTake {
             // A part of them is of no use.
             started.iter().for_each(Self::throw_away);
             for (path, _) in &files[started.len()..] {
-                remove(path);
+                // create_new may have refused a file that was already there.
+                let _ = fs::remove_file(note_of(path));
             }
             return Err(error);
         }
@@ -128,6 +129,7 @@ impl AudioTake {
         std::thread::Builder::new()
             .name("moss recording".into())
             .spawn(move || writer.run())
+            .inspect_err(|_| remove(path))
             .map_err(not_written)?;
         Ok(Self {
             path: path.to_owned(),
@@ -186,17 +188,23 @@ impl AudioTake {
             self.peaks = Some(peaks);
             self.facts.segments = segments;
         }
-        if let Ok(result) = self.done.try_recv() {
-            self.result = Some(result);
-        }
-        self.result.is_some()
+        self.receive(Duration::ZERO)
     }
 
     /// Waits for the file, at most until `end`. Returns whether the writer is done.
     pub fn wait(&mut self, end: Instant) -> bool {
+        self.receive(end.saturating_duration_since(Instant::now()))
+    }
+
+    fn receive(&mut self, time: Duration) -> bool {
         if self.result.is_none() {
-            let time = end.saturating_duration_since(Instant::now());
-            self.result = self.done.recv_timeout(time).ok();
+            self.result = match self.done.recv_timeout(time) {
+                Ok(result) => Some(result),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(MediaError::Invalid(
+                    "The recording writer stopped unexpectedly. Check the unfinished recordings.",
+                ))),
+            };
         }
         self.result.is_some()
     }
@@ -244,7 +252,7 @@ impl AudioTake {
     pub fn stop(&mut self, until: Option<(f64, u32)>) {
         self.facts.until = until;
         if let Some(handle) = &self.handle {
-            handle.stop();
+            handle.stop_pass();
         }
     }
 

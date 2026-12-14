@@ -306,6 +306,12 @@ impl Recording {
             return Err(problem);
         }
         let input = self.input.as_mut().ok_or(EngineError::NoInputDevice)?;
+        let available = input.available_takes();
+        if facts.len() > available {
+            return Err(SessionError::say(format!(
+                "There is room for {available} takes now. Disarm some tracks or wait for the previous recording to finish."
+            )));
+        }
         for facts in &mut facts {
             facts.rate = input.info().sample_rate;
         }
@@ -439,13 +445,12 @@ impl Recording {
                 core.notice(NO_INPUT);
             }
         }
-        let steps = self.arrive(core, &mut takes);
-        if std::mem::take(&mut self.is_undone) {
-            for _ in 0..steps {
-                if let Err(error) = core.editor.undo(UndoScope::Edits) {
-                    core.notice(SessionError::from(error).to_string());
-                }
-            }
+        let landed = self.arrive(core, &mut takes);
+        if std::mem::take(&mut self.is_undone)
+            && landed
+            && let Err(error) = core.editor.undo(UndoScope::Edits)
+        {
+            core.notice(SessionError::from(error).to_string());
         }
         self.update_previews(core);
         // The input was kept open for this, also if no track is armed any more.
@@ -522,8 +527,8 @@ impl Recording {
     }
 
     /// Puts files into the project that are in the store, as one step, or tells the
-    /// user why not, and how to get them back. Returns how many steps there are.
-    fn arrive(&mut self, core: &mut Core, takes: &mut [AudioTake]) -> usize {
+    /// user why not, and how to get them back. Returns whether there is a step.
+    fn arrive(&mut self, core: &mut Core, takes: &mut [AudioTake]) -> bool {
         let mut files = Vec::with_capacity(takes.len());
         for take in takes {
             match take.take_result() {
@@ -548,21 +553,25 @@ impl Recording {
             }
         }
 
+        // Each nested group rolls back its own failed placement. Commit all the
+        // successful ones together, even if a track could not be restored.
         let together = core.editor.group("Record", |editor| {
-            let landed = files.iter().map(|(_, written)| take::land(editor, written));
-            landed.collect::<Result<Vec<_>, _>>()
+            Ok(files
+                .iter()
+                .map(|(_, written)| take::land(editor, written))
+                .collect::<Vec<_>>())
         });
-        let (landed, is_one_step): (Vec<_>, _) = match together {
-            Ok(landed) => (landed.into_iter().map(Ok).collect(), true),
-            Err(error) if files.len() == 1 => (vec![Err(error)], true),
-            // It was the fault of one of them. The others get there without it.
-            Err(_) => {
-                let editor = &mut core.editor;
-                let landed = files.iter().map(|(_, written)| take::land(editor, written));
-                (landed.collect(), false)
+        let landed = match together {
+            Ok(landed) => landed,
+            Err(error) => {
+                let error = SessionError::from(error);
+                for (path, _) in files {
+                    self.keep_after(core, path, &error);
+                }
+                return false;
             }
         };
-        let mut steps = 0;
+        let mut recorded = false;
         for ((path, written), landed) in files.into_iter().zip(landed) {
             let is_there = match landed {
                 Ok(is_there) => is_there,
@@ -571,17 +580,14 @@ impl Recording {
                     continue;
                 }
             };
-            steps += usize::from(is_there);
+            recorded |= is_there;
             let place = written.facts.without_place(written.frames);
             match place.filter(|_| !is_there) {
                 Some(facts) => self.keep_without_place(core, path, &facts),
                 None => take::remove(path),
             }
         }
-        match is_one_step {
-            true => steps.min(1),
-            false => steps,
-        }
+        recorded
     }
 
     fn keep_after(&mut self, core: &mut Core, path: &Path, error: &SessionError) {
@@ -664,13 +670,43 @@ impl Recording {
 
     // ---- the input ---------------------------------------------------------
 
+    /// Check before changing the output, the delay or which tracks are armed.
+    pub fn check_preferences(&self, core: &Core, new: &Preferences) -> Result<(), SessionError> {
+        let changes_input = core.preferences.input != new.input && self.is_recording_audio();
+        let uses_default = core
+            .mix
+            .recorded
+            .iter()
+            .any(|id| !core.mix.inputs.contains_key(id));
+        if changes_input || (uses_default && core.preferences.default_input != new.default_input) {
+            return Err(SessionError::say(
+                "Stop recording first, and then choose another input.",
+            ));
+        }
+        Ok(())
+    }
+
     /// The input device, its channel or the delay are different.
     pub fn preferences_changed(
         &mut self,
         core: &mut Core,
         old: &Preferences,
     ) -> Result<(), SessionError> {
+        if old.input != core.preferences.input
+            && self.needs_input(core)
+            && !core.is_offline
+            && !self.input_is_fed
+        {
+            let input = open_input(core)?;
+            self.use_input(core, input);
+            self.input_problem = None;
+        } else if let Some(input) = &mut self.input {
+            correct(input, &core.preferences);
+        }
         if old.default_input != core.preferences.default_input {
+            self.levels
+                .get_mut()
+                .retain(|id, _| core.mix.inputs.contains_key(id));
             // Now two armed tracks may have the same input.
             let mut taken = Vec::new();
             for track in std::mem::take(&mut core.mix.armed) {
@@ -681,20 +717,6 @@ impl Recording {
                 }
             }
             core.changed.tracks = true;
-        }
-        let is_other = old.input != core.preferences.input;
-        if let Some(input) = &mut self.input {
-            correct(input, &core.preferences);
-        }
-        if is_other && self.is_recording_audio() {
-            return Err(SessionError::say(
-                "Stop recording first, and then choose another input.",
-            ));
-        }
-        if is_other && self.needs_input(core) && !core.is_offline && !self.input_is_fed {
-            // If it fails, the old one stays.
-            self.input = Some(open_input(core)?);
-            self.input_problem = None;
         }
         Ok(())
     }
@@ -710,6 +732,9 @@ impl Recording {
     pub fn input_channels(&self, core: &Core) -> u16 {
         if let Some(input) = &self.input {
             return input.info().channels;
+        }
+        if self.input_is_fed || core.is_offline {
+            return 0;
         }
         let wanted = core.preferences.input.as_ref();
         let devices = moss_engine::input_devices();
@@ -759,11 +784,10 @@ impl Recording {
     fn missing_channel(&self, core: &Core, tracks: &BTreeSet<TrackId>) -> Option<SessionError> {
         let available = self.input.as_ref()?.info().channels;
         let mut tracks = tracks.iter().map(|track| (track, core.input_of(*track)));
-        let is_missing =
-            |input: InputChannels| input.first.saturating_add(input.count()) > available;
-        let (track, input) = tracks.find(|(_, input)| is_missing(*input))?;
+        let last = |input: InputChannels| u32::from(input.first) + u32::from(input.count());
+        let (track, input) = tracks.find(|(_, input)| last(*input) > u32::from(available))?;
         let name = &core.editor.project().track(*track)?.name;
-        let number = input.first + input.count();
+        let number = last(input);
         let inputs = match available {
             1 => "only one input".to_owned(),
             _ => format!("only {available} inputs"),
@@ -814,6 +838,12 @@ impl Recording {
         if !is_lost || self.is_recording_audio() {
             return;
         }
+        if self.is_testing || !core.mix.armed.is_empty() {
+            core.notice(
+                "The input was disconnected. Reconnect it or choose another input in the settings.",
+            );
+        }
+        self.clear_levels();
         self.input = None;
         self.is_testing = false;
         core.changed.devices = true;
@@ -824,11 +854,18 @@ impl Recording {
         let (input, feed) =
             (core.engine).open_offline_input(SAMPLE_RATE, channels, Duration::default());
         self.use_input(core, input);
+        core.changed.devices = true;
         self.input_is_fed = true;
         feed
     }
 
+    fn clear_levels(&mut self) {
+        self.levels.get_mut().clear();
+        self.tested.get_mut().clear();
+    }
+
     fn use_input(&mut self, core: &Core, mut input: AudioInput) {
+        self.clear_levels();
         correct(&mut input, &core.preferences);
         self.input = Some(input);
     }

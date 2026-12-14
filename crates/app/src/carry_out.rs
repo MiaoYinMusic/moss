@@ -119,13 +119,15 @@ impl Shell {
         let editor = session.editor();
         let can_undo =
             !session.recording().is_empty() || editor.undo_label(UndoScope::Edits).is_some();
+        let can_redo =
+            session.can_redo_recording() || editor.redo_label(UndoScope::Edits).is_some();
         let root = root
             .when(can_undo, |root| {
                 root.on_action(in_shell::<Undo>(cx, |this, cx| {
                     this.document.update(cx, |document, cx| document.undo(cx));
                 }))
             })
-            .when(editor.redo_label(UndoScope::Edits).is_some(), |root| {
+            .when(can_redo, |root| {
                 root.on_action(in_shell::<Redo>(cx, |this, cx| {
                     this.document.update(cx, |document, cx| document.redo(cx));
                 }))

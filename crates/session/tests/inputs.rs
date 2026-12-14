@@ -11,6 +11,9 @@ use moss_model::{
 use moss_session::{OfflineInput, Preferences, SAMPLE_RATE, SessionError};
 use support::{Rig, TICK};
 
+#[global_allocator]
+static ALLOCATOR: moss_engine::CheckedAllocator = moss_engine::CheckedAllocator;
+
 const BAR: Ticks = 4 * BEAT;
 /// At 120 bpm.
 const BAR_TIME: Duration = Duration::from_secs(2);
@@ -349,4 +352,229 @@ fn a_track_that_is_gone_comes_back_for_its_recording() {
     let found = tracks.iter().find(|track| track.name == "Voice").unwrap();
     let clip = &band.clips(found.id)[0];
     assert_eq!(band.sound(clip), [0.7; 2]);
+}
+
+#[test]
+fn the_default_cannot_move_a_recording_to_another_input() {
+    let mut band = Band::new();
+    let track = add_track(&mut band.rig, "Guitar");
+    band.rig.arm_track(track, true);
+    band.rig.record().unwrap();
+    let mut new = band.rig.preferences().clone();
+    new.default_input = mono(1);
+    assert!(band.rig.set_preferences(new).is_err());
+    assert_eq!(band.rig.track_input(track), mono(0));
+    assert!(band.rig.track_state(track).armed);
+    band.rig.cancel_recording();
+}
+
+#[test]
+fn a_rejected_device_change_leaves_the_settings_and_arms_alone() {
+    let mut band = Band::new();
+    let track = add_track(&mut band.rig, "Guitar");
+    band.rig.arm_track(track, true);
+    band.rig.record().unwrap();
+    let old = band.rig.preferences().clone();
+    let new = Preferences {
+        input: Some("Other".into()),
+        default_input: mono(1),
+        buffer_frames: 256,
+        ..old.clone()
+    };
+    assert!(band.rig.set_preferences(new).is_err());
+    assert_eq!(band.rig.preferences(), &old);
+    assert!(band.rig.track_state(track).armed);
+    band.rig.cancel_recording();
+}
+
+#[test]
+fn unplugging_while_armed_clears_the_meters_and_warns_once() {
+    let mut band = Band::new();
+    band.play(TICK);
+    band.interface.disconnect();
+    assert!(band.rig.tick().devices);
+    assert!(band.rig.input_levels().is_empty());
+    assert_eq!(band.rig.take_input_level(band.voice), Some([0.; 2]));
+    assert_eq!(band.rig.input_channels(), 0);
+    band.rig.tick();
+    assert_eq!(band.rig.notices().len(), 1);
+    band.rig.use_offline_input(2);
+    assert!(band.rig.record().is_err());
+}
+
+#[test]
+fn a_smaller_interface_has_none_of_the_previous_levels() {
+    let mut band = Band::new();
+    band.play(TICK);
+    let mut input = band.rig.use_offline_input(2);
+    input.feed(&[0.01, 0.02], band.rig.host_time());
+    band.rig.tick();
+    assert_eq!(band.rig.input_levels(), [0.01, 0.02]);
+    assert_eq!(band.rig.take_input_level(band.voice), Some([0.; 2]));
+}
+
+#[test]
+fn the_largest_stored_input_number_is_reported_without_wrapping() {
+    let mut band = Band::new();
+    band.rig
+        .set_track_input(band.voice, stereo(u16::MAX))
+        .unwrap();
+    let error = band.rig.record().unwrap_err().to_string();
+    assert!(error.contains("65537"), "{error}");
+}
+
+#[test]
+fn a_pass_too_large_for_the_engine_does_not_start() {
+    let mut rig = Rig::new("Ben");
+    let _input = rig.use_offline_input(64);
+    for input in (0..64).map(mono).chain([stereo(0)]) {
+        let track = add_track(&mut rig, "Mic");
+        rig.set_track_input(track, input).unwrap();
+        rig.arm_track(track, true);
+    }
+    assert!(rig.record().is_err());
+    assert!(!rig.transport().recording);
+    assert!(!rig.song().join("unfinished").exists());
+}
+
+#[test]
+fn all_64_mics_can_record_again_without_allocating_in_the_callback() {
+    let engine = moss_engine::Engine::offline(moss_engine::Plan::default(), SAMPLE_RATE);
+    let (mut input, mut feed) = engine.open_offline_input(1000.0, 64, Duration::ZERO);
+    let channels: Vec<_> = (0..64).map(mono).collect();
+    let frame = std::array::from_fn::<_, 64, _>(|i| i as f32 / 64.);
+    for n in 0..3 {
+        assert_eq!(input.available_takes(), 64);
+        let mut takes = input.start_takes(&channels).unwrap();
+        assert_eq!(input.available_takes(), 0);
+        let at = moss_engine::host_time_from_nanos(n * 2_000_000);
+        feed.feed(&frame, at);
+        takes[0].handle().stop_pass();
+        feed.feed(&frame, at + moss_engine::host_time_from_nanos(1_000_000));
+        assert_eq!(input.take_levels(), frame);
+        for (take, level) in takes.iter_mut().zip(frame) {
+            let mut samples = [0.; 2];
+            assert_eq!(take.read(&mut samples), 2);
+            assert_eq!(samples, [level; 2]);
+        }
+    }
+    assert_eq!(moss_engine::allocation_violations(), 0);
+}
+
+#[test]
+fn another_recording_and_save_as_wait_for_every_file() {
+    let mut band = Band::new();
+    band.rig.record().unwrap();
+    band.play(BAR_TIME * 2);
+    band.rig.stop();
+    let path = band.rig.folder().join("Copy.moss");
+    assert!(band.rig.record().is_err());
+    assert!(band.rig.save_as(&path).is_err());
+    assert!(!path.exists());
+    assert_eq!(band.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert!(band.rig.save_as_it_is(&path).is_err());
+    assert_eq!(band.rig.redo(UndoScope::Edits).unwrap(), "Record");
+    band.wait();
+    band.rig.save_as(&path).unwrap();
+    assert_eq!(band.rig.project().clips().len(), 3);
+    assert_eq!(band.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(band.rig.project().clips().len(), 0);
+}
+
+#[test]
+fn an_untitled_pass_and_its_choices_survive_save_as() {
+    let rig = Rig::without_project("Anna");
+    let editor = moss_model::Editor::in_memory(rig.profile.me().clone());
+    let mut session = moss_session::Session::with_editor(editor, rig.setup()).unwrap();
+    let mut input = session.use_offline_input(18);
+    let tracks = [mono(17), stereo(14)].map(|channels| {
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Audio, "Mic", None))
+            .unwrap();
+        session.set_track_input(track, channels).unwrap();
+        session.arm_track(track, true);
+        track
+    });
+    session.record().unwrap();
+    for _ in 0..26 {
+        let at = session.host_time();
+        let frames = session.advance(Duration::from_millis(100)).len() / 2;
+        input.feed(&vec![0.2; 18 * frames], at);
+        session.tick();
+    }
+    session.stop();
+    input.disconnect();
+    let end = std::time::Instant::now() + support::LIMIT;
+    while !session.recording().is_empty() {
+        assert!(std::time::Instant::now() < end);
+        session.tick();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    session.save_as(&rig.song()).unwrap();
+    session.close().unwrap();
+    let (mut session, _) = moss_session::Session::open(&rig.song(), rig.setup()).unwrap();
+    assert_eq!(
+        tracks.map(|id| session.track_input(id)),
+        [mono(17), stereo(14)]
+    );
+    let store = Store::open(rig.song().join("files")).unwrap();
+    for track in tracks {
+        let clip = session.project().clips_on(track).next().unwrap();
+        let file = session.project().recording(clip.source).unwrap().file;
+        assert!(store.verify(&moss_media::Hash(file.0)).unwrap());
+    }
+    assert_eq!(session.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(session.project().clips().len(), 0);
+}
+
+#[test]
+fn one_failed_writer_keeps_its_file_and_the_others_land_together() {
+    let mut band = Band::new();
+    band.rig.set_cycle(Some((0, BAR)), true);
+    band.rig.record().unwrap();
+    band.play(BAR_TIME + BAR_TIME / 2);
+    let folder = band.rig.song().join("unfinished");
+    let note = std::fs::read_dir(&folder)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.extension().is_some_and(|ext| ext == "txt")
+                && std::fs::read_to_string(path)
+                    .unwrap()
+                    .contains("name = Voice")
+        })
+        .unwrap();
+    // Only Voice will fail when its writer tries to save the next cycle jump.
+    let file = note.with_extension("caf");
+    band.rig.until("the first verse is written", |_| {
+        file.metadata().is_ok_and(|info| info.len() > 4 * 120_000)
+    });
+    std::fs::create_dir(note.with_extension("new")).unwrap();
+    band.play(BAR_TIME);
+    band.rig.until("the failing writer stops the pass", |s| {
+        !s.transport().recording
+    });
+    band.wait();
+    assert_eq!(band.rig.interrupted_recordings().len(), 1);
+    assert_eq!(band.rig.interrupted_recordings()[0].path, file);
+    assert!(band.clips(band.voice).is_empty());
+    assert_eq!(band.rig.project().clips().len(), 2);
+    assert_eq!(band.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(band.rig.project().clips().len(), 0);
+    band.rig.open();
+    assert_eq!(band.rig.interrupted_recordings().len(), 1);
+    band.rig.recover_recording(&file).unwrap();
+    band.rig.until("voice is back", |s| {
+        s.project().clips_on(band.voice).count() == 1
+    });
+}
+
+#[test]
+fn switching_an_armed_track_drops_the_previous_inputs_peak() {
+    let mut band = Band::new();
+    band.play(TICK);
+    band.rig.set_track_input(band.voice, mono(2)).unwrap();
+    band.play(TICK);
+    assert_eq!(band.rig.take_input_level(band.voice), Some([0.2; 2]));
 }

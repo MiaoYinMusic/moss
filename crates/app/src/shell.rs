@@ -343,6 +343,12 @@ impl Shell {
         if let Some(problem) = problem {
             self.complain(problem, cx);
         }
+        if changed.devices
+            && let Some(Popup::Inputs { track, .. }) = self.open_popup
+        {
+            let channels = self.document.read(cx).session().input_channels();
+            self.open_popup = (channels > 0).then_some(Popup::Inputs { track, channels });
+        }
         if redraw || changed.devices {
             cx.notify();
         }

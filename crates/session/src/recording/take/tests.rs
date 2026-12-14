@@ -124,6 +124,7 @@ fn a_file_without_music_changes_nothing() {
 /// A take of which nobody looks at the previews, and its microphone.
 struct Forgotten {
     take: AudioTake,
+    _input: moss_engine::AudioInput,
     microphone: moss_engine::OfflineInput,
     engine: moss_engine::Engine,
     // Last, because the take writes into it.
@@ -141,10 +142,9 @@ impl Forgotten {
         let take = AudioTake::start(folder.path(), vec![facts], &store, || {
             input.start_takes(&[moss_model::InputChannels::default()])
         });
-        // The take ends without its input.
-        std::mem::forget(input);
         Self {
             take: take.unwrap().remove(0),
+            _input: input,
             microphone,
             engine,
             _folder: folder,
@@ -192,4 +192,115 @@ fn only_one_preview_waits_while_nobody_looks() {
     // And when nothing is new, there is none.
     std::thread::sleep(2 * PREVIEW);
     assert!(waiting(&forgotten).is_none());
+}
+
+#[test]
+fn a_callback_between_stop_requests_cannot_split_a_pass() {
+    let engine = Engine::offline(Plan::default(), 48_000.0);
+    let (mut input, mut feed) = engine.open_offline_input(48_000.0, 2, Duration::ZERO);
+    let folder = TempFolder::new("stop");
+    let store = Store::open(folder.path().join("files")).unwrap();
+    let facts = Facts::of_lost_file(48_000.0, Bpm::default());
+    let channels = [0, 1].map(|first| moss_model::InputChannels {
+        first,
+        stereo: false,
+    });
+    let mut takes = AudioTake::start(folder.path(), vec![facts; 2], &store, || {
+        input.start_takes(&channels)
+    })
+    .unwrap();
+    let mut buffer = |n: u64| {
+        feed.feed(
+            &[0.1; 960],
+            moss_engine::host_time_from_nanos(n * 10_000_000_u64),
+        )
+    };
+    buffer(0);
+    // The main thread is preempted in the loop in Recording::stop.
+    takes[0].stop(None);
+    buffer(1);
+    takes[1].stop(None);
+    buffer(2);
+    let end = Instant::now() + LIMIT;
+    let frames: Vec<_> = takes
+        .iter_mut()
+        .map(|take| {
+            assert!(take.wait(end));
+            take.take_result().unwrap().unwrap().frames
+        })
+        .collect();
+    assert_eq!(frames, [960, 960]);
+}
+
+#[test]
+fn a_slow_writer_gets_the_last_silence_even_after_disconnect() {
+    let engine = Engine::offline(Plan::default(), 48_000.0);
+    let (mut input, mut feed) = engine.open_offline_input(1000.0, 2, Duration::ZERO);
+    let channels = [false, true].map(|stereo| moss_model::InputChannels { first: 0, stereo });
+    let mut takes = input.start_takes(&channels).unwrap();
+    let mut samples = [0.0; 2000];
+    let mut fast = 0;
+    for n in 0..12 {
+        feed.feed(
+            &[0.25; 2000],
+            moss_engine::host_time_from_nanos(n * 1_000_000_000),
+        );
+        fast += takes[0].read(&mut samples);
+    }
+    feed.disconnect();
+    let slow = &mut takes[1];
+    assert_eq!(slow.handle().lost_frames(), 2000);
+    let mut read = 0;
+    loop {
+        let count = slow.read(&mut samples);
+        if count == 0 {
+            break;
+        }
+        if read >= 10_000 {
+            assert!(samples[..count].iter().all(|sample| *sample == 0.0));
+        }
+        read += count / 2;
+    }
+    assert_eq!(read, fast);
+}
+
+#[test]
+fn a_writer_that_dies_cannot_hold_up_the_other_files() {
+    let mut forgotten = Forgotten::new();
+    forgotten.microphone.disconnect();
+    let take = &mut forgotten.take;
+    assert!(take.wait(Instant::now() + LIMIT));
+    // As if the thread exited after closing the file but before sending the result.
+    take.result = None;
+    take.done = mpsc::channel().1;
+    assert!(take.look());
+    assert!(take.look());
+    assert!(take.take_result().unwrap().is_err());
+    assert!(take.wait(Instant::now()));
+    assert!(take.take_result().unwrap().is_err());
+}
+
+#[test]
+fn a_failed_create_does_not_remove_somebody_elses_file() {
+    let folder = TempFolder::new("collision");
+    let store = Store::open(folder.path().join("files")).unwrap();
+    let engine = Engine::offline(Plan::default(), 48_000.0);
+    let (mut input, _feed) = engine.open_offline_input(48_000.0, 2, Duration::ZERO);
+    let facts = Facts::of_lost_file(48_000.0, Bpm::default());
+    let mut occupied = PathBuf::new();
+    let result = AudioTake::start(folder.path(), vec![facts; 2], &store, || {
+        let notes = fs::read_dir(folder.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path());
+        let note = notes
+            .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
+            .max()
+            .unwrap();
+        occupied = note.with_extension("caf");
+        fs::write(&occupied, b"another take").unwrap();
+        input.start_takes(&[moss_model::InputChannels::default(); 2])
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(occupied).unwrap(), b"another take");
 }

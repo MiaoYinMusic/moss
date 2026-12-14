@@ -131,6 +131,9 @@ impl Session {
                 "Stop recording first, and then choose another input.",
             ));
         }
+        if self.core.input_of(track) != input {
+            self.recording.levels.get_mut().remove(&track);
+        }
         self.core.mix.inputs.insert(track, input);
         if self.core.mix.armed.contains(&track) {
             self.arm_alone(track);
@@ -150,6 +153,11 @@ impl Session {
     /// count-in until the real ones are in the project.
     pub fn recording(&self) -> &[RecordingPreview] {
         self.recording.previews()
+    }
+
+    /// Undo hid the previews, but the files have not reached the edit history yet.
+    pub fn can_redo_recording(&self) -> bool {
+        self.recording.is_undone
     }
 
     /// Recordings that a crash has interrupted. Offer them after opening.

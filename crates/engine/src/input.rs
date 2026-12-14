@@ -57,6 +57,8 @@ pub struct AudioInput {
     stream: Option<Stream>,
     to_callback: Producer<Recording>,
     finished: Consumer<Recording>,
+    /// Includes takes still waiting for their first callback.
+    outstanding: usize,
     shared: Arc<Shared>,
     info: InputInfo,
 }
@@ -109,6 +111,14 @@ impl AudioInput {
         self.shared.correction.store(nanos, Relaxed);
     }
 
+    /// How many takes can start together now, including room freed since the last start.
+    pub fn available_takes(&mut self) -> usize {
+        while self.finished.pop().is_ok() {
+            self.outstanding -= 1;
+        }
+        MAX_TAKES.saturating_sub(self.outstanding)
+    }
+
     /// Starts to record these channels with the next buffer, each into a take of its
     /// own. All begin with the same frame, so microphones around one instrument stay
     /// together. Start it before the transport, and find out from
@@ -117,22 +127,24 @@ impl AudioInput {
     /// Up to 64 takes can run at the same time. Further ones end at once. Dropping a
     /// take ends it too.
     pub fn start_takes(&mut self, wanted: &[InputChannels]) -> Result<Vec<Take>, EngineError> {
-        while self.finished.pop().is_ok() {}
+        let available = self.available_takes();
+        let pass = Arc::new(AtomicU64::new(u64::MAX));
         let mut recordings = Vec::with_capacity(wanted.len());
         let mut takes = Vec::with_capacity(wanted.len());
         for channels in wanted {
             let places = places(*channels, self.info.channels)?;
-            let (recording, take) = self.new_take(places, channels.count());
+            let (recording, take) = self.new_take(places, channels.count(), pass.clone());
             recordings.push(recording);
             takes.push(take);
         }
         // The callback sees all of them or none. Too many for one callback end there.
         let count = recordings.len();
         match self.to_callback.write_chunk_uninit(count) {
-            Ok(chunk) => {
+            Ok(chunk) if count <= available => {
                 chunk.fill_from_iter(recordings);
+                self.outstanding += count;
             }
-            Err(_) => {
+            _ => {
                 for recording in recordings {
                     recording.state.is_done.store(true, Release);
                 }
@@ -141,11 +153,16 @@ impl AudioInput {
         Ok(takes)
     }
 
-    fn new_take(&self, places: [usize; 2], channels: u16) -> (Recording, Take) {
+    fn new_take(
+        &self,
+        places: [usize; 2],
+        channels: u16,
+        pass: Arc<AtomicU64>,
+    ) -> (Recording, Take) {
         let frames = (RING_SECONDS * self.info.sample_rate) as usize;
         let (samples_in, samples) = RingBuffer::new(frames * usize::from(channels));
         let (segments_in, new_segments) = RingBuffer::new(MAX_SEGMENTS);
-        let state = Arc::new(TakeState::default());
+        let state = Arc::new(TakeState::new(pass));
         let recording = Recording {
             samples: samples_in,
             segments: segments_in,
@@ -160,6 +177,7 @@ impl AudioInput {
         };
         let take = Take {
             samples,
+            read_frames: 0,
             new_segments,
             segments: Vec::new(),
             channels,
@@ -186,6 +204,7 @@ impl Drop for AudioInput {
 /// A recording. It belongs to the thread that writes the file.
 pub struct Take {
     samples: Consumer<f32>,
+    read_frames: u64,
     new_segments: Consumer<Segment>,
     segments: Vec<Segment>,
     channels: u16,
@@ -201,6 +220,8 @@ pub struct TakeHandle {
 }
 
 struct TakeState {
+    /// Shared by the takes of one call to start_takes.
+    pass_stop_at: Arc<AtomicU64>,
     /// The last sample to record is the one at this time.
     stop_at: AtomicU64,
     is_done: AtomicBool,
@@ -210,9 +231,10 @@ struct TakeState {
     rate: AtomicU64,
 }
 
-impl Default for TakeState {
-    fn default() -> Self {
+impl TakeState {
+    fn new(pass_stop_at: Arc<AtomicU64>) -> Self {
         Self {
+            pass_stop_at,
             stop_at: AtomicU64::new(u64::MAX),
             is_done: AtomicBool::new(false),
             frames: AtomicU64::new(0),
@@ -268,6 +290,11 @@ impl TakeHandle {
         self.state.stop_at.fetch_min(self.input.now(), Relaxed);
     }
 
+    /// Ends every take started together with this one on the same buffer.
+    pub fn stop_pass(&self) {
+        self.state.pass_stop_at.fetch_min(self.input.now(), Relaxed);
+    }
+
     pub fn status(&self) -> TakeStatus {
         if self.state.is_done.load(Acquire) {
             return TakeStatus::Stopped;
@@ -275,7 +302,11 @@ impl TakeHandle {
         if self.input.failed.load(Acquire) {
             return TakeStatus::Disconnected;
         }
-        let stop_at = self.state.stop_at.load(Relaxed);
+        let stop_at = self
+            .state
+            .stop_at
+            .load(Relaxed)
+            .min(self.state.pass_stop_at.load(Relaxed));
         let overdue = self.input.now() > stop_at.saturating_add(STOP_TIMEOUT);
         match overdue || self.input.closed.load(Acquire) {
             true => TakeStatus::Stopped,
@@ -335,8 +366,18 @@ impl Take {
     /// }
     /// ```
     pub fn read(&mut self, samples: &mut [f32]) -> usize {
+        let ended = self.handle.status() != TakeStatus::Recording;
+        let channels = usize::from(self.channels);
         let count = samples.len().min(self.samples.slots());
-        let count = count - count % usize::from(self.channels);
+        let count = count - count % channels;
+        if ended && count == 0 {
+            // The ring was full at the end. No callback will pay the remaining silence.
+            let owed = self.handle.frames().saturating_sub(self.read_frames);
+            let frames = (samples.len() / channels).min(owed as usize);
+            samples[..frames * channels].fill(0.0);
+            self.read_frames += frames as u64;
+            return frames * channels;
+        }
         let Ok(chunk) = self.samples.read_chunk(count) else {
             // It asked for no more than there is.
             return 0;
@@ -345,6 +386,7 @@ impl Take {
         samples[..first.len()].copy_from_slice(first);
         samples[first.len()..count].copy_from_slice(second);
         chunk.commit_all();
+        self.read_frames += (count / channels) as u64;
         count
     }
 
@@ -395,7 +437,14 @@ struct Recording {
 impl Recording {
     /// Records a buffer whose first frame was at the microphone at `at`. Returns
     /// whether the take goes on.
-    fn record(&mut self, buffer: &Buffer, at: u64, rate: f64, playhead: &Playhead) -> bool {
+    fn record(
+        &mut self,
+        buffer: &Buffer,
+        at: u64,
+        rate: f64,
+        playhead: &Playhead,
+        pass_stop: u64,
+    ) -> bool {
         match self.due_at {
             None => self.started_at = at,
             Some(due) if at > due + GAP => {
@@ -425,7 +474,7 @@ impl Recording {
             self.state.rate.store(measured.to_bits(), Relaxed);
         }
         // Without the [`Take`], nobody can read it, or stop it any more.
-        end < self.state.stop_at.load(Relaxed) && !self.samples.is_abandoned()
+        end < pass_stop.min(self.state.stop_at.load(Relaxed)) && !self.samples.is_abandoned()
     }
 
     /// Goes on as if `frames` frames of silence had been recorded.
@@ -554,12 +603,9 @@ impl Capture {
     /// The audio callback. `captured_at` is when the first frame came out of the
     /// hardware.
     fn receive(&mut self, buffer: &Buffer, captured_at: u64) {
+        // The sender reserves a place for each take until we return it.
         while let Ok(recording) = self.inbox.pop() {
-            if self.recordings.len() < MAX_TAKES {
-                self.recordings.push(recording);
-            } else {
-                self.finish(recording);
-            }
+            self.recordings.push(recording);
         }
         buffer.measure(&mut self.peaks, &self.shared.levels);
         if self.shared.failed.load(Relaxed) {
@@ -569,24 +615,29 @@ impl Capture {
         let correction = self.shared.correction.load(Relaxed);
         let at = captured_at.saturating_sub(self.latency);
         let at = at.saturating_add_signed(-correction);
-        let mut i = 0;
-        while i < self.recordings.len() {
-            let recording = &mut self.recordings[i];
-            if recording.record(buffer, at, self.sample_rate, &self.shared.playhead) {
-                i += 1;
-                continue;
+        // Keep each pass together and read its stop request only once per buffer.
+        let mut previous = None;
+        let mut stop = u64::MAX;
+        let done = self.recordings.extract_if(.., |recording| {
+            let pass = &recording.state.pass_stop_at;
+            let id = Arc::as_ptr(pass);
+            if previous != Some(id) {
+                previous = Some(id);
+                stop = pass.load(Relaxed);
             }
-            let recording = self.recordings.swap_remove(i);
-            self.finish(recording);
+            !recording.record(buffer, at, self.sample_rate, &self.shared.playhead, stop)
+        });
+        for recording in done {
+            Self::finish(&mut self.finished, recording);
         }
     }
 
     /// Ends a take and sends it back, to be freed.
-    fn finish(&mut self, recording: Recording) {
+    fn finish(finished: &mut Producer<Recording>, recording: Recording) {
         recording.state.is_done.store(true, Release);
         // There is room for all that can exist. If not, leaking is better than
         // freeing memory here.
-        if let Err(rtrb::PushError::Full(recording)) = self.finished.push(recording) {
+        if let Err(rtrb::PushError::Full(recording)) = finished.push(recording) {
             std::mem::forget(recording);
         }
     }
@@ -617,6 +668,7 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
         stream: None,
         to_callback,
         finished,
+        outstanding: 0,
         shared,
         info,
     };

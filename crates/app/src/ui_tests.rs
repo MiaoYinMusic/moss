@@ -1563,6 +1563,34 @@ fn each_audio_track_chooses_its_input_in_its_strip(cx: &mut TestAppContext) {
     let tracks: Vec<_> = selected.iter().map(|id| r.clip(*id).0).collect();
     assert_eq!(tracks, [first, second]);
     assert_eq!(r.selected_track(), first);
+    // A loud old region must not hide the level of a quiet microphone.
+    while !r.document.read_with(r.cx, |w, _| {
+        selected
+            .iter()
+            .all(|id| w.session().region_sound(*id) == Some(moss_session::RegionSound::UpToDate))
+    }) {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(2));
+        r.tick();
+    }
+    r.document
+        .update(r.cx, |w, _| w.session_mut().play_from(end));
+    for _ in 0..6 {
+        let at = r.document.read_with(r.cx, |w, _| w.session().host_time());
+        interface.feed(&[0.01; 4 * 480], at);
+        let audio = r.advance(10);
+        assert!(support::peak(&audio) > 0.1);
+    }
+    let level = r.shell(|s| {
+        s.mixing
+            .levels()
+            .iter()
+            .find(|it| it.0 == Some(2))
+            .unwrap()
+            .1
+    });
+    assert_eq!(level, [0.01; 2]);
+    r.press("space", false);
     r.press("cmd-z", false);
     assert!(r.project(|p| p.clips().count()) == before.len());
 
@@ -2637,4 +2665,74 @@ fn take_over_is_in_the_menus_and_in_the_piano_roll(cx: &mut TestAppContext) {
     let drums = r.header(1, 90., 29.);
     r.right_click(drums);
     assert!(r.cx.debug_bounds(TAKE_OVER).is_none());
+}
+
+#[gpui::test]
+fn an_open_input_menu_follows_a_smaller_interface(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(18);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.tick();
+    r.click_widget("input-slot");
+    r.frames();
+    assert!(r.cx.debug_bounds("Input 17–18").is_some());
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().use_offline_input(1);
+    });
+    r.tick();
+    r.frames();
+    assert!(r.cx.debug_bounds("Input 17–18").is_none());
+    assert!(r.cx.debug_bounds("Input 1").is_some());
+}
+
+#[gpui::test]
+fn redo_works_while_the_recording_is_still_being_written(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(2);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.tick();
+    r.press("r", false);
+    r.press("space", false);
+    let previews = |r: &Rig| r.document.read_with(r.cx, |w, _| w.recording().len());
+    assert_eq!(previews(&r), 1);
+    r.press("cmd-z", false);
+    r.frames();
+    assert_eq!(previews(&r), 0);
+    r.press("cmd-shift-z", false);
+    assert_eq!(previews(&r), 1);
+    r.document
+        .update(r.cx, |w, _| w.session_mut().cancel_recording());
+}
+
+#[gpui::test]
+fn the_last_pair_of_a_64_channel_interface_is_reachable(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = TrackId::from_raw(2);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(64);
+        w.select_track(track, cx);
+    });
+    r.tick();
+    r.click_widget("input-slot");
+    r.frames();
+    let list = r.cx.debug_bounds("menu-inputs-list").unwrap();
+    r.scroll(
+        list.center(),
+        point(px(0.), px(-3000.)),
+        Modifiers::default(),
+    );
+    r.frames();
+    let last = r.cx.debug_bounds("Input 63–64").unwrap();
+    assert!(list.contains(&last.center()), "{last:?} in {list:?}");
+    assert_eq!(last.size.height, px(24.));
+    r.click_widget("Input 63–64");
+    r.tick();
+    let chosen = r
+        .document
+        .read_with(r.cx, |w, _| w.session().track_input(track));
+    assert_eq!(chosen.to_string(), "Input 63–64");
 }
