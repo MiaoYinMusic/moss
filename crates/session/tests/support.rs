@@ -333,6 +333,7 @@ impl PluginHost for FakePlugins {
             revision: Cell::default(),
             requests: Cell::default(),
             reads: Cell::default(),
+            catalog: RefCell::default(),
             delay_list: Cell::default(),
             delay_set: Cell::default(),
             refuse: Cell::default(),
@@ -360,6 +361,7 @@ pub struct FakePlugin {
     pub revision: Cell<u32>,
     pub requests: Cell<u32>,
     pub reads: Cell<u32>,
+    pub catalog: RefCell<Option<Vec<ParameterInfo>>>,
     pub delay_list: Cell<bool>,
     pub delay_set: Cell<bool>,
     pub refuse: Cell<bool>,
@@ -433,6 +435,9 @@ impl LoadedPlugin for Loaded {
             if fake.delay_list.get() {
                 return std::task::Poll::Pending;
             }
+            if let Some(list) = fake.catalog.borrow().as_ref() {
+                return std::task::Poll::Ready(Ok(list.clone()));
+            }
             std::task::Poll::Ready(Ok(vec![ParameterInfo {
                 id: 7,
                 title: format!("Knob {revision}"),
@@ -452,8 +457,9 @@ impl LoadedPlugin for Loaded {
         self.0.reads.set(self.0.reads.get() + 1);
         self.reply(Ok(vec![f64::from(self.0.knob()) / 255.0; ids.len()]))
     }
-    fn text_of(&self, _: u32, value: f64) -> Reply<String> {
-        self.reply(Ok(format!("{:.0}%", value * 100.0)))
+    fn text_of(&self, id: u32, value: f64) -> Reply<String> {
+        let unit = if id == 7 { "%" } else { " Hz" };
+        self.reply(Ok(format!("{:.0}{unit}", value * 100.0)))
     }
     fn set_parameter(&self, id: u32, value: f64) -> Reply<()> {
         if id != 7 {

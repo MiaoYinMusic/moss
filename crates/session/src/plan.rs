@@ -355,12 +355,19 @@ impl Mix {
             }
         });
         let knobs = project.automated(id).into_iter().filter_map(|of| {
-            let Automated::Knob(slot, knob) = of else {
-                return None;
+            let (slot, parameter) = match of {
+                Automated::Knob(slot, knob) => (slot, u32::from(knob)),
+                Automated::Parameter(slot, id)
+                    if track.kind != TrackKind::Instrument
+                        && !self.held_parameters.contains(&(slot, id)) =>
+                {
+                    (slot, id)
+                }
+                _ => return None,
             };
             Some(PlanParameter {
                 slot: material.place_of(slot)?,
-                parameter: knob.into(),
+                parameter,
                 curve: curve(of)?,
             })
         });

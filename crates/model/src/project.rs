@@ -300,6 +300,8 @@ pub struct Project {
     pub(crate) routes: BTreeMap<TrackId, Vec<BusSend>>,
     /// Curves with at least one point, also of what is deleted.
     pub(crate) points: BTreeMap<Automated, Points>,
+    /// First-pass events and the complete played curves, by instrument track.
+    pub(crate) region_points: BTreeMap<TrackId, BTreeMap<Automated, Points>>,
     /// All that are not deleted, also those that do not play.
     pub(crate) slots: BTreeMap<SlotId, Slot>,
     /// The slots that play, in order. Also of deleted tracks, because clips may

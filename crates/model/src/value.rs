@@ -226,6 +226,8 @@ pub enum Automated {
     Level(SendId),
     /// A knob of a built-in effect, from 0 to 1 of its travel.
     Knob(SlotId, u16),
+    /// Normalized VST3 parameter. On instrument tracks its points live in regions.
+    Parameter(SlotId, u32),
 }
 
 impl Automated {
@@ -233,7 +235,7 @@ impl Automated {
     pub fn motion(self) -> Motion {
         match self {
             Self::Volume(_) | Self::Level(_) => Motion::Fader,
-            Self::Pan(_) | Self::Knob(..) => Motion::Straight,
+            Self::Pan(_) | Self::Knob(..) | Self::Parameter(..) => Motion::Straight,
             Self::Mute(_) => Motion::Step,
         }
     }
@@ -244,7 +246,7 @@ impl Automated {
             Self::Volume(_) | Self::Level(_) => value.clamp(MIN_VOLUME_DB, MAX_VOLUME_DB),
             Self::Pan(_) => value.clamp(-1.0, 1.0),
             Self::Mute(_) => f64::from(value >= 0.5),
-            Self::Knob(..) => value.clamp(0.0, 1.0),
+            Self::Knob(..) | Self::Parameter(..) => value.clamp(0.0, 1.0),
         }
     }
 
@@ -259,7 +261,7 @@ impl Automated {
         match self {
             Self::Volume(_) | Self::Level(_) => fader_position(value),
             Self::Pan(_) => (value + 1.0) / 2.0,
-            Self::Mute(_) | Self::Knob(..) => value,
+            Self::Mute(_) | Self::Knob(..) | Self::Parameter(..) => value,
         }
     }
 
@@ -270,7 +272,7 @@ impl Automated {
             Self::Volume(_) | Self::Level(_) => fader_decibels(height),
             Self::Pan(_) => height * 2.0 - 1.0,
             Self::Mute(_) => f64::from(height >= 0.5),
-            Self::Knob(..) => height,
+            Self::Knob(..) | Self::Parameter(..) => height,
         }
     }
 }
@@ -505,6 +507,27 @@ impl<T: Into<Self>> From<Option<T>> for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unrecognized_parameter_address_round_trips_as_an_opaque_value() {
+        let slot = SlotId(ObjectId::from_raw(7));
+        let point = |of| {
+            Value::Birth(Birth::Point {
+                of,
+                tick: 0,
+                value: 0.75,
+            })
+            .to_bytes()
+        };
+        let mut bytes = point(Automated::Parameter(slot, 17));
+        let knob = point(Automated::Knob(slot, 17));
+        let tag = bytes.iter().zip(&knob).position(|(a, b)| a != b).unwrap();
+        assert_eq!((knob[tag], bytes[tag]), (4, 5));
+        assert_eq!(Value::from_bytes(&bytes).to_bytes(), bytes);
+        bytes[tag] += 1;
+        assert_eq!(Value::from_bytes(&bytes), Value::Raw(bytes.clone().into()));
+        assert_eq!(Value::from_bytes(&bytes).to_bytes(), bytes);
+    }
 
     #[test]
     fn values_survive_and_what_is_unknown_is_kept() {

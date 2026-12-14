@@ -1,12 +1,13 @@
 //! Requests belong to one running instance. A restart discards even replies
 //! that are still on their way from the previous process.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use moss_engine::host_time_from_nanos;
 use moss_host::{ParameterEdit, ParameterInfo};
-use moss_model::SlotId;
+use moss_model::{SlotId, Ticks, TrackKind};
 
 use super::Sounds;
 use super::live::{Phase, Running, reason};
@@ -26,11 +27,11 @@ pub(super) struct Parameters {
     list: Option<Rc<[ParameterInfo]>>,
     asking: Option<Reply<Vec<ParameterInfo>>>,
     values: BTreeMap<u32, f64>,
-    watching: BTreeMap<u32, u64>,
+    watching: RefCell<BTreeMap<u32, u64>>,
     next: u64,
     reading: Option<(Vec<u32>, Reply<Vec<f64>>)>,
     text: VecDeque<(TextKey, Option<String>)>,
-    formatting: BTreeMap<TextKey, Reply<String>>,
+    formatting: RefCell<BTreeMap<TextKey, Reply<String>>>,
     setting: VecDeque<Setting>,
     pub hurry_when_set: bool,
     hands: Hands,
@@ -42,6 +43,8 @@ struct Setting {
     /// Only changes from our own window start gestures. Returning to the
     /// curve after a release must never start another one.
     gesture: Option<(u64, f64)>,
+    /// A mouse-up may arrive before the plug-in answers the last move.
+    release: Option<(u64, bool)>,
     reply: Reply<()>,
 }
 
@@ -57,7 +60,7 @@ impl Parameters {
             self.list = None;
             self.asking = Some(plugin.parameters());
             self.text.clear();
-            self.formatting.clear();
+            self.formatting.get_mut().clear();
             self.values.clear();
             self.reading = None;
             self.next = 0;
@@ -68,6 +71,7 @@ impl Parameters {
             match reply {
                 Ok(list) => {
                     self.watching
+                        .get_mut()
                         .retain(|id, _| list.iter().any(|p| p.id == *id));
                     self.list = Some(list.into());
                 }
@@ -82,13 +86,13 @@ impl Parameters {
 
     fn poll_values(&mut self, plugin: &dyn LoadedPlugin, core: &mut Core, slot: SlotId) {
         let now = core.engine.host_time();
-        self.watching.retain(|_, until| *until >= now);
+        self.watching.get_mut().retain(|_, until| *until >= now);
         if self.reading.is_none()
             && self.list.is_some()
-            && !self.watching.is_empty()
+            && !self.watching.get_mut().is_empty()
             && now >= self.next
         {
-            let ids: Vec<_> = self.watching.keys().copied().collect();
+            let ids: Vec<_> = self.watching.get_mut().keys().copied().collect();
             let reply = plugin.parameter_values(&ids);
             self.reading = Some((ids, reply));
             self.next = now.saturating_add(host_time_from_nanos(50_000_000));
@@ -105,7 +109,7 @@ impl Parameters {
             }
             self.reading = None;
         }
-        self.formatting.retain(|key, reply| {
+        self.formatting.get_mut().retain(|key, reply| {
             let Some(result) = answer(reply) else {
                 return true;
             };
@@ -136,6 +140,9 @@ impl Parameters {
                 }
                 Err(error) => core.notice(reason(error)),
             }
+            if let Some((time, cancel)) = setting.release {
+                self.hands.let_go(core, slot, setting.id, time, cancel);
+            }
             self.setting.pop_front();
             core.changed.parameters.insert(slot);
         }
@@ -160,6 +167,7 @@ impl Parameters {
             id,
             value,
             gesture,
+            release: None,
             reply,
         });
         Ok(false)
@@ -195,6 +203,9 @@ impl Sounds {
             };
             let (slot, plugin, p) = (live.slot, &*running.plugin, &mut running.parameters);
             p.poll(plugin, core, slot);
+            if !closing {
+                p.hands.begin_write(core, slot, live.track);
+            }
             for event in plugin.take_edits() {
                 let time = host_time_from_nanos(event.host_nanos);
                 let id = match event.edit {
@@ -211,7 +222,12 @@ impl Sounds {
                     .get(&id)
                     .copied()
                     .or_else(|| p.info(id).map(|info| info.default_normalized));
-                p.hands.edit(core, slot, time, event.edit, fixed);
+                if p.info(id)
+                    .is_none_or(|info| info.can_automate && !info.is_read_only)
+                    || p.hands.held(id)
+                {
+                    p.hands.edit(core, slot, time, event.edit, fixed);
+                }
                 if let ParameterEdit::Moved(id, value) = event.edit {
                     p.values.insert(id, value);
                 }
@@ -219,7 +235,13 @@ impl Sounds {
             }
             p.hands.tick(core, slot, closing);
             for (id, value) in p.hands.take_returns() {
-                if !playing.contains(&live.track) {
+                if core
+                    .editor
+                    .project()
+                    .track(live.track)
+                    .is_some_and(|t| t.kind == TrackKind::Instrument)
+                    && !playing.contains(&live.track)
+                {
                     continue;
                 }
                 if let Err(error) = p.send(plugin, id, value, None) {
@@ -252,23 +274,83 @@ impl Sounds {
 }
 
 impl Session {
-    /// The current catalog. Its order may change. Use parameter ids for edits.
-    pub fn plugin_parameters(&self, slot: SlotId) -> Option<Rc<[ParameterInfo]>> {
-        let live = self
-            .sounds
+    fn running_plugin(&self, slot: SlotId) -> Option<&Running> {
+        self.sounds
             .slots
             .live
             .iter()
-            .find(|live| live.slot == slot)?;
-        live.running()?.parameters.list.clone()
+            .find(|l| l.slot == slot)?
+            .running()
+    }
+
+    pub(crate) fn parameter_overridden(&self, slot: SlotId, id: u32) -> bool {
+        self.running_plugin(slot).is_some_and(|r| {
+            r.parameters.hands.held(id)
+                || r.parameters
+                    .setting
+                    .iter()
+                    .any(|s| s.id == id && s.gesture.is_some())
+        })
+    }
+
+    pub(crate) fn held_plugin_tracks(&self) -> impl Iterator<Item = moss_model::TrackId> + '_ {
+        self.sounds.slots.live.iter().filter_map(|live| {
+            let p = &live.running()?.parameters;
+            (p.hands.ids().next().is_some() || p.setting.iter().any(|s| s.gesture.is_some()))
+                .then_some(live.track)
+        })
+    }
+
+    pub(crate) fn parameter_held(&self, slot: SlotId, id: u32) -> bool {
+        self.running_plugin(slot)
+            .is_some_and(|r| r.parameters.hands.in_hand(id))
+    }
+
+    pub(crate) fn parameter_writing(&self, slot: SlotId, id: u32) -> Option<&[(Ticks, f64)]> {
+        self.running_plugin(slot)?.parameters.hands.writing(id)
+    }
+
+    pub(crate) fn hold_parameter(
+        &mut self,
+        slot: SlotId,
+        id: u32,
+        value: f64,
+    ) -> Result<(), SessionError> {
+        self.turn_parameter(slot, id, value, true)
+    }
+
+    pub(crate) fn release_parameter(&mut self, slot: SlotId, id: u32, cancel: bool) {
+        let Some(running) = self.sounds.running_mut(slot) else {
+            return;
+        };
+        let p = &mut running.parameters;
+        let time = self.core.engine.host_time();
+        if let Some(setting) = p
+            .setting
+            .iter_mut()
+            .rfind(|s| s.id == id && s.gesture.is_some())
+        {
+            setting.release = Some((time, cancel));
+        } else {
+            p.hands.let_go(&mut self.core, slot, id, time, cancel);
+        }
+        self.core.changed.parameters.insert(slot);
+    }
+
+    /// The current catalog. Its order may change. Use parameter ids for edits.
+    pub fn plugin_parameters(&self, slot: SlotId) -> Option<Rc<[ParameterInfo]>> {
+        self.running_plugin(slot)?.parameters.list.clone()
     }
 
     /// Asking keeps this value in the next second's batched reads.
-    pub fn plugin_parameter(&mut self, slot: SlotId, id: u32) -> Option<f64> {
-        let p = &mut self.sounds.running_mut(slot)?.parameters;
-        p.info(id)?;
+    pub fn plugin_parameter(&self, slot: SlotId, id: u32) -> Option<f64> {
+        let p = &self.running_plugin(slot)?.parameters;
+        if p.info(id).is_none() {
+            return p.values.get(&id).copied();
+        }
         let now = self.core.engine.host_time();
         p.watching
+            .borrow_mut()
             .insert(id, now.saturating_add(host_time_from_nanos(1_000_000_000)));
         p.values.get(&id).copied()
     }
@@ -280,6 +362,16 @@ impl Session {
         slot: SlotId,
         id: u32,
         value: f64,
+    ) -> Result<(), SessionError> {
+        self.turn_parameter(slot, id, value, false)
+    }
+
+    fn turn_parameter(
+        &mut self,
+        slot: SlotId,
+        id: u32,
+        value: f64,
+        hold: bool,
     ) -> Result<(), SessionError> {
         if !(0.0..=1.0).contains(&value) {
             return Err(SessionError::say("Enter a parameter value from 0 to 1."));
@@ -313,7 +405,18 @@ impl Session {
             ));
         }
         let time = self.core.engine.host_time();
-        if p.send(&*running.plugin, id, value, Some((time, fixed)))? {
+        let gesture = info.can_automate.then_some((time, fixed));
+        let accepted = p.send(&*running.plugin, id, value, gesture)?;
+        if hold && gesture.is_some() {
+            p.hands.edit(
+                &mut self.core,
+                slot,
+                time,
+                ParameterEdit::Touched(id),
+                Some(fixed),
+            );
+        }
+        if accepted && gesture.is_some() {
             p.hands.edit(
                 &mut self.core,
                 slot,
@@ -329,19 +432,20 @@ impl Session {
 
     /// A display string in the plug-in's units. Watch Changed::parameters
     /// for the answer. Only a bounded number of requests can be outstanding.
-    pub fn parameter_text(&mut self, slot: SlotId, id: u32, value: f64) -> Option<String> {
+    pub fn parameter_text(&self, slot: SlotId, id: u32, value: f64) -> Option<String> {
         if !(0.0..=1.0).contains(&value) {
             return None;
         }
-        let running = self.sounds.running_mut(slot)?;
-        let p = &mut running.parameters;
+        let running = self.running_plugin(slot)?;
+        let p = &running.parameters;
         p.info(id)?;
         let key = (id, value.to_bits());
         if let Some((_, text)) = p.text.iter().find(|(k, _)| *k == key) {
             return text.clone();
         }
-        if p.formatting.len() < IN_FLIGHT {
-            p.formatting
+        let mut formatting = p.formatting.borrow_mut();
+        if formatting.len() < IN_FLIGHT {
+            formatting
                 .entry(key)
                 .or_insert_with(|| running.plugin.text_of(id, value));
         }

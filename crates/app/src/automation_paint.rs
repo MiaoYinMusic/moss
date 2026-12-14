@@ -18,7 +18,7 @@ pub fn colour(of: Automated) -> Hsla {
         Automated::Pan(_) => theme::accent(),
         Automated::Mute(_) => theme::alarm(),
         Automated::Level(_) => theme::mute(),
-        Automated::Knob(..) => theme::track(4).wave,
+        Automated::Knob(..) | Automated::Parameter(..) => theme::track(4).wave,
     }
 }
 
