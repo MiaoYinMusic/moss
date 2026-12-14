@@ -279,6 +279,9 @@ impl Mixing {
             }
             SetSolo { track, soloed } => session.solo_tracks(&[track_id(track)], soloed),
             ClearSolo => session.solo_nothing(),
+            SetMonitoring { track, on } => session
+                .set_monitoring(track_id(track), on)
+                .map_err(sentence)?,
             SetArmed {
                 track,
                 armed,
@@ -514,6 +517,7 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
         muted: false,
         soloed: state.soloed,
         silenced_by_solo: state.silenced_by_solo,
+        monitoring: state.monitoring,
         armed: track
             .kind
             .has_clips()
@@ -540,7 +544,16 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
         .filter(|first| first.id != slot.id)
         .map(|instrument| instrument.device.name().into());
     let (state, window_open, locked_by) = match state.status {
-        SlotStatus::SomebodyElses(name) => (SlotState::Ready, false, Some(name)),
+        SlotStatus::SomebodyElses(name) => {
+            let source = session.track_state(slot.track).input_monitoring;
+            let state = if !slot.bypassed && source == moss_session::InputMonitoring::Input {
+                let why = "You monitor the input without this plug-in. Recorded regions use its owner’s sound.";
+                SlotState::Missing(why.into())
+            } else {
+                SlotState::Ready
+            };
+            (state, false, Some(name))
+        }
         // On a bus, it has to run here to be heard.
         SlotStatus::NotInstalled if locked_by.is_some() => {
             let why = "It is not installed on this Mac, so you hear the bus without it.";

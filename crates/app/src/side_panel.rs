@@ -37,7 +37,11 @@ impl Shell {
         let notices = &self.document.read(cx).notices;
         let dim = || div().text_xs().text_color(theme::text_dim());
         let is_empty = notices.newest_first().next().is_none();
+        // The banner expires. Keep its action on the most recent warning.
+        let mut blocked = self.document.read(cx).session().monitoring_blocked();
         let rows = notices.newest_first().map(|notice| {
+            let offer = blocked && notice.text.as_ref() == moss_session::MONITORING_NOTICE;
+            blocked &= !offer;
             let (_, time) = local_time(notice.at);
             div()
                 .py_2()
@@ -49,6 +53,9 @@ impl Shell {
                         .when(notice.is_problem, |text| text.text_color(theme::alarm()))
                         .child(notice.text.clone()),
                 )
+                .when(offer, |row| {
+                    row.child(Self::monitor_anyway_button("message-monitor-anyway", cx))
+                })
         });
         let header = ui::panel_title("Messages");
         div().flex().flex_col().child(header).child(

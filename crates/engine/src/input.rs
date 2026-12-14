@@ -51,9 +51,10 @@ pub struct InputInfo {
     pub latency: Duration,
 }
 
-/// An open audio input with all its channels. Nobody hears it, only its levels are
-/// measured, until a [`Take`] is started. Dropping it closes the device and ends all takes.
+/// An open audio input. Dropping it closes the device and ends all takes and monitoring.
 pub struct AudioInput {
+    pub(crate) reader: Option<Box<crate::monitor::Reader>>,
+    pub(crate) monitor: Arc<crate::monitor::Status>,
     stream: Option<Stream>,
     to_callback: Producer<Recording>,
     finished: Consumer<Recording>,
@@ -85,6 +86,32 @@ impl Shared {
 }
 
 impl AudioInput {
+    pub(crate) fn reader_is_real(&self) -> bool {
+        self.shared.offline_until.is_none()
+    }
+
+    pub fn output_changed(&self) -> bool {
+        self.monitor.changed.load(Acquire)
+    }
+
+    pub fn output_checked(&self) {
+        self.monitor.changed.store(false, Release);
+    }
+
+    pub fn monitoring_tripped(&self) -> bool {
+        self.monitor.tripped.load(Acquire)
+    }
+
+    pub fn reset_monitoring_guard(&self) {
+        self.monitor.tripped.store(false, Release);
+    }
+
+    /// The delay from capture to rendering, including the input buffer.
+    pub fn monitoring_delay(&self) -> Option<Duration> {
+        let delay = self.monitor.delay_ns.load(Relaxed);
+        (delay > 0).then(|| Duration::from_nanos(delay) + self.info.latency)
+    }
+
     pub fn info(&self) -> &InputInfo {
         &self.info
     }
@@ -198,6 +225,7 @@ impl Drop for AudioInput {
             let _ = stream.pause();
         }
         self.shared.closed.store(true, Release);
+        self.monitor.lost.store(true, Release);
     }
 }
 
@@ -587,6 +615,7 @@ impl Buffer<'_> {
 
 /// What the callback owns.
 struct Capture {
+    monitor: crate::monitor::Writer,
     inbox: Consumer<Recording>,
     finished: Producer<Recording>,
     /// The capacity never changes.
@@ -612,6 +641,12 @@ impl Capture {
             // The takes are over, as their status says.
             return;
         }
+        self.monitor.push(
+            buffer.samples,
+            buffer.frames(),
+            captured_at,
+            self.sample_rate,
+        );
         let correction = self.shared.correction.load(Relaxed);
         let at = captured_at.saturating_sub(self.latency);
         let at = at.saturating_add_signed(-correction);
@@ -655,7 +690,9 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
     });
     let (to_callback, inbox) = RingBuffer::new(MAX_TAKES);
     let (finished_in, finished) = RingBuffer::new(4 * MAX_TAKES);
+    let (monitor, reader) = crate::monitor::connect(info.sample_rate, info.channels);
     let capture = Capture {
+        monitor,
         inbox,
         finished: finished_in,
         recordings: Vec::with_capacity(MAX_TAKES),
@@ -665,6 +702,8 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
         latency: info.latency.as_nanos() as u64,
     };
     let input = AudioInput {
+        monitor: reader.status.clone(),
+        reader: Some(reader),
         stream: None,
         to_callback,
         finished,
@@ -701,6 +740,7 @@ pub(crate) fn open(
     };
     let (mut input, mut capture) = connect(info, playhead, false);
     let on_error = input.shared.clone();
+    let lost = input.monitor.clone();
     let stream = device.build_input_stream::<f32, _, _>(
         config,
         move |samples: &[f32], info: &InputCallbackInfo| {
@@ -717,7 +757,10 @@ pub(crate) fn open(
         move |error: cpal::Error| match error.kind() {
             // The gap shows in the timestamps.
             ErrorKind::Xrun => {}
-            _ => on_error.failed.store(true, Release),
+            _ => {
+                lost.lost.store(true, Release);
+                on_error.failed.store(true, Release);
+            }
         },
         None,
     )?;
@@ -766,6 +809,7 @@ impl OfflineInput {
 
     /// What happens when the device is unplugged.
     pub fn disconnect(&mut self) {
+        self.capture.monitor.disconnect();
         self.capture.shared.failed.store(true, Release);
     }
 }

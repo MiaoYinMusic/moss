@@ -217,6 +217,54 @@ const fn left(knob: u8) -> f32 {
 // ---- tests --------------------------------------------------------------------
 
 #[test]
+fn only_i_hear_my_input_and_only_through_my_own_inserts() {
+    let mut anna = Rig::new("Anna");
+    let (track, _) = sing(&mut anna, 1);
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, track, bens_effect(), 64);
+    agree(&mut anna, &mut ben);
+    let mut mic = ben.use_offline_input(1);
+    let edits = ben.history().len();
+    ben.set_monitoring(track, true).unwrap();
+    let mut heard = Vec::new();
+    for _ in 0..12 {
+        anna.tick();
+        ben.tick();
+        mic.feed(&[0.25; 256], ben.host_time());
+        heard = ben.advance(std::time::Duration::from_millis(5));
+    }
+    let expected = 0.25 * left(64);
+    assert!((heard[0] - expected).abs() < 0.001, "{}", heard[0]);
+    let told = |ben: &Rig| {
+        let is_it = |text: &&String| text.contains("monitor this input without");
+        ben.notices().iter().filter(is_it).count()
+    };
+    assert_eq!(told(&ben), 1);
+    assert!(!anna.track_state(track).monitoring);
+    assert_eq!(ben.history().len(), edits);
+    assert!(have_the_same(&anna, &ben));
+
+    // Once is enough. While the regions are heard, their prints are, too.
+    ben.set_monitoring(track, false).unwrap();
+    ben.tick();
+    ben.play();
+    ben.tick();
+    ben.arm_track(track, true);
+    ben.tick();
+    assert_eq!(told(&ben), 1);
+    ben.stop();
+    ben.tick();
+    assert_eq!(told(&ben), 2);
+    ben.play();
+    ben.tick();
+    ben.stop();
+    ben.tick();
+    assert_eq!(told(&ben), 2);
+}
+
+#[test]
 fn both_hear_the_effects_of_the_other_on_audio() {
     let mut anna = Rig::new("Anna");
     let (track, clip) = sing(&mut anna, 2);

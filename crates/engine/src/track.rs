@@ -241,6 +241,16 @@ pub(crate) struct Track {
     /// Where the track is in the current plan. It is silent without a place.
     pub place: Option<usize>,
     pub performance: Performance,
+    pub monitor: crate::monitor::Switch,
+    pub carries_input: bool,
+    /// The wait for slower tracks is in front of this one, because an input comes
+    /// or came through here.
+    pub waits_first: bool,
+    /// How much of the wait has come from behind it in this callback.
+    pub moved: usize,
+    monitored: Box<Stereo>,
+    before_inserts: Option<[f32; 2]>,
+    clip_gain: [f32; MAX_BLOCK],
     /// It was removed, and is fading out.
     pub is_leaving: bool,
     /// The latency of all processors together, as of this callback.
@@ -284,6 +294,13 @@ impl Track {
             key,
             place: None,
             performance: Performance::new(),
+            monitor: Default::default(),
+            carries_input: false,
+            waits_first: false,
+            moved: 0,
+            monitored: silence(),
+            before_inserts: None,
+            clip_gain: [1.; MAX_BLOCK],
             is_leaving: false,
             latency: 0,
             meter,
@@ -392,7 +409,7 @@ impl Track {
         if stop_live {
             self.performance.release_live();
         }
-        if !tail && (stop_live || !self.performance.is_played_live()) {
+        if !tail && !self.carries_input && (stop_live || !self.performance.is_played_live()) {
             self.processors().for_each(|processor| processor.reset());
         }
     }
@@ -442,7 +459,13 @@ impl Track {
 
     /// Own clips wait for the latest input. On instrument tracks the
     /// incoming edges also wait for slot zero before joining the signal.
-    pub fn prepare_input(&mut self, track: &PlanTrack, facts: Facts, block: &Block) -> &mut Stereo {
+    pub fn prepare_input(
+        &mut self,
+        track: &PlanTrack,
+        facts: Facts,
+        block: &Block,
+        input: Option<&crate::monitor::Reader>,
+    ) -> (&mut Stereo, Option<&mut Stereo>) {
         let delay = self.input_time();
         let clips = if self.is_instrument {
             &mut self.clips
@@ -457,7 +480,23 @@ impl Track {
             delay,
             clips,
         );
-        clips
+        if self.carries_input {
+            for channel in &mut *self.monitored {
+                channel[..block.frames].fill(0.);
+            }
+        }
+        if self.monitor.active() {
+            self.monitor.mix(
+                input,
+                clips,
+                &mut self.monitored,
+                &mut self.clip_gain[..block.frames],
+                self.bypass_step,
+            );
+        } else if !self.prints.is_empty() {
+            self.clip_gain[..block.frames].fill(1.);
+        }
+        (clips, self.carries_input.then_some(&mut *self.monitored))
     }
 
     pub fn start(
@@ -470,6 +509,13 @@ impl Track {
         block: &Block,
     ) {
         self.is_unheard = false;
+        if self.carries_input {
+            // If this strip only hears the microphone, we know its exact
+            // contribution even after a compressor or a stereo effect.
+            let shared =
+                (0..2).any(|i| self.signal[i][..block.frames] != self.monitored[i][..block.frames]);
+            self.before_inserts = shared.then(|| peaks(&self.signal, block.frames));
+        }
         let extra = std::mem::take(&mut automation.state.residual);
         if extra != [0.0; 2] {
             let now = self.residual.value();
@@ -520,6 +566,14 @@ impl Track {
                 self.slot_time,
                 &mut self.clips,
             );
+            for channel in &mut *self.clips {
+                for (sample, gain) in channel[..block.frames]
+                    .iter_mut()
+                    .zip(self.clip_gain.iter())
+                {
+                    *sample *= gain;
+                }
+            }
             self.add_clips(block.frames);
         }
     }
@@ -647,11 +701,43 @@ impl Track {
 
     pub fn finish(&mut self, automation: &Automation) {
         let n = automation.frames;
-        self.delay.store(
-            self.needs_history,
-            &self.signal[0][..n],
-            &self.signal[1][..n],
-        );
+        if self.carries_input {
+            if self.before_inserts.is_none() {
+                for (out, signal) in self.monitored.iter_mut().zip(&*self.signal) {
+                    out[..n].copy_from_slice(&signal[..n]);
+                }
+            } else if let Some(before) = self.before_inserts
+                && self.slots.iter().any(Slot::is_active)
+            {
+                // A shared nonlinear insert cannot be run twice. Estimate
+                // its gain from the block, keeping playback out of the guard.
+                let after = peaks(&self.signal, n);
+                for (i, channel) in self.monitored.iter_mut().enumerate() {
+                    let gain = after[i] / before[i].max(1e-8);
+                    for sample in &mut channel[..n] {
+                        *sample *= gain;
+                    }
+                }
+            }
+        }
+        if self.needs_history && self.monitor.active() {
+            // The input has been heard by the time that this comes back, so only
+            // the regions are kept. After inserts the two are one sound.
+            let is_clean = !self.slots.iter().any(Slot::is_active);
+            let rising = self.clip_gain[..n].iter();
+            for (side, kept) in self.dry.iter_mut().enumerate() {
+                let sound = self.signal[side].iter().zip(&self.monitored[side]);
+                for ((kept, (all, input)), gain) in kept.iter_mut().zip(sound).zip(rising.clone()) {
+                    *kept = if is_clean { all - input } else { all * gain };
+                }
+            }
+        }
+        let kept = match self.monitor.active() {
+            true => &self.dry,
+            false => &self.signal,
+        };
+        self.delay
+            .store(self.needs_history, &kept[0][..n], &kept[1][..n]);
         // Reuse the output samples when they are exactly what the strip
         // meter needs. Rerouting and compensation must not move the meter.
         self.meter_on_output = !automation.track.output_is_off
@@ -687,7 +773,7 @@ impl Track {
         edge: usize,
         track: &PlanTrack,
         timeline: &Timeline,
-        mix: &mut Stereo,
+        (mix, monitored): (&mut Stereo, Option<&mut Stereo>),
         frames: usize,
     ) {
         let single = self.routes.edges.len() == 1;
@@ -701,10 +787,31 @@ impl Track {
         }
         let old = route.old_delay.replace(route.delay).unwrap_or(route.delay);
         let delayed = old != 0 || route.delay != 0;
+        if self.carries_input
+            && let Some(dest) = monitored
+        {
+            let [left, right] = &mut *self.dry;
+            left[..frames].copy_from_slice(&self.monitored[0][..frames]);
+            right[..frames].copy_from_slice(&self.monitored[1][..frames]);
+            let mut level = route.level;
+            level.apply(
+                track,
+                route.send,
+                timeline,
+                self.latency + route.delay,
+                &mut left[..frames],
+                &mut right[..frames],
+            );
+            for (channel, source) in dest.iter_mut().zip(&*self.dry) {
+                for (sum, sample) in channel[..frames].iter_mut().zip(source) {
+                    *sum += sample;
+                }
+            }
+        }
         let buffer = if single {
             &mut self.signal
         } else {
-            if !delayed {
+            if old == 0 || route.delay == 0 {
                 for (dry, signal) in self.dry.iter_mut().zip(&*self.signal) {
                     dry[..frames].copy_from_slice(&signal[..frames]);
                 }
@@ -747,6 +854,10 @@ impl Track {
     pub fn publish_peaks(&mut self) {
         self.meter.raise(std::mem::take(&mut self.peaks));
     }
+}
+
+fn peaks(signal: &Stereo, frames: usize) -> [f32; 2] {
+    [0, 1].map(|i| signal[i][..frames].iter().fold(0f32, |p, s| p.max(s.abs())))
 }
 
 #[cfg(test)]

@@ -16,6 +16,8 @@ use crate::workspace::Workspace;
 impl Settings {
     pub fn preferences(&self) -> Preferences {
         let mut preferences = Preferences {
+            software_monitoring: self.software_monitoring,
+            auto_input_monitoring: self.auto_input_monitoring,
             count_in_bars: self.count_in_bars.into(),
             metronome_while_recording: self.metronome_while_recording,
             recording_delay: self.recording_delay,
@@ -35,6 +37,8 @@ impl Settings {
             input_channel: preferences.default_input.first,
             input_is_stereo: preferences.default_input.stereo,
         };
+        self.software_monitoring = preferences.software_monitoring;
+        self.auto_input_monitoring = preferences.auto_input_monitoring;
         self.count_in_bars = preferences.count_in_bars.min(2) as u8;
         self.metronome_while_recording = preferences.metronome_while_recording;
         self.recording_delay = preferences.recording_delay;
@@ -114,6 +118,11 @@ impl Devices for SessionDevices {
         let project = self.project(cx)?;
         let latency = project.read(cx).session().output().latency;
         Some(latency.as_secs_f64() * 1000.)
+    }
+
+    fn roundtrip_ms(&self, cx: &App) -> Option<f64> {
+        let project = self.project(cx)?;
+        Some(project.read(cx).session().roundtrip_latency().as_secs_f64() * 1000.)
     }
 
     fn output_problem(&self, cx: &App) -> Option<String> {
@@ -219,6 +228,8 @@ mod tests {
             },
             output: Some("Headphones".into()),
             buffer_frames: 64,
+            software_monitoring: false,
+            auto_input_monitoring: false,
             recording_delay: -120,
             count_in_bars: 2,
             metronome_while_recording: false,

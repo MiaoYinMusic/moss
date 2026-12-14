@@ -253,6 +253,7 @@ pub(crate) mod examples {
             muted: i == 3,
             soloed: i == 2,
             silenced_by_solo: i == 4,
+            monitoring: false,
             armed: (kind == StripKind::Audio).then_some(i == 1),
             input: (kind == StripKind::Audio).then(moss_model::InputChannels::default),
             levels: [level, 0.8 * level],

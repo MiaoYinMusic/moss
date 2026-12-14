@@ -62,7 +62,7 @@ scripts/bundle.sh --open
 Choose **New Project**, give it a name and click **Create**.
 
 - **For keys**, press `⌥⌘S` for a software instrument track. Press `I` if the Inspector is hidden. Click **Instrument** on the channel strip and choose a VST3 instrument. Play a MIDI keyboard or press `⌘K` to play from the computer keyboard.
-- **For vocals**, press `⌥⌘A` for an audio track. Choose your interface in **Settings → Audio**, then the input of the track in the first slot of its channel strip. Press `⌃R` to arm the selected track. Arm several tracks with different inputs to record them together. Use direct monitoring on your audio interface to hear yourself.
+- **For vocals**, press `⌥⌘A` for an audio track. Choose your interface in **Settings → Audio**, then the input of the track in the first slot of its channel strip. Press `⌃R` to arm the selected track. Arm several tracks with different inputs to record them together. Press `⌃I` or click **I** on the track or channel strip to hear yourself through the track’s effects, even during playback. Use headphones to avoid feedback. By default, armed tracks also monitor while stopped or recording.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
 
@@ -161,8 +161,7 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, VST3, arranging, tempo changes, markers and song sections, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
-| Current limits | No software input monitoring |
+| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, VST3, arranging, tempo changes, markers and song sections, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
 | Next | Sharing across Macs |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |

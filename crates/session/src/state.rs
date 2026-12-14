@@ -40,6 +40,8 @@ pub struct Preferences {
     pub output: Option<String>,
     /// 32 to 1024.
     pub buffer_frames: u32,
+    pub software_monitoring: bool,
+    pub auto_input_monitoring: bool,
     pub input: Option<String>,
     /// For audio tracks without an input of their own.
     pub default_input: InputChannels,
@@ -58,6 +60,8 @@ impl Default for Preferences {
         Self {
             output: None,
             buffer_frames: 128,
+            software_monitoring: true,
+            auto_input_monitoring: true,
             input: None,
             default_input: InputChannels::default(),
             count_in_bars: 1,
@@ -106,6 +110,20 @@ impl Changed {
     }
 }
 
+/// Source at the strip input, before mute, solo and the fader.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InputMonitoring {
+    #[default]
+    Off,
+    SoftwareOff,
+    Playback,
+    Disconnected,
+    MissingChannel,
+    Speakers,
+    Overload,
+    Input,
+}
+
 /// How a track is set on this computer only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TrackState {
@@ -113,6 +131,9 @@ pub struct TrackState {
     pub soloed: bool,
     /// Explicitly record-enabled. Selection alone never sets this flag.
     pub armed: bool,
+    /// The I button, independently of automatic monitoring.
+    pub monitoring: bool,
+    pub input_monitoring: InputMonitoring,
     /// Another track is soloed, and this one has nothing to do with it.
     pub silenced_by_solo: bool,
 }
@@ -175,6 +196,7 @@ pub(crate) struct Mix {
     /// The audio tracks that are being recorded. Their old regions are silent, as in
     /// Logic, so that nobody sings along with themselves.
     pub recorded: BTreeSet<TrackId>,
+    pub listening: BTreeSet<TrackId>,
     /// What the user has chosen. Ask [`Core::input_of`].
     pub inputs: BTreeMap<TrackId, InputChannels>,
     pub master_db: f64,

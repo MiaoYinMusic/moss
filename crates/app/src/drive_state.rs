@@ -24,6 +24,11 @@ pub fn read(cx: &App) -> String {
         .find_map(|w| w.downcast::<crate::shell::Shell>())
         && let Ok(shell) = window.read(cx)
     {
+        let _ = writeln!(
+            out,
+            "meter {:.5} {:.5}",
+            shell.meters.levels[0], shell.meters.levels[1]
+        );
         let _ = writeln!(out, "dropouts {}", shell.meters.underruns);
     }
     out
@@ -231,7 +236,15 @@ fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
     )?;
     let name = |id| project.track(id).map(|track: &Track| track.name.as_str());
     for track in project.strips_in_order() {
-        if session.track_state(track.id).soloed {
+        let local = session.track_state(track.id);
+        if local.monitoring || local.armed {
+            writeln!(
+                out,
+                "monitor {:?} I {} R {} {:?}",
+                track.name, local.monitoring, local.armed, local.input_monitoring
+            )?;
+        }
+        if local.soloed {
             writeln!(out, "solo {:?}", track.name)?;
         }
         let mode = session.automation_mode(track.id);

@@ -40,6 +40,10 @@ impl Shell {
                 self.document.read(cx).session().transport().recording,
                 |root| root.on_action(in_shell::<DiscardRecording>(cx, Self::discard_recording)),
             )
+            .on_action(in_shell::<ToggleAutoInputMonitoring>(
+                cx,
+                Self::toggle_auto_input,
+            ))
             .on_action(in_shell::<ToggleCountIn>(cx, Self::toggle_count_in))
             .on_action(in_shell::<ToggleMetronome>(cx, Self::toggle_metronome))
             .on_action(in_shell::<GoToEndOfLastRegion>(
@@ -413,6 +417,9 @@ impl Shell {
         .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
         .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
         .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
+        .when(track.kind == TrackKind::Audio, |root| {
+            root.on_action(in_timeline::<MonitorTrack>(cx, |t, cx| t.monitor_track(cx)))
+        })
         .when(track.kind.has_clips(), |root| {
             root.on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx)))
         })

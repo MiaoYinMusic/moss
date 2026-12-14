@@ -39,8 +39,8 @@ struct Header {
     /// Shows what kind of track it is, in its colour.
     tile: Rect,
     name: Rect,
-    /// Mute, solo and record.
-    buttons: [Rect; 3],
+    /// Mute, solo, record enable and input monitoring.
+    buttons: [Rect; 4],
     volume: Rect,
     pan: Rect,
     compact: bool,
@@ -61,8 +61,8 @@ struct LaneHeader {
 const ROOM_FOR_LANE: f32 = 78.0;
 
 /// Mute and solo share one shape, and this is half of it.
-const BUTTON: (f32, f32) = (25., 19.);
-const VOLUME: (f32, f32) = (62., 14.);
+const BUTTON: (f32, f32) = (22., 19.);
+const VOLUME: (f32, f32) = (51., 14.);
 
 fn rect(at: Pt, x: f32, y: f32, width: f32, height: f32) -> Rect {
     Bounds::new(at + point(px(x), px(y)), size(px(width), px(height)))
@@ -78,7 +78,7 @@ impl Header {
         let compact = height < 48.;
         let (w, h) = BUTTON;
         let (tile, left, buttons, y) = match compact {
-            true => (18., 52., width - 8. - 3. * w - 6., middle - h / 2.),
+            true => (18., 52., width - 8. - 4. * w - 6., middle - h / 2.),
             false if t.automation.is_shown && height >= ROOM_FOR_LANE => {
                 (30., 66., 66., middle - 13.)
             }
@@ -92,8 +92,8 @@ impl Header {
             row: rect(at, 0., 0., width, height + t.lanes_below(index)),
             tile: rect(at, 28., middle - tile / 2., tile, tile),
             name,
-            buttons: [0., w, 2. * w + 6.].map(|dx| rect(at, buttons + dx, y, w, h)),
-            volume: rect(at, 153., y + (h - VOLUME.1) / 2., VOLUME.0, VOLUME.1),
+            buttons: [0., w, 2. * w + 6., 3. * w + 6.].map(|dx| rect(at, buttons + dx, y, w, h)),
+            volume: rect(at, 164., y + (h - VOLUME.1) / 2., VOLUME.0, VOLUME.1),
             pan: rect(at, 221., y - 1., 21., 21.),
             compact,
         }
@@ -315,6 +315,14 @@ impl Timeline {
         });
     }
 
+    pub fn monitor_track(&mut self, cx: &mut Context<Self>) {
+        self.document.update(cx, |w, cx| {
+            if let Some(id) = w.selection().track {
+                w.toggle_monitor(id, cx);
+            }
+        });
+    }
+
     pub fn arm_track(&mut self, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
             if let Some(id) = w.selection().track {
@@ -356,11 +364,13 @@ impl Timeline {
         let has_regions = track.is_some_and(|track| track.kind.has_clips());
         if let Some(i) = layout.buttons.iter().position(|b| b.contains(&p))
             && (i != 2 || has_regions)
+            && (i != 3 || track.is_some_and(|t| t.kind == TrackKind::Audio))
         {
             match i {
                 0 => self.mute(id, cx),
                 1 => self.document.update(cx, |w, cx| w.toggle_solo(id, alt, cx)),
-                _ => self.document.update(cx, |w, cx| w.toggle_arm(id, alt, cx)),
+                2 => self.document.update(cx, |w, cx| w.toggle_arm(id, alt, cx)),
+                _ => self.document.update(cx, |w, cx| w.toggle_monitor(id, cx)),
             }
             return;
         }
@@ -539,12 +549,13 @@ pub fn paint_header(
         ("M", muted, theme::mute()),
         ("S", state.soloed, theme::cycle()),
         ("R", state.armed || recording, theme::alarm()),
+        ("I", state.monitoring, theme::cycle()),
     ]
     .into_iter()
     .enumerate()
     {
         let b = layout.buttons[i];
-        if i == 2 && !track.kind.has_clips() {
+        if (i == 2 && !track.kind.has_clips()) || (i == 3 && track.kind != TrackKind::Audio) {
             continue;
         }
         if i == 2 && locked && !state.armed {
@@ -555,9 +566,9 @@ pub fn paint_header(
         let bg = if on { lit } else { off };
         let round = b.size.height / 2.;
         let mut corners = Corners::all(round);
-        if i == 0 {
+        if i == 0 || (i == 2 && track.kind == TrackKind::Audio) {
             (corners.top_right, corners.bottom_right) = (px(0.), px(0.));
-        } else if i == 1 {
+        } else if i == 1 || i == 3 {
             (corners.top_left, corners.bottom_left) = (px(0.), px(0.));
         }
         p.shape(b, corners, bg);
@@ -570,7 +581,11 @@ pub fn paint_header(
         } else {
             theme::text()
         };
-        let half = if i == 0 { 4.8 } else { 3.8 };
+        let half = match i {
+            0 => 4.8,
+            3 => 1.6,
+            _ => 3.8,
+        };
         let at = point(b.center().x - px(half), b.center().y - px(7.));
         p.label(label, at, visible, fg);
     }
