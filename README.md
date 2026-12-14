@@ -134,7 +134,7 @@ flowchart LR
     C -->|Sync| D["Editable audio on the other Mac"]
 ```
 
-Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. Moss's own effects run on both Macs, so both people hear them. For now, any other VST3 effect is heard only on a Mac that has it. That includes effects on audio tracks, buses and the main output.
+Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. Moss's own effects run on both Macs, so both people hear them. Any other VST3 effect on a track is shared as sound, too: its owner's Mac turns the result into audio, and nobody else has to install it. A VST3 effect on a bus or on the main output is heard only on a Mac that has it.
 
 MIDI regions follow the latest sound by default. To keep an earlier version for just one region, select it and choose **Version** in the Inspector. To render again, choose **Track → Render Track for Others**.
 
@@ -157,9 +157,9 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI and microphone recording, VST3, arranging, automation, buses and sends, built-in effects, WAV bounce and sharing between two local copies |
+| Working today | MIDI and microphone recording, VST3, arranging, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce and sharing between two local copies |
 | Current limits | One tempo per song, no software input monitoring |
-| Next | Sharing across Macs and rendering effects added by a second person |
+| Next | Sharing across Macs |
 | Planned | MIDI file import and export, stem export, tempo changes |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
