@@ -1,0 +1,350 @@
+//! Flex Time: moving what is heard inside of a recording.
+
+use super::clips::SHORTEST;
+use super::title;
+use crate::flex::CLOSEST;
+use crate::value::Birth;
+use crate::{
+    ChangeKind, Clip, ClipId, EditError, Editor, Field, FlexId, FlexMap, FlexMode, FlexPoint,
+    MAX_TIME, Recording, SourceId, Ticks, TrackId, TrackKind, Value,
+};
+
+/// Quantizing stretches sound at most this much, and leaves out hits that would
+/// need more.
+const MOST_STRETCH: f64 = 4.0;
+
+/// What an edit of the markers of one region needs to know.
+struct Flexing {
+    clip: Clip,
+    recording: Recording,
+    map: FlexMap,
+    edges: (FlexPoint, FlexPoint),
+}
+
+impl Editor {
+    /// How audio on this track is stretched between flex markers. `None`
+    /// switches Flex off: the markers stay and are not heard.
+    pub fn set_track_flex(
+        &mut self,
+        track: TrackId,
+        mode: Option<FlexMode>,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Change Flex Mode", |editor| {
+            let now = editor.find_track(track)?;
+            super::check_kind(now, TrackKind::Audio)?;
+            // Switched off, it is written as a negative number.
+            let before = || Some(-now.flex.or(now.flex_before)?.number());
+            let number = mode.map(FlexMode::number).or_else(before);
+            editor.put(track, Field::FLEX, number);
+            Ok(())
+        })
+    }
+
+    /// Puts flex markers at these places of the file, or moves those that are
+    /// there. What lies behind the next marker, and behind the edges of the
+    /// region, stays where it is. The markers must not pass each other.
+    pub fn flex(
+        &mut self,
+        clip: ClipId,
+        points: &[FlexPoint],
+        label: &str,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, label, |editor| {
+            let flexing = editor.flexing(clip)?;
+            let (first, last) = flexing.edges;
+            for point in points {
+                if !(first.frame..=last.frame).contains(&point.frame)
+                    || !(first.heard_at..=last.heard_at).contains(&point.heard_at)
+                {
+                    return Err(EditError::OutOfRange(
+                        "a flex marker must lie inside of its region",
+                    ));
+                }
+            }
+            let new = flexing.map.with(flexing.edges, points);
+            let new = new.ok_or(EditError::OutOfRange("flex markers cannot pass each other"))?;
+            editor.put_flex(&flexing, new.points())
+        })
+    }
+
+    /// Removes the markers at these frames. What they held moves back to where
+    /// the markers around them want it.
+    pub fn delete_flex_markers(&mut self, clip: ClipId, frames: &[i64]) -> Result<(), EditError> {
+        let label = title("Delete", frames.len(), "Flex Marker");
+        self.edit(ChangeKind::Edit, &label, |editor| {
+            let flexing = editor.flexing(clip)?;
+            let mut points = flexing.map.points().to_vec();
+            points.retain(|point| !frames.contains(&point.frame));
+            editor.put_flex(&flexing, &points)
+        })
+    }
+
+    /// Lets regions sound as they were recorded.
+    pub fn reset_flex(&mut self, clips: &[ClipId]) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Reset Flex Edits", |editor| {
+            for clip in clips {
+                editor.settle();
+                let flexing = editor.flexing(*clip)?;
+                editor.put_flex(&flexing, &[])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Gives a region exactly these markers, as another one had them.
+    pub fn restore_flex(&mut self, clip: ClipId, map: &FlexMap) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Change Flex Markers", |editor| {
+            let flexing = editor.flexing(clip)?;
+            editor.put_flex(&flexing, map.points())
+        })
+    }
+
+    /// Moves hits towards the nearest multiple of `grid` on the timeline, counted
+    /// from the bar line. Hits are the flex markers of the region and those of
+    /// `transients`, frames of the file, that it shows. Those that cannot go to
+    /// the grid without passing others move with them.
+    pub fn quantize_audio(
+        &mut self,
+        clip: ClipId,
+        transients: &[i64],
+        grid: Ticks,
+        strength: f64,
+    ) -> Result<(), EditError> {
+        if !(1..=MAX_TIME).contains(&grid) || !(0.0..=1.0).contains(&strength) {
+            return Err(EditError::OutOfRange("there is no such grid"));
+        }
+        self.edit(ChangeKind::Edit, "Quantize Audio", |editor| {
+            let flexing = editor.flexing(clip)?;
+            if strength == 0.0 {
+                return Ok(());
+            }
+            let hits = editor.hits_on_grid(&flexing, transients, grid, strength);
+            if hits.is_empty() {
+                return Err(EditError::Impossible(
+                    "Moss has found no hits in this region that it could move to the grid",
+                ));
+            }
+            let points = flexing.quantized(&hits);
+            editor.put_flex(&flexing, &points)
+        })
+    }
+
+    /// Splits a region at these frames of its file. Returns all parts.
+    pub fn slice_clip(&mut self, clip: ClipId, frames: &[i64]) -> Result<Vec<ClipId>, EditError> {
+        self.edit(ChangeKind::Edit, "Slice Region", |editor| {
+            let clip = editor.find_clip(clip)?;
+            let recording = editor
+                .project
+                .recording(clip.source)
+                .ok_or(EditError::WrongKind("only audio can be sliced at hits"))?;
+            let map = match editor.find_track(clip.track)?.flex {
+                Some(_) => editor.project.flex(clip.source),
+                None => FlexMap::default(),
+            };
+            // Rounded down: a cut behind the beginning of a hit would be heard.
+            let cut = |frame: &i64| recording.tick_of(map.heard_at(*frame as f64)).floor() as Ticks;
+            let inside = |&&frame: &&i64| frame >= 0 && (frame as u64) < recording.frames;
+            let mut cuts: Vec<_> = frames.iter().filter(inside).map(cut).collect();
+            cuts.sort_unstable();
+            let mut last = clip.source_start;
+            cuts.retain(|&cut| {
+                if cut < last + SHORTEST || cut > clip.source_end - SHORTEST {
+                    return false;
+                }
+                last = cut;
+                true
+            });
+            // Work back from the end so every cut uses the original clock.
+            // Only the rightmost piece takes the loop and the fade-out.
+            let mut parts = vec![clip.id];
+            parts.extend(
+                cuts.into_iter()
+                    .rev()
+                    .map(|cut| editor.cut_in_two(&clip, cut)),
+            );
+            parts[1..].reverse();
+            match parts.len() {
+                1 => Err(EditError::Impossible(
+                    "Moss has found no hits in this region where it could be cut",
+                )),
+                _ => Ok(parts),
+            }
+        })
+    }
+
+    fn flexing(&self, clip: ClipId) -> Result<Flexing, EditError> {
+        let clip = self.find_clip(clip)?;
+        let (Some(recording), Some(edges)) = (
+            self.project.recording(clip.source).copied(),
+            self.project.flex_edges(&clip),
+        ) else {
+            return Err(EditError::WrongKind("only audio has flex markers"));
+        };
+        Ok(Flexing {
+            map: self.project.flex(clip.source),
+            clip,
+            recording,
+            edges,
+        })
+    }
+
+    /// Replaces all markers of the recording that the region shows.
+    fn put_flex(&mut self, flexing: &Flexing, points: &[FlexPoint]) -> Result<(), EditError> {
+        let clip = &flexing.clip;
+        if points == flexing.map.points() {
+            return Ok(());
+        }
+        // From now on the region is different from its copies and from its other
+        // halves, so it needs a recording of its own. The file stays the same.
+        // A collaborator can bring a deleted region or its track back with Undo.
+        let is_shared = self.document.objects().any(|(id, record)| {
+            id != clip.id.0 && record.object(Field::SOURCE) == Some(clip.source.0)
+        });
+        if is_shared {
+            let source = self.copy_of_recording(clip.source)?;
+            self.put(clip.id, Field::SOURCE, Value::Object(source.0));
+            for point in points {
+                self.put_marker(source, point);
+            }
+        } else {
+            self.change_markers(clip.source, points);
+        }
+        // Who puts hits on the grid wants them to stay there.
+        let is_first = flexing.map.is_empty() && !points.is_empty();
+        if is_first && !clip.follow_tempo && clip.ratio == 1.0 {
+            self.pin(clip, clip.id, clip.source_start);
+            self.put(clip.id, Field::FOLLOW_TEMPO, true);
+        }
+        Ok(())
+    }
+
+    fn change_markers(&mut self, source: SourceId, points: &[FlexPoint]) {
+        let events = self.project.events.get(&source);
+        let old = events.map_or(Vec::new(), |events| events.flex.clone());
+        let mut missing = points.to_vec();
+        // Of two on one frame, the project shows the last one.
+        for marker in old.iter().rev() {
+            match missing.binary_search_by_key(&marker.frame, |point| point.frame) {
+                Ok(index) => {
+                    let heard_at = missing.remove(index).heard_at;
+                    if heard_at != marker.heard_at {
+                        self.put(marker.id, Field::START, heard_at);
+                    }
+                }
+                // Also what the project has left out after a merge.
+                Err(_) => self.put(marker.id, Field::DELETED, true),
+            }
+        }
+        for point in &missing {
+            self.put_marker(source, point);
+        }
+    }
+
+    fn put_marker(&mut self, source: SourceId, point: &FlexPoint) {
+        let id = FlexId(self.new_id());
+        let birth = Birth::FlexMarker {
+            source,
+            frame: point.frame,
+            heard_at: point.heard_at,
+        };
+        self.put(id, Field::BIRTH, birth);
+    }
+
+    fn copy_of_recording(&mut self, source: SourceId) -> Result<SourceId, EditError> {
+        let birth = self.birth(source.0).cloned();
+        let birth = birth.ok_or(EditError::NoSuchSource(source))?;
+        let copy = SourceId(self.new_id());
+        self.put(copy, Field::BIRTH, birth);
+        self.copy_values(source.0, copy.0, &[Field::BIRTH]);
+        Ok(copy)
+    }
+
+    /// Where the hits of a region go, with how far that is from where they are.
+    fn hits_on_grid(
+        &self,
+        flexing: &Flexing,
+        transients: &[i64],
+        grid: Ticks,
+        strength: f64,
+    ) -> Vec<(FlexPoint, f64)> {
+        let (first, last) = flexing.edges;
+        let markers = flexing.map.points().iter().map(|point| point.frame);
+        let mut frames: Vec<_> = (markers.chain(transients.iter().copied()))
+            .filter(|frame| (first.frame..last.frame).contains(frame))
+            .collect();
+        frames.sort_unstable();
+        frames.dedup();
+        let mut hits: Vec<(FlexPoint, f64)> = Vec::new();
+        for frame in frames {
+            let now = flexing.map.heard_at(frame as f64);
+            let tick = flexing.clip.tick_of_frame(&flexing.recording, now);
+            let bar = self.project.bars().at(tick.floor() as Ticks);
+            let steps = ((tick - bar.start as f64) / grid as f64).round();
+            let line = (bar.start as f64 + steps * grid as f64).min(bar.end as f64);
+            let wanted = tick + (line - tick) * strength;
+            let heard_at = (flexing.clip.frame_of_tick(&flexing.recording, wanted)).round() as i64;
+            // A hit does not leave its region. What was right before the end stays.
+            if heard_at < first.heard_at || heard_at > last.heard_at - CLOSEST {
+                continue;
+            }
+            let hit = (FlexPoint::new(frame, heard_at), (line - tick).abs());
+            match hits.last_mut() {
+                // At partial strength two hits aiming for one line can both move.
+                Some(other) if other.0.heard_at == heard_at => {
+                    if hit.1 < other.1 {
+                        *other = hit;
+                    }
+                }
+                _ => hits.push(hit),
+            }
+        }
+        hits
+    }
+}
+
+impl Flexing {
+    /// The markers of the recording once its hits are there, without those that
+    /// would stretch the sound too much.
+    fn quantized(&self, hits: &[(FlexPoint, f64)]) -> Vec<FlexPoint> {
+        let (first, last) = self.edges;
+        let held = [(first, f64::NEG_INFINITY)];
+        let mut inside: Vec<(FlexPoint, f64)> = held.to_vec();
+        for hit in hits.iter().chain(&[(last, f64::NEG_INFINITY)]) {
+            loop {
+                let Some((before, way)) = inside.last() else {
+                    inside.push(*hit);
+                    break;
+                };
+                let recorded = (hit.0.frame - before.frame) as f64;
+                let heard = (hit.0.heard_at - before.heard_at) as f64;
+                let is_edge = inside.len() == 1 && *before == first;
+                let is_squeezed = heard < (recorded / MOST_STRETCH).max(CLOSEST as f64);
+                let is_stretched = heard > recorded * MOST_STRETCH && !is_edge;
+                if recorded > 0.0 && !is_squeezed && !is_stretched {
+                    inside.push(*hit);
+                    break;
+                }
+                // What lies before the first hit may be cut off at the edge. Of two
+                // hits, the one that is nearer to the grid stays.
+                let edge_gives_way = is_edge && recorded > 0.0 && is_squeezed;
+                if edge_gives_way || (*way > hit.1 && !is_edge) {
+                    inside.pop();
+                } else if hit.1 == f64::NEG_INFINITY {
+                    // The right edge always stays.
+                    inside.push(*hit);
+                    break;
+                } else {
+                    break;
+                }
+            }
+        }
+        // Markers outside of the region belong to what could be pulled out again.
+        let all = self.map.points().iter().copied();
+        let outside = |p: &FlexPoint| p.frame < first.frame || p.frame > last.frame;
+        let mut points: Vec<_> = all.filter(outside).collect();
+        points.extend(inside.into_iter().map(|(point, _)| point));
+        points.sort_unstable();
+        points.dedup_by(|next, before| !next.follows(before));
+        points
+    }
+}

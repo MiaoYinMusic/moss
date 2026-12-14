@@ -8,14 +8,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use crate::project::{MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
+use crate::flex::FlexMarker;
+use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::table::Record;
 use crate::value::{Birth, VersionBirth};
 use crate::{
     Bpm, ChangeId, Clip, ClipId, Control, ControlId, ControlKind, Device, Dirty, Document, Field,
-    Loop, MAX_TIME, Note, NoteId, ObjectId, Person, PersonId, Project, Recipe, Recording,
-    SAMPLE_RATE, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER, Ticks,
-    TimeSignature, Track, TrackId, TrackKind, Value, Version, VersionId,
+    FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note, NoteId, ObjectId, Person, PersonId, Project,
+    Recipe, Recording, SAMPLE_RATE, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER,
+    Ticks, TimeSignature, Track, TrackId, TrackKind, Value, Version, VersionId,
 };
 
 /// What a clip shows if two people have trimmed it to nothing.
@@ -42,6 +43,7 @@ impl Project {
         let mut sources = BTreeSet::new();
         let mut notes: BTreeMap<SourceId, Vec<NoteId>> = BTreeMap::new();
         let mut controls: BTreeMap<SourceId, Vec<ControlId>> = BTreeMap::new();
+        let mut markers: BTreeMap<SourceId, Vec<FlexId>> = BTreeMap::new();
         // Whether a clip that is hidden may have got what it was missing.
         let mut arrived = false;
         let old_bpm = self.bpm;
@@ -101,6 +103,9 @@ impl Project {
                 Some(Birth::Control { source, .. }) => {
                     controls.entry(*source).or_default().push(ControlId(id));
                 }
+                Some(Birth::FlexMarker { source, .. }) => {
+                    markers.entry(*source).or_default().push(FlexId(id));
+                }
                 Some(Birth::Version(birth)) => {
                     let version = version(VersionId(id), birth, record);
                     for clip in self.clips.values() {
@@ -151,13 +156,30 @@ impl Project {
             list.sort_by_key(|control| (control.tick, control.kind, control.id));
             sources.insert(source);
         }
+        for (source, mut ids) in markers {
+            ids.sort_unstable();
+            ids.dedup();
+            let list = &mut self.events.entry(source).or_default().flex;
+            list.retain(|marker| ids.binary_search(&marker.id).is_err());
+            list.extend(ids.iter().filter_map(|id| flex_marker(*id, document)));
+            list.sort_by_key(|marker| (marker.frame, marker.id));
+            sources.insert(source);
+        }
         for id in &sources {
             let events = self.events.get(id);
-            if events.is_some_and(|e| e.notes.is_empty() && e.controls.is_empty()) {
+            if events.is_some_and(|events| *events == Events::default()) {
                 self.events.remove(id);
             }
             if let Some(source) = self.describe_source(*id, document) {
                 arrived |= self.sources.insert(*id, source).is_none();
+            }
+            let flex = self.recording(*id).and_then(|recording| {
+                let markers = &self.events.get(id)?.flex;
+                (!markers.is_empty()).then(|| FlexMap::new(recording.frames, markers))
+            });
+            match flex {
+                Some(flex) => drop(self.flexes.insert(*id, flex)),
+                None => drop(self.flexes.remove(id)),
             }
         }
 
@@ -327,7 +349,8 @@ impl Project {
         let scale = |ticks: Ticks| (ticks as f64 * ratio).round() as Ticks;
         let source_tick = placement.source_tick.clamp(-MAX_TIME, MAX_TIME);
         let mut start = placement.at.clamp(-MAX_TIME, MAX_TIME) + scale(from - source_tick);
-        let mut end = start + scale(to - from).max(1);
+        // Adjacent slices must round their common edge the same way.
+        let mut end = start + (scale(to) - scale(from)).max(1);
         if start < 0 {
             // Somebody moved it to the start while somebody else pulled out its
             // left edge. What lies before the start of the project is not heard.
@@ -425,6 +448,10 @@ fn created(record: &Record) -> ChangeId {
 
 fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
     let volume = record.number(Field::VOLUME).unwrap_or(0.0);
+    let flex = match kind {
+        TrackKind::Audio => record.integer(Field::FLEX).unwrap_or(0),
+        TrackKind::Instrument => 0,
+    };
     Track {
         id,
         name: record.text(Field::NAME).to_owned(),
@@ -434,6 +461,8 @@ fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
         volume_db: volume.clamp(MIN_VOLUME_DB, MAX_VOLUME_DB),
         pan: record.number(Field::PAN).unwrap_or(0.0).clamp(-1.0, 1.0),
         muted: record.flag(Field::MUTED),
+        flex: FlexMode::from_number(flex),
+        flex_before: FlexMode::from_number(flex.saturating_neg()),
     }
 }
 
@@ -496,6 +525,21 @@ fn control(id: ControlId, document: &Document) -> Option<Control> {
         tick: tick.clamp(0, MAX_TIME),
         kind: *kind,
         amount: kind.limit(amount),
+    })
+}
+
+fn flex_marker(id: FlexId, document: &Document) -> Option<FlexMarker> {
+    let record = document.record(id.0)?;
+    let Some(Birth::FlexMarker {
+        frame, heard_at, ..
+    }) = record.birth()
+    else {
+        return None;
+    };
+    (!record.is_deleted()).then(|| FlexMarker {
+        id,
+        frame: *frame,
+        heard_at: record.integer(Field::START).unwrap_or(*heard_at),
     })
 }
 

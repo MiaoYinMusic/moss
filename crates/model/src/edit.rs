@@ -4,6 +4,7 @@
 //! it, because all computers must merge in the same way.
 
 mod clips;
+mod flex;
 mod notes;
 mod slots;
 mod song;

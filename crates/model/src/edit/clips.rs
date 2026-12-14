@@ -35,7 +35,7 @@ pub struct NewRecording {
 }
 
 /// No edit makes a clip shorter. Merging can.
-const SHORTEST: Ticks = TICKS_PER_SHOWN_TICK;
+pub(super) const SHORTEST: Ticks = TICKS_PER_SHOWN_TICK;
 
 /// Whoever plays a note this much before a region means its beginning.
 const A_LITTLE: Ticks = TICKS_PER_QUARTER / 4;
@@ -486,7 +486,7 @@ impl Editor {
     }
 
     /// Ties the clip `to` to the timeline at `source_tick`, where it is now.
-    fn pin(&mut self, clip: &Clip, to: ClipId, source_tick: Ticks) {
+    pub(super) fn pin(&mut self, clip: &Clip, to: ClipId, source_tick: Ticks) {
         let placement = Placement {
             source_tick,
             at: clip.to_timeline(source_tick),
@@ -529,19 +529,7 @@ impl Editor {
                 {
                     continue;
                 }
-                let right = ClipId(editor.new_id());
-                editor.put(right, Field::BIRTH, Birth::Clip);
-                let skipped = [Field::BIRTH, Field::LEFT, Field::FADE_IN];
-                editor.copy_values(clip.id.0, right.0, &skipped);
-                editor.put(right, Field::LEFT, cut);
-                if clip.kind == TrackKind::Audio && !clip.follow_tempo {
-                    editor.pin(&clip, right, cut);
-                }
-                editor.put(clip.id, Field::RIGHT, cut);
-                editor.put(clip.id, Field::FADE_OUT, Value::Unset);
-                // What repeats is the second half, as in Logic Pro.
-                editor.put(clip.id, Field::LOOP, Value::Unset);
-                halves.push(right);
+                halves.push(editor.cut_in_two(&clip, cut));
             }
             if halves.is_empty() {
                 return Err(EditError::Impossible(
@@ -550,6 +538,30 @@ impl Editor {
             }
             Ok(halves)
         })
+    }
+
+    /// Splits a region at a time of its source. Returns the part on the right.
+    pub(super) fn cut_in_two(&mut self, clip: &Clip, cut: Ticks) -> ClipId {
+        let right = ClipId(self.new_id());
+        self.put(right, Field::BIRTH, Birth::Clip);
+        let skipped = [Field::BIRTH, Field::LEFT, Field::FADE_IN];
+        self.copy_values(clip.id.0, right.0, &skipped);
+        self.put(right, Field::LEFT, cut);
+        if clip.kind == TrackKind::Audio && !clip.follow_tempo {
+            // Match the rounded end of the left piece, even after a trim.
+            let scale = |tick: Ticks| (tick as f64 * clip.ratio).round() as Ticks;
+            let placement = Placement {
+                source_tick: cut,
+                at: clip.start + scale(cut) - scale(clip.source_start),
+                ..clip.placement()
+            };
+            self.put(right, Field::PLACEMENT, placement);
+        }
+        self.put(clip.id, Field::RIGHT, cut);
+        self.put(clip.id, Field::FADE_OUT, Value::Unset);
+        // What repeats is the second half, as in Logic Pro.
+        self.put(clip.id, Field::LOOP, Value::Unset);
+        right
     }
 
     /// Makes one region of several on the same track. Notes that were cut off at
@@ -571,12 +583,12 @@ impl Editor {
                 ));
             }
             let continues = |pair: &[Clip]| {
-                let next = pair[0].to_source(pair[1].start);
                 pair[0].source == pair[1].source
                     && pair[0].sound_from == pair[1].sound_from
                     && pair[0].looped == Loop::Off
                     && pair[0].follow_tempo == pair[1].follow_tempo
-                    && (pair[0].source_end, pair[0].source_end) == (pair[1].source_start, next)
+                    && pair[0].source_end == pair[1].source_start
+                    && pair[0].end() == pair[1].start
             };
             if clips.windows(2).all(continues) && last.looped == Loop::Off {
                 // They were split before.
