@@ -259,7 +259,8 @@ impl Sharing {
         mine.tell_what_is_gone(core);
         let new_tempo = core.editor.project().tempo();
         if *new_tempo != tempo {
-            self.room.others_have_set(new_tempo.clone());
+            let now = self.client.as_ref().map(Client::server_time_us);
+            self.room.others_have_set(&tempo, new_tempo.clone(), now);
         }
         self.files.look_again();
         if let Err(error) = received {

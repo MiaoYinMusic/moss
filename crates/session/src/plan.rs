@@ -68,12 +68,13 @@ impl Samples {
         // Round both absolute positions on the output clock. Subtracting
         // before rounding can lose a frame at a fractional tempo.
         let output = |frame: f64| (frame / self.speed).round() as u64;
-        let frame = self
-            .map
-            .as_ref()
-            .map_or(frame, |map| map.output_frame(frame));
+        let start = self.start as f64;
+        let (frame, start) = match &self.map {
+            Some(map) if map.changes_tempo() => (map.output_frame(frame), map.output_frame(start)),
+            _ => (frame, start),
+        };
         output(frame)
-            .saturating_sub(output(self.start as f64))
+            .saturating_sub(output(start))
             .min((self.data.len() / 2) as u64)
     }
 }
@@ -648,8 +649,8 @@ fn audio_clip(
         // repeat if another region covered the start of that pass.
         let clip = project.clip(span.clip)?;
         let recording = project.recording(span.source)?;
-        let offset = (span.start - clip.start) % clip.length;
-        clip.frame_of_tick(recording, (clip.start + offset) as f64)
+        let pass = span.start - (span.start - clip.start) % clip.length;
+        clip.frame_in_pass(recording, pass, span.start as f64)
     };
     let fade = |ms, beyond, is_seam| Fade {
         frames: fade_frames(ms),
@@ -715,13 +716,6 @@ fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
     let Some((mode, map)) = &span.flex else {
         return Shape::faster(span.speed);
     };
-    if map.changes_tempo() {
-        return Shape {
-            speed: 1.,
-            flex: span.flex.clone(),
-            part: Part::WHOLE,
-        };
-    }
     let edges = (project.clip(span.clip)).and_then(|clip| project.span_edges(clip, span));
     let part = edges.map_or(Part::WHOLE, |(first, last)| {
         // audio_spans can join several contiguous regions. Its clip is the
@@ -732,16 +726,27 @@ fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
             end: last.frame.max(last.heard_at) as usize,
         };
         if end > last.heard_at as u64 {
-            part.end = part
-                .end
-                .max(end as usize)
-                .max(map.frame_at(end as f64).round() as usize);
+            let frame = if map.changes_tempo() {
+                project.flex(span.source).frame_at(end as f64)
+            } else {
+                map.frame_at(end as f64)
+            };
+            part.end = part.end.max(end as usize).max(frame.round() as usize);
         }
         part
     });
+    let map = if map.changes_tempo()
+        && let Some(recording) = project.recording(span.source)
+    {
+        let frames = recording.frames as usize;
+        let range = part.padded(frames).surroundings(frames);
+        map.for_render(range.start as i64, range.end as i64)
+    } else {
+        map.clone()
+    };
     Shape {
         speed: span.speed,
-        flex: Some((*mode, map.clone())),
+        flex: Some((*mode, map)),
         part,
     }
 }
@@ -989,3 +994,196 @@ pub(crate) fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
 /// The lowest volume of a fader is silence.
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tempo_tests {
+    use super::*;
+    use crate::support::{Rig, effect};
+    use moss_model::{
+        Bpm, ClipTarget, Device, Loop, NewPrint, NewRecording, NewTake, NewTakes, Stroke,
+        TICKS_PER_QUARTER as Q,
+    };
+
+    struct Audio(usize);
+    impl Material for Audio {
+        fn samples(&self, _: FileHash, shape: &Shape) -> Option<Samples> {
+            Some(Samples {
+                map: None,
+                data: vec![0.; 2 * self.0].into(),
+                start: 0,
+                speed: shape.speed,
+            })
+        }
+        fn plays_live(&self, _: TrackId) -> bool {
+            false
+        }
+        fn file_state(&self, _: FileHash) -> FileState {
+            FileState::Ready
+        }
+        fn is_here(&self, _: FileHash) -> bool {
+            true
+        }
+        fn place_of(&self, _: SlotId) -> Option<usize> {
+            None
+        }
+        fn is_in_hand(&self, _: SlotId) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_short_loop_only_stretches_its_part_of_a_long_recording() {
+        let mut rig = Rig::new("Mo");
+        let e = &mut rig.core.editor;
+        let track = e.add_track(TrackKind::Audio, "", None).unwrap();
+        let recording = NewRecording {
+            file: FileHash([1; 32]),
+            frames: 11_520_000,
+            beat_zero: 0,
+            bpm: Some(Bpm::default()),
+            follow_tempo: true,
+        };
+        let clip = e.add_recording(track, recording, 0, 0, "").unwrap();
+        e.trim_right(&[(clip, 8 * Q)]).unwrap();
+        e.trim_left(&[(clip, 4 * Q)]).unwrap();
+        e.loop_clips(&[clip], Loop::Until(12 * Q)).unwrap();
+        e.add_points(
+            Automated::Tempo,
+            &[(5 * Q, 60.), (8 * Q, 120.), (9 * Q, 90.)],
+        )
+        .unwrap();
+        let p = e.project();
+        let spans = p.audio_spans(track);
+        assert_eq!(spans.len(), 2);
+        for span in spans {
+            let shape = shape_of(p, &span);
+            assert_eq!(
+                shape.part,
+                Part {
+                    start: 96_000,
+                    end: 192_000
+                }
+            );
+            let map = shape.flex.unwrap().1;
+            let samples = Samples {
+                map: Some(map),
+                data: vec![0.; 2 * 192_000].into(),
+                start: 96_000,
+                speed: 1.,
+            };
+            assert_eq!(samples.first_frame(96_000.), 0);
+            assert_eq!(samples.first_frame(120_000.), 24_000);
+        }
+        let first = |p: &Project| {
+            let span = &p.audio_spans(track)[0];
+            shape_of(p, span).key(span.file)
+        };
+        let key = first(p);
+        e.add_points(Automated::Tempo, &[(236 * Q, 140.)]).unwrap();
+        assert_eq!(key, first(e.project()), "same tempo throughout the stretch");
+    }
+
+    #[test]
+    fn a_print_keeps_the_whole_release_of_notes_and_earlier_prints() {
+        let mut rig = Rig::new("Mo");
+        let e = &mut rig.core.editor;
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        e.add_slot(track, Device::Vst3(effect()), None, None)
+            .unwrap();
+        let clip = e.add_midi_clip(track, 4 * Q, 16 * Q, "").unwrap();
+        let frames = 384_000 + 6 * 48_000;
+        let version = e
+            .publish_version(moss_model::NewVersion {
+                source: e.project().clip(clip).unwrap().source,
+                slots: vec![],
+                recipe: moss_model::Recipe {
+                    full: [1; 32],
+                    without_tempo: [2; 32],
+                },
+                file: FileHash([1; 32]),
+                gain: 1.,
+                bpm: Bpm::default(),
+                beat_zero: 0,
+                frames,
+                length: 16 * Q,
+            })
+            .unwrap();
+        e.pin_version(clip, Some(version)).unwrap();
+        e.add_points(Automated::Tempo, &[(20 * Q, 60.)]).unwrap();
+        let mut job = e
+            .project()
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+            .remove(0);
+        let input = e
+            .publish_print(&NewPrint {
+                job: job.clone(),
+                file: FileHash([2; 32]),
+                gain: 1.,
+                bpm: Bpm::default(),
+                frames,
+            })
+            .unwrap();
+        for previous in [None, Some(input)] {
+            job.input = previous;
+            let print = PrintPlan::new(e.project(), &Audio(frames as usize), &job).unwrap();
+            let clip = &print.plan.tracks[0].clips[0];
+            assert_eq!(
+                print.plan.tempo.frames_between(clip.start, clip.end),
+                frames as f64
+            );
+            assert!(print.range.end > clip.end);
+        }
+    }
+
+    #[test]
+    fn a_stretched_take_starts_at_the_same_word_in_a_slower_repeat() {
+        let mut rig = Rig::new("Mo");
+        let e = &mut rig.core.editor;
+        let track = e.add_track(TrackKind::Audio, "", None).unwrap();
+        let takes = |file, start, bpm| NewTakes {
+            file: FileHash([file; 32]),
+            frames: 240_000,
+            bpm: Bpm::new(bpm).unwrap(),
+            takes: vec![NewTake {
+                start,
+                end: start + 8 * Q,
+                frame: 0.,
+            }],
+        };
+        let clip = e.record_takes(track, &takes(1, 0, 120.), "").unwrap()[0];
+        e.record_takes(track, &takes(2, 0, 120.), "").unwrap();
+        let copy = e
+            .copy_clips(
+                &[ClipTarget {
+                    clip,
+                    track,
+                    start: 16 * Q,
+                }],
+                false,
+            )
+            .unwrap()[0];
+        e.set_follow_tempo(&[copy], true).unwrap();
+        e.add_points(Automated::Tempo, &[(8 * Q, 60.), (16 * Q, 100.)])
+            .unwrap();
+        e.record_takes(track, &takes(3, 16 * Q, 100.), "").unwrap();
+        let p = e.project();
+        let folder = p.takes_of(p.clip(clip).unwrap()).unwrap();
+        let take = folder.takes.last().unwrap().id;
+        e.comp(
+            clip,
+            &[Stroke {
+                start: 4 * Q,
+                end: 8 * Q,
+                take: Some(take),
+            }],
+        )
+        .unwrap();
+        e.loop_clips(&[clip], Loop::Until(16 * Q)).unwrap();
+        let p = e.project();
+        let spans = p.audio_spans(track);
+        let span = spans.iter().find(|s| s.start == 10 * Q).unwrap();
+        assert_eq!((span.first_frame, span.speed), (115_200, 1.2));
+        let clip = audio_clip(p, &Audio(192_000), span, &need_of(p, span)).unwrap();
+        assert_eq!(clip.first_frame, 96_000);
+    }
+}

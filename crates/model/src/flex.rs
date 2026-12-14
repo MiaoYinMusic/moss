@@ -169,6 +169,42 @@ impl FlexMap {
         Self(points.into(), Some(clock.into()))
     }
 
+    /// The tempo warp needed for a slice, including its rendering margins.
+    /// Keep file coordinates, but remove any delay accumulated before the
+    /// slice so passes over the same tempos can share a render.
+    pub fn for_render(&self, start: i64, end: i64) -> Self {
+        let Some(clock) = &self.1 else {
+            return self.clone();
+        };
+        if start >= end || (start == 0 && clock.last().is_some_and(|p| p.frame == end)) {
+            return self.clone();
+        }
+        let shift = self.output_frame(start as f64).round() as i64 - start;
+        let slice = |points: &[FlexPoint]| {
+            let edge = |frame: i64| {
+                let heard = along(points, frame as f64, |p| (p.frame, p.heard_at));
+                FlexPoint::new(frame, heard.round() as i64)
+            };
+            let first = points.partition_point(|p| p.frame <= start);
+            let last = points.partition_point(|p| p.frame < end);
+            let mut part = Vec::with_capacity(last - first + 2);
+            for p in std::iter::once(edge(start))
+                .chain(points[first..last].iter().copied())
+                .chain([edge(end)])
+            {
+                let at = p.heard_at - shift;
+                if part
+                    .last()
+                    .is_none_or(|prev: &FlexPoint| prev.heard_at < at)
+                {
+                    part.push(FlexPoint::new(p.frame, at));
+                }
+            }
+            Arc::from(part)
+        };
+        Self(slice(&self.0), Some(slice(clock)))
+    }
+
     pub fn changes_tempo(&self) -> bool {
         self.1.is_some()
     }

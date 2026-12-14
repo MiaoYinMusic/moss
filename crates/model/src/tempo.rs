@@ -50,9 +50,18 @@ impl TempoMap {
         bend: Option<f64>,
         points: impl IntoIterator<Item = (Ticks, Bpm, Option<f64>)>,
     ) -> Self {
+        Self::build(first, bend, points, 1)
+    }
+
+    fn build(
+        first: Bpm,
+        bend: Option<f64>,
+        points: impl IntoIterator<Item = (Ticks, Bpm, Option<f64>)>,
+        earliest: Ticks,
+    ) -> Self {
         let mut points: Vec<_> = points
             .into_iter()
-            .filter(|p| (1..=MAX_TIME).contains(&p.0))
+            .filter(|p| (earliest..=MAX_TIME).contains(&p.0))
             .collect();
         points.sort_by_key(|p| p.0);
         points.dedup_by(|a, b| {
@@ -63,10 +72,10 @@ impl TempoMap {
             true
         });
         let mut steps = Vec::new();
-        let (mut tick, mut frame, mut bpm) = (0, 0., first);
-        let mut push = |at, next| {
+        let (mut tick, mut frame, mut bpm) = (0_i64, 0., first);
+        let mut push = |at: Ticks, next| {
             if next != bpm {
-                frame += (at - tick) as f64 * bpm.samples_per_tick(SAMPLE_RATE);
+                frame += (at.max(0) - tick.max(0)) as f64 * bpm.samples_per_tick(SAMPLE_RATE);
                 tick = at;
                 bpm = next;
                 steps.push(Step { tick, frame, bpm });
@@ -89,10 +98,39 @@ impl TempoMap {
                 }
             }
         }
+        // A take may start before its folder's beat zero. Count back from
+        // there so the pickup does not move zero by a rounding error.
+        if steps.first().is_some_and(|s| s.tick < 0) {
+            let split = steps.partition_point(|s| s.tick <= 0);
+            let (mut tick, mut frame) = (0, 0.);
+            for step in steps[..split].iter_mut().rev() {
+                frame -= (tick - step.tick) as f64 * step.bpm.samples_per_tick(SAMPLE_RATE);
+                step.frame = frame;
+                tick = step.tick;
+            }
+        }
         Self {
             first,
             changes: (!steps.is_empty()).then(|| steps.into()),
         }
+    }
+
+    pub(crate) fn first(&self) -> Bpm {
+        self.first
+    }
+
+    /// Keep pickup changes at and before beat zero on a recording clock.
+    pub(crate) fn recording(&self, zero: Ticks, start: Ticks, end: Ticks) -> Self {
+        if start >= zero || self.constant().is_some() {
+            return self.from(zero, end);
+        }
+        Self::build(
+            self.bpm_at(start as f64),
+            None,
+            self.changes_between(start, end)
+                .map(|(tick, bpm)| (tick - zero, bpm, None)),
+            -MAX_TIME,
+        )
     }
 
     fn steps(&self) -> &[Step] {
@@ -148,20 +186,34 @@ impl TempoMap {
     }
 
     pub fn frames_at(&self, tick: f64) -> f64 {
+        let Some(steps) = &self.changes else {
+            return tick * self.first.samples_per_tick(SAMPLE_RATE);
+        };
         match self.index(tick) {
+            0 if steps[0].tick < 0 => {
+                let s = &steps[0];
+                s.frame + (tick - s.tick as f64) * self.first.samples_per_tick(SAMPLE_RATE)
+            }
             0 => tick * self.first.samples_per_tick(SAMPLE_RATE),
             n => {
-                let s = &self.steps()[n - 1];
+                let s = &steps[n - 1];
                 s.frame + (tick - s.tick as f64) * s.bpm.samples_per_tick(SAMPLE_RATE)
             }
         }
     }
 
     pub fn tick_at(&self, frames: f64) -> f64 {
-        match self.steps().partition_point(|s| s.frame <= frames) {
+        let Some(steps) = &self.changes else {
+            return frames / self.first.samples_per_tick(SAMPLE_RATE);
+        };
+        match steps.partition_point(|s| s.frame <= frames) {
+            0 if steps[0].tick < 0 => {
+                let s = &steps[0];
+                s.tick as f64 + (frames - s.frame) / self.first.samples_per_tick(SAMPLE_RATE)
+            }
             0 => frames / self.first.samples_per_tick(SAMPLE_RATE),
             n => {
-                let s = &self.steps()[n - 1];
+                let s = &steps[n - 1];
                 s.tick as f64 + (frames - s.frame) / s.bpm.samples_per_tick(SAMPLE_RATE)
             }
         }
@@ -182,6 +234,22 @@ impl TempoMap {
             .then(|| self.bpm_at(start))
     }
 
+    fn changes_between(&self, start: Ticks, end: Ticks) -> impl Iterator<Item = (Ticks, Bpm)> + '_ {
+        self.steps()[self.index(start as f64)..]
+            .iter()
+            .take_while(move |s| s.tick < end)
+            .map(|s| (s.tick, s.bpm))
+    }
+
+    /// Compare only the steps that can be heard, without building two maps.
+    pub(crate) fn same_between(&self, other: &Self, start: Ticks, end: Ticks) -> bool {
+        self == other
+            || (self.bpm_at(start as f64) == other.bpm_at(start as f64)
+                && self
+                    .changes_between(start, end)
+                    .eq(other.changes_between(start, end)))
+    }
+
     pub fn from(&self, start: Ticks, end: Ticks) -> Self {
         let first = self.bpm_at(start as f64);
         let steps = &self.steps()[self.index(start as f64)..];
@@ -200,10 +268,12 @@ impl crate::table::Record {
     pub(crate) fn tempo(&self, first: f64) -> TempoMap {
         let first = Bpm::new(first).unwrap_or_default();
         match self.raw(crate::Field::TEMPO) {
-            crate::Value::Tempo(list) => TempoMap::new(
+            crate::Value::Tempo(list) => TempoMap::build(
                 first,
+                None,
                 list.iter()
                     .filter_map(|&(t, b)| Some((t, Bpm::new(b)?, None))),
+                -MAX_TIME,
             ),
             _ => first.into(),
         }
