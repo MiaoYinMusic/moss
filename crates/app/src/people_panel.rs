@@ -1,6 +1,6 @@
 //! Presence and transfers. Everyone who follows listens to the same room.
 
-use gpui::{Context, Div, EventEmitter, Hsla, Window, div, prelude::*, px, relative};
+use gpui::{Context, Div, EventEmitter, Hsla, Window, div, prelude::*, px};
 
 use crate::{theme, ui};
 
@@ -171,13 +171,7 @@ impl Transfer {
                     )
                     .child(dim(progress)),
             )
-            .children(fraction.map(|f| {
-                div()
-                    .mt_1()
-                    .h(px(3.))
-                    .bg(theme::control())
-                    .child(div().h_full().w(relative(f)).bg(theme::accent()))
-            }))
+            .children(fraction.map(|f| ui::progress(f).mt_1()))
     }
 }
 
@@ -193,35 +187,28 @@ impl Render for PeoplePanel {
             .bg(theme::panel())
             .border_l_1()
             .border_color(theme::border())
-            .text_sm()
+            .text_size(px(13.0))
             .text_color(theme::text())
             .child(
                 div()
-                    .p_2()
+                    .pb_2()
                     .flex_none()
                     .border_b_1()
-                    .border_color(theme::border())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child("People")
-                            .child(
-                                ui::toggle("together", "Play together", data.together).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.emit(PeopleEvent::SetTogether(!this.data.together));
-                                    }),
-                                ),
-                            ),
-                    )
+                    .border_color(theme::divider())
+                    .child(ui::panel_title("People").child(
+                        ui::toggle("together", "Play together", data.together).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                cx.emit(PeopleEvent::SetTogether(!this.data.together));
+                            }),
+                        ),
+                    ))
                     .when(!data.connection.is_empty(), |header| {
-                        header.child(dim(data.connection.clone()).mt_1())
+                        header.child(dim(data.connection.clone()).px_3())
                     })
                     .children(
                         data.started_by
                             .as_ref()
-                            .map(|name| dim(format!("Leading · {name}")).mt_1().truncate()),
+                            .map(|name| dim(format!("Leading · {name}")).px_3().truncate()),
                     ),
             )
             .child(
@@ -230,7 +217,8 @@ impl Render for PeoplePanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .p_2()
+                    .px_3()
+                    .py_2()
                     .when(data.people.is_empty(), |list| {
                         list.child(dim("No one is here yet."))
                     })

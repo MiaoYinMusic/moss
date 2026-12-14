@@ -1,12 +1,12 @@
-//! The control bar: panels and transport on the left, the LCD in the middle, and
-//! count-in, metronome, the state of the sound, the master volume and the people
-//! on the right.
+//! The control bar. What belongs together shares a capsule, and all of them are as
+//! high as the LCD in the middle: the views and the transport are on its left, and
+//! the clicks, the master volume, the people and their panels on its right.
 
 use std::time::Duration;
 
 use gpui::{
-    Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, Window, div,
-    prelude::*, px, relative,
+    App, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, Pixels, SharedString,
+    Stateful, Window, div, prelude::*, px,
 };
 use moss_model::{Bars, Bpm, MAX_TIME, Ticks, TimeSignature};
 use moss_session::JobKind;
@@ -14,30 +14,61 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::people::TOGETHER;
 use crate::channel_strip::{StripEvent, db_text, decibels, fraction};
+use crate::commands::{
+    Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleInspector,
+    ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, TogglePianoRoll, ToggleUndoHistory,
+    hint,
+};
 use crate::entry::Subject;
-use crate::layout::{CONTROL_BAR_HEIGHT, Lower};
+use crate::icons::Icon;
+use crate::layout::{CONTROL_BAR_HEIGHT, Lower, Side};
 use crate::menus::Popup;
 use crate::musical_time::{Position, seconds_per_tick, time_text};
 use crate::shell::Shell;
-use crate::workspace::Command;
+use crate::workspace;
 use crate::{theme, ui};
 
 /// Dragging a number by this much changes it by one.
 const PIXELS_PER_STEP: f32 = 5.0;
 
-/// A window this wide has room for everything while nobody else is here.
-const FULL_WIDTH: f32 = 1364.0;
+/// What must always be there, for people who are alone.
+const NEEDED: f32 = 1012.0;
 /// What each face in the share button needs. It shows three at most.
-const FACE: f32 = 24.0;
-/// The state of the sound card.
-const STATUS: f32 = 170.0;
+const FACE: f32 = 20.0;
+const SKIP: f32 = 2.0 * (ui::BAR_BUTTON + 1.0);
+const VOLUME: f32 = 136.0;
+const LOAD: f32 = 46.0;
+const STATUS: f32 = 150.0;
 
-/// Whether the state of the sound card fits into the window, and whether rewind and
-/// forward do. The state goes first, as the buttons are used more.
-fn what_fits(width: f32, faces: usize, is_shared: bool) -> (bool, bool) {
-    let together = if is_shared { TOGETHER } else { 0.0 };
-    let room = width - FULL_WIDTH - FACE * faces.min(3) as f32 - together;
-    (room >= 0.0, room + STATUS >= 0.0)
+/// What there is room for, beyond what must be there.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Room {
+    /// Rewind and forward.
+    skip: bool,
+    volume: bool,
+    /// How hard the computer works.
+    load: bool,
+    /// What takes time at the moment.
+    status: bool,
+}
+
+impl Room {
+    /// What is used most gets its place first.
+    fn of(width: f32, faces: usize, is_shared: bool) -> Self {
+        let together = if is_shared { TOGETHER } else { 0.0 };
+        let mut left = width - NEEDED - FACE * faces.min(3) as f32 - together;
+        let mut take = |wanted: f32| {
+            let fits = left >= wanted;
+            left -= if fits { wanted } else { 0.0 };
+            fits
+        };
+        Self {
+            skip: take(SKIP),
+            volume: take(VOLUME),
+            load: take(LOAD),
+            status: take(STATUS),
+        }
+    }
 }
 
 /// What the LCD shows.
@@ -100,91 +131,41 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let group = || div().flex().items_center().gap_1();
         let session = self.document.read(cx).session();
         let transport = session.transport().clone();
         let counts_in = session.preferences().count_in_bars > 0;
         let has_audio = session.output_problem().is_none();
-        // Without audio, the reason takes the place of the levels.
         let width = window.viewport_size().width.as_f32();
         let is_together = session.follow_state().is_following;
         let together = self.people.together_button(session);
-        let (fits_status, fits_rewind) = what_fits(width, self.people.online(), together.is_some());
+        let room = Room::of(width, self.people.online(), together.is_some());
         // These must be seen in every window: why there is no sound, and the only
         // job that was asked for and can be cancelled. They take the place of the
-        // two buttons beside them, which have keys.
+        // master volume, which is also in the inspector.
         let is_urgent = !has_audio || self.jobs.iter().any(|job| job.kind == JobKind::Bouncing);
-        let status = (fits_status || is_urgent).then(|| self.render_status(cx));
-        let volume = self.render_volume(window, cx);
-        let lower = self.layout.lower;
-        let panels = group()
+        let status = (room.status || is_urgent)
+            .then(|| self.render_status(cx))
+            .flatten();
+        let has_volume = room.volume && has_audio && (room.status || !is_urgent);
+        let volume = has_volume.then(|| self.render_volume(window, cx));
+        let click = ui::capsule()
             .child(
-                ui::toggle("inspector", "Inspector", self.layout.inspector)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
-            )
-            .child(
-                ui::toggle("mixer-toggle", "Mixer", lower == Some(Lower::Mixer)).on_click(
-                    cx.listener(|this, _, window, cx| this.toggle_lower(Lower::Mixer, window, cx)),
-                ),
-            )
-            .child(
-                ui::toggle("editor-toggle", "Editor", lower == Some(Lower::PianoRoll)).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.toggle_lower(Lower::PianoRoll, window, cx);
-                    }),
-                ),
-            );
-        let cycling = transport.cycle_is_on;
-        let buttons = group()
-            .when(fits_rewind, |buttons| {
-                buttons
-                    .child(
-                        button("rewind", "◀◀", false).on_click(cx.listener(|this, _, _, cx| {
-                            this.timeline
-                                .update(cx, |timeline, cx| timeline.go_to_previous_bar(cx));
-                        })),
-                    )
-                    .child(button("forward", "▶▶", false).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.timeline
-                                .update(cx, |timeline, cx| timeline.go_to_next_bar(cx));
-                        },
-                    )))
-            })
-            .child(
-                button("stop", "■", false)
-                    .on_click(cx.listener(|this, _, _, cx| this.press_stop(cx))),
-            )
-            .child(
-                button("play", "▶", transport.playing)
-                    .on_click(cx.listener(|this, _, _, cx| this.press_play(cx))),
-            )
-            .child(
-                ui::toggle_in(theme::playhead(), "record", "●", transport.recording)
-                    .w(px(34.0))
-                    .when(!transport.recording, |button| {
-                        button.text_color(theme::playhead())
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.record(cx))),
-            )
-            .child(
-                ui::toggle_in(theme::cycle(), "cycle", "↻", cycling)
-                    .w(px(34.0))
-                    .when(cycling, |button| button.text_color(theme::lcd()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.timeline
-                            .update(cx, |timeline, cx| timeline.toggle_cycle(cx));
-                    })),
-            );
-        let click = group()
-            .flex_none()
-            .child(
-                ui::toggle("count-in", "Count-in", counts_in)
+                ui::bar_button("count-in", "Count-in", counts_in.then(theme::click))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("1234")
+                    .tooltip(ui::tip(hint::<ToggleCountIn>()))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_count_in(cx))),
             )
             .child(
-                ui::toggle("metronome", "Click", transport.metronome)
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_metronome(cx))),
+                bar_icon(
+                    "metronome",
+                    "Click",
+                    Icon::Metronome,
+                    transport.metronome.then(theme::click),
+                )
+                .tooltip(ui::tip(hint::<ToggleMetronome>()))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_metronome(cx))),
             );
         let share = self
             .people
@@ -197,20 +178,14 @@ impl Shell {
                 });
             }))
         });
-        let side = ui::toggle("side-toggle", "Panels", self.layout.side.is_some()).on_click(
-            cx.listener(|this, _, _, cx| {
-                this.layout.toggle_side();
-                cx.notify();
-            }),
-        );
         div()
             .flex_none()
             .h(px(CONTROL_BAR_HEIGHT))
-            .px_3()
+            .px(px(10.0))
             .flex()
             .items_center()
-            .gap_3()
-            .bg(theme::panel())
+            .gap(px(10.0))
+            .bg(theme::bar())
             .border_b_1()
             .border_color(theme::border())
             .child(
@@ -218,185 +193,328 @@ impl Shell {
                     .flex_auto()
                     .flex()
                     .justify_between()
-                    .gap_3()
-                    .child(panels)
-                    .child(buttons),
+                    .gap(px(10.0))
+                    .child(self.render_views(cx))
+                    .child(self.render_transport(room.skip, cx)),
             )
-            .child(self.render_lcd(window, cx))
+            .child(self.render_lcd(room.load, window, cx))
             .child(
                 div()
                     .flex_auto()
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .when(fits_status || !is_urgent, |right| right.child(click))
-                    .child(
-                        div()
-                            .flex_auto()
-                            .min_w_0()
-                            .max_w(px(STATUS))
-                            .children(status),
-                    )
-                    .when(has_audio, |right| right.child(volume))
-                    .child(
-                        group()
-                            .flex_none()
-                            .ml_auto()
-                            .children(together)
-                            .child(share)
-                            .child(side),
-                    ),
+                    .gap(px(10.0))
+                    .child(click)
+                    .child(div().flex_1().min_w_0().flex().justify_center().children(
+                        status.map(|status| status.flex_1().min_w_0().max_w(px(STATUS + 50.0))),
+                    ))
+                    .children(volume)
+                    .child(ui::capsule().children(together).child(share))
+                    .child(self.render_panels(cx)),
             )
     }
 
-    /// The master volume, with the levels that leave Moss above it.
+    /// What can be seen of the project, left of it and below it.
+    fn render_views(&self, cx: &Context<Self>) -> Div {
+        let lower = self.layout.lower;
+        let lit = |on: bool| on.then(theme::lit);
+        ui::capsule()
+            .child(
+                bar_icon(
+                    "inspector",
+                    "Inspector",
+                    Icon::Inspector,
+                    lit(self.layout.inspector),
+                )
+                .tooltip(ui::tip(hint::<ToggleInspector>()))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
+            )
+            .child(
+                bar_icon(
+                    "mixer-toggle",
+                    "Mixer",
+                    Icon::Mixer,
+                    lit(lower == Some(Lower::Mixer)),
+                )
+                .tooltip(ui::tip(hint::<ToggleMixer>()))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_lower(Lower::Mixer, window, cx)),
+                ),
+            )
+            .child(
+                bar_icon(
+                    "editor-toggle",
+                    "Editor",
+                    Icon::PianoRoll,
+                    lit(lower == Some(Lower::PianoRoll)),
+                )
+                .tooltip(ui::tip(hint::<TogglePianoRoll>()))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_lower(Lower::PianoRoll, window, cx);
+                })),
+            )
+    }
+
+    /// The people, what they did, and what Moss has to say.
+    fn render_panels(&self, cx: &Context<Self>) -> Div {
+        let unread = self.document.read(cx).notices.unread() > 0;
+        ui::capsule().children(Side::ALL.map(|side| {
+            let (id, shape, tip) = match side {
+                Side::People => ("side-people", Icon::People, hint::<TogglePeople>()),
+                Side::History => ("side-history", Icon::History, hint::<ToggleUndoHistory>()),
+                Side::Messages => ("side-messages", Icon::Messages, hint::<ToggleMessages>()),
+            };
+            let is_on = self.layout.side == Some(side);
+            bar_icon(id, side.label(), shape, is_on.then(theme::lit))
+                .relative()
+                .when(side == Side::Messages && unread && !is_on, |button| {
+                    button.child(
+                        div()
+                            .debug_selector(|| "unread".to_owned())
+                            .absolute()
+                            .top(px(5.0))
+                            .right(px(7.0))
+                            .size(px(8.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme::capsule())
+                            .bg(theme::accent()),
+                    )
+                })
+                .tooltip(ui::tip(tip))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_side(side, cx)))
+        }))
+    }
+
+    fn render_transport(&self, has_skip: bool, cx: &Context<Self>) -> Div {
+        let transport = self.document.read(cx).session().transport().clone();
+        ui::capsule()
+            .when(has_skip, |buttons| {
+                buttons
+                    .child(
+                        bar_icon("rewind", "Rewind", Icon::Rewind, None)
+                            .tooltip(ui::tip(hint::<Rewind>()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.timeline
+                                    .update(cx, |timeline, cx| timeline.go_to_previous_bar(cx));
+                            })),
+                    )
+                    .child(
+                        bar_icon("forward", "Forward", Icon::Forward, None)
+                            .tooltip(ui::tip(hint::<Forward>()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.timeline
+                                    .update(cx, |timeline, cx| timeline.go_to_next_bar(cx));
+                            })),
+                    )
+            })
+            .child(
+                bar_icon("stop", "Stop", Icon::Stop, None)
+                    .tooltip(ui::tip("Stop. Again, Go to Beginning"))
+                    .on_click(cx.listener(|this, _, _, cx| this.press_stop(cx))),
+            )
+            .child(
+                bar_icon(
+                    "play",
+                    "Play",
+                    Icon::Play,
+                    transport.playing.then(theme::accent),
+                )
+                .tooltip(ui::tip(hint::<PlayOrStop>()))
+                .on_click(cx.listener(|this, _, _, cx| this.press_play(cx))),
+            )
+            .child(
+                ui::bar_icon(
+                    "record",
+                    "Record",
+                    Icon::Record,
+                    theme::alarm(),
+                    transport.recording.then(theme::alarm),
+                )
+                .tooltip(ui::tip(hint::<Record>()))
+                .on_click(cx.listener(|this, _, _, cx| this.record(cx))),
+            )
+            .child(
+                bar_icon(
+                    "cycle",
+                    "Cycle",
+                    Icon::Cycle,
+                    transport.cycle_is_on.then(theme::cycle),
+                )
+                .tooltip(ui::tip(hint::<ToggleCycle>()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.timeline
+                        .update(cx, |timeline, cx| timeline.toggle_cycle(cx));
+                })),
+            )
+    }
+
+    /// The master volume, with the levels that leave Moss in its groove.
     fn render_volume(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let db = self.document.read(cx).session().master_volume() as f32;
         let silent = moss_model::MIN_VOLUME_DB as f32;
         let value = if db <= silent { 0.0 } else { fraction(db) };
         let shell = cx.weak_entity();
-        let slider = ui::slider("master-volume", value, window, cx, move |value, _, cx| {
-            let event = StripEvent::SetVolume {
-                track: None,
-                db: decibels(value).max(silent),
-                finished: true,
-            };
-            // The window may be closing.
-            let _ = shell.update(cx, |shell, cx| shell.strip_event(&event, cx));
-        });
+        let levels = Some(self.meters.levels);
+        let slider = ui::slider_with(
+            "master-volume",
+            value,
+            levels,
+            window,
+            cx,
+            move |value, _, cx| {
+                let event = StripEvent::SetVolume {
+                    track: None,
+                    db: decibels(value).max(silent),
+                    finished: true,
+                };
+                // The window may be closing.
+                let _ = shell.update(cx, |shell, cx| shell.strip_event(&event, cx));
+            },
+        );
+        let text = match db <= silent {
+            true => "−∞".to_owned(),
+            false => db_text(db),
+        };
         div()
+            .id("master")
             .flex_none()
-            .w(px(72.0))
-            .child(level_meter(self.meters.levels))
-            .child(slider)
+            .flex()
+            .items_center()
+            .child(slider.w(px(92.0)))
             .child(
                 div()
-                    .text_size(px(9.0))
-                    .line_height(px(9.0))
-                    .text_center()
+                    .w(px(34.0))
+                    .text_size(px(11.0))
+                    .text_right()
+                    .font_features(ui::even_digits())
                     .text_color(theme::text_dim())
-                    .child(match db <= silent {
-                        true => "−∞ dB".to_owned(),
-                        false => format!("{} dB", db_text(db)),
-                    }),
+                    .child(text),
             )
+            .tooltip(ui::tip("Master volume, only on this Mac"))
+            .into_any_element()
+            .map(|volume| div().flex_none().child(volume))
     }
 
-    /// What takes time now, or else the sound card and how hard everything is
-    /// working.
-    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Why there is no sound, or else what takes time now.
+    fn render_status(&self, cx: &mut Context<Self>) -> Option<Div> {
         let small = div()
             .debug_selector(|| "status".to_owned())
             .text_size(px(11.0))
             .line_height(px(14.0))
             .text_color(theme::text_dim());
-        let line = |text: String| div().truncate().child(text);
         let session = self.document.read(cx).session();
         if let Some(problem) = session.output_problem() {
-            return small
-                .text_color(theme::playhead())
-                .child(div().line_clamp(3).child(problem.to_owned()));
+            let problem = div().line_clamp(3).child(problem.to_owned());
+            return Some(small.text_color(theme::alarm()).child(problem));
         }
         // A bounce was asked for, and the rest happens by itself.
         let jobs = &self.jobs;
         let is_bounce = |kind| kind == JobKind::Bouncing;
-        if let Some(job) = jobs.iter().find(|job| is_bounce(job.kind)).or(jobs.first()) {
-            let verb = match job.kind {
-                JobKind::Loading => "Loading",
-                JobKind::Importing => "Importing",
-                JobKind::Rendering => "Rendering",
-                JobKind::Bouncing => "Bouncing",
-                JobKind::Sending => "Sending",
-                JobKind::Receiving => "Receiving",
-            };
-            let more = match jobs.len() - 1 {
-                0 => String::new(),
-                more => format!(" and {more} more"),
-            };
-            let done = job.fraction.unwrap_or(0.0).clamp(0.0, 1.0);
-            return small
+        let job = jobs
+            .iter()
+            .find(|job| is_bounce(job.kind))
+            .or(jobs.first())?;
+        let verb = match job.kind {
+            JobKind::Loading => "Loading",
+            JobKind::Importing => "Importing",
+            JobKind::Rendering => "Rendering",
+            JobKind::Bouncing => "Bouncing",
+            JobKind::Sending => "Sending",
+            JobKind::Receiving => "Receiving",
+        };
+        let more = match jobs.len() - 1 {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let done = job.fraction.unwrap_or(0.0).clamp(0.0, 1.0);
+        let name = ui::text("job", format!("{verb} {}{more}", job.name));
+        let cancel = is_bounce(job.kind).then(|| {
+            ui::button("cancel-bounce", "Cancel").on_click(cx.listener(|this, _, _, cx| {
+                this.document.update(cx, |w, cx| {
+                    w.with_session(cx, |session| session.cancel_bounce());
+                });
+            }))
+        });
+        Some(
+            small
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            ui::text("job", format!("{verb} {}{more}", job.name))
-                                .flex_1()
-                                .truncate(),
-                        )
-                        .when(is_bounce(job.kind), |row| {
-                            row.child(ui::button("cancel-bounce", "Cancel").flex_none().on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.document.update(cx, |w, cx| {
-                                        w.with_session(cx, |session| session.cancel_bounce());
-                                    });
-                                }),
-                            ))
-                        }),
+                        .child(name.flex_1().truncate())
+                        .children(cancel),
                 )
-                .child(
-                    div()
-                        .mt_1()
-                        .h(px(3.0))
-                        .bg(theme::control())
-                        .child(div().h_full().w(relative(done)).bg(theme::accent())),
-                );
-        }
-        let output = session.output();
-        let load = format!(
-            "CPU {}% · {} dropouts",
-            self.status.cpu_percent, self.meters.underruns
-        );
-        // Whoever presses play now starts all of them.
-        let session = self.document.read(cx).session();
-        let follow = session.follow_state();
-        let leader = follow.leader.and_then(|id| session.project().person(id));
-        let first = match (follow.is_following, leader) {
-            (false, _) => output.device.clone(),
-            (true, None) => "Playing together".to_owned(),
-            (true, Some(person)) if person.id == session.editor().me() => {
-                "Playing together, led by you".to_owned()
-            }
-            (true, Some(person)) => format!("Playing together, led by {}", person.name),
-        };
-        small
-            .child(line(first))
-            .child(line(format!(
-                "{:.1} kHz · {} frames · {:.0} ms",
-                output.sample_rate / 1e3,
-                output.buffer_frames,
-                output.latency.as_secs_f64() * 1e3
-            )))
-            .child(line(load))
+                .child(ui::progress(done).mt(px(5.0))),
+        )
     }
 
     // ---- LCD -------------------------------------------------------------
 
-    fn render_lcd(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_lcd(
+        &mut self,
+        has_load: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let display = self.layout.display;
         let shows_beats = display != Display::Time;
         let shows_time = matches!(display, Display::Time | Display::BeatsAndTime);
+        let shows_project = display == Display::BeatsAndProject;
+        let mut parts = Vec::new();
+        parts.extend(shows_beats.then(|| self.render_beats(cx)));
+        parts.extend(shows_time.then(|| self.render_time(cx)));
+        if shows_project {
+            parts.push(self.render_tempo(cx));
+            parts.push(self.render_signature(cx));
+            parts.push(self.render_division(window, cx));
+        }
+        parts.extend(has_load.then(|| self.render_load(cx)));
+        let choose = div()
+            .id(Popup::Display.id())
+            .debug_selector(|| Popup::Display.id().to_owned())
+            .w(px(20.0))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme::divider()))
+            .tooltip(ui::tip("What the display shows"))
+            .child(ui::chevron());
         div()
             .debug_selector(|| "lcd".to_owned())
             .flex_none()
-            .h(px(44.0))
-            .px_3()
+            .h(px(ui::BAR_ITEM))
             .flex()
             .items_center()
-            .gap_3()
-            .rounded_lg()
+            .overflow_hidden()
+            .rounded(px(10.0))
             .bg(theme::lcd())
             .border_1()
-            .border_color(theme::border())
-            .when(shows_beats, |lcd| lcd.child(self.render_beats(cx)))
-            .when(shows_time, |lcd| lcd.child(self.render_time(cx)))
-            .when(display == Display::BeatsAndProject, |lcd| {
-                lcd.child(self.render_tempo(cx))
-                    .child(self.render_signature(window, cx))
-            })
-            .child(self.popup_button(Popup::Display, "", window, cx))
+            .border_color(theme::divider())
+            .children(parts.into_iter().enumerate().map(|(index, part)| {
+                div()
+                    .h_full()
+                    .px(px(7.0))
+                    .flex()
+                    .items_center()
+                    .when(index > 0, |part| {
+                        part.border_l_1().border_color(theme::divider())
+                    })
+                    .child(part)
+            }))
+            .child(
+                self.popup_on(
+                    Popup::Display,
+                    ui::findable(choose.relative(), Popup::Display.id(), "Display"),
+                    window,
+                    cx,
+                )
+                .h_full(),
+            )
     }
 
     /// The text field, if this is being typed in the LCD.
@@ -407,7 +525,7 @@ impl Shell {
     }
 
     fn render_beats(&self, cx: &mut Context<Self>) -> Div {
-        if let Some(field) = self.lcd_field(|s| s == Subject::Position, 184.0) {
+        if let Some(field) = self.lcd_field(|s| s == Subject::Position, 160.0) {
             return field;
         }
         let position = {
@@ -416,23 +534,43 @@ impl Shell {
             let division = timeline.grid.division_length();
             Position::of(self.status.playhead as Ticks, bars, division)
         };
+        let big = |text: String, places| Digits::new(text, places, true);
+        let small = |text: String, places| Digits::new(text, places, false);
         let numbers = [
-            ("lcd-bar", "BAR", position.bar, 56.0, Number::Bar),
-            ("lcd-beat", "BEAT", position.beat, 34.0, Number::Beat),
+            (
+                "lcd-bar",
+                "Bar",
+                big(position.bar.to_string(), 3),
+                48.0,
+                Number::Bar,
+            ),
+            (
+                "lcd-beat",
+                "Beat",
+                big(position.beat.to_string(), 0),
+                28.0,
+                Number::Beat,
+            ),
             (
                 "lcd-division",
-                "DIV",
-                position.division,
-                34.0,
+                "Div",
+                small(position.division.to_string(), 0),
+                26.0,
                 Number::Division,
             ),
-            ("lcd-tick", "TICK", position.tick, 42.0, Number::Tick),
+            (
+                "lcd-tick",
+                "Tick",
+                small(position.tick.to_string(), 3),
+                34.0,
+                Number::Tick,
+            ),
         ];
         div()
             .flex()
-            .gap_1()
-            .children(numbers.map(|(id, label, value, width, number)| {
-                self.lcd_number(id, value.to_string(), number, cx)
+            .gap(px(4.0))
+            .children(numbers.map(|(id, label, digits, width, number)| {
+                self.lcd_number(id, digits, number, cx)
                     .w(px(width))
                     .child(caption(label))
             }))
@@ -446,47 +584,50 @@ impl Shell {
         let text = time_text(self.status.playhead, bpm);
         let parts: Vec<_> = text.split([':', '.']).map(str::to_owned).collect();
         let numbers = [
-            ("lcd-hours", "HR", Number::Hours),
-            ("lcd-minutes", "MIN", Number::Minutes),
-            ("lcd-seconds", "SEC", Number::Seconds),
-            ("lcd-millis", "MS", Number::Millis),
+            ("lcd-hours", "Hr", Number::Hours),
+            ("lcd-minutes", "Min", Number::Minutes),
+            ("lcd-seconds", "Sec", Number::Seconds),
+            ("lcd-millis", "Ms", Number::Millis),
         ];
         div()
             .flex()
-            .gap_1()
+            .gap(px(4.0))
             .children(
                 parts
                     .into_iter()
                     .zip(numbers)
                     .map(|(part, (id, label, number))| {
-                        self.lcd_number(id, part, number, cx)
-                            .min_w(px(32.0))
+                        self.lcd_number(id, Digits::new(part, 0, false), number, cx)
+                            .min_w(px(30.0))
                             .child(caption(label))
                     }),
             )
     }
 
     fn render_tempo(&self, cx: &mut Context<Self>) -> Div {
-        if let Some(field) = self.lcd_field(|s| s == Subject::Tempo, 72.0) {
+        if let Some(field) = self.lcd_field(|s| s == Subject::Tempo, 64.0) {
             return field;
         }
-        let tempo = format!("{:.2}", self.shown_tempo(cx).get());
+        let tempo = Digits::new(format!("{:.2}", self.shown_tempo(cx).get()), 0, false);
         div().child(
             self.lcd_number("lcd-tempo", tempo, Number::Tempo, cx)
-                .w(px(72.0))
-                .child(caption("TEMPO")),
+                .w(px(56.0))
+                .child(caption("Tempo")),
         )
     }
 
-    fn render_signature(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn render_signature(&self, cx: &mut Context<Self>) -> Div {
         let is_signature = |subject| matches!(subject, Subject::Signature { .. });
-        if let Some(field) = self.lcd_field(is_signature, 60.0) {
+        if let Some(field) = self.lcd_field(is_signature, 52.0) {
             return field;
         }
         let signature = self.shown_signature(cx);
-        let division = self.timeline.read(cx).grid.division;
-        let part = |id, value: u8, number| self.lcd_number(id, value.to_string(), number, cx);
+        let part = |id, value: u8, number| {
+            let digits = Digits::new(value.to_string(), 0, false);
+            self.lcd_number(id, digits, number, cx)
+        };
         div()
+            .min_w(px(40.0))
             .flex()
             .flex_col()
             .items_center()
@@ -498,16 +639,70 @@ impl Shell {
                         signature.beats(),
                         Number::SignatureBeats,
                     ))
-                    .child("/")
+                    .child(small_digits("/"))
                     .child(part("lcd-unit", signature.unit(), Number::SignatureUnit)),
             )
-            .child(self.popup_button(Popup::Division, format!("/{division}"), window, cx))
+            .child(caption("Time"))
+    }
+
+    /// How a bar is divided, which is also what things snap to.
+    fn render_division(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let division = self.timeline.read(cx).grid.division;
+        let id = Popup::Division.id();
+        let text = format!("/{division}");
+        let button = div()
+            .id(id)
+            .debug_selector(|| id.to_owned())
+            .relative()
+            .min_w(px(40.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .cursor_pointer()
+            .tooltip(ui::tip("The length of a division"))
+            .child(small_digits(text.clone()))
+            .child(caption("Division"));
+        self.popup_on(Popup::Division, ui::findable(button, id, text), window, cx)
+    }
+
+    /// How hard the computer works. The rest is told when somebody asks.
+    fn render_load(&self, cx: &Context<Self>) -> Div {
+        let session = self.document.read(cx).session();
+        let percent = self.status.cpu_percent;
+        let output = session.output();
+        let about = match session.output_problem() {
+            Some(problem) => problem.to_owned(),
+            None => format!(
+                "{}\n{:.1} kHz, {} frames, {:.0} ms\n{} dropouts",
+                output.device,
+                output.sample_rate / 1e3,
+                output.buffer_frames,
+                output.latency.as_secs_f64() * 1e3,
+                self.meters.underruns
+            ),
+        };
+        let is_much = percent >= 80;
+        div().child(
+            div()
+                .id("load")
+                .debug_selector(|| "load".to_owned())
+                .w(px(32.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .tooltip(ui::tip(about))
+                .child(
+                    small_digits(format!("{percent}%"))
+                        .when(is_much, |text| text.text_color(theme::cycle())),
+                )
+                .child(caption("CPU")),
+        )
     }
 
     fn lcd_number(
         &self,
         id: &'static str,
-        text: String,
+        digits: Digits,
         number: Number,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
@@ -524,7 +719,7 @@ impl Shell {
                     this.press_number(number, event, window, cx);
                 }),
             )
-            .child(div().line_height(px(20.0)).child(text))
+            .child(digits)
     }
 
     fn press_number(
@@ -588,17 +783,17 @@ impl Shell {
     }
 
     /// The change to the project that a finished drag asks for.
-    fn command_of(&self, drag: NumberDrag, cx: &Context<Self>) -> Option<Command> {
+    fn command_of(&self, drag: NumberDrag, cx: &Context<Self>) -> Option<workspace::Command> {
         match drag.number {
             Number::Tempo => {
                 let bpm = self.shown_tempo(cx);
                 let changed = bpm != self.document.read(cx).project().bpm();
-                changed.then_some(Command::SetTempo(bpm))
+                changed.then_some(workspace::Command::SetTempo(bpm))
             }
             Number::SignatureBeats | Number::SignatureUnit => {
                 let (start, old) = self.signature_at(drag.from, cx);
                 let signature = self.shown_signature(cx);
-                (signature != old).then_some(Command::SetSignature {
+                (signature != old).then_some(workspace::Command::SetSignature {
                     start,
                     signature: Some(signature),
                 })
@@ -701,8 +896,61 @@ fn beats_away(from: Ticks, steps: i64, bars: &Bars) -> Ticks {
     (start + offset).min(end - 1)
 }
 
-fn button(id: &'static str, symbol: impl Into<SharedString>, on: bool) -> Stateful<Div> {
-    ui::toggle(id, symbol, on).w(px(34.0))
+fn bar_icon(
+    id: &'static str,
+    label: &'static str,
+    shape: Icon,
+    lit: Option<Hsla>,
+) -> Stateful<Div> {
+    ui::bar_icon(id, label, shape, theme::text(), lit)
+}
+
+/// A number in the LCD, with the zeros in front of it dark so that it stays in its
+/// place.
+#[derive(IntoElement)]
+struct Digits {
+    zeros: String,
+    text: String,
+    is_big: bool,
+}
+
+impl Digits {
+    fn new(text: String, places: usize, is_big: bool) -> Self {
+        Self {
+            zeros: "0".repeat(places.saturating_sub(text.chars().count())),
+            text,
+            is_big,
+        }
+    }
+}
+
+impl RenderOnce for Digits {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let row = match self.is_big {
+            true => div()
+                .text_size(px(21.0))
+                .line_height(px(21.0))
+                .font_features(ui::even_digits()),
+            false => small_digits(""),
+        };
+        let has_zeros = !self.zeros.is_empty();
+        row.flex()
+            .when(has_zeros, |row| {
+                let dark = theme::text_dim().opacity(0.35);
+                row.child(div().text_color(dark).child(self.zeros))
+            })
+            .child(self.text)
+    }
+}
+
+fn small_digits(text: impl Into<SharedString>) -> Div {
+    div()
+        .pt(px(4.0))
+        .text_size(px(14.0))
+        .line_height(px(17.0))
+        .font_weight(FontWeight::MEDIUM)
+        .font_features(ui::even_digits())
+        .child(text.into())
 }
 
 /// The name under a number in the LCD.
@@ -714,37 +962,29 @@ fn caption(text: &'static str) -> Div {
         .child(text)
 }
 
-/// Two bars covering -60 to 0 dBFS.
-fn level_meter(levels: [f32; 2]) -> impl IntoElement {
-    div()
-        .w(px(72.0))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .children(levels.map(|level| {
-            let filled = (1.0 + 20.0 * level.max(1e-6).log10() / 60.0).clamp(0.0, 1.0);
-            div()
-                .h(px(5.0))
-                .bg(theme::control())
-                .child(div().h_full().w(relative(filled)).bg(if level >= 1.0 {
-                    theme::playhead()
-                } else {
-                    theme::accent()
-                }))
-        }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn a_narrow_window_hides_the_sound_card_before_rewind() {
-        assert_eq!(what_fits(1440.0, 0, false), (true, true));
-        assert_eq!(what_fits(1440.0, 9, false), (true, true));
-        assert_eq!(what_fits(1440.0, 2, true), (false, true));
-        assert_eq!(what_fits(1300.0, 0, false), (false, true));
-        assert_eq!(what_fits(1120.0, 0, false), (false, false));
+    fn a_narrow_window_keeps_what_is_used_most() {
+        let all = Room {
+            skip: true,
+            volume: true,
+            load: true,
+            status: true,
+        };
+        assert_eq!(Room::of(1440.0, 0, false), all);
+        let shared = Room::of(1440.0, 2, true);
+        assert_eq!(
+            shared,
+            Room {
+                status: false,
+                ..all
+            }
+        );
+        let narrow = Room::of(1120.0, 0, false);
+        assert!(narrow.skip && !narrow.volume);
+        assert_eq!(Room::of(1120.0, 3, true), Room::default());
     }
 }

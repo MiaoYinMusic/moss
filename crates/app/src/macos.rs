@@ -4,7 +4,8 @@ use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::time::Duration;
 
-use gpui::{App, Task};
+use gpui::{App, Hsla, Rgba, Task, Window};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 type Object = *const c_void;
 
@@ -35,6 +36,54 @@ unsafe extern "C" {
     fn send_two(receiver: Object, selector: Object, first: Object, second: Object);
     #[link_name = "objc_msgSend"]
     fn send_options(receiver: Object, selector: Object, options: u64, reason: Object) -> Object;
+    #[link_name = "objc_msgSend"]
+    fn send_bool(receiver: Object, selector: Object, argument: bool);
+    #[link_name = "objc_msgSend"]
+    fn send_rgba(receiver: Object, selector: Object, r: f64, g: f64, b: f64, a: f64) -> Object;
+}
+
+// ---- windows -------------------------------------------------------------------
+
+/// Gives the title bar the colour of what is below it, and white text. GPUI can
+/// only make it disappear.
+pub fn colour_title_bar(window: &Window, color: Hsla) {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    let Rgba { r, g, b, .. } = color.into();
+    let [r, g, b] = [r, g, b].map(f64::from);
+    let selector = |name: &std::ffi::CStr| {
+        // SAFETY: the name ends with a zero.
+        unsafe { sel_registerName(name.as_ptr()) }
+    };
+    // SAFETY: the view is alive, as the borrowed window owns it, and this is the main
+    // thread, where GPUI keeps its windows. The methods have the signatures that the
+    // names of the functions say. The window keeps the two objects that it is given.
+    unsafe {
+        let native = send(handle.ns_view.as_ptr(), selector(c"window"));
+        if native.is_null() {
+            return;
+        }
+        let color = send_rgba(
+            objc_getClass(c"NSColor".as_ptr()),
+            selector(c"colorWithSRGBRed:green:blue:alpha:"),
+            r,
+            g,
+            b,
+            1.0,
+        );
+        let dark = send_object(
+            objc_getClass(c"NSAppearance".as_ptr()),
+            selector(c"appearanceNamed:"),
+            string(c"NSAppearanceNameDarkAqua".as_ptr()),
+        );
+        send_object(native, selector(c"setAppearance:"), dark);
+        send_object(native, selector(c"setBackgroundColor:"), color);
+        send_bool(native, selector(c"setTitlebarAppearsTransparent:"), true);
+    }
 }
 
 // ---- microphone ----------------------------------------------------------------

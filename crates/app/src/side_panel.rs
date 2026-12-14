@@ -11,24 +11,9 @@ use crate::{theme, ui};
 impl Shell {
     pub fn render_side(&mut self, side: Side, cx: &mut Context<Self>) -> Div {
         // What is on the screen counts as read.
-        let unread = self.document.update(cx, |w, _| {
-            if side == Side::Messages {
-                w.notices.read();
-            }
-            w.notices.unread()
-        });
-        let tabs = Side::ALL.map(|tab| {
-            let label = match (tab, unread) {
-                (Side::Messages, 1..) => format!("{} · {unread}", tab.label()),
-                _ => tab.label().to_owned(),
-            };
-            ui::toggle(tab.label(), label, side == tab)
-                .flex_1()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.layout.show_side(tab);
-                    cx.notify();
-                }))
-        });
+        if side == Side::Messages {
+            self.document.update(cx, |w, _| w.notices.read());
+        }
         let full = StyleRefinement::default().size_full();
         let panel = match side {
             Side::People => div().child(self.people_panel.clone().cached(full)),
@@ -45,18 +30,6 @@ impl Shell {
             .bg(theme::panel())
             .border_l_1()
             .border_color(theme::border())
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(32.0))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .children(tabs),
-            )
             .child(panel.flex_1().min_h_0())
     }
 
@@ -69,21 +42,23 @@ impl Shell {
             div()
                 .py_2()
                 .border_b_1()
-                .border_color(theme::border())
+                .border_color(theme::divider())
                 .child(dim().child(time))
                 .child(
                     div()
-                        .when(notice.is_problem, |text| text.text_color(theme::playhead()))
+                        .when(notice.is_problem, |text| text.text_color(theme::alarm()))
                         .child(notice.text.clone()),
                 )
         });
-        div().child(
+        let header = ui::panel_title("Messages");
+        div().flex().flex_col().child(header).child(
             div()
                 .id("messages")
                 .debug_selector(|| "messages".into())
-                .size_full()
+                .flex_1()
+                .min_h_0()
                 .overflow_y_scroll()
-                .px_2()
+                .px_3()
                 .when(is_empty, |list| {
                     list.child(dim().py_2().child("Moss has had nothing to say so far."))
                 })

@@ -1,6 +1,8 @@
 //! File > Share and the control bar button. Only the host can stop sharing.
 
+use crate::icons::{Icon, icon};
 use crate::people_panel::PersonData;
+use crate::ui::Floating;
 use crate::{theme, ui};
 use gpui::{
     ClipboardItem, Context, Div, EventEmitter, FocusHandle, MouseButton, Stateful, Window, div,
@@ -59,10 +61,24 @@ pub enum ShareEvent {
 pub fn share_button(people: &[PersonData]) -> Stateful<Div> {
     let online = people.iter().filter(|person| person.online);
     let count = online.clone().count();
-    ui::button("show-share", "Share")
-        .gap_1()
-        .px_1()
-        .children(online.take(3).map(PersonData::badge))
+    ui::bar_text("show-share", "Share", None)
+        // Nobody can be here yet, so this is what to do about it.
+        .when(count == 0, |button| {
+            button
+                .text_color(theme::accent())
+                .child(icon(Icon::Invite, 17.0, theme::accent()))
+                .flex_row_reverse()
+        })
+        .when(count > 0, |button| button.pr(px(4.0)))
+        .child(
+            div()
+                .flex()
+                .children(online.take(3).enumerate().map(|(index, person)| {
+                    // Like cards in a hand.
+                    let badge = person.badge().border_2().border_color(theme::capsule());
+                    badge.size(px(26.0)).when(index > 0, |b| b.ml(px(-6.0)))
+                })),
+        )
         .when(count > 3, |button| button.child(format!("+{}", count - 3)))
 }
 
@@ -117,10 +133,10 @@ impl ShareDialog {
 
     fn shared(&self, cx: &Context<Self>) -> Div {
         let colour = match self.data.state {
-            ShareState::Connected => theme::track(1).wave,
+            ShareState::Connected => theme::accent(),
             ShareState::Connecting => theme::text(),
             ShareState::Offline { .. } => theme::cycle(),
-            ShareState::Refused { .. } => theme::playhead(),
+            ShareState::Refused { .. } => theme::alarm(),
             ShareState::NotShared => return div(),
         };
         let message = self.data.connection();
@@ -208,7 +224,7 @@ impl ShareDialog {
         if self.confirming {
             return row.child(cancel("Cancel")).child(
                 ui::button("confirm-stop", "Stop Sharing")
-                    .text_color(theme::playhead())
+                    .text_color(theme::alarm())
                     .on_click(cx.listener(|this, _, _, cx| {
                         if this.confirming && this.data.is_host {
                             this.confirming = false;
@@ -220,7 +236,7 @@ impl ShareDialog {
         }
         if self.data.state == ShareState::NotShared {
             return row.child(cancel("Cancel")).child(
-                ui::toggle("share", "Share", true)
+                ui::primary("share", "Share")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Share))),
             );
         }
@@ -242,8 +258,7 @@ impl ShareDialog {
 impl Render for ShareDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dialog = div().occlude().w(px(420.)).max_w_full().max_h_full()
-            .flex().flex_col().gap_3().p_4().bg(theme::panel()).border_1()
-            .border_color(theme::border()).rounded_lg().shadow_lg()
+            .flex().flex_col().gap_3().p_4().floating()
             .track_focus(&self.focus).key_context("TextField")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && !event.is_held {
@@ -272,7 +287,7 @@ impl Render for ShareDialog {
             .items_center()
             .justify_center()
             .p_2()
-            .text_sm()
+            .text_size(px(13.0))
             .text_color(theme::text())
             .child(dialog)
     }

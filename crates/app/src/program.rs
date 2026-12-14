@@ -28,7 +28,7 @@ use crate::settings::Settings;
 use crate::shell::Shell;
 use crate::start_window::{StartData, StartEvent, StartWindow};
 use crate::workspace::Workspace;
-use crate::{commands, plugins_tab, settings_window, theme, ui};
+use crate::{commands, macos, plugins_tab, settings_window, theme, ui};
 
 pub const DEMO_SEED: u64 = 7;
 const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0));
@@ -312,6 +312,7 @@ fn open_start(
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
+        macos::colour_title_bar(window, theme::panel());
         let start = cx.new(|cx| StartWindow::new(data, has_project, window, cx));
         cx.subscribe(&start, |_, event: &StartEvent, cx| {
             let event = event.clone();
@@ -534,6 +535,7 @@ fn show(session: Session, notices: Vec<String>, cx: &mut App) {
         ..Default::default()
     };
     let opening = cx.open_window(options, move |window, cx| {
+        macos::colour_title_bar(window, theme::bar());
         let is_demo = session.path().is_none();
         let document = cx.new(|_| {
             let mut workspace = match is_demo {
@@ -753,7 +755,7 @@ pub fn explain(problem: String) {
                 .justify_between()
                 .bg(theme::panel())
                 .text_color(theme::text())
-                .text_sm()
+                .text_size(px(13.0))
                 .child(self.0.clone())
                 .child(
                     div().flex().justify_end().child(

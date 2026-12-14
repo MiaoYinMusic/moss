@@ -1,49 +1,128 @@
-use gpui::{Hsla, hsla, rgb};
+//! The colours of Moss. The window is graphite without a tint of its own, so that
+//! the only colours in it are those of the tracks and of what is switched on.
+
+use gpui::{Hsla, Rgba, hsla, rgb, rgba};
+
+// ---- surfaces, from the back to the front --------------------------------
 
 pub fn window() -> Hsla {
-    rgb(0x17191d).into()
-}
-pub fn panel() -> Hsla {
-    rgb(0x1f2227).into()
+    rgb(0x141516).into()
 }
 pub fn lane() -> Hsla {
-    rgb(0x1a1c20).into()
+    rgb(0x1a1c1d).into()
 }
 pub fn lane_alternate() -> Hsla {
-    rgb(0x1d2024).into()
+    rgb(0x1d1f20).into()
 }
+/// Behind the control bar, and behind the title of the window.
+pub fn bar() -> Hsla {
+    rgb(0x1b1d1e).into()
+}
+pub fn panel() -> Hsla {
+    rgb(0x242627).into()
+}
+/// Holds what belongs together in a panel.
+pub fn card() -> Hsla {
+    rgb(0x2d3031).into()
+}
+/// What floats: menus, dialogs and tips.
+pub fn raised() -> Hsla {
+    rgb(0x2b2e2f).into()
+}
+/// Holds the controls in the control bar that belong together.
+pub fn capsule() -> Hsla {
+    rgb(0x303335).into()
+}
+/// What is cut into a surface: the LCD, fields and the grooves of faders.
+pub fn lcd() -> Hsla {
+    rgb(0x111213).into()
+}
+
+// ---- lines ---------------------------------------------------------------
+
+/// Between the parts of the window. Darker than both sides, like a gap.
 pub fn border() -> Hsla {
-    rgb(0x31353c).into()
+    rgb(0x0d0e0e).into()
+}
+/// Around what floats.
+pub fn outline() -> Hsla {
+    rgba(0xffffff1c).into()
+}
+/// Within one part.
+pub fn divider() -> Hsla {
+    rgba(0xffffff12).into()
 }
 pub fn grid_beat() -> Hsla {
-    rgb(0x24272c).into()
+    rgb(0x232627).into()
 }
 pub fn grid_bar() -> Hsla {
-    rgb(0x33373e).into()
+    rgb(0x303334).into()
 }
+
+// ---- text and controls ---------------------------------------------------
+
 pub fn text() -> Hsla {
-    rgb(0xe4e6ea).into()
+    rgb(0xe8eaea).into()
 }
 pub fn text_dim() -> Hsla {
-    rgb(0x9097a1).into()
+    rgb(0x9a9ea0).into()
 }
 pub fn control() -> Hsla {
-    rgb(0x2c3037).into()
+    rgb(0x363a3c).into()
 }
 pub fn control_hover() -> Hsla {
-    rgb(0x3a3f48).into()
+    rgb(0x44484b).into()
 }
+/// Of a switch that is on, where its colour means nothing more than that.
+pub fn lit() -> Hsla {
+    rgb(0x575c60).into()
+}
+
+// ---- what has a meaning --------------------------------------------------
+
+/// The green of the icon: what is selected, plays or goes on.
 pub fn accent() -> Hsla {
-    rgb(0x3d7eff).into()
+    rgb(0x8cc860).into()
+}
+/// Around the part of the window that gets the keys.
+pub fn focus() -> Hsla {
+    accent().opacity(0.6)
+}
+/// Behind text that is selected or a tool that is on.
+pub fn accent_soft() -> Hsla {
+    rgb(0x3c5130).into()
 }
 pub fn cycle() -> Hsla {
-    rgb(0xe3b341).into()
+    rgb(0xe6b840).into()
 }
-pub fn lcd() -> Hsla {
-    rgb(0x101215).into()
+/// Recording, and whatever went wrong.
+pub fn alarm() -> Hsla {
+    rgb(0xf4574c).into()
+}
+pub fn mute() -> Hsla {
+    rgb(0x68c5e8).into()
+}
+/// The metronome and the count-in.
+pub fn click() -> Hsla {
+    rgb(0x8a63e6).into()
 }
 pub fn playhead() -> Hsla {
-    rgb(0xff5a4f).into()
+    rgb(0xf1f3f3).into()
+}
+
+/// Text and icons on a button of this colour.
+pub fn on(color: Hsla) -> Hsla {
+    let Rgba { r, g, b, .. } = color.into();
+    let brightness = 0.3 * r + 0.59 * g + 0.11 * b;
+    match brightness > 0.55 {
+        true => rgb(0x111311).into(),
+        false => rgb(0xffffff).into(),
+    }
+}
+
+/// The title of a selected region, whose waveform has the colour `wave`.
+pub fn selected(wave: Hsla) -> Hsla {
+    Hsla { l: 0.86, ..wave }
 }
 
 /// The colours of one track's clips.
@@ -65,8 +144,21 @@ pub fn track(index: usize) -> TrackColors {
     const HUES: [f32; TRACK_COLOURS] = [212.0, 152.0, 32.0, 268.0, 190.0, 340.0, 92.0, 10.0];
     let hue = HUES[index % HUES.len()] / 360.0;
     TrackColors {
-        body: hsla(hue, 0.35, 0.22, 1.0),
-        title: hsla(hue, 0.45, 0.36, 1.0),
-        wave: hsla(hue, 0.70, 0.72, 1.0),
+        body: hsla(hue, 0.42, 0.26, 1.0),
+        title: hsla(hue, 0.48, 0.39, 1.0),
+        wave: hsla(hue, 0.74, 0.73, 1.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_on_a_lit_button_can_be_read() {
+        let dark = [accent(), cycle(), mute()].map(on);
+        assert!(dark.iter().all(|text| text.l < 0.2));
+        let white = [alarm(), click(), lit(), accent_soft(), control()].map(on);
+        assert!(white.iter().all(|text| text.l > 0.9));
     }
 }

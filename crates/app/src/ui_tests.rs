@@ -56,7 +56,7 @@ impl<'a> Rig<'a> {
         let (shell, cx) = cx.add_window_view(|window, cx| {
             Shell::new(document.clone(), &library, None, None, window, cx)
         });
-        cx.simulate_resize(size(px(1440.0), px(800.0)));
+        cx.simulate_resize(size(px(1440.0), px(860.0)));
         Self {
             document,
             timeline: cx.read(|cx| shell.read(cx).timeline.clone()),
@@ -1241,7 +1241,7 @@ fn band_header_and_keyboard_selection(cx: &mut TestAppContext) {
     let bottom = r.timeline(|t| t.areas.lanes.bottom()) - px(2.);
     r.drag(point(from.x + px(15.), bottom), from);
     assert_eq!(r.selected().len(), 7);
-    let head = r.header(1, 65., 28.);
+    let head = r.header(1, 90., 28.);
     r.click(head);
     assert_eq!(r.selected().len(), 5);
     r.press("cmd-a", false);
@@ -1412,7 +1412,7 @@ fn tracks_are_inserted_below_the_selection_and_delete_asks_only_for_content(
 fn mute_solo_arm_and_header_drags(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let (a, b) = (TrackId::from_raw(2), TrackId::from_raw(3));
-    let button = r.header(1, 46., 52.);
+    let button = r.header(1, 78., 52.);
     r.click(button);
     assert!(r.project(|p| p.track(a).unwrap().muted));
     assert_eq!(r.selected_track(), TrackId::from_raw(1));
@@ -1422,7 +1422,7 @@ fn mute_solo_arm_and_header_drags(cx: &mut TestAppContext) {
     r.press("s", false);
     r.press("ctrl-r", false);
     assert!(r.state(a).armed && r.state(a).soloed && r.state(b).silenced);
-    let solo = r.header(1, 68., 52.);
+    let solo = r.header(1, 103., 52.);
     r.cx.simulate_click(
         solo,
         Modifiers {
@@ -1431,23 +1431,23 @@ fn mute_solo_arm_and_header_drags(cx: &mut TestAppContext) {
         },
     );
     assert!(!r.state(b).silenced);
-    let arm = r.header(2, 90., 52.);
+    let arm = r.header(2, 134., 52.);
     r.click(arm);
     assert!(!r.state(a).armed && r.state(b).armed);
-    let from = r.header(1, 160., 52.);
-    let to = r.header(1, 125., 52.);
+    let from = r.header(1, 200., 52.);
+    let to = r.header(1, 164., 52.);
     r.drag_moves(from, to, Modifiers::default());
     assert_eq!(r.project(|p| p.track(a).unwrap().volume_db), 0.);
     r.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     assert!(r.project(|p| p.track(a).unwrap().volume_db) < -20.);
-    let pan = r.header(1, 194., 52.);
+    let pan = r.header(1, 231., 52.);
     r.drag(pan, pan + point(px(32.), px(0.)));
     assert_eq!(r.project(|p| p.track(a).unwrap().pan), 0.5);
-    let name = r.header(1, 60., 29.);
+    let name = r.header(1, 90., 29.);
     r.double_click(name);
     r.enter_text("Kit");
     assert_eq!(r.project(|p| p.track(a).unwrap().name.clone()), "Kit");
-    let to = r.header(2, 60., 69.);
+    let to = r.header(2, 90., 69.);
     r.drag(name, to);
     assert_eq!(r.project(|p| p.tracks_in_order()[2].id), a);
     r.press("cmd-z", false);
@@ -1671,13 +1671,7 @@ fn piano_roll_edits_notes_without_deleting_the_region(cx: &mut TestAppContext) {
 #[gpui::test]
 fn scissors_split_at_the_pointer_without_seeking(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let tool = r.timeline(|t| {
-        point(
-            t.areas.headers.left() + px(166.),
-            t.areas.cycle.top() + px(20.),
-        )
-    });
-    r.click(tool);
+    r.click_widget("tool-scissors");
     let at = r.at(BAR, 0);
     r.click(at);
     assert_eq!(r.project(|p| p.clip(MIDI).unwrap().end()), BAR);
@@ -2150,7 +2144,7 @@ fn the_right_button_opens_the_menu_of_a_track(cx: &mut TestAppContext) {
         r.cx.read(|cx| r.document.read(cx).selection().track),
         Some(track)
     );
-    let header = r.header(1, 60., 29.);
+    let header = r.header(1, 90., 29.);
     r.right_click(header);
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Track));
     assert_eq!(
@@ -2314,7 +2308,7 @@ fn take_over_is_in_the_menus_and_in_the_piano_roll(cx: &mut TestAppContext) {
     });
     let lock = |r: &mut Rig| r.cx.read(|cx| r.document.read(cx).notes_locked_by(source));
     const TAKE_OVER: &str = "Take Over “Fake Organ” from Kim";
-    let (header, region) = (r.header(0, 60., 29.), r.at(BAR / 4, 0));
+    let (header, region) = (r.header(0, 90., 29.), r.at(BAR / 4, 0));
     for place in [header, region] {
         assert_eq!(lock(&mut r), Some(kim.id));
         r.right_click(place);
@@ -2334,7 +2328,7 @@ fn take_over_is_in_the_menus_and_in_the_piano_roll(cx: &mut TestAppContext) {
     assert!(r.cx.debug_bounds("roll-take-over").is_none());
 
     // Nothing of that is there without somebody else.
-    let drums = r.header(1, 60., 29.);
+    let drums = r.header(1, 90., 29.);
     r.right_click(drums);
     assert!(r.cx.debug_bounds(TAKE_OVER).is_none());
 }

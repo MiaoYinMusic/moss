@@ -9,6 +9,7 @@ use gpui::{
 
 use crate::channel_strip::{SlotData, SlotState, StripEvent};
 use crate::text_field::{TextField, TextFieldEvent};
+use crate::ui::Floating;
 use crate::{theme, ui};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -289,6 +290,7 @@ impl PluginMenu {
 
     fn row(&self, index: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let row = &self.rows[index];
+        let row_kind = row;
         let name = row.label(&self.catalog);
         let slot = self.target.slot.as_ref();
         let with = slot.and_then(|slot| slot.taken_with.as_ref());
@@ -303,7 +305,6 @@ impl PluginMenu {
             Row::Plugin(i) => vendor(&self.catalog.choices[*i]),
             Row::Category(_) => "Category  ›",
             Row::Vendor(_) => "Manufacturer  ›",
-            Row::Bypass if self.target.slot.as_ref().is_some_and(|s| s.bypassed) => "✓",
             _ => "",
         };
         let id = match row {
@@ -322,7 +323,8 @@ impl PluginMenu {
             .px_2()
             .h(px(24.))
             .cursor_pointer()
-            .when(selected, |d| d.bg(theme::accent()))
+            .rounded(px(5.))
+            .when(selected, |d| d.bg(theme::accent_soft()))
             .hover(|d| d.bg(theme::control_hover()))
             .on_click(cx.listener(move |this, _, window, cx| this.choose(index, window, cx)));
         ui::findable(row, "plugin-choice", name.clone())
@@ -335,6 +337,9 @@ impl PluginMenu {
                     .when(!selected, |d| d.text_color(theme::text_dim()))
                     .child(detail.to_owned()),
             )
+            .when(matches!(row_kind, Row::Bypass), |row| {
+                row.child(ui::check(slot.is_some_and(|slot| slot.bypassed)))
+            })
     }
 }
 
@@ -369,11 +374,7 @@ impl Render for PluginMenu {
             .flex_col()
             .p_1()
             .gap_1()
-            .rounded_md()
-            .shadow_lg()
-            .bg(theme::panel())
-            .border_1()
-            .border_color(theme::border())
+            .floating()
             .text_color(theme::text())
             .text_size(px(13.))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -381,7 +382,9 @@ impl Render for PluginMenu {
             .child(
                 div()
                     .id("folder")
-                    .px_1()
+                    .px_2()
+                    .pt(px(3.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
                     .truncate()
                     .when(self.folder.is_some(), |d| {
                         d.cursor_pointer()
@@ -396,12 +399,6 @@ impl Render for PluginMenu {
                     .gap_1()
                     // There is nothing to find, but the keys come through the field.
                     .when(owner.is_some(), |d| d.h(px(0.)).overflow_hidden())
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::text_dim())
-                            .child("Search"),
-                    )
                     .child(div().flex_1().min_w_0().child(self.field.clone())),
             )
             .when(self.rows.is_empty(), |d| {

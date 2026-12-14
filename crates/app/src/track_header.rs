@@ -1,10 +1,11 @@
 //! Header controls use the same geometry for hit testing and painting.
 
+use crate::icons::Icon;
 use crate::mixer::Levels;
 use crate::theme;
 use crate::timeline::{Gesture, Timeline, passed_threshold};
 use crate::timeline_paint::{Painter, colors};
-use gpui::{Bounds, Context, Hsla, MouseDownEvent, Pixels, Point, Window, point, px, rgb, size};
+use gpui::{Bounds, Context, Corners, MouseDownEvent, Pixels, Point, Window, point, px, size};
 use moss_model::{Track, TrackId, TrackKind};
 
 type Pt = Point<Pixels>;
@@ -27,12 +28,19 @@ pub struct HeaderDrag {
 
 struct Header {
     row: Rect,
+    /// Shows what kind of track it is, in its colour.
+    tile: Rect,
     name: Rect,
+    /// Mute, solo and record.
     buttons: [Rect; 3],
     volume: Rect,
     pan: Rect,
     compact: bool,
 }
+
+/// Mute and solo share one shape, and this is half of it.
+const BUTTON: (f32, f32) = (25., 19.);
+const VOLUME: (f32, f32) = (62., 14.);
 
 fn rect(at: Pt, x: f32, y: f32, width: f32, height: f32) -> Rect {
     Bounds::new(at + point(px(x), px(y)), size(px(width), px(height)))
@@ -42,26 +50,26 @@ impl Header {
     fn new(t: &Timeline, index: usize) -> Self {
         let headers = t.areas.headers;
         let at = headers.origin + point(px(0.), px(t.viewport.y_of_track(index)));
+        let width = headers.size.width.into();
         let height = t.viewport.track_height();
+        let middle = height / 2.;
         let compact = height < 48.;
-        let y = if compact {
-            height / 2. - 9.
-        } else {
-            height / 2. + 2.
+        let (w, h) = BUTTON;
+        let (tile, left, buttons, y) = match compact {
+            true => (18., 52., width - 8. - 3. * w - 6., middle - h / 2.),
+            false => (30., 66., 66., middle + 2.),
         };
-        let x = if compact { 140. } else { 36. };
+        let name = match compact {
+            true => rect(at, left, middle - 9., buttons - left - 6., 18.),
+            false => rect(at, left, y - 23., width - left - 10., 18.),
+        };
         Self {
-            row: rect(at, 0., 0., headers.size.width.into(), height),
-            name: rect(
-                at,
-                36.,
-                if compact { y } else { y - 23. },
-                if compact { 100. } else { 164. },
-                18.,
-            ),
-            buttons: [0., 22., 44.].map(|dx| rect(at, x + dx, y, 20., 18.)),
-            volume: rect(at, 107., y, 68., 18.),
-            pan: rect(at, 183., y - 2., 22., 22.),
+            row: rect(at, 0., 0., width, height),
+            tile: rect(at, 28., middle - tile / 2., tile, tile),
+            name,
+            buttons: [0., w, 2. * w + 6.].map(|dx| rect(at, buttons + dx, y, w, h)),
+            volume: rect(at, 153., y + (h - VOLUME.1) / 2., VOLUME.0, VOLUME.1),
+            pan: rect(at, 221., middle + 1., 21., 21.),
             compact,
         }
     }
@@ -191,8 +199,7 @@ impl Timeline {
         }
         match f32::from(p.x - self.areas.headers.left()) {
             8.0..=38.0 => self.new_tracks(cx),
-            44.0..=74.0 => self.duplicate_track(cx),
-            108.0..=202.0 => self.scissors = !self.scissors,
+            40.0..=70.0 => self.duplicate_track(cx),
             _ => {}
         }
     }
@@ -298,9 +305,13 @@ impl Timeline {
     }
 }
 
+/// How far the middle of the handle stays away from the ends of its groove.
+const END: f32 = VOLUME.1 / 2.;
+
 // Match the channel strip's expanded travel near unity.
 fn volume(p: Pt, area: Rect) -> f64 {
-    let x = f64::from((p.x - area.left()) / area.size.width).clamp(0., 1.);
+    let usable = area.size.width - px(2. * END);
+    let x = f64::from((p.x - area.left() - px(END)) / usable).clamp(0., 1.);
     if x <= 0.3 {
         (40. * (x / 0.3).log10() - 20.).max(-96.)
     } else {
@@ -318,36 +329,11 @@ fn fraction(db: f64) -> f32 {
 
 pub fn tools(t: &Timeline, p: &mut Painter) {
     let origin = point(t.areas.headers.left(), t.areas.cycle.top());
-    for (x, width, label, on) in [
-        (8., 30., "+", false),
-        (44., 30., "⧉", false),
-        (
-            108.,
-            94.,
-            if t.scissors {
-                "✂  Scissors"
-            } else {
-                "↖  Pointer"
-            },
-            t.scissors,
-        ),
-    ] {
-        let b = rect(origin, x, 8., width, 22.);
-        p.rounded(
-            b,
-            4.,
-            if on {
-                theme::accent()
-            } else {
-                theme::control()
-            },
-        );
-        p.label(
-            label,
-            b.origin + point(px(if width > 40. { 16. } else { 10. }), px(4.)),
-            b,
-            theme::text(),
-        );
+    let height = f32::from(t.areas.seek.bottom() - origin.y);
+    for (x, icon) in [(8., Icon::Plus), (40., Icon::Duplicate)] {
+        let b = rect(origin, x, (height - 22.) / 2., 28., 22.);
+        p.rounded(b, 5., theme::control());
+        p.icon(icon, b.center(), 15., b, theme::text());
     }
 }
 
@@ -370,70 +356,81 @@ pub fn paint_header(
     let color = colors(index, track.colour, false).wave;
     let visible = row.intersect(&headers);
     if selected {
-        p.rect(visible, theme::control_hover());
+        p.rect(row, theme::control());
     }
-    p.rect(
-        rect(row.origin, 0., 0., 4., row.size.height.into()).intersect(&headers),
-        color,
-    );
-    let name = layout.name;
-    let number = point(row.left() + px(10.), name.top() + px(2.));
-    p.label((index + 1).to_string(), number, visible, theme::text_dim());
+    let middle = row.center().y;
+    let number = (index + 1).to_string();
+    // About 6 px for each digit, in the middle of what is left of the tile.
+    let left = px(14. - 3.2 * number.len() as f32);
+    let at = point(row.left() + left, middle - px(7.));
+    p.label(number, at, visible, theme::text_dim());
+    let tile = layout.tile;
+    let width = f32::from(tile.size.width);
+    let icon = match track.kind {
+        TrackKind::Instrument => Icon::Keys,
+        TrackKind::Audio => Icon::Wave,
+    };
+    let quiet = track.muted || state.silenced;
+    let back = if quiet { theme::control_hover() } else { color };
+    p.rounded(tile, width * 0.25, back);
+    p.icon(icon, tile.center(), width * 0.66, visible, theme::on(back));
     let locked = w
         .project()
         .instrument(track.id)
         .is_some_and(|s| s.owner.is_some_and(|id| id != w.me()));
-    let title = if locked {
-        format!("🔒 {}", track.name)
-    } else {
-        track.name.clone()
-    };
+    let name = layout.name;
     p.label(
-        title,
+        track.name.clone(),
         name.origin + point(px(0.), px(2.)),
         name.intersect(&headers),
         theme::text(),
     );
+    let off = match selected {
+        true => theme::panel(),
+        false => theme::control(),
+    };
     for (i, (label, on, lit)) in [
-        ("M", track.muted, rgb(0x70cceb).into()),
+        ("M", track.muted, theme::mute()),
         ("S", state.soloed, theme::cycle()),
-        ("R", state.armed, theme::playhead()),
+        ("R", state.armed, theme::alarm()),
     ]
     .into_iter()
     .enumerate()
     {
         let b = layout.buttons[i];
-        if !b.intersects(&headers) || i == 2 && locked {
+        if i == 2 && locked {
+            // Nobody else can play it.
+            p.icon(Icon::Lock, b.center(), 13., visible, theme::text_dim());
             continue;
         }
-        let bg = if on {
-            lit
-        } else if selected {
-            theme::panel()
-        } else {
-            theme::control_hover()
-        };
-        p.rounded(b.intersect(&headers), 3., bg);
+        let bg = if on { lit } else { off };
+        let round = b.size.height / 2.;
+        let mut corners = Corners::all(round);
+        if i == 0 {
+            (corners.top_right, corners.bottom_right) = (px(0.), px(0.));
+        } else if i == 1 {
+            (corners.top_left, corners.bottom_left) = (px(0.), px(0.));
+        }
+        p.shape(b, corners, bg);
         let fg = if on {
-            theme::window()
+            theme::on(lit)
         } else if i == 0 && state.silenced {
-            rgb(0x70cceb).into()
+            theme::mute()
         } else if i == 2 {
-            rgb(0xff9289).into()
+            theme::alarm()
         } else {
             theme::text()
         };
-        p.label(label, b.origin + point(px(5.), px(2.)), visible, fg);
+        let half = if i == 0 { 4.8 } else { 3.8 };
+        let at = point(b.center().x - px(half), b.center().y - px(7.));
+        p.label(label, at, visible, fg);
+    }
+    if !track.muted && !state.soloed {
+        let line = layout.buttons[1];
+        let line = rect(line.origin, 0., 4., 1., f32::from(line.size.height) - 8.);
+        p.rect(line, theme::divider());
     }
     if !layout.compact {
-        let center = layout.buttons[0].center().y;
-        icon(
-            p,
-            point(row.left() + px(18.), center),
-            track.kind,
-            color,
-            visible,
-        );
         let mut db = track.volume_db;
         let mut pan = track.pan;
         if let Some(Gesture::Header(d)) = t.gesture
@@ -445,59 +442,23 @@ pub fn paint_header(
                 _ => {}
             }
         }
-        let at = layout.volume.origin;
+        let groove = layout.volume;
         let level = t.levels.get(&track.id).copied().unwrap_or_default();
-        let meter = rect(at, 0., 7., 68., 5.);
-        if meter.intersects(&headers) {
-            p.rounded(meter.intersect(&headers), 2., theme::lcd());
-            if level > 0. {
-                p.rect(
-                    rect(at, 0., 8., 68. * level.sqrt(), 3.).intersect(&headers),
-                    rgb(0x5ace94).into(),
-                );
-            }
-        }
-        let knob = rect(at, 68. * fraction(db) - 3., 2., 6., 14.);
-        if knob.intersects(&headers) {
-            p.rounded(knob.intersect(&headers), 2., theme::text_dim());
-        }
-        let b = layout.pan;
-        if b.intersects(&headers) {
-            p.rounded(b.intersect(&headers), 11., theme::lcd());
-            let angle = pan as f32 * 2.35;
-            let dot = rect(
-                b.center(),
-                7. * angle.sin() - 2.,
-                -7. * angle.cos() - 2.,
-                4.,
-                4.,
-            );
-            if dot.intersects(&headers) {
-                p.rounded(dot.intersect(&headers), 2., color);
-            }
-        }
+        let knob = groove.left() + px(END) + (groove.size.width - px(2. * END)) * fraction(db);
+        p.level_groove(groove, level, knob);
+        let round = |center: Pt, size: f32| rect(center, -size / 2., -size / 2., size, size);
+        let center = layout.pan.center();
+        p.rounded(round(center, 21.), 10.5, theme::lcd());
+        p.rounded(round(center, 15.), 7.5, theme::lit());
+        let angle = pan as f32 * 2.35;
+        let dot = point(
+            center.x + px(5. * angle.sin()),
+            center.y - px(5. * angle.cos()),
+        );
+        p.rounded(round(dot, 3.), 1.5, theme::text());
     }
     if row.bottom() < headers.bottom() {
         p.horizontal_line(row.bottom(), row.left(), row.right(), theme::border());
-    }
-}
-
-fn icon(p: &mut Painter, center: Pt, kind: TrackKind, color: Hsla, visible: Rect) {
-    for i in 0..5 {
-        let height = match kind {
-            TrackKind::Instrument => 12.,
-            TrackKind::Audio => [4., 9., 16., 11., 5.][i],
-        };
-        let bar = rect(center, i as f32 * 3. - 7., -height / 2., 2., height);
-        if bar.intersects(&visible) {
-            p.rect(bar.intersect(&visible), color);
-        }
-        if kind == TrackKind::Instrument && i != 2 && i != 4 {
-            let key = rect(center, i as f32 * 3. - 6., -6., 2., 7.);
-            if key.intersects(&visible) {
-                p.rect(key.intersect(&visible), theme::window());
-            }
-        }
     }
 }
 

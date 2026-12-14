@@ -12,6 +12,7 @@ use gpui::{
     prelude::*, px, relative, rgb, size,
 };
 
+use crate::icons::{Icon, icon};
 pub use crate::plugin_menu::PluginChoice;
 use crate::plugin_menu::{Dismiss, PluginCatalog, PluginMenu, Target};
 use crate::{theme, ui};
@@ -529,7 +530,7 @@ impl Controls {
             |_, _, _| (),
             move |bounds, _, window, _| {
                 let middle = bounds.center();
-                for (radius, color) in [(15., theme::lcd()), (12., theme::control_hover())] {
+                for (radius, color) in [(15., theme::lcd()), (12., theme::lit())] {
                     let rect = Bounds::centered_at(middle, size(px(radius * 2.), px(radius * 2.)));
                     window.paint_quad(fill(rect, color).corner_radii(px(radius)));
                 }
@@ -537,13 +538,10 @@ impl Controls {
                     let a = i as f32 / 16.;
                     let angle = a * 2.35;
                     let lit = a >= pan.min(0.) && a <= pan.max(0.);
-                    let color = if lit {
-                        rgb(0x73b8ff).into()
-                    } else {
-                        theme::border()
-                    };
+                    let color = if lit { theme::accent() } else { theme::lcd() };
                     let at = middle + point(px(17. * angle.sin()), px(-17. * angle.cos()));
-                    window.paint_quad(fill(Bounds::centered_at(at, size(px(2.), px(2.))), color));
+                    let dot = fill(Bounds::centered_at(at, size(px(2.), px(2.))), color);
+                    window.paint_quad(dot.corner_radii(px(1.)));
                 }
                 let angle = pan * 2.35;
                 for i in 5..=11 {
@@ -592,13 +590,13 @@ impl Controls {
                         let at = point(x + px(offset), y(fraction(db)));
                         window.paint_quad(fill(
                             Bounds::centered_at(at, size(px(7.), px(1.))),
-                            theme::text_dim(),
+                            theme::text_dim().opacity(0.6),
                         ));
                     }
                 }
-                window.paint_quad(fill(rect(value, 24., 22.), theme::lcd()).corner_radii(px(4.)));
-                window.paint_quad(fill(rect(value, 22., 20.), rgb(0xb7bfc9)).corner_radii(px(3.)));
-                window.paint_quad(fill(rect(value, 22., 2.), theme::window()));
+                window.paint_quad(fill(rect(value, 24., 24.), theme::lcd()).corner_radii(px(6.)));
+                window.paint_quad(fill(rect(value, 22., 22.), rgb(0xc9cdcf)).corner_radii(px(5.)));
+                window.paint_quad(fill(rect(value, 14., 2.), theme::window()));
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
                     if phase.bubble() && e.button == MouseButton::Left && hitbox.is_hovered(w) {
                         let _ = view.update(cx, |this, cx| {
@@ -656,26 +654,26 @@ impl Controls {
         let track = d.track;
         let button = |label: &'static str, on, lit| {
             ui::toggle_in(lit, label, label, on)
-                .w(px(29.))
-                .h(px(21.))
+                .w(px(28.))
+                .h(px(20.))
                 .px_0()
-                .rounded_sm()
-                .when(d.selected && !on, |d| d.bg(theme::window()))
-                .when(on, |d| d.text_color(theme::lcd()))
+                .rounded_full()
+                .when(d.selected && !on, |d| d.bg(theme::panel()))
         };
         let muted = d.muted;
         let mut switches = div()
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(4.))
+            .gap(px(1.))
             .h(px(28.))
             .child(
-                button("M", muted, rgb(0x74c7eb).into())
+                button("M", muted, theme::mute())
+                    .when(track.is_some(), |d| d.rounded_r_none())
                     .when(d.silenced_by_solo && !muted, |d| {
-                        d.text_color(rgb(0x74c7eb))
+                        d.text_color(theme::mute())
                             .border_1()
-                            .border_color(rgb(0x74c7eb))
+                            .border_color(theme::mute())
                     })
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(StripEvent::SetMute {
@@ -686,8 +684,9 @@ impl Controls {
             );
         if let Some(track) = track {
             let soloed = d.soloed;
-            switches = switches.child(button("S", soloed, theme::cycle()).on_click(cx.listener(
-                move |_, e: &ClickEvent, _, cx| {
+            let solo = button("S", soloed, theme::cycle()).rounded_l_none();
+            switches =
+                switches.child(solo.on_click(cx.listener(move |_, e: &ClickEvent, _, cx| {
                     cx.emit(if e.modifiers().alt {
                         StripEvent::ClearSolo
                     } else {
@@ -696,17 +695,16 @@ impl Controls {
                             soloed: !soloed,
                         }
                     })
-                },
-            )));
+                })));
             if let Some(armed) = d.armed {
-                switches = switches.child(button("R", armed, theme::playhead()).on_click(
-                    cx.listener(move |_, _, _, cx| {
-                        cx.emit(StripEvent::SetArmed {
-                            track,
-                            armed: !armed,
-                        })
-                    }),
-                ));
+                let record = button("R", armed, theme::alarm()).ml(px(4.));
+                let record = record.when(!armed, |d| d.text_color(theme::alarm()));
+                switches = switches.child(record.on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(StripEvent::SetArmed {
+                        track,
+                        armed: !armed,
+                    })
+                })));
             }
         }
         switches
@@ -723,7 +721,7 @@ impl Controls {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_sm()
+            .rounded(px(5.))
             .bg(theme::lcd())
             .cursor_row_resize()
             .on_mouse_down(
@@ -740,8 +738,6 @@ impl Controls {
             .px_1()
             .h(px(25.))
             .line_height(px(25.))
-            .text_center()
-            .truncate()
             .cursor_pointer()
             .tooltip(move |_, cx| cx.new(|_| ui::Tip(name.clone())).into())
             .on_mouse_down(
@@ -754,11 +750,16 @@ impl Controls {
                     }
                 }),
             )
-            .child(match d.kind {
-                StripKind::Instrument => format!("♫  {}", d.name),
-                StripKind::Audio => format!("∿  {}", d.name),
-                StripKind::Output => d.name.clone(),
-            });
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(5.))
+            .children(match d.kind {
+                StripKind::Instrument => Some(icon(Icon::Keys, 14.0, theme::text_dim())),
+                StripKind::Audio => Some(icon(Icon::Wave, 14.0, theme::text_dim())),
+                StripKind::Output => None,
+            })
+            .child(div().min_w_0().truncate().child(d.name.clone()));
         div()
             .flex_none()
             .h(px(FOOT))
@@ -775,7 +776,7 @@ impl Controls {
                 Some(field) => field.into_any_element(),
                 None => label.into_any_element(),
             })
-            .child(div().mt_auto().h(px(5.)).bg(d.color))
+            .child(div().mt_auto().h(px(4.)).bg(d.color))
     }
 
     fn show_menu(
@@ -822,7 +823,7 @@ impl Controls {
             .flex_none()
             .w_full()
             .h(px(19.))
-            .rounded_sm()
+            .rounded(px(5.))
             .flex()
             .items_center()
             .text_size(px(11.))
@@ -923,7 +924,12 @@ impl Controls {
                     .text_center()
                     .truncate()
                     .when(can_bypass, |d| d.group_hover("slot", |d| d.opacity(0.)))
-                    .child(label),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(3.))
+                    .when(locked, |d| d.child(icon(Icon::Lock, 11.0, theme::text())))
+                    .child(div().min_w_0().truncate().child(label)),
             );
         if !can_bypass {
             // Take Over is all that can be done with it.
@@ -932,19 +938,21 @@ impl Controls {
             }));
         }
         let menu = target.clone();
-        let part = |id: &'static str, icon: &'static str| {
+        let part = |id: &'static str, shape: Icon| {
             div()
                 .id(id)
                 .w(px(20.))
                 .flex_none()
                 .h_full()
-                .text_center()
+                .flex()
+                .items_center()
+                .justify_center()
                 .bg(color)
                 .opacity(0.)
                 .group_hover("slot", |d| d.opacity(1.))
                 .hover(|d| d.bg(theme::lcd()))
-                .rounded_sm()
-                .child(icon)
+                .rounded(px(5.))
+                .child(icon(shape, 11.0, theme::text()))
         };
         let mut center = div()
             .id("editor")
@@ -981,17 +989,17 @@ impl Controls {
                 cx.new(|_| ui::Tip(moving.name.clone()))
             });
         }
-        row.child(part("power", "⏻").on_click(cx.listener(move |_, _, _, cx| bypass(cx))))
+        row.child(part("power", Icon::Power).on_click(cx.listener(move |_, _, _, cx| bypass(cx))))
             .child(center)
-            .child(
-                part("change", "▾").on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+            .child(part("change", Icon::Chevron).on_click(cx.listener(
+                move |this, e: &ClickEvent, w, cx| {
                     if e.modifiers().alt {
                         bypass(cx);
                     } else {
                         this.show_menu(target.clone(), e.position(), w, cx);
                     }
-                })),
-            )
+                },
+            )))
     }
 
     fn inserts(&self, cx: &Context<Self>) -> Div {
@@ -1034,22 +1042,22 @@ impl SlotData {
         if self.locked_by.is_some() {
             theme::control_hover()
         } else if matches!(self.state, SlotState::Crashed(_)) {
-            rgb(0xb53e40).into()
+            rgb(0xb0403a).into()
         } else if self.bypassed {
             theme::lcd()
         } else if matches!(self.state, SlotState::Missing(_)) {
             rgb(0x685337).into()
         } else if self.instrument {
-            rgb(0x167871).into()
+            rgb(0x2c6e58).into()
         } else {
-            rgb(0x305f9c).into()
+            rgb(0x35628f).into()
         }
     }
 
     fn label(&self) -> String {
         let name = &self.name;
         if let Some(owner) = &self.locked_by {
-            return format!("🔒 {owner} · {name}");
+            return format!("{owner} · {name}");
         }
         match self.state {
             SlotState::Loading => format!("… {name}"),
@@ -1210,11 +1218,11 @@ impl Meter {
 
 fn meter_color(level: f32) -> Hsla {
     if level >= fraction(0.) {
-        theme::playhead()
+        theme::alarm()
     } else if level >= fraction(-6.) {
         theme::cycle()
     } else {
-        rgb(0x4ed28c).into()
+        theme::accent()
     }
 }
 
@@ -1232,7 +1240,8 @@ impl Render for Meter {
                 for (i, bar) in bars.into_iter().enumerate() {
                     let x = bounds.center().x + px(4. + i as f32 * 9.);
                     let rect = |top, bottom| Bounds::new(point(x, top), size(px(7.), bottom - top));
-                    window.paint_quad(fill(rect(bounds.top(), bounds.bottom()), theme::lcd()));
+                    let well = fill(rect(bounds.top(), bounds.bottom()), theme::lcd());
+                    window.paint_quad(well.corner_radii(px(2.)));
                     let mut start = 0.;
                     for end in [fraction(-6.), fraction(0.), 1.] {
                         if bar.level > start {
@@ -1266,7 +1275,7 @@ impl Render for Meter {
                         .debug_selector(|| "peak".into())
                         .w_full()
                         .h(px(22.))
-                        .rounded_sm()
+                        .rounded(px(5.))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1321,7 +1330,7 @@ mod tests {
         bar.update(0., at(1050), at(3000));
         assert_eq!((bar.peak, bar.level), (0., 0.));
         assert!(!bar.update(0., at(3000), at(3100)));
-        assert_eq!(meter_color(fraction(0.)), theme::playhead());
+        assert_eq!(meter_color(fraction(0.)), theme::alarm());
         assert_eq!(meter_color(fraction(-6.)), theme::cycle());
         assert_ne!(meter_color(fraction(-6.1)), theme::cycle());
     }

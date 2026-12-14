@@ -1,11 +1,12 @@
 //! Small widgets shared by the parts of the window.
 
 use gpui::{
-    App, Bounds, Canvas, CursorStyle, Div, Focusable, HitboxBehavior, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful, Window,
-    canvas, div, fill, point, prelude::*, px, size,
+    AnyView, App, Bounds, Canvas, CursorStyle, Div, Focusable, FontFeatures, FontWeight,
+    HitboxBehavior, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    SharedString, Stateful, Svg, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
+use crate::icons::{Icon, icon};
 use crate::theme;
 
 // GPUI only exposes its selector table to VisualTestContext. Collect a
@@ -76,10 +77,20 @@ pub fn text(id: &'static str, text: impl Into<SharedString>) -> Div {
 }
 
 const SLIDER_WIDTH: f32 = 72.0;
-const KNOB_WIDTH: f32 = 8.0;
+const KNOB_WIDTH: f32 = 14.0;
+
+/// Everything in the control bar is this high.
+pub const BAR_ITEM: f32 = 40.0;
+/// How wide a button there is.
+pub const BAR_BUTTON: f32 = 36.0;
 
 pub fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
     toggle(id, label, false)
+}
+
+/// The button that goes on with what a dialog is for.
+pub fn primary(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+    toggle_in(theme::accent(), id, label, true).font_weight(FontWeight::MEDIUM)
 }
 
 /// A button that stays lit while `on`.
@@ -88,7 +99,7 @@ pub fn toggle(
     label: impl Into<SharedString>,
     on: bool,
 ) -> Stateful<Div> {
-    toggle_in(theme::accent(), id, label, on)
+    toggle_in(theme::accent_soft(), id, label, on)
 }
 
 /// A button that has this color while `on`.
@@ -105,8 +116,218 @@ pub fn toggle_in(
     };
     frame(id, label)
         .bg(color)
+        .when(on, |button| button.text_color(theme::on(lit)))
         .hover(move |style| style.bg(hover))
         .cursor_pointer()
+}
+
+/// How menus, dialogs and everything else that floats looks.
+pub trait Floating: Styled {
+    fn floating(self) -> Self {
+        self.rounded_lg()
+            .bg(theme::raised())
+            .border_1()
+            .border_color(theme::outline())
+            .shadow_lg()
+    }
+}
+
+impl<E: Styled> Floating for E {}
+
+/// A small round button that closes something.
+pub fn close(id: &'static str) -> Stateful<Div> {
+    icon_button(id, "Close", Icon::Close, false)
+        .w(px(22.0))
+        .rounded_full()
+}
+
+/// Says what a control does. Those with an icon need it.
+pub fn tip(text: impl Into<String>) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
+}
+
+/// Holds what belongs together in the control bar.
+pub fn capsule() -> Div {
+    div()
+        .flex_none()
+        .h(px(BAR_ITEM))
+        .px(px(3.0))
+        .gap(px(1.0))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(theme::capsule())
+        .border_1()
+        .border_color(theme::divider())
+}
+
+/// A button in a capsule. `lit` is its colour if it is on.
+pub fn bar_button(id: &'static str, label: &'static str, lit: Option<Hsla>) -> Stateful<Div> {
+    let root = div();
+    #[cfg(feature = "drive")]
+    let root = root.child(mark(id.into(), label.into()));
+    let _ = label;
+    root.id(id)
+        .debug_selector(|| id.to_owned())
+        .flex_none()
+        .w(px(BAR_BUTTON))
+        .h(px(BAR_ITEM - 8.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .cursor_pointer()
+        .map(|button| match lit {
+            Some(color) => button.bg(color).text_color(theme::on(color)),
+            None => button.hover(|style| style.bg(theme::control_hover())),
+        })
+}
+
+/// A button with words in a capsule.
+pub fn bar_text(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    lit: Option<Hsla>,
+) -> Stateful<Div> {
+    let label = label.into();
+    let root = div();
+    #[cfg(feature = "drive")]
+    let root = root.child(mark(id.into(), label.clone()));
+    root.id(id)
+        .debug_selector(|| id.to_owned())
+        .flex_none()
+        .h(px(BAR_ITEM - 8.0))
+        .px(px(12.0))
+        .gap(px(6.0))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .map(|button| match lit {
+            Some(color) => button.bg(color).text_color(theme::on(color)),
+            None => button.hover(|style| style.bg(theme::control_hover())),
+        })
+        .child(label)
+}
+
+/// The same with an icon, which is `color` while it is off.
+pub fn bar_icon(
+    id: &'static str,
+    label: &'static str,
+    shape: Icon,
+    color: Hsla,
+    lit: Option<Hsla>,
+) -> Stateful<Div> {
+    let color = lit.map_or(color, theme::on);
+    bar_button(id, label, lit).child(icon(shape, 18.0, color))
+}
+
+/// A small button with an icon in a toolbar.
+pub fn icon_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    shape: Icon,
+    on: bool,
+) -> Stateful<Div> {
+    let (_label, lit) = (label.into(), theme::accent_soft());
+    let id: SharedString = id.into();
+    let root = div();
+    #[cfg(feature = "drive")]
+    let root = root.child(mark(id.clone(), _label));
+    let color = if on { theme::accent() } else { theme::text() };
+    root.id(id.clone())
+        .debug_selector(|| id.to_string())
+        .flex_none()
+        .w(px(28.0))
+        .h(px(22.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.0))
+        .cursor_pointer()
+        .when(on, |button| button.bg(lit))
+        .when(!on, |button| {
+            button.hover(|style| style.bg(theme::control_hover()))
+        })
+        .child(icon(shape, 16.0, color))
+}
+
+/// The row of tools above a part of the window.
+pub fn toolbar() -> Div {
+    div()
+        .flex_none()
+        .h(px(36.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .bg(theme::panel())
+        .border_b_1()
+        .border_color(theme::border())
+}
+
+/// The first row of a panel on the right.
+pub fn panel_title(title: &'static str) -> Div {
+    div()
+        .flex_none()
+        .h(px(36.0))
+        .px_3()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::MEDIUM)
+                .child(title),
+        )
+}
+
+/// Holds what belongs together in a toolbar.
+pub fn group() -> Div {
+    div()
+        .flex_none()
+        .h(px(24.0))
+        .p(px(1.0))
+        .gap(px(1.0))
+        .flex()
+        .items_center()
+        .rounded_md()
+        .bg(theme::control())
+}
+
+/// A button in a group that opens a menu.
+pub fn menu_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    is_open: bool,
+) -> Stateful<Div> {
+    let label = label.into();
+    let button = div()
+        .id(id)
+        .debug_selector(|| id.to_owned())
+        .relative()
+        .h(px(22.0))
+        .px(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(4.0))
+        .rounded(px(5.0))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .when(is_open, |button| button.bg(theme::control_hover()))
+        .hover(|style| style.bg(theme::control_hover()))
+        .child(label.clone())
+        .child(chevron());
+    findable(button, id, label)
+}
+
+/// The sign of a button that opens a menu.
+pub fn chevron() -> Svg {
+    icon(Icon::Chevron, 10.0, theme::text_dim())
 }
 
 /// Holds the place of something that does not exist yet.
@@ -126,7 +347,7 @@ pub(crate) fn frame(id: impl Into<SharedString>, label: impl Into<SharedString>)
         .debug_selector(|| id.to_string())
         .flex_none()
         .h(px(24.0))
-        .px_2()
+        .px(px(10.0))
         .flex()
         .items_center()
         .justify_center()
@@ -142,6 +363,18 @@ pub fn slider(
     cx: &mut App,
     on_change: impl Fn(f32, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
+    slider_with(id, value, None, window, cx, on_change)
+}
+
+/// A volume has a wide groove, which shows its `levels`.
+pub fn slider_with(
+    id: &'static str,
+    value: f32,
+    levels: Option<[f32; 2]>,
+    window: &mut Window,
+    cx: &mut App,
+    on_change: impl Fn(f32, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
     let is_dragged = window.use_keyed_state(id, cx, |_, _| false);
     let value_at = |x: Pixels, bounds: Bounds<Pixels>| {
         let usable = bounds.size.width - px(KNOB_WIDTH);
@@ -153,19 +386,27 @@ pub fn slider(
             #[cfg(feature = "drive")]
             note(id.into(), "".into(), bounds, window, _cx);
             let middle = bounds.center().y;
-            let groove = Bounds::new(
-                point(bounds.left(), middle - px(1.5)),
-                size(bounds.size.width, px(3.0)),
-            );
-            let knob = Bounds::new(
-                point(
-                    bounds.left() + (bounds.size.width - px(KNOB_WIDTH)) * value.clamp(0.0, 1.0),
-                    middle - px(7.0),
-                ),
-                size(px(KNOB_WIDTH), px(14.0)),
-            );
-            window.paint_quad(fill(groove, theme::control()));
-            window.paint_quad(fill(knob, theme::text_dim()).corner_radii(px(3.0)));
+            let usable = bounds.size.width - px(KNOB_WIDTH);
+            let travel = usable * value.clamp(0.0, 1.0);
+            let at = point(bounds.left() + px(KNOB_WIDTH / 2.0) + travel, middle);
+            if let Some(levels) = levels {
+                let height = px(KNOB_WIDTH + 2.0);
+                let groove = Bounds::new(
+                    point(bounds.left(), middle - height / 2.0),
+                    size(bounds.size.width, height),
+                );
+                paint_level_groove(groove, levels, at, window);
+            } else {
+                for (width, color) in [
+                    (bounds.size.width, theme::lcd()),
+                    (at.x - bounds.left(), theme::text_dim()),
+                ] {
+                    let left = point(bounds.left(), middle - px(1.5));
+                    let groove = fill(Bounds::new(left, size(width, px(3.0))), color);
+                    window.paint_quad(groove.corner_radii(px(1.5)));
+                }
+                paint_knob(at, KNOB_WIDTH - 2.0, window);
+            }
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
 
             let (dragged, change) = (is_dragged.clone(), on_change.clone());
@@ -194,6 +435,60 @@ pub fn slider(
         .w(px(SLIDER_WIDTH))
         .h(px(20.0))
         .child(drawing)
+}
+
+/// The groove of a volume that lies on its side, with the levels in it and its
+/// handle at `knob`.
+pub fn paint_level_groove(
+    groove: Bounds<Pixels>,
+    levels: [f32; 2],
+    knob: Point<Pixels>,
+    window: &mut Window,
+) {
+    let height = groove.size.height;
+    window.paint_quad(fill(groove, theme::lcd()).corner_radii(height / 2.0));
+    let inset = px(5.0);
+    for (level, up) in levels.into_iter().zip([-1.0, 1.0]) {
+        // From -60 to 0 dBFS.
+        let filled = (1.0 + 20.0 * level.max(1e-6).log10() / 60.0).clamp(0.0, 1.0);
+        let width = (groove.size.width - inset * 2.0) * filled;
+        if width <= px(0.5) {
+            continue;
+        }
+        let at = point(
+            groove.left() + inset,
+            groove.center().y + px(up * 1.5) - px(1.0),
+        );
+        let color = if level >= 1.0 {
+            theme::alarm()
+        } else {
+            theme::accent()
+        };
+        window.paint_quad(fill(Bounds::new(at, size(width, px(2.0))), color));
+    }
+    paint_knob(knob, f32::from(height) - 2.0, window);
+}
+
+/// How far something is, from 0 to 1.
+pub fn progress(done: f32) -> Div {
+    let bar = || div().h(px(3.0)).rounded_full();
+    bar()
+        .bg(theme::control())
+        .child(bar().w(gpui::relative(done)).bg(theme::accent()))
+}
+
+/// Digits that are all as wide, for numbers that change.
+pub fn even_digits() -> FontFeatures {
+    FontFeatures(std::sync::Arc::new(vec![("tnum".to_owned(), 1)]))
+}
+
+/// The round handle of a slider.
+pub fn paint_knob(at: Point<Pixels>, width: f32, window: &mut Window) {
+    let around = |width: f32| Bounds::centered_at(at, size(px(width), px(width)));
+    let shade = fill(around(width + 2.0), theme::lcd().opacity(0.6));
+    window.paint_quad(shade.corner_radii(px(width / 2.0 + 1.0)));
+    let knob = fill(around(width), gpui::rgb(0xc9cdcf));
+    window.paint_quad(knob.corner_radii(px(width / 2.0)));
 }
 
 /// An invisible element that follows the pointer, also outside of the window.
@@ -261,8 +556,24 @@ pub fn checkbox(id: impl Into<SharedString>, checked: bool) -> Stateful<Div> {
                 } else {
                     theme::text_dim()
                 })
-                .child(if checked { "✓" } else { "" }),
+                .when(checked, |mark| {
+                    let color = theme::on(theme::accent());
+                    mark.child(icon(Icon::Check, 12.0, color))
+                }),
         )
+}
+
+/// The place of a tick in front of a line in a menu.
+pub fn check(checked: bool) -> Div {
+    div()
+        .flex_none()
+        .size(px(14.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(checked, |mark| {
+            mark.child(icon(Icon::Check, 13.0, theme::accent()))
+        })
 }
 
 pub fn tabs<T: Copy + Eq + 'static>(
@@ -305,7 +616,7 @@ pub fn popup<T: PartialEq + 'static>(
         .text_size(px(13.0))
         .gap_1()
         .child(div().flex_1().truncate().child(label))
-        .child("▾")
+        .child(chevron())
         .on_click(move |_, window, cx| toggle_list(&None, window, cx));
     let root = div().flex().flex_col().w_full().child(button);
     if !open {
@@ -330,11 +641,7 @@ pub fn popup<T: PartialEq + 'static>(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .rounded_md()
-        .bg(theme::panel())
-        .border_1()
-        .border_color(theme::border())
-        .shadow_lg()
+        .floating()
         .children(
             choices
                 .into_iter()
@@ -355,8 +662,8 @@ pub fn popup<T: PartialEq + 'static>(
                         .items_center()
                         .gap_2()
                         .cursor_pointer()
-                        .hover(|s| s.bg(theme::accent()))
-                        .child(div().w(px(14.0)).child(if checked { "✓" } else { "" }))
+                        .hover(|s| s.bg(theme::accent_soft()))
+                        .child(check(checked))
                         .child(div().flex_1().truncate().child(label))
                         .on_click(move |_, window, cx| choose(&choice, window, cx))
                 }),
@@ -450,16 +757,18 @@ pub struct Tip(pub String);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
-        div()
-            .rounded_md()
-            .p_2()
-            .max_w(px(340.))
-            .text_xs()
-            .text_color(theme::text())
-            .bg(theme::lcd())
-            .border_1()
-            .border_color(theme::border())
-            .child(self.0.clone())
+        // GPUI puts a tip right at the pointer, where it covers the next button.
+        div().pt(px(20.0)).child(
+            div()
+                .px_2()
+                .py_1()
+                .max_w(px(340.))
+                .text_xs()
+                .text_color(theme::text())
+                .floating()
+                .rounded_md()
+                .child(self.0.clone()),
+        )
     }
 }
 
@@ -477,7 +786,7 @@ pub fn capture_controls(args: &crate::args::Args) -> std::process::ExitCode {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .text_sm()
+                .text_size(px(13.0))
                 .bg(theme::panel())
                 .text_color(theme::text())
                 .child(self.0.clone())

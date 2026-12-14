@@ -1217,7 +1217,7 @@ shot {dir}/main.png
 key cmd-z
 state {dir}/after
 pinch 500,250 0.25
-click 587,115
+click 634,118
 clock {dir}/zoom
 key cmd-,
 wait-idle
@@ -1243,7 +1243,7 @@ quit"#
         assert_eq!(outcome.get(), Some(ExitCode::SUCCESS));
         let read = |name: &str| fs::read_to_string(folder.join(name)).unwrap();
         assert!(read("clock").contains("playing true"));
-        // The second bar line moves from x=557 to x=571.25 about x=500.
+        // The second bar line moves from x=595 to x=618.75 about x=500.
         assert!(read("zoom").contains("playhead 61440 "));
         assert!(!is_playing(&mut cx));
         assert!(read("before").contains("note 0+"));

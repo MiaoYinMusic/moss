@@ -96,36 +96,29 @@ impl HistoryPanel {
     fn filter_button(&self, cx: &Context<Self>) -> Div {
         let author = self.filter.map(|i| &self.lines[i].person);
         let label = author.map_or("Everyone", |person| &person.name);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .p_2()
-            .child("Undo History")
-            .child(
-                div().flex_1().min_w_0().flex().justify_end().child(
-                    div()
-                        .id("filter")
-                        .debug_selector(|| "filter".into())
-                        .flex()
-                        .min_w_0()
-                        .gap_1()
-                        .items_center()
-                        .h(px(24.))
-                        .px_2()
-                        .rounded_md()
-                        .bg(theme::control())
-                        .hover(|s| s.bg(theme::control_hover()))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.choosing = !this.choosing;
-                            cx.notify();
-                        }))
-                        .child(div().min_w_0().truncate().text_xs().child(label.to_owned()))
-                        .child("▾"),
-                ),
-            )
+        ui::panel_title("Undo History").child(
+            div().flex_1().min_w_0().flex().justify_end().child(
+                div()
+                    .id("filter")
+                    .debug_selector(|| "filter".into())
+                    .flex()
+                    .min_w_0()
+                    .gap_1()
+                    .items_center()
+                    .h(px(24.))
+                    .px_2()
+                    .rounded_md()
+                    .bg(theme::control())
+                    .hover(|s| s.bg(theme::control_hover()))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.choosing = !this.choosing;
+                        cx.notify();
+                    }))
+                    .child(div().min_w_0().truncate().text_xs().child(label.to_owned()))
+                    .child(ui::chevron()),
+            ),
+        )
     }
 
     fn filters(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -140,7 +133,7 @@ impl HistoryPanel {
                 div()
                     .id(("author", index))
                     .debug_selector(move || format!("author-{index}"))
-                    .px_2()
+                    .px_3()
                     .h(px(26.))
                     .flex()
                     .gap_2()
@@ -148,7 +141,7 @@ impl HistoryPanel {
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::control_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_filter(id, cx)))
-                    .child(if id == self.filter { "✓" } else { "  " })
+                    .child(ui::check(id == self.filter))
                     .children(person.map(|p| dot(p.colour)))
                     .child(
                         div()
@@ -185,7 +178,7 @@ impl HistoryPanel {
         let row = div()
             .group("edit")
             .relative()
-            .px_2()
+            .px(px(10.))
             .py_1()
             .border_l_2()
             .border_color(if current {
@@ -220,7 +213,7 @@ impl HistoryPanel {
                         )
                     })
                     .when(line.saved, |row| {
-                        row.text_color(theme::track(1).wave)
+                        row.text_color(theme::accent())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .child(div().min_w_0().truncate().child(line.label.clone())),
@@ -264,7 +257,7 @@ impl HistoryPanel {
             .when(first, |item| {
                 item.child(
                     div()
-                        .px_2()
+                        .px_3()
                         .py_1()
                         .bg(theme::lane())
                         .text_xs()
@@ -292,7 +285,7 @@ impl Render for HistoryPanel {
             .border_color(theme::border())
             .bg(theme::panel())
             .text_color(theme::text())
-            .text_sm()
+            .text_size(px(13.0))
             .child(self.filter_button(cx))
             .when(self.choosing, |panel| panel.child(self.filters(cx)))
             .when(self.visible.is_empty(), |panel| {

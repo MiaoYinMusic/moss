@@ -3,16 +3,18 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, Context, Div, Focusable, MouseButton, Pixels, Point, SharedString, Window, anchored,
-    deferred, div, point, prelude::*, px,
+    Action, Context, Div, Focusable, MouseButton, Pixels, Point, SharedString, Stateful, Window,
+    anchored, deferred, div, point, prelude::*, px,
 };
 use moss_model::{Loop, Ticks, TrackId, TrackKind};
 
 use crate::commands::*;
 use crate::control_bar::Display;
 use crate::grid::{DIVISIONS, Snap};
+use crate::icons::{Icon, icon};
 use crate::layout::Lower;
 use crate::shell::Shell;
+use crate::ui::Floating;
 use crate::viewport::ZoomLevels;
 use crate::{theme, ui};
 
@@ -47,7 +49,7 @@ pub struct OpenMenu {
 }
 
 impl Popup {
-    fn id(self) -> &'static str {
+    pub fn id(self) -> &'static str {
         match self {
             Self::Edit => "menu-edit",
             Self::Functions => "menu-functions",
@@ -133,7 +135,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let timeline = self.timeline.read(cx);
-        let (grid, catch) = (timeline.grid, timeline.catch);
+        let (grid, catch, scissors) = (timeline.grid, timeline.catch, timeline.scissors);
         let levels = timeline.viewport.zoom_levels();
         let mut slider = |id, value, change: fn(ZoomLevels, f32) -> ZoomLevels| {
             let timeline = self.timeline.clone();
@@ -155,39 +157,95 @@ impl Shell {
                 ..levels
             },
         );
-        let label = |text| div().text_xs().text_color(theme::text_dim()).child(text);
-        div()
-            .flex_none()
-            .h(px(32.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_1()
-            .bg(theme::panel())
-            .border_b_1()
-            .border_color(theme::border())
-            .child(self.popup_button(Popup::Edit, "Edit", window, cx))
-            .child(self.popup_button(Popup::Functions, "Functions", window, cx))
-            .child(self.popup_button(Popup::View, "View", window, cx))
+        let tool = |id, label, shape, tip, cuts| {
+            ui::icon_button(id, label, shape, scissors == cuts)
+                .tooltip(ui::tip(tip))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.timeline.update(cx, |timeline, cx| {
+                        timeline.scissors = cuts;
+                        cx.notify();
+                    });
+                }))
+        };
+        let pointer = tool(
+            "tool-pointer",
+            "Pointer",
+            Icon::Pointer,
+            "Pointer tool",
+            false,
+        );
+        let cut = "Scissors tool. Click a region to split it there";
+        let scissors = tool("tool-scissors", "Scissors", Icon::Scissors, cut, true);
+        let zoom = |shape, slider| {
+            let sign = icon(shape, 14.0, theme::text_dim());
+            div()
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .child(sign)
+                .child(slider)
+        };
+        ui::toolbar()
+            .child(self.popup_bar(
+                [
+                    (Popup::Edit, "Edit"),
+                    (Popup::Functions, "Functions"),
+                    (Popup::View, "View"),
+                ],
+                window,
+                cx,
+            ))
             .child(
-                ui::toggle("catch", "Catch", catch).on_click(cx.listener(|this, _, _, cx| {
-                    this.timeline
-                        .update(cx, |timeline, cx| timeline.toggle_catch(cx));
-                })),
+                ui::group().child(
+                    ui::icon_button("catch", "Catch", Icon::Catch, catch)
+                        .tooltip(ui::tip(hint::<ToggleCatch>()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.timeline
+                                .update(cx, |timeline, cx| timeline.toggle_catch(cx));
+                        })),
+                ),
             )
+            .child(ui::group().child(pointer).child(scissors))
             .child(div().flex_1())
-            .child(ui::toggle("snap", "Snap", grid.is_on).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.timeline
-                        .update(cx, |timeline, cx| timeline.toggle_snap(cx));
-                },
-            )))
-            .child(self.popup_button(Popup::Snap, grid.snap.label(), window, cx))
-            .child(div().w_2())
-            .child(label("↕"))
-            .child(vertical)
-            .child(label("↔"))
-            .child(horizontal)
+            .child(
+                ui::group()
+                    .child(
+                        ui::icon_button("snap", "Snap", Icon::Snap, grid.is_on)
+                            .tooltip(ui::tip(hint::<ToggleSnap>()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.timeline
+                                    .update(cx, |timeline, cx| timeline.toggle_snap(cx));
+                            })),
+                    )
+                    .child(self.popup_button(Popup::Snap, grid.snap.label(), window, cx)),
+            )
+            .child(zoom(Icon::ZoomVertical, vertical))
+            .child(zoom(Icon::ZoomHorizontal, horizontal))
+    }
+
+    /// The menus of a part of the window, side by side.
+    pub fn popup_bar<const N: usize>(
+        &self,
+        menus: [(Popup, &'static str); N],
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        ui::group().children(
+            menus
+                .into_iter()
+                .enumerate()
+                .map(|(index, (popup, label))| {
+                    let button = self.popup_button(popup, label, window, cx);
+                    div()
+                        .flex()
+                        .items_center()
+                        .when(index > 0, |row| {
+                            let line = div().w(px(1.0)).h(px(12.0)).mr(px(1.0));
+                            row.child(line.bg(theme::divider()))
+                        })
+                        .child(button)
+                }),
+        )
     }
 
     /// A button with its menu, if that is open.
@@ -198,20 +256,20 @@ impl Shell {
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
-        let label: SharedString = label.into();
-        let text = if label.is_empty() {
-            "▾".to_owned()
-        } else {
-            format!("{label} ▾")
-        };
-        // This one is below a number in the LCD.
-        let (height, text_size) = match popup {
-            Popup::Division => (15.0, 10.0),
-            _ => (20.0, 12.0),
-        };
-        let button = ui::toggle(popup.id(), text, self.open_popup == Some(popup))
-            .h(px(height))
-            .text_size(px(text_size))
+        let id = popup.id();
+        let button = ui::menu_button(id, label, self.open_popup == Some(popup));
+        self.popup_on(popup, button, window, cx)
+    }
+
+    /// Any button with its menu, if that is open.
+    pub fn popup_on(
+        &self,
+        popup: Popup,
+        button: Stateful<Div>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let button = button
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_popup = Some(popup);
@@ -272,12 +330,8 @@ impl Shell {
             .py_1()
             .flex()
             .flex_col()
-            .rounded_md()
-            .bg(theme::panel())
-            .border_1()
-            .border_color(theme::border())
-            .shadow_lg()
-            .text_sm()
+            .floating()
+            .text_size(px(13.0))
             .children(sections.map(|(index, items)| {
                 div()
                     .flex()
@@ -287,7 +341,7 @@ impl Shell {
                             .mt_1()
                             .pt_1()
                             .border_t_1()
-                            .border_color(theme::border())
+                            .border_color(theme::divider())
                     })
                     .children(items.into_iter().map(|item| popup_row(item, window, cx)))
             }));
@@ -625,14 +679,14 @@ fn popup_row(item: Item, window: &Window, cx: &Context<Shell>) -> impl IntoEleme
         .when(!enabled, |row| row.opacity(0.45))
         .when(enabled, |row| {
             row.cursor_pointer()
-                .hover(|style| style.bg(theme::accent()))
+                .hover(|style| style.bg(theme::accent_soft()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.close_popup(cx);
                     run(this, window, cx);
                 }))
         });
     ui::findable(row, "menu-item", label.clone())
-        .child(div().w(px(12.0)).child(if checked { "✓" } else { "" }))
+        .child(ui::check(checked))
         .child(div().flex_1().child(label))
         .child(div().pl_4().text_color(theme::text_dim()).child(key))
 }

@@ -34,6 +34,8 @@ postcard.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 unicode-segmentation = "=1.14.0"
+# To find the window of macOS behind one of GPUI, which uses the same version.
+raw-window-handle = "0.6"
 # Only to implement GPUI's offscreen renderer trait; GPUI uses the same versions.
 anyhow = { version = "1", optional = true }
 image = { version = "0.25", optional = true, default-features = false }

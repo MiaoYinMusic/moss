@@ -6,6 +6,7 @@ use moss_model::Ticks;
 use crate::musical_time::{Position, parse_position, parse_signature, parse_tempo, time_text};
 use crate::shell::Shell;
 use crate::text_field::{TextField, TextFieldEvent};
+use crate::ui::Floating;
 use crate::workspace::Command;
 use crate::{theme, ui};
 
@@ -144,11 +145,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .rounded_lg()
-                .bg(theme::panel())
-                .border_1()
-                .border_color(theme::border())
-                .shadow_lg()
+                .floating()
                 // Pressing a button must not take the focus from the field, which
                 // would close the dialog before the click.
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())

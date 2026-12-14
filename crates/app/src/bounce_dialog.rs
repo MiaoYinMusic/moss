@@ -11,6 +11,7 @@ use moss_session::{BounceRange, Format};
 
 use crate::musical_time::{Position, parse_position};
 use crate::text_field::{TextField, TextFieldEvent};
+use crate::ui::Floating;
 use crate::workspace::Workspace;
 use crate::{panels, theme, ui};
 
@@ -173,11 +174,7 @@ impl Render for BounceDialog {
             .flex()
             .flex_col()
             .gap_3()
-            .rounded_lg()
-            .shadow_lg()
-            .bg(theme::panel())
-            .border_1()
-            .border_color(theme::border())
+            .floating()
             .key_context("TextField")
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(
@@ -192,7 +189,7 @@ impl Render for BounceDialog {
                 div()
                     .text_xs()
                     .text_color(match self.problem {
-                        Some(_) => theme::playhead(),
+                        Some(_) => theme::alarm(),
                         None => theme::text_dim(),
                     })
                     .child(self.problem.clone().unwrap_or_else(|| {
@@ -211,7 +208,7 @@ impl Render for BounceDialog {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
-                        ui::toggle("bounce-ok", "Bounce…", true)
+                        ui::primary("bounce-ok", "Bounce…")
                             .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
                     ),
             );
@@ -222,7 +219,7 @@ impl Render for BounceDialog {
             .flex()
             .items_center()
             .justify_center()
-            .text_sm()
+            .text_size(px(13.0))
             .text_color(theme::text())
             .child(dialog)
     }

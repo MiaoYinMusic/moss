@@ -10,24 +10,31 @@ use std::panic::Location;
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, ContentMask, Context, CursorStyle, DispatchPhase, Element, ElementId, Entity,
-    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point, ScrollEvent,
-    SharedString, Style, TextAlign, TextRun, Window, fill, font, point, px, relative, size,
+    App, Bounds, ContentMask, Context, Corners, CursorStyle, DispatchPhase, Element, ElementId,
+    Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Point,
+    ScrollEvent, SharedString, Style, TextAlign, TextRun, TransformationMatrix, Window, fill, font,
+    point, px, relative, size,
 };
 use moss_model::{Clip, Loop, NewNote, Note, TICKS_PER_SHOWN_TICK, Ticks, TrackKind};
 
 use crate::grid::{Line, bars_between};
+use crate::icons::Icon;
 use crate::musical_time::Position;
 use crate::peaks::Waveform;
 use crate::ruler::marker_width;
 use crate::theme::{self, TrackColors};
 use crate::timeline::{Gesture, Timeline};
 use crate::track_header;
+use crate::ui;
 use crate::viewport::Viewport;
 use crate::workspace::Workspace;
 
-const CLIP_TITLE_HEIGHT: f32 = 15.0;
+const CLIP_TITLE_HEIGHT: f32 = 16.0;
+/// Of the corners of a region.
+const CLIP_RADIUS: f32 = 5.0;
+/// How much room an icon in the title of a region takes.
+const SIGN: f32 = 13.0;
 /// Narrower clips get no name.
 const MIN_LABEL_WIDTH: f32 = 34.0;
 /// Bar numbers are at least this far apart.
@@ -157,13 +164,19 @@ impl TimelineElement {
     }
 }
 
-/// Text to draw once all quads are down: shaping needs `&mut App`, which is
-/// not available while the project is being read.
+/// Text and icons to draw once all quads are down: shaping needs `&mut App`, which
+/// is not available while the project is being read.
 struct Label {
-    text: SharedString,
+    content: Content,
     origin: Point<Pixels>,
     clip: Bounds<Pixels>,
     color: Hsla,
+}
+
+enum Content {
+    Text(SharedString),
+    /// How large it is.
+    Icon(Icon, f32),
 }
 
 /// Counts what it draws, for the frame statistics.
@@ -176,6 +189,41 @@ pub struct Painter<'a> {
 }
 
 impl Painter<'_> {
+    /// Nothing that `paint` draws is seen outside of `bounds`.
+    pub fn clipped(&mut self, bounds: Bounds<Pixels>, paint: impl FnOnce(&mut Painter)) {
+        let Self {
+            window,
+            device_pixel,
+            quads,
+            labels,
+        } = self;
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            let mut inner = Painter {
+                window,
+                device_pixel: *device_pixel,
+                quads: *quads,
+                labels: std::mem::take(labels),
+            };
+            paint(&mut inner);
+            *quads = inner.quads;
+            *labels = inner.labels;
+        });
+    }
+
+    /// The volume of a track with its level, and the handle at `knob`.
+    pub fn level_groove(&mut self, groove: Bounds<Pixels>, level: f32, knob: Pixels) {
+        self.quads += 5;
+        let knob = point(knob, groove.center().y);
+        ui::paint_level_groove(groove, [level; 2], knob, self.window);
+    }
+
+    /// A shape whose corners are not all as round.
+    pub fn shape(&mut self, bounds: Bounds<Pixels>, corners: Corners<Pixels>, color: Hsla) {
+        self.quads += 1;
+        self.window
+            .paint_quad(fill(bounds, color).corner_radii(corners));
+    }
+
     fn column_ticks(&self, t: &Timeline) -> f64 {
         t.viewport.ticks_per_px() * f64::from(wave_column(&t.viewport, self.device_pixel))
     }
@@ -235,8 +283,24 @@ impl Painter<'_> {
         color: Hsla,
     ) {
         self.labels.push(Label {
-            text: text.into(),
+            content: Content::Text(text.into()),
             origin,
+            clip,
+            color,
+        });
+    }
+
+    pub fn icon(
+        &mut self,
+        icon: Icon,
+        center: Point<Pixels>,
+        size: f32,
+        clip: Bounds<Pixels>,
+        color: Hsla,
+    ) {
+        self.labels.push(Label {
+            content: Content::Icon(icon, size),
+            origin: center - point(px(size / 2.0), px(size / 2.0)),
             clip,
             color,
         });
@@ -307,35 +371,33 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     let from = viewport.tick_at(0.) as Ticks;
     let to = viewport.tick_at(lanes.size.width.into()).ceil() as Ticks;
     let copying = matches!(timeline.gesture, Some(Gesture::Region(d)) if d.copy);
-    for (row, track) in tracks.iter().enumerate() {
-        if !lane_bounds(row, viewport, lanes).intersects(&lanes) {
-            continue;
-        }
-        for clip in w.between(track.id, from, to) {
-            if !copying && timeline.preview.iter().any(|c| c.id == clip.id) {
-                continue;
-            }
-            paint_clip(timeline, w, clip, row, w.is_selected(clip.id), painter);
-        }
-    }
-    for clip in &timeline.preview {
-        if let Some(row) = tracks.iter().position(|t| t.id == clip.track) {
-            paint_clip(timeline, w, clip, row, true, painter);
-        }
-    }
-    paint_recording(timeline, w, painter);
-    if let Some(Gesture::Band(band)) = timeline.gesture {
-        painter.rect(
-            band.bounds().intersect(&lanes),
-            theme::accent().opacity(0.35),
-        );
-    }
-
     for index in 1..=tracks.len() {
         let y = lanes.top() + px(viewport.y_of_track(index));
         if y > lanes.top() && y < lanes.bottom() {
             painter.horizontal_line(y, lanes.left(), lanes.right(), theme::border());
         }
+    }
+    painter.clipped(lanes, |painter| {
+        for (row, track) in tracks.iter().enumerate() {
+            if !lane_bounds(row, viewport, lanes).intersects(&lanes) {
+                continue;
+            }
+            for clip in w.between(track.id, from, to) {
+                if !copying && timeline.preview.iter().any(|c| c.id == clip.id) {
+                    continue;
+                }
+                paint_clip(timeline, w, clip, row, w.is_selected(clip.id), painter);
+            }
+        }
+        for clip in &timeline.preview {
+            if let Some(row) = tracks.iter().position(|t| t.id == clip.track) {
+                paint_clip(timeline, w, clip, row, true, painter);
+            }
+        }
+        paint_recording(timeline, w, painter);
+    });
+    if let Some(Gesture::Band(band)) = timeline.gesture {
+        painter.rect(band.bounds().intersect(&lanes), theme::text().opacity(0.16));
     }
 }
 
@@ -371,16 +433,16 @@ pub fn colors(row: usize, colour: Option<u32>, muted: bool) -> TrackColors {
     };
     let mut wave: Hsla = gpui::rgb(colour).into();
     let body = Hsla {
-        l: 0.21,
+        l: 0.25,
         s: wave.s * 0.55,
         ..wave
     };
     let title = Hsla {
-        l: 0.33,
-        s: wave.s * 0.8,
+        l: 0.37,
+        s: wave.s * 0.7,
         ..wave
     };
-    wave.l = wave.l.max(0.68);
+    wave.l = wave.l.max(0.7);
     TrackColors { body, title, wave }
 }
 
@@ -416,8 +478,8 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
         let end = (start + c.length * stride).min(c.repeats_until);
         let mut colors = palette;
         if pass > 0 {
-            colors.body.l += 0.09;
-            colors.title.l += 0.08;
+            colors.body.l += 0.07;
+            colors.title.l += 0.07;
         }
         let Some(body) = region(t, lane, start, end, colors, selected, p) else {
             pass += stride;
@@ -432,8 +494,9 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
             body.fades(c, project.bpm().samples_per_tick(1000.), p);
         }
         if let Some(color) = stripe {
+            let at = point(body.visible.left(), body.bounds.top());
             p.rect(
-                Bounds::new(body.visible.origin, size(body.visible.size.width, px(2.))),
+                Bounds::new(at, size(body.visible.size.width, px(2.))),
                 color,
             );
         }
@@ -443,14 +506,13 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
             } else {
                 &c.name
             };
-            let sign = if w.is_alias(c.id) { "↗ " } else { "" };
-            let lock = if w.notes_locked_by(c.source).is_some() {
-                "🔒 "
-            } else {
-                ""
-            };
-            let looping = if c.looped != Loop::Off { "↻ " } else { "" };
-            body.title(format!("{lock}{sign}{looping}{status}{name}"), p);
+            let signs = [
+                (Icon::Lock, w.notes_locked_by(c.source).is_some()),
+                (Icon::Alias, w.is_alias(c.id)),
+                (Icon::Cycle, c.looped != Loop::Off),
+            ];
+            let signs = signs.into_iter().filter(|(_, is_on)| *is_on);
+            body.title(signs.map(|(icon, _)| icon), format!("{status}{name}"), p);
         }
         pass += stride;
     }
@@ -467,7 +529,7 @@ fn paint_recording(t: &Timeline, w: &Workspace, p: &mut Painter) {
         return;
     };
     let lane = lane_bounds(row, &t.viewport, t.areas.lanes);
-    let palette = colors(row, Some(0xff4138), false);
+    let palette = colors(row, Some(0xf4574c), false);
     let Some(body) = region(t, lane, preview.start, preview.end, palette, false, p) else {
         return;
     };
@@ -481,7 +543,7 @@ fn paint_recording(t: &Timeline, w: &Workspace, p: &mut Painter) {
         );
         body.wave(wave, preview.start, preview.end, p);
     }
-    body.title("● Recording".into(), p);
+    body.title([Icon::Record].into_iter(), "Recording".into(), p);
 }
 
 /// What a region shows of a note.
@@ -518,6 +580,8 @@ struct Body<'a> {
     lanes: Bounds<Pixels>,
     viewport: &'a Viewport,
     ink: Hsla,
+    /// Of the name.
+    title: Hsla,
 }
 
 fn region<'a>(
@@ -548,25 +612,47 @@ fn region<'a>(
         return None;
     }
     p.cover_labels(visible);
-    p.rect(visible, colors.body);
-    let title_bottom = bounds.top() + px(CLIP_TITLE_HEIGHT);
-    let title = Bounds::from_corners(bounds.origin, point(bounds.right(), title_bottom));
-    if title.intersects(&lanes) {
-        p.rect(
-            title.intersect(&lanes),
-            if selected {
-                theme::accent()
-            } else {
-                colors.title
+    // What is drawn keeps its corners out of sight where the region goes on, but
+    // stays small enough for the graphics card to be exact. A gap as narrow as
+    // possible keeps it apart from the next one.
+    let gap = match visible.size.width > px(3.) {
+        true => px(p.device_pixel),
+        false => px(0.),
+    };
+    let beyond = px(CLIP_RADIUS * 2.);
+    let shown = Bounds::from_corners(
+        point(bounds.left().max(lanes.left() - beyond), bounds.top()),
+        point(
+            (bounds.right() - gap).min(lanes.right() + beyond),
+            bounds.bottom(),
+        ),
+    );
+    let title_bottom = (bounds.top() + px(CLIP_TITLE_HEIGHT)).min(bounds.bottom());
+    let round = px(CLIP_RADIUS).min(shown.size.width / 2.);
+    let (title_color, name) = match selected {
+        true => (theme::selected(colors.wave), theme::on(theme::text())),
+        false => (colors.title, theme::text()),
+    };
+    p.shape(
+        Bounds::from_corners(shown.origin, point(shown.right(), title_bottom)),
+        Corners {
+            top_left: round,
+            top_right: round,
+            ..Corners::default()
+        },
+        title_color,
+    );
+    if title_bottom < shown.bottom() {
+        let mut color = colors.body;
+        color.l += if selected { 0.08 } else { 0. };
+        p.shape(
+            Bounds::from_corners(point(shown.left(), title_bottom), shown.bottom_right()),
+            Corners {
+                bottom_left: round,
+                bottom_right: round,
+                ..Corners::default()
             },
-        );
-    }
-    if visible.size.width > px(2.) && bounds.right() <= lanes.right() {
-        p.vertical_line(
-            bounds.right() - px(p.device_pixel),
-            visible.top(),
-            visible.bottom(),
-            theme::window(),
+            color,
         );
     }
     let bounds = Bounds::from_corners(point(bounds.left(), title_bottom), bounds.bottom_right());
@@ -576,6 +662,7 @@ fn region<'a>(
         lanes,
         viewport: &t.viewport,
         ink: colors.wave,
+        title: name,
     })
 }
 
@@ -590,16 +677,19 @@ fn wave_column(view: &Viewport, device_pixel: f32) -> f32 {
 }
 
 impl Body<'_> {
-    fn title(&self, name: String, p: &mut Painter) {
+    /// The `signs` come before the name.
+    fn title(&self, signs: impl Iterator<Item = Icon>, name: String, p: &mut Painter) {
         let top = self.bounds.top() - px(CLIP_TITLE_HEIGHT);
-        if top >= self.lanes.top() && self.visible.size.width > px(MIN_LABEL_WIDTH) {
-            p.label(
-                name,
-                point(self.visible.left() + px(4.), top + px(0.5)),
-                self.visible,
-                theme::text(),
-            );
+        if top < self.lanes.top() || self.visible.size.width <= px(MIN_LABEL_WIDTH) {
+            return;
         }
+        let mut left = self.visible.left() + px(6.);
+        for icon in signs {
+            let center = point(left + px(5.), top + px(CLIP_TITLE_HEIGHT / 2.));
+            p.icon(icon, center, 11., self.visible, self.title);
+            left += px(SIGN);
+        }
+        p.label(name, point(left, top + px(1.)), self.visible, self.title);
     }
 
     fn notes(&self, notes: impl Iterator<Item = BarNote> + Clone, offset: Ticks, p: &mut Painter) {
@@ -620,7 +710,7 @@ impl Body<'_> {
                     .intersect(&body)
                     .intersect(&self.lanes);
             if rect.size.width > px(0.) && rect.size.height > px(0.) {
-                p.rect(rect, self.ink);
+                p.rounded(rect, 1., self.ink);
             }
         }
     }
@@ -705,31 +795,35 @@ impl Body<'_> {
         }
     }
 }
+
 fn paint_ruler(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline>) {
     let viewport = &timeline.viewport;
     let (cycle_area, seek_area) = (timeline.areas.cycle, timeline.areas.seek);
-    painter.rect(cycle_area, theme::lane());
-    painter.rect(seek_area, theme::panel());
+    painter.rect(cycle_area, theme::bar());
+    painter.rect(seek_area, theme::bar());
 
     let cycle = match timeline.gesture {
         Some(Gesture::Cycle(drag)) => drag.shown,
         _ => timeline.cycle,
     };
     let x_of = |tick: Ticks| cycle_area.left() + px(viewport.x_of(tick as f64));
+    let far = px(20.0);
     let range = Bounds::from_corners(
-        point(x_of(cycle.start), cycle_area.top() + px(1.0)),
-        point(x_of(cycle.end), cycle_area.bottom() - px(1.0)),
-    )
-    .intersect(&cycle_area);
-    if range.size.width > px(0.0) {
-        painter.rect(
-            range,
-            if cycle.is_on {
-                theme::cycle()
-            } else {
-                theme::control_hover()
-            },
-        );
+        point(
+            x_of(cycle.start).max(cycle_area.left() - far),
+            cycle_area.top() + px(2.0),
+        ),
+        point(
+            x_of(cycle.end).min(cycle_area.right() + far),
+            cycle_area.bottom() - px(2.0),
+        ),
+    );
+    if range.intersects(&cycle_area) {
+        let color = match cycle.is_on {
+            true => theme::cycle(),
+            false => theme::control(),
+        };
+        painter.clipped(cycle_area, |painter| painter.rounded(range, 4.0, color));
     }
 
     let bars = timeline.document.read(cx).project().bars();
@@ -757,14 +851,12 @@ fn paint_ruler(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
             }
         }
     });
-    for area in [cycle_area, seek_area] {
-        painter.horizontal_line(
-            area.bottom() - px(painter.device_pixel),
-            area.left(),
-            area.right(),
-            theme::border(),
-        );
-    }
+    painter.horizontal_line(
+        seek_area.bottom() - px(painter.device_pixel),
+        seek_area.left(),
+        seek_area.right(),
+        theme::border(),
+    );
 }
 
 fn paint_signatures(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline>) {
@@ -772,7 +864,7 @@ fn paint_signatures(timeline: &Timeline, painter: &mut Painter, cx: &Context<Tim
     if area.size.height <= px(0.0) {
         return;
     }
-    painter.rect(area, theme::lane());
+    painter.rect(area, theme::bar());
     let drag = match timeline.gesture {
         Some(Gesture::Signature(drag)) => Some(drag),
         _ => None,
@@ -795,12 +887,12 @@ fn paint_signatures(timeline: &Timeline, painter: &mut Painter, cx: &Context<Tim
             theme::control_hover()
         };
         painter.cover_labels(visible);
-        painter.rect(visible, color);
+        painter.clipped(area, |painter| painter.rounded(marker, 4.0, color));
         painter.label(
             signature.to_string(),
             marker.origin + point(px(6.0), px(0.5)),
             visible,
-            theme::text(),
+            theme::on(color),
         );
     }
     painter.horizontal_line(
@@ -832,16 +924,12 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
         painter.horizontal_line(y, headers.left(), headers.right(), theme::border());
     }
     track_header::tools(timeline, painter);
-    for (i, track) in timeline
-        .document
-        .read(cx)
-        .project()
-        .tracks_in_order()
-        .iter()
-        .enumerate()
-    {
-        track_header::paint_header(timeline, i, track, painter, cx);
-    }
+    let project = timeline.document.read(cx).project();
+    painter.clipped(headers, |painter| {
+        for (i, track) in project.tracks_in_order().iter().enumerate() {
+            track_header::paint_header(timeline, i, track, painter, cx);
+        }
+    });
     track_header::insertion(timeline, painter);
     painter.vertical_line(
         corner.right() - px(painter.device_pixel),
@@ -884,7 +972,7 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
         .max(area.top());
     let tag = Bounds::new(point(x, y), size(width, px(25.)));
     p.cover_labels(tag);
-    p.rounded(tag, 5., theme::lcd());
+    p.rounded(tag, 6., theme::raised());
     p.label(text, tag.origin + point(px(7.), px(5.)), tag, theme::text());
 }
 
@@ -898,18 +986,44 @@ fn paint_playhead(timeline: &Timeline, playhead: f64, window: &mut Window) -> us
         point(x, seek_area.top()),
         point(x + px(1.0), lanes.bottom()),
     );
-    let head = Bounds::new(
-        point(x - px(3.0), seek_area.bottom() - px(7.0)),
-        size(px(7.0), px(7.0)),
-    );
     window.paint_quad(fill(line, theme::playhead()));
-    window.paint_quad(fill(head, theme::playhead()));
+    paint_playhead_handle(point(x, seek_area.bottom()), window);
     2
 }
 
+/// A drop that hangs in a ruler, with its lowest point at `at`.
+pub fn paint_playhead_handle(at: Point<Pixels>, window: &mut Window) {
+    let head = Bounds::new(at - point(px(4.0), px(10.0)), size(px(9.0), px(10.0)));
+    let corners = Corners {
+        top_left: px(3.0),
+        top_right: px(3.0),
+        bottom_left: px(4.5),
+        bottom_right: px(4.5),
+    };
+    window.paint_quad(fill(head, theme::playhead()).corner_radii(corners));
+}
+
 fn paint_label(label: Label, window: &mut Window, cx: &mut App) {
+    let mask = ContentMask { bounds: label.clip };
+    let text = match label.content {
+        Content::Text(text) => text,
+        Content::Icon(icon, width) => {
+            let bounds = Bounds::new(label.origin, size(px(width), px(width)));
+            if bounds.intersects(&label.clip) {
+                let data = Some(icon.svg().as_bytes());
+                let still = TransformationMatrix::unit();
+                window.with_content_mask(Some(mask), |window| {
+                    // Fails only if the icon is not valid, which a test makes sure of.
+                    window
+                        .paint_svg(bounds, icon.path().into(), data, still, label.color, cx)
+                        .ok();
+                });
+            }
+            return;
+        }
+    };
     let run = TextRun {
-        len: label.text.len(),
+        len: text.len(),
         font: font(".SystemUIFont"),
         color: label.color,
         background_color: None,
@@ -920,11 +1034,11 @@ fn paint_label(label: Label, window: &mut Window, cx: &mut App) {
     if width <= px(0.) || label.clip.size.height <= px(0.) {
         return;
     }
-    let text = window.text_system();
+    let system = window.text_system();
     let runs = [run];
-    let mut line = text.shape_line(label.text, px(11.), &runs, None);
+    let mut line = system.shape_line(text, px(11.), &runs, None);
     if line.width > width && width > px(20.) {
-        let mut wrapper = text.line_wrapper(runs[0].font.clone(), px(11.));
+        let mut wrapper = system.line_wrapper(runs[0].font.clone(), px(11.));
         let (short, runs) = wrapper.truncate_line(
             line.text,
             width - px(3.),
@@ -932,9 +1046,8 @@ fn paint_label(label: Label, window: &mut Window, cx: &mut App) {
             &runs,
             gpui::TruncateFrom::End,
         );
-        line = text.shape_line(short, px(11.), &runs, None);
+        line = system.shape_line(short, px(11.), &runs, None);
     }
-    let mask = ContentMask { bounds: label.clip };
     window.with_content_mask(Some(mask), |window| {
         // Fails only if a glyph cannot be rasterised; the label is then missing.
         line.paint(

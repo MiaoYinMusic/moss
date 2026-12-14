@@ -18,7 +18,7 @@ use crate::workspace::person_colour;
 use crate::{theme, ui};
 
 /// The button that switches Play together on takes no more than this.
-pub const TOGETHER: f32 = 124.0;
+pub const TOGETHER: f32 = 116.0;
 
 #[derive(Default)]
 pub struct People {
@@ -104,16 +104,30 @@ impl People {
             return None;
         }
         let is_on = session.follow_state().is_following;
-        let mut others = self.online.iter().filter(|p| p.together && !p.you);
-        let (label, tip) = match (others.next(), is_on) {
+        let other = self.online.iter().find(|p| p.together && !p.you);
+        let is_invited = other.is_some() && !is_on;
+        let follow = session.follow_state();
+        let leader = match follow.leader {
+            Some(id) if id == session.editor().me() => "You started it. ".to_owned(),
+            Some(id) => session
+                .project()
+                .person(id)
+                .map_or_else(String::new, |leader| {
+                    format!("{} started it. ", leader.name)
+                }),
+            None => String::new(),
+        };
+        let (label, tip) = match (other, is_on) {
             (Some(other), false) => (
                 format!("Join {}", short(&other.name)),
                 format!("Play what {} plays", other.name),
             ),
             (Some(_), true) => (
                 "Play together".to_owned(),
-                "Whoever presses Play or Stop does it for everybody. Click to play alone"
-                    .to_owned(),
+                format!(
+                    "{leader}Whoever presses Play or Stop does it for everybody. \
+                    Click to play alone"
+                ),
             ),
             (None, true) => (
                 "Play together".to_owned(),
@@ -124,15 +138,11 @@ impl People {
                 "Everybody in this project hears what any of you plays".to_owned(),
             ),
         };
-        let is_invited = label.starts_with("Join");
-        let button = ui::toggle("play-together", label, is_on)
+        let button = ui::bar_text("play-together", label, is_on.then(theme::accent))
             .max_w(px(TOGETHER))
             .overflow_hidden()
-            .whitespace_nowrap()
-            .when(is_invited, |button| {
-                button.border_1().border_color(theme::accent())
-            })
-            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into());
+            .when(is_invited, |button| button.text_color(theme::accent()))
+            .tooltip(ui::tip(tip));
         Some(button)
     }
 
@@ -143,8 +153,7 @@ impl People {
 
     pub fn share_button(&self) -> Stateful<Div> {
         let tip = self.connection.clone();
-        share_dialog::share_button(&self.online)
-            .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.clone())).into())
+        share_dialog::share_button(&self.online).tooltip(ui::tip(tip))
     }
 
     pub fn people_event(&self, session: &mut Session, event: &PeopleEvent) {

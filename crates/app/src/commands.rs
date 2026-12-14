@@ -201,6 +201,14 @@ pub const COMMANDS: &[Command] = &[
     command::<Quit>("Quit Moss", "cmd-q"),
 ];
 
+/// What a command is called, and its key.
+pub fn hint<A: Action + Default>() -> String {
+    let command = Command::of::<A>();
+    format!("{}   {}", command.label, command.key_hint())
+        .trim_end()
+        .to_owned()
+}
+
 impl Command {
     /// The command that `A` carries out. Panics if it is not in [`COMMANDS`].
     pub fn of<A: Action + Default>() -> &'static Self {

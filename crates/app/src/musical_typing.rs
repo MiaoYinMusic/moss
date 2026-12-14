@@ -1,6 +1,7 @@
 //! The play surface lives inside the project window. Call key on both edges
 //! before handling plain key commands when the project itself has focus.
 
+use crate::ui::Floating;
 use crate::{theme, ui};
 use gpui::{
     Context, EventEmitter, FocusHandle, KeyDownEvent, KeyEvent, KeyUpEvent, MouseButton, Window,
@@ -216,7 +217,10 @@ impl MusicalTyping {
     fn control(&self, key: char, label: String, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
         let id = format!("typing-{key}");
         let button = if NOTES.contains(key) {
-            ui::frame(id, label).cursor_pointer().bg(theme::accent())
+            ui::frame(id, label)
+                .cursor_pointer()
+                .bg(theme::accent())
+                .text_color(theme::on(theme::accent()))
         } else {
             ui::toggle(id, label, self.active(key))
         };
@@ -339,13 +343,9 @@ impl Render for MusicalTyping {
             .flex_col()
             .gap_2()
             .p_2()
-            .rounded_lg()
-            .shadow_lg()
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::panel())
+            .floating()
             .text_color(theme::text())
-            .text_sm()
+            .text_size(px(13.0))
             .child(
                 div()
                     .relative()
@@ -354,15 +354,9 @@ impl Render for MusicalTyping {
                     .justify_center()
                     .h(px(22.))
                     .child("Musical Typing")
-                    .child(
-                        ui::button("close-typing", "×")
-                            .absolute()
-                            .left_0()
-                            .size(px(20.))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.set_visible(false, window, cx)
-                            })),
-                    ),
+                    .child(ui::close("close-typing").absolute().left_0().on_click(
+                        cx.listener(|this, _, window, cx| this.set_visible(false, window, cx)),
+                    )),
             )
             .child(self.controls(cx))
             .child(keys)

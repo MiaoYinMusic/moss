@@ -314,7 +314,7 @@ impl StartWindow {
             .px_2()
             .h(px(54.))
             .rounded_md()
-            .when(selected, |row| row.bg(theme::accent().opacity(0.28)))
+            .when(selected, |row| row.bg(theme::accent_soft()))
             .when(recent.missing, |row| row.text_color(theme::text_dim()))
             .when(!recent.missing, |row| {
                 row.cursor_pointer()
@@ -414,7 +414,7 @@ impl StartWindow {
             .children(
                 self.error
                     .clone()
-                    .map(|error| div().text_xs().text_color(theme::playhead()).child(error)),
+                    .map(|error| div().text_xs().text_color(theme::alarm()).child(error)),
             )
     }
 }
@@ -555,7 +555,7 @@ impl Render for StartWindow {
                     })
                     .when(!missing, |row| {
                         row.child(
-                            ui::toggle("choose-project", label, true)
+                            ui::primary("choose-project", label)
                                 .min_w(px(80.))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.confirm(window, cx)),
@@ -565,7 +565,7 @@ impl Render for StartWindow {
             );
         div()
             .size_full()
-            .text_sm()
+            .text_size(px(13.0))
             .text_color(theme::text())
             .child(chooser)
     }
@@ -600,7 +600,7 @@ pub(crate) mod preview {
                 .size_full()
                 .bg(theme::window())
                 .text_color(theme::text())
-                .text_sm()
+                .text_size(px(13.0))
                 .children(
                     self.bar
                         .as_ref()

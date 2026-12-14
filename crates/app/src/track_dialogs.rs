@@ -1,15 +1,21 @@
 //! The choices shown over the tracks area. A rename keeps its original IDs
 //! even if the selection changes before Return.
 
+use crate::icons::{Icon, icon};
 use crate::timeline::Timeline;
+use crate::ui::Floating;
 use crate::{theme, ui};
-use gpui::{Context, Div, MouseButton, Window, div, prelude::*, px};
+use gpui::{Context, Div, FontWeight, MouseButton, Window, div, prelude::*, px};
 use moss_model::{TrackId, TrackKind};
 
 pub enum Dialog {
     New,
     Delete(TrackId),
     Rename(&'static str, ui::Editor),
+}
+
+fn title(text: &'static str) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
 impl Timeline {
@@ -107,27 +113,32 @@ impl Timeline {
         self.dialog = Some(Dialog::Rename(title, field));
     }
 
+    /// One large button for each kind of track.
     fn choices(&self, cx: &Context<Self>) -> Div {
-        let mut row = div().flex().gap_2().items_center().justify_center();
-        for (id, label, kind) in [
+        let kinds = [
             (
                 "new-instrument",
                 "Software Instrument",
+                Icon::Keys,
                 TrackKind::Instrument,
             ),
-            ("new-audio", "Audio", TrackKind::Audio),
-        ] {
-            row = row.child(
+            ("new-audio", "Audio", Icon::Wave, TrackKind::Audio),
+        ];
+        div()
+            .flex()
+            .gap_2()
+            .children(kinds.map(|(id, label, shape, kind)| {
                 ui::button(id, label)
-                    .h(px(32.))
-                    .px_3()
+                    .w(px(148.))
+                    .h(px(84.))
+                    .flex_col_reverse()
+                    .gap_2()
+                    .child(icon(shape, 26.0, theme::accent()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.focus.focus(window, cx);
                         this.add_track(kind, cx);
-                    })),
-            );
-        }
-        row
+                    }))
+            }))
     }
 
     pub fn overlay(&self, cx: &Context<Self>) -> Option<Div> {
@@ -138,35 +149,26 @@ impl Timeline {
             .flex()
             .items_center()
             .justify_center()
-            .text_sm()
+            .text_size(px(13.0))
             .text_color(theme::text());
-        let panel = div()
-            .occlude()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::control_hover())
-            .bg(theme::panel())
-            .shadow_lg();
+        let panel = div().occlude().flex().flex_col().gap_3().p_3().floating();
         let cancel = ui::button("cancel-track", "Cancel")
             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
         let content = match &self.dialog {
-            Some(Dialog::Rename(title, editor)) => {
-                panel.w(px(268.)).child(*title).child(editor.field.clone())
-            }
+            Some(Dialog::Rename(name, editor)) => panel
+                .w(px(268.))
+                .child(title(name))
+                .child(editor.field.clone()),
             Some(Dialog::New) => panel
-                .child("New Track")
+                .child(title("New Track"))
                 .child(self.choices(cx))
-                .child(cancel),
+                .child(div().flex().justify_end().child(cancel)),
             Some(Dialog::Delete(id)) => {
                 let id = *id;
                 let track = w.project().track(id)?;
                 panel
                     .w(px(292.))
-                    .child("Delete track and its regions?")
+                    .child(title("Delete track and its regions?"))
                     .child(
                         div()
                             .truncate()
@@ -175,8 +177,7 @@ impl Timeline {
                     )
                     .child(
                         div().flex().justify_end().gap_2().child(cancel).child(
-                            ui::toggle_in(theme::playhead(), "confirm-delete", "Delete", true)
-                                .text_color(theme::window())
+                            ui::toggle_in(theme::alarm(), "confirm-delete", "Delete", true)
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.delete_track(id, cx)),
                                 ),
@@ -188,7 +189,7 @@ impl Timeline {
                     center.child(
                         panel
                             .items_center()
-                            .child("New Track")
+                            .child(title("New Track"))
                             .child(self.choices(cx)),
                     ),
                 );

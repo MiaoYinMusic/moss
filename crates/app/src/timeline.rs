@@ -25,7 +25,7 @@ use crate::ui;
 use crate::viewport::{Extent, Viewport, ZoomLevels};
 use crate::workspace::{Command, Selection, Workspace};
 
-pub const HEADER_WIDTH: f32 = 212.0;
+pub const HEADER_WIDTH: f32 = 250.0;
 /// The upper part of the ruler, for the cycle range.
 const CYCLE_HEIGHT: f32 = 16.0;
 /// The lower part, for the playhead.

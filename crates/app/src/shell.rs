@@ -34,6 +34,7 @@ use crate::people_panel::{PeopleEvent, PeoplePanel};
 use crate::piano_roll::{PianoRoll, RollEvent};
 use crate::share_dialog::{ShareDialog, ShareEvent};
 use crate::timeline::{EditSignature, OpenPianoRoll, Timeline};
+use crate::ui::Floating;
 use crate::workspace::{Command, Workspace};
 use crate::{panels, program, theme, ui};
 
@@ -42,7 +43,7 @@ const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
 /// Meters are read every so many of these intervals, about 30 times a second.
 const METERS_EVERY: u64 = 3;
 /// Below the bars and the ruler.
-const BANNER_TOP: f32 = CONTROL_BAR_HEIGHT + 78.0;
+const BANNER_TOP: f32 = CONTROL_BAR_HEIGHT + 84.0;
 /// The state of the window is kept at most this often.
 const SAVE_INTERVAL: Duration = Duration::from_secs(1);
 /// How often a copy that waits for files looks whether they are here.
@@ -929,7 +930,7 @@ impl Shell {
                     .child(self.roll.clone().cached(full)),
                 Lower::Mixer => part
                     .track_focus(&self.mixer_focus)
-                    .focus(|s| s.border_color(theme::accent()))
+                    .focus(|s| s.border_color(theme::focus()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -961,10 +962,6 @@ impl Shell {
     /// Lies over the first track. Nothing moves for it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let notice = self.document.read(cx).notices.banner()?;
-        let edge = match notice.is_problem {
-            true => theme::playhead(),
-            false => theme::border(),
-        };
         let banner = div()
             .debug_selector(|| "notice".into())
             .occlude()
@@ -975,19 +972,13 @@ impl Shell {
             .pl_3()
             .pr_1()
             .py_1()
-            .rounded_md()
-            .shadow_lg()
-            .bg(theme::panel())
-            .border_1()
-            .border_color(edge)
+            .floating()
+            .when(notice.is_problem, |d| d.border_color(theme::alarm()))
             .child(ui::text("notice-text", notice.text.clone()).py(px(2.0)))
             .child(
-                ui::button("dismiss-notice", "×")
-                    .flex_none()
-                    .size(px(22.0))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.document.update(cx, Workspace::dismiss_notice);
-                    })),
+                ui::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {
+                    this.document.update(cx, Workspace::dismiss_notice);
+                })),
             );
         Some(
             div()
@@ -1095,7 +1086,7 @@ impl Render for Shell {
             .flex_col()
             .bg(theme::window())
             .text_color(theme::text())
-            .text_sm()
+            .text_size(px(13.0))
             .child(self.render_control_bar(window, cx))
             .child(
                 div()

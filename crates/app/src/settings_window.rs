@@ -198,6 +198,7 @@ pub fn open(cx: &mut App) {
         ..Default::default()
     };
     let opening = cx.open_window(options, |window, cx| {
+        crate::macos::colour_title_bar(window, theme::window());
         cx.new(|cx| SettingsWindow::new(window, cx))
     });
     cx.spawn(async move |cx| {
@@ -707,9 +708,9 @@ impl SettingsWindow {
                             .rounded_sm()
                             .w(relative(self.level.sqrt()))
                             .bg(if self.level >= 0.99 {
-                                theme::playhead()
+                                theme::alarm()
                             } else {
-                                theme::track(1).wave
+                                theme::accent()
                             }),
                     ),
             )
@@ -805,7 +806,7 @@ impl SettingsWindow {
             )
             .child(hint("samples"))
             .when(self.delay.read(cx).is_wrong, |row| {
-                row.child(hint("Enter −5000 to 5000.").text_color(theme::playhead()))
+                row.child(hint("Enter −5000 to 5000.").text_color(theme::alarm()))
             });
         div()
             .flex()
@@ -854,7 +855,7 @@ impl SettingsWindow {
                 .child(div().flex_1().truncate().child(input.name.clone()))
                 .child(hint(state).w(px(188.0)).truncate())
                 .child(div().size(px(9.0)).rounded_full().bg(if lit {
-                    theme::track(1).wave
+                    theme::accent()
                 } else {
                     theme::control()
                 }))
@@ -927,7 +928,7 @@ impl Render for SettingsWindow {
             .flex()
             .flex_col()
             .bg(theme::panel())
-            .text_sm()
+            .text_size(px(13.0))
             .text_color(theme::text())
             .child(
                 div()

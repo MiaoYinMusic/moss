@@ -631,7 +631,7 @@ impl TextField {
             if focused && !selection.is_empty() {
                 window.paint_quad(fill(
                     layout.rect(selection.clone()),
-                    theme::accent().opacity(0.55),
+                    theme::accent().opacity(0.4),
                 ));
             }
             let _ = layout.line.paint(
@@ -671,7 +671,7 @@ impl Render for TextField {
             self.reset_blink();
         }
         let border = match (self.is_wrong, focused) {
-            (true, _) => theme::playhead(),
+            (true, _) => theme::alarm(),
             (_, true) => theme::accent(),
             _ => theme::border(),
         };

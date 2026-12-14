@@ -18,6 +18,7 @@ mod entry;
 mod frame_stats;
 mod grid;
 pub mod history_panel;
+mod icons;
 pub mod inspector;
 mod layout;
 mod macos;

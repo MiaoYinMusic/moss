@@ -4,12 +4,14 @@ use crate::commands::{
     self, DeleteSelection, ToggleSnap, ZoomIn, ZoomOut, ZoomVerticalIn, ZoomVerticalOut,
 };
 use crate::grid::{Line, Snap, bars_between};
+use crate::icons::{Icon, icon};
 use crate::menus::{ForceLegato, RemoveOverlaps};
 use crate::musical_time::Position;
+use crate::ui::Floating;
 use crate::{theme, ui};
 use gpui::{
-    ContentMask, HitboxBehavior, MouseUpEvent, PinchEvent, Render, TextAlign, TextRun, canvas, div,
-    fill, font, hsla, rgb,
+    ContentMask, Div, FontWeight, HitboxBehavior, MouseUpEvent, PinchEvent, Render, TextAlign,
+    TextRun, canvas, div, fill, font, hsla,
 };
 
 /// As Logic Pro shows it: the middle C is C3.
@@ -105,7 +107,7 @@ impl Render for PianoRoll {
             .track_focus(&self.focus)
             .border_1()
             .border_color(theme::border())
-            .focus(|s| s.border_color(theme::accent()))
+            .focus(|s| s.border_color(theme::focus()))
             .on_key_down(cx.listener(Self::key_down))
             .map(|view| self.with_note_actions(view, cx))
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
@@ -222,50 +224,51 @@ impl PianoRoll {
             || title.clone(),
             |owner| format!("Locked by {owner} · {title}"),
         );
-        let snap = format!("{} ▾", self.grid.snap.label());
-        div()
-            .h(px(32.0))
-            .flex_none()
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme::border())
+        let snap = self.grid.snap.label();
+        ui::toolbar()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|r, _, w, cx| r.focus.focus(w, cx)),
             )
-            .child(
-                ui::button("roll-close", "×").on_click(cx.listener(|r, _, _, cx| {
-                    r.cancel(cx);
-                    cx.emit(RollEvent::Close);
-                })),
-            )
-            .child(div().px_2().child("Piano Roll"))
+            .child(ui::close("roll-close").on_click(cx.listener(|r, _, _, cx| {
+                r.cancel(cx);
+                cx.emit(RollEvent::Close);
+            })))
             .child(
                 div()
-                    .w(px(4.0))
                     .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Piano Roll"),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(4.0))
                     .h(px(16.0))
-                    .rounded_sm()
-                    .bg(c.map_or(theme::border(), |c| c.color)),
+                    .rounded_full()
+                    .bg(c.map_or(theme::control(), |c| c.color)),
             )
             .child(
                 div()
                     .id("roll-caption")
                     .flex_1()
                     .min_w_0()
-                    .px_1()
-                    .truncate()
-                    .when(locked.is_some(), |label| label.text_color(theme::cycle()))
-                    .child(caption.clone())
-                    .tooltip(move |_, cx| cx.new(|_| ui::Tip(caption.clone())).into()),
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_color(match locked {
+                        Some(_) => theme::cycle(),
+                        None => theme::text_dim(),
+                    })
+                    .when(locked.is_some(), |label| {
+                        label.child(icon(Icon::Lock, 13.0, theme::cycle()))
+                    })
+                    .child(div().min_w_0().truncate().child(caption.clone()))
+                    .tooltip(ui::tip(caption)),
             )
             .when(locked.is_some(), |bar| {
                 bar.child(
-                    ui::button("roll-take-over", "Take Over")
-                        .bg(theme::accent())
+                    ui::primary("roll-take-over", "Take Over")
                         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(commands::TakeOver), cx);
@@ -275,14 +278,20 @@ impl PianoRoll {
             .when(!self.selected.is_empty() && locked.is_none(), |bar| {
                 bar.child(
                     div()
-                        .px_2()
                         .text_color(theme::text_dim())
                         .child(format!("{} selected", self.selected.len())),
                 )
             })
             .child(
-                ui::toggle("roll-velocity", "Velocity", self.velocity_lane).on_click(cx.listener(
-                    |r, _, _, cx| {
+                ui::group().child(
+                    ui::icon_button(
+                        "roll-velocity",
+                        "Velocity",
+                        Icon::Velocity,
+                        self.velocity_lane,
+                    )
+                    .tooltip(ui::tip("Show/Hide Velocity"))
+                    .on_click(cx.listener(|r, _, _, cx| {
                         let old = r.areas.lanes.size.height;
                         r.velocity_lane = !r.velocity_lane;
                         let dy = if r.velocity_lane { -VELOCITY } else { VELOCITY };
@@ -290,83 +299,78 @@ impl PianoRoll {
                         extent.height = f32::from(old) + dy;
                         r.viewport.pan(0.0, dy / 2.0, extent);
                         cx.notify();
-                    },
-                )),
+                    })),
+                ),
             )
             .child(
-                ui::toggle("roll-snap", "Snap", self.grid.is_on).on_click(cx.listener(
-                    |r, _, _, cx| {
-                        r.grid.is_on = !r.grid.is_on;
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(
-                div()
-                    .relative()
+                ui::group()
                     .child(
-                        ui::toggle("roll-menu", snap, self.snap_menu).on_click(cx.listener(
-                            |r, _, _, cx| {
-                                r.snap_menu = !r.snap_menu;
+                        ui::icon_button("roll-snap", "Snap", Icon::Snap, self.grid.is_on)
+                            .tooltip(ui::tip("Snap notes to the grid"))
+                            .on_click(cx.listener(|r, _, _, cx| {
+                                r.grid.is_on = !r.grid.is_on;
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     )
-                    .when(self.snap_menu, |button| {
-                        let backdrop = gpui::anchored().position(point(px(0.0), px(0.0))).child(
-                            div().occlude().w(px(10000.0)).h(px(10000.0)).on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|r, _, _, cx| {
-                                    r.snap_menu = false;
-                                    cx.notify();
-                                }),
-                            ),
-                        );
-                        let list = div()
-                            .w(px(108.0))
-                            .p_1()
-                            .bg(theme::panel())
-                            .border_1()
-                            .border_color(theme::border())
-                            .rounded_md()
-                            .shadow_lg()
-                            .occlude()
-                            .children(Snap::ALL.map(|s| {
-                                let checked = self.grid.snap == s;
-                                div()
-                                    .id(s.label())
-                                    .debug_selector(move || format!("roll-{}", s.label()))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .h(px(24.0))
-                                    .px_2()
-                                    .rounded_sm()
-                                    .hover(|s| s.bg(theme::accent()))
-                                    .cursor_pointer()
-                                    .child(div().w(px(12.0)).child(if checked {
-                                        "✓"
-                                    } else {
-                                        ""
-                                    }))
-                                    .child(s.label())
-                                    .on_click(cx.listener(move |r, _, _, cx| {
-                                        r.grid.snap = s;
-                                        r.grid.is_on = true;
-                                        r.snap_menu = false;
-                                        cx.notify();
-                                    }))
-                            }));
-                        button.child(gpui::deferred(backdrop).priority(1)).child(
-                            div().absolute().top(px(26.0)).right_0().child(
-                                gpui::deferred(
-                                    gpui::anchored().anchor(gpui::Anchor::TopRight).child(list),
-                                )
-                                .priority(2),
-                            ),
-                        )
-                    }),
+                    .child(self.snap_button(snap, cx)),
             )
+    }
+
+    fn snap_button(&self, snap: &'static str, cx: &Context<Self>) -> Div {
+        let button = ui::menu_button("roll-menu", snap, self.snap_menu).on_click(cx.listener(
+            |r, _, _, cx| {
+                r.snap_menu = !r.snap_menu;
+                cx.notify();
+            },
+        ));
+        let button = div().relative().child(button);
+        if !self.snap_menu {
+            return button;
+        }
+        let backdrop = gpui::anchored().position(point(px(0.0), px(0.0))).child(
+            div().occlude().w(px(10000.0)).h(px(10000.0)).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|r, _, _, cx| {
+                    r.snap_menu = false;
+                    cx.notify();
+                }),
+            ),
+        );
+        let list = div()
+            .w(px(128.0))
+            .p_1()
+            .floating()
+            .occlude()
+            .children(Snap::ALL.map(|s| {
+                let checked = self.grid.snap == s;
+                div()
+                    .id(s.label())
+                    .debug_selector(move || format!("roll-{}", s.label()))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(24.0))
+                    .px_2()
+                    .rounded(px(5.0))
+                    .hover(|s| s.bg(theme::accent_soft()))
+                    .cursor_pointer()
+                    .child(ui::check(checked))
+                    .child(s.label())
+                    .on_click(cx.listener(move |r, _, _, cx| {
+                        r.grid.snap = s;
+                        r.grid.is_on = true;
+                        r.snap_menu = false;
+                        cx.notify();
+                    }))
+            }));
+        let list = gpui::anchored().anchor(gpui::Anchor::TopRight).child(list);
+        button.child(gpui::deferred(backdrop).priority(1)).child(
+            div()
+                .absolute()
+                .top(px(28.0))
+                .right_0()
+                .child(gpui::deferred(list).priority(2)),
+        )
     }
 
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
@@ -415,9 +419,9 @@ impl PianoRoll {
             {
                 let band = g.band().intersect(&a.lanes);
                 window.paint_quad(
-                    fill(band, theme::accent().opacity(0.24))
+                    fill(band, theme::text().opacity(0.16))
                         .border_widths(px(1.0))
-                        .border_color(theme::accent()),
+                        .border_color(theme::text().opacity(0.5)),
                 );
             }
             let [left, right] = [c.region.0, c.region.1].map(|t| self.x(t as f64));
@@ -442,14 +446,7 @@ impl PianoRoll {
                     field.bottom(),
                     theme::playhead(),
                 );
-                rect(
-                    window,
-                    Rect::new(
-                        point(x - px(3.0), a.ruler.bottom() - px(7.0)),
-                        size(px(7.0), px(7.0)),
-                    ),
-                    theme::playhead(),
-                );
+                crate::timeline_paint::paint_playhead_handle(point(x, a.ruler.bottom()), window);
             }
         });
         self.paint_tag(c, bounds, window, cx);
@@ -484,7 +481,7 @@ impl PianoRoll {
                     if black(key) {
                         theme::lane()
                     } else {
-                        rgb(0x262a30).into()
+                        theme::grid_beat()
                     },
                 );
                 if key % 12 == 0 {
@@ -523,7 +520,7 @@ impl PianoRoll {
                     if lit[usize::from(key)] {
                         bg = theme::accent();
                     } else if hover == Some(key) {
-                        bg = rgb(0x83b5ff).into();
+                        bg = theme::accent().opacity(0.5);
                     }
                     rect(window, b, bg);
                     if !dark {
@@ -568,7 +565,7 @@ impl PianoRoll {
     fn paint_grid(&self, c: &RollContent, window: &mut Window, cx: &mut App) {
         let a = self.areas;
         let ruler = a.ruler;
-        rect(window, ruler, theme::panel());
+        rect(window, ruler, theme::bar());
         let [left, right] = [c.region.0, c.region.1].map(|t| self.x(t as f64));
         let strip = Rect::from_corners(
             point(left, ruler.top() + px(1.0)),

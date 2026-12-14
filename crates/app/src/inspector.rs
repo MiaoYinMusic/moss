@@ -8,8 +8,10 @@ use gpui::{
 };
 
 use crate::channel_strip::{StripData, StripEvent, StripKind, WIDTH};
+use crate::icons::{Icon, icon};
 use crate::mixer::{Levels, Mixer};
 use crate::plugin_menu::PluginCatalog;
+use crate::ui::Floating;
 use crate::{theme, ui};
 
 /// None means the control does not apply, e.g. velocity on audio or a locked
@@ -371,9 +373,8 @@ impl Inspector {
                 label.into()
             };
             ui::toggle(label, title, on == Some(true))
-                .h(px(21.))
+                .h(px(22.))
                 .flex_1()
-                .rounded_sm()
         };
         panel = panel
             .child(header("Region").child(self.editable(
@@ -386,8 +387,8 @@ impl Inspector {
             .child(
                 div()
                     .flex()
-                    .gap_1()
-                    .py_1()
+                    .gap(px(6.))
+                    .pb_1()
                     .child(
                         toggle("Mute", mute).on_click(cx.listener(move |this, _, _, cx| {
                             cx.emit(RegionEvent::SetMute {
@@ -414,11 +415,13 @@ impl Inspector {
             };
             panel = panel.child(
                 header("Quantize").child(
-                    ui::button("quantize", format!("{name}  ▾"))
-                        .h(px(21.))
+                    ui::button("quantize", name)
+                        .h(px(22.))
                         .flex_1()
-                        .px_1()
-                        .rounded_sm()
+                        .px_2()
+                        .gap_1()
+                        .justify_end()
+                        .child(ui::chevron())
                         .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
                             let previous = w.focused(cx);
                             let focus = cx.focus_handle();
@@ -449,8 +452,10 @@ impl Inspector {
             };
             header(label).child(
                 self.editable(property, label, shown, value.unwrap_or_default(), cx)
+                    .text_right()
+                    .font_features(ui::even_digits())
                     .bg(theme::lcd())
-                    .rounded_sm(),
+                    .rounded(px(5.)),
             )
         };
         if regions.iter().all(|r| r.transpose.is_some()) {
@@ -508,7 +513,7 @@ impl Inspector {
                     },
                     follow == Some(true),
                 )
-                .h(px(21.))
+                .h(px(22.))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.emit(RegionEvent::FollowTempo {
                         regions: this.ids(),
@@ -581,12 +586,15 @@ impl Inspector {
                     .border_color(if Some(colour) == selected {
                         theme::text()
                     } else {
-                        theme::panel()
+                        theme::card()
                     })
                     .bg(colour.map_or_else(theme::lcd, |c| gpui::rgb(c).into()))
-                    .line_height(px(14.))
-                    .text_center()
-                    .when(colour.is_none(), |d| d.child("↺"))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(colour.is_none(), |d| {
+                        d.child(icon(Icon::Reset, 10.0, theme::text()))
+                    })
                     .tooltip(move |_, cx| cx.new(|_| ui::Tip(tip.into())).into())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.emit(RegionEvent::SetColour {
@@ -601,18 +609,21 @@ impl Inspector {
         let Some((track, name, kind)) = &self.track else {
             return box_frame().child(header("Track").child("No Selection"));
         };
-        let icon = if *kind == StripKind::Audio {
-            "∿"
-        } else {
-            "♫"
+        let shape = match kind {
+            StripKind::Audio => Icon::Wave,
+            _ => Icon::Keys,
         };
-        let mut panel = box_frame().child(header("Track").child(icon).child(self.editable(
-            Property::TrackName,
-            "track-name",
-            name.clone(),
-            name.clone(),
-            cx,
-        )));
+        let mut panel = box_frame().child(
+            header("Track")
+                .child(icon(shape, 14.0, theme::text()))
+                .child(self.editable(
+                    Property::TrackName,
+                    "track-name",
+                    name.clone(),
+                    name.clone(),
+                    cx,
+                )),
+        );
         if *kind == StripKind::Audio
             && !self.regions.iter().any(|r| r.follow_tempo.is_some())
             && let Some(follow) = self.follow_tempo
@@ -620,8 +631,7 @@ impl Inspector {
             let track = *track;
             panel = panel.child(
                 ui::toggle("follow", "Follow Tempo", follow)
-                    .h(px(21.))
-                    .rounded_sm()
+                    .h(px(22.))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(StripEvent::SetFollowTempo {
                             track,
@@ -669,11 +679,7 @@ impl Inspector {
             .occlude()
             .w(px(142.))
             .p_1()
-            .rounded_md()
-            .bg(theme::panel())
-            .shadow_lg()
-            .border_1()
-            .border_color(theme::border())
+            .floating()
             .track_focus(&menu.focus)
             .key_context("TextField")
             .on_key_down(cx.listener(Self::menu_key))
@@ -685,7 +691,8 @@ impl Inspector {
                     .line_height(px(23.))
                     .px_2()
                     .cursor_pointer()
-                    .when(i == menu.selected, |d| d.bg(theme::accent()))
+                    .rounded(px(5.))
+                    .when(i == menu.selected, |d| d.bg(theme::accent_soft()))
                     .hover(|d| d.bg(theme::control_hover()))
                     .on_click(cx.listener(move |this, _, w, cx| this.close_menu(Some(q), w, cx)))
                     .child(q.label())
@@ -708,12 +715,13 @@ fn box_frame() -> Div {
         .flex_none()
         .flex()
         .flex_col()
-        .px_2()
-        .py_1()
+        .mx(px(6.))
+        .mt(px(6.))
+        .px(px(9.))
+        .py(px(5.))
         .gap(px(2.))
-        .bg(theme::panel())
-        .border_b_1()
-        .border_color(theme::border())
+        .rounded_lg()
+        .bg(theme::card())
 }
 
 fn header(label: &'static str) -> Div {
@@ -722,7 +730,7 @@ fn header(label: &'static str) -> Div {
         .items_center()
         .h(px(26.))
         .gap_1()
-        .child(div().w(px(73.)).text_color(theme::text_dim()).child(label))
+        .child(div().w(px(70.)).text_color(theme::text_dim()).child(label))
 }
 
 impl Render for Inspector {
@@ -735,7 +743,7 @@ impl Render for Inspector {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .bg(theme::window())
+            .bg(theme::panel())
             .text_color(theme::text())
             .text_size(px(12.))
             .child(self.region_box(cx))
@@ -743,7 +751,10 @@ impl Render for Inspector {
             .child(
                 div()
                     .flex_1()
+                    .mt(px(6.))
                     .min_h(px(self.mixer.read(cx).minimum_height()))
+                    .border_t_1()
+                    .border_color(theme::border())
                     // Keep Stereo Out under the same pointer when selection clears.
                     .when(self.track.is_none(), |d| d.pl(px(WIDTH)))
                     .child(self.mixer.clone()),

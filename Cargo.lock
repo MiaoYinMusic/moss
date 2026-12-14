@@ -3055,6 +3055,7 @@ dependencies = [
  "moss-session",
  "moss-sync",
  "postcard",
+ "raw-window-handle",
  "serde",
  "unicode-segmentation",
 ]

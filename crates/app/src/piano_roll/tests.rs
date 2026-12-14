@@ -673,8 +673,8 @@ fn painting_tracks_hover_and_the_half_open_sounding_interval(cx: &mut TestAppCon
         })
     };
     r.cx.simulate_mouse_move(r.at(240 * T, 60), None, NONE);
-    assert_eq!(count(&mut r, gpui::rgb(0x83b5ff).into()), 1);
     let accent = crate::theme::accent();
+    assert_eq!(count(&mut r, accent.opacity(0.5)), 1);
     let baseline = count(&mut r, accent);
     for (tick, playing, extra) in [
         (960 * T, true, 1),
