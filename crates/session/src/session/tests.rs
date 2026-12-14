@@ -142,7 +142,7 @@ fn local_settings_of_a_track_go_with_it() {
     let mut add = |kind| rig.edit(|e| e.add_track(kind, "", None)).unwrap();
     let (voice, keys) = (add(TrackKind::Audio), add(TrackKind::Instrument));
     let changes = rig.history().len();
-    rig.arm_track(Some(voice));
+    rig.arm_track(voice, true);
     rig.select_track(Some(voice));
     rig.solo_tracks(&[voice], true);
     assert!(rig.tick().tracks);

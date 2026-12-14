@@ -100,7 +100,7 @@ impl Bouncing {
         let (start, end) = self.bounce.range;
         // The old take is silent only for the person who sings the new one.
         let mix = Mix {
-            recorded: None,
+            recorded: Default::default(),
             ..core.mix.clone()
         };
         self.step = match &mut self.step {

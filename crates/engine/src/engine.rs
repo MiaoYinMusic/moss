@@ -493,24 +493,19 @@ impl Engine {
 
     // ---- recording --------------------------------------------------------
 
-    /// Opens an audio input, some 10 to 100 ms, and starts to measure its level.
+    /// Opens an audio input, some 10 to 100 ms, and starts to measure its
+    /// levels.
     ///
     /// `device` is a [`DeviceInfo::id`](crate::DeviceInfo::id), or `None` for the
-    /// one that is chosen in the system settings. Channels count from 0; `stereo`
-    /// takes `first_channel` and the next one. Ask macOS for permission to use the
-    /// microphone first: without it, the input is silent.
-    pub fn open_input(
-        &self,
-        device: Option<&str>,
-        first_channel: u16,
-        stereo: bool,
-    ) -> Result<AudioInput, EngineError> {
+    /// one that is chosen in the system settings. Ask macOS for permission to use
+    /// the microphone first: without it, the input is silent.
+    pub fn open_input(&self, device: Option<&str>) -> Result<AudioInput, EngineError> {
         if let Driver::Offline { .. } = self.driver {
             // So that no test can record anybody.
             return Err(EngineError::NoInputDevice);
         }
         let (frames, playhead) = (self.wanted_frames, self.shared.playhead.clone());
-        input::open(device, first_channel, stereo, frames, playhead)
+        input::open(device, frames, playhead)
     }
 
     /// An input without a device, for tests. The sound comes from
@@ -518,10 +513,10 @@ impl Engine {
     pub fn open_offline_input(
         &self,
         sample_rate: f64,
-        stereo: bool,
+        channels: u16,
         latency: Duration,
     ) -> (AudioInput, OfflineInput) {
-        input::open_offline(sample_rate, stereo, latency, self.shared.playhead.clone())
+        input::open_offline(sample_rate, channels, latency, self.shared.playhead.clone())
     }
 
     // ---- status -----------------------------------------------------------

@@ -100,14 +100,14 @@ fn a_melody_lands_where_it_was_heard() {
     assert!(rig.transport().recording && rig.transport().playing);
     rig.play_for(BEAT_TIME);
     assert!(rig.playhead() < (2 * BAR) as f64, "it counts in");
-    assert_eq!(rig.recording().unwrap().end, 2 * BAR);
+    assert_eq!(rig.recording()[0].end, 2 * BAR);
     rig.play_for(3 * BEAT_TIME + Duration::from_millis(130));
 
     let (start, end) = tap(&mut rig, 60, Duration::from_millis(400));
     assert!((2 * BAR..2 * BAR + BEAT).contains(&start));
     rig.play_for(Duration::from_millis(250));
     let (start2, end2) = tap(&mut rig, 64, Duration::from_millis(300));
-    let preview = rig.recording().unwrap();
+    let preview = &rig.recording()[0];
     assert_eq!((preview.track, preview.start), (track, 2 * BAR));
     assert_eq!(preview.notes.len(), 2);
     assert!(preview.end >= end2 && preview.end < 3 * BAR);
@@ -116,7 +116,7 @@ fn a_melody_lands_where_it_was_heard() {
 
     // It is there at once.
     assert!(!rig.transport().recording && !rig.transport().playing);
-    assert!(rig.recording().is_none());
+    assert!(rig.recording().is_empty());
     assert_played(&rig, track, &[(start, end, 60), (start2, end2, 64)]);
     let clip = only_clip(&rig, track);
     assert_eq!((clip.start, clip.end()), (2 * BAR, 4 * BAR));
@@ -150,11 +150,11 @@ fn the_passes_of_the_cycle_merge() {
     rig.play_for(Duration::from_millis(1_000));
     let held = press(&rig, 62);
     rig.play_for(Duration::from_millis(600));
-    assert_eq!(rig.recording().unwrap().pass, 1);
+    assert_eq!(rig.recording()[0].pass, 1);
     let released = release(&rig, 62);
     assert!(released < held, "{released} is in the next pass");
     let second = tap(&mut rig, 64, Duration::from_millis(300));
-    let preview = rig.recording().unwrap();
+    let preview = &rig.recording()[0];
     assert_eq!((preview.start, preview.end), (BAR, 2 * BAR));
     assert_eq!(preview.notes.len(), 3);
     // Still down when it ends.
@@ -378,7 +378,7 @@ fn a_recording_is_thrown_away() {
         rig.play_for(BAR_TIME + BEAT_TIME);
         tap(&mut rig, 60, BEAT_TIME);
         cancel(&mut rig);
-        assert!(!rig.transport().recording && rig.recording().is_none());
+        assert!(!rig.transport().recording && rig.recording().is_empty());
         rig.play_for(BEAT_TIME);
         assert!(clips(&rig, track).is_empty());
     }
@@ -435,7 +435,7 @@ fn what_cannot_be_recorded_is_refused_with_a_reason() {
         let error = rig.record().unwrap_err().to_string();
         assert!(error.contains(what), "{error}");
         assert!(!rig.transport().recording && !rig.transport().playing);
-        assert!(rig.recording().is_none());
+        assert!(rig.recording().is_empty());
     };
     refuse(&mut rig, "Select");
     let add = |rig: &mut Rig, kind, name| rig.edit(|e| e.add_track(kind, name, None)).unwrap();
@@ -443,9 +443,9 @@ fn what_cannot_be_recorded_is_refused_with_a_reason() {
     rig.select_track(Some(voice));
     refuse(&mut rig, "Arm");
     // There is no device.
-    rig.arm_track(Some(voice));
+    rig.arm_track(voice, true);
     refuse(&mut rig, "input");
-    rig.arm_track(None);
+    rig.disarm_tracks();
 
     let keys = add(&mut rig, TrackKind::Instrument, "Keys");
     rig.select_track(Some(keys));
@@ -586,8 +586,8 @@ impl Singer {
     fn on(mut rig: Rig) -> Self {
         let add = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
         let track = add.unwrap();
-        let microphone = rig.use_offline_input(false);
-        rig.arm_track(Some(track));
+        let microphone = rig.use_offline_input(1);
+        rig.arm_track(track, true);
         rig.tick();
         Self {
             rig,
@@ -618,7 +618,7 @@ impl Singer {
     fn wait(&mut self) {
         // What was still on its way.
         self.listen(Duration::from_millis(30));
-        (self.rig).until("the recording is complete", |s| s.recording().is_none());
+        (self.rig).until("the recording is complete", |s| s.recording().is_empty());
     }
 
     fn clips(&self) -> Vec<Clip> {
@@ -655,17 +655,17 @@ fn a_voice_lands_exactly_under_what_was_heard() {
     let before = singer.heard.len();
     singer.rig.record().unwrap();
     singer.listen(BAR_TIME / 2);
-    let preview = singer.rig.recording().unwrap();
+    let preview = &singer.rig.recording()[0];
     assert_eq!((preview.start, preview.end), (BAR + BEAT, BAR + BEAT));
     singer.listen(BAR_TIME / 2 + 5 * BEAT_TIME + Duration::from_millis(100));
     singer.rig.until("the waveform grows", |session| {
-        let preview = session.recording().unwrap();
+        let preview = &session.recording()[0];
         preview
             .peaks
             .as_ref()
             .is_some_and(|peaks| peaks.frames() > 150_000)
     });
-    let preview = singer.rig.recording().unwrap().clone();
+    let preview = singer.rig.recording()[0].clone();
     assert_eq!(preview.start, BAR + BEAT);
     assert!(preview.end > 2 * BAR + 2 * BEAT, "{preview:?}");
     let shown = preview.first_frame..preview.first_frame + preview.frames;
@@ -679,7 +679,7 @@ fn a_voice_lands_exactly_under_what_was_heard() {
     singer.rig.stop();
     assert!(!singer.rig.transport().playing);
     assert!(
-        singer.rig.recording().is_some(),
+        !singer.rig.recording().is_empty(),
         "until the real region is there"
     );
     singer.wait();
@@ -720,7 +720,7 @@ fn every_pass_of_the_cycle_is_kept() {
         std::thread::sleep(Duration::from_millis(30));
     }
     singer.sing(BEAT_TIME, 0.4);
-    let preview = singer.rig.recording().unwrap();
+    let preview = &singer.rig.recording()[0];
     assert_eq!((preview.pass, preview.start), (3, BAR));
     assert!(near(preview.end - BAR, BEAT) || preview.end - BAR < BEAT + 600);
     singer.rig.stop();
@@ -832,7 +832,7 @@ fn a_take_is_thrown_away_at_any_time() {
     singer.rig.record().unwrap();
     singer.listen(BAR_TIME + BEAT_TIME);
     assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
-    assert!(singer.rig.recording().is_none());
+    assert!(singer.rig.recording().is_empty());
     singer.listen(Duration::from_millis(50));
     let folder = singer.rig.song().join("unfinished");
     let count = |folder: &PathBuf| std::fs::read_dir(folder).map_or(0, Iterator::count);
@@ -871,7 +871,7 @@ fn a_take_that_is_undone_at_once_can_be_done_again() {
     record(&mut singer, 0.1);
     // The file is not complete yet.
     assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
-    assert!(singer.rig.recording().is_none());
+    assert!(singer.rig.recording().is_empty());
     singer.wait();
     (singer.rig).until("it is there, and undone", |s| {
         s.editor().redo_label(UndoScope::Edits).is_some()
@@ -886,7 +886,7 @@ fn a_take_that_is_undone_at_once_can_be_done_again() {
     record(&mut singer, 0.2);
     singer.rig.undo(UndoScope::Edits).unwrap();
     assert_eq!(singer.rig.redo(UndoScope::Edits).unwrap(), "Record");
-    assert!(singer.rig.recording().is_some());
+    assert!(!singer.rig.recording().is_empty());
     singer.wait();
     assert_eq!(singer.clips().len(), 1);
 
@@ -948,7 +948,7 @@ fn a_microphone_that_says_nothing_is_noticed_while_recording() {
     singer.rig.play_for(BAR_TIME);
     let notices = singer.rig.notices();
     assert!(notices[0].contains("Nothing comes from the input"));
-    let preview = singer.rig.recording().unwrap();
+    let preview = &singer.rig.recording()[0];
     assert_eq!(preview.start, preview.end, "nothing grows");
     singer.rig.stop();
     singer.wait();
@@ -967,7 +967,7 @@ fn a_microphone_that_says_nothing_is_noticed_while_recording() {
     // Time goes on, also without samples.
     singer.rig.let_pass(Duration::from_millis(50));
     singer.microphone.feed(&[], singer.rig.host_time());
-    (singer.rig).until("it is over", |session| session.recording().is_none());
+    (singer.rig).until("it is over", |session| session.recording().is_empty());
     assert_eq!(singer.rig.notices().len(), 2);
     assert!(singer.clips().is_empty());
 }
@@ -988,7 +988,7 @@ fn an_unplugged_microphone_ends_the_take_and_keeps_it() {
     let clip = &singer.clips()[0];
     assert!(clip.start == 0 && (clip.end() - 2 * BEAT).abs() < 1_000);
     assert!(singer.rig.record().is_err(), "until there is one again");
-    let _microphone = singer.rig.use_offline_input(false);
+    let _microphone = singer.rig.use_offline_input(1);
     singer.rig.record().unwrap();
 }
 
@@ -1046,7 +1046,7 @@ fn after_a_crash(cycle: Option<(Ticks, Ticks)>) -> (Singer, PathBuf, Vec<Clip>) 
     singer.rig.record().unwrap();
     singer.sing(BAR_TIME + 3 * BEAT_TIME, 0.2);
     singer.rig.until("all is written", |session| {
-        let peaks = session.recording().and_then(|r| r.peaks.as_ref());
+        let peaks = session.recording().first().and_then(|r| r.peaks.as_ref());
         peaks.is_some_and(|peaks| peaks.frames() >= 96_000 + 71_500)
     });
     let copy = singer.rig.folder().join("crashed");
@@ -1116,14 +1116,14 @@ fn an_interrupted_recording_that_nobody_wants_is_not_offered_again() {
 #[test]
 fn the_level_is_shown_before_recording() {
     let mut singer = Singer::new();
-    singer.rig.arm_track(None);
+    singer.rig.disarm_tracks();
     singer.rig.test_input(true).unwrap();
     singer.sing(Duration::from_millis(50), -0.5);
-    assert_eq!(singer.rig.input_level(), [0.5; 2]);
-    assert_eq!(singer.rig.input_level(), [0.0; 2]);
+    assert_eq!(singer.rig.input_levels(), [0.5]);
+    assert_eq!(singer.rig.input_levels(), [0.0]);
     singer.rig.test_input(false).unwrap();
     let mut nobody = Rig::new("Anna");
-    assert_eq!(nobody.input_level(), [0.0; 2]);
+    assert_eq!(nobody.input_levels(), []);
     assert!(nobody.test_input(true).is_err());
 }
 
@@ -1258,17 +1258,17 @@ fn another_microphone_cannot_be_chosen_while_recording() {
 #[test]
 fn only_audio_tracks_are_armed() {
     let (mut rig, track) = pianist();
-    rig.arm_track(Some(track));
+    rig.arm_track(track, true);
     assert!(!rig.track_state(track).armed);
     let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
     let voice = voice.unwrap();
-    rig.arm_track(Some(voice));
+    rig.arm_track(voice, true);
     assert!(rig.track_state(voice).armed);
     // What is armed comes before what is selected, and there is no input.
     assert!(rig.record().is_err());
-    rig.arm_track(None);
+    rig.disarm_tracks();
     rig.record().unwrap();
-    assert_eq!(rig.recording().unwrap().track, track);
+    assert_eq!(rig.recording()[0].track, track);
 }
 
 #[test]

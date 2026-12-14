@@ -133,16 +133,18 @@ struct Forgotten {
 impl Forgotten {
     fn new() -> Self {
         let engine = Engine::offline(Plan::default(), 48_000.0);
-        let open = engine.open_offline_input(48_000.0, false, Duration::ZERO);
+        let open = engine.open_offline_input(48_000.0, 1, Duration::ZERO);
         let (mut input, microphone) = open;
         let folder = TempFolder::new("take");
         let store = Store::open(folder.path().join("files")).unwrap();
         let facts = Facts::of_lost_file(48_000.0, Bpm::default());
-        let take = AudioTake::start(folder.path(), facts, store, || input.start_take());
+        let take = AudioTake::start(folder.path(), vec![facts], &store, || {
+            input.start_takes(&[moss_model::InputChannels::default()])
+        });
         // The take ends without its input.
         std::mem::forget(input);
         Self {
-            take: take.unwrap(),
+            take: take.unwrap().remove(0),
             microphone,
             engine,
             _folder: folder,

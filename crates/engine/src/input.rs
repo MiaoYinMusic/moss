@@ -6,11 +6,12 @@
 //! recording can be put exactly where the musician played.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::*};
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, InputCallbackInfo, Stream};
+use moss_model::InputChannels;
 use rtrb::chunks::ChunkError;
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -19,12 +20,11 @@ use crate::devices::{EngineError, allowed_buffer, find, id_of, name_of};
 use crate::latency::{self, Direction};
 use crate::playhead::{Anchor, Playhead, Run};
 use crate::realtime::AudioThreadGuard;
-use crate::track::PeakMeter;
 
 /// How long the writer of a file may be held up.
 const RING_SECONDS: f64 = 10.0;
-/// Takes of one input at the same time.
-const MAX_TAKES: usize = 8;
+/// Takes of one input at the same time. Enough for a large interface.
+const MAX_TAKES: usize = 64;
 /// Jumps of the transport that can wait for the reader.
 const MAX_SEGMENTS: usize = 1024;
 /// Jumps of the transport within one callback that are told apart.
@@ -44,15 +44,15 @@ pub struct InputInfo {
     pub id: String,
     /// The rate of the recorded samples: that of the device.
     pub sample_rate: f64,
-    /// 1 or 2.
+    /// All that the device has.
     pub channels: u16,
     /// From the microphone to the computer, as the device reports it. It is taken
     /// into account.
     pub latency: Duration,
 }
 
-/// An open audio input. Nobody hears it, only its level is measured, until a
-/// [`Take`] is started. Dropping it closes the device and ends all takes.
+/// An open audio input with all its channels. Nobody hears it, only its levels are
+/// measured, until a [`Take`] is started. Dropping it closes the device and ends all takes.
 pub struct AudioInput {
     stream: Option<Stream>,
     to_callback: Producer<Recording>,
@@ -63,7 +63,8 @@ pub struct AudioInput {
 
 struct Shared {
     playhead: Arc<Playhead>,
-    level: PeakMeter,
+    /// The bits of the highest level of each channel. See `PeakMeter`.
+    levels: Box<[AtomicU32]>,
     failed: AtomicBool,
     closed: AtomicBool,
     /// What the user has measured, in nanoseconds.
@@ -92,10 +93,12 @@ impl AudioInput {
         !self.shared.failed.load(Relaxed)
     }
 
-    /// The highest level since the last call, of the left and the right channel.
-    /// They are the same for a mono input.
-    pub fn take_level(&self) -> [f32; 2] {
-        self.shared.level.take()
+    /// The highest level of each channel since the last call.
+    pub fn take_levels(&self) -> Vec<f32> {
+        let levels = self.shared.levels.iter();
+        levels
+            .map(|level| f32::from_bits(level.swap(0, Relaxed)))
+            .collect()
     }
 
     /// Moves recordings to an earlier position, by as much as they are still late
@@ -106,44 +109,67 @@ impl AudioInput {
         self.shared.correction.store(nanos, Relaxed);
     }
 
-    /// Starts to record with the next buffer. Start it before the transport, and
-    /// find out from [`Take::segments`] what belongs to the music.
+    /// Starts to record these channels with the next buffer, each into a take of its
+    /// own. All begin with the same frame, so microphones around one instrument stay
+    /// together. Start it before the transport, and find out from
+    /// [`Take::segments`] what belongs to the music.
     ///
-    /// Up to 8 takes can run at the same time, for example to begin a new one
-    /// before the last one ends. A further one ends at once. Dropping a take ends it
-    /// too.
-    pub fn start_take(&mut self) -> Take {
+    /// Up to 64 takes can run at the same time. Further ones end at once. Dropping a
+    /// take ends it too.
+    pub fn start_takes(&mut self, wanted: &[InputChannels]) -> Result<Vec<Take>, EngineError> {
         while self.finished.pop().is_ok() {}
-        let channels = usize::from(self.info.channels);
+        let mut recordings = Vec::with_capacity(wanted.len());
+        let mut takes = Vec::with_capacity(wanted.len());
+        for channels in wanted {
+            let places = places(*channels, self.info.channels)?;
+            let (recording, take) = self.new_take(places, channels.count());
+            recordings.push(recording);
+            takes.push(take);
+        }
+        // The callback sees all of them or none. Too many for one callback end there.
+        let count = recordings.len();
+        match self.to_callback.write_chunk_uninit(count) {
+            Ok(chunk) => {
+                chunk.fill_from_iter(recordings);
+            }
+            Err(_) => {
+                for recording in recordings {
+                    recording.state.is_done.store(true, Release);
+                }
+            }
+        }
+        Ok(takes)
+    }
+
+    fn new_take(&self, places: [usize; 2], channels: u16) -> (Recording, Take) {
         let frames = (RING_SECONDS * self.info.sample_rate) as usize;
-        let (samples_in, samples) = RingBuffer::new(frames * channels);
+        let (samples_in, samples) = RingBuffer::new(frames * usize::from(channels));
         let (segments_in, new_segments) = RingBuffer::new(MAX_SEGMENTS);
         let state = Arc::new(TakeState::default());
         let recording = Recording {
             samples: samples_in,
             segments: segments_in,
             state: state.clone(),
-            channels,
+            places,
+            channels: channels.into(),
             frames: 0,
             owed: 0,
             started_at: 0,
             due_at: None,
             run: None,
         };
-        if self.to_callback.push(recording).is_err() {
-            state.is_done.store(true, Release);
-        }
-        Take {
+        let take = Take {
             samples,
             new_segments,
             segments: Vec::new(),
-            channels: self.info.channels,
+            channels,
             sample_rate: self.info.sample_rate,
             handle: TakeHandle {
                 state,
                 input: self.shared.clone(),
             },
-        }
+        };
+        (recording, take)
     }
 }
 
@@ -352,6 +378,8 @@ struct Recording {
     samples: Producer<f32>,
     segments: Producer<Segment>,
     state: Arc<TakeState>,
+    /// Of its channels in a frame of the device.
+    places: [usize; 2],
     channels: usize,
     /// The length so far.
     frames: u64,
@@ -382,7 +410,7 @@ impl Recording {
         let length = frames * self.channels;
         match self.samples.write_chunk_uninit(length) {
             Ok(chunk) if self.owed == 0 => {
-                chunk.fill_from_iter(buffer.samples(self.channels));
+                chunk.fill_from_iter(buffer.samples(&self.places[..self.channels]));
                 self.frames += frames as u64;
             }
             Ok(_) | Err(ChunkError::TooFewSlots(_)) => self.lose(frames as u64),
@@ -481,8 +509,6 @@ struct Buffer<'a> {
     /// Interleaved, with `channels` samples per frame.
     samples: &'a [f32],
     channels: usize,
-    /// The channels to record. The same twice for mono.
-    chosen: [usize; 2],
 }
 
 impl Buffer<'_> {
@@ -490,23 +516,23 @@ impl Buffer<'_> {
         self.samples.len() / self.channels
     }
 
-    /// The chosen channels, interleaved.
-    fn samples(&self, channels: usize) -> impl Iterator<Item = f32> {
-        (self.samples.chunks_exact(self.channels)).flat_map(move |frame| {
-            self.chosen[..channels]
-                .iter()
-                .map(|channel| frame[*channel])
-        })
+    /// Some of the channels, interleaved.
+    fn samples(&self, places: &[usize]) -> impl Iterator<Item = f32> {
+        (self.samples.chunks_exact(self.channels))
+            .flat_map(move |frame| places.iter().map(|place| frame[*place]))
     }
 
-    fn peaks(&self) -> [f32; 2] {
-        let mut peaks = [0.0f32; 2];
+    /// Raises the levels of all channels. `peaks` has room for one of each.
+    fn measure(&self, peaks: &mut [f32], levels: &[AtomicU32]) {
+        peaks.fill(0.0);
         for frame in self.samples.chunks_exact(self.channels) {
-            for (peak, channel) in peaks.iter_mut().zip(self.chosen) {
-                *peak = peak.max(frame[channel].abs());
+            for (peak, sample) in peaks.iter_mut().zip(frame) {
+                *peak = peak.max(sample.abs());
             }
         }
-        peaks
+        for (peak, level) in peaks.iter().zip(levels) {
+            level.fetch_max(peak.to_bits(), Relaxed);
+        }
     }
 }
 
@@ -516,6 +542,8 @@ struct Capture {
     finished: Producer<Recording>,
     /// The capacity never changes.
     recordings: Vec<Recording>,
+    /// Of one buffer, for each channel.
+    peaks: Box<[f32]>,
     shared: Arc<Shared>,
     sample_rate: f64,
     /// From the microphone to the timestamp, in nanoseconds.
@@ -533,7 +561,7 @@ impl Capture {
                 self.finish(recording);
             }
         }
-        self.shared.level.raise(buffer.peaks());
+        buffer.measure(&mut self.peaks, &self.shared.levels);
         if self.shared.failed.load(Relaxed) {
             // The takes are over, as their status says.
             return;
@@ -568,7 +596,7 @@ impl Capture {
 fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (AudioInput, Capture) {
     let shared = Arc::new(Shared {
         playhead,
-        level: PeakMeter::default(),
+        levels: (0..info.channels).map(|_| AtomicU32::new(0)).collect(),
         failed: AtomicBool::new(false),
         closed: AtomicBool::new(false),
         correction: AtomicI64::new(0),
@@ -580,6 +608,7 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
         inbox,
         finished: finished_in,
         recordings: Vec::with_capacity(MAX_TAKES),
+        peaks: vec![0.0; info.channels.into()].into(),
         shared: shared.clone(),
         sample_rate: info.sample_rate,
         latency: info.latency.as_nanos() as u64,
@@ -599,8 +628,6 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
 /// no influence on where a recording is put.
 pub(crate) fn open(
     id: Option<&str>,
-    first_channel: u16,
-    stereo: bool,
     buffer_frames: u32,
     playhead: Arc<Playhead>,
 ) -> Result<AudioInput, EngineError> {
@@ -609,7 +636,6 @@ pub(crate) fn open(
     let supported = device.default_input_config()?;
     let mut config = supported.config();
     config.buffer_size = BufferSize::Fixed(allowed_buffer(buffer_frames, *supported.buffer_size()));
-    let chosen = chosen_channels(first_channel, stereo, config.channels)?;
     let channels = usize::from(config.channels);
     let sample_rate = f64::from(config.sample_rate);
 
@@ -617,7 +643,7 @@ pub(crate) fn open(
         device: name_of(&device).unwrap_or_else(|| "Unknown input".to_owned()),
         id: id_of(&device).unwrap_or_default(),
         sample_rate,
-        channels: if stereo { 2 } else { 1 },
+        channels: config.channels,
         latency: latency::of_device(id, Direction::Input)
             .map_or(Duration::ZERO, |device| device.beyond_timestamp),
     };
@@ -627,11 +653,7 @@ pub(crate) fn open(
         config,
         move |samples: &[f32], info: &InputCallbackInfo| {
             let _guard = AudioThreadGuard::enter();
-            let buffer = Buffer {
-                samples,
-                channels,
-                chosen,
-            };
+            let buffer = Buffer { samples, channels };
             // cpal's `callback` is the time of the first frame. Whatever it is, all
             // of the buffer was captured before now.
             let captured_at = info.timestamp().callback.as_nanos() as u64;
@@ -652,8 +674,9 @@ pub(crate) fn open(
     Ok(input)
 }
 
-/// The channels to record, counted from 0.
-fn chosen_channels(first: u16, stereo: bool, available: u16) -> Result<[usize; 2], EngineError> {
+/// The places of the channels in a frame. The same twice for mono.
+fn places(channels: InputChannels, available: u16) -> Result<[usize; 2], EngineError> {
+    let InputChannels { first, stereo } = channels;
     let last = first.saturating_add(stereo.into());
     if last >= available {
         return Err(EngineError::NoSuchChannel {
@@ -677,7 +700,6 @@ impl OfflineInput {
         let buffer = Buffer {
             samples,
             channels: self.channels,
-            chosen: [0, self.channels - 1],
         };
         let captured_at = nanos_from_host(host_time);
         let length = buffer.frames() as f64 / self.capture.sample_rate * 1e9;
@@ -698,11 +720,10 @@ impl OfflineInput {
 
 pub(crate) fn open_offline(
     sample_rate: f64,
-    stereo: bool,
+    channels: u16,
     latency: Duration,
     playhead: Arc<Playhead>,
 ) -> (AudioInput, OfflineInput) {
-    let channels = if stereo { 2 } else { 1 };
     let info = InputInfo {
         device: "Offline".to_owned(),
         id: String::new(),

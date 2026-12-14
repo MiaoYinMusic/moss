@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use moss_engine::OfflineInput;
 use moss_media::Peaks;
-use moss_model::{NewNote, Ticks, TrackId, TrackKind};
+use moss_model::{InputChannels, NewNote, Ticks, TrackId, TrackKind};
 
 use crate::{Session, SessionError};
 
@@ -28,7 +28,7 @@ pub enum LiveEvent {
     Modulation(f32),
 }
 
-/// The region that grows while recording.
+/// A region that grows while recording.
 #[derive(Clone, Debug)]
 pub struct RecordingPreview {
     pub track: TrackId,
@@ -73,15 +73,66 @@ impl Session {
         self.core.mix.selected
     }
 
-    /// Arms an audio track for recording. Only one at a time; `None` disarms it.
-    pub fn arm_track(&mut self, track: Option<TrackId>) {
-        let is_audio = |track: &TrackId| self.core.track_kind(*track) == Some(TrackKind::Audio);
-        let track = track.filter(is_audio);
-        if self.core.mix.armed != track {
-            self.core.mix.armed = track;
+    /// Arms an audio track for recording, or disarms it. All armed tracks are recorded
+    /// at the same time. Others that record from the same input are disarmed.
+    pub fn arm_track(&mut self, track: TrackId, on: bool) {
+        let is_audio = self.core.track_kind(track) == Some(TrackKind::Audio);
+        if is_audio && on != self.core.mix.armed.contains(&track) {
+            if on {
+                self.arm_alone(track);
+            } else {
+                self.core.mix.armed.remove(&track);
+            }
             self.core.changed.tracks = true;
             self.recording.track_changed(&mut self.core);
         }
+    }
+
+    pub fn disarm_tracks(&mut self) {
+        if !self.core.mix.armed.is_empty() {
+            self.core.mix.armed.clear();
+            self.core.changed.tracks = true;
+            self.recording.track_changed(&mut self.core);
+        }
+    }
+
+    /// Two recordings of the same input are of no use to anybody.
+    fn arm_alone(&mut self, track: TrackId) {
+        let input = self.core.input_of(track);
+        let mut armed = std::mem::take(&mut self.core.mix.armed);
+        armed.retain(|other| self.core.input_of(*other) != input);
+        armed.insert(track);
+        self.core.mix.armed = armed;
+    }
+
+    /// What an audio track records from: its own choice, or that of
+    /// [`Preferences::default_input`](crate::Preferences::default_input).
+    pub fn track_input(&self, track: TrackId) -> InputChannels {
+        self.core.input_of(track)
+    }
+
+    /// Is kept with the project, and only on this computer: the others have other
+    /// devices. If it cannot be written, it holds until the project is closed.
+    pub fn set_track_input(
+        &mut self,
+        track: TrackId,
+        input: InputChannels,
+    ) -> Result<(), SessionError> {
+        if self.core.track_kind(track) != Some(TrackKind::Audio) {
+            return Err(SessionError::say("Only audio tracks have an input."));
+        }
+        if self.core.mix.recorded.contains(&track) {
+            return Err(SessionError::say(
+                "Stop recording first, and then choose another input.",
+            ));
+        }
+        self.core.mix.inputs.insert(track, input);
+        if self.core.mix.armed.contains(&track) {
+            self.arm_alone(track);
+        }
+        self.core.changed.tracks = true;
+        self.recording.track_changed(&mut self.core);
+        self.core.remember_inputs()
     }
 
     /// Plays the selected track from the keyboard of the computer. Every key that
@@ -90,10 +141,10 @@ impl Session {
         self.recording.play_live(&mut self.core, event);
     }
 
-    /// The region that is being recorded. It is there from the count-in until the
-    /// real one is in the project.
-    pub fn recording(&self) -> Option<&RecordingPreview> {
-        self.recording.preview()
+    /// The regions that are being recorded, one on each track. They are there from the
+    /// count-in until the real ones are in the project.
+    pub fn recording(&self) -> &[RecordingPreview] {
+        self.recording.previews()
     }
 
     /// Recordings that a crash has interrupted. Offer them after opening.
@@ -112,20 +163,27 @@ impl Session {
         self.recording.discard(&mut self.core, path)
     }
 
-    /// Shows the level of the input in the settings. Recording opens it by itself.
+    /// Opens the input to show its levels in the settings. Recording opens it by itself.
     /// The first time, macOS asks for the permission to use the microphone.
     pub fn test_input(&mut self, on: bool) -> Result<(), SessionError> {
         self.recording.test_input(&mut self.core, on)
     }
 
-    /// The highest level of the input since the last call, left and right.
-    pub fn input_level(&self) -> [f32; 2] {
-        self.recording.input_level()
+    /// The highest level of each channel of the input since the last call. Empty
+    /// while the input is closed.
+    pub fn input_levels(&self) -> Vec<f32> {
+        self.recording.input_levels()
+    }
+
+    /// What an armed track gets from its input, left and right, since the last tick.
+    /// `None` if it is not armed.
+    pub fn input_level(&self, track: TrackId) -> Option<[f32; 2]> {
+        self.recording.input_level_of(&self.core, track)
     }
 
     /// For tests. Also with a sound card, no microphone is opened after this.
     #[doc(hidden)]
-    pub fn use_offline_input(&mut self, stereo: bool) -> OfflineInput {
-        self.recording.use_offline_input(&mut self.core, stereo)
+    pub fn use_offline_input(&mut self, channels: u16) -> OfflineInput {
+        self.recording.use_offline_input(&mut self.core, channels)
     }
 }

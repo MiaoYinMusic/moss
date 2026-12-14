@@ -11,7 +11,7 @@ use std::sync::atomic::{
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use moss_engine::{Segment, Take, TakeHandle, TakeStatus, host_time_from_nanos};
+use moss_engine::{EngineError, Segment, Take, TakeHandle, TakeStatus, host_time_from_nanos};
 use moss_media::{MediaError, Peaks, Recorder, Store};
 use moss_model::{
     ClipId, EditError, Editor, FileHash, Loop, NewRecording, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE,
@@ -61,6 +61,8 @@ pub(super) struct AudioTake {
     preview: Arc<Preview>,
     /// Says once that the file is in the store, or why not.
     done: mpsc::Receiver<Result<Written, MediaError>>,
+    /// What it has said, until [`Self::take_result`].
+    result: Option<Result<Written, MediaError>>,
     /// `None` for a file that was complete before.
     handle: Option<TakeHandle>,
     is_unwanted: Arc<AtomicBool>,
@@ -71,21 +73,44 @@ pub(super) struct AudioTake {
 }
 
 impl AudioTake {
-    /// Makes the file and the thread that writes it. Start the transport afterwards.
+    /// Makes a file for each of these, and the threads that write them. `start_takes`
+    /// starts as many takes, which begin at the same time. Start the transport
+    /// afterwards.
     pub fn start(
         folder: &Path,
-        facts: Facts,
-        store: Store,
-        start_take: impl FnOnce() -> Take,
-    ) -> Result<Self, SessionError> {
-        let failed = |error| SessionError::Io("The recording could not be written", error);
-        fs::create_dir_all(folder).map_err(failed)?;
-        let path = folder.join(new_name("caf"));
-        // The note first: a file without one has no place in the project.
-        write_note(&path, &facts).map_err(failed)?;
-        let take = start_take();
-        let recorder = Recorder::create(&path, take.sample_rate(), take.channels().into())
-            .inspect_err(|_| remove(&path))?;
+        facts: Vec<Facts>,
+        store: &Store,
+        start_takes: impl FnOnce() -> Result<Vec<Take>, EngineError>,
+    ) -> Result<Vec<Self>, SessionError> {
+        fs::create_dir_all(folder).map_err(not_written)?;
+        let files: Vec<_> = (facts.into_iter())
+            .map(|facts| (folder.join(new_name("caf")), facts))
+            .collect();
+        let mut started = Vec::with_capacity(files.len());
+        let start_all = || {
+            // The notes first: a file without one has no place in the project.
+            for (path, facts) in &files {
+                write_note(path, facts).map_err(not_written)?;
+            }
+            for ((path, facts), take) in files.iter().zip(start_takes()?) {
+                started.push(Self::write(path, facts, store.clone(), take)?);
+            }
+            Ok(())
+        };
+        let result: Result<(), SessionError> = start_all();
+        if let Err(error) = result {
+            // A part of them is of no use.
+            started.iter().for_each(Self::throw_away);
+            for (path, _) in &files[started.len()..] {
+                remove(path);
+            }
+            return Err(error);
+        }
+        Ok(started)
+    }
+
+    fn write(path: &Path, facts: &Facts, store: Store, take: Take) -> Result<Self, SessionError> {
+        let recorder = Recorder::create(path, take.sample_rate(), take.channels().into())?;
         let handle = take.handle();
         let (done_in, done) = mpsc::channel();
         let is_unwanted = Arc::<AtomicBool>::default();
@@ -93,7 +118,7 @@ impl AudioTake {
         let writer = Writer {
             take,
             recorder,
-            path: path.clone(),
+            path: path.to_owned(),
             facts: facts.clone(),
             store,
             preview: preview.clone(),
@@ -103,14 +128,14 @@ impl AudioTake {
         std::thread::Builder::new()
             .name("moss recording".into())
             .spawn(move || writer.run())
-            .inspect_err(|_| remove(&path))
-            .map_err(failed)?;
+            .map_err(not_written)?;
         Ok(Self {
-            path,
-            facts,
+            path: path.to_owned(),
+            facts: facts.clone(),
             peaks: None,
             preview,
             done,
+            result: None,
             handle: Some(handle),
             is_unwanted,
             heard: None,
@@ -146,6 +171,7 @@ impl AudioTake {
             peaks: None,
             preview: Arc::default(),
             done,
+            result: None,
             handle: None,
             is_unwanted: Arc::default(),
             heard: None,
@@ -153,29 +179,47 @@ impl AudioTake {
         })
     }
 
-    /// Takes what the writer has said. Returns the file when it is complete.
-    pub fn look(&mut self) -> Option<Result<Written, MediaError>> {
+    /// Takes what the writer has said. Returns whether it is done.
+    pub fn look(&mut self) -> bool {
         let preview = lock(&self.preview).take();
         if let Some((peaks, segments)) = preview {
             self.peaks = Some(peaks);
             self.facts.segments = segments;
         }
-        let done = self.done.try_recv().ok()?;
-        Some(self.with_end(done))
+        if let Ok(result) = self.done.try_recv() {
+            self.result = Some(result);
+        }
+        self.result.is_some()
     }
 
-    /// Waits for the file, at most for `time`.
-    pub fn wait(&mut self, time: Duration) -> Option<Result<Written, MediaError>> {
-        let done = self.done.recv_timeout(time).ok()?;
-        Some(self.with_end(done))
+    /// Waits for the file, at most until `end`. Returns whether the writer is done.
+    pub fn wait(&mut self, end: Instant) -> bool {
+        if self.result.is_none() {
+            let time = end.saturating_duration_since(Instant::now());
+            self.result = self.done.recv_timeout(time).ok();
+        }
+        self.result.is_some()
     }
 
-    /// Only this side knows when it was stopped.
-    fn with_end(&self, mut done: Result<Written, MediaError>) -> Result<Written, MediaError> {
-        if let Ok(written) = &mut done {
+    /// The file, or why there is none, once the writer is done.
+    pub fn take_result(&mut self) -> Option<Result<Written, MediaError>> {
+        let mut result = self.result.take()?;
+        if let Ok(written) = &mut result {
+            // Only this side knows when it was stopped.
             written.facts.until = self.facts.until;
         }
-        done
+        Some(result)
+    }
+
+    /// Whether the file is complete and has nothing in it.
+    pub fn is_empty(&self) -> bool {
+        matches!(&self.result, Some(Ok(written)) if written.frames == 0)
+    }
+
+    /// Whether the device is gone or has failed.
+    pub fn is_unplugged(&self) -> bool {
+        let status = self.handle.as_ref().map(TakeHandle::status);
+        status == Some(TakeStatus::Disconnected)
     }
 
     /// How much the input has delivered, in frames.
@@ -214,19 +258,22 @@ impl AudioTake {
         }
     }
 
-    pub fn is_put_away(&self) -> bool {
+    pub fn is_put_away(&mut self) -> bool {
         match self.done.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Empty) if self.result.is_none() => return false,
             // The writer has done it.
-            Err(mpsc::TryRecvError::Disconnected) => true,
-            // The writer was just completing it. If this fails, it is offered after
-            // the next start.
-            Ok(_) => {
-                let _ = recovery::discard(&self.path);
-                true
-            }
+            Err(mpsc::TryRecvError::Disconnected) if self.result.is_none() => return true,
+            // The writer was just completing it, or had done so already.
+            _ => {}
         }
+        // If this fails, it is offered after the next start.
+        let _ = recovery::discard(&self.path);
+        true
     }
+}
+
+fn not_written(error: io::Error) -> SessionError {
+    SessionError::Io("The recording could not be written", error)
 }
 
 /// On a thread of its own, because disks can be slow.

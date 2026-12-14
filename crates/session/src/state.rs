@@ -1,15 +1,15 @@
 //! What the parts of a session share, and the small public types.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use moss_engine::{Engine, TrackKey};
 use moss_host::KeyPress;
 use moss_media::Store;
-use moss_model::{Dirty, Editor, FileHash, SlotId, Ticks, TrackId, TrackKind};
+use moss_model::{Dirty, Editor, FileHash, InputChannels, SlotId, Ticks, TrackId, TrackKind};
 
-use crate::{Keyboards, PluginHost, Profile, Transport};
+use crate::{Keyboards, PluginHost, Profile, SessionError, Transport};
 
 /// What a session needs that lives longer than one project.
 pub struct Setup {
@@ -39,9 +39,8 @@ pub struct Preferences {
     /// 32 to 1024.
     pub buffer_frames: u32,
     pub input: Option<String>,
-    /// Counted from 0.
-    pub input_channel: u16,
-    pub input_is_stereo: bool,
+    /// For audio tracks without an input of their own.
+    pub default_input: InputChannels,
     /// 0 switches it off.
     pub count_in_bars: u32,
     /// Besides the switch for the metronome, which also counts while playing.
@@ -58,8 +57,7 @@ impl Default for Preferences {
             output: None,
             buffer_frames: 128,
             input: None,
-            input_channel: 0,
-            input_is_stereo: false,
+            default_input: InputChannels::default(),
             count_in_bars: 1,
             metronome_while_recording: true,
             recording_delay: 0,
@@ -160,10 +158,13 @@ pub(crate) struct Core {
 pub(crate) struct Mix {
     pub selected: Option<TrackId>,
     pub soloed: BTreeSet<TrackId>,
-    pub armed: Option<TrackId>,
-    /// The audio track that is being recorded. Its old regions are silent, as in
+    /// No two of them record from the same input, as in Logic.
+    pub armed: BTreeSet<TrackId>,
+    /// The audio tracks that are being recorded. Their old regions are silent, as in
     /// Logic, so that nobody sings along with themselves.
-    pub recorded: Option<TrackId>,
+    pub recorded: BTreeSet<TrackId>,
+    /// What the user has chosen. Ask [`Core::input_of`].
+    pub inputs: BTreeMap<TrackId, InputChannels>,
     pub master_db: f64,
     /// Faders that are being dragged.
     pub dragged: HashMap<TrackId, Dragged>,
@@ -182,9 +183,13 @@ pub(crate) struct Dragged {
 }
 
 impl Core {
-    /// Tells the user something that they have not asked for.
+    /// Tells the user something that they have not asked for. Once, if it is true of
+    /// several tracks.
     pub fn notice(&mut self, text: impl Into<String>) {
-        self.changed.notices.push(text.into());
+        let text = text.into();
+        if !self.changed.notices.contains(&text) {
+            self.changed.notices.push(text);
+        }
     }
 
     /// Where recordings are until they are complete. What is in there when a
@@ -192,6 +197,25 @@ impl Core {
     pub fn unfinished_folder(&self) -> Option<PathBuf> {
         let folder = self.editor.folder()?;
         Some(folder.path().join("unfinished"))
+    }
+
+    /// What an audio track records from.
+    pub fn input_of(&self, track: TrackId) -> InputChannels {
+        let chosen = self.mix.inputs.get(&track).copied();
+        chosen.unwrap_or(self.preferences.default_input)
+    }
+
+    /// Keeps the inputs of the tracks with the project, only on this computer.
+    pub fn remember_inputs(&mut self) -> Result<(), SessionError> {
+        let Some(folder) = self.editor.folder_mut() else {
+            return Ok(());
+        };
+        if folder.local().inputs == self.mix.inputs {
+            return Ok(());
+        }
+        let inputs = self.mix.inputs.clone();
+        let saved = folder.update_local(|local| local.inputs = inputs);
+        saved.map_err(|error| SessionError::Io("The input could not be remembered", error))
     }
 
     pub fn track_kind(&self, track: TrackId) -> Option<TrackKind> {

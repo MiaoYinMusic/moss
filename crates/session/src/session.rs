@@ -98,6 +98,8 @@ impl Session {
             time: true,
             other: true,
         };
+        let local = editor.folder().map(|folder| folder.local().inputs.clone());
+        let inputs = local.unwrap_or_default();
         let mut session = Self {
             core: Core {
                 editor,
@@ -111,6 +113,7 @@ impl Session {
                 transport: Transport::default(),
                 mix: Mix {
                     is_new: true,
+                    inputs,
                     ..Mix::default()
                 },
                 changed: Changed::default(),
@@ -180,6 +183,10 @@ impl Session {
         }
         self.core.store = store;
         self.recording.project_moved(&self.core);
+        // Of a project that was on no disk, they are only here.
+        if let Err(error) = self.core.remember_inputs() {
+            self.core.notice(error.to_string());
+        }
         self.sounds.store_changed(&self.core);
         self.sharing.follow(&mut self.core, false);
         self.sharing.close();
@@ -314,7 +321,7 @@ impl Session {
         TrackState {
             selected: mix.selected == Some(track),
             soloed: mix.soloed.contains(&track),
-            armed: mix.armed == Some(track),
+            armed: mix.armed.contains(&track),
             silenced_by_solo: mix.is_silenced_by_solo(track),
         }
     }
@@ -397,16 +404,7 @@ impl Session {
         self.core.preferences = new;
         let result = self.recording.preferences_changed(&mut self.core, &old);
         if result.is_err() {
-            let Preferences {
-                input,
-                input_channel,
-                input_is_stereo,
-                ..
-            } = old;
-            let preferences = &mut self.core.preferences;
-            preferences.input = input;
-            preferences.input_channel = input_channel;
-            preferences.input_is_stereo = input_is_stereo;
+            self.core.preferences.input = old.input;
         }
         self.core.update_metronome();
         self.core.changed.devices = true;
@@ -549,12 +547,13 @@ impl Core {
         });
         let is_there = |track: &TrackId| project.track(*track).is_some();
         let soloed: BTreeSet<_> = mix.soloed.iter().copied().filter(is_there).collect();
-        let armed = mix.armed.filter(|track| {
+        let is_audio = |track: &TrackId| {
             let found = project.track(*track);
             found.is_some_and(|track| track.kind == TrackKind::Audio)
-        });
+        };
+        let armed: BTreeSet<_> = mix.armed.iter().copied().filter(is_audio).collect();
         let selected = mix.selected.filter(is_there);
-        if (&soloed, armed, selected) == (&mix.soloed, mix.armed, mix.selected) {
+        if (&soloed, &armed, selected) == (&mix.soloed, &mix.armed, mix.selected) {
             return false;
         }
         (mix.soloed, mix.armed, mix.selected) = (soloed, armed, selected);

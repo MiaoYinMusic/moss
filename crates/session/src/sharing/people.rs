@@ -117,7 +117,9 @@ impl People {
     /// Another one can be selected while it goes on.
     pub fn look_at_me(&mut self, core: &Core) {
         self.recording = match core.transport.recording {
-            true => self.recording.or(core.mix.armed).or(core.mix.selected),
+            true => (self.recording)
+                .or(core.mix.armed.first().copied())
+                .or(core.mix.selected),
             false => None,
         };
     }

@@ -39,7 +39,7 @@ pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use edit::{ClipTarget, NewControl, NewNote, NewRecording, NewVersion};
 pub use editor::{Clock, EditError, Editor};
 pub use flex::{FlexMap, FlexMode, FlexPoint, flex_room};
-pub use folder::{FolderError, Local, ProjectFolder};
+pub use folder::{FolderError, InputChannels, Local, ProjectFolder};
 pub use history::{HistoryEntry, UndoScope};
 pub use id::{
     ChangeId, ClipId, ControlId, FileHash, FlexId, NoteId, ObjectId, ParseHashError, PersonId,

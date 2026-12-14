@@ -137,10 +137,10 @@ fn record_clicks(rate: f64, latency: Duration, has_limiter: bool) -> Vec<i64> {
     if has_limiter {
         add_limiter(&mut rig);
     }
-    let (input, mut microphone) = rig.core.engine.open_offline_input(rate, false, latency);
+    let (input, mut microphone) = rig.core.engine.open_offline_input(rate, 1, latency);
     let session = &mut *rig;
     session.recording.use_input(&session.core, input);
-    rig.arm_track(Some(track));
+    rig.arm_track(track, true);
 
     let start = rig.host_time();
     let mut heard: Vec<f32> = Vec::new();
@@ -168,7 +168,7 @@ fn record_clicks(rate: f64, latency: Duration, has_limiter: bool) -> Vec<i64> {
     listen(&mut rig, 3 * BAR_TIME + Duration::from_millis(100));
     rig.stop();
     listen(&mut rig, latency + Duration::from_millis(50));
-    rig.until("it is there", |session| session.recording().is_none());
+    rig.until("it is there", |session| session.recording().is_empty());
 
     let clip = rig.project().clips_on(track).next().unwrap();
     assert_eq!(clip.start, 0);
@@ -234,7 +234,7 @@ fn what_was_played_in_one_pass_is_heard_in_the_next() {
     rig.keyboards.inject(MidiEvent { host_time, ..off });
     // To the middle between the jump and the note.
     let rest = rig.play_for(BAR_TIME * 6 / 8);
-    assert_eq!(rig.recording().unwrap().pass, 1);
+    assert_eq!(rig.recording()[0].pass, 1);
     assert!(peak(&rest[rest.len() - 10_000..]) < 1e-3, "it was released");
     let again = rig.play_for(BAR_TIME / 4);
     assert!(peak(&again) > 0.01, "the second pass");
@@ -257,8 +257,8 @@ fn the_old_take_is_silent_while_a_new_one_is_recorded() {
         ..Preferences::default()
     };
     rig.set_preferences(preferences).unwrap();
-    let _microphone = rig.use_offline_input(false);
-    rig.arm_track(Some(track));
+    let _microphone = rig.use_offline_input(1);
+    rig.arm_track(track, true);
     let last = |heard: Vec<f32>| peak(&heard[heard.len() - 2_000..]);
     rig.play();
     assert!(last(rig.play_for(BAR_TIME / 4)) > 0.1);
@@ -273,8 +273,8 @@ fn singer() -> (Rig, TrackId, OfflineInput) {
     let mut rig = Rig::new("Ben");
     let add = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
     let track = add.unwrap();
-    let microphone = rig.use_offline_input(false);
-    rig.arm_track(Some(track));
+    let microphone = rig.use_offline_input(1);
+    rig.arm_track(track, true);
     (rig, track, microphone)
 }
 
@@ -297,7 +297,7 @@ fn the_microphone_is_closed_after_the_last_recording() {
     // opened, because the one that is there works.
     rig.core.is_offline = false;
     rig.recording.input_is_fed = false;
-    rig.arm_track(None);
+    rig.disarm_tracks();
     assert!(
         rig.recording.input.is_some(),
         "the last samples are missing"
@@ -358,7 +358,7 @@ fn a_file_without_a_place_is_offered() {
     rig.core.engine.stop();
     rig.stop();
     microphone.feed(&[0.3; 4_800], rig.host_time());
-    rig.until("it is complete", |session| session.recording().is_none());
+    rig.until("it is complete", |session| session.recording().is_empty());
     assert_eq!(rig.project().clips().len(), 0);
     let [kept] = rig.interrupted_recordings() else {
         panic!("it is lost: {:?}", rig.notices());

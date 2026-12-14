@@ -310,7 +310,7 @@ impl Mix {
         (
             dragged.volume_db.unwrap_or(track.volume_db),
             dragged.pan.unwrap_or(track.pan),
-            track.muted || self.is_silenced_by_solo(id) || self.recorded == Some(id),
+            track.muted || self.is_silenced_by_solo(id) || self.recorded.contains(&id),
         )
     }
 
