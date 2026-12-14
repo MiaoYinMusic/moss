@@ -74,7 +74,14 @@ impl Editor {
         state: Option<FileHash>,
     ) -> Result<SlotId, EditError> {
         let label = format!("Replace with {}", device.name());
-        self.edit(ChangeKind::Plugin, &label, |editor| {
+        let kind = if device.is_instrument()
+            && (device.has_knobs() || self.find_slot(slot)?.device.has_knobs())
+        {
+            ChangeKind::Edit
+        } else {
+            ChangeKind::Plugin
+        };
+        self.edit(kind, &label, |editor| {
             let old = editor.find_slot(slot)?;
             editor.check_slot(&old)?;
             if old.device.is_instrument() != device.is_instrument() {
@@ -206,7 +213,7 @@ impl Editor {
         knobs: &[(u16, Option<f64>)],
     ) -> Result<(), EditError> {
         let old = self.find_slot(slot)?;
-        if old.device.built_in().is_none() {
+        if !old.device.has_knobs() {
             return Err(EditError::WrongKind(
                 "this plug-in keeps its settings itself; change them in its window",
             ));

@@ -433,6 +433,7 @@ pub struct Project {
     /// MIDI controllers that keep their value across region boundaries.
     pub(crate) controllers: BTreeMap<TrackId, BTreeMap<ControlKind, crate::Curve>>,
     /// All that are not deleted, also those that do not play.
+    pub(crate) zones: BTreeMap<crate::ZoneId, (SlotId, crate::Zone)>,
     pub(crate) slots: BTreeMap<SlotId, Slot>,
     /// The slots that play, in order. Also of deleted tracks, because clips may
     /// still use their instrument.

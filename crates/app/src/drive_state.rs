@@ -135,10 +135,21 @@ fn write_track(
         )?;
         let effect = session.effect(slot.id);
         for (id, value) in &slot.knobs {
-            if let Some(knob) = effect.and_then(|effect| effect.parameter(*id)) {
+            if let Some(knob) = effect
+                .and_then(|effect| effect.parameter(*id))
+                .or_else(|| session.instrument(slot.id)?.parameter(*id))
+            {
                 let (group, name) = (knob.group, knob.name);
                 writeln!(out, "    knob {group:?} {name:?} {}", knob.text(*value))?;
             }
+        }
+        for (_, z) in session.zones(slot.id) {
+            writeln!(
+                out,
+                "    zone {} key {} frames {}..{} reverse {}",
+                z.file, z.root, z.start, z.end, z.reverse
+            )?;
+            writeln!(out, "    here sample {:?}", session.file_state(z.file))?;
         }
         let window = if state.window_is_open {
             ", window open"

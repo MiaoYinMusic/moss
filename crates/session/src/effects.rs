@@ -39,6 +39,24 @@ fn fitting(project: &Project, track: TrackId, effect: Effect) -> Vec<(u16, Optio
     knobs.collect()
 }
 
+pub(crate) fn instrument_of(device: &Device) -> Option<crate::Instrument> {
+    let Device::Instrument { number, .. } = device else {
+        return None;
+    };
+    crate::Instrument::from_number(*number)
+}
+
+pub(crate) fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]> {
+    if let Some(kind) = instrument_of(device) {
+        return Some(kind.parameters());
+    }
+    Some(effect_of(device.built_in()?)?.parameters())
+}
+
+fn parameter(slot: &Slot, id: u16) -> Option<&'static moss_effects::Parameter> {
+    parameters(&slot.device)?.iter().find(|p| p.id == id)
+}
+
 /// Where the knobs stand that have been turned, in their own units.
 pub(crate) fn knobs_of(slot: &Slot) -> Vec<(u16, f64)> {
     slot.knobs.iter().map(|(id, value)| (*id, *value)).collect()
@@ -51,7 +69,7 @@ pub(crate) fn standing_at(project: &Project, of: Automated) -> Option<f64> {
         return project.fixed_value(of);
     };
     let slot = project.slot(slot)?;
-    let parameter = effect_of(slot.device.built_in()?)?.parameter(id)?;
+    let parameter = parameter(slot, id)?;
     let value = slot.knobs.get(&id).copied();
     Some(parameter.to_unit(value.unwrap_or(parameter.default)))
 }
@@ -68,8 +86,7 @@ pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), 
         Automated::Level(send) => editor.set_send_level(send, value),
         Automated::Parameter(..) => Err(EditError::WrongKind("turn this parameter in the plug-in")),
         Automated::Knob(slot, id) => {
-            let parameter = (editor.project().slot(slot))
-                .and_then(|slot| effect_of(slot.device.built_in()?)?.parameter(id));
+            let parameter = (editor.project().slot(slot)).and_then(|slot| parameter(slot, id));
             let parameter = parameter.ok_or(EditError::NoSuchSlot(slot))?;
             editor.turn_knobs(slot, &[(id, Some(parameter.from_unit(value)))])
         }
@@ -77,6 +94,46 @@ pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), 
 }
 
 impl Session {
+    pub fn instrument(&self, slot: SlotId) -> Option<crate::Instrument> {
+        instrument_of(&self.project().slot(slot)?.device)
+    }
+
+    pub fn insert_instrument(
+        &mut self,
+        track: TrackId,
+        kind: crate::Instrument,
+    ) -> Result<SlotId, SessionError> {
+        let device = Device::Instrument {
+            number: kind.number(),
+            name: kind.name().into(),
+        };
+        if let Some(old) = self.project().instrument(track) {
+            let owned = old.owner.is_some();
+            let id = self.core.editor.replace_slot(old.id, device, None)?;
+            if owned {
+                self.core
+                    .notice("Everyone can now edit this track’s notes and instrument settings.");
+            }
+            Ok(id)
+        } else {
+            Ok(self.core.editor.add_slot(track, device, None, None)?)
+        }
+    }
+
+    pub fn load_preset(&mut self, slot: SlotId, index: usize) -> Result<(), SessionError> {
+        let kind = self
+            .instrument(slot)
+            .ok_or_else(|| SessionError::say("Select a built-in instrument."))?;
+        let patch = kind
+            .preset(index)
+            .ok_or_else(|| SessionError::say("Choose a preset in the list."))?;
+        let knobs: Vec<_> = patch.into_iter().map(|(id, v)| (id, Some(v))).collect();
+        Ok(self
+            .core
+            .editor
+            .group("Load Instrument Preset", |e| e.turn_knobs(slot, &knobs))?)
+    }
+
     /// Puts one of Moss's own effects into a strip. `index` counts the effects
     /// there, and `None` is behind the last one.
     pub fn insert_effect(
@@ -120,7 +177,7 @@ impl Session {
 
     /// Where a knob of one of Moss's own effects is heard now, in its own unit.
     pub fn knob(&self, slot: SlotId, id: u16) -> Option<f64> {
-        let parameter = self.effect(slot)?.parameter(id)?;
+        let parameter = parameter(self.project().slot(slot)?, id)?;
         if let Some(position) = self.moved_to(Automated::Knob(slot, id)) {
             return Some(parameter.from_unit(position));
         }
@@ -136,11 +193,11 @@ impl Session {
         slot: SlotId,
         knobs: &[(u16, Option<f64>)],
     ) -> Result<(), SessionError> {
-        let Some(effect) = self.effect(slot) else {
-            return Err(SessionError::say("This is none of Moss's own effects."));
+        let Some(device) = self.project().slot(slot) else {
+            return Err(SessionError::say("Choose a built-in instrument or effect."));
         };
         let limited = knobs.iter().map(|(id, value)| {
-            let parameter = effect.parameter(*id);
+            let parameter = parameter(device, *id);
             let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
             Ok((*id, value.map(|value| parameter.clamp(value))))
         });
@@ -157,11 +214,12 @@ impl Session {
         knobs: &[(u16, f64)],
         finished: bool,
     ) -> Result<(), SessionError> {
-        let effect = self.effect(slot);
-        let effect = effect.ok_or_else(|| SessionError::say("This effect has been removed."))?;
         let mut plain = Vec::new();
         for (id, value) in knobs {
-            let parameter = effect.parameter(*id);
+            let parameter = self
+                .project()
+                .slot(slot)
+                .and_then(|device| parameter(device, *id));
             let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
             let (of, value) = (Automated::Knob(slot, *id), parameter.clamp(*value));
             let is_held = self.is_held(of);

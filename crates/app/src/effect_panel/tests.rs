@@ -5,7 +5,8 @@ use std::{cell::Cell, rc::Rc};
 fn data(effect: Effect) -> PanelData {
     PanelData {
         slot: 7,
-        effect,
+        effect: Face::Fx(effect),
+        zones: vec![],
         track: "Vocal".into(),
         bypassed: false,
         values: BTreeMap::new(),

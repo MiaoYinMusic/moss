@@ -1495,3 +1495,145 @@ fn a_later_slot_edit_still_protects_the_region() {
     assert!(result.remarks.join(" ").contains("edited"));
     assert!(!rig.project().clip(clip).unwrap().muted);
 }
+
+#[test]
+fn sampler_is_shared_even_when_the_next_effect_is_owned() {
+    use moss_model::{UndoScope, Zone};
+    use moss_session::{Instrument, SampleTarget};
+    let mut anna = Rig::new("Anna");
+    let mut ben = share(&mut anna);
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Samples", None))
+        .unwrap();
+    let slot = anna.insert_instrument(track, Instrument::Sampler).unwrap();
+    let clip = play_notes(&mut anna, track, 0, &[60]);
+    let source = anna.project().clip(clip).unwrap().source;
+    // The only copy of the recording is still on another machine.
+    let mut c = Rig::new("Cleo");
+    let (_, original) = sing(&mut c, 1);
+    let recording = c
+        .project()
+        .recording(c.project().clip(original).unwrap().source)
+        .unwrap();
+    let file = recording.file;
+    let mut z = Zone::new(file, recording.frames);
+    let zone = anna.add_zone(slot, z).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.editor().slot_locked_by(slot), None);
+    assert_eq!(peak(&bounce(&mut ben)), 0.);
+    let note = NewNote {
+        start: BEAT,
+        length: BEAT,
+        key: 60,
+        velocity: 127,
+    };
+    anna.turn_knobs(slot, &[(2014, Some(-6.))]).unwrap();
+    ben.edit(|e| e.add_notes(source, &[note])).unwrap();
+    z.reverse = true;
+    ben.change_zone(zone, z).unwrap();
+    ben.turn_knobs(slot, &[(2006, Some(2.))]).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(anna.zones(slot).next(), Some((zone, &z)));
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::UpToDate));
+    let path = c.song().join("files").join(format!("{file}.wav"));
+    anna.add_zone_from_file(SampleTarget::Slot(slot), &path)
+        .unwrap();
+    until([&mut anna, &mut ben], "the sample arrives", |[a, b]| {
+        a.zones(slot).count() == 2
+            && b.file_state(file) == FileState::Ready
+            && a.file_state(file) == FileState::Ready
+    });
+    let other = anna.zones(slot).find(|(id, _)| *id != zone).unwrap().0;
+    anna.remove_zone(other).unwrap();
+    agree(&mut anna, &mut ben);
+    let dry = bounce(&mut anna);
+    assert!(loudness(&dry, 1, 2) > 0.05);
+    assert!(dry == bounce(&mut ben));
+    let fx = add_effect(&mut anna, track, effect(), 128);
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.missing_effects(clip), [fx]);
+    assert!(dry == bounce(&mut ben));
+    let wet = hear_the_same(&mut anna, &mut ben);
+    assert!(difference(&wet, &dry) > 0.01);
+    ben.edit(|e| {
+        e.add_notes(
+            source,
+            &[NewNote {
+                start: 2 * BEAT,
+                ..note
+            }],
+        )
+    })
+    .unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::WithoutEffects));
+    ben.undo(UndoScope::Edits).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_same_sound(&wet, &hear_the_same(&mut anna, &mut ben));
+    anna.insert_plugin(track, instrument(), None).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(ben.edit(|e| e.add_notes(source, &[note])).is_err());
+    anna.undo(UndoScope::Edits).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(ben.zones(slot).next(), Some((zone, &z)));
+    ben.edit(|e| e.add_notes(source, &[note])).unwrap();
+}
+
+#[test]
+fn sampler_conversion_keeps_the_audio_and_undo_restores_the_source() {
+    use moss_model::{FlexPoint, UndoScope};
+    use moss_session::{Instrument, SliceAt};
+    let mut rig = Rig::new("Anna");
+    let (_, clip) = sing(&mut rig, 1);
+    rig.edit(|e| {
+        e.flex(
+            clip,
+            &[FlexPoint {
+                frame: 24000,
+                heard_at: 24000,
+            }],
+            "Marker",
+        )
+    })
+    .unwrap();
+    let before = bounce(&mut rig);
+    rig.take_finished();
+    rig.slice_region(clip, SliceAt::Flex).unwrap();
+    rig.until("sliced", |s| s.bounce_jobs().next().is_none());
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    let track = result.tracks[0];
+    let slot = rig.project().instrument(track).unwrap().id;
+    assert_eq!(rig.instrument(slot), Some(Instrument::Sampler));
+    assert!(rig.project().clip(clip).unwrap().muted);
+    let zones: Vec<_> = rig
+        .zones(slot)
+        .map(|(_, z)| (z.keys, z.start, z.end))
+        .collect();
+    assert_eq!(zones, [((36, 36), 0, 24000), ((37, 37), 24000, 96000)]);
+    assert_same_sound(&before, &bounce(&mut rig));
+    let (first, &current_zone) = rig.zones(slot).next().unwrap();
+    let mut trim = current_zone;
+    trim.end = 20000;
+    rig.change_zone(first, trim).unwrap();
+    assert_eq!(rig.zones(slot).nth(1).unwrap().1.start, trim.end);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(rig.zones(slot).nth(1).unwrap().1.start, 24000);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert!(rig.project().track(track).is_none());
+    assert!(!rig.project().clip(clip).unwrap().muted);
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let slot = rig.insert_instrument(track, Instrument::Sampler).unwrap();
+    let source = rig.project().clip(clip).unwrap().source;
+    let id = rig.add_zone_from_recording(slot, source).unwrap();
+    assert!(rig.map_zones(slot, 128).is_err());
+    rig.map_zones(slot, 48).unwrap();
+    let mut zone = *rig.project().zone(id).unwrap().1;
+    assert_eq!(zone.keys, (48, 48));
+    zone.sustain = Some((6, 8));
+    zone.crossfade = 2;
+    assert!(rig.change_zone(id, zone).is_err());
+    rig.load_preset(slot, 1).unwrap();
+    assert!(rig.load_preset(slot, 9).is_err());
+}

@@ -60,10 +60,10 @@ pub(super) fn ring(b: Rect, unit: f32, w: &mut Window) {
     path(w, [at(unit, 6.), at(unit, 14.)], 2., theme::text());
 }
 
-pub(super) fn monitor_area(effect: Effect) -> Div {
+pub(super) fn monitor_area(effect: Face) -> Div {
     match effect {
-        Effect::Compressor => area(12., 46., 254., 286.),
-        Effect::Gain => area(12., 46., 342., 36.),
+        Face::Fx(Effect::Compressor) => area(12., 46., 254., 286.),
+        Face::Fx(Effect::Gain) => area(12., 46., 342., 36.),
         _ => area(12., 46., 392., 138.),
     }
     .rounded(px(6.))
@@ -78,7 +78,7 @@ struct Reading {
 }
 
 pub(super) struct Monitor {
-    effect: Effect,
+    effect: Face,
     reading: Reading,
     values: BTreeMap<u16, f64>,
 }
@@ -98,11 +98,11 @@ impl Monitor {
     pub fn update(&mut self, m: Meters, cx: &mut Context<Self>) {
         let db = |[l, r]: [f32; 2]| (20. * l.max(r).max(0.).log10()).clamp(-90., 24.);
         let mut next = self.reading;
-        if self.effect != Effect::Gain {
+        if self.effect != Face::Fx(Effect::Gain) {
             next.input = db(m.input);
             next.reduction = m.reduction.max(0.);
         }
-        if self.effect != Effect::Compressor {
+        if self.effect != Face::Fx(Effect::Compressor) {
             next.output = db(m.output);
         }
         if next != self.reading {
@@ -130,18 +130,22 @@ impl Render for Monitor {
             |_, _, _| (),
             move |b, _, w, cx| {
                 let rows = match effect {
-                    Effect::Compressor => {
+                    Face::Fx(Effect::Compressor) => {
                         compressor(b, &values, r.input, w, cx);
                         vec![("Reduction", r.reduction)]
                     }
-                    Effect::Limiter => vec![
+                    Face::Fx(Effect::Limiter) => vec![
                         ("Input", r.input),
                         ("Reduction", r.reduction),
                         ("Output", r.output),
                     ],
                     _ => vec![("Output", r.output)],
                 };
-                let height = if effect == Effect::Limiter { 46. } else { 36. };
+                let height = if effect == Face::Fx(Effect::Limiter) {
+                    46.
+                } else {
+                    36.
+                };
                 let top = b.bottom() - px(height * rows.len() as f32);
                 for (index, (name, db)) in rows.into_iter().enumerate() {
                     let y = top + px(height * (index as f32 + 0.5));
@@ -163,7 +167,11 @@ impl Render for Monitor {
                         format!("{db:.1} dB")
                     };
                     label(w, cx, value, right + px(10.), y, color);
-                    let half = px(if effect == Effect::Limiter { 9. } else { 5. });
+                    let half = px(if effect == Face::Fx(Effect::Limiter) {
+                        9.
+                    } else {
+                        5.
+                    });
                     let bar = |x, end| Rect::from_corners(point(x, y - half), point(end, y + half));
                     rect(w, bar(left, right), theme::control());
                     let length = (right - left) * fraction.clamp(0., 1.);

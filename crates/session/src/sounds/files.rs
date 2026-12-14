@@ -686,6 +686,16 @@ impl Files {
         Some(self.sound(hash)?.peaks.clone())
     }
 
+    pub fn samples_for(
+        &self,
+        zones: impl IntoIterator<Item = moss_model::Zone>,
+    ) -> Vec<crate::instruments::Sample> {
+        zones
+            .into_iter()
+            .filter_map(|z| Some((z, self.sound(z.file)?.samples.clone())))
+            .collect()
+    }
+
     fn sound(&self, hash: FileHash) -> Option<&Sound> {
         match &self.files.get(&hash)?.content {
             Content::Ready(sound) => Some(sound),

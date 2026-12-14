@@ -14,7 +14,7 @@ use moss_model::{
 
 use moss_host::ParameterInfo;
 
-use crate::effects::{effect_of, set, standing_at};
+use crate::effects::{parameters, set, standing_at};
 use crate::state::Core;
 use crate::{Session, SessionError};
 
@@ -373,16 +373,16 @@ fn movables(session: &Session, track: TrackId) -> Vec<Movable> {
             });
             continue;
         }
-        let Some(effect) = slot.device.built_in().and_then(effect_of) else {
+        let Some(params) = parameters(&slot.device) else {
             continue;
         };
         let name = |parameter: &moss_effects::Parameter| match parameter.group {
             "" => parameter.name.to_owned(),
             group => format!("{group} {}", parameter.name),
         };
-        let knobs = effect.parameters().iter();
+        let knobs = params.iter();
         found.push(Movable {
-            group: format!("{} {}", index + 1, effect.name()),
+            group: format!("{} {}", index + 1, slot.device.name()),
             slot: Some(slot.id),
             items: knobs
                 .map(|knob| (Automated::Knob(slot.id, knob.id), name(knob)))
@@ -494,8 +494,11 @@ impl Session {
                 .parameter_text(slot, id, value)
                 .unwrap_or_else(|| format!("{:.0}%", 100.0 * value)),
             Automated::Knob(slot, id) => {
-                let effect = self.effect(slot);
-                let parameter = effect.and_then(|effect| effect.parameter(id));
+                let parameter = self
+                    .project()
+                    .slot(slot)
+                    .and_then(|s| parameters(&s.device))
+                    .and_then(|list| list.iter().find(|p| p.id == id));
                 parameter.map_or_else(String::new, |it| it.text(it.from_unit(value)))
             }
         }

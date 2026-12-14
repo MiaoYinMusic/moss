@@ -147,6 +147,7 @@ pub(super) enum Purpose {
     Mix,
     Export,
     Place(InPlaceOptions, bool),
+    Sample(super::SampleTarget, Option<super::SliceAt>, ClipId),
 }
 
 pub(super) struct Request {

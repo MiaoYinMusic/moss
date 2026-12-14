@@ -115,7 +115,7 @@ impl Snapshot {
         old.len() == current.len()
             && old.iter().zip(current).all(|(slot, other)| {
                 let Some(&state) = self.settings.get(&slot.id) else {
-                    return slot == other;
+                    return slot == other && self.project.zones(slot.id).eq(now.zones(slot.id));
                 };
                 let mut saved = slot.clone();
                 saved.state = Some(state);
@@ -215,6 +215,7 @@ impl Snapshot {
                     device: slot.device.clone(),
                     settings: self.settings.get(&slot.id).copied().or(slot.state),
                     knobs: knobs_of(slot),
+                    zones: self.project.zones(slot.id).map(|(_, z)| *z).collect(),
                 });
             }
         }

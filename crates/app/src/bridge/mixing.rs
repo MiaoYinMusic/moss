@@ -317,6 +317,23 @@ impl Mixing {
                     .map_err(sentence)?;
             }
             AddPlugin {
+                track, ref choice, ..
+            } if let Some(kind) = choice.native => {
+                self.new_effect = Some(
+                    session
+                        .insert_instrument(track_id(track), kind)
+                        .map_err(sentence)?,
+                );
+            }
+            ReplacePlugin { slot, ref choice } if let Some(kind) = choice.native => {
+                let track = session
+                    .project()
+                    .slot(slot_id(slot))
+                    .ok_or("Select an existing instrument.")?
+                    .track;
+                self.new_effect = Some(session.insert_instrument(track, kind).map_err(sentence)?);
+            }
+            AddPlugin {
                 track,
                 ref choice,
                 position,
@@ -588,7 +605,12 @@ fn slot_status(status: SlotStatus) -> SlotState {
 
 fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
     let audio = clip.kind == TrackKind::Audio;
-    let version = (!audio && single).then(|| {
+    let local = clip.pinned.is_none()
+        && session
+            .project()
+            .instrument(clip.sound_from)
+            .is_some_and(|s| s.device.has_knobs());
+    let version = (!audio && single && !local).then(|| {
         let mut choices: Vec<_> = session
             .project()
             .versions_of(clip.source)

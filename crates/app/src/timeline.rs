@@ -51,6 +51,7 @@ pub enum Tool {
 }
 
 pub struct Timeline {
+    pub panels: Option<Entity<crate::effect_panel::Panels>>,
     pub document: Entity<Workspace>,
     pub viewport: Viewport,
     pub areas: Areas,
@@ -201,6 +202,7 @@ impl Timeline {
         })
         .detach();
         let mut this = Self {
+            panels: None,
             drag_mode: document.read(cx).session().drag_mode(),
             document,
             viewport: Viewport::default(),

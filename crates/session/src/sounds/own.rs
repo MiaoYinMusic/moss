@@ -6,33 +6,53 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future;
 use std::time::{Duration, Instant};
 
-use moss_effects::{Controls, Effect};
+use crate::instruments;
+use moss_effects::Parameter;
 use moss_host::{Health, KeyPress, Timing};
-use moss_model::{Automated, BuiltIn, Slot, SlotId};
+use moss_model::{Automated, Device, Slot, SlotId};
 
 use super::live::Loaded;
 use super::plugins::{LoadedPlugin, Reply};
 use crate::SAMPLE_RATE;
-use crate::effects::effect_of;
+use crate::effects::{effect_of, instrument_of};
 use crate::state::Core;
 
 /// The engine may play by an old plan for this long.
 const OLD_PLAN: Duration = Duration::from_millis(200);
 
-/// Makes an effect with the knobs of a slot. The error is a sentence.
-pub(super) fn load(device: &BuiltIn, knobs: &[(u16, f64)]) -> Result<(Loaded, OwnEffect), String> {
-    let Some(effect) = effect_of(device) else {
-        return Err(format!(
-            "This version of Moss does not have the effect “{}” yet. Update Moss.",
-            device.name
-        ));
+pub(super) enum Controls {
+    Effect(moss_effects::Controls),
+    Instrument(instruments::Controls),
+}
+
+impl Controls {
+    fn set(&self, id: u16, v: f64) {
+        match self {
+            Self::Effect(c) => c.set(id, v),
+            Self::Instrument(c) => c.set(id, v),
+        }
+    }
+}
+
+pub(super) fn load(
+    device: &Device,
+    knobs: &[(u16, f64)],
+    samples: Vec<instruments::Sample>,
+) -> Result<(Loaded, OwnEffect), String> {
+    let (processor, controls, parameters) = if let Some(kind) = instrument_of(device) {
+        let (processor, c) = instruments::create(kind, SAMPLE_RATE, knobs, samples);
+        (processor, Controls::Instrument(c), kind.parameters())
+    } else if let Some(effect) = device.built_in().and_then(effect_of) {
+        let (processor, c) = moss_effects::create(effect, SAMPLE_RATE, knobs);
+        (processor, Controls::Effect(c), effect.parameters())
+    } else {
+        return Err(format!("Update Moss to use “{}”.", device.name()));
     };
-    let (processor, controls) = moss_effects::create(effect, SAMPLE_RATE, knobs);
     let plugin = Own {
         latency: processor.latency(),
     };
     let own = OwnEffect {
-        effect,
+        parameters,
         controls,
         set: BTreeMap::new(),
         taken: BTreeMap::new(),
@@ -42,7 +62,7 @@ pub(super) fn load(device: &BuiltIn, knobs: &[(u16, f64)]) -> Result<(Loaded, Ow
 
 /// The main thread's half of an effect.
 pub(super) struct OwnEffect {
-    effect: Effect,
+    parameters: &'static [Parameter],
     pub controls: Controls,
     /// Where the knobs were put. `None` is for those that a curve moves.
     set: BTreeMap<u16, Option<f64>>,
@@ -58,7 +78,7 @@ impl OwnEffect {
         let has_curve: BTreeSet<_> = (project.automated(slot.track).into_iter())
             .filter(|of| project.heard_curve(*of).is_some())
             .collect();
-        for parameter in self.effect.parameters() {
+        for parameter in self.parameters {
             let of = Automated::Knob(slot.id, parameter.id);
             let held = core.mix.held.get(&of);
             let wanted = match held {

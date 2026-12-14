@@ -21,6 +21,9 @@
 
 mod automation;
 mod effects;
+#[path = "../../instruments/src/lib.rs"]
+pub mod instruments;
+pub use instruments::{Instrument, PADS};
 mod error;
 mod midi_files;
 mod ownership;
@@ -45,8 +48,8 @@ pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileState,
     FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId, LevelResult,
-    LoadedPlugin, Normalize, PluginHost, RegionLevels, RenderOptions, Reply, SlotState, SlotStatus,
-    SourceAction, SystemPlugins,
+    LoadedPlugin, Normalize, PluginHost, RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt,
+    SlotState, SlotStatus, SourceAction, SystemPlugins,
 };
 pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
 pub use transport::Transport;

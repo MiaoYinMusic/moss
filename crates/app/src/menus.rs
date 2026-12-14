@@ -893,6 +893,18 @@ impl Shell {
             run: Rc::new(|shell, window, cx| shell.open_lower(Lower::Editor, window, cx)),
             ..choice(label, false, |_, _| {})
         };
+        let convert = |name: &'static str, at| {
+            choice(name, false, move |shell, cx| {
+                shell.document.update(cx, |w, cx| {
+                    if let [clip] = w.selection().regions.as_slice() {
+                        let id = *clip;
+                        w.change(cx, |s| s.slice_region(id, at));
+                    } else {
+                        w.complain("Select one audio region to convert.", cx);
+                    }
+                });
+            })
+        };
         let inside = match is_midi {
             true => vec![
                 open("Open in Piano Roll"),
@@ -902,6 +914,14 @@ impl Shell {
             ],
             false => vec![
                 open("Open in Audio Editor"),
+                convert(
+                    "Convert to New Sampler Track · Hits",
+                    moss_session::SliceAt::Hits,
+                ),
+                convert(
+                    "Convert to New Sampler Track · Flex Markers",
+                    moss_session::SliceAt::Flex,
+                ),
                 command::<Quantize>(false),
                 command::<SliceAtTransients>(false),
                 command::<SliceAtFlexMarkers>(false),

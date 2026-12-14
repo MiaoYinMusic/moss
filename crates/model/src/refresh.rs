@@ -116,6 +116,18 @@ impl Project {
                     }
                     dirty.tracks.insert(id);
                 }
+                Some(Birth::Zone(slot)) => {
+                    let id = crate::ZoneId(id);
+                    if let Value::Zone(zone) = record.raw(Field::ZONE)
+                        && !record.is_deleted()
+                        && zone.valid()
+                    {
+                        self.zones.insert(id, (*slot, **zone));
+                    } else {
+                        self.zones.remove(&id);
+                    }
+                    dirty.tracks.extend(self.slot(*slot).map(|s| s.track));
+                }
                 Some(Birth::Slot(device)) => {
                     let id = SlotId(id);
                     let old = match slot(id, device, record) {
@@ -749,11 +761,11 @@ fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
         state: record.file(Field::STATE),
         owner: match device {
             Device::Vst3(_) => record.object(Field::OWNER).map(PersonId),
-            Device::BuiltIn(_) => None,
+            Device::BuiltIn(_) | Device::Instrument { .. } => None,
         },
         knobs: match device {
             Device::Vst3(_) => BTreeMap::new(),
-            Device::BuiltIn(_) => record.knobs(),
+            Device::BuiltIn(_) | Device::Instrument { .. } => record.knobs(),
         },
         position: *position,
         created: record.created(),

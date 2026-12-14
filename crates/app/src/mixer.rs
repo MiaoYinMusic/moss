@@ -119,6 +119,7 @@ pub(crate) mod examples {
                     category: ["Synth", "Keys", "EQ", "Modulation"][i % 4].into(),
                     instrument: i % 4 < 2,
                     built_in: None,
+                    native: None,
                 })
                 .chain(PluginCatalog::default().choices)
                 .collect(),

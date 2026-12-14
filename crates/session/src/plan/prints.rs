@@ -70,7 +70,7 @@ impl Prints {
         let passages = passages.into_iter().map(|passage| {
             let is_right = match passage.sound {
                 PassageSound::Notes { fit, .. } => matches!(fit, Fit::Exact | Fit::Pinned),
-                PassageSound::Audio(_) => true,
+                PassageSound::Live { .. } | PassageSound::Audio(_) => true,
             };
             let mut choice = match is_live && (is_in_hand || !is_right) {
                 // The file would be of older notes or settings.
@@ -93,7 +93,12 @@ impl Prints {
         let mut groups: BTreeMap<Vec<SlotId>, Vec<PlanClip>> = BTreeMap::new();
         // Notes without any file have no passage.
         let notes = project.clips_on(track).filter(|clip| {
-            clip.kind == TrackKind::Instrument && !clip.muted && project.version_for(clip).is_none()
+            clip.kind == TrackKind::Instrument
+                && !clip.muted
+                && project.version_for(clip).is_none()
+                && !project
+                    .instrument(track)
+                    .is_some_and(|s| s.device.has_knobs())
         });
         let nothing = Behind {
             state: RegionSound::WithoutEffects,
@@ -150,7 +155,7 @@ impl Prints {
         let passages = passages.filter(|(_, choice)| choice.print.is_none());
         let spans = passages.flat_map(|(passage, _)| match &passage.sound {
             PassageSound::Audio(spans) => spans.as_slice(),
-            PassageSound::Notes { .. } => &[],
+            PassageSound::Notes { .. } | PassageSound::Live { .. } => &[],
         });
         spans.cloned().collect()
     }
@@ -301,6 +306,7 @@ impl PrintPlan {
             return vec![need_for(&project.placed(&job.passage, print))];
         }
         match &job.passage.sound {
+            PassageSound::Live { .. } => super::sample_needs(project, job.passage.track),
             PassageSound::Audio(spans) => spans.iter().map(|span| need_of(project, span)).collect(),
             PassageSound::Notes { .. } => {
                 let window = window_of(project, &job.passage);
@@ -317,6 +323,7 @@ impl PrintPlan {
             vec![clip_of(project, material, &placed)?]
         } else {
             match &passage.sound {
+                PassageSound::Live { .. } => vec![],
                 PassageSound::Audio(spans) => {
                     let clips = spans
                         .iter()
@@ -365,7 +372,7 @@ impl PrintPlan {
                 let points = curve.points().iter();
                 let points = points.map(|(tick, value)| (tick - first.start, *value));
                 Some(PlanParameter {
-                    slot: index + 1,
+                    slot: index + usize::from(!job.plays_instrument()),
                     parameter,
                     curve: Curve::new(curve.motion(), points)?,
                 })
@@ -373,7 +380,20 @@ impl PrintPlan {
         let mut parameters: Vec<_> = parameters.collect();
         parameters.sort_by_key(|it| (it.slot, it.parameter));
         let start = passage.start - first.start;
-        let end = clips.iter().map(|clip| clip.end).max()?;
+        let mut music = moss_model::Performance::default();
+        let end = if job.plays_instrument() {
+            music = project.live_performance(passage)?;
+            for n in &mut music.notes {
+                n.start -= first.start;
+                n.end -= first.start;
+            }
+            for c in &mut music.controls {
+                c.tick -= first.start;
+            }
+            passage.end - first.start
+        } else {
+            clips.iter().map(|clip| clip.end).max()?
+        };
         // A clip that is cut rings on for a moment, which the engine cuts short where
         // playback ends.
         let moment = tempo.after_frames(end, 0.05 * SAMPLE_RATE).ceil() as Ticks;
@@ -382,6 +402,9 @@ impl PrintPlan {
             plan: Plan {
                 tracks: vec![PlanTrack {
                     key: key_of(passage.track),
+                    is_instrument: job.plays_instrument(),
+                    notes: super::plan_notes(&music),
+                    controls: super::plan_controls(&music),
                     gain: 1.0,
                     clips: clips.into(),
                     automation: PlanAutomation {

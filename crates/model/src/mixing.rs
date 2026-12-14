@@ -112,7 +112,7 @@ impl Project {
             Automated::Tempo => self.points.get(&of),
             Automated::Parameter(slot, _) => self.lanes(slot)?.get(&of),
             Automated::Knob(slot, _) => {
-                self.slot(slot)?.device.built_in()?;
+                self.slot(slot)?.device.has_knobs().then_some(())?;
                 self.points.get(&of)
             }
             _ => {
@@ -228,9 +228,7 @@ impl Project {
             .lanes(slot)
             .into_iter()
             .flat_map(move |map| map.range(parameters.clone()));
-        let built_in = self
-            .slot(slot)
-            .is_some_and(|s| s.device.built_in().is_some());
+        let built_in = self.slot(slot).is_some_and(|s| s.device.has_knobs());
         self.points
             .range(knobs)
             .filter(move |_| built_in)

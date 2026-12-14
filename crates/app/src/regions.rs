@@ -750,8 +750,41 @@ impl Timeline {
         drag
     }
 
+    pub fn sample_target(&self, p: Pt, cx: &App) -> Option<moss_session::SampleTarget> {
+        use moss_session::SampleTarget;
+        if let Some(slot) = self.panels.as_ref().and_then(|v| v.read(cx).sampler_at(p)) {
+            return Some(SampleTarget::Slot(slot));
+        }
+        // Keep the empty lanes available for regular audio imports.
+        if !self.areas.headers.contains(&p) {
+            return None;
+        }
+        match self.track_under(p, cx) {
+            None => Some(SampleTarget::New),
+            Some(t) if self.document.read(cx).project().track(t)?.kind == TrackKind::Instrument => {
+                Some(SampleTarget::Track(t))
+            }
+            _ => None,
+        }
+    }
+
     pub fn release_region(&mut self, drag: RegionDrag, cx: &mut Context<Self>) {
         let preview = std::mem::take(&mut self.preview);
+        if drag.part == Part::Move
+            && passed_threshold(drag.pressed, drag.now)
+            && self
+                .document
+                .read(cx)
+                .project()
+                .clip(drag.id)
+                .is_some_and(|c| c.kind == TrackKind::Audio)
+            && let Some(target) = self.sample_target(drag.now, cx)
+        {
+            self.document.update(cx, |w, cx| {
+                w.change(cx, |s| s.add_zone_from_region(target, drag.id));
+            });
+            return;
+        }
         // Dropping on a bus must not move the region along its original track.
         if drag.part == Part::Move
             && !preview.is_empty()

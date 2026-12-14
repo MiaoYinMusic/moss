@@ -353,6 +353,21 @@ impl Planner {
     }
 }
 
+pub(crate) fn sample_needs(project: &Project, track: TrackId) -> Vec<Need> {
+    let Some(slot) = project.instrument(track) else {
+        return vec![];
+    };
+    project
+        .zones(slot.id)
+        .map(|(_, z)| Need {
+            file: z.file,
+            shape: Shape::faster(1.),
+            start: 0,
+            end: moss_model::MAX_TIME,
+        })
+        .collect()
+}
+
 impl Need {
     /// Keep the first use in play order and include the other tracks and copies.
     fn together(needs: impl Iterator<Item = Need>) -> Vec<Need> {
@@ -544,6 +559,9 @@ impl Planned {
         // files for the bounce when the whole instrument is available.
         let use_files = || {
             bouncing
+                && !project
+                    .instrument(track)
+                    .is_some_and(|s| s.device.has_knobs())
                 && project.tempo().constant().is_none()
                 && project
                     .first_segment(track)
@@ -603,6 +621,7 @@ impl Planned {
                 windows.push(older.map_or(current, window));
             }
         }
+        needs.extend(sample_needs(project, track));
         merge(&mut windows);
         needs.extend(windows.iter().map(|window| window.need.clone()));
         let clips = windows.iter().filter_map(|window| window.clip(material));
@@ -988,7 +1007,12 @@ fn sound_before_effects(project: &Project, material: &impl Material, clip: &Clip
             None => RegionSound::NoSound,
         };
     }
-    if plays_here(clip) && material.plays_live(clip.track) {
+    if plays_here(clip)
+        && (material.plays_live(clip.track)
+            || project
+                .instrument(clip.track)
+                .is_some_and(|s| s.device.has_knobs()))
+    {
         return RegionSound::UpToDate;
     }
     let mut state = RegionSound::UpToDate;

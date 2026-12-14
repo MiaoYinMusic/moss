@@ -61,7 +61,7 @@ scripts/bundle.sh --open
 
 Choose **New Project**, give it a name and click **Create**.
 
-- **For keys**, press `⌥⌘S` for a software instrument track. Press `I` if the Inspector is hidden. Click **Instrument** on the channel strip and choose a VST3 instrument. Play a MIDI keyboard or press `⌘K` to play from the computer keyboard.
+- **For keys**, press `⌥⌘S` for a software instrument track. Press `I` if the Inspector is hidden. Click **Instrument** on the channel strip and choose **Synth**, **Drums**, **Sampler** or a VST3 instrument. Play a MIDI keyboard or press `⌘K` to play from the computer keyboard.
 - **For vocals**, press `⌥⌘A` for an audio track. Choose your interface in **Settings → Audio**, then the input of the track in the first slot of its channel strip. Press `⌃R` to arm the selected track. Arm several tracks with different inputs to record them together. Press `⌃I` or click **I** on the track or channel strip to hear yourself through the track’s effects, even during playback. Use headphones to avoid feedback. By default, armed tracks also monitor while stopped or recording.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
@@ -129,7 +129,9 @@ Use `⌘E` for the selected track or `⇧⌘E` for every track with regions. The
 
 ## Working together
 
-Here's the design for two Macs. Today you can try both roles on one Mac.
+Both people can edit notes, presets, automation and sample zones on the three built-in instruments. Each Mac plays them locally. Drag a file or an audio region onto Sampler. To play slices from C1 upwards, right-click an audio region and choose **Convert to New Sampler Track**. The original stays muted until you unmute it or undo the conversion.
+
+For VST3 instruments, here's the design for two Macs. Today you can try both roles on one Mac.
 
 ```mermaid
 flowchart LR
@@ -140,9 +142,9 @@ flowchart LR
 
 Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. Moss's own effects run on both Macs, so both people hear them. Any other VST3 effect on a track is shared as sound, too: its owner's Mac turns the result into audio, and nobody else has to install it. A VST3 effect on a bus or on the main output is heard only on a Mac that has it.
 
-MIDI regions follow the latest sound by default. To keep an earlier version for just one region, select it and choose **Version** in the Inspector. To render again, choose **Track → Render Track for Others**.
+On VST3 tracks, MIDI regions follow the latest sound by default. To keep an earlier version for just one region, select it and choose **Version** in the Inspector. To render again, choose **Track → Render Track for Others**.
 
-The person who adds a plug-in owns that slot. Both people can see the notes.
+The person who adds a VST3 plug-in owns that slot. Both people can see the notes.
 
 | What changes | Who can change it |
 | --- | --- |
@@ -150,7 +152,8 @@ The person who adds a plug-in owns that slot. Both people can see the notes.
 | Region gain, fades, reverse and stretch | Either person |
 | Track volume, pan and mute, and their automation | Either person |
 | Buses, sends and built-in effects | Either person |
-| MIDI notes, quantization and transposition | The instrument owner, or whoever takes over |
+| Built-in instruments, their notes and sample zones | Either person |
+| VST3 instrument notes, quantization and transposition | The instrument owner, or whoever takes over |
 | VST3 settings or replacement | The owner of that slot |
 | Bypassing or removing an effect | Either person |
 | Solo and record enable | Each person independently |
@@ -161,7 +164,7 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, VST3, arranging, tempo changes, markers and song sections, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
+| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, VST3, arranging, tempo changes, markers and song sections, automation, buses and sends, built-in instruments and effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
 | Next | Sharing across Macs |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |

@@ -145,6 +145,7 @@ entity_id!(
     /// Stable identity of a plug-in slot.
     SlotId
 );
+entity_id!(ZoneId);
 entity_id!(
     /// Stable identity of a send.
     SendId

@@ -51,6 +51,11 @@ pub struct Passage {
 pub enum PassageSound {
     /// Recordings. They touch each other: the takes of a comp, or one region.
     Audio(Vec<AudioSpan>),
+    /// An instrument that plays on every computer.
+    Live {
+        source: crate::SourceId,
+        zero: Ticks,
+    },
     /// The file of an instrument.
     Notes {
         version: VersionId,
@@ -116,6 +121,12 @@ pub struct PrintJob {
     pub input: Option<PrintId>,
     pub recipe: PrintRecipe,
     pub(crate) effects: Vec<EffectHash>,
+}
+
+impl PrintJob {
+    pub fn plays_instrument(&self) -> bool {
+        self.input.is_none() && matches!(self.passage.sound, PassageSound::Live { .. })
+    }
 }
 
 /// A finished one.
@@ -201,7 +212,7 @@ impl Project {
         let slots = self.slots(track);
         let in_files = self.first_segment(track).last().map(|slot| slot.id);
         let first = slots.iter().position(|slot| Some(slot.id) == in_files);
-        let is_instrument = |slot: &Slot| slot.device.is_instrument();
+        let is_instrument = |slot: &Slot| slot.device.is_instrument() && !slot.device.has_knobs();
         let first = first.map_or(0, |last| last + 1);
         (slots[first..].iter()).filter(move |slot| !slot.bypassed && !is_instrument(slot))
     }
@@ -262,6 +273,24 @@ impl Project {
         let mut passages: Vec<Passage> = Vec::new();
         for clip in clips {
             for (start, end) in clip.passes() {
+                if clip.pinned.is_none()
+                    && clip.sound_from == track
+                    && self
+                        .instrument(track)
+                        .is_some_and(|s| s.device.has_knobs() && !s.bypassed)
+                {
+                    passages.push(Passage {
+                        track,
+                        start,
+                        end,
+                        clips: vec![clip.id],
+                        sound: PassageSound::Live {
+                            source: clip.source,
+                            zero: start - clip.source_start,
+                        },
+                    });
+                    continue;
+                }
                 let at = self
                     .tempo
                     .constant()
@@ -347,8 +376,51 @@ impl Project {
         Some((hash.finalize().into(), effects))
     }
 
+    /// The same window and carried controllers feed the hash and the print.
+    pub fn live_performance(&self, passage: &Passage) -> Option<crate::Performance> {
+        let PassageSound::Live { zero, .. } = passage.sound else {
+            return None;
+        };
+        let mut clip = self.clip(*passage.clips.first()?)?.clone();
+        clip.start = passage.start;
+        clip.source_start = passage.start - zero;
+        clip.source_end = passage.end - zero;
+        clip.length = passage.end - passage.start;
+        clip.repeats_until = passage.end;
+        clip.looped = crate::Loop::Off;
+        Some(self.performance_alone(&[&clip]))
+    }
+
     fn hashed_pieces(&self, passage: &Passage) -> Option<Vec<Piece>> {
         Some(match &passage.sound {
+            PassageSound::Live { .. } => {
+                let music = self.live_performance(passage)?;
+                let mut hash = Sha256::new();
+                hash.update(b"moss live notes 1");
+                for n in music.notes {
+                    hash.update((n.start - passage.start).to_le_bytes());
+                    hash.update((n.end - passage.start).to_le_bytes());
+                    hash.update([n.key, n.velocity]);
+                }
+                hash.update(b"controllers");
+                for c in music.controls {
+                    hash.update(
+                        postcard::to_stdvec(&(c.tick - passage.start, c.kind, c.amount)).ok()?,
+                    );
+                }
+                vec![Piece {
+                    file: FileHash(hash.finalize().into()),
+                    start: 0,
+                    end: passage.end - passage.start,
+                    first_frame: 0,
+                    frames: 0,
+                    gain: 0,
+                    speed: 1f64.to_bits(),
+                    fades: [0; 4],
+                    seams: [false; 2],
+                    flex: None,
+                }]
+            }
             PassageSound::Audio(spans) => (spans.iter())
                 .map(|span| Piece {
                     file: span.file,
@@ -445,6 +517,14 @@ impl Project {
                 hash.update(plugin.class_id);
                 hash.update(slot.state.map_or([0; 32], |state| state.0));
             }
+            Device::Instrument { number, .. } => {
+                hash.update(b"moss instrument");
+                hash.update(number.to_le_bytes());
+                hash.update(hash_of(&slot.knobs).0);
+                for (_, zone) in self.zones(slot.id) {
+                    hash.update(postcard::to_stdvec(zone).ok()?);
+                }
+            }
             Device::BuiltIn(effect) => {
                 hash.update(b"moss");
                 hash.update(effect.effect.to_le_bytes());
@@ -507,6 +587,10 @@ impl Project {
         must_fit: impl Fn(SlotId) -> bool,
         is_here: impl Fn(FileHash) -> bool,
     ) -> Option<Vec<Printed>> {
+        // A stale print would hide somebody's new notes. Play them live.
+        if matches!(passage.sound, PassageSound::Live { .. }) {
+            return None;
+        }
         let candidates = self.prints.by_effect.get(segment.through.last()?)?;
         let pieces = self.pieces(passage)?;
         let mut now = HashMap::new();
@@ -544,6 +628,7 @@ impl Project {
     /// What goes into a passage, as it is kept with the print.
     fn pieces(&self, passage: &Passage) -> Option<Vec<PrintPiece>> {
         Some(match &passage.sound {
+            PassageSound::Live { .. } => Vec::new(),
             PassageSound::Audio(spans) => (spans.iter())
                 .map(|span| PrintPiece {
                     file: span.file,
@@ -661,14 +746,15 @@ impl Project {
 }
 
 impl Passage {
-    fn notes_key(&self) -> Option<(VersionId, Ticks, u64)> {
+    fn notes_key(&self) -> Option<(bool, u128, Ticks, u64)> {
         match self.sound {
             PassageSound::Notes {
                 version,
                 zero,
                 gain_db,
                 ..
-            } => Some((version, zero, gain_db.to_bits())),
+            } => Some((false, version.raw(), zero, gain_db.to_bits())),
+            PassageSound::Live { source, zero } => Some((true, source.raw(), zero, 0)),
             PassageSound::Audio(_) => None,
         }
     }
@@ -729,7 +815,7 @@ impl Print {
         }
         let map = match &passage.sound {
             PassageSound::Audio(spans) => spans[index].flex.as_ref().map(|(_, map)| map),
-            PassageSound::Notes { .. } => None,
+            PassageSound::Notes { .. } | PassageSound::Live { .. } => None,
         };
         let output = |f: i64| map.map_or(f as f64, |map| map.output_frame(f as f64));
         let elapsed = |a, b| (output(b) - output(a)) / piece.speed;

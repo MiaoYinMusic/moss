@@ -150,6 +150,7 @@ impl Shell {
         });
         let mixing = Mixing::new(library, cx);
         let effects = Effects::new(cx);
+        timeline.update(cx, |t, _| t.panels = Some(effects.panels.clone()));
         let roll = cx.new(PianoRoll::new);
         let audio = cx.new(AudioEditor::new);
         let people_panel = cx.new(|_| PeoplePanel::default());
@@ -1018,6 +1019,23 @@ impl Shell {
     /// Files from the Finder land where they are dropped.
     fn dropped(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         let position = window.mouse_position();
+        if let Some(target) = self.timeline.read(cx).sample_target(position, cx)
+            && files.paths().iter().all(|p| {
+                p.extension().is_some_and(|e| {
+                    matches!(
+                        e.to_string_lossy().to_lowercase().as_str(),
+                        "wav" | "aif" | "aiff" | "mp3" | "m4a" | "flac" | "caf" | "aac"
+                    )
+                })
+            })
+        {
+            self.document.update(cx, |w, cx| {
+                for path in files.paths() {
+                    w.change(cx, |s| s.add_zone_from_file(target, path));
+                }
+            });
+            return;
+        }
         let from = self.timeline.update(cx, |timeline, cx| {
             let tick = timeline.tick_under(position);
             let snapped = timeline.snapped(tick, window.modifiers(), cx);
@@ -1150,9 +1168,9 @@ impl Shell {
     /// The window of a plug-in, or the panel of one of Moss's own effects.
     fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            match w.session().effect(slot) {
-                Some(_) => self.effects.open(w.session(), slot, cx),
-                None => drop(w.change(cx, |session| session.open_plugin_window(slot))),
+            match w.session().effect(slot).is_some() || w.session().instrument(slot).is_some() {
+                true => self.effects.open(w.session(), slot, cx),
+                false => drop(w.change(cx, |session| session.open_plugin_window(slot))),
             };
         });
     }

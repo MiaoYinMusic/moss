@@ -100,6 +100,7 @@ impl Field {
     pub const REVERSE: Self = Self(82);
     pub const STRETCH: Self = Self(83);
 
+    pub const ZONE: Self = Self(90);
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people
@@ -139,6 +140,7 @@ pub enum Value {
         right: Ticks,
         ticks: Ticks,
     },
+    Zone(Box<crate::Zone>),
     /// Bytes of a newer version of Moss.
     #[serde(skip)]
     Raw(Box<[u8]>),
@@ -244,6 +246,7 @@ pub enum Birth {
     SongSection {
         length: Ticks,
     },
+    Zone(SlotId),
 }
 
 /// What a curve of automation moves.
@@ -368,6 +371,10 @@ pub enum Device {
     /// Belongs to nobody: it runs on every computer, so everybody hears it and
     /// may change it.
     BuiltIn(BuiltIn),
+    Instrument {
+        number: u16,
+        name: String,
+    },
 }
 
 impl Device {
@@ -375,6 +382,7 @@ impl Device {
         match self {
             Self::Vst3(plugin) => plugin.is_instrument,
             Self::BuiltIn(_) => false,
+            Self::Instrument { .. } => true,
         }
     }
 
@@ -382,20 +390,25 @@ impl Device {
         match self {
             Self::Vst3(plugin) => &plugin.name,
             Self::BuiltIn(effect) => &effect.name,
+            Self::Instrument { name, .. } => name,
         }
+    }
+
+    pub fn has_knobs(&self) -> bool {
+        matches!(self, Self::BuiltIn(_) | Self::Instrument { .. })
     }
 
     pub fn built_in(&self) -> Option<&BuiltIn> {
         match self {
             Self::BuiltIn(effect) => Some(effect),
-            Self::Vst3(_) => None,
+            Self::Vst3(_) | Self::Instrument { .. } => None,
         }
     }
 
     pub fn vst3(&self) -> Option<&Plugin> {
         match self {
             Self::Vst3(plugin) => Some(plugin),
-            Self::BuiltIn(_) => None,
+            Self::BuiltIn(_) | Self::Instrument { .. } => None,
         }
     }
 }
@@ -585,6 +598,25 @@ impl<T: Into<Self>> From<Option<T>> for Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instrument_tags_append_and_future_devices_survive() {
+        let slot = |device| Value::Birth(Birth::Slot(Box::new(device))).to_bytes();
+        let effect = slot(Device::BuiltIn(BuiltIn {
+            effect: 0,
+            name: "".into(),
+        }));
+        let mut new = slot(Device::Instrument {
+            number: 0,
+            name: "".into(),
+        });
+        let index = effect.iter().zip(&new).position(|(a, b)| a != b).unwrap();
+        assert_eq!((effect[index], new[index]), (1, 2));
+        assert_eq!(Value::from_bytes(&new).to_bytes(), new);
+        new[index] += 1;
+        assert_eq!(Value::from_bytes(&new), Value::Raw(new.clone().into()));
+        assert_eq!(Value::from_bytes(&new).to_bytes(), new);
+    }
 
     #[test]
     fn an_unrecognized_parameter_address_round_trips_as_an_opaque_value() {

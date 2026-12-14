@@ -2280,6 +2280,9 @@ mod tests {
             }
         );
         click(cx, "Instrument");
+        for _ in moss_session::Instrument::ALL {
+            cx.simulate_keystrokes("down");
+        }
         cx.simulate_keystrokes("down down right left right down up enter");
         assert!(
             matches!(events.try_recv(),Ok(StripEvent::AddPlugin {choice,..}) if choice.instrument && choice.category=="Keys")
@@ -2450,9 +2453,11 @@ mod tests {
         let mut events = cx.events(&view);
         view.update(cx, |v, cx| v.set_catalog(Rc::default(), cx));
         click(cx, "Instrument");
-        assert!(cx.debug_bounds("menu-Moss").is_none());
-        cx.simulate_input("Moss");
-        cx.simulate_keystrokes("enter escape");
+        for name in ["menu-Moss", "menu-Synth", "menu-Drums", "menu-Sampler"] {
+            assert!(cx.debug_bounds(name).is_some());
+        }
+        assert!(cx.debug_bounds("menu-Gain").is_none());
+        cx.simulate_keystrokes("escape");
         assert!(events.try_recv().is_err());
         click(cx, "Audio FX");
         let heading = cx.debug_bounds("menu-Moss").unwrap();

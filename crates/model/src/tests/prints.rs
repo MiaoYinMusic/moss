@@ -309,7 +309,7 @@ fn a_comp_is_printed_in_one_go() {
     let pieces: Vec<_> = (passages.iter())
         .map(|passage| match &passage.sound {
             PassageSound::Audio(spans) => (passage.start / BAR, passage.end / BAR, spans.len()),
-            PassageSound::Notes { .. } => panic!(),
+            PassageSound::Notes { .. } | PassageSound::Live { .. } => panic!(),
         })
         .collect();
     assert!(pieces.iter().all(|(start, end, _)| end > start));
@@ -486,4 +486,70 @@ fn simultaneous_gain_stretch_and_fades_survive_and_invalidate_prints() {
     band.sync_all();
     let c = band.editors[1].project().clip(id).unwrap();
     assert_eq!((c.stretch, c.reverse, c.fade_out_curve), (1., true, 56));
+}
+
+#[test]
+fn shared_instrument_knobs_stay_on_the_track_and_change_the_effect_print() {
+    let mut band = Band::new(2);
+    let a = &mut band.editors[0];
+    let track = a.synth_track("Owned");
+    let clip = a.chords(track, BAR, BAR);
+    let old = a.project().instrument(track).unwrap().id;
+    let source = a.project().clip(clip).unwrap().source;
+    band.sync_all();
+    assert!(band.editors[1].notes_locked_by(source).is_some());
+    let a = &mut band.editors[0];
+    let slot = a
+        .replace_slot(
+            old,
+            Device::Instrument {
+                number: 2,
+                name: "Sampler".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let z = crate::Zone::new(hash(77), 48000);
+    let first = a.add_zone(slot, z).unwrap();
+    let second = a.add_zone(slot, z).unwrap();
+    assert!(a.render(clip).is_none());
+    assert!(jobs(a).is_empty());
+    band.sync_all();
+    let b = &mut band.editors[1];
+    assert_eq!(b.notes_locked_by(source), None);
+    let lane = Automated::Knob(slot, 2014);
+    b.add_points(lane, &[(BAR, 0.6), (BAR + BEAT, 0.8)])
+        .unwrap();
+    let points = b.project().points(lane);
+    b.move_clips(&[ClipTarget {
+        clip,
+        track,
+        start: 2 * BAR,
+    }])
+    .unwrap();
+    assert_eq!(b.project().points(lane), points);
+    b.change_zone(first, crate::Zone { reverse: true, ..z })
+        .unwrap();
+    let a = &mut band.editors[0];
+    a.change_zone(second, crate::Zone { pan: 0.3, ..z })
+        .unwrap();
+    let fx = a
+        .add_slot(track, plugin("Comp", false), None, Some(hash(88)))
+        .unwrap();
+    band.sync_all();
+    assert!(jobs(&band.editors[1]).is_empty());
+    let a = &mut band.editors[0];
+    assert!(a.project().zone(first).unwrap().1.reverse);
+    assert_eq!(a.project().zone(second).unwrap().1.pan, 0.3);
+    let job = jobs(a).pop().unwrap();
+    assert_eq!(&*job.segment.through, &[slot, fx]);
+    assert!(job.plays_instrument());
+    let mut recipes = std::collections::BTreeSet::from([job.recipe]);
+    a.change_zone(first, z).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    a.turn_knobs(slot, &[(2000, Some(1.))]).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    a.add_points(lane, &[(2 * BAR + BEAT, 0.1)]).unwrap();
+    assert!(recipes.insert(jobs(a)[0].recipe));
+    band.sync_all();
 }

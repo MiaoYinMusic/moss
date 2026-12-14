@@ -83,6 +83,18 @@ scripts/drive-pair.sh target/mix scripts/drive-mixing.py
 
 自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），15 秒后仍不一致就列出差异。`expect(文字)` 还会检查两边的工程都含有这段文字。`compare("mix.wav")` 比较两边同名的并轨文件，返回左右声道的采样、峰值和最大差别（dBFS）。
 
+检查自带乐器时，两边都留空插件目录。
+
+```sh
+scripts/drive-pair.sh target/instruments/pair scripts/drive-instruments.py
+```
+
+Anna 导入 MIDI，依次打开 Synth、Drums 和 Sampler，再把一个音频片段拖到轨道头。Ben 改滤波器，在钢琴卷帘里加音符。脚本比较两边的 `shared.wav`，检查非静音和逐采样相等。面板截图在 `anna/Synth.png`、`anna/Drums.png`、`anna/Sampler.png`。状态里 `slot` 的主人是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒放开关。`here sample Ready` 表示这台电脑已经拿到文件。
+
+- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预设，`#preset-0` 是第一项。
+- `#pad-38` 选军鼓并试听。拖 `#knob-2001` 改截止频率。
+- `#zone-0` 选第一个分区，`#sample-0` 到 `#sample-4` 依次为头、尾、循环头、循环尾、交叉长度。后三项要先点 `#sampler-Loop`。上下拖 `#zone-field-0` 到 `#zone-field-8` 调整分区下方从左到右的各项。
+
 两边默认都没有插件。只给一个人装插件，用 `MOSS_DRIVE_PLUGINS_ANNA` 或 `MOSS_DRIVE_PLUGINS_BEN` 指定文件夹。`scripts/drive-prints.py` 检查 Ben 没有装某个效果器时听到的是否和 Anna 一样，`MOSS_EFFECT` 写效果器的名字：
 
 ```sh

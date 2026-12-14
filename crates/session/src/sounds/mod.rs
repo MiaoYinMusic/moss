@@ -31,7 +31,9 @@ mod parameters;
 mod plugins;
 mod render;
 mod rides;
+mod sampler;
 mod seat;
+pub use sampler::{SampleTarget, SliceAt};
 mod slots;
 mod task;
 mod temporary;
@@ -116,9 +118,7 @@ impl Sounds {
     /// plan afterwards.
     pub fn tick(&mut self, core: &mut Core, around: &Surroundings) -> News {
         let has_edits = !around.dirty.tracks.is_empty();
-        let tracks = (self.slots).tick(core, has_edits, around.is_shared, around.arrived);
 
-        self.tick_parameters(core, false);
         let mut files = Vec::new();
         if let Some((file, sound)) = self.imports.tick(core) {
             self.files.insert(file, sound);
@@ -132,6 +132,14 @@ impl Sounds {
             .cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
 
+        let tracks = self.slots.tick(
+            core,
+            has_edits || !files.is_empty(),
+            around.is_shared,
+            around.arrived,
+            &self.files,
+        );
+        self.tick_parameters(core, false);
         // A recording gets all the power that there is.
         let is_busy = !self.bouncing.is_empty() || core.transport.recording;
         let mut renders = std::mem::take(&mut self.renders);
