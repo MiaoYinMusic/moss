@@ -7,8 +7,9 @@ use std::collections::{BTreeMap, HashSet};
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
-    Agent, Bpm, ChangeId, ChangeKind, ClipTarget, ControlKind, EditError, FlexMode, FlexPoint,
-    Loop, NewControl, NewTake, NewTakes, Stroke, TimeSignature, UndoScope,
+    Agent, Automated, Bpm, BuiltIn, ChangeId, ChangeKind, ClipTarget, ControlKind, EditError,
+    FlexMode, FlexPoint, Loop, NewControl, NewTake, NewTakes, Point, SendId, Stroke, Tap,
+    TimeSignature, UndoScope,
 };
 
 struct Session {
@@ -18,6 +19,85 @@ struct Session {
     changes: Vec<Change>,
     missing: Vec<Vec<usize>>,
     is_online: Vec<bool>,
+}
+
+/// What people do in the mixer.
+fn mix(
+    e: &mut Editor,
+    action: usize,
+    number: usize,
+    tick: Ticks,
+    [strip, bus]: [Option<TrackId>; 2],
+    send: Option<SendId>,
+    curve: Option<Automated>,
+) -> Result<(), EditError> {
+    let Some(strip) = strip else {
+        return Ok(());
+    };
+    let value = (number % 41) as f64 / 10.0 - 2.0;
+    match (action, bus, send, curve) {
+        (59, None, ..) => drop(e.add_track(TrackKind::Bus, "", None)?),
+        (59, Some(bus), ..) if number.is_multiple_of(4) => e.delete_tracks(&[bus])?,
+        (59, ..) => drop(e.group_into_bus(&[strip], "Group")?),
+        (60 | 61, Some(bus), ..) => e.set_output(&[strip], bus)?,
+        (62, ..) => e.set_output(&[strip], TrackId::OUTPUT)?,
+        (63 | 64, Some(bus), ..) => drop(e.add_send(strip, bus)?),
+        (65, Some(bus), Some(send), _) => match number % 5 {
+            0 => e.remove_send(send)?,
+            1 => e.set_send_level(send, value)?,
+            2 => e.set_send_tap(send, Tap::PreFader)?,
+            3 => e.bypass_send(send, number.is_multiple_of(2))?,
+            _ => e.set_send_target(send, bus)?,
+        },
+        (66, _, Some(send), _) => drop(e.add_points(Automated::Level(send), &[(tick, value)])?),
+        (67, ..) => {
+            let of = [Automated::Volume, Automated::Pan, Automated::Mute][number % 3](strip);
+            e.add_points(of, &[(tick, value), (tick + BAR, -value)])?;
+        }
+        (68, .., Some(curve)) => {
+            let points = e.project().points(curve);
+            let some = points.iter().skip(number % 3).step_by(2);
+            let moved: Vec<_> = some
+                .map(|point| Point {
+                    tick: (point.tick + tick - 4 * BAR).max(0),
+                    value: -point.value,
+                    ..*point
+                })
+                .collect();
+            match number % 4 {
+                0 => {
+                    let ids: Vec<_> = moved.iter().map(|point| point.id).collect();
+                    e.delete_points(curve, &ids)?;
+                }
+                1 => e.change_points(curve, &moved, "Change Automation")?,
+                _ => e.move_points(curve, &moved)?,
+            }
+        }
+        (69, .., Some(curve)) => {
+            let drawn = [(tick, value), (tick + BEAT, -value)];
+            e.write_automation(curve, tick..tick + BAR, &drawn, value)?;
+        }
+        (70, ..) => {
+            let device = Device::BuiltIn(BuiltIn {
+                effect: (number % 3) as u16,
+                name: "EQ".into(),
+            });
+            let slot = e.add_slot(strip, device, Some(number % 3), None)?;
+            e.turn_knobs(slot, &[(number as u16 % 4, Some(value))])?;
+            let knob = Automated::Knob(slot, number as u16 % 4);
+            if number.is_multiple_of(5) {
+                e.add_points(knob, &[(tick, 0.5)])?;
+            }
+        }
+        (71, .., Some(curve)) if number.is_multiple_of(3) => e.delete_automation(&[curve])?,
+        (71, ..) => match number % 4 {
+            0 => e.ignore_automation(&[strip], number.is_multiple_of(8))?,
+            1 => e.set_volume(strip, value)?,
+            _ => e.show_in_tracks(&[strip], number.is_multiple_of(3))?,
+        },
+        _ => {}
+    }
+    Ok(())
 }
 
 impl Session {
@@ -86,7 +166,16 @@ impl Session {
             .flat_map(|track| project.slots(*track))
             .map(|slot| slot.id)
             .collect();
-        let action = self.below(59);
+        let buses: Vec<_> = project.buses().iter().map(|bus| bus.id).collect();
+        let strips: Vec<_> = project.strips_in_order().iter().map(|t| t.id).collect();
+        let sends: Vec<_> = (strips.iter())
+            .flat_map(|strip| project.sends(*strip))
+            .map(|send| send.id)
+            .collect();
+        let curves: Vec<_> = (strips.iter())
+            .flat_map(|strip| project.automated(*strip))
+            .collect();
+        let action = self.below(72);
         let tick = self.rng.below(40) as Ticks * BEAT + self.rng.below(3) as Ticks * 77;
         let (clip, track) = (self.pick(&clips), self.pick(&tracks));
         let few = self.some(&clips);
@@ -98,6 +187,8 @@ impl Session {
                 start: self.rng.below(60) as Ticks * BEAT,
             })
             .collect();
+        let (bus, strip) = (self.pick(&buses), self.pick(&strips));
+        let (send, automated) = (self.pick(&sends), self.pick(&curves));
         let slot = self.pick(&slots);
         let name = NAMES[number % 4];
         let e = &mut self.editors[who];
@@ -108,6 +199,9 @@ impl Session {
                 .filter(|note| note.raw() as usize % 3 == number % 3)
                 .collect()
         });
+        if action >= 59 {
+            return mix(e, action, number, tick, [strip, bus], send, automated);
+        }
         match (action, clip, track, slot, source) {
             (0, ..) => drop(e.synth_track(["Serum", "Korg"][number % 2])),
             (1, ..) => drop(e.add_track(TrackKind::Audio, "", track)?),

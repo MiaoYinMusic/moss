@@ -14,7 +14,7 @@ use crate::table::Entry;
 use crate::value::Birth;
 use crate::{
     Agent, Author, Change, ChangeId, ChangeKind, ClipId, Dirty, Document, Field, ObjectId, Person,
-    PersonId, Project, SlotId, SourceId, TrackId, Value,
+    PersonId, Project, SendId, SlotId, SourceId, TrackId, Value,
 };
 
 /// An open project: what it contains, its history, and all the edits.
@@ -104,6 +104,7 @@ pub enum EditError {
     NoSuchTrack(TrackId),
     NoSuchClip(ClipId),
     NoSuchSlot(SlotId),
+    NoSuchSend(SendId),
     NoSuchSource(SourceId),
     /// Only its owner may change it.
     Locked {
@@ -140,6 +141,7 @@ impl fmt::Display for EditError {
             Self::NoSuchTrack(_) => f.write_str("this track has been deleted"),
             Self::NoSuchClip(_) => f.write_str("this region has been deleted"),
             Self::NoSuchSlot(_) => f.write_str("this plug-in has been removed"),
+            Self::NoSuchSend(_) => f.write_str("this send has been removed"),
             Self::NoSuchSource(_) => f.write_str("the contents of this region are missing"),
             Self::Locked {
                 owner_name,

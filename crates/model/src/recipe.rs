@@ -7,7 +7,7 @@
 //! are not rendered yet: a computer that has these plug-ins runs them live, and
 //! the others hear the sound without them.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -46,15 +46,30 @@ impl Project {
     /// The instrument of a track and the effects behind it that belong to the
     /// same person, without those that are bypassed. Nothing if there is no
     /// instrument.
+    ///
+    /// Built-in effects between two of them are in it, too, unless they move by
+    /// themselves: a file is for any place on the timeline. Those at the end are
+    /// not, since every computer runs them.
     pub fn first_segment(&self, track: TrackId) -> Vec<&Slot> {
         let mut slots = self.slots(track).iter();
         let instrument = match slots.next() {
             Some(slot) if slot.device.is_instrument() && !slot.bypassed => slot,
             _ => return Vec::new(),
         };
+        let is_still = |slot: &Slot| {
+            let mut knobs = self.automated_knobs(slot.id);
+            !knobs.any(|knob| self.heard_curve(knob).is_some())
+        };
         let effects = slots.filter(|slot| !slot.bypassed);
-        let effects = effects.take_while(|slot| slot.owner == instrument.owner);
-        std::iter::once(instrument).chain(effects).collect()
+        let effects = effects.take_while(|slot| match &slot.device {
+            Device::Vst3(_) => slot.owner == instrument.owner,
+            Device::BuiltIn(_) => is_still(slot),
+        });
+        let mut segment: Vec<_> = std::iter::once(instrument).chain(effects).collect();
+        while let Some(Device::BuiltIn(_)) = segment.last().map(|slot| &slot.device) {
+            segment.pop();
+        }
+        segment
     }
 
     /// The plug-ins that have to change hands together with this one. Effects
@@ -67,8 +82,10 @@ impl Project {
         };
         let mut slots = self.slots(found.track).iter();
         if let Some(instrument) = slots.next().filter(|slot| slot.device.is_instrument()) {
-            let is_same = |slot: &&Slot| slot.owner == instrument.owner;
-            let effects = slots.take_while(|slot| slot.bypassed || is_same(slot));
+            let is_same =
+                |slot: &&Slot| slot.device.vst3().is_some() && slot.owner == instrument.owner;
+            let is_passed = |slot: &Slot| slot.bypassed || slot.device.built_in().is_some();
+            let effects = slots.take_while(|slot| is_passed(slot) || is_same(slot));
             let together: Vec<_> = std::iter::once(instrument)
                 .chain(effects.filter(is_same))
                 .collect();
@@ -108,6 +125,11 @@ impl Project {
             plugins: (segment.iter())
                 .map(|slot| match &slot.device {
                     Device::Vst3(plugin) => (plugin.class_id, slot.state),
+                    Device::BuiltIn(effect) => {
+                        let mut id = *b"Moss effect     ";
+                        id[14..].copy_from_slice(&effect.effect.to_le_bytes());
+                        (id, Some(hash_of(&slot.knobs)))
+                    }
                 })
                 .collect(),
         };
@@ -228,6 +250,15 @@ impl Project {
         }
         jobs
     }
+}
+
+fn hash_of(knobs: &BTreeMap<u16, f64>) -> FileHash {
+    let mut hash = Sha256::new();
+    for (knob, value) in knobs {
+        hash.update(knob.to_le_bytes());
+        hash.update(value.to_bits().to_le_bytes());
+    }
+    FileHash(hash.finalize().into())
 }
 
 /// What is hashed. Adding something changes all recipes, and everything would be

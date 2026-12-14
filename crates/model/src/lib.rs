@@ -27,6 +27,7 @@ mod flex;
 mod folder;
 mod history;
 mod id;
+mod mixing;
 mod play;
 mod project;
 mod recipe;
@@ -40,7 +41,7 @@ pub use bars::{Bar, Bars, Beat};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of};
 pub use edit::{
-    ClipTarget, NewControl, NewNote, NewRecording, NewTake, NewTakes, NewVersion, Stroke,
+    ClipTarget, MAX_SENDS, NewControl, NewNote, NewRecording, NewTake, NewTakes, NewVersion, Stroke,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use flex::{FlexMap, FlexMode, FlexPoint, flex_room};
@@ -48,8 +49,9 @@ pub use folder::{FolderError, InputChannels, Local, ProjectFolder};
 pub use history::{HistoryEntry, UndoScope};
 pub use id::{
     ChangeId, ClipId, CompId, ControlId, FileHash, FlexId, NoteId, ObjectId, ParseHashError,
-    PersonId, SlotId, SourceId, TakeFolderId, TakeId, TrackId, VersionId,
+    PersonId, PointId, SendId, SlotId, SourceId, TakeFolderId, TakeId, TrackId, VersionId,
 };
+pub use mixing::{BusSend, Point};
 pub use play::{AudioSpan, Performance, PlayControl, PlayNote};
 pub use project::{
     Clip, Control, Dirty, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB, Note,
@@ -63,7 +65,9 @@ pub use time::{
     TimeSignature,
 };
 pub(crate) use value::Placement;
-pub use value::{ControlKind, Device, Field, Loop, Plugin, TrackKind, Value};
+pub use value::{
+    Automated, BuiltIn, ControlKind, Device, Field, Loop, Plugin, Tap, TrackKind, Value,
+};
 
 #[cfg(test)]
 mod tests;

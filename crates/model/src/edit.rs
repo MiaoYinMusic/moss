@@ -3,9 +3,11 @@
 //! Who may change what is checked here and nowhere else. Merging never looks at
 //! it, because all computers must merge in the same way.
 
+mod automation;
 mod clips;
 mod flex;
 mod notes;
+mod routing;
 mod slots;
 mod song;
 mod takes;
@@ -13,6 +15,7 @@ mod tracks;
 
 pub use clips::{ClipTarget, NewRecording};
 pub use notes::{NewControl, NewNote};
+pub use routing::MAX_SENDS;
 pub use song::NewVersion;
 pub use takes::{NewTake, NewTakes, Stroke};
 
@@ -152,6 +155,9 @@ fn check_kind(track: &Track, kind: TrackKind) -> Result<(), EditError> {
         )),
         (TrackKind::Instrument, TrackKind::Audio) => Err(EditError::WrongKind(
             "audio needs an audio track; this is a software instrument track",
+        )),
+        (TrackKind::Bus | TrackKind::Output, _) => Err(EditError::WrongKind(
+            "a bus has no regions; it plays what other tracks send into it",
         )),
         _ => Ok(()),
     }

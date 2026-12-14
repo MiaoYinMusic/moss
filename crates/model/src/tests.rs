@@ -3,6 +3,7 @@
 mod editing;
 mod flex;
 mod folder;
+mod mixing;
 mod playing;
 mod random;
 mod takes;
@@ -165,8 +166,33 @@ fn check(editor: &Editor) {
         Project::of(editor.document()),
         "computed in steps and at once"
     );
+    for track in project.strips_in_order() {
+        let goes_to = |to| project.track(to).is_some_and(|to| !to.kind.has_clips());
+        assert_eq!(track.output.is_none(), track.kind == TrackKind::Output);
+        assert!(track.output.is_none_or(goes_to));
+        assert!(project.reaches(track.id, TrackId::OUTPUT));
+        for next in project
+            .sends(track.id)
+            .iter()
+            .map(|send| send.to)
+            .chain(track.output)
+        {
+            assert!(goes_to(next));
+            assert!(!project.reaches(next, track.id), "a circle");
+        }
+        for of in project.automated(track.id) {
+            assert_eq!(project.track_of(of), Some(track.id));
+            let points = project.points(of);
+            assert!(!points.is_empty() && points.is_sorted_by_key(|p| (p.tick, p.id)));
+            assert!(
+                points
+                    .iter()
+                    .all(|p| of.limit(p.value) == p.value && p.tick >= 0)
+            );
+        }
+    }
     for clip in project.clips() {
-        assert!(project.track(clip.track).is_some());
+        assert!(project.track(clip.track).unwrap().kind.has_clips());
         assert!(project.source(clip.source).is_some());
         assert!(clip.start >= 0 && clip.length > 0 && clip.end() <= crate::MAX_TIME);
         assert!(clip.source_start < clip.source_end);

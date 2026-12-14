@@ -30,6 +30,9 @@ impl ObjectId {
     const TAKE_FOLDERS: u64 = u64::MAX - 1;
     const ORIGINAL_TAKES: u64 = u64::MAX - 2;
 
+    /// What every project has, and nobody creates.
+    const FIXED: u64 = u64::MAX - 3;
+
     pub(crate) fn signature_at(tick: crate::Ticks) -> Self {
         Self {
             session: Self::SIGNATURES,
@@ -87,10 +90,10 @@ impl fmt::Debug for ObjectId {
     }
 }
 
-/// Random bits for a session number. Zero and the largest three numbers have a
+/// Random bits for a session number. Zero and the largest four numbers have a
 /// meaning of their own.
 pub(crate) fn random_session() -> u64 {
-    (Ulid::generate().random() as u64).clamp(1, u64::MAX - 3)
+    (Ulid::generate().random() as u64).clamp(1, u64::MAX - 4)
 }
 
 macro_rules! entity_id {
@@ -128,9 +131,25 @@ entity_id!(
     /// Stable identity of a track.
     TrackId
 );
+impl TrackId {
+    /// The main output, "Stereo Out". Every project has it.
+    pub const OUTPUT: Self = Self(ObjectId {
+        session: ObjectId::FIXED,
+        number: 0,
+    });
+}
+
 entity_id!(
     /// Stable identity of a plug-in slot.
     SlotId
+);
+entity_id!(
+    /// Stable identity of a send.
+    SendId
+);
+entity_id!(
+    /// Stable identity of a point on a curve of automation.
+    PointId
 );
 entity_id!(
     /// Stable identity of a source: the notes or the recording that clips show.

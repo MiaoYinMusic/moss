@@ -20,9 +20,9 @@ impl Editor {
         self.edit(ChangeKind::Plugin, &label, |editor| {
             let kind = editor.find_track(track)?.kind;
             if device.is_instrument() {
-                if kind == TrackKind::Audio {
+                if kind != TrackKind::Instrument {
                     return Err(EditError::WrongKind(
-                        "instruments need a software instrument track; this is an audio track",
+                        "instruments need a software instrument track; this is another kind of track",
                     ));
                 }
                 if let Some(old) = editor.project.instrument(track).cloned() {
@@ -32,7 +32,9 @@ impl Editor {
             }
             let slot = SlotId(editor.new_id());
             editor.put(slot, Field::BIRTH, Birth::Slot(Box::new(device.clone())));
-            editor.put(slot, Field::OWNER, Value::Object(editor.me.0));
+            if let Device::Vst3(_) = device {
+                editor.put(slot, Field::OWNER, Value::Object(editor.me.0));
+            }
             editor.put(slot, Field::STATE, state);
             match device.is_instrument() {
                 true => editor.put(slot, Field::STRIP, Value::Strip(track, 0)),
@@ -82,8 +84,10 @@ impl Editor {
             }
             editor.put(slot, Field::DELETED, true);
             let new = SlotId(editor.new_id());
+            if let Device::Vst3(_) = device {
+                editor.put(new, Field::OWNER, Value::Object(editor.me.0));
+            }
             editor.put(new, Field::BIRTH, Birth::Slot(Box::new(device)));
-            editor.put(new, Field::OWNER, Value::Object(editor.me.0));
             editor.put(new, Field::STATE, state);
             editor.put(new, Field::STRIP, Value::Strip(old.track, old.position));
             Ok(new)
@@ -143,6 +147,33 @@ impl Editor {
         self.edit(ChangeKind::Plugin, &label, |editor| {
             editor.check_slot(&old)?;
             editor.put(slot, Field::STATE, state);
+            Ok(())
+        })
+    }
+
+    /// Turns knobs of a built-in effect. What they mean, and in which range they
+    /// are, is in `moss-effects`. `None` puts a knob back where it was at first.
+    pub fn turn_knobs(
+        &mut self,
+        slot: SlotId,
+        knobs: &[(u16, Option<f64>)],
+    ) -> Result<(), EditError> {
+        let old = self.find_slot(slot)?;
+        if old.device.built_in().is_none() {
+            return Err(EditError::WrongKind(
+                "this plug-in keeps its settings itself; change them in its window",
+            ));
+        }
+        let label = format!("Change {}", old.device.name());
+        self.edit(ChangeKind::Plugin, &label, |editor| {
+            for (knob, value) in knobs {
+                let field = Field::parameter(*knob);
+                let field = field.ok_or(EditError::OutOfRange("there is no such knob"))?;
+                let value = value.map(super::finite).transpose()?;
+                if value != old.knobs.get(knob).copied() {
+                    editor.put(slot, field, value);
+                }
+            }
             Ok(())
         })
     }

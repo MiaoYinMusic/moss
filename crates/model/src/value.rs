@@ -8,7 +8,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CompId, FileHash, ObjectId, PersonId, SlotId, SourceId, TakeFolderId, TakeId, Ticks, TrackId,
+    CompId, FileHash, MAX_VOLUME_DB, MIN_VOLUME_DB, Motion, ObjectId, PersonId, SendId, SlotId,
+    SourceId, TakeFolderId, TakeId, Ticks, TrackId, fader_decibels, fader_position,
 };
 
 /// Which value of an object.
@@ -36,9 +37,14 @@ impl Field {
     pub const MUTED: Self = Self(23);
     /// The Flex mode of an audio track. Not set: Flex is off.
     pub const FLEX: Self = Self(24);
+    /// The bus that the track goes into. Not set: the main output.
+    pub const OUTPUT: Self = Self(25);
+    /// Whether a bus or the main output has a row in the tracks area.
+    pub const SHOWN: Self = Self(26);
+    pub const IGNORES_AUTOMATION: Self = Self(27);
+    // 28 and 29 are kept for folders and groups of tracks.
 
-    // Slots. Each parameter of an extension will be an object of its own, so
-    // that two people can turn two knobs at the same time.
+    // Slots.
     pub const STRIP: Self = Self(30);
     pub const BYPASSED: Self = Self(31);
     pub const STATE: Self = Self(32);
@@ -64,13 +70,32 @@ impl Field {
     /// folder, and plays its source.
     pub const TAKE: Self = Self(53);
 
-    // Sources, notes and controller events. A note is created with all its
-    // values in one; these replace single ones later.
+    // Sources, notes, controller events and points of automation. A note is
+    // created with all its values in one; these replace single ones later. 65 is
+    // kept for how a curve bends between two points.
     pub const LENGTH: Self = Self(60);
     pub const START: Self = Self(61);
     pub const KEY: Self = Self(62);
     pub const VELOCITY: Self = Self(63);
     pub const AMOUNT: Self = Self(64);
+
+    // Sends. [`Self::BYPASSED`] is the fourth.
+    /// Not set: the bus that it was created with.
+    pub const SEND_TO: Self = Self(70);
+    pub const LEVEL: Self = Self(71);
+    pub const TAP: Self = Self(72);
+
+    const PARAMETERS: u16 = 1000;
+
+    /// A knob of a built-in effect. Each is a value of its own, so that two people
+    /// can turn two knobs at the same time. Not set: where the knob is at first.
+    pub(crate) fn parameter(id: u16) -> Option<Self> {
+        id.checked_add(Self::PARAMETERS).map(Self)
+    }
+
+    pub(crate) fn as_parameter(self) -> Option<u16> {
+        self.0.checked_sub(Self::PARAMETERS)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -174,6 +199,103 @@ pub enum Birth {
         end: Ticks,
         take: Option<TakeId>,
     },
+    /// A copy of the signal of a track that goes into a bus.
+    Send {
+        track: TrackId,
+        to: TrackId,
+    },
+    /// A point on a curve of automation, at a time of the project.
+    /// [`Field::START`] and [`Field::AMOUNT`] replace its time and value.
+    Point {
+        of: Automated,
+        tick: Ticks,
+        value: f64,
+    },
+}
+
+/// What a curve of automation moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Automated {
+    /// In decibels.
+    Volume(TrackId),
+    /// From -1 to 1.
+    Pan(TrackId),
+    /// 1 is muted, 0 is not.
+    Mute(TrackId),
+    /// Of a send, in decibels.
+    Level(SendId),
+    /// A knob of a built-in effect, from 0 to 1 of its travel.
+    Knob(SlotId, u16),
+}
+
+impl Automated {
+    /// How its value gets from one point to the next.
+    pub fn motion(self) -> Motion {
+        match self {
+            Self::Volume(_) | Self::Level(_) => Motion::Fader,
+            Self::Pan(_) | Self::Knob(..) => Motion::Straight,
+            Self::Mute(_) => Motion::Step,
+        }
+    }
+
+    /// The nearest value that it can have.
+    pub fn limit(self, value: f64) -> f64 {
+        match self {
+            Self::Volume(_) | Self::Level(_) => value.clamp(MIN_VOLUME_DB, MAX_VOLUME_DB),
+            Self::Pan(_) => value.clamp(-1.0, 1.0),
+            Self::Mute(_) => f64::from(value >= 0.5),
+            Self::Knob(..) => value.clamp(0.0, 1.0),
+        }
+    }
+
+    /// How far up this value lies where the curve is drawn, from 0 to 1. Lines
+    /// between two points are straight there.
+    pub fn height(self, value: f64) -> f64 {
+        match self {
+            Self::Volume(_) | Self::Level(_) => fader_position(value),
+            Self::Pan(_) => (value + 1.0) / 2.0,
+            Self::Mute(_) | Self::Knob(..) => value,
+        }
+    }
+
+    /// The opposite of [`Self::height`].
+    pub fn value_at(self, height: f64) -> f64 {
+        let height = height.clamp(0.0, 1.0);
+        match self {
+            Self::Volume(_) | Self::Level(_) => fader_decibels(height),
+            Self::Pan(_) => height * 2.0 - 1.0,
+            Self::Mute(_) => f64::from(height >= 0.5),
+            Self::Knob(..) => height,
+        }
+    }
+}
+
+/// Where a send takes the signal from. A muted track sends nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Tap {
+    #[default]
+    PostPan,
+    PostFader,
+    /// After the effects.
+    PreFader,
+}
+
+impl Tap {
+    pub(crate) fn number(self) -> i64 {
+        match self {
+            Self::PostPan => 0,
+            Self::PostFader => 1,
+            Self::PreFader => 2,
+        }
+    }
+
+    pub(crate) fn from_number(number: i64) -> Self {
+        match number {
+            1 => Self::PostFader,
+            2 => Self::PreFader,
+            _ => Self::PostPan,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,26 +304,65 @@ pub enum TrackKind {
     Instrument,
     /// Clips hold audio.
     Audio,
+    /// Other tracks and sends go into it. It has no clips.
+    Bus,
+    /// [`TrackId::OUTPUT`], which always exists and is never written down.
+    Output,
+}
+
+impl TrackKind {
+    /// Whether clips can be on it.
+    pub fn has_clips(self) -> bool {
+        matches!(self, Self::Instrument | Self::Audio)
+    }
 }
 
 /// What sits in a slot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Device {
     Vst3(Plugin),
+    /// Belongs to nobody: it runs on every computer, so everybody hears it and
+    /// may change it.
+    BuiltIn(BuiltIn),
 }
 
 impl Device {
     pub fn is_instrument(&self) -> bool {
         match self {
             Self::Vst3(plugin) => plugin.is_instrument,
+            Self::BuiltIn(_) => false,
         }
     }
 
     pub fn name(&self) -> &str {
         match self {
             Self::Vst3(plugin) => &plugin.name,
+            Self::BuiltIn(effect) => &effect.name,
         }
     }
+
+    pub fn built_in(&self) -> Option<&BuiltIn> {
+        match self {
+            Self::BuiltIn(effect) => Some(effect),
+            Self::Vst3(_) => None,
+        }
+    }
+
+    pub fn vst3(&self) -> Option<&Plugin> {
+        match self {
+            Self::Vst3(plugin) => Some(plugin),
+            Self::BuiltIn(_) => None,
+        }
+    }
+}
+
+/// An effect that is a part of Moss. This crate knows only its number; what it
+/// does, and what its knobs mean, is in `moss-effects`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltIn {
+    pub effect: u16,
+    /// For a Moss that is older than the effect.
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
