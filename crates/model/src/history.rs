@@ -131,6 +131,47 @@ impl History {
         }
     }
 
+    /// Two people can create the same pitch row or group membership without
+    /// knowing of each other. What either of them wrote before this step stays
+    /// when it is undone. The entry that the step replaced here is not enough:
+    /// an earlier change can arrive later.
+    fn earlier_births(&self, step: &Step) -> HashMap<ObjectId, Entry> {
+        let shared = |value: &Value| {
+            matches!(
+                value,
+                Value::Birth(Birth::PitchNote { .. } | Birth::Membership { .. })
+            )
+        };
+        let objects: HashSet<_> = (step.change.writes.iter())
+            .filter(|write| write.field == Field::BIRTH && shared(&write.value))
+            .map(|write| write.object)
+            .collect();
+        let mut births: HashMap<ObjectId, Entry> = HashMap::new();
+        if objects.is_empty() {
+            return births;
+        }
+        let earlier = self.steps.iter().map(|other| &other.change);
+        for change in earlier.filter(|change| change.id < step.change.id) {
+            for write in &change.writes {
+                if write.field != Field::BIRTH
+                    || !objects.contains(&write.object)
+                    || births
+                        .get(&write.object)
+                        .is_some_and(|birth| birth.stamp > change.id)
+                {
+                    continue;
+                }
+                let birth = Entry {
+                    value: write.value.clone(),
+                    stamp: change.id,
+                    origin: write.origin.unwrap_or(change.id),
+                };
+                births.insert(write.object, birth);
+            }
+        }
+        births
+    }
+
     /// Whether `scope` includes a change, or what that change undid.
     fn is_in(&self, scope: UndoScope, id: ChangeId) -> bool {
         match self.step(id).map(|step| &step.change.kind) {
@@ -333,13 +374,17 @@ impl Editor {
                     continue;
                 };
                 let born = step.born();
+                let shared = editor.history.earlier_births(step);
                 let values = (step.change.writes.iter().zip(&step.before))
                     .filter_map(|(write, before)| {
                         let object = write.object;
-                        if matches!(write.value, Value::Birth(Birth::PitchNote { .. })) {
+                        let is_pitch = matches!(write.value, Value::Birth(Birth::PitchNote { .. }));
+                        if write.field == Field::BIRTH && (is_pitch || shared.contains_key(&object))
+                        {
                             let now = editor.document.entry(object, Field::BIRTH)?;
-                            return (now.origin == *id && before.is_some())
-                                .then(|| Restored::new(object, Field::BIRTH, before.as_ref()));
+                            let earlier = shared.get(&object);
+                            return (now.origin == *id && earlier.is_some())
+                                .then(|| Restored::new(object, Field::BIRTH, earlier));
                         }
                         if write.field == Field::BIRTH {
                             return Some(Restored {
@@ -482,7 +527,12 @@ impl Editor {
             return Ok(());
         };
         let is_mine = |origin| self.can_undo(origin, by);
-        let theirs = |origin: ChangeId| origin > id && !is_mine(origin);
+        // Moss notes some things about a plug-in by itself, for whoever runs it.
+        let is_automatic = |origin| {
+            let step = self.history.step(origin);
+            step.is_some_and(|step| step.change.kind == ChangeKind::Automatic)
+        };
+        let theirs = |origin: ChangeId| origin > id && !is_mine(origin) && !is_automatic(origin);
         let check = |object: ObjectId, entry: &Entry| {
             if !theirs(entry.origin) {
                 return Ok(());
@@ -509,7 +559,10 @@ impl Editor {
                 if write.field == Field::BIRTH {
                     check_all(object)?;
                 }
-            } else if has_new_clips && is_clip() {
+            } else if has_new_clips && is_clip()
+                || write.field == Field::PITCH_PART && write.value == Value::Flag(true)
+            {
+                // The same holds for the parts of a pitch note.
                 check_all(object)?;
             } else if let Some(entry) = self.document.entry(object, write.field) {
                 check(object, entry)?;
@@ -558,8 +611,18 @@ impl Editor {
                 }
                 Some(Birth::Track(_)) => {
                     let track = TrackId(object);
-                    let slots = self.project.slots(track);
-                    slots.iter().try_for_each(|slot| check_all(slot.id.0))?;
+                    // Also MIDI effects, and an instrument that lost against another.
+                    let slots = self.project.slots.values();
+                    for slot in slots.filter(|slot| slot.track == track) {
+                        check_all(slot.id.0)?;
+                        let mut zones = self.project.zones(slot.id);
+                        zones.try_for_each(|(zone, _)| check_all(zone.0))?;
+                    }
+                    let groups = self.project.groups.memberships.iter();
+                    let mut groups = groups.filter(|(_, member)| *member == track);
+                    groups.try_for_each(|(group, track)| {
+                        check_all(ObjectId::membership(*group, *track))
+                    })?;
                     let sends = self.project.sends(track);
                     sends.iter().try_for_each(|send| check_all(send.id.0))?;
                     for of in self.project.automated(track) {
@@ -856,8 +919,10 @@ impl Editor {
                 None if !is_fixed => continue,
                 _ => {}
             }
+            // Only the length of a pitch note can be born again.
+            let is_pitch = matches!(record.birth(), Some(Birth::PitchNote { .. }));
             for (field, _) in record.entries() {
-                if field != Field::BIRTH {
+                if field != Field::BIRTH || is_pitch {
                     values.push((object, field, past.value(object, field).clone()));
                 }
             }

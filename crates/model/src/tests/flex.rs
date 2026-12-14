@@ -681,3 +681,85 @@ fn pitch_edits_stay_in_their_recording_and_midi_follows_the_markers() {
     assert_eq!(changed(e, c), [note]);
     check(e);
 }
+
+fn shift(e: &mut Editor, c: ClipId, n: PitchNote, shift: i32) {
+    let edit = PitchEdit {
+        shift: Some(shift),
+        ..Default::default()
+    };
+    e.tune_notes(c, &[n], edit).unwrap();
+}
+
+#[test]
+fn going_back_gives_pitch_notes_their_length_again() {
+    let (mut b, c, n) = voices();
+    let e = &mut b.editors[0];
+    shift(e, c, n, 200);
+    let tuned = changed(e, c);
+    let then = e.history().last().unwrap().id;
+    let next = PitchNote::new(48000, 72000, 6200);
+    e.split_pitch_note(c, tuned[0], 36000).unwrap();
+    let split = changed(e, c);
+    e.go_back_to(then).unwrap();
+    assert_eq!(changed(e, c), tuned);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(changed(e, c), split);
+    e.undo(UndoScope::Edits).unwrap();
+    e.join_pitch_notes(c, &[tuned[0], next]).unwrap();
+    assert_eq!(changed(e, c)[0].to, 72000);
+    e.go_back_to(then).unwrap();
+    b.sync_all();
+    assert_eq!(changed(&b.editors[1], c), tuned);
+}
+
+/// Anna tunes a note while Ben, who does not know, cuts or joins it later.
+#[test]
+fn undoing_a_cut_gives_back_the_range_that_somebody_else_has_tuned() {
+    for is_split in [true, false] {
+        for ben_first in [true, false] {
+            let (mut b, c, n) = voices();
+            shift(&mut b.editors[0], c, n, 200);
+            let tuned = changed(&b.editors[0], c);
+            // His clock is later.
+            let ben = &mut b.editors[1];
+            let track = ben.project().clip(c).unwrap().track;
+            ben.rename_track(track, "Voice").unwrap();
+            if is_split {
+                ben.split_pitch_note(c, n, 36000).unwrap();
+            } else {
+                let next = PitchNote::new(48000, 72000, 6200);
+                ben.join_pitch_notes(c, &[n, next]).unwrap();
+            }
+            if ben_first {
+                b.sync(1);
+            }
+            b.sync_all();
+            assert_ne!(changed(&b.editors[0], c), tuned);
+            b.editors[1].undo(UndoScope::Edits).unwrap();
+            b.sync_all();
+            assert_eq!(changed(&b.editors[0], c), tuned, "{is_split} {ben_first}");
+        }
+    }
+}
+
+#[test]
+fn a_cut_stays_when_somebody_else_works_with_one_part() {
+    let (mut b, c, n) = voices();
+    shift(&mut b.editors[0], c, n, 200);
+    let tuned = changed(&b.editors[0], c)[0];
+    b.editors[0].split_pitch_note(c, tuned, 36000).unwrap();
+    b.sync_all();
+    let parts = changed(&b.editors[1], c);
+    let louder = PitchEdit {
+        gain: Some(-60),
+        ..Default::default()
+    };
+    b.editors[1].tune_notes(c, &parts[1..], louder).unwrap();
+    b.sync_all();
+    let error = b.editors[0].undo(UndoScope::Edits).unwrap_err();
+    assert!(matches!(error, EditError::UndoBlocked { .. }), "{error}");
+    b.editors[1].undo(UndoScope::Edits).unwrap();
+    b.sync_all();
+    b.editors[0].undo(UndoScope::Edits).unwrap();
+    assert_eq!(changed(&b.editors[0], c), [tuned]);
+}

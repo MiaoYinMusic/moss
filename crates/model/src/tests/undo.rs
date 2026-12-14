@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Bpm, ChangeKind, ClipTarget, EditError, UndoScope};
+use crate::{Agent, Bpm, ChangeKind, ClipTarget, EditError, MidiEffect, UndoScope, Zone};
 
 fn to(clip: ClipId, track: TrackId, start: Ticks) -> ClipTarget {
     ClipTarget { clip, track, start }
@@ -465,4 +465,108 @@ fn the_history_says_who_did_what_and_what_was_undone() {
         ]
     );
     assert_eq!(history.last().unwrap().unix_ms, 1_000_000);
+}
+
+#[test]
+fn a_new_track_does_not_go_away_with_what_others_have_put_on_it() {
+    type Work = fn(&mut Editor, TrackId);
+    let works: [Work; 3] = [
+        |ben, track| {
+            ben.insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+                .unwrap();
+        },
+        |ben, track| {
+            ben.add_group("Band", 1, &[track]).unwrap();
+        },
+        |ben, track| {
+            let group = ben.add_group("Band", 1, &[]).unwrap();
+            ben.set_group_membership(group, &[track], true).unwrap();
+        },
+    ];
+    for work in works {
+        let mut band = Band::new(2);
+        let track = band.editors[0]
+            .add_track(TrackKind::Instrument, "Keys", None)
+            .unwrap();
+        band.sync_all();
+        work(&mut band.editors[1], track);
+        assert_blocked(&mut band);
+        // What somebody takes back does not stand in the way.
+        while band.editors[1].undo(UndoScope::Everything).is_ok() {}
+        band.sync_all();
+        undo(&mut band.editors[0]).unwrap();
+        assert!(band.editors[0].project().track(track).is_none());
+    }
+}
+
+#[test]
+fn zones_of_others_keep_the_track_of_their_sampler() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+    let added = anna.history().last().unwrap().id;
+    let sampler = Device::Instrument {
+        number: 2,
+        name: "Sampler".to_owned(),
+    };
+    let slot = anna.add_slot(track, sampler, None, None).unwrap();
+    band.sync_all();
+    let zone = Zone::new(hash(1), 48_000);
+    band.editors[1].add_zone(slot, zone).unwrap();
+    band.sync_all();
+    let error = band.editors[0].undo_changes(&[added]);
+    assert!(matches!(error, Err(EditError::UndoBlocked { .. })));
+}
+
+/// Both put the same track into the same group before they hear of each other.
+#[test]
+fn a_track_that_both_have_grouped_stays_when_one_takes_it_back() {
+    for later in [0, 1] {
+        let mut band = Band::new(2);
+        let track = band.editors[0].audio_track();
+        let group = band.editors[0].add_group("Kit", 1, &[]).unwrap();
+        band.sync_all();
+        // The later clock wins the row.
+        band.editors[later].rename_track(track, "Room").unwrap();
+        for editor in &mut band.editors {
+            editor.set_group_membership(group, &[track], true).unwrap();
+        }
+        band.sync_all();
+        let members = |band: &Band| band.editors[0].project().group_members(group).count();
+        // What somebody else did later is in the way of the earlier one.
+        assert!(undo(&mut band.editors[1 - later]).is_err());
+        assert_eq!(members(&band), 1);
+        undo(&mut band.editors[later]).unwrap();
+        band.sync_all();
+        assert_eq!(members(&band), 1, "later: {later}");
+        undo(&mut band.editors[1 - later]).unwrap();
+        band.sync_all();
+        assert_eq!(members(&band), 0, "later: {later}");
+        redo(&mut band.editors[1 - later]).unwrap();
+        band.sync_all();
+        assert_eq!(members(&band), 1, "later: {later}");
+    }
+}
+
+#[test]
+fn what_moss_writes_by_itself_does_not_stop_an_agent() {
+    let mut anna = editor(0);
+    let agent = Agent {
+        task: 7,
+        name: "Helper".to_owned(),
+    };
+    anna.set_agent(Some(agent.clone()));
+    let track = anna.synth_track("Kontakt");
+    anna.set_agent(None);
+    let ids: Vec<_> = anna
+        .history()
+        .iter()
+        .filter(|h| h.author.agent.is_some())
+        .map(|h| h.id)
+        .collect();
+    let slot = anna.project().instrument(track).unwrap().id;
+    let names = ["Main", "Drums"].map(str::to_owned);
+    anna.set_output_names(slot, &names).unwrap();
+    anna.undo_agent_changes(&ids, agent, 7).unwrap();
+    assert!(anna.project().track(track).is_none());
 }
