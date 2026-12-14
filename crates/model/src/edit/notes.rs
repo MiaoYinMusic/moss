@@ -47,6 +47,24 @@ impl NewNote {
     }
 }
 
+/// Swing and strength are fractions. A positive range includes only notes
+/// within that many ticks. A negative range leaves those notes alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QuantizeOptions {
+    pub swing: f64,
+    pub strength: f64,
+    pub range: Ticks,
+}
+impl Default for QuantizeOptions {
+    fn default() -> Self {
+        Self {
+            swing: 0.5,
+            strength: 1.,
+            range: 0,
+        }
+    }
+}
+
 impl Editor {
     pub fn add_notes(
         &mut self,
@@ -226,11 +244,52 @@ impl Editor {
         grid: Ticks,
         strength: f64,
     ) -> Result<(), EditError> {
+        self.quantize_notes_with(
+            source,
+            ids,
+            grid,
+            QuantizeOptions {
+                strength,
+                ..Default::default()
+            },
+        )
+    }
+
+    pub fn quantize_notes_with(
+        &mut self,
+        source: SourceId,
+        ids: &[NoteId],
+        grid: Ticks,
+        options: QuantizeOptions,
+    ) -> Result<(), EditError> {
+        let QuantizeOptions {
+            swing,
+            strength,
+            range,
+        } = options;
+        if !(0.01..=0.99).contains(&swing) || !(-MAX_TIME..=MAX_TIME).contains(&range) {
+            return Err(EditError::OutOfRange(
+                "use 1–99% swing and a range within the song",
+            ));
+        }
         if !(1..=MAX_TIME).contains(&grid) || !(0.0..=1.0).contains(&strength) {
             return Err(EditError::OutOfRange("there is no such grid"));
         }
         let quantized = self.changed(source, ids, |note| {
-            let nearest = (note.start + grid / 2) / grid * grid;
+            let pair = grid * 2;
+            let first = note.start.div_euclid(pair) * pair;
+            let middle = first + (pair as f64 * swing).round() as Ticks;
+            let nearest = if 2 * note.start < first + middle {
+                first
+            } else if 2 * note.start < first + pair + middle {
+                middle
+            } else {
+                first + pair
+            };
+            let distance = (nearest - note.start).abs();
+            if (range > 0 && distance > range) || (range < 0 && distance <= -range) {
+                return *note;
+            }
             let by = ((nearest - note.start) as f64 * strength).round() as Ticks;
             Note {
                 start: (note.start + by).min(MAX_TIME - note.length),

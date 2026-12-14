@@ -408,6 +408,10 @@ impl Track {
             let track = &plan.plan.tracks[i];
             PrintInput::follow(&mut self.prints, &mut plan.states[i].prints, previous);
             self.is_instrument = track.is_instrument;
+            if !crate::performance::same_score(track, previous) {
+                self.performance
+                    .change_score(track.midi_fx.is_some() && previous.midi_fx.is_some());
+            }
             self.performance.follow(track);
         }
     }
@@ -649,8 +653,26 @@ impl Track {
                 .add_to([1.0; 2], &mut l[..frames], &mut r[..frames]);
         }
         if self.is_instrument {
-            self.performance
-                .prepare(automation.track, facts.controls_used, window, live, scratch);
+            if let (Some(score), Some(player)) =
+                (&automation.track.midi_fx, &mut automation.state.midi)
+            {
+                self.performance.prepare_midi(
+                    (automation.track, facts.controls_used),
+                    window,
+                    live,
+                    scratch,
+                    block,
+                    (score, player),
+                );
+            } else {
+                self.performance.prepare(
+                    automation.track,
+                    facts.controls_used,
+                    window,
+                    live,
+                    scratch,
+                );
+            }
             self.signal[0][..frames].fill(0.0);
             self.signal[1][..frames].fill(0.0);
         }

@@ -115,6 +115,10 @@ gh issue create -R MiaoYinMusic/moss --label bug --title "…" --body "…"
 
 Moss 的窗口布局和快捷键沿用 Logic Pro 的习惯。双击 MIDI 片段打开钢琴卷帘。拖动音符可以改音高和位置，拖动下方的力度杆可以改力度。选中音符后按 `Q` 量化。回到轨道区，按 `⌘T` 在播放头处拆分片段。
 
+点乐器上方的 **MIDI FX** 添加 Arpeggiator、Chord、Transposer、Velocity、Note Repeater 或 Randomizer。最多八个，从上到下处理。键盘和片段一起经过同一条链，录音保留原来的弹法。要手改生成的音符，选中片段，在检查器点 **Apply MIDI Effects to Region**。整条轨道的 MIDI 效果都会旁通，撤销一步即可同时恢复音符和效果。
+
+在片段检查器的 **More** 或钢琴卷帘工具栏里设置 **Q-Swing**、**Q-Strength** 和 **Q-Range**，再量化。范围用 tick 表示。正数只移动离网格不超过这个距离的音符，负数只移动更远的音符，零表示全部。
+
 ![钢琴卷帘里的 MIDI 音符和下方对应的力度杆](docs/images/piano-roll.png)
 
 ### 混音和并轨

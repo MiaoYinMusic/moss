@@ -386,6 +386,7 @@ pub enum Device {
         name: String,
     },
     AudioUnit(Plugin),
+    MidiFx(crate::MidiEffect),
 }
 
 impl From<Plugin> for Device {
@@ -409,7 +410,7 @@ impl Device {
     pub fn is_instrument(&self) -> bool {
         match self {
             Self::Vst3(plugin) | Self::AudioUnit(plugin) => plugin.is_instrument,
-            Self::BuiltIn(_) => false,
+            Self::BuiltIn(_) | Self::MidiFx(_) => false,
             Self::Instrument { .. } => true,
         }
     }
@@ -418,18 +419,22 @@ impl Device {
         match self {
             Self::Vst3(plugin) | Self::AudioUnit(plugin) => &plugin.name,
             Self::BuiltIn(effect) => &effect.name,
+            Self::MidiFx(effect) => effect.name(),
             Self::Instrument { name, .. } => name,
         }
     }
 
     pub fn has_knobs(&self) -> bool {
-        matches!(self, Self::BuiltIn(_) | Self::Instrument { .. })
+        matches!(
+            self,
+            Self::BuiltIn(_) | Self::MidiFx(_) | Self::Instrument { .. }
+        )
     }
 
     pub fn built_in(&self) -> Option<&BuiltIn> {
         match self {
             Self::BuiltIn(effect) => Some(effect),
-            Self::Vst3(_) | Self::AudioUnit(_) | Self::Instrument { .. } => None,
+            Self::Vst3(_) | Self::AudioUnit(_) | Self::MidiFx(_) | Self::Instrument { .. } => None,
         }
     }
 
@@ -441,7 +446,7 @@ impl Device {
     pub fn plugin(&self) -> Option<&Plugin> {
         match self {
             Self::Vst3(plugin) | Self::AudioUnit(plugin) => Some(plugin),
-            Self::BuiltIn(_) | Self::Instrument { .. } => None,
+            Self::BuiltIn(_) | Self::MidiFx(_) | Self::Instrument { .. } => None,
         }
     }
 }
@@ -659,7 +664,10 @@ mod tests {
         let index = effect.iter().zip(&new).position(|(a, b)| a != b).unwrap();
         assert_eq!((effect[index], new[index]), (1, 2));
         assert_eq!(Value::from_bytes(&new).to_bytes(), new);
-        new[index] += 1;
+        let midi = slot(Device::MidiFx(crate::MidiEffect::Arpeggiator));
+        assert_eq!(midi[index], 4);
+        assert_eq!(Value::from_bytes(&midi).to_bytes(), midi);
+        new[index] = 5;
         assert_eq!(Value::from_bytes(&new), Value::Raw(new.clone().into()));
         assert_eq!(Value::from_bytes(&new).to_bytes(), new);
     }
@@ -679,7 +687,7 @@ mod tests {
         let tag = au.iter().zip(&vst).position(|(a, b)| a != b).unwrap();
         assert_eq!((vst[tag], au[tag]), (0, 3));
         assert_eq!(Value::from_bytes(&au).to_bytes(), au);
-        au[tag] += 1;
+        au[tag] = 9;
         assert_eq!(Value::from_bytes(&au), Value::Raw(au.clone().into()));
         assert_eq!(Value::from_bytes(&au).to_bytes(), au);
     }

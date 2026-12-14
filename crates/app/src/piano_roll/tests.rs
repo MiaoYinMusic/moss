@@ -524,6 +524,7 @@ fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
                 keys: 0
             },
             RollEvent::Quantize {
+                options: Default::default(),
                 ids: vec![1],
                 grid: 240 * T
             },
@@ -543,6 +544,7 @@ fn edit_keys_target_the_roll_and_use_its_grid(cx: &mut TestAppContext) {
         r.take(),
         [
             RollEvent::Quantize {
+                options: Default::default(),
                 ids: vec![1],
                 grid: 960 * T
             },

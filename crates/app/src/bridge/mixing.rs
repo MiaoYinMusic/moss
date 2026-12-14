@@ -331,6 +331,26 @@ impl Mixing {
                     .map_err(sentence)?;
             }
             AddPlugin {
+                track,
+                ref choice,
+                position,
+            } if let Some(fx) = choice.midi => {
+                self.new_effect = Some(
+                    session
+                        .insert_midi_effect(track_id(track), fx, Some(position))
+                        .map_err(sentence)?,
+                );
+            }
+            ReplacePlugin { slot, ref choice } if let Some(fx) = choice.midi => {
+                self.new_effect = Some(
+                    session
+                        .edit(|e| {
+                            e.replace_slot(slot_id(slot), moss_model::Device::MidiFx(fx), None)
+                        })
+                        .map_err(sentence)?,
+                );
+            }
+            AddPlugin {
                 track, ref choice, ..
             } if let Some(kind) = choice.native => {
                 self.new_effect = Some(
@@ -390,9 +410,16 @@ impl Mixing {
             OpenPlugin { slot } => session
                 .open_plugin_window(slot_id(slot))
                 .map_err(sentence)?,
-            TakeOverPlugin { slot } => session
-                .take_over_plugins(&[slot_id(slot)])
-                .map_err(sentence)?,
+            TakeOverPlugin { slot } => {
+                let mut id = slot_id(slot);
+                if let Some(s) = session.project().slot(id)
+                    && s.device.midi_effect().is_some()
+                    && let Some(owner) = session.project().instrument(s.track)
+                {
+                    id = owner.id;
+                }
+                session.take_over_plugins(&[id]).map_err(sentence)?;
+            }
             RestartPlugin { slot } => session.restart_plugin(slot_id(slot)).map_err(sentence)?,
             ResetPeak { track } => {
                 if let Some(level) = self.levels.iter_mut().find(|l| l.0 == track) {
@@ -412,10 +439,14 @@ impl Mixing {
         session: &mut Session,
         event: &RegionEvent,
     ) -> Result<(), String> {
-        if let RegionEvent::SetQuantize { regions, quantize } = event
+        if let RegionEvent::SetQuantize {
+            regions,
+            quantize,
+            options,
+        } = event
             && *quantize != Quantize::Off
         {
-            return self::quantize(session, &ids(regions), grid(*quantize));
+            return quantize_with(session, &ids(regions), grid(*quantize), *options);
         }
         session.edit(|e| edit_regions(e, event)).map_err(sentence)
     }
@@ -446,6 +477,14 @@ pub fn turn(
 
 /// Moves notes and hits to the grid, in one step.
 pub fn quantize(session: &mut Session, regions: &[ClipId], grid: i64) -> Result<(), String> {
+    quantize_with(session, regions, grid, Default::default())
+}
+fn quantize_with(
+    session: &mut Session,
+    regions: &[ClipId],
+    grid: i64,
+    options: moss_model::QuantizeOptions,
+) -> Result<(), String> {
     let is_midi = |id: &ClipId| {
         let clip = session.project().clip(*id);
         clip.is_none_or(|clip| clip.kind == TrackKind::Instrument)
@@ -460,7 +499,7 @@ pub fn quantize(session: &mut Session, regions: &[ClipId], grid: i64) -> Result<
     let quantize = |e: &mut Editor| {
         if !notes.is_empty() {
             edit_notes(e, &notes, "Quantize Notes", |e, source, notes| {
-                e.quantize_notes(source, notes, grid, 1.)
+                e.quantize_notes_with(source, notes, grid, options)
             })?;
         }
         match audio.as_ref().map_or(Ok(()), |audio| audio(e)) {
@@ -532,8 +571,9 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
             TrackKind::Output => StripKind::Output,
         },
         slots: project
-            .slots(track.id)
+            .midi_slots(track.id)
             .iter()
+            .chain(project.slots(track.id))
             .map(|slot| slot_data(session, slot))
             .collect(),
         sends: sends.collect(),
@@ -617,6 +657,7 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
                     session.effect(slot.id),
                     Some(moss_session::Effect::Compressor | moss_session::Effect::Gate)
                 )),
+        midi: slot.device.midi_effect().is_some(),
         instrument: slot.device.is_instrument(),
         bypassed: slot.bypassed,
         state,
@@ -751,6 +792,7 @@ fn edit_regions(e: &mut Editor, event: &RegionEvent) -> Result<(), EditError> {
             e.pin_version(id, version)
         }
         // It needs to know more than the editor does.
+        ApplyMidi(regions) => e.apply_midi_effects(&ids(regions)),
         SetQuantize { .. } => Ok(()),
         SetTranspose { regions, semitones } => {
             edit_notes(e, &ids(regions), "Transpose Notes", |e, source, notes| {
@@ -796,7 +838,7 @@ fn edit_notes(
     })
 }
 
-fn grid(q: Quantize) -> i64 {
+pub(crate) fn grid(q: Quantize) -> i64 {
     use Quantize::*;
     let quarter = TICKS_PER_QUARTER;
     match q {

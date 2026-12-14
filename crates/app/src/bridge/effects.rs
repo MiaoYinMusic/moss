@@ -72,6 +72,9 @@ impl Effects {
     /// What somebody does in a panel.
     pub fn event(session: &mut Session, event: &PanelEvent) -> Result<(), SessionError> {
         match *event {
+            PanelEvent::Chord(slot, key, ref notes) => {
+                session.set_midi_chord(SlotId::from_raw(slot), key, notes)
+            }
             PanelEvent::Preset(slot, i) => session.load_preset(SlotId::from_raw(slot), i),
             PanelEvent::Play(slot, key, down) => {
                 session.play_pad(SlotId::from_raw(slot), key, down)
@@ -92,6 +95,7 @@ impl Effects {
                             .effect(slot)
                             .and_then(|e| e.parameter(*id))
                             .or_else(|| session.instrument(slot)?.parameter(*id))
+                            .or_else(|| parameters(session, slot).iter().find(|k| k.id == *id))
                     });
                     let knobs: Vec<_> = parameters.map(|it| (it.id, it.default)).collect();
                     session.turn_by_hand(slot, &knobs, true)
@@ -110,6 +114,7 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
     let effect = session
         .effect(slot)
         .map(Face::Fx)
+        .or_else(|| session.midi_effect(slot).map(Face::Midi))
         .or_else(|| session.instrument(slot).map(Face::Instrument))?;
     let zones = session
         .zones(slot)
@@ -147,6 +152,7 @@ fn parameters(session: &Session, slot: SlotId) -> &'static [moss_session::Parame
     session
         .effect(slot)
         .map(|e| e.parameters())
+        .or_else(|| session.midi_effect(slot).map(moss_session::midi_parameters))
         .or_else(|| session.instrument(slot).map(|i| i.parameters()))
         .unwrap_or_default()
 }
@@ -154,5 +160,11 @@ fn values(session: &Session, slot: SlotId) -> BTreeMap<u16, f64> {
     let parameters = parameters(session, slot);
     let values = parameters.iter();
     let values = values.filter_map(|it| Some((it.id, session.knob(slot, it.id)?)));
-    values.collect()
+    let mut values: BTreeMap<_, _> = values.collect();
+    if let Some(s) = session.project().slot(slot)
+        && s.device.midi_effect() == Some(moss_model::MidiEffect::Chord)
+    {
+        values.extend(s.knobs.range(3100..).map(|(&k, &v)| (k, v)));
+    }
+    values
 }

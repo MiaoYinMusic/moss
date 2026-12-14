@@ -157,6 +157,7 @@ pub enum RollEvent {
         values: Vec<(u128, u8)>,
     },
     Quantize {
+        options: moss_model::QuantizeOptions,
         ids: Vec<u128>,
         grid: Ticks,
     },
@@ -434,6 +435,10 @@ pub struct PianoRoll {
     fit_pending: bool,
     grid: Grid,
     snap_menu: bool,
+    q: moss_model::QuantizeOptions,
+    q_menu: bool,
+    q_grid: Option<Ticks>,
+    q_edit: Option<(crate::inspector::QField, ui::Editor)>,
     strip: Strip,
     /// Whether a press draws instead of selecting. Command gives the other tool.
     pencil: bool,
@@ -467,6 +472,10 @@ impl PianoRoll {
             fit_pending: true,
             grid: Grid::default(),
             snap_menu: false,
+            q: Default::default(),
+            q_menu: false,
+            q_grid: None,
+            q_edit: None,
             strip: Strip::default(),
             pencil: false,
             playhead: 0.0,
@@ -1067,6 +1076,7 @@ impl PianoRoll {
             self.audition(None, 0, cx);
         }
         self.snap_menu = false;
+        self.q_menu = false;
         self.strip.menu = None;
         cx.notify();
     }
@@ -1201,7 +1211,7 @@ impl PianoRoll {
     }
 
     fn command(&mut self, key: &str, m: Modifiers, cx: &mut Context<Self>) -> bool {
-        let has_menu = self.snap_menu || self.strip.menu.is_some();
+        let has_menu = self.q_menu || self.snap_menu || self.strip.menu.is_some();
         if key == "escape" && (self.gesture.is_some() || has_menu) {
             self.cancel(cx);
             return true;
@@ -1298,7 +1308,8 @@ impl PianoRoll {
                 if edit {
                     cx.emit(RollEvent::Quantize {
                         ids: ids(),
-                        grid: self.step(),
+                        grid: self.q_grid.unwrap_or_else(|| self.step()),
+                        options: self.q,
                     });
                 }
             }

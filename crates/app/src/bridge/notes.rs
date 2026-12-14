@@ -666,8 +666,8 @@ fn apply_event(
             editor.change_notes(source, &notes, "Resize Notes")?;
             ids
         }
-        RollEvent::Quantize { ids, grid } => {
-            editor.quantize_notes(source, &model_ids(ids), *grid, 1.)?;
+        RollEvent::Quantize { ids, grid, options } => {
+            editor.quantize_notes_with(source, &model_ids(ids), *grid, *options)?;
             ids
         }
         RollEvent::Delete { ids } => {
@@ -935,6 +935,7 @@ mod tests {
             ticks: 40,
         });
         apply(RollEvent::Quantize {
+            options: Default::default(),
             ids: ids.clone(),
             grid: Q,
         });

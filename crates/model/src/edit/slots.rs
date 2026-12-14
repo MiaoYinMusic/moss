@@ -19,6 +19,9 @@ impl Editor {
         let label = format!("Add {}", device.name());
         self.edit(ChangeKind::Plugin, &label, |editor| {
             let kind = editor.find_track(track)?.kind;
+            if device.midi_effect().is_some() {
+                editor.midi_room(track)?;
+            }
             if device.is_instrument() {
                 if kind != TrackKind::Instrument {
                     return Err(EditError::WrongKind(
@@ -38,15 +41,20 @@ impl Editor {
             editor.put(slot, Field::STATE, state);
             match device.is_instrument() {
                 true => editor.put(slot, Field::STRIP, Value::Strip(track, 0)),
-                false => editor.place_effect(slot, track, index),
+                false => editor.place_effect(slot, track, index, device.midi_effect().is_some()),
             }
             Ok(slot)
         })
     }
 
     /// Puts an effect at `index` among the other effects of the track.
-    fn place_effect(&mut self, slot: SlotId, track: TrackId, index: Option<usize>) {
-        let effects: Vec<_> = (self.project.slots(track).iter())
+    fn place_effect(&mut self, slot: SlotId, track: TrackId, index: Option<usize>, midi: bool) {
+        let rack = if midi {
+            self.project.midi_slots(track)
+        } else {
+            self.project.slots(track)
+        };
+        let effects: Vec<_> = (rack.iter())
             .filter(|other| !other.device.is_instrument() && other.id != slot)
             .map(|other| (other.id, other.position))
             .collect();
@@ -84,6 +92,11 @@ impl Editor {
         self.edit(kind, &label, |editor| {
             let old = editor.find_slot(slot)?;
             editor.check_slot(&old)?;
+            if old.device.midi_effect().is_some() != device.midi_effect().is_some() {
+                return Err(EditError::WrongKind(
+                    "choose another effect of the same kind",
+                ));
+            }
             if old.device.is_instrument() != device.is_instrument() {
                 return Err(EditError::WrongKind(
                     "an instrument and an effect cannot take each other's place",
@@ -175,7 +188,11 @@ impl Editor {
                     "an instrument always comes first on its track; add it to the other track instead",
                 ));
             }
-            editor.place_effect(slot, track, Some(index));
+            let midi = old.device.midi_effect().is_some();
+            if midi && track != old.track {
+                editor.midi_room(track)?;
+            }
+            editor.place_effect(slot, track, Some(index), midi);
             Ok(())
         })
     }
@@ -224,6 +241,24 @@ impl Editor {
         knobs: &[(u16, Option<f64>)],
     ) -> Result<(), EditError> {
         let old = self.find_slot(slot)?;
+        if let Some(fx) = old.device.midi_effect() {
+            self.check_slot(&old)?;
+            for (id, value) in knobs {
+                let per_key = fx == crate::MidiEffect::Chord && (3100..3868).contains(id);
+                let range = fx
+                    .knobs()
+                    .iter()
+                    .find(|k| k.id == *id)
+                    .map(|k| k.min as f64..=k.max as f64)
+                    .or_else(|| per_key.then_some(0.0..=127.0))
+                    .ok_or(EditError::OutOfRange("choose a knob of this MIDI effect"))?;
+                if value.is_some_and(|v| !range.contains(&v)) {
+                    return Err(EditError::OutOfRange(
+                        "choose a value inside the MIDI knob’s range",
+                    ));
+                }
+            }
+        }
         if !old.device.has_knobs() {
             return Err(EditError::WrongKind(
                 "this plug-in keeps its settings itself; change them in its window",
@@ -234,7 +269,10 @@ impl Editor {
             for (knob, value) in knobs {
                 let field = Field::parameter(*knob);
                 let field = field.ok_or(EditError::OutOfRange("there is no such knob"))?;
-                let value = value.map(super::finite).transpose()?;
+                let mut value = value.map(super::finite).transpose()?;
+                if old.device.midi_effect().is_some() {
+                    value = value.map(f64::round);
+                }
                 if value != old.knobs.get(knob).copied() {
                     editor.put(slot, field, value);
                 }

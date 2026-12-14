@@ -30,6 +30,8 @@ pub enum Fit {
 /// A source that has to be rendered through the first plug-ins of a track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderJob {
+    /// Processed in song time, then shifted into this file's source time.
+    pub midi_notes: Option<Vec<crate::PlayNote>>,
     pub tempo: crate::TempoMap,
     pub source: SourceId,
     /// The track whose plug-ins play it.
@@ -69,7 +71,7 @@ impl Project {
                 && match &slot.device {
                     Device::Vst3(_) | Device::AudioUnit(_) => slot.owner == instrument.owner,
                     Device::BuiltIn(_) => is_still(slot),
-                    Device::Instrument { .. } => false,
+                    Device::MidiFx(_) | Device::Instrument { .. } => false,
                 }
         });
         let mut segment: Vec<_> = std::iter::once(instrument).chain(effects).collect();
@@ -113,15 +115,23 @@ impl Project {
             .clips()
             .filter(|c| c.source == source && c.sound_from == sound_from)
             .min_by_key(|c| (c.start, c.id));
-        let (start, offset) = start.map_or((0, 0), |c| (c.start, c.source_start));
-        self.recipe_at(source, sound_from, start, offset)
+        if let Some(clip) = start {
+            return self.recipe_for(clip);
+        }
+        self.recipe_at(source, sound_from, 0, 0, None)
             .map(|(recipe, _)| recipe)
     }
 
     /// Includes the values left by earlier regions at this placement.
     pub fn recipe_for(&self, clip: &Clip) -> Option<Recipe> {
-        self.recipe_at(clip.source, clip.sound_from, clip.start, clip.source_start)
-            .map(|(recipe, _)| recipe)
+        self.recipe_at(
+            clip.source,
+            clip.sound_from,
+            clip.start,
+            clip.source_start,
+            self.midi_part(clip, clip.start).as_deref(),
+        )
+        .map(|(recipe, _)| recipe)
     }
 
     fn initial_values(
@@ -165,6 +175,7 @@ impl Project {
         sound_from: TrackId,
         start: Ticks,
         offset: Ticks,
+        midi_notes: Option<&[crate::PlayNote]>,
     ) -> Option<(Recipe, BTreeMap<ControlKind, f64>)> {
         let SourceKind::Midi { signature, .. } = self.source(source)?.kind else {
             return None;
@@ -204,7 +215,9 @@ impl Project {
                     Device::Vst3(plugin) | Device::AudioUnit(plugin) => {
                         (plugin.class_id, slot.state)
                     }
-                    Device::Instrument { .. } => unreachable!("only plug-ins have versions"),
+                    Device::MidiFx(_) | Device::Instrument { .. } => {
+                        unreachable!("only plug-ins have versions")
+                    }
                     Device::BuiltIn(effect) => {
                         let mut id = *b"Moss effect     ";
                         id[14..].copy_from_slice(&effect.effect.to_le_bytes());
@@ -222,6 +235,7 @@ impl Project {
         let zero = start - offset;
         let clock = self.tempo().from(zero, zero + self.source(source)?.end);
         let outputs = self.output_mask(sound_from);
+        let has_arp = self.midi_chain(sound_from).is_some_and(|c| c.has_arp());
         let hash = |tempo: Option<f64>| {
             let mut hash = Sha256::new();
             // Another number if renders become better, and everything is rendered again.
@@ -238,6 +252,17 @@ impl Project {
             if outputs != 0 {
                 hash.update(b"output pairs");
                 hash.update(outputs.to_le_bytes());
+            }
+            // Not how the effects are set or where the region is: what they make of
+            // the notes says all of it, so a copy at a similar place needs no file.
+            if let Some(notes) = midi_notes {
+                hash.update(b"MIDI effects\0");
+                hash.update([u8::from(has_arp)]);
+                for note in notes {
+                    hash.update((note.start - zero).to_le_bytes());
+                    hash.update((note.end - zero).to_le_bytes());
+                    hash.update([note.key, note.velocity]);
+                }
             }
             if has_parameters {
                 hash.update(b"region parameters");
@@ -269,7 +294,7 @@ impl Project {
     /// Only the first pass needs a lookup in a constant song. This also
     /// keeps the original choice of initial controller values for its loops.
     pub fn render_passes(&self, clip: &Clip) -> impl Iterator<Item = Ticks> + use<> {
-        let count = if self.tempo.constant().is_some() {
+        let count = if self.tempo.constant().is_some() && !self.has_midi_fx(clip.sound_from) {
             1
         } else {
             usize::MAX
@@ -290,9 +315,16 @@ impl Project {
         }
         // Never the old notes of a source while there are right ones anywhere.
         // Each step looks at the source that the one before was copied from.
+        let midi_notes = self.midi_part(clip, pass);
         let mut source = clip.source;
         for _ in 0..20 {
-            let (recipe, _) = self.recipe_at(source, clip.sound_from, pass, clip.source_start)?;
+            let (recipe, _) = self.recipe_at(
+                source,
+                clip.sound_from,
+                pass,
+                clip.source_start,
+                midi_notes.as_deref(),
+            )?;
             let is_original = source == clip.source;
             if let Some(version) = self.by_recipe(&recipe) {
                 let fit = if is_original {
@@ -369,7 +401,10 @@ impl Project {
                 let zero = pass - clip.source_start;
                 let end = zero + self.source(clip.source).map_or(0, |s| s.end);
                 let tempo = self.tempo.steady(zero, end).map(|b| b.get().to_bits());
-                if tempo.is_some() && !done.insert((clip.source, clip.sound_from, initial, tempo)) {
+                if tempo.is_some()
+                    && !self.has_midi_fx(clip.sound_from)
+                    && !done.insert((clip.source, clip.sound_from, initial, tempo))
+                {
                     continue;
                 }
                 if let Some(job) = self.render_job_at(clip, pass)
@@ -389,10 +424,23 @@ impl Project {
     }
 
     pub fn render_job_at(&self, clip: &Clip, pass: Ticks) -> Option<RenderJob> {
-        let (recipe, initial) =
-            self.recipe_at(clip.source, clip.sound_from, pass, clip.source_start)?;
+        let mut midi_notes = self.midi_part(clip, pass);
+        let (recipe, initial) = self.recipe_at(
+            clip.source,
+            clip.sound_from,
+            pass,
+            clip.source_start,
+            midi_notes.as_deref(),
+        )?;
         let zero = pass - clip.source_start;
+        if let Some(notes) = &mut midi_notes {
+            for n in notes {
+                n.start -= zero;
+                n.end -= zero;
+            }
+        }
         Some(RenderJob {
+            midi_notes,
             tempo: self.tempo.from(zero, zero + self.source(clip.source)?.end),
             source: clip.source,
             sound_from: clip.sound_from,

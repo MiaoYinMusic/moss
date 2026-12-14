@@ -3,24 +3,29 @@
 
 mod controls;
 mod instrument;
+mod midi;
 use instrument::Selection;
+use moss_model::MidiEffect;
 use moss_session::Instrument;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Face {
     Fx(Effect),
+    Midi(MidiEffect),
     Instrument(Instrument),
 }
 impl Face {
     fn name(self) -> &'static str {
         match self {
             Self::Fx(e) => e.name(),
+            Self::Midi(e) => e.name(),
             Self::Instrument(i) => i.name(),
         }
     }
     fn parameters(self) -> &'static [Parameter] {
         match self {
             Self::Fx(e) => e.parameters(),
+            Self::Midi(e) => moss_session::midi_parameters(e),
             Self::Instrument(i) => i.parameters(),
         }
     }
@@ -80,6 +85,7 @@ pub struct PanelData {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelEvent {
     Preset(u128, usize),
+    Chord(u128, u8, Vec<u8>),
     Play(u128, u8, bool),
     Zone(moss_model::ZoneId, moss_model::Zone),
     Remove(moss_model::ZoneId),
@@ -273,6 +279,9 @@ impl Panels {
 
 fn dimensions(effect: Face) -> Size<Pixels> {
     let (w, h) = match effect {
+        Face::Midi(MidiEffect::Arpeggiator) => (576., 300.),
+        Face::Midi(MidiEffect::Chord) => (612., 296.),
+        Face::Midi(_) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 494.),
         Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 554.),
@@ -310,7 +319,7 @@ impl Render for Panels {
             );
             let at = inside(f.origin.unwrap_or(initial), extent, viewport);
             f.origin = Some(at);
-            let instrument = matches!(f.effect, Face::Instrument(_));
+            let instrument = matches!(f.effect, Face::Instrument(_) | Face::Midi(_));
             let frame = div()
                 .absolute()
                 .left(at.x)

@@ -161,8 +161,15 @@ impl Editor {
                 &[Field::BIRTH, Field::ORDER, Field::INPUT, Field::INPUT_SLOT],
             );
             editor.order_tracks(&[new], editor.track_below(track));
-            for slot in editor.project.slots(track).to_vec() {
-                if !can_run(&slot.device) {
+            let slots: Vec<_> = editor
+                .project
+                .slots(track)
+                .iter()
+                .chain(editor.project.midi_slots(track))
+                .cloned()
+                .collect();
+            for slot in slots {
+                if slot.device.midi_effect().is_none() && !can_run(&slot.device) {
                     continue;
                 }
                 let copy = SlotId(editor.new_id());

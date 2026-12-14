@@ -2205,3 +2205,114 @@ fn offline_output_pairs_dont_pass_through_the_main_inserts() {
         assert_eq!(sounding(&output), [0, 1]);
     }
 }
+
+fn midi_fx_plan() -> Plan {
+    use moss_model::{Editor, MidiEffect, Performance, Person, PersonId, PlayNote, TrackKind};
+    let mut e = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: "Anna".into(),
+        colour: None,
+    });
+    let id = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    e.insert_midi_effect(id, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    e.set_signature(BEAT * 5 / 4, TimeSignature::new(3, 4))
+        .unwrap();
+    let music = Performance {
+        notes: [60, 65]
+            .map(|key| PlayNote {
+                start: 0,
+                end: BEAT * 4,
+                key,
+                velocity: 100,
+            })
+            .to_vec(),
+        ..Default::default()
+    };
+    let score = e
+        .project()
+        .midi_chain(id)
+        .unwrap()
+        .score(&music, [BEAT * 4]);
+    let mut plan = notes_plan(&[]);
+    plan.tracks[0].midi_fx = Some(Arc::new(score));
+    plan.bars = e.project().bars().clone();
+    plan.tempo = moss_model::TempoMap::new(
+        Bpm::new(125.).unwrap(),
+        [(BEAT, Bpm::new(100.).unwrap(), None)],
+    );
+    plan
+}
+
+#[test]
+fn midi_fx_steps_follow_tempo_and_signature_and_chase_across_loop() {
+    let plan = midi_fx_plan();
+    for size in [1, 17, 127, 256, 511, 512] {
+        let mut rig = Rig::new(plan.clone());
+        rig.insert(0, Some(rig.recorder()));
+        rig.send(Message::Play);
+        rig.run(39000, size);
+        let attacks: Vec<_> = rig.take_log().into_iter().filter(|x| x.2).collect();
+        assert_eq!(
+            attacks,
+            [
+                (0, 60, true),
+                (5760, 65, true),
+                (11520, 60, true),
+                (17280, 65, true),
+                (23040, 60, true),
+                (30240, 60, true),
+                (37440, 65, true)
+            ]
+        );
+    }
+    let mut rig = Rig::new(plan);
+    rig.insert(0, Some(rig.recorder()));
+    let start = BEAT * 3 / 8;
+    rig.send(Message::Seek(start));
+    rig.send(Message::Loop(Some((start, start + BEAT / 2))));
+    rig.send(Message::Play);
+    rig.run(2 * 11520 + 512, 311);
+    rig.send(Message::Stop);
+    rig.run(300, 100);
+    let log = rig.take_log();
+    for lap in [0, 11520, 23040] {
+        assert!(log.contains(&(lap, 65, true)), "{log:?}");
+    }
+    assert_eq!(log.last(), Some(&(23552, 65, false)));
+    assert_eq!(log.iter().filter(|x| x.2).count() * 2, log.len());
+}
+
+#[test]
+fn midi_fx_do_not_allocate_during_changes_loops_or_stopped_input() {
+    let plan = midi_fx_plan();
+    let mut rig = Rig::new(plan.clone());
+    rig.insert(0, Some(Box::new(TestSynth::new(RATE))));
+    rig.send(Message::LiveTrack(Some(TRACK)));
+    let before = crate::realtime::violations_on_this_thread();
+    let mut audio = [0.; 1024];
+    let mut heard = false;
+    for i in 0..180 {
+        match i {
+            1 => rig.play_live(NoteKind::On { velocity: 1. }, 74),
+            36 => rig.send(Message::Play),
+            50 => rig.send(Message::Loop(Some((0, BEAT)))),
+            80 => rig.send(Message::Seek(BEAT / 3)),
+            90 => rig.set_plan(notes_plan(&[])),
+            95 => rig.set_plan(plan.clone()),
+            100 => rig.play_live(NoteKind::Off, 74),
+            110 => rig.send(Message::Stop),
+            _ => {}
+        }
+        {
+            let _guard = crate::realtime::AudioThreadGuard::enter();
+            rig.render(&mut audio, 2);
+        }
+        if i < 36 {
+            heard |= audio.iter().any(|v| v.abs() > 0.01);
+        }
+    }
+    assert!(heard);
+    assert_eq!(crate::realtime::violations_on_this_thread(), before);
+    assert!(audio.iter().all(|v| v.abs() < 0.0001));
+}

@@ -428,6 +428,16 @@ impl Project {
         let instrument = instruments.max_by_key(|s| (s.created, s.id)).map(|s| s.id);
         strip.retain(|slot| !slot.device.is_instrument() || Some(slot.id) == instrument);
         strip.sort_by_key(|slot| (!slot.device.is_instrument(), slot.position, slot.id));
+        let (mut midi, strip): (Vec<_>, Vec<_>) = strip
+            .into_iter()
+            .partition(|s| s.device.midi_effect().is_some());
+        // Two people may both have filled the last place.
+        midi.truncate(crate::MAX_MIDI_FX);
+        if midi.is_empty() {
+            self.midi_strips.remove(&track);
+        } else {
+            self.midi_strips.insert(track, midi);
+        }
         if strip.is_empty() {
             self.strips.remove(&track);
         } else {
@@ -833,11 +843,11 @@ fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
         state: record.file(Field::STATE),
         owner: match device {
             Device::Vst3(_) | Device::AudioUnit(_) => record.object(Field::OWNER).map(PersonId),
-            Device::BuiltIn(_) | Device::Instrument { .. } => None,
+            Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => None,
         },
         knobs: match device {
             Device::Vst3(_) | Device::AudioUnit(_) => BTreeMap::new(),
-            Device::BuiltIn(_) | Device::Instrument { .. } => record.knobs(),
+            Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => record.knobs(),
         },
         position: *position,
         created: record.created(),
