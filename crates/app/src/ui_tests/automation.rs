@@ -176,6 +176,22 @@ fn a_region_moves_only_by_its_title_and_leaves_the_curve_behind(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn double_click_on_a_line_keeps_the_point_created_by_the_first_click(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.press("a", false);
+    r.add_points(VOLUME, &[(0, -6.)]);
+    let at = r.on_curve(r.lanes(0)[0], 2 * BEAT, -6.);
+    r.double_click(at);
+    assert_eq!(r.ticks(VOLUME), [0, 2 * BEAT]);
+    r.double_click(at);
+    assert_eq!(r.ticks(VOLUME), [0]);
+    r.press("cmd-z", false);
+    assert_eq!(r.ticks(VOLUME), [0, 2 * BEAT]);
+    r.press("cmd-z", false);
+    assert_eq!(r.ticks(VOLUME), [0]);
+}
+
+#[gpui::test]
 fn double_click_sets_a_value_and_a_line_click_keeps_the_slope(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.press("a", false);
