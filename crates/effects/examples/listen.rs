@@ -86,6 +86,7 @@ fn preset(effect: Effect) -> &'static [(u16, f64)] {
         Effect::Compressor => &[(0, -24.), (1, 5.), (6, 5.)],
         Effect::Reverb => &[],
         Effect::Delay => &[(1, 11.), (4, 1.), (11, 40.)],
+        Effect::Gate => &[(0, -24.)],
         Effect::Limiter => &[(0, 12.)],
     }
 }

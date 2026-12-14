@@ -111,8 +111,19 @@ impl Instance {
     }
 
     /// Prepares for processing and returns the buses to process. Call once.
+    #[cfg(test)]
     pub fn activate(&mut self, sample_rate: f64, offline: bool) -> Result<Buses, HostError> {
-        self.set_up_buses();
+        self.activate_with(sample_rate, offline, false, 0)
+    }
+
+    pub fn activate_with(
+        &mut self,
+        sample_rate: f64,
+        offline: bool,
+        side_chain: bool,
+        outputs: u16,
+    ) -> Result<Buses, HostError> {
+        self.set_up_buses(side_chain, outputs);
         self.process_mode = if offline { kOffline } else { kRealtime } as i32;
         let mut setup = ProcessSetup {
             processMode: self.process_mode,
@@ -142,8 +153,39 @@ impl Instance {
         })
     }
 
-    /// Asks for stereo on the main buses and switches all other buses off.
-    fn set_up_buses(&self) {
+    fn auxiliary(&self) -> Option<i32> {
+        (0..self.bus_count(AUDIO, INPUT)).find(|&i| {
+            self.bus_info(INPUT, i).busType == vst3::Steinberg::Vst::BusTypes_::kAux as i32
+        })
+    }
+
+    fn output_order(&self) -> Vec<i32> {
+        let main = self.main_bus(OUTPUT);
+        main.into_iter()
+            .chain((0..self.bus_count(AUDIO, OUTPUT)).filter(|&i| Some(i) != main))
+            .take(16)
+            .collect()
+    }
+
+    pub fn output_names(&self) -> Vec<String> {
+        self.output_order()
+            .into_iter()
+            .enumerate()
+            .map(|(i, index)| {
+                let name = self.bus_info(OUTPUT, index).name;
+                let name =
+                    String::from_utf16_lossy(name.split(|c| *c == 0).next().unwrap_or_default());
+                let text: String = name.chars().filter(|c| !c.is_control()).collect();
+                if text.trim().is_empty() {
+                    format!("Output {}", i + 1)
+                } else {
+                    text.trim().to_owned()
+                }
+            })
+            .collect()
+    }
+
+    fn set_up_buses(&self, side_chain: bool, mask: u16) {
         let mut inputs = self.wanted_arrangements(INPUT);
         let mut outputs = self.wanted_arrangements(OUTPUT);
         // SAFETY: main thread; the arrays have the stated lengths. The plugin may
@@ -157,10 +199,17 @@ impl Instance {
                 outputs.len() as i32,
             );
         }
+        let order = self.output_order();
         for direction in [INPUT, OUTPUT] {
             let main = self.main_bus(direction);
             for index in 0..self.bus_count(AUDIO, direction) {
-                self.activate_bus(AUDIO, direction, index, Some(index) == main);
+                let aux = side_chain && direction == INPUT && self.auxiliary() == Some(index);
+                let extra = direction == OUTPUT
+                    && order
+                        .iter()
+                        .position(|i| *i == index)
+                        .is_some_and(|i| mask & (1 << i) != 0);
+                self.activate_bus(AUDIO, direction, index, Some(index) == main || aux || extra);
             }
             for index in 0..self.bus_count(EVENT, direction) {
                 self.activate_bus(EVENT, direction, index, true);
@@ -197,6 +246,11 @@ impl Instance {
         BusLayout {
             // The plugin was asked twice and may have changed its mind.
             main: main.filter(|index| *index < channels.len()),
+            auxiliary: (direction == INPUT)
+                .then(|| self.auxiliary())
+                .flatten()
+                .map(|i| i as usize)
+                .filter(|i| *i < channels.len()),
             channels,
         }
     }
@@ -348,6 +402,7 @@ pub struct BusLayout {
     pub channels: Vec<usize>,
     /// Index of the bus that carries the track's signal.
     pub main: Option<usize>,
+    pub auxiliary: Option<usize>,
 }
 
 enum Controller {
@@ -511,6 +566,39 @@ mod tests {
     fn unknown_classes_are_an_error() {
         let plugin = TestPlugin::default();
         assert!(Instance::new(plugin.factory(), &[9; 16]).is_err());
+    }
+
+    #[test]
+    fn side_chain_activates_the_first_auxiliary_only_on_request() {
+        for connected in [false, true] {
+            let plugin = TestPlugin::new(
+                &[bus(1, false), bus(2, true), bus(2, false)],
+                &[bus(2, true)],
+            );
+            let mut instance = Instance::new(plugin.factory(), &COMPONENT_ID).unwrap();
+            let buses = instance
+                .activate_with(SAMPLE_RATE, false, connected, 0)
+                .unwrap();
+            assert_eq!(buses.inputs.auxiliary, Some(0));
+            let log = plugin.script();
+            assert_eq!(log.active.contains(&(INPUT, 0)), connected);
+            assert!(log.active.contains(&(INPUT, 1)));
+            assert!(!log.active.contains(&(INPUT, 2)));
+        }
+    }
+
+    #[test]
+    fn connected_outputs_are_numbered_from_the_main_bus() {
+        let plugin = TestPlugin::new(&[], &[bus(1, false), bus(2, true), bus(2, false)]);
+        let mut instance = Instance::new(plugin.factory(), &COMPONENT_ID).unwrap();
+        instance
+            .activate_with(SAMPLE_RATE, false, false, 4)
+            .unwrap();
+        assert_eq!(instance.output_names().len(), 3);
+        let log = plugin.script();
+        assert!(!log.active.contains(&(OUTPUT, 0)));
+        assert!(log.active.contains(&(OUTPUT, 1)));
+        assert!(log.active.contains(&(OUTPUT, 2)));
     }
 
     #[test]

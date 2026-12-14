@@ -7,6 +7,8 @@ use super::{
 struct Knot {
     frame: usize,
     out: f64,
+    /// Not merely an edge of the file.
+    marked: bool,
 }
 
 // Include the intersections with the file edges, even if both markers are
@@ -30,6 +32,7 @@ fn edge(points: &[Point], frame: usize, output: impl Fn(f64) -> f64) -> Knot {
     Knot {
         frame,
         out: output(position),
+        marked: points.get(i).is_some_and(|p| p.frame == frame as i64),
     }
 }
 
@@ -46,6 +49,45 @@ impl Span {
     fn out_at(self, frame: usize) -> f64 {
         let fraction = (frame - self.a.frame) as f64 / (self.b.frame - self.a.frame) as f64;
         self.a.out + (self.b.out - self.a.out) * fraction
+    }
+
+    // Where the slicer puts an attack. Close to a marker it is the one that
+    // the marker holds, as another microphone has heard it, or one of a flam.
+    // It keeps its distance there. Further away the map holds exactly, and
+    // what lies between stays in its order.
+    fn cut_at(self, frame: usize, several: bool) -> f64 {
+        let recorded = (self.b.frame - self.a.frame) as f64;
+        let heard = self.b.out - self.a.out;
+        // When the two protected intervals overlap, keep the offset to the
+        // nearer marker as far as the available output permits.
+        let near = if several && heard < recorded {
+            // Leave room between cuts. Otherwise both attacks can land on
+            // the midpoint and the first one will have no samples to play.
+            heard / 4.
+        } else {
+            recorded.min(heard) / 2.
+        };
+        let near = near.min(EDGE as f64);
+        let ratio = heard / recorded;
+        let far = (2. * near / ratio.min(1.)).min(recorded / 2.);
+        let at = |distance: f64| {
+            if distance <= near {
+                distance
+            } else if distance < far {
+                near + (distance - near) / (far - near) * (far * ratio - near)
+            } else {
+                distance * ratio
+            }
+        };
+        let from_a = (frame - self.a.frame) as f64;
+        let to_b = (self.b.frame - frame) as f64;
+        if self.a.marked && from_a < far {
+            self.a.out + at(from_a)
+        } else if self.b.marked && to_b < far {
+            self.b.out - at(to_b)
+        } else {
+            self.out_at(frame)
+        }
     }
 
     fn dry(self) -> bool {
@@ -128,6 +170,7 @@ pub fn warp_at(
             .map(|p| Knot {
                 frame: p.frame as usize,
                 out: output(p.heard_at as f64),
+                marked: true,
             })
             .chain([last])
             .map(move |b| {
@@ -214,7 +257,7 @@ impl Vocoder {
             .copy_from_slice(&samples[2 * (input - left)..2 * (input + right)]);
         let mut ahead = 0;
         // SAFETY: seek copies BLOCK stereo pairs and writes the lookahead.
-        let ptr = unsafe { moss_seek(lead.as_ptr(), BLOCK, 1., &mut ahead) };
+        let ptr = unsafe { moss_seek(lead.as_ptr(), BLOCK, 1., 0., &mut ahead) };
         if ptr.is_null() {
             return None;
         }
@@ -432,16 +475,16 @@ fn slice(
     let hits = transients(&samples[2 * left..2 * right], |p| poll(0.4 * p))?;
     let mut start = a;
     let mut from = (span.a.out.round() - span.origin) as i128;
-    for end in hits
+    let cuts = hits
         .iter()
         .map(|h| left + h.frame as usize)
-        .filter(|&x| x > a && x < b)
-        .chain([b])
-    {
+        .filter(|&x| x > a && x < b);
+    let several = cuts.clone().nth(1).is_some();
+    for end in cuts.chain([b]) {
         let at = if end == b {
             span.b.out
         } else {
-            span.out_at(end)
+            span.cut_at(end, several)
         };
         let to = (at.round() - span.origin) as i128;
         let len = (out.len() / 2) as i128;
@@ -503,6 +546,57 @@ fn piece(src: &[f32], dest: &mut [f32], offset: i128, length: i128) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_markers_keep_the_delay_to_the_nearer_microphone_hit() {
+        let points = [
+            Point {
+                frame: 4000,
+                heard_at: 4000,
+            },
+            Point {
+                frame: 4800,
+                heard_at: 5200,
+            },
+        ];
+        for (at, wanted) in [(4300, 4300), (4500, 4900)] {
+            let mut input = vec![0.; 2 * 12000];
+            input[2 * at] = 1.;
+            let out = warp(&input, &points, 1., Method::Slicing, |_| true).unwrap();
+            assert_eq!(out[2 * wanted], 1., "attack at {at}");
+        }
+    }
+
+    #[test]
+    fn squeezing_a_long_span_keeps_separate_attacks() {
+        let mut input = vec![0.; 2 * 12000];
+        input[2 * 6000] = 1.;
+        input[2 * 8400] = 1.;
+        let points = [
+            Point {
+                frame: 4800,
+                heard_at: 4800,
+            },
+            Point {
+                frame: 9600,
+                heard_at: 6000,
+            },
+        ];
+        let out = warp(&input, &points, 1., Method::Slicing, |_| true).unwrap();
+        assert_eq!(out.iter().filter(|x| **x == 1.).count(), 2);
+    }
+
+    #[test]
+    fn an_explicit_marker_at_the_file_edge_holds_the_first_attack() {
+        let mut input = vec![0.; 2 * 12000];
+        input[2 * 480] = 1.;
+        let points = [0, 4800].map(|frame| Point {
+            frame,
+            heard_at: frame * 3 / 2,
+        });
+        let out = warp(&input, &points, 1., Method::Slicing, |_| true).unwrap();
+        assert_eq!(out[2 * 480], 1.);
+    }
 
     #[test]
     fn an_unmarked_attack_rounds_once_at_the_output_rate() {

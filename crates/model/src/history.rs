@@ -10,6 +10,13 @@ use crate::{
     PersonId, SendId, SlotId, SourceId, Take, TakeFolderId, TrackId, Value,
 };
 
+#[derive(Clone, Copy)]
+enum UndoBy {
+    Keyboard,
+    History,
+    Agent(u64),
+}
+
 #[derive(Default)]
 pub(crate) struct History {
     /// In the order in which they arrived here.
@@ -83,7 +90,9 @@ impl History {
             match &step.change.kind {
                 ChangeKind::Undo(undone) => {
                     self.undo.retain(|other| !undone.contains(other));
-                    self.redo.push(id);
+                    if !is_agent {
+                        self.redo.push(id);
+                    }
                 }
                 ChangeKind::Redo(undo) => {
                     self.redo.retain(|other| other != undo);
@@ -120,6 +129,56 @@ impl History {
             Some(ChangeKind::Undo(undone)) => undone,
             _ => &[],
         }
+    }
+
+    /// After a redo the other person may have undone their own earlier edit.
+    /// Put back what the redo replaced, keeping the original step for permissions.
+    fn last_application(&self, step: &Step) -> &Step {
+        let id = step.change.id;
+        let original = self.places[&id];
+        self.steps[original + 1..].iter().rev().find(|later| {
+            matches!(later.change.kind, ChangeKind::Redo(undo) if self.undone_by(undo) == [id])
+        }).unwrap_or(&self.steps[original])
+    }
+
+    /// An earlier write can arrive after ours. This includes shared pitch rows
+    /// and memberships, even when an undo restored their birth.
+    fn earlier_values(&self, step: &Step) -> HashMap<(ObjectId, Field), Entry> {
+        let id = step.change.id;
+        let later = &self.steps[self.places[&id] + 1..];
+        let mut earlier = later.iter().filter(|s| s.change.id < id).peekable();
+        let mut values = HashMap::new();
+        if earlier.peek().is_none() {
+            return values;
+        }
+        let fields: HashSet<_> = step
+            .change
+            .writes
+            .iter()
+            .map(|write| (write.object, write.field))
+            .collect();
+        for other in earlier {
+            let change = &other.change;
+            for write in &change.writes {
+                let key = (write.object, write.field);
+                if !fields.contains(&key)
+                    || values
+                        .get(&key)
+                        .is_some_and(|entry: &Entry| entry.stamp > change.id)
+                {
+                    continue;
+                }
+                values.insert(
+                    key,
+                    Entry {
+                        value: write.value.clone(),
+                        stamp: change.id,
+                        origin: write.origin.unwrap_or(change.id),
+                    },
+                );
+            }
+        }
+        values
     }
 
     /// Whether `scope` includes a change, or what that change undid.
@@ -164,7 +223,12 @@ impl Step {
     /// Objects that the change created.
     fn born(&self) -> HashSet<ObjectId> {
         let writes = self.change.writes.iter();
-        let births = writes.filter(|write| write.field == Field::BIRTH);
+        // A pitch row has a shared identity. Undo its individual fields,
+        // including a replacement after a split, never the shared identity.
+        let births = writes.filter(|write| {
+            write.field == Field::BIRTH
+                && !matches!(write.value, Value::Birth(Birth::PitchNote { .. }))
+        });
         births.map(|write| write.object).collect()
     }
 }
@@ -210,7 +274,7 @@ impl Editor {
             let step = self.history.next_undo(scope);
             let change = &step.ok_or(EditError::NothingToUndo)?.change;
             let (id, label) = (change.id, change.label.clone());
-            self.undo_steps(&[id], &format!("Undo {label}"), false)?;
+            self.undo_steps(&[id], &format!("Undo {label}"), UndoBy::Keyboard)?;
             if !self.history.undo.contains(&id) {
                 return Ok(label);
             }
@@ -231,10 +295,40 @@ impl Editor {
     /// task of an agent that worked for me. What I have done on top of it myself
     /// goes with it; what somebody else has done makes it fail.
     pub fn undo_changes(&mut self, ids: &[ChangeId]) -> Result<(), EditError> {
-        let mine = |id: &ChangeId| {
-            let step = self.history.step(*id);
-            step.is_some_and(|step| step.change.author.person == self.me)
+        self.undo_selected(ids, UndoBy::History)
+    }
+
+    /// Undo only the requested task. A later task of the same agent could
+    /// have overwritten a person's intervening edit. It must go first.
+    pub fn undo_agent_changes(
+        &mut self,
+        ids: &[ChangeId],
+        agent: crate::Agent,
+        task: u64,
+    ) -> Result<(), EditError> {
+        self.set_agent(Some(agent));
+        let result = self.undo_selected(ids, UndoBy::Agent(task));
+        self.set_agent(None);
+        result
+    }
+
+    fn can_undo(&self, id: ChangeId, by: UndoBy) -> bool {
+        let Some(step) = self.history.step(id) else {
+            return false;
         };
+        let author = &step.change.author;
+        author.person == self.me
+            && match by {
+                UndoBy::Keyboard => author.agent.is_none(),
+                UndoBy::History => true,
+                UndoBy::Agent(task) => author.agent.as_ref().is_some_and(|a| {
+                    a.task == task && self.agent.as_ref().is_some_and(|who| who.name == a.name)
+                }),
+            }
+    }
+
+    fn undo_selected(&mut self, ids: &[ChangeId], by: UndoBy) -> Result<(), EditError> {
+        let mine = |id: &ChangeId| self.can_undo(*id, by);
         if ids.is_empty() || !ids.iter().all(mine) {
             return Err(EditError::Impossible(
                 "only your own changes can be undone; use “Go Back to Here” to undo those of others",
@@ -244,7 +338,7 @@ impl Editor {
         ids.sort_unstable_by(|a, b| b.cmp(a));
         let label = self.history.step(ids[0]).map(|s| s.change.label.clone());
         let label = format!("Undo {}", label.unwrap_or_default());
-        self.undo_steps(&ids, &label, true)
+        self.undo_steps(&ids, &label, by)
     }
 
     /// Does again what was undone last, exactly. Returns its label.
@@ -256,13 +350,26 @@ impl Editor {
             let newest = undone.first().and_then(|id| self.history.step(*id));
             let label = newest.map(|step| step.change.label.clone());
             let label = label.unwrap_or_default();
-            let values = (step.change.writes.iter().zip(&step.before))
-                .map(|(write, before)| Restored::new(write.object, write.field, before.as_ref()))
-                .collect();
-            let with_agent = undone.iter().any(|id| self.is_my_agent(*id));
+            let mut values = Vec::new();
+            for (write, before) in step.change.writes.iter().zip(&step.before) {
+                let object = write.object;
+                // The other member may have undone the first of two simultaneous
+                // additions since we gave the membership back to them.
+                if matches!(write.value, Value::Birth(Birth::Membership { .. }))
+                    && self.document.record(object).is_some_and(Record::is_deleted)
+                {
+                    values.push(Restored::new(object, Field::DELETED, None));
+                }
+                values.push(Restored::new(object, write.field, before.as_ref()));
+            }
+            let by = if undone.iter().any(|id| self.is_my_agent(*id)) {
+                UndoBy::History
+            } else {
+                UndoBy::Keyboard
+            };
             self.edit(ChangeKind::Redo(undo), &format!("Redo {label}"), |editor| {
                 for id in &undone {
-                    editor.check_untouched(*id, with_agent)?;
+                    editor.check_untouched(*id, by, true)?;
                 }
                 let first = undone.first().copied().unwrap_or(undo);
                 editor.restore(first, values, &HashSet::new())
@@ -275,24 +382,44 @@ impl Editor {
     }
 
     /// `ids` are sorted, newest first.
-    fn undo_steps(
-        &mut self,
-        ids: &[ChangeId],
-        label: &str,
-        with_agent: bool,
-    ) -> Result<(), EditError> {
+    fn undo_steps(&mut self, ids: &[ChangeId], label: &str, by: UndoBy) -> Result<(), EditError> {
         self.edit(ChangeKind::Undo(ids.to_vec()), label, |editor| {
             for id in ids {
-                editor.check_untouched(*id, with_agent)?;
+                editor.check_untouched(*id, by, false)?;
             }
             for id in ids {
                 let Some(step) = editor.history.step(*id) else {
                     continue;
                 };
                 let born = step.born();
+                let step = editor.history.last_application(step);
+                let redone = step.change.id != *id;
+                let mut earlier = editor.history.earlier_values(step);
+                // When the folder itself goes away, restore the original recording.
+                // A concurrent take may have been deleted in the meantime.
+                earlier.retain(|(object, field), _| {
+                    !matches!(*field, Field::TAKE | Field::SOURCE)
+                        || editor
+                            .project
+                            .clip(ClipId(*object))
+                            .and_then(|c| c.chosen)
+                            .is_none_or(|c| !born.contains(&c.folder.0))
+                });
                 let values = (step.change.writes.iter().zip(&step.before))
                     .filter_map(|(write, before)| {
                         let object = write.object;
+                        let is_pitch = matches!(write.value, Value::Birth(Birth::PitchNote { .. }));
+                        let before = before
+                            .as_ref()
+                            .into_iter()
+                            .chain(earlier.get(&(object, write.field)))
+                            .max_by_key(|entry| entry.stamp);
+                        let member = matches!(write.value, Value::Birth(Birth::Membership { .. }));
+                        if write.field == Field::BIRTH && (is_pitch || member && before.is_some()) {
+                            let now = editor.document.entry(object, Field::BIRTH)?;
+                            return (now.origin == *id && before.is_some())
+                                .then(|| Restored::new(object, Field::BIRTH, before));
+                        }
                         if write.field == Field::BIRTH {
                             return Some(Restored {
                                 object,
@@ -304,10 +431,11 @@ impl Editor {
                         // If the value is older than this step, somebody has
                         // taken it back already.
                         let now = editor.document.entry(object, write.field)?;
-                        let restored_route = matches!(step.change.kind, ChangeKind::GoBack(_))
+                        let restored = (redone
+                            || matches!(step.change.kind, ChangeKind::GoBack(_)))
                             && write.origin == Some(now.origin);
-                        (!born.contains(&object) && (now.origin >= *id || restored_route))
-                            .then(|| Restored::new(object, write.field, before.as_ref()))
+                        ((redone || !born.contains(&object)) && (now.origin >= *id || restored))
+                            .then(|| Restored::new(object, write.field, before))
                     })
                     .collect();
                 editor.restore(*id, values, &born)?;
@@ -428,17 +556,18 @@ impl Editor {
     }
 
     /// Fails if somebody else has changed later what step `id` wrote, or
-    /// something about the objects that it created or split. With `with_agent`,
-    /// agents that work for me do not count as somebody else.
-    fn check_untouched(&self, id: ChangeId, with_agent: bool) -> Result<(), EditError> {
+    /// something about the objects that it created or split.
+    fn check_untouched(&self, id: ChangeId, by: UndoBy, redo: bool) -> Result<(), EditError> {
         let Some(step) = self.history.step(id) else {
             return Ok(());
         };
-        let is_mine = |origin: ChangeId| match with_agent {
-            true => self.is_mine(origin) || self.is_my_agent(origin),
-            false => self.is_mine(origin),
+        let is_mine = |origin| self.can_undo(origin, by);
+        // Moss notes some things about a plug-in by itself, for whoever runs it.
+        let is_automatic = |origin| {
+            let step = self.history.step(origin);
+            step.is_some_and(|step| step.change.kind == ChangeKind::Automatic)
         };
-        let theirs = |origin: ChangeId| origin > id && !is_mine(origin);
+        let theirs = |origin: ChangeId| origin > id && !is_mine(origin) && !is_automatic(origin);
         let check = |object: ObjectId, entry: &Entry| {
             if !theirs(entry.origin) {
                 return Ok(());
@@ -452,21 +581,68 @@ impl Editor {
             entries.try_for_each(|(_, entry)| check(object, entry))
         };
 
-        let born = step.born();
+        let mut born = step.born();
+        let mut hides_regions = false;
         // Whoever has moved one half of a split clip did not mean the whole.
         let has_new_clips = born.iter().any(|o| self.birth(*o) == Some(&Birth::Clip));
-        for write in &step.change.writes {
+        for (write, before) in step.change.writes.iter().zip(&step.before) {
             let object = write.object;
+            if matches!(write.value, Value::Birth(Birth::PitchNote { .. })) {
+                // A second split shortens an existing part without setting
+                // PITCH_PART again. Its controls now apply to a different span.
+                if before.is_some() {
+                    check_all(object)?;
+                }
+                continue;
+            }
             let is_clip = || self.birth(object) == Some(&Birth::Clip);
-            if born.contains(&object) {
+            // A region restored by Go Back or Undo can have new work on it
+            // just like one that was created in this step.
+            let hides = if redo {
+                write.value == Value::Flag(true)
+            } else {
+                before
+                    .as_ref()
+                    .is_some_and(|entry| entry.value == Value::Flag(true))
+            };
+            if write.field == Field::DELETED && hides {
+                check_all(object)?;
+                born.insert(object);
+                hides_regions |= matches!(self.birth(object), Some(Birth::Track(_) | Birth::Clip));
+            } else if born.contains(&object) {
                 if write.field == Field::BIRTH {
                     check_all(object)?;
                 }
-            } else if has_new_clips && is_clip() {
+            } else if has_new_clips && is_clip()
+                || write.field == Field::PITCH_PART && write.value == Value::Flag(true)
+            {
+                // The same holds for the parts of a pitch note.
                 check_all(object)?;
             } else if let Some(entry) = self.document.entry(object, write.field) {
                 check(object, entry)?;
             }
+        }
+        if hides_regions {
+            // A new note belongs to the source. Deleting its last placement
+            // would make it disappear even though the region itself is untouched.
+            let mut hidden = HashSet::new();
+            let mut kept = HashSet::new();
+            for clip in self.project.clips() {
+                if born.contains(&clip.id.0) || born.contains(&clip.track.0) {
+                    if born.contains(&clip.track.0)
+                        && let Some(placed) = self.document.entry(clip.id.0, Field::PLACEMENT)
+                        && theirs(placed.origin)
+                    {
+                        let what = format!("has put {} on that track", self.describe(clip.id.0));
+                        return Err(self.blocked(Some(placed.origin), what));
+                    }
+                    check_all(clip.id.0)?;
+                    hidden.insert(clip.source.0);
+                } else {
+                    kept.insert(clip.source.0);
+                }
+            }
+            born.extend(hidden.difference(&kept));
         }
         for object in born.iter().copied() {
             match self.birth(object) {
@@ -478,6 +654,9 @@ impl Editor {
                 }
                 Some(Birth::Recording(_)) => {
                     let events = self.project.events.get(&SourceId(object));
+                    for from in events.into_iter().flat_map(|events| events.pitches.keys()) {
+                        check_all(ObjectId::pitch(SourceId(object), *from))?;
+                    }
                     let markers = events.iter().flat_map(|events| &events.flex);
                     markers
                         .into_iter()
@@ -508,8 +687,18 @@ impl Editor {
                 }
                 Some(Birth::Track(_)) => {
                     let track = TrackId(object);
-                    let slots = self.project.slots(track);
-                    slots.iter().try_for_each(|slot| check_all(slot.id.0))?;
+                    // Also MIDI effects, and an instrument that lost against another.
+                    let slots = self.project.slots.values();
+                    for slot in slots.filter(|slot| slot.track == track) {
+                        check_all(slot.id.0)?;
+                        let mut zones = self.project.zones(slot.id);
+                        zones.try_for_each(|(zone, _)| check_all(zone.0))?;
+                    }
+                    let groups = self.project.groups.memberships.iter();
+                    let mut groups = groups.filter(|(_, member)| *member == track);
+                    groups.try_for_each(|(group, track)| {
+                        check_all(ObjectId::membership(*group, *track))
+                    })?;
                     let sends = self.project.sends(track);
                     sends.iter().try_for_each(|send| check_all(send.id.0))?;
                     for of in self.project.automated(track) {
@@ -522,7 +711,17 @@ impl Editor {
                     let points = self.project.points(Automated::Level(SendId(object)));
                     points.iter().try_for_each(|point| check_all(point.id.0))?;
                 }
+                Some(Birth::Group) => {
+                    let members = self.project.groups.memberships.iter();
+                    let mut members = members.filter(|(group, _)| *group == object);
+                    members.try_for_each(|(group, track)| {
+                        check_all(ObjectId::membership(*group, *track))
+                    })?;
+                }
                 Some(Birth::Slot(_)) => {
+                    for (zone, _) in self.project.zones(SlotId(object)) {
+                        check_all(zone.0)?;
+                    }
                     for of in self.project.automated_knobs(SlotId(object)) {
                         let points = self.project.points(of);
                         points.iter().try_for_each(|point| check_all(point.id.0))?;
@@ -554,6 +753,30 @@ impl Editor {
             };
             Some((send.track, send.to, origin))
         });
+        for slot in self.project.slots.values() {
+            if let Some((since, source)) = slot.wanted_side_chain
+                && source == bus
+                && !born.contains(&slot.track.0)
+                && theirs(since)
+            {
+                return Err(self.blocked(
+                    Some(since),
+                    format!("uses {} as a side chain", self.describe(bus.0)),
+                ));
+            }
+        }
+        for track in self.project.tracks.values() {
+            if let Some((since, source, _, _)) = track.wanted_input
+                && source == bus
+                && !born.contains(&track.id.0)
+                && theirs(since)
+            {
+                return Err(self.blocked(
+                    Some(since),
+                    format!("uses an output of {}", self.describe(bus.0)),
+                ));
+            }
+        }
         for (track, to, origin) in outputs.chain(sends) {
             if to == bus && !born.contains(&track.0) && theirs(origin) {
                 let what = format!("has sent {} into that bus", self.describe(track.0));
@@ -567,7 +790,7 @@ impl Editor {
         let author = who
             .and_then(|who| self.history.step(who))
             .map(|step| &step.change.author);
-        let what = match who.is_some_and(|who| self.is_mine(who)) {
+        let what = match self.agent.is_none() && who.is_some_and(|who| self.is_mine(who)) {
             // "You have", but "Anna has".
             true => what
                 .replacen("has ", "have ", 1)
@@ -586,7 +809,7 @@ impl Editor {
 
     /// "You", a name, or "Claude, for Anna".
     pub fn author_name(&self, author: &Author) -> String {
-        let person = match author.person == self.me {
+        let person = match self.agent.is_none() && author.person == self.me {
             true => "You".to_owned(),
             false => self.person_name(author.person),
         };
@@ -641,10 +864,19 @@ impl Editor {
             Some(Birth::Track(_)) => "the track",
             Some(Birth::Slot(device)) => return format!("the plug-in “{}”", device.name()),
             Some(Birth::Clip) => "the region",
+            Some(Birth::Zone(_)) => "the sample zone",
+            Some(Birth::Group) => "the group",
+            Some(Birth::Membership { group, .. }) => {
+                return match self.birth(*group) {
+                    Some(Birth::Group) => format!("the members of {}", self.describe(*group)),
+                    _ => "the members of a group".to_owned(),
+                };
+            }
             Some(Birth::Note { .. } | Birth::Control { .. } | Birth::Midi { .. }) => {
                 return "the notes".to_owned();
             }
             Some(Birth::Recording(_)) => return "the recording".to_owned(),
+            Some(Birth::PitchNote { .. }) => return "the pitch note".to_owned(),
             Some(Birth::FlexMarker { .. }) => return "the flex markers".to_owned(),
             Some(Birth::TakeFolder { .. }) => return "the take folder".to_owned(),
             Some(Birth::Take { .. }) => "the take",
@@ -763,8 +995,10 @@ impl Editor {
                 None if !is_fixed => continue,
                 _ => {}
             }
+            // Only the length of a pitch note can be born again.
+            let is_pitch = matches!(record.birth(), Some(Birth::PitchNote { .. }));
             for (field, _) in record.entries() {
-                if field != Field::BIRTH {
+                if field != Field::BIRTH || is_pitch {
                     values.push((object, field, past.value(object, field).clone()));
                 }
             }
@@ -774,8 +1008,14 @@ impl Editor {
         self.edit(ChangeKind::GoBack(id), "Go Back", |editor| {
             for (object, field, value) in values {
                 // A restored connection must win exactly the same circles as before.
-                if matches!(field, Field::OUTPUT | Field::SEND_TO)
-                    && matches!(value, Value::Object(_))
+                if matches!(
+                    field,
+                    Field::OUTPUT
+                        | Field::SEND_TO
+                        | Field::SIDE_CHAIN
+                        | Field::STRIP
+                        | Field::INPUT
+                ) && matches!(value, Value::Object(_) | Value::Strip(..))
                     && let Some(entry) = past.entry(object, field)
                     && editor
                         .document
@@ -789,5 +1029,270 @@ impl Editor {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Clock, FlexMode, Person, PitchEdit, PitchNote, TrackKind, UndoScope::Edits};
+
+    fn open(id: u64) -> Editor {
+        let person = Person {
+            id: PersonId::from_raw(id.into()),
+            name: id.to_string(),
+            colour: None,
+        };
+        Editor::with_session(person, id, Clock::fixed(1000))
+    }
+
+    fn sync(a: &mut Editor, b: &mut Editor) {
+        let changes: Vec<_> = a
+            .take_outgoing()
+            .into_iter()
+            .chain(b.take_outgoing())
+            .collect();
+        for e in [&mut *a, &mut *b] {
+            e.receive((e.seen() + 1..).zip(changes.iter().cloned()))
+                .unwrap();
+            assert_eq!(e.project(), &crate::Project::of(e.document()));
+        }
+        assert_eq!(a.document(), b.document());
+        assert_eq!(a.project(), b.project());
+    }
+
+    #[test]
+    fn undo_restores_the_name_that_arrived_late() {
+        let (mut a, mut b) = (open(1), open(2));
+        let track = a.add_track(TrackKind::Audio, "Start", None).unwrap();
+        sync(&mut a, &mut b);
+        a.rename_track(track, "First").unwrap();
+        b.rename_track(track, "Second").unwrap();
+        sync(&mut a, &mut b);
+        assert_eq!(b.project().track(track).unwrap().name, "Second");
+        b.undo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        assert_eq!(a.project().track(track).unwrap().name, "First");
+        a.undo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        assert_eq!(b.project().track(track).unwrap().name, "Start");
+    }
+
+    #[test]
+    fn undo_after_redo_does_not_bring_back_the_other_persons_undone_edit() {
+        let (mut a, mut b) = (open(1), open(2));
+        let track = a.add_track(TrackKind::Audio, "Start", None).unwrap();
+        a.rename_track(track, "First").unwrap();
+        sync(&mut a, &mut b);
+        b.rename_track(track, "Second").unwrap();
+        b.undo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        a.undo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        for _ in 0..2 {
+            b.redo(Edits).unwrap();
+            sync(&mut a, &mut b);
+            assert_eq!(a.project().track(track).unwrap().name, "Second");
+            assert!(matches!(a.redo(Edits), Err(EditError::UndoBlocked { .. })));
+            b.undo(Edits).unwrap();
+            sync(&mut a, &mut b);
+            assert_eq!(a.project().track(track).unwrap().name, "Start");
+        }
+        a.redo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        b.redo(Edits).unwrap();
+        b.undo(Edits).unwrap();
+        assert_eq!(b.project().track(track).unwrap().name, "First");
+    }
+
+    #[test]
+    fn an_undo_that_restored_a_membership_counts_as_its_previous_birth() {
+        let (mut a, mut b) = (open(1), open(2));
+        let track = a.add_track(TrackKind::Audio, "Kit", None).unwrap();
+        let group = a.add_group("Pair", 1, &[]).unwrap();
+        sync(&mut a, &mut b);
+        a.set_group_membership(group, &[track], true).unwrap();
+        b.set_group_membership(group, &[track], true).unwrap();
+        sync(&mut a, &mut b);
+        b.undo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        assert_eq!(a.project().group_members(group).count(), 1);
+        a.undo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        assert_eq!(b.project().group_members(group).count(), 0);
+        b.redo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        assert_eq!(a.project().group_members(group).count(), 1);
+        b.undo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        assert_eq!(a.project().group_members(group).count(), 0);
+    }
+
+    #[test]
+    fn automatic_output_names_survive_undo_and_redo_of_the_instrument() {
+        let (mut a, mut b) = (open(1), open(2));
+        let track = a.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let device = crate::Device::Instrument {
+            number: 0,
+            name: "Synth".into(),
+        };
+        let slot = a.add_slot(track, device, None, None).unwrap();
+        sync(&mut a, &mut b);
+        let names = ["Main", "Room"].map(str::to_owned);
+        b.set_output_names(slot, &names).unwrap();
+        sync(&mut a, &mut b);
+        for _ in 0..2 {
+            a.undo(UndoScope::Everything).unwrap();
+            sync(&mut a, &mut b);
+            assert!(b.project().instrument(track).is_none());
+            a.redo(UndoScope::Everything).unwrap();
+            sync(&mut a, &mut b);
+            assert_eq!(b.project().instrument(track).unwrap().output_names, names);
+        }
+    }
+
+    #[test]
+    fn independent_histories_survive_interleaved_undo_and_redo() {
+        let (mut a, mut b) = (open(1), open(2));
+        let tracks = ["A", "B"].map(|name| a.add_track(TrackKind::Audio, name, None).unwrap());
+        sync(&mut a, &mut b);
+        let mut rng = crate::demo::SplitMix64(713);
+        let mut depths = [0usize; 2];
+        let mut ends = depths;
+        for _ in 0..200 {
+            let i = rng.below(2) as usize;
+            let e = if i == 0 { &mut a } else { &mut b };
+            match rng.below(3) {
+                0 if depths[i] > 0 => {
+                    e.undo(Edits).unwrap();
+                    depths[i] -= 1;
+                }
+                1 if depths[i] < ends[i] => {
+                    e.redo(Edits).unwrap();
+                    depths[i] += 1;
+                }
+                _ => {
+                    depths[i] += 1;
+                    ends[i] = depths[i];
+                    e.rename_track(tracks[i], &depths[i].to_string()).unwrap();
+                }
+            }
+            sync(&mut a, &mut b);
+            for (i, t) in tracks.iter().enumerate() {
+                let name = &a.project().track(*t).unwrap().name;
+                let expected = if depths[i] == 0 {
+                    ["A", "B"][i].to_owned()
+                } else {
+                    depths[i].to_string()
+                };
+                assert_eq!(name, &expected);
+            }
+        }
+    }
+
+    #[test]
+    fn a_restored_region_stays_when_somebody_has_edited_it() {
+        for go_back in [false, true] {
+            let (mut a, mut b) = (open(1), open(2));
+            let track = a.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+            let c = a.add_midi_clip(track, 0, 61440, "Verse").unwrap();
+            let here = a.history().last().unwrap().id;
+            a.delete_clips(&[c]).unwrap();
+            if go_back {
+                a.go_back_to(here).unwrap();
+            } else {
+                a.undo(Edits).unwrap();
+            }
+            sync(&mut a, &mut b);
+            b.rename_clips(&[c], "Chorus").unwrap();
+            sync(&mut a, &mut b);
+            let before = a.document().clone();
+            let result = if go_back {
+                a.undo(Edits)
+            } else {
+                a.redo(Edits)
+            };
+            assert!(
+                matches!(result, Err(EditError::UndoBlocked { .. })),
+                "{go_back}"
+            );
+            assert_eq!(&before, a.document());
+            b.undo(Edits).unwrap();
+            sync(&mut a, &mut b);
+            if go_back {
+                a.undo(Edits).unwrap();
+            } else {
+                a.redo(Edits).unwrap();
+            }
+            assert!(a.project().clip(c).is_none());
+        }
+    }
+
+    #[test]
+    fn redoing_a_deletion_must_not_hide_new_notes() {
+        for whole_track in [false, true] {
+            let (mut a, mut b) = (open(1), open(2));
+            let track = a.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+            let clip = a.add_midi_clip(track, 0, 61440, "Verse").unwrap();
+            let source = a.project().clip(clip).unwrap().source;
+            if whole_track {
+                a.delete_tracks(&[track]).unwrap();
+            } else {
+                a.delete_clips(&[clip]).unwrap();
+            }
+            a.undo(Edits).unwrap();
+            sync(&mut a, &mut b);
+            let note = crate::NewNote {
+                start: 0,
+                length: 100,
+                key: 60,
+                velocity: 80,
+            };
+            b.add_notes(source, &[note]).unwrap();
+            sync(&mut a, &mut b);
+            assert!(matches!(a.redo(Edits), Err(EditError::UndoBlocked { .. })));
+            assert!(a.project().clip(clip).is_some());
+            b.undo(Edits).unwrap();
+            sync(&mut a, &mut b);
+            a.redo(Edits).unwrap();
+            assert!(a.project().clip(clip).is_none());
+        }
+    }
+
+    #[test]
+    fn a_second_cut_stays_when_the_other_person_tunes_its_left_part() {
+        let (mut a, mut b) = (open(1), open(2));
+        let track = a.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        let recording = crate::NewRecording {
+            file: crate::FileHash([1; 32]),
+            frames: 96000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: true,
+        };
+        let c = a.add_recording(track, recording, 0, 0, "").unwrap();
+        a.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+        let n = PitchNote::new(0, 72000, 6000);
+        a.split_pitch_note(c, n, 48000).unwrap();
+        let source = a.project().clip(c).unwrap().source;
+        let left = |e: &Editor| e.project().pitch_notes(source, &[])[0];
+        a.split_pitch_note(c, left(&a), 24000).unwrap();
+        sync(&mut a, &mut b);
+        b.tune_notes(
+            c,
+            &[left(&b)],
+            PitchEdit {
+                shift: Some(100),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        sync(&mut a, &mut b);
+        assert!(matches!(a.undo(Edits), Err(EditError::UndoBlocked { .. })));
+        assert_eq!(left(&a).to, 24000);
+        b.undo(Edits).unwrap();
+        sync(&mut a, &mut b);
+        a.undo(Edits).unwrap();
+        assert_eq!(left(&a).to, 48000);
     }
 }

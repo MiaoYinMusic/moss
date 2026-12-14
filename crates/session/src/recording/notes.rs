@@ -1,12 +1,12 @@
 //! Keys, pedals and wheels that are being recorded, and how they become part of a
 //! region.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use moss_engine::{Heard, NoteKind};
 use moss_model::{
-    Bars, ClipId, ControlKind, EditError, Editor, Loop, NewControl, NewNote, TICKS_PER_QUARTER,
-    TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind,
+    Bars, ClipId, ControlKind, EditError, Editor, Loop, NewControl, NewNote, Project, SourceId,
+    TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId, TrackKind,
 };
 
 use super::keyboards::Played;
@@ -64,13 +64,25 @@ impl Hands {
         }
     }
 
+    /// An instrument can still be sounding after its R button goes off.
+    pub fn held(&self) -> bool {
+        !self.keys.is_empty()
+            || self
+                .controls
+                .get(&ControlKind::Controller(64))
+                .is_some_and(|v| *v > 0.)
+    }
+
     /// The engine does the same when it stops: the keys and the pedals that are
     /// still down are not heard any more. A wheel stays where it is.
     pub fn let_go(&mut self) {
         self.keys.clear();
         self.controls.retain(|kind, _| match kind {
             ControlKind::Controller(number) => !(64..=69).contains(number),
-            ControlKind::PitchBend | ControlKind::Pressure | ControlKind::Parameter { .. } => false,
+            ControlKind::PitchBend
+            | ControlKind::Pressure
+            | ControlKind::Parameter { .. }
+            | ControlKind::AudioUnitParameter { .. } => false,
         });
     }
 }
@@ -115,6 +127,8 @@ pub(super) struct NoteTake {
     down: BTreeMap<u8, usize>,
     moves: Vec<Move>,
     diary: Diary,
+    /// MIDI sources also used by another instrument in this pass.
+    pub shared: BTreeSet<SourceId>,
 }
 
 /// Where a [`NoteTake`] begins.
@@ -167,6 +181,7 @@ impl NoteTake {
             down: BTreeMap::new(),
             moves: Vec::new(),
             diary: Diary::default(),
+            shared: BTreeSet::new(),
         };
         for (key, velocity) in &hands.keys {
             take.press(*key, *velocity, BEFORE);
@@ -256,6 +271,18 @@ impl NoteTake {
     }
 
     fn turn(&mut self, kind: ControlKind, amount: f32, place: Place) {
+        // The pedal may have gone down before this layer was armed.
+        if kind == ControlKind::Controller(64)
+            && amount == 0.
+            && self
+                .moves
+                .iter()
+                .rev()
+                .find(|m| m.kind == kind)
+                .is_none_or(|m| m.amount == 0.)
+        {
+            return;
+        }
         let Some(text) = KindText::of(kind) else {
             return;
         };
@@ -486,13 +513,27 @@ impl NoteTake {
             if whole {
                 let notes = [notes_before, notes].concat();
                 let controls = [controls_before, controls].concat();
-                return lay(editor, track, (start, end), notes, controls);
+                return lay(editor, &self.shared, track, (start, end), notes, controls);
             }
             // It began in the middle of the cycle, in another region than the one
             // at the cycle's start.
-            lay(editor, track, (self.from, end), notes, controls)?;
+            lay(
+                editor,
+                &self.shared,
+                track,
+                (self.from, end),
+                notes,
+                controls,
+            )?;
             let range = (start, self.from);
-            lay(editor, track, range, notes_before, controls_before)
+            lay(
+                editor,
+                &self.shared,
+                track,
+                range,
+                notes_before,
+                controls_before,
+            )
         })?;
         Ok(true)
     }
@@ -577,10 +618,33 @@ fn part<T>(list: Vec<(Place, T)>, is_before: impl Fn(&Place) -> bool) -> (Vec<T>
     (only(before), only(after))
 }
 
+/// An overdub normally edits aliases together. Two overdubs into the same
+/// source would write every note twice, including after crash recovery.
+pub(super) fn shared_sources(
+    project: &Project,
+    tracks: &[TrackId],
+) -> BTreeMap<TrackId, BTreeSet<SourceId>> {
+    let mut shared = BTreeMap::<_, BTreeSet<_>>::new();
+    if tracks.len() > 1 {
+        let mut first = BTreeMap::new();
+        for &track in tracks {
+            for clip in project.clips_on(track) {
+                let other = *first.entry(clip.source).or_insert(track);
+                if other != track {
+                    shared.entry(other).or_default().insert(clip.source);
+                    shared.entry(track).or_default().insert(clip.source);
+                }
+            }
+        }
+    }
+    shared
+}
+
 /// Writes what was played in `start..end` into the region that is there, and into
 /// a new one where there is none.
 fn lay(
     editor: &mut Editor,
+    shared: &BTreeSet<SourceId>,
     track: TrackId,
     (start, end): (Ticks, Ticks),
     notes: Vec<NewNote>,
@@ -590,6 +654,14 @@ fn lay(
         return Ok(());
     }
     let into = region_at(editor, track, start);
+    if let Some(id) = into
+        && editor
+            .project()
+            .clip(id)
+            .is_some_and(|c| shared.contains(&c.source))
+    {
+        editor.make_independent(&[id])?;
+    }
     let seam = into.and_then(|clip| seam(editor, clip, end));
     let Some(seam) = seam else {
         editor.record_midi(track, into, start, end, &notes, &controls)?;
@@ -600,7 +672,14 @@ fn lay(
     if !(notes.is_empty() && controls.is_empty()) {
         editor.record_midi(track, into, start, seam, &notes, &controls)?;
     }
-    lay(editor, track, (seam, end), later_notes, later_controls)
+    lay(
+        editor,
+        shared,
+        track,
+        (seam, end),
+        later_notes,
+        later_controls,
+    )
 }
 
 /// The region that takes what is recorded at `tick`: the one on top, if its notes
@@ -636,7 +715,7 @@ fn seam(editor: &Editor, clip: ClipId, end: Ticks) -> Option<Ticks> {
 /// The same that the model does not let sound on after the end of a region.
 fn is_held(kind: ControlKind) -> bool {
     match kind {
-        ControlKind::Parameter { .. } => false,
+        ControlKind::Parameter { .. } | ControlKind::AudioUnitParameter { .. } => false,
         ControlKind::PitchBend | ControlKind::Pressure => true,
         ControlKind::Controller(number) => number == 1 || (64..=69).contains(&number),
     }

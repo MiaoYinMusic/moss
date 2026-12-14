@@ -145,8 +145,21 @@ impl Piece {
 
 pub(super) enum Purpose {
     Mix,
+    Measure,
     Export,
-    Place(InPlaceOptions, bool),
+    Place(Placement),
+    Sample(
+        super::SampleTarget,
+        Option<super::SliceAt>,
+        ClipId,
+        Option<crate::AgentEdit>,
+    ),
+}
+
+pub(super) struct Placement {
+    pub options: InPlaceOptions,
+    pub tracks: bool,
+    pub by: Option<crate::AgentEdit>,
 }
 
 pub(super) struct Request {
@@ -164,6 +177,45 @@ impl Session {
         path: &Path,
         range: BounceRange,
         format: Format,
+    ) -> Result<JobId, SessionError> {
+        self.render_mix(path, range, format, Purpose::Mix)
+    }
+
+    /// Render into a private folder for metering. The caller removes the file
+    /// after reading it. There is no exported file to announce to the user.
+    pub fn render_measurement(
+        &mut self,
+        folder: &Path,
+        track: Option<TrackId>,
+        range: BounceRange,
+    ) -> Result<JobId, SessionError> {
+        let format = Format::Float32;
+        if let Some(id) = track {
+            let options = ExportOptions {
+                format,
+                range,
+                render: RenderOptions {
+                    include_volume_pan: true,
+                    ..Default::default()
+                },
+            };
+            self.export(
+                BounceSource::Tracks(vec![id]),
+                folder,
+                options,
+                Purpose::Measure,
+            )
+        } else {
+            self.render_mix(&folder.join("Mix.wav"), range, format, Purpose::Measure)
+        }
+    }
+
+    fn render_mix(
+        &mut self,
+        path: &Path,
+        range: BounceRange,
+        format: Format,
+        purpose: Purpose,
     ) -> Result<JobId, SessionError> {
         let range = self.bounce_range(range)?;
         if !path.parent().is_some_and(Path::is_dir) || path.file_name().is_none() {
@@ -185,7 +237,7 @@ impl Session {
         self.enqueue(Request {
             pieces: vec![piece],
             skipped_muted: false,
-            purpose: Purpose::Mix,
+            purpose,
             format,
             render: RenderOptions {
                 include_tail: true,
@@ -201,7 +253,12 @@ impl Session {
         folder: &Path,
         options: ExportOptions,
     ) -> Result<JobId, SessionError> {
-        self.export(BounceSource::Tracks(tracks.to_vec()), folder, options)
+        self.export(
+            BounceSource::Tracks(tracks.to_vec()),
+            folder,
+            options,
+            Purpose::Export,
+        )
     }
 
     pub fn export_regions(
@@ -210,7 +267,12 @@ impl Session {
         folder: &Path,
         options: ExportOptions,
     ) -> Result<JobId, SessionError> {
-        self.export(BounceSource::Regions(regions.to_vec()), folder, options)
+        self.export(
+            BounceSource::Regions(regions.to_vec()),
+            folder,
+            options,
+            Purpose::Export,
+        )
     }
 
     fn export(
@@ -218,6 +280,7 @@ impl Session {
         source: BounceSource,
         folder: &Path,
         options: ExportOptions,
+        purpose: Purpose,
     ) -> Result<JobId, SessionError> {
         if !folder.is_dir() {
             return Err(SessionError::say(
@@ -266,7 +329,7 @@ impl Session {
             skipped_muted,
             render: options.render,
             format: options.format,
-            purpose: Purpose::Export,
+            purpose,
         })
     }
 
@@ -291,6 +354,15 @@ impl Session {
         source: BounceSource,
         options: InPlaceOptions,
     ) -> Result<JobId, SessionError> {
+        self.bounce_in_place_for(source, options, None)
+    }
+
+    pub fn bounce_in_place_for(
+        &mut self,
+        source: BounceSource,
+        options: InPlaceOptions,
+        by: Option<crate::AgentEdit>,
+    ) -> Result<JobId, SessionError> {
         let tracks = matches!(source, BounceSource::Tracks(_));
         let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files, true)?;
         for (index, piece) in pieces.iter_mut().enumerate() {
@@ -305,7 +377,11 @@ impl Session {
             skipped_muted,
             render: options.render,
             format: Format::Float32,
-            purpose: Purpose::Place(options, tracks),
+            purpose: Purpose::Place(Placement {
+                options,
+                tracks,
+                by,
+            }),
         })
     }
 
@@ -503,6 +579,24 @@ impl Session {
     /// request, including errors and cancellations.
     pub fn take_finished(&mut self) -> Vec<(JobId, Result<BounceResult, String>)> {
         std::mem::take(&mut self.sounds.finished)
+    }
+
+    /// Read a rendered stereo file in chunks on a worker thread.
+    pub fn read_render(
+        path: &Path,
+        consume: impl FnMut(&[f32], f64) -> bool,
+    ) -> Result<(), String> {
+        moss_media::read_chunks(path, crate::SAMPLE_RATE, consume).map_err(|e| e.to_string())
+    }
+
+    /// Read just this answer, leaving other callers’ results in the queue.
+    pub fn take_finished_job(&mut self, id: JobId) -> Option<Result<BounceResult, String>> {
+        let index = self
+            .sounds
+            .finished
+            .iter()
+            .position(|(other, _)| *other == id)?;
+        Some(self.sounds.finished.remove(index).1)
     }
 
     pub fn cancel_bounce(&mut self) {

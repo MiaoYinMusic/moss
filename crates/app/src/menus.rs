@@ -53,6 +53,9 @@ pub enum Popup {
     // What the right button opens, at the pointer. Each is about what is selected.
     /// The selected track.
     Track,
+    TrackColour(TrackId),
+    FlexMode(TrackId),
+    Pitch,
     /// What an audio track records from, and how many inputs there are.
     Inputs {
         track: TrackId,
@@ -65,6 +68,7 @@ pub enum Popup {
     },
     /// Where its sound goes.
     Outputs(TrackId),
+    SideChain(SlotId),
     /// Read, Touch, Latch and Write.
     AutomationMode(TrackId),
     /// What a lane of automation shows. 0 is over the regions.
@@ -131,8 +135,12 @@ impl Popup {
         matches!(
             self,
             Self::Track
+                | Self::TrackColour(_)
+                | Self::Pitch
+                | Self::FlexMode(_)
                 | Self::Inputs { .. }
                 | Self::Sends { .. }
+                | Self::SideChain(_)
                 | Self::Outputs(_)
                 | Self::AutomationMode(_)
                 | Self::Parameters { .. }
@@ -163,8 +171,12 @@ impl Popup {
             Self::Division => "menu-division",
             Self::Display => "menu-display",
             Self::Track => "menu-track",
+            Self::TrackColour(_) => "menu-track-colour",
+            Self::Pitch => "menu-pitch",
+            Self::FlexMode(_) => "menu-flex",
             Self::Inputs { .. } => "menu-inputs",
             Self::Sends { .. } => "menu-sends",
+            Self::SideChain(_) => "menu-side-chain",
             Self::Outputs(_) => "menu-outputs",
             Self::AutomationMode(_) => "menu-automation-mode",
             Self::Parameters { .. } | Self::Knobs { .. } => "menu-parameters",
@@ -639,9 +651,124 @@ impl Shell {
                     command::<ZoomVerticalOut>(false),
                 ],
             ],
+            Popup::FlexMode(id) => {
+                use moss_model::FlexMode::*;
+                let active = self
+                    .document
+                    .read(cx)
+                    .project()
+                    .track(id)
+                    .and_then(|t| t.flex);
+                vec![
+                    [None, Some(Slicing), Some(Polyphonic), Some(Pitch)]
+                        .into_iter()
+                        .map(|mode| {
+                            choice(
+                                mode.map_or("Flex Off", crate::audio_editor::mode_name),
+                                active == mode,
+                                move |s, cx| {
+                                    s.document.update(cx, |w, cx| {
+                                        let modes: Vec<_> = w
+                                            .session()
+                                            .selected_strips(id)
+                                            .into_iter()
+                                            .map(|t| (t, mode))
+                                            .collect();
+                                        w.change(cx, |s| s.set_flex_modes(&modes));
+                                    });
+                                    s.show_audio(cx);
+                                },
+                            )
+                        })
+                        .collect(),
+                ]
+            }
+            Popup::Pitch => {
+                use crate::audio_editor::PitchAction::*;
+                vec![
+                    [
+                        ("Set to Perfect Pitch", Perfect),
+                        ("Set to Original Pitch", Original),
+                        ("Set Vibrato to 0", Straight),
+                        ("Reset All", Reset),
+                        ("Create MIDI Track from Flex Pitch Data", Midi),
+                    ]
+                    .into_iter()
+                    .map(|(name, action)| {
+                        choice(name, false, move |s, cx| {
+                            s.audio
+                                .update(cx, |editor, cx| editor.pitch_command(action.clone(), cx));
+                        })
+                    })
+                    .collect(),
+                ]
+            }
             Popup::Track => self.track_items(cx),
+            Popup::TrackColour(id) => {
+                let now = self
+                    .document
+                    .read(cx)
+                    .project()
+                    .track(id)
+                    .and_then(|t| t.colour);
+                vec![
+                    [
+                        ("Default", None),
+                        ("Red", Some(0xe66767)),
+                        ("Orange", Some(0xe38a43)),
+                        ("Yellow", Some(0xd7b44e)),
+                        ("Green", Some(0x5ba675)),
+                        ("Blue", Some(0x5288d8)),
+                        ("Purple", Some(0x9874d9)),
+                        ("Pink", Some(0xd467a3)),
+                    ]
+                    .into_iter()
+                    .map(|(name, colour)| {
+                        choice(name, now == colour, move |shell, cx| {
+                            shell.document.update(cx, |w, cx| {
+                                w.change(cx, |s| s.set_track_colour(id, colour));
+                            });
+                        })
+                    })
+                    .collect(),
+                ]
+            }
             Popup::Inputs { track, channels } => self.input_items(track, channels, cx),
+            Popup::Sends { track, send: None }
+                if self
+                    .document
+                    .read(cx)
+                    .session()
+                    .selected_strips(track)
+                    .len()
+                    > 1 =>
+            {
+                self.route_tracks(track, true, cx)
+            }
+            Popup::Outputs(track)
+                if self
+                    .document
+                    .read(cx)
+                    .session()
+                    .selected_strips(track)
+                    .len()
+                    > 1 =>
+            {
+                self.route_tracks(track, false, cx)
+            }
+            Popup::AutomationMode(track)
+                if self
+                    .document
+                    .read(cx)
+                    .session()
+                    .selected_strips(track)
+                    .len()
+                    > 1 =>
+            {
+                self.track_modes(track, cx)
+            }
             Popup::Sends { track, send } => self.send_items(track, send, cx),
+            Popup::SideChain(slot) => self.side_chain_items(slot, cx),
             Popup::Outputs(track) => self.output_items(track, cx),
             Popup::AutomationMode(track) => self.mode_items(track, cx),
             Popup::Parameters { track, lane } => self.parameter_items(track, lane, cx),
@@ -805,11 +932,44 @@ impl Shell {
             return Vec::new();
         };
         let state = w.track_state(track.id);
+        let id = track.id;
+        let tracks = w.session().selected_tracks();
+        let n = tracks.iter().filter(|&&t| t != TrackId::OUTPUT).count();
+        let names = || {
+            let mut items = match n {
+                0 => vec![],
+                1 => vec![
+                    command::<RenameTrack>(false),
+                    command::<DuplicateTrack>(false),
+                    command::<DeleteTrack>(false),
+                ],
+                _ => vec![
+                    renamed::<RenameTrack>(format!("Rename {n} Tracks…")),
+                    renamed::<DuplicateTrack>(format!("Duplicate {n} Tracks")),
+                    renamed::<DeleteTrack>(format!("Delete {n} Tracks")),
+                ],
+            };
+            items.push(choice("Track Color…", false, move |shell, cx| {
+                shell.open_popup = Some(Popup::TrackColour(id));
+                cx.notify();
+            }));
+            items
+        };
         let take_over = self.take_over_item(cx);
-        let is_mine = take_over.is_empty();
         let record = || switch::<ArmTrack>("Record Enable", state.armed);
         let for_others = || renamed::<RenderTrack>("Render for Others");
-        let has_instrument = w.project().instrument(track.id).is_some();
+        let can_render = tracks.iter().any(|&id| {
+            w.project().slots(id).iter().any(|slot| {
+                w.session().editor().slot_locked_by(slot.id).is_none()
+                    && (slot.device.is_instrument() || !w.project().segments(id).is_empty())
+            })
+        });
+        let can_arm = tracks.iter().any(|&id| {
+            w.project().track(id).is_some_and(|t| t.kind.has_clips())
+                && w.project()
+                    .instrument(id)
+                    .is_none_or(|s| w.session().editor().slot_locked_by(s.id).is_none())
+        });
         if !track.kind.has_clips() {
             let (id, is_shown) = (track.id, track.is_shown);
             let show = choice("Show in Tracks Area", is_shown, move |shell, cx| {
@@ -817,44 +977,34 @@ impl Shell {
                     w.edit(cx, |e| e.show_in_tracks(&[id], !is_shown));
                 });
             });
-            let names = match track.kind {
-                TrackKind::Bus => vec![
-                    command::<RenameTrack>(false),
-                    command::<DuplicateTrack>(false),
-                    command::<DeleteTrack>(false),
-                ],
-                _ => Vec::new(),
-            };
             let solo = switch::<SoloTrack>("Solo", state.soloed);
             return vec![
-                names,
+                names(),
                 [switch::<MuteTrack>("Mute", track.muted)]
                     .into_iter()
-                    .chain((track.kind == TrackKind::Bus).then_some(solo))
+                    .chain((n > 0).then_some(solo))
+                    .chain(can_arm.then(record))
+                    .chain(can_render.then(for_others))
                     .collect(),
                 vec![show],
             ];
         }
         vec![
             take_over,
-            vec![
-                command::<RenameTrack>(false),
-                command::<DuplicateTrack>(false),
-                command::<DeleteTrack>(false),
-            ],
+            names(),
             [
                 Some(switch::<MuteTrack>("Mute", track.muted)),
                 Some(switch::<SoloTrack>("Solo", state.soloed)),
-                is_mine.then(record),
+                can_arm.then(record),
             ]
             .into_iter()
             .flatten()
             .collect(),
-            match track.kind {
-                TrackKind::Audio => vec![command::<ImportAudio>(false)],
-                TrackKind::Instrument if is_mine && has_instrument => vec![for_others()],
-                _ => Vec::new(),
-            },
+            (track.kind == TrackKind::Audio)
+                .then(|| command::<ImportAudio>(false))
+                .into_iter()
+                .chain(can_render.then(for_others))
+                .collect(),
             vec![
                 command::<NewAudio>(false),
                 command::<NewInstrument>(false),
@@ -863,12 +1013,106 @@ impl Shell {
         ]
     }
 
+    fn route_tracks(&self, track: TrackId, send: bool, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let project = self.document.read(cx).project();
+        let current = project.track(track).and_then(|t| t.output);
+        let item = |name: String, to: Option<TrackId>, new: bool| {
+            choice(name, !send && !new && current == to, move |shell, cx| {
+                shell.document.update(cx, |w, cx| {
+                    let mut tracks = w.session().selected_strips(track);
+                    tracks.retain(|&t| t != TrackId::OUTPUT);
+                    if send {
+                        tracks.sort_by_key(|&t| t != track);
+                        w.change(cx, |s| s.add_sends(&tracks, to));
+                    } else if new {
+                        w.edit(cx, |e| e.group_into_bus(&tracks, ""));
+                    } else {
+                        w.change(cx, |s| s.set_track_outputs(&tracks, to));
+                    }
+                });
+            })
+        };
+        let mut menu = Vec::new();
+        if !send && let Some(main) = project.track(TrackId::OUTPUT) {
+            menu.push(vec![
+                item(main.name.clone(), Some(main.id), false),
+                item("No Output".into(), None, false),
+            ]);
+        }
+        let buses = project
+            .buses()
+            .into_iter()
+            .filter(|t| t.id != track && !project.would_cycle(track, t.id));
+        menu.push(
+            buses
+                .map(|t| item(t.name.clone(), Some(t.id), false))
+                .collect(),
+        );
+        menu.push(vec![item("New Bus".into(), None, true)]);
+        menu
+    }
+
+    fn track_modes(&self, track: TrackId, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        use moss_session::AutomationMode::*;
+        let session = self.document.read(cx).session();
+        let project = session.project();
+        let off = project.track(track).is_some_and(|t| t.ignores_automation);
+        let label = if project.people().len() > 1 {
+            "Off for Everybody"
+        } else {
+            "Off"
+        };
+        let item = |label: &'static str, mode: Option<moss_session::AutomationMode>| {
+            let now = (!off).then(|| session.automation_mode(track));
+            choice(label, mode == now, move |shell, cx| {
+                shell.document.update(cx, |w, cx| {
+                    let ids = w.session().selected_strips(track);
+                    let ignore = mode.is_none() && !off;
+                    if ids.iter().any(|&id| {
+                        w.project()
+                            .track(id)
+                            .is_some_and(|t| t.ignores_automation != ignore)
+                    }) && w.edit(cx, |e| e.ignore_automation(&ids, ignore)).is_none()
+                    {
+                        return;
+                    }
+                    if let Some(mode) = mode {
+                        w.with_session(cx, |s| s.set_automation_mode(&ids, mode));
+                    }
+                });
+            })
+        };
+        vec![
+            vec![item(label, None)],
+            vec![
+                item("Read", Some(Read)),
+                item("Touch", Some(Touch)),
+                item("Latch", Some(Latch)),
+                item("Write", Some(Write)),
+            ],
+        ]
+    }
+
     fn input_items(&self, track: TrackId, channels: u16, cx: &Context<Self>) -> Vec<Vec<Item>> {
-        let chosen = self.document.read(cx).session().track_input(track);
+        let session = self.document.read(cx).session();
+        let chosen = session.track_input(track);
+        let many = session.audio_tracks(&session.selected_strips(track)).len() > 1;
         let item = |input: InputChannels| {
             let track = track.raw();
-            choice(input.to_string(), input == chosen, move |shell, cx| {
-                shell.strip_event(&StripEvent::SetInput { track, input }, cx);
+            let label = if many {
+                format!("{input} and following")
+            } else {
+                input.to_string()
+            };
+            choice(label, input == chosen, move |shell, cx| {
+                if many {
+                    shell.document.update(cx, |w, cx| {
+                        let ids = w.session().selected_strips(TrackId::from_raw(track));
+                        w.change(cx, |s| s.set_track_inputs(&ids, input));
+                    });
+                } else {
+                    shell.strip_event(&StripEvent::SetInput { track, input }, cx);
+                }
             })
         };
         let (single, pairs) = InputChannels::choices(channels);
@@ -893,6 +1137,18 @@ impl Shell {
             run: Rc::new(|shell, window, cx| shell.open_lower(Lower::Editor, window, cx)),
             ..choice(label, false, |_, _| {})
         };
+        let convert = |name: &'static str, at| {
+            choice(name, false, move |shell, cx| {
+                shell.document.update(cx, |w, cx| {
+                    if let [clip] = w.selection().regions.as_slice() {
+                        let id = *clip;
+                        w.change(cx, |s| s.slice_region(id, at));
+                    } else {
+                        w.complain("Select one audio region to convert.", cx);
+                    }
+                });
+            })
+        };
         let inside = match is_midi {
             true => vec![
                 open("Open in Piano Roll"),
@@ -902,6 +1158,14 @@ impl Shell {
             ],
             false => vec![
                 open("Open in Audio Editor"),
+                convert(
+                    "Convert to New Sampler Track · Hits",
+                    moss_session::SliceAt::Hits,
+                ),
+                convert(
+                    "Convert to New Sampler Track · Flex Markers",
+                    moss_session::SliceAt::Flex,
+                ),
                 command::<Quantize>(false),
                 command::<SliceAtTransients>(false),
                 command::<SliceAtFlexMarkers>(false),

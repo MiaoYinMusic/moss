@@ -24,6 +24,7 @@ pub struct RegionData {
     pub looped: bool,
     pub quantize: Option<Quantize>,
     pub transpose: Option<i8>,
+    pub fine_tune: Option<i8>,
     pub velocity: Option<i8>,
     pub gain_db: Option<f32>,
     pub colour: Option<u32>,
@@ -58,7 +59,7 @@ pub enum Quantize {
 }
 
 impl Quantize {
-    const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Off,
         Self::Quarter,
         Self::Eighth,
@@ -85,7 +86,7 @@ impl Quantize {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
             Self::Quarter => "1/4",
@@ -114,9 +115,15 @@ pub enum RegionEvent {
         regions: Vec<u128>,
         looped: bool,
     },
+    ApplyMidi(Vec<u128>),
     SetQuantize {
+        options: moss_model::QuantizeOptions,
         regions: Vec<u128>,
         quantize: Quantize,
+    },
+    FineTune {
+        regions: Vec<u128>,
+        cents: i8,
     },
     SetTranspose {
         regions: Vec<u128>,
@@ -168,8 +175,10 @@ pub enum RegionEvent {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Property {
+    Quantize(QField),
     RegionName,
     TrackName,
+    FineTune,
     Transpose,
     Velocity,
     Gain,
@@ -187,7 +196,48 @@ struct QuantizeMenu {
     previous: Option<FocusHandle>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum QField {
+    Swing,
+    Strength,
+    Range,
+}
+
+impl QField {
+    pub const ALL: [Self; 3] = [Self::Swing, Self::Strength, Self::Range];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Swing => "Q-Swing",
+            Self::Strength => "Q-Strength",
+            Self::Range => "Q-Range",
+        }
+    }
+    pub fn value(self, q: moss_model::QuantizeOptions) -> String {
+        match self {
+            Self::Swing => format!("{:.0}", q.swing * 100.),
+            Self::Strength => format!("{:.0}", q.strength * 100.),
+            Self::Range => (q.range / moss_model::TICKS_PER_SHOWN_TICK).to_string(),
+        }
+    }
+    pub fn set(self, q: &mut moss_model::QuantizeOptions, text: &str) -> bool {
+        let Ok(v) = text.trim_end_matches('%').trim().parse::<i64>() else {
+            return false;
+        };
+        match self {
+            Self::Swing if (1..=99).contains(&v) => q.swing = v as f64 / 100.,
+            Self::Strength if (0..=100).contains(&v) => q.strength = v as f64 / 100.,
+            Self::Range if (-960..=960).contains(&v) => {
+                q.range = v * moss_model::TICKS_PER_SHOWN_TICK
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 pub struct Inspector {
+    pub q: moss_model::QuantizeOptions,
+    has_fx: bool,
     mixer: Entity<Mixer>,
     regions: Vec<RegionData>,
     track: Option<(u128, String, StripKind)>,
@@ -208,6 +258,8 @@ impl Inspector {
             .detach();
         Self {
             mixer,
+            q: Default::default(),
+            has_fx: false,
             regions: vec![],
             track: None,
             follow_tempo: None,
@@ -226,6 +278,9 @@ impl Inspector {
         follow_tempo: Option<bool>,
         cx: &mut Context<Self>,
     ) {
+        self.has_fx = selected
+            .as_ref()
+            .is_some_and(|d| d.slots.iter().any(|s| s.midi && !s.bypassed));
         let track = selected.as_ref().map(|s| (s.track, s.name.clone(), s.kind));
         if self.track.as_ref().map(|t| t.0) != track.as_ref().map(|t| t.0)
             || self
@@ -277,6 +332,7 @@ impl Inspector {
         }
         let regions = self.ids();
         let event = match property {
+            Property::Quantize(field) => return field.set(&mut self.q, text),
             Property::TrackName => {
                 if let Some((track, _, _)) = &self.track {
                     cx.emit(StripEvent::Rename {
@@ -290,6 +346,12 @@ impl Inspector {
                 regions,
                 name: text.into(),
             },
+            Property::FineTune => {
+                let Ok(cents @ -100..=100) = text.parse::<i8>() else {
+                    return false;
+                };
+                RegionEvent::FineTune { regions, cents }
+            }
             Property::Transpose | Property::Velocity => {
                 let Ok(value @ -127..=127) = text.parse::<i8>() else {
                     return false;
@@ -485,6 +547,14 @@ impl Inspector {
                 Some(text) if matches!(property, Property::FadeIn | Property::FadeOut) => {
                     format!("{text} ms")
                 }
+                Some(text)
+                    if matches!(
+                        property,
+                        Property::Quantize(QField::Strength | QField::Swing)
+                    ) =>
+                {
+                    format!("{text} %")
+                }
                 Some(text) if property == Property::Stretch => format!("{text} %"),
                 Some(text) if property == Property::Gain => format!("{text} dB"),
                 Some(text) => text.clone(),
@@ -498,11 +568,53 @@ impl Inspector {
                     .rounded(px(5.)),
             )
         };
-        if regions.iter().all(|r| r.transpose.is_some()) {
+        // Swing, strength and range are for notes. Recordings have a list of their own.
+        if regions.iter().all(|r| r.velocity.is_some()) {
+            panel = panel.child(
+                ui::toggle("region-more", "More", self.more)
+                    .h(px(22.))
+                    .child(ui::chevron())
+                    .on_click(cx.listener(|p, _, _, cx| {
+                        p.more = !p.more;
+                        cx.notify();
+                    })),
+            );
+            if self.more {
+                for field in QField::ALL {
+                    panel = panel.child(number(
+                        field.label(),
+                        Property::Quantize(field),
+                        Some(field.value(self.q)),
+                    ));
+                }
+            }
+            if self.has_fx {
+                panel = panel.child(
+                    ui::button("apply-midi-fx", "Apply MIDI Effects to Region")
+                        .h(px(24.))
+                        .justify_center()
+                        .on_click(cx.listener(|p, _, _, cx| {
+                            cx.emit(RegionEvent::ApplyMidi(p.ids()));
+                        })),
+                );
+            }
+        }
+        if regions.iter().all(|r| {
+            r.transpose.is_some() && r.fine_tune.is_some() == regions[0].fine_tune.is_some()
+        }) {
             panel = panel.child(number(
                 "Transpose",
                 Property::Transpose,
                 common(regions, |r| r.transpose)
+                    .flatten()
+                    .map(|n| format!("{n:+}")),
+            ));
+        }
+        if regions.iter().all(|r| r.fine_tune.is_some()) {
+            panel = panel.child(number(
+                "Fine Tune",
+                Property::FineTune,
+                common(regions, |r| r.fine_tune)
                     .flatten()
                     .map(|n| format!("{n:+}")),
             ));
@@ -758,6 +870,7 @@ impl Inspector {
             }
             if let Some(quantize) = choice {
                 cx.emit(RegionEvent::SetQuantize {
+                    options: self.q,
                     regions: self.ids(),
                     quantize,
                 });
@@ -917,6 +1030,7 @@ mod tests {
             events.try_recv().unwrap(),
             RegionEvent::SetQuantize {
                 regions: vec![23, 99],
+                options: Default::default(),
                 quantize: Quantize::SixteenthTriplet
             }
         );
@@ -948,9 +1062,9 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut inspector = Inspector::new(cx);
             let audio = RegionData {
-                quantize: None,
                 transpose: None,
                 velocity: None,
+                fades_ms: Some((0., 0.)),
                 ..region()
             };
             inspector.set_data(vec![audio], Some(strip(1)), strip(7), Some(false), cx);
@@ -958,10 +1072,14 @@ mod tests {
         });
         cx.simulate_resize(size(px(224.), px(720.)));
         let mut events = cx.events::<StripEvent, _>(&view);
-        for id in ["quantize", "Transpose", "Velocity"] {
+        for id in ["Transpose", "Velocity"] {
             assert!(cx.debug_bounds(id).is_none());
         }
         assert!(cx.debug_bounds("Gain").is_some());
+        click(cx, "region-more");
+        assert!(cx.debug_bounds("region-reverse").is_some());
+        assert!(cx.debug_bounds("Q-Swing").is_none());
+        click(cx, "region-more");
         click(cx, "follow");
         assert_eq!(
             events.try_recv().unwrap(),

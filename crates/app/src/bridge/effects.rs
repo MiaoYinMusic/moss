@@ -6,7 +6,7 @@ use gpui::{App, AppContext, Entity};
 use moss_model::{Automated, SAMPLE_RATE, SlotId};
 use moss_session::{Changed, Session, SessionError};
 
-use crate::effect_panel::{PanelData, PanelEvent, Panels};
+use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, ZoneView};
 
 /// How much of the sound a spectrum is made of.
 const FRAMES: usize = 4096;
@@ -43,7 +43,7 @@ impl Effects {
 
     pub fn changed(&self, session: &Session, changed: &Changed, cx: &mut App) {
         let slots = self.slots(cx);
-        if slots.is_empty() || changed.project.is_empty() {
+        if slots.is_empty() || (changed.project.is_empty() && changed.files.is_empty()) {
             return;
         }
         let data = slots.iter().filter_map(|slot| panel(session, *slot));
@@ -71,41 +71,76 @@ impl Effects {
 
     /// What somebody does in a panel.
     pub fn event(session: &mut Session, event: &PanelEvent) -> Result<(), SessionError> {
-        match event {
-            PanelEvent::Turn {
-                slot,
-                knobs,
-                finished,
-            } => session.turn_by_hand(SlotId::from_raw(*slot), knobs, *finished),
-            PanelEvent::Reset { slot, knobs } => {
-                let slot = SlotId::from_raw(*slot);
-                let Some(effect) = session.effect(slot) else {
-                    return Ok(());
-                };
-                let parameters = knobs.iter().filter_map(|id| effect.parameter(*id));
-                let knobs: Vec<_> = parameters.map(|it| (it.id, it.default)).collect();
-                session.turn_by_hand(slot, &knobs, true)
+        match *event {
+            PanelEvent::Chord(slot, key, ref notes) => {
+                session.set_midi_chord(SlotId::from_raw(slot), key, notes)
             }
-            PanelEvent::Bypass { slot, bypassed } => {
-                session.bypass_plugin(SlotId::from_raw(*slot), *bypassed)
+            PanelEvent::Preset(slot, i) => session.load_preset(SlotId::from_raw(slot), i),
+            PanelEvent::Play(slot, key, down) => {
+                session.play_pad(SlotId::from_raw(slot), key, down)
             }
-            PanelEvent::Close { .. } | PanelEvent::OpenMenu { .. } => Ok(()),
+            PanelEvent::Zone(id, z) => session.change_zone(id, z),
+            PanelEvent::Remove(id) => session.remove_zone(id),
+            PanelEvent::Map(slot) => session.map_zones(SlotId::from_raw(slot), 36),
+            _ => match event {
+                PanelEvent::Turn {
+                    slot,
+                    knobs,
+                    finished,
+                } => session.turn_by_hand(SlotId::from_raw(*slot), knobs, *finished),
+                PanelEvent::Reset { slot, knobs } => {
+                    let slot = SlotId::from_raw(*slot);
+                    let parameters = knobs.iter().filter_map(|id| {
+                        session
+                            .effect(slot)
+                            .and_then(|e| e.parameter(*id))
+                            .or_else(|| session.instrument(slot)?.parameter(*id))
+                            .or_else(|| parameters(session, slot).iter().find(|k| k.id == *id))
+                    });
+                    let knobs: Vec<_> = parameters.map(|it| (it.id, it.default)).collect();
+                    session.turn_by_hand(slot, &knobs, true)
+                }
+                PanelEvent::Bypass { slot, bypassed } => {
+                    session.bypass_plugin(SlotId::from_raw(*slot), *bypassed)
+                }
+                _ => Ok(()),
+            },
         }
     }
 }
 
 /// `None` if it is none of Moss's own effects, or has been removed.
 fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
-    let effect = session.effect(slot)?;
+    let effect = session
+        .effect(slot)
+        .map(Face::Fx)
+        .or_else(|| session.midi_effect(slot).map(Face::Midi))
+        .or_else(|| session.instrument(slot).map(Face::Instrument))?;
+    let zones = session
+        .zones(slot)
+        .map(|(id, &zone)| ZoneView {
+            id,
+            zone,
+            peaks: session.peaks(zone.file),
+            state: session.file_state(zone.file),
+        })
+        .collect();
     let project = session.project();
     let found = project.slot(slot)?;
     let has_curve = |id: &u16| project.curve(Automated::Knob(slot, *id)).is_some();
-    let ids = effect.parameters().iter().map(|parameter| parameter.id);
+    let ids = parameters(session, slot)
+        .iter()
+        .map(|parameter| parameter.id);
     let automated: BTreeSet<_> = ids.filter(has_curve).collect();
     Some(PanelData {
         slot: slot.raw(),
         effect,
+        zones,
         track: project.track(found.track)?.name.clone(),
+        side_chain: found
+            .side_chain
+            .and_then(|id| project.track(id))
+            .map(|t| t.name.clone()),
         bypassed: found.bypassed,
         values: values(session, slot),
         automated,
@@ -113,11 +148,23 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
 }
 
 /// Where the knobs are heard now.
-fn values(session: &Session, slot: SlotId) -> BTreeMap<u16, f64> {
-    let parameters = session
+fn parameters(session: &Session, slot: SlotId) -> &'static [moss_session::Parameter] {
+    session
         .effect(slot)
-        .map_or(&[][..], |effect| effect.parameters());
+        .map(|e| e.parameters())
+        .or_else(|| session.midi_effect(slot).map(moss_session::midi_parameters))
+        .or_else(|| session.instrument(slot).map(|i| i.parameters()))
+        .unwrap_or_default()
+}
+fn values(session: &Session, slot: SlotId) -> BTreeMap<u16, f64> {
+    let parameters = parameters(session, slot);
     let values = parameters.iter();
     let values = values.filter_map(|it| Some((it.id, session.knob(slot, it.id)?)));
-    values.collect()
+    let mut values: BTreeMap<_, _> = values.collect();
+    if let Some(s) = session.project().slot(slot)
+        && s.device.midi_effect() == Some(moss_model::MidiEffect::Chord)
+    {
+        values.extend(s.knobs.range(3100..).map(|(&k, &v)| (k, v)));
+    }
+    values
 }

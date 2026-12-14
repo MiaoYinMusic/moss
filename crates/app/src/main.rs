@@ -89,6 +89,10 @@ fn main() -> ExitCode {
     // Scanning and loading plugins start this same executable as a child process.
     moss_host::run_child_if_requested();
 
+    if std::env::args_os().nth(1).is_some_and(|a| a == "mcp") {
+        return bridge::agents::mcp::run();
+    }
+
     // An update is asked this before it takes the place of this program.
     if std::env::args_os()
         .nth(1)

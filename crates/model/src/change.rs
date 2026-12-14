@@ -20,6 +20,7 @@ pub struct Change {
     /// the author had seen. So it is known what was done at the same time.
     pub seen: u64,
     pub(crate) writes: Vec<Write>,
+    format: u8,
     /// What a newer version of Moss has appended.
     rest: Box<[u8]>,
 }
@@ -91,7 +92,57 @@ impl fmt::Display for ChangeError {
 
 impl std::error::Error for ChangeError {}
 
-const FORMAT: u8 = 1;
+const ORIGINAL: u8 = 1;
+const EXTENDED: u8 = 2;
+
+impl Write {
+    // 0.2.1 keeps unknown bytes but can edit a comp as one recording, or
+    // replace an instrument it cannot see. Stop it at the first such gesture,
+    // on disk and in a live session. Ordinary edits still travel both ways.
+    fn fits_original(&self) -> bool {
+        use crate::value::Birth;
+        use crate::{ControlKind, Device, TrackId, TrackKind};
+
+        if self.object == TrackId::OUTPUT.into()
+            || !matches!(self.field.0, 0..=3 | 10..=11 | 20..=24 | 30..=33 | 40..=49 | 60..=64)
+        {
+            return false;
+        }
+        match &self.value {
+            Value::Birth(Birth::Slot(device)) => matches!(**device, Device::Vst3(_)),
+            Value::Birth(birth) => matches!(
+                birth,
+                Birth::Track(TrackKind::Instrument | TrackKind::Audio)
+                    | Birth::Midi { .. }
+                    | Birth::Recording(_)
+                    | Birth::Clip
+                    | Birth::Note { .. }
+                    | Birth::Control {
+                        kind: ControlKind::Controller(_)
+                            | ControlKind::PitchBend
+                            | ControlKind::Pressure,
+                        ..
+                    }
+                    | Birth::Version(_)
+                    | Birth::Person
+                    | Birth::FlexMarker { .. }
+            ),
+            Value::Strip(track, _) => *track != TrackId::OUTPUT,
+            Value::Integer(mode) if self.field == Field::FLEX => (-2..=2).contains(mode),
+            Value::Unset
+            | Value::Flag(_)
+            | Value::Integer(_)
+            | Value::Number(_)
+            | Value::Text(_)
+            | Value::Object(_)
+            | Value::File(_)
+            | Value::Signature(..)
+            | Value::Placement(_)
+            | Value::Loop(_) => true,
+            _ => false,
+        }
+    }
+}
 
 /// Later times are refused: the clock must be able to go on counting from them.
 pub(crate) const LATEST: u64 = 1 << 62;
@@ -157,7 +208,17 @@ impl Change {
             label: label.to_owned(),
             seen: 0,
             writes: Vec::new(),
+            format: ORIGINAL,
             rest: Box::default(),
+        }
+    }
+
+    // Decide once when the author finishes the gesture. Forwarding a change
+    // must never raise or lower the version chosen by another writer.
+    pub(crate) fn finish(&mut self, seen: u64) {
+        self.seen = seen;
+        if !self.writes.iter().all(Write::fits_original) {
+            self.format = EXTENDED;
         }
     }
 
@@ -192,7 +253,7 @@ impl Change {
                 })
                 .collect(),
         };
-        let mut bytes = postcard::to_extend(&wire, vec![FORMAT])
+        let mut bytes = postcard::to_extend(&wire, vec![self.format])
             .expect("changes have no types that postcard lacks");
         bytes.extend_from_slice(&self.rest);
         bytes
@@ -200,7 +261,7 @@ impl Change {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChangeError> {
         let (&format, bytes) = bytes.split_first().ok_or(ChangeError::Damaged)?;
-        if format != FORMAT {
+        if !matches!(format, ORIGINAL | EXTENDED) {
             return Err(ChangeError::TooNew);
         }
         let (wire, rest) =
@@ -213,6 +274,7 @@ impl Change {
         }
         Ok(Self {
             id: wire.id,
+            format,
             author: Author {
                 person: wire.person,
                 agent: wire.agent,
@@ -311,10 +373,13 @@ mod tests {
         let mut bytes = newer.to_bytes();
         bytes.extend([7, 7, 7]);
 
-        let read = Change::from_bytes(&bytes).unwrap();
-        assert_eq!(read.kind, newer.kind);
-        assert_eq!(read.writes, newer.writes);
-        assert_eq!(read.to_bytes(), bytes);
+        for format in [ORIGINAL, EXTENDED] {
+            bytes[0] = format;
+            let read = Change::from_bytes(&bytes).unwrap();
+            assert_eq!(read.kind, newer.kind);
+            assert_eq!(read.writes, newer.writes);
+            assert_eq!(read.to_bytes(), bytes);
+        }
     }
 
     #[test]
@@ -324,7 +389,7 @@ mod tests {
             assert!(Change::from_bytes(&good[..length]).is_err(), "{length}");
         }
         let mut newer = good.clone();
-        newer[0] = 2;
+        newer[0] = EXTENDED + 1;
         assert_eq!(Change::from_bytes(&newer), Err(ChangeError::TooNew));
 
         // A clock at the end of time would stop all others.

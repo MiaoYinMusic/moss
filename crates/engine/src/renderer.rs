@@ -33,7 +33,7 @@ use rtrb::{Consumer, Producer};
 
 use crate::automation::{Automation, TrackState};
 use crate::clips::{FRAME_EPSILON, Fades, Stretch};
-use crate::live::LiveReader;
+use crate::live::{Destinations, LiveReader};
 use crate::metronome::Metronome;
 use crate::mixer::{DelayLine, Fader};
 use crate::performance::{Scratch, Window};
@@ -53,17 +53,18 @@ pub(crate) enum Message {
     Plan(Box<Compiled>),
     AddTrack(Box<Track>),
     RemoveTrack(TrackKey),
+    Instrument(TrackKey, u64, Option<Box<dyn AudioProcessor>>),
     Insert(TrackKey, usize, Option<Box<dyn AudioProcessor>>),
     Bypass(TrackKey, usize, bool),
     Play,
-    Stop,
+    Stop(u64),
     Tail,
     Seek(Ticks),
     /// Plays from that tick, after so many bars of counting in.
     Record(Ticks, u32),
     Loop(Option<(Ticks, Ticks)>),
     Metronome(bool),
-    LiveTrack(Option<TrackKey>),
+    LiveTracks(Destinations),
     ResetInput,
     Input(Box<crate::monitor::Reader>),
     Monitor(TrackKey, Option<crate::monitor::Selection>),
@@ -71,6 +72,7 @@ pub(crate) enum Message {
 
 /// Objects the audio thread is done with, on their way to being freed.
 pub(crate) enum Garbage {
+    Destinations(Destinations),
     Input(Box<crate::monitor::Reader>),
     Plan(#[allow(dead_code, reason = "only dropped")] Box<Compiled>),
     Track(Box<Track>),
@@ -82,6 +84,10 @@ impl Garbage {
     pub fn into_processors(self) -> Vec<Box<dyn AudioProcessor>> {
         match self {
             Self::Plan(_) => Vec::new(),
+            Self::Destinations(old) => {
+                drop(old);
+                Vec::new()
+            }
             Self::Input(reader) => {
                 drop(reader);
                 Vec::new()
@@ -150,7 +156,9 @@ pub(crate) struct Renderer {
     scratch: Scratch,
     /// What a track plays that is no longer in the plan.
     nothing: PlanTrack,
-    live_track: Option<TrackKey>,
+    destinations: Destinations,
+    live_events: Vec<crate::NoteEvent>,
+    overflow: u64,
     live: LiveReader,
     input: Option<Box<crate::monitor::Reader>>,
     monitored: Box<Stereo>,
@@ -257,7 +265,9 @@ impl Renderer {
             empty: TrackState::default(),
             scratch: Scratch::new(),
             nothing: PlanTrack::default(),
-            live_track: None,
+            destinations: Destinations::default(),
+            live_events: Vec::with_capacity(crate::performance::MAX_LIVE),
+            overflow: 0,
             input: None,
             monitored: silence(),
             live,
@@ -325,7 +335,19 @@ impl Renderer {
         timing: Timing,
         playhead: &Playhead,
     ) {
+        // A strike arriving after we read the route changes might already
+        // belong to the next route. Snapshot the queue first.
+        let until = self.live.next();
         self.receive();
+        let overflow = self.live.overflow();
+        if overflow > self.overflow {
+            self.overflow = overflow;
+            for track in &mut self.tracks {
+                let p = &mut track.performance;
+                p.first_live = p.first_live.max(overflow);
+                p.release_live();
+            }
+        }
         let frames = output.len() / channels.max(1);
         self.begin_callback(frames, timing.now);
         let nanos_per_frame = 1e9 / self.sample_rate;
@@ -341,7 +363,7 @@ impl Renderer {
                 input.reset();
             }
         }
-        (self.live).receive(timing.now, timing.heard_at, length);
+        (self.live).receive(timing.now, timing.heard_at, length, until);
         let deadlines = Deadlines {
             started: Instant::now(),
             last: timing.deadline,
@@ -395,6 +417,18 @@ impl Renderer {
                         track.leave();
                     }
                 }
+                Message::Instrument(key, first, new) => {
+                    let old = match self.track(key) {
+                        Some(track) => {
+                            track.performance.first_live = first;
+                            track.insert(0, new)
+                        }
+                        None => new,
+                    };
+                    if let Some(old) = old {
+                        self.retire(Garbage::Processor(old));
+                    }
+                }
                 Message::Insert(key, slot, new) => {
                     let old = match self.track(key) {
                         Some(track) => track.insert(slot, new),
@@ -416,7 +450,12 @@ impl Renderer {
                         self.start_run();
                     }
                 }
-                Message::Stop => self.stop(false),
+                Message::Stop(first) => {
+                    for track in &mut self.tracks {
+                        track.performance.first_live = first;
+                    }
+                    self.stop(false);
+                }
                 Message::Tail => self.stop(true),
                 Message::Seek(tick) => {
                     self.run.seeks += 1;
@@ -456,14 +495,12 @@ impl Renderer {
                         track.monitor.select(source);
                     }
                 }
-                Message::LiveTrack(key) => {
-                    if key != self.live_track
-                        && let Some(old) = self.live_track
-                        && let Some(track) = self.track(old)
-                    {
-                        track.performance.release_live();
+                Message::LiveTracks(new) => {
+                    for track in &mut self.tracks {
+                        track.performance.listen(new.current(track.key));
                     }
-                    self.live_track = key;
+                    let old = std::mem::replace(&mut self.destinations, new);
+                    self.retire(Garbage::Destinations(old));
                 }
             }
         }
@@ -489,7 +526,7 @@ impl Renderer {
         }
     }
 
-    fn track(&mut self, key: TrackKey) -> Option<&mut Track> {
+    pub(crate) fn track(&mut self, key: TrackKey) -> Option<&mut Track> {
         (self.tracks.iter_mut())
             .find(|track| track.key == key && !track.is_leaving)
             .map(|track| &mut **track)
@@ -500,6 +537,9 @@ impl Renderer {
             // Far more than there can be in a plan. Pushing would allocate.
             return self.retire(Garbage::Track(track));
         }
+        track
+            .performance
+            .listen(self.destinations.current(track.key));
         track.place = self.plan.place_of(track.key);
         if track.place.is_some() {
             track.follow(&self.nothing, &mut self.plan);
@@ -520,6 +560,12 @@ impl Renderer {
                 true => None,
                 false => new.place_of(track.key),
             };
+            if let (Some(i), Some(j)) = (track.place, previous)
+                && new.plan.tracks[i].midi_fx.is_none()
+                && let Some(player) = &self.plan.states[j].midi
+            {
+                track.performance.bypass(player);
+            }
             track.follow(old, &mut new);
             if track.place.is_none() && previous.is_some_and(|p| self.plan.graph.nodes[p].has_input)
             {
@@ -674,7 +720,25 @@ impl Renderer {
             track.latency = (track.latency + track.arrival).min(MAX_LATENCY);
             let end = track.latency;
             let live = track.carries_input;
-            for edge in &self.plan.graph.nodes[place].edges {
+            let node = &self.plan.graph.nodes[place];
+            if !node.detectors.is_empty() {
+                let instrument = track.before_slot(1);
+                track.needs_history |= node.detectors.iter().any(|&(_, slot)| slot != 0);
+                for &(to, slot) in &node.detectors {
+                    let j = self.indices[to];
+                    if let Some(target) = self.tracks.get_mut(j) {
+                        if slot == 0 {
+                            target.arrival = target.arrival.max(instrument);
+                        } else {
+                            target.arrival = target
+                                .arrival
+                                .max(end.saturating_sub(target.before_slot(slot)));
+                        }
+                        self.inputs[j].count += 1;
+                    }
+                }
+            }
+            for edge in &node.edges {
                 if let Some(to) = edge.to {
                     if let Some(target) = self.tracks.get_mut(self.indices[to]) {
                         target.arrival = target.arrival.max(end);
@@ -714,6 +778,12 @@ impl Renderer {
                             .and_then(|p| self.tracks.get(self.indices[p]))
                             .map_or(latency, |t| t.input_time())
                     })
+                    .chain(self.plan.graph.nodes[place].detectors.iter().filter_map(
+                        |&(to, slot)| {
+                            let target = self.tracks.get(self.indices[to])?;
+                            (slot != 0).then(|| target.arrival + target.before_slot(slot))
+                        },
+                    ))
                     .min()
                     .unwrap_or(latency);
                 let track = &mut self.tracks[i];
@@ -995,13 +1065,29 @@ impl Renderer {
                     Some(p) => &mut self.plan.states[p],
                     None => &mut self.empty,
                 };
+                if let Some((from, delay)) = &mut state.pair_delay
+                    && let Some((_, pair)) = plan.input
+                    && let j = self.indices[*from]
+                    && j != usize::MAX
+                {
+                    let source = if j < i { &before[j] } else { &after[j - i - 1] };
+                    track.mix_pair(source, pair, delay, frames);
+                }
                 let window = playing.then_some(Window {
                     from: self.notes_from,
                     until,
                     offset_of: |tick| frame_in_block(stretch, tick, frame, frames) as u32,
                 });
-                let is_live = self.live_track == Some(track.key) && !track.is_leaving;
-                let live = if is_live { live } else { &[] };
+                let live = if track.is_leaving || !plan.is_instrument {
+                    &[][..]
+                } else {
+                    track.performance.route(
+                        track.key,
+                        &self.destinations,
+                        live,
+                        &mut self.live_events,
+                    )
+                };
                 let mut automation = Automation {
                     track: plan,
                     timeline: &self.plan.timeline,
@@ -1039,6 +1125,30 @@ impl Renderer {
                 }
                 track.finish(&automation);
                 self.waiting.swap_remove(n);
+                if self.plan.graph.has_detectors
+                    && let Some(place) = self.tracks[i].place
+                {
+                    for &(to, slot) in &self.plan.graph.nodes[place].detectors {
+                        let j = self.indices[to];
+                        if j == usize::MAX {
+                            continue;
+                        }
+                        let (before, rest) = self.tracks.split_at_mut(i);
+                        let (source, after) = rest.split_first_mut().expect("finished track");
+                        let target = if j < i {
+                            &mut before[j]
+                        } else {
+                            &mut after[j - i - 1]
+                        };
+                        if slot != 0 {
+                            target.feed(slot, source, &self.plan, frames);
+                        }
+                        target.pending -= 1;
+                        if target.pending == 0 {
+                            self.ready.push(j);
+                        }
+                    }
+                }
                 for e in 0..self.tracks[i].routes.edges.len() {
                     let j = self.tracks[i].routes.edges[e].target;
                     if let Some(target) = self.tracks.get_mut(j) {

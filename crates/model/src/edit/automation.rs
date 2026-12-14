@@ -7,8 +7,8 @@ mod regions;
 use super::{finite, title};
 use crate::value::Birth;
 use crate::{
-    Automated, ChangeId, ChangeKind, Curve, Device, EditError, Editor, Field, MAX_TIME, PersonId,
-    Point, PointId, Ticks, TrackId,
+    Automated, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, PersonId, Point,
+    PointId, Ticks, TrackId,
 };
 use regions::RegionLane;
 
@@ -378,10 +378,17 @@ impl Editor {
             Automated::Level(send) => {
                 self.find_send(send)?;
             }
-            Automated::Knob(slot, _) => {
-                if !matches!(self.find_slot(slot)?.device, Device::BuiltIn(_)) {
+            Automated::Knob(slot, id) => {
+                let found = self.find_slot(slot)?;
+                if let Some(fx) = found.device.midi_effect() {
+                    self.check_slot(&found)?;
+                    if !fx.knobs().iter().any(|k| k.id == id) {
+                        return Err(EditError::OutOfRange("choose a MIDI knob to automate"));
+                    }
+                }
+                if !found.device.has_knobs() {
                     return Err(EditError::WrongKind(
-                        "choose a VST3 parameter for this plug-in. Knobs belong to built-in effects",
+                        "choose an Audio Unit or VST3 parameter for this plug-in. Knobs belong to built-in effects",
                     ));
                 }
             }

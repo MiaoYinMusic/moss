@@ -60,11 +60,10 @@ impl Request {
             Self::TextOf(..) => AtMost(MAX_TEXT as u64),
             Self::ValueOf(..) => Exact(8),
             Self::SaveState => AtMost(MAX_STATE),
-            Self::Load(..)
-            | Self::SetParameter(..)
-            | Self::OpenEditor
-            | Self::CloseEditor
-            | Self::LoadState(_) => Exact(0),
+            Self::Load(..) => AtMost(16 * 513),
+            Self::SetParameter(..) | Self::OpenEditor | Self::CloseEditor | Self::LoadState(_) => {
+                Exact(0)
+            }
         }
     }
 
@@ -419,7 +418,7 @@ mod tests {
             (save, 9, 1),
             (Some(Request::ValueOf(7, String::new()).reply_limit()), 0, 7),
             (Some(Request::Values(vec![1, 2]).reply_limit()), 0, 8),
-            (Some(load.reply_limit()), 0, 1),
+            (Some(load.reply_limit()), 0, 16 * 513 + 1),
             (Some(Request::CloseEditor.reply_limit()), 0, 1),
             (None, 0, 1),
             (None, 1, 1),

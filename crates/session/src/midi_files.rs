@@ -28,7 +28,16 @@ impl Session {
         if !(0..MAX_TIME).contains(&at) {
             return Err(TOO_LONG.into());
         }
-        let mut song = midi_file::read(path)?;
+        self.place_midi(path, at, midi_file::read(path)?, None)
+    }
+
+    pub(crate) fn place_midi(
+        &mut self,
+        path: &Path,
+        at: Ticks,
+        mut song: Song,
+        by: Option<&crate::AgentEdit>,
+    ) -> Result<Vec<ClipId>, SessionError> {
         let mut skipped = Vec::new();
         let mut limited = 0;
         let before = song.tracks.len();
@@ -59,7 +68,7 @@ impl Session {
             division: song.division,
         };
         let clips = self.edit(|editor| {
-            editor.group_within(MAX_CHANGE, STEP, |editor| {
+            crate::session::job_edit(editor, by, STEP, |editor| {
                 if empty {
                     limited = conductor(editor, &song, time, &mut skipped)?;
                 }
@@ -123,7 +132,7 @@ impl Session {
             project
                 .controls(c.source)
                 .iter()
-                .any(|p| matches!(p.kind, ControlKind::Parameter { .. }))
+                .any(|p| p.kind.is_parameter())
         }) {
             self.core.notice("The MIDI file leaves out plug-in parameter automation. Bounce to audio to keep its sound.");
         }
@@ -371,7 +380,7 @@ fn control(event: PlayControl) -> Option<Control> {
             let scale = if event.amount < 0.0 { 8192.0 } else { 8191.0 };
             Control::PitchBend((event.amount * scale).round() as i16)
         }
-        ControlKind::Parameter { .. } => return None,
+        ControlKind::Parameter { .. } | ControlKind::AudioUnitParameter { .. } => return None,
     })
 }
 

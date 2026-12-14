@@ -39,6 +39,29 @@ fn fitting(project: &Project, track: TrackId, effect: Effect) -> Vec<(u16, Optio
     knobs.collect()
 }
 
+pub(crate) fn instrument_of(device: &Device) -> Option<crate::Instrument> {
+    let Device::Instrument { number, .. } = device else {
+        return None;
+    };
+    crate::Instrument::from_number(*number)
+}
+
+/// The named controls of an effect or instrument built into this version of Moss.
+pub fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]> {
+    if let Some(effect) = device.midi_effect() {
+        return Some(midi_parameters(effect));
+    }
+    if let Some(kind) = instrument_of(device) {
+        return Some(kind.parameters());
+    }
+    Some(effect_of(device.built_in()?)?.parameters())
+}
+
+/// A built-in control, shared by fixed settings and automation.
+pub fn parameter(slot: &Slot, id: u16) -> Option<&'static moss_effects::Parameter> {
+    parameters(&slot.device)?.iter().find(|p| p.id == id)
+}
+
 /// Where the knobs stand that have been turned, in their own units.
 pub(crate) fn knobs_of(slot: &Slot) -> Vec<(u16, f64)> {
     slot.knobs.iter().map(|(id, value)| (*id, *value)).collect()
@@ -51,7 +74,7 @@ pub(crate) fn standing_at(project: &Project, of: Automated) -> Option<f64> {
         return project.fixed_value(of);
     };
     let slot = project.slot(slot)?;
-    let parameter = effect_of(slot.device.built_in()?)?.parameter(id)?;
+    let parameter = parameter(slot, id)?;
     let value = slot.knobs.get(&id).copied();
     Some(parameter.to_unit(value.unwrap_or(parameter.default)))
 }
@@ -68,8 +91,7 @@ pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), 
         Automated::Level(send) => editor.set_send_level(send, value),
         Automated::Parameter(..) => Err(EditError::WrongKind("turn this parameter in the plug-in")),
         Automated::Knob(slot, id) => {
-            let parameter = (editor.project().slot(slot))
-                .and_then(|slot| effect_of(slot.device.built_in()?)?.parameter(id));
+            let parameter = (editor.project().slot(slot)).and_then(|slot| parameter(slot, id));
             let parameter = parameter.ok_or(EditError::NoSuchSlot(slot))?;
             editor.turn_knobs(slot, &[(id, Some(parameter.from_unit(value)))])
         }
@@ -77,6 +99,69 @@ pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), 
 }
 
 impl Session {
+    pub fn instrument(&self, slot: SlotId) -> Option<crate::Instrument> {
+        instrument_of(&self.project().slot(slot)?.device)
+    }
+
+    pub fn insert_instrument(
+        &mut self,
+        track: TrackId,
+        kind: crate::Instrument,
+    ) -> Result<SlotId, SessionError> {
+        let device = Device::Instrument {
+            number: kind.number(),
+            name: kind.name().into(),
+        };
+        if let Some(old) = self.project().instrument(track) {
+            let owned = old.owner.is_some();
+            let id = self.core.editor.replace_slot(old.id, device, None)?;
+            if owned {
+                self.core
+                    .notice("Everyone can now edit this track’s notes and instrument settings.");
+            }
+            Ok(id)
+        } else {
+            Ok(self.core.editor.add_slot(track, device, None, None)?)
+        }
+    }
+
+    pub fn load_preset(&mut self, slot: SlotId, index: usize) -> Result<(), SessionError> {
+        Ok(Self::load_preset_in(&mut self.core.editor, slot, index)?)
+    }
+
+    /// Also used inside a larger edit, before the new slot reaches the engine.
+    pub fn load_preset_in(
+        editor: &mut Editor,
+        slot: SlotId,
+        index: usize,
+    ) -> Result<(), EditError> {
+        let device = &editor
+            .project()
+            .slot(slot)
+            .ok_or(EditError::NoSuchSlot(slot))?
+            .device;
+        if device.midi_effect().is_some() {
+            return editor.load_midi_preset(slot, index);
+        }
+        let patch =
+            instrument_of(device)
+                .and_then(|i| i.preset(index))
+                .ok_or(EditError::WrongKind(
+                    "choose a preset of a built-in instrument",
+                ))?;
+        let knobs: Vec<_> = patch.into_iter().map(|(id, v)| (id, Some(v))).collect();
+        editor.group("Load Instrument Preset", |e| e.turn_knobs(slot, &knobs))
+    }
+
+    /// Initial knob settings for the routing in this snapshot.
+    pub fn effect_defaults(
+        project: &Project,
+        track: TrackId,
+        effect: Effect,
+    ) -> Vec<(u16, Option<f64>)> {
+        fitting(project, track, effect)
+    }
+
     /// Puts one of Moss's own effects into a strip. `index` counts the effects
     /// there, and `None` is behind the last one.
     pub fn insert_effect(
@@ -120,9 +205,14 @@ impl Session {
 
     /// Where a knob of one of Moss's own effects is heard now, in its own unit.
     pub fn knob(&self, slot: SlotId, id: u16) -> Option<f64> {
-        let parameter = self.effect(slot)?.parameter(id)?;
+        let parameter = parameter(self.project().slot(slot)?, id)?;
         if let Some(position) = self.moved_to(Automated::Knob(slot, id)) {
-            return Some(parameter.from_unit(position));
+            let value = parameter.from_unit(position);
+            return Some(if self.midi_effect(slot).is_some() {
+                value.round()
+            } else {
+                value
+            });
         }
         // Not by way of its position, which would round it.
         let value = self.project().slot(slot)?.knobs.get(&id);
@@ -136,11 +226,11 @@ impl Session {
         slot: SlotId,
         knobs: &[(u16, Option<f64>)],
     ) -> Result<(), SessionError> {
-        let Some(effect) = self.effect(slot) else {
-            return Err(SessionError::say("This is none of Moss's own effects."));
+        let Some(device) = self.project().slot(slot) else {
+            return Err(SessionError::say("Choose a built-in instrument or effect."));
         };
         let limited = knobs.iter().map(|(id, value)| {
-            let parameter = effect.parameter(*id);
+            let parameter = parameter(device, *id);
             let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
             Ok((*id, value.map(|value| parameter.clamp(value))))
         });
@@ -157,11 +247,12 @@ impl Session {
         knobs: &[(u16, f64)],
         finished: bool,
     ) -> Result<(), SessionError> {
-        let effect = self.effect(slot);
-        let effect = effect.ok_or_else(|| SessionError::say("This effect has been removed."))?;
         let mut plain = Vec::new();
         for (id, value) in knobs {
-            let parameter = effect.parameter(*id);
+            let parameter = self
+                .project()
+                .slot(slot)
+                .and_then(|device| parameter(device, *id));
             let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
             let (of, value) = (Automated::Knob(slot, *id), parameter.clamp(*value));
             let is_held = self.is_held(of);
@@ -200,5 +291,73 @@ impl Session {
     pub fn effect_output(&self, slot: SlotId, into: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent(into))
+    }
+}
+
+/// Use the same linear knob travel as the tick processor in the model.
+pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Parameter] {
+    use moss_effects::{Kind, Parameter, Unit};
+    static TABLE: std::sync::OnceLock<[Vec<Parameter>; 6]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        crate::MidiEffect::ALL.map(|fx| {
+            fx.knobs()
+                .iter()
+                .map(|k| {
+                    let kind = if k.choices.is_empty() {
+                        let unit = match k.id {
+                            3003 | 3004 | 3030 => Unit::Percent,
+                            3011..=3016 | 3020 | 3043 | 3050 => Unit::Semitones,
+                            _ => Unit::Factor,
+                        };
+                        Kind::Range {
+                            min: k.min.into(),
+                            mid: f64::from(k.min + k.max) / 2.,
+                            max: k.max.into(),
+                            unit,
+                        }
+                    } else if k.id == 3005 {
+                        Kind::Switch
+                    } else {
+                        Kind::Choice(k.choices)
+                    };
+                    Parameter {
+                        id: k.id,
+                        name: k.name,
+                        group: "",
+                        kind,
+                        default: k.default.into(),
+                    }
+                })
+                .collect()
+        })
+    });
+    &table[fx as usize]
+}
+
+impl Session {
+    pub fn midi_effect(&self, slot: SlotId) -> Option<crate::MidiEffect> {
+        self.project().slot(slot)?.device.midi_effect()
+    }
+    pub fn insert_midi_effect(
+        &mut self,
+        track: TrackId,
+        effect: crate::MidiEffect,
+        index: Option<usize>,
+    ) -> Result<SlotId, SessionError> {
+        Ok(self.core.editor.insert_midi_effect(track, effect, index)?)
+    }
+    pub fn set_midi_chord(
+        &mut self,
+        slot: SlotId,
+        key: u8,
+        notes: &[u8],
+    ) -> Result<(), SessionError> {
+        Ok(self.core.editor.set_midi_chord(slot, key, notes)?)
+    }
+    pub fn apply_midi_effects(
+        &mut self,
+        regions: &[moss_model::ClipId],
+    ) -> Result<(), SessionError> {
+        Ok(self.core.editor.apply_midi_effects(regions)?)
     }
 }

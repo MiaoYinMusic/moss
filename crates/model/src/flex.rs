@@ -11,6 +11,10 @@ use crate::{AudioSpan, Clip, FlexId, Project, Recording, SAMPLE_RATE, SourceId, 
 /// Two markers are never heard closer together than this: one millisecond.
 pub(crate) const CLOSEST: i64 = SAMPLE_RATE as i64 / 1000;
 
+/// A hit this close to a marker is the one that the marker holds. In another
+/// microphone it is a little earlier or later. Slicing keeps that distance.
+const SAME_HIT: i64 = 20 * CLOSEST;
+
 /// How the sound between the markers is made to fit. A setting of the track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FlexMode {
@@ -18,15 +22,44 @@ pub enum FlexMode {
     Slicing,
     /// Stretched without a change of pitch.
     Polyphonic,
+    Pitch,
+}
+
+/// Inputs to the pitch stage, shared by the player and effect prints.
+#[derive(Default, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RegionPitch {
+    pub transpose: i8,
+    pub fine_tune: i8,
+    pub notes: Arc<[crate::PitchNote]>,
+    pub version: u8,
+}
+impl RegionPitch {
+    pub fn active(&self) -> bool {
+        self.transpose != 0 || self.fine_tune != 0 || !self.notes.is_empty()
+    }
+    pub fn within(&self, from: u64, to: u64) -> Self {
+        let first = self.notes.partition_point(|n| n.to <= from);
+        let last = self.notes.partition_point(|n| n.from < to);
+        let mut out = self.clone();
+        if first > 0 || last < self.notes.len() {
+            out.notes = self.notes[first.min(last)..last].into();
+        }
+        out
+    }
 }
 
 impl FlexMode {
+    pub fn allows_reverse(mode: Option<Self>) -> bool {
+        matches!(mode, None | Some(Self::Pitch))
+    }
+
     /// As it is written in the file, which must never change. The negative number is
     /// a mode that is switched off.
     pub(crate) fn number(self) -> i64 {
         match self {
             Self::Slicing => 1,
             Self::Polyphonic => 2,
+            Self::Pitch => 3,
         }
     }
 
@@ -35,7 +68,8 @@ impl FlexMode {
         match number {
             i64::MIN..=0 => None,
             1 => Some(Self::Slicing),
-            2.. => Some(Self::Polyphonic),
+            3 => Some(Self::Pitch),
+            _ => Some(Self::Polyphonic),
         }
     }
 }
@@ -249,6 +283,13 @@ impl FlexMap {
             Arc::from(part)
         };
         Self(slice(&self.0), Some(slice(clock)))
+    }
+
+    /// Whether a marker holds the hit at this frame already.
+    pub(crate) fn holds(&self, frame: i64) -> bool {
+        let next = self.0.partition_point(|point| point.frame < frame);
+        let near = &self.0[next.saturating_sub(1)..self.0.len().min(next + 1)];
+        (near.iter()).any(|point| (point.frame - frame).abs() <= SAME_HIT)
     }
 
     pub fn changes_tempo(&self) -> bool {

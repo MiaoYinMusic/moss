@@ -29,14 +29,16 @@ enum Action {
 }
 
 impl Action {
-    fn title(self) -> &'static str {
+    fn title(self, tracks: usize) -> String {
         match self {
-            Self::Normalize => "Normalize Region Gain",
-            Self::Track => "Export Track as Audio File",
-            Self::All => "Export All Tracks as Audio Files",
-            Self::Regions => "Export Regions as Audio Files",
-            Self::PlaceTrack => "Bounce Track in Place",
-            Self::PlaceRegions => "Bounce Regions in Place",
+            Self::Track if tracks > 1 => format!("Export {tracks} Tracks as Audio Files"),
+            Self::PlaceTrack if tracks > 1 => format!("Bounce {tracks} Tracks in Place"),
+            Self::Normalize => "Normalize Region Gain".into(),
+            Self::Track => "Export Track as Audio File".into(),
+            Self::All => "Export All Tracks as Audio Files".into(),
+            Self::Regions => "Export Regions as Audio Files".into(),
+            Self::PlaceTrack => "Bounce Track in Place".into(),
+            Self::PlaceRegions => "Bounce Regions in Place".into(),
         }
     }
 
@@ -48,6 +50,13 @@ impl Action {
     }
 }
 
+/// Those of the selected tracks that make a file.
+fn tracks_with_regions(w: &Workspace) -> Vec<TrackId> {
+    let mut tracks = w.session().selected_tracks();
+    tracks.retain(|&track| w.project().clips_on(track).next().is_some());
+    tracks
+}
+
 impl Shell {
     pub(super) fn audio_file_actions(&self, root: Div, cx: &Context<Self>) -> Div {
         if self.bounce_dialog.is_some()
@@ -57,10 +66,7 @@ impl Shell {
             return root;
         }
         let w = self.document.read(cx);
-        let track = w
-            .selection()
-            .track
-            .is_some_and(|t| w.project().clips_on(t).next().is_some());
+        let track = !tracks_with_regions(w).is_empty();
         let regions = w.selected_regions().next().is_some();
         let all = w.project().clips().next().is_some();
         root.when(track, |root| {
@@ -180,7 +186,7 @@ impl Dialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let w = document.read(cx);
-        let tracks: Vec<_> = w.selection().track.into_iter().collect();
+        let tracks = tracks_with_regions(w);
         let regions = if action == Action::Normalize {
             w.selected_regions()
                 .filter(|c| c.kind == moss_model::TrackKind::Audio)
@@ -475,7 +481,9 @@ impl Render for Dialog {
         let normalize = self.action == Action::Normalize;
         let c = self.choices;
         let cycle = self.document.read(cx).session().transport().cycle.is_some();
+        let title = self.action.title(self.tracks.len());
         let mut panel = div()
+            .debug_selector(|| title.clone())
             .w(px(if normalize { 568. } else { 480. }))
             .p_4()
             .flex()
@@ -499,7 +507,7 @@ impl Render for Dialog {
             .child(
                 div()
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(self.action.title()),
+                    .child(title.clone()),
             );
         if normalize {
             panel = panel

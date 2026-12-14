@@ -8,7 +8,7 @@ use moss_model::{
 
 use super::bounce::Written;
 use super::bounce_plan::Snapshot;
-use super::export::{BounceResult, Destination, InPlaceOptions, Piece, SourceAction};
+use super::export::{BounceResult, Destination, Piece, Placement, SourceAction};
 use crate::SessionError;
 use crate::state::Core;
 
@@ -17,10 +17,11 @@ pub(super) fn place(
     snapshot: &Snapshot,
     pieces: &[Piece],
     written: &mut [Written],
-    options: &InPlaceOptions,
-    tracks: bool,
+    placement: &Placement,
     result: &mut BounceResult,
 ) -> Result<(), SessionError> {
+    let options = &placement.options;
+    let by = placement.by.as_ref();
     let before = &snapshot.project;
     let replace = options.destination == Destination::Replace;
     let action = if replace {
@@ -33,85 +34,83 @@ pub(super) fn place(
         core.editor.project(),
         pieces,
         written,
-        replace && tracks,
+        replace && placement.tracks,
         action,
         result,
     );
-    core.editor
-        .group_within(moss_sync::MAX_CHANGE, "Bounce in Place", |editor| {
-            let loops: Vec<_> = editor
+    crate::session::job_edit(&mut core.editor, by, "Bounce in Place", |editor| {
+        let loops: Vec<_> = editor
+            .project()
+            .clips()
+            .filter(|c| c.looped == Loop::UntilNext)
+            .map(|c| (c.id, c.repeats_until))
+            .collect();
+        let mut below = BTreeMap::new();
+        for (piece, file) in pieces.iter().zip(written) {
+            let recording = file
+                .recording
+                .take()
+                .expect("every in-place file is a recording");
+            let source = piece.tracks[0];
+            let after = below
+                .get(&source)
+                .copied()
+                .or_else(|| current_track(editor, source));
+            let track = editor.add_track(TrackKind::Audio, &piece.name, after)?;
+            below.insert(source, track);
+            copy_mix(
+                editor,
+                before,
+                piece,
+                track,
+                options.render.include_volume_pan,
+            )?;
+            if piece.combined() {
+                result
+                    .remarks
+                    .push("The combined audio uses the first track’s output and sends.".into());
+            }
+            let (start, end) = piece.range;
+            result.recordings.push(recording.file);
+            // Somebody may have changed the tempo since the sound was rendered.
+            let tempo = before.tempo().from(start, MAX_TIME);
+            let clip = editor.add_recording_with_tempo(
+                track,
+                recording,
+                start,
+                start,
+                &piece.name,
+                &tempo,
+            )?;
+            if !options.tail_in_region && editor.project().clip(clip).is_some_and(|c| c.end() > end)
+            {
+                editor.trim_right(&[(clip, end)])?;
+            }
+            result.tracks.push(track);
+            result.regions.push(clip);
+        }
+        if !delete_tracks.is_empty() {
+            editor.delete_tracks(&delete_tracks)?;
+        }
+        if !clips.is_empty() {
+            match action {
+                SourceAction::Leave => {}
+                SourceAction::Mute => editor.mute_clips(&clips, true)?,
+                SourceAction::Delete => editor.delete_clips(&clips)?,
+            }
+        }
+        // A longer tail or a missing neighbour can expose another repeat.
+        for (id, end) in loops {
+            if editor
                 .project()
-                .clips()
-                .filter(|c| c.looped == Loop::UntilNext)
-                .map(|c| (c.id, c.repeats_until))
-                .collect();
-            let mut below = BTreeMap::new();
-            for (piece, file) in pieces.iter().zip(written) {
-                let recording = file
-                    .recording
-                    .take()
-                    .expect("every in-place file is a recording");
-                let source = piece.tracks[0];
-                let after = below
-                    .get(&source)
-                    .copied()
-                    .or_else(|| current_track(editor, source));
-                let track = editor.add_track(TrackKind::Audio, &piece.name, after)?;
-                below.insert(source, track);
-                copy_mix(
-                    editor,
-                    before,
-                    piece,
-                    track,
-                    options.render.include_volume_pan,
-                )?;
-                if piece.combined() {
-                    result
-                        .remarks
-                        .push("The combined audio uses the first track’s output and sends.".into());
-                }
-                let (start, end) = piece.range;
-                result.recordings.push(recording.file);
-                // Somebody may have changed the tempo since the sound was rendered.
-                let tempo = before.tempo().from(start, MAX_TIME);
-                let clip = editor.add_recording_with_tempo(
-                    track,
-                    recording,
-                    start,
-                    start,
-                    &piece.name,
-                    &tempo,
-                )?;
-                if !options.tail_in_region
-                    && editor.project().clip(clip).is_some_and(|c| c.end() > end)
-                {
-                    editor.trim_right(&[(clip, end)])?;
-                }
-                result.tracks.push(track);
-                result.regions.push(clip);
+                .clip(id)
+                .is_some_and(|c| c.repeats_until > end)
+            {
+                editor.loop_clips(&[id], Loop::Until(end))?;
             }
-            if !delete_tracks.is_empty() {
-                editor.delete_tracks(&delete_tracks)?;
-            }
-            if !clips.is_empty() {
-                match action {
-                    SourceAction::Leave => {}
-                    SourceAction::Mute => editor.mute_clips(&clips, true)?,
-                    SourceAction::Delete => editor.delete_clips(&clips)?,
-                }
-            }
-            // A longer tail or a missing neighbour can expose another repeat.
-            for (id, end) in loops {
-                if editor
-                    .project()
-                    .clip(id)
-                    .is_some_and(|c| c.repeats_until > end)
-                {
-                    editor.loop_clips(&[id], Loop::Until(end))?;
-                }
-            }
-            Ok(())
-        })?;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -149,6 +148,12 @@ fn sources_to_change(
                 }
             }
             for &id in &piece.clips {
+                if snapshot.missing.contains(&id) {
+                    if let Some(clip) = before.clip(id) {
+                        keep_tracks.insert(clip.track);
+                    }
+                    continue;
+                }
                 if let Some(clip) = current.clip(id) {
                     if checked.get(&clip.track) == Some(&true) && same_clip(before, current, clip) {
                         clips.push(id);
@@ -222,12 +227,21 @@ fn same_clip(before: &Project, now: &Project, clip: &Clip) -> bool {
         old.looped = clip.looped;
     }
     old.repeats_until = clip.repeats_until;
+    let same_edits = |id| {
+        before.flex(id) == now.flex(id) && before.pitch_notes(id, &[]) == now.pitch_notes(id, &[])
+    };
     old.is_same_but_for_tempo(clip)
+        && before.track(clip.track).map(|t| t.flex) == now.track(clip.track).map(|t| t.flex)
         && before.source(source) == now.source(source)
         && before.notes(source) == now.notes(source)
         && before.controls(source) == now.controls(source)
-        && before.flex(source) == now.flex(source)
+        && same_edits(source)
         && before.takes_of(clip) == now.takes_of(clip)
+        && before
+            .takes_of(clip)
+            .into_iter()
+            .flat_map(|f| &f.takes)
+            .all(|t| t.source == source || same_edits(t.source))
 }
 
 /// Check before inserting anything. A track replacement would otherwise hide
@@ -266,7 +280,9 @@ fn copy_mix(
     } else {
         old.muted && (!baked || mix.heard_curve(Automated::Mute(source)).is_none())
     };
-    if let Some(to) = old.output.and_then(|to| current_track(editor, to)) {
+    if old.output.is_none() {
+        editor.set_output(&[track], None)?;
+    } else if let Some(to) = old.output.and_then(|to| current_track(editor, to)) {
         editor.set_output(&[track], to)?;
     }
     if muted {
@@ -312,4 +328,41 @@ fn copy_curve(
         editor.add_points(to, &points)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moss_model::{Bpm, Choice, FileHash, FlexMode, NewTake, NewTakes, PitchNote, demo};
+
+    #[test]
+    fn a_change_to_another_take_protects_the_folder() {
+        let mut e = demo::editor(0, 7);
+        let track = TrackId::from_raw(2);
+        e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+        let takes = NewTakes {
+            file: FileHash([3; 32]),
+            frames: 192000,
+            bpm: Bpm::default(),
+            takes: [0., 96000.]
+                .map(|frame| NewTake {
+                    start: 0,
+                    end: 4 * moss_model::TICKS_PER_QUARTER,
+                    frame,
+                })
+                .to_vec(),
+        };
+        let id = e.record_takes(track, &takes, "Take").unwrap()[0];
+        let clip = e.project().clip(id).unwrap().clone();
+        let first = e.project().takes_of(&clip).unwrap().takes[0].id;
+        let before = e.project().clone();
+        e.choose_take(id, Choice::Take(first)).unwrap();
+        e.shift_pitch(id, &[PitchNote::new(12000, 24000, 6000)], 30)
+            .unwrap();
+        e.choose_take(id, clip.chosen.unwrap().choice).unwrap();
+        let now = e.project();
+        assert_eq!(now.clip(id), Some(&clip));
+        assert_eq!(before.takes_of(&clip), now.takes_of(&clip));
+        assert!(!same_clip(&before, now, &clip));
+    }
 }

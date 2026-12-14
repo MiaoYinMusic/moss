@@ -10,7 +10,7 @@ use moss_model::{TrackId, TrackKind};
 
 pub enum Dialog {
     New,
-    Delete(TrackId),
+    Delete(Vec<TrackId>),
     Rename(&'static str, ui::Editor),
 }
 
@@ -42,31 +42,30 @@ impl Timeline {
 
     pub fn ask_delete(&mut self, cx: &mut Context<Self>) {
         let w = self.document.read(cx);
-        let Some(id) = w.selection().track else {
+        let mut ids = w.session().selected_tracks();
+        ids.retain(|&id| id != TrackId::OUTPUT);
+        if ids.is_empty() {
             return;
-        };
-        if w.project().clips_on(id).next().is_some() {
-            self.dialog = Some(Dialog::Delete(id));
+        }
+        if ids.len() > 1 || w.project().clips_on(ids[0]).next().is_some() {
+            self.dialog = Some(Dialog::Delete(ids));
             cx.notify();
         } else {
-            self.delete_track(id, cx);
+            self.delete_tracks(&ids, cx);
         }
     }
 
-    fn delete_track(&mut self, id: TrackId, cx: &mut Context<Self>) {
+    fn delete_tracks(&mut self, ids: &[TrackId], cx: &mut Context<Self>) {
         self.dialog = None;
         self.document.update(cx, |w, cx| {
             let tracks = w.project().tracks_in_order();
-            let next = tracks
+            let i = tracks.iter().position(|t| ids.contains(&t.id)).unwrap_or(0);
+            let next = tracks[i..]
                 .iter()
-                .position(|t| t.id == id)
-                .and_then(|i| {
-                    tracks
-                        .get(i + 1)
-                        .or_else(|| i.checked_sub(1).and_then(|i| tracks.get(i)))
-                })
+                .chain(tracks[..i].iter().rev())
+                .find(|t| !ids.contains(&t.id))
                 .map(|t| t.id);
-            if w.edit(cx, |e| e.delete_tracks(&[id])).is_some() {
+            if w.edit(cx, |e| e.delete_tracks(ids)).is_some() {
                 w.select(next, vec![], cx);
             }
         });
@@ -84,6 +83,12 @@ impl Timeline {
         let Some(t) = self.document.read(cx).project().track(id) else {
             return;
         };
+        let ids = self.document.read(cx).session().selected_strips(id);
+        let title = if ids.len() > 1 {
+            "Rename Tracks"
+        } else {
+            "Rename Track"
+        };
         let field = ui::Editor::open(
             t.name.clone(),
             window,
@@ -93,12 +98,12 @@ impl Timeline {
                     return false;
                 }
                 this.document
-                    .update(cx, |w, cx| w.edit(cx, |e| e.rename_track(id, name)));
+                    .update(cx, |w, cx| w.change(cx, |s| s.rename_tracks(&ids, name)));
                 true
             },
             |this| this.dialog = None,
         );
-        self.dialog = Some(Dialog::Rename("Rename Track", field));
+        self.dialog = Some(Dialog::Rename(title, field));
     }
 
     pub fn rename_regions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -182,26 +187,28 @@ impl Timeline {
                 .child(title("New Track"))
                 .child(self.choices(cx))
                 .child(div().flex().justify_end().child(cancel)),
-            Dialog::Delete(id) => {
-                let id = *id;
-                let track = self.document.read(cx).project().track(id)?;
+            Dialog::Delete(ids) => {
+                let ids = ids.clone();
+                let project = self.document.read(cx).project();
+                let count: usize = ids.iter().map(|&id| project.clips_on(id).count()).sum();
+                let tracks = if ids.len() == 1 { "track" } else { "tracks" };
+                let regions = if count == 1 { "region" } else { "regions" };
+                let question = format!("Delete {} {tracks} and {count} {regions}?", ids.len());
+                let names = ids
+                    .iter()
+                    .filter_map(|&id| project.track(id))
+                    .map(|t| t.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 panel()
-                    .w(px(292.))
-                    .child(title("Delete track and its regions?"))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(theme::text_dim())
-                            .child(track.name.clone()),
-                    )
-                    .child(
-                        div().flex().justify_end().gap_2().child(cancel).child(
-                            ui::toggle_in(theme::alarm(), "confirm-delete", "Delete", true)
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.delete_track(id, cx)),
-                                ),
+                    .w(px(320.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(question))
+                    .child(div().truncate().text_color(theme::text_dim()).child(names))
+                    .child(div().flex().justify_end().gap_2().child(cancel).child(
+                        ui::toggle_in(theme::alarm(), "confirm-delete", "Delete", true).on_click(
+                            cx.listener(move |this, _, _, cx| this.delete_tracks(&ids, cx)),
                         ),
-                    )
+                    ))
             }
         };
         Some(

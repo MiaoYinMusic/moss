@@ -51,6 +51,7 @@ pub enum Tool {
 }
 
 pub struct Timeline {
+    pub panels: Option<Entity<crate::effect_panel::Panels>>,
     pub document: Entity<Workspace>,
     pub viewport: Viewport,
     pub areas: Areas,
@@ -58,6 +59,7 @@ pub struct Timeline {
     pub preview: Vec<Clip>,
     pub clipboard: Clipboard,
     pub before_drag: Selection,
+    pub moving_tracks: Vec<TrackId>,
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
     pub tool: Tool,
@@ -97,10 +99,11 @@ pub struct View {
     grid: Grid,
     catch: bool,
     shows_globals: bool,
-    #[serde(default)]
-    shows_automation: bool,
-    #[serde(default)]
-    globals: Visible,
+    // Saved separately so 0.2.1 can still change the window layout.
+    #[serde(skip)]
+    pub(crate) shows_automation: bool,
+    #[serde(skip)]
+    pub(crate) globals: Visible,
 }
 
 impl Default for View {
@@ -201,6 +204,7 @@ impl Timeline {
         })
         .detach();
         let mut this = Self {
+            panels: None,
             drag_mode: document.read(cx).session().drag_mode(),
             document,
             viewport: Viewport::default(),
@@ -209,6 +213,7 @@ impl Timeline {
             preview: Vec::new(),
             clipboard: Clipboard::default(),
             before_drag: Selection::default(),
+            moving_tracks: Vec::new(),
             focus: cx.focus_handle(),
             dialog: None,
             tool: Tool::default(),
@@ -270,14 +275,24 @@ impl Timeline {
         self.playing = transport.playing;
         let project = document.project();
         self.levels.retain(|id, _| project.track(*id).is_some());
-        if matches!(self.dialog,Some(Dialog::Delete(id)) if project.track(id).is_none()) {
-            self.dialog = None;
+        if let Some(Dialog::Delete(ids)) = &mut self.dialog {
+            ids.retain(|id| project.track(*id).is_some());
+            if ids.is_empty() {
+                self.dialog = None;
+            }
+        }
+        self.moving_tracks
+            .retain(|id| project.track(*id).is_some_and(|t| t.is_shown));
+        if self.moving_tracks.is_empty()
+            && matches!(self.gesture, Some(Gesture::Header(drag)) if drag.ordering())
+        {
+            self.gesture = None;
         }
         let is_gone = |gesture: &Gesture| match gesture {
             Gesture::Region(drag) => {
                 project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
             }
-            Gesture::Header(drag) => project.track(drag.track).is_none(),
+            Gesture::Header(drag) => !drag.ordering() && project.track(drag.track).is_none(),
             Gesture::Box(drag) => !drag.is_in(project),
             Gesture::Swipe(swipe) => !swipe.is_current(project),
             Gesture::Curve(drag) => {
@@ -585,7 +600,8 @@ impl Timeline {
             match track {
                 Some(track) => {
                     self.globals.selected = Selected::Nothing;
-                    self.document.update(cx, |w, cx| w.select_track(track, cx));
+                    self.document
+                        .update(cx, |w, cx| w.select_for_menu(track, cx));
                     Popup::Track
                 }
                 None => Popup::Lane(None),
@@ -598,15 +614,17 @@ impl Timeline {
         } else if let Some(clip) = self.clip_under(at, cx) {
             let fade = self.fade_under(clip, at, cx);
             let id = clip.id;
-            if !self.document.read(cx).is_selected(id) {
-                self.select(track, vec![id], cx);
+            let w = self.document.read(cx);
+            if !w.is_selected(id) {
+                self.select(track, w.with_partners([id]), cx);
             }
             fade.map_or(Popup::Region, |(owner, incoming, _)| {
                 Popup::Fade(owner, incoming)
             })
         } else if let Some(under) = self.take_under(at, cx) {
-            if !self.document.read(cx).is_selected(under.clip) {
-                self.select(track, vec![under.clip], cx);
+            let w = self.document.read(cx);
+            if !w.is_selected(under.clip) {
+                self.select(track, w.with_partners([under.clip]), cx);
             }
             Popup::Takes {
                 clip: under.clip,

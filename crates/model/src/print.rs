@@ -9,7 +9,7 @@
 //! The strip is cut into [`Segment`]s, neighbouring plug-ins of one owner. The
 //! computer of each owner prints what it makes of the print before.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -51,6 +51,11 @@ pub struct Passage {
 pub enum PassageSound {
     /// Recordings. They touch each other: the takes of a comp, or one region.
     Audio(Vec<AudioSpan>),
+    /// An instrument that plays on every computer.
+    Live {
+        source: crate::SourceId,
+        zero: Ticks,
+    },
     /// The file of an instrument.
     Notes {
         version: VersionId,
@@ -118,6 +123,12 @@ pub struct PrintJob {
     pub(crate) effects: Vec<EffectHash>,
 }
 
+impl PrintJob {
+    pub fn plays_instrument(&self) -> bool {
+        self.input.is_none() && matches!(self.passage.sound, PassageSound::Live { .. })
+    }
+}
+
 /// A finished one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewPrint {
@@ -177,7 +188,7 @@ impl Project {
         let mut through = Vec::new();
         for slot in self.later_effects(track) {
             through.push(slot.id);
-            if slot.device.vst3().is_none() {
+            if slot.device.plugin().is_none() {
                 continue;
             }
             match segments.last_mut() {
@@ -201,7 +212,7 @@ impl Project {
         let slots = self.slots(track);
         let in_files = self.first_segment(track).last().map(|slot| slot.id);
         let first = slots.iter().position(|slot| Some(slot.id) == in_files);
-        let is_instrument = |slot: &Slot| slot.device.is_instrument();
+        let is_instrument = |slot: &Slot| slot.device.is_instrument() && !slot.device.has_knobs();
         let first = first.map_or(0, |last| last + 1);
         (slots[first..].iter()).filter(move |slot| !slot.bypassed && !is_instrument(slot))
     }
@@ -262,10 +273,25 @@ impl Project {
         let mut passages: Vec<Passage> = Vec::new();
         for clip in clips {
             for (start, end) in clip.passes() {
-                let at = self
-                    .tempo
-                    .constant()
-                    .is_none()
+                if clip.pinned.is_none()
+                    && clip.sound_from == track
+                    && self
+                        .instrument(track)
+                        .is_some_and(|s| s.device.has_knobs() && !s.bypassed)
+                {
+                    passages.push(Passage {
+                        track,
+                        start,
+                        end,
+                        clips: vec![clip.id],
+                        sound: PassageSound::Live {
+                            source: clip.source,
+                            zero: start - clip.source_start,
+                        },
+                    });
+                    continue;
+                }
+                let at = (self.tempo.constant().is_none() || self.has_midi_fx(clip.sound_from))
                     .then_some((start, clip.source_start));
                 let key = (clip.source, clip.sound_from, clip.pinned, at);
                 let found = versions
@@ -347,8 +373,60 @@ impl Project {
         Some((hash.finalize().into(), effects))
     }
 
+    /// The same window and carried controllers feed the hash and the print.
+    pub fn live_performance(&self, passage: &Passage) -> Option<crate::Performance> {
+        let PassageSound::Live { zero, .. } = passage.sound else {
+            return None;
+        };
+        let mut clip = self.clip(*passage.clips.first()?)?.clone();
+        clip.start = passage.start;
+        clip.source_start = passage.start - zero;
+        clip.source_end = passage.end - zero;
+        clip.length = passage.end - passage.start;
+        clip.repeats_until = passage.end;
+        clip.looped = crate::Loop::Off;
+        let mut music = self.performance_alone(&[&clip]);
+        if let Some(notes) = self.midi_part(&clip, passage.start) {
+            music.notes = notes;
+            if self.midi_chain(passage.track).is_some_and(|c| c.has_arp()) {
+                music
+                    .controls
+                    .retain(|c| c.kind != crate::ControlKind::Controller(64));
+            }
+        }
+        Some(music)
+    }
+
     fn hashed_pieces(&self, passage: &Passage) -> Option<Vec<Piece>> {
         Some(match &passage.sound {
+            PassageSound::Live { .. } => {
+                let music = self.live_performance(passage)?;
+                let mut hash = Sha256::new();
+                hash.update(b"moss live notes 1");
+                for n in music.notes {
+                    hash.update((n.start - passage.start).to_le_bytes());
+                    hash.update((n.end - passage.start).to_le_bytes());
+                    hash.update([n.key, n.velocity]);
+                }
+                hash.update(b"controllers");
+                for c in music.controls {
+                    hash.update(
+                        postcard::to_stdvec(&(c.tick - passage.start, c.kind, c.amount)).ok()?,
+                    );
+                }
+                vec![Piece {
+                    file: FileHash(hash.finalize().into()),
+                    start: 0,
+                    end: passage.end - passage.start,
+                    first_frame: 0,
+                    frames: 0,
+                    gain: 0,
+                    speed: 1f64.to_bits(),
+                    fades: [0; 4],
+                    seams: [false; 2],
+                    flex: None,
+                }]
+            }
             PassageSound::Audio(spans) => (spans.iter())
                 .map(|span| Piece {
                     file: span.file,
@@ -436,14 +514,190 @@ impl Project {
         Some(hash.finalize().into())
     }
 
-    /// How an effect is set, and how its knobs move by themselves in this time.
+    /// The insert chain still to be run after the source files. A bus
+    /// has no files, so its entire chain runs in the print process.
+    pub fn detector_effects(&self, id: TrackId) -> Vec<&Slot> {
+        let segments = self.segments(id);
+        self.later_effects(id)
+            .skip(segments.last().map_or(0, |s| s.through.len()))
+            .collect()
+    }
+
+    /// The strips that steer the effects of a segment, with all that plays into them.
+    pub fn detector_tracks(&self, segment: &Segment) -> BTreeSet<TrackId> {
+        let slots = &segment.through[segment.before..];
+        self.upstream(slots.iter().filter_map(|s| self.slot(*s)?.side_chain))
+    }
+
+    /// The very files used by the recipe. Never substitute an older print
+    /// or render while making a permanent file for somebody else.
+    ///
+    /// An instrument of Moss plays its own notes. Those that sound at `start`
+    /// already are struck there, as at the left edge of a region.
+    pub fn detector_passages(
+        &self,
+        id: TrackId,
+        start: Ticks,
+        end: Ticks,
+    ) -> Option<Vec<(Passage, Option<Printed>)>> {
+        if let Some((source, pair)) = self.track(id)?.input {
+            // The bus starts with the instrument file, before the main strip's inserts.
+            let mut inputs = Vec::new();
+            for (mut p, _) in self.detector_passages(source, start, end)? {
+                if let PassageSound::Notes { version, .. } = p.sound
+                    && self.version(version)?.outputs.contains_key(&pair)
+                {
+                    p.track = id;
+                    inputs.push((p, None));
+                }
+            }
+            return Some(inputs);
+        }
+        let segments = self.segments(id);
+        for clip in self.clips_on(id).filter(|c| {
+            !c.muted && c.kind == TrackKind::Instrument && c.start < end && c.repeats_until > start
+        }) {
+            // Every computer plays the instruments of Moss, and nobody makes a file of
+            // a track without an instrument.
+            if clip.pinned.is_none() && self.first_segment(clip.sound_from).is_empty() {
+                continue;
+            }
+            for (a, _) in clip.passes().filter(|(a, b)| *a < end && *b > start) {
+                if !matches!(self.version_at(clip, a)?.1, Fit::Exact | Fit::Pinned) {
+                    return None;
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for mut p in self.passages(id).into_iter().filter(|p| p.start < end) {
+            let print = segments.last().and_then(|s| self.exact_print(&p, s));
+            let mut last = p.end;
+            if let Some(print) = print {
+                last = last.max(
+                    p.start + self.tempo.after_frames(p.start, print.frames as f64).ceil() as Ticks,
+                );
+            } else if let PassageSound::Notes { version, zero, .. } = p.sound {
+                let v = self.version(version)?;
+                if p.end - zero >= v.length {
+                    last = last.max(
+                        zero + self
+                            .tempo
+                            .after_frames(zero, v.frames as f64 - v.beat_zero as f64)
+                            .ceil() as Ticks,
+                    );
+                }
+            }
+            if last <= start {
+                continue;
+            }
+            if !segments.is_empty() && print.is_none() {
+                return None;
+            }
+            let placed = print.map(|print| self.placed(&p, print));
+            if placed.is_none() && matches!(p.sound, PassageSound::Live { .. }) {
+                p.start = p.start.max(start);
+            }
+            found.push((p, placed));
+        }
+        Some(found)
+    }
+
+    fn detector_hash(&self, source: TrackId, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
+        let mut hash = Sha256::new();
+        hash.update(b"side chain 1");
+        hash.update(source.raw().to_le_bytes());
+        let tracks = self.upstream([source]);
+        for &id in &tracks {
+            let t = self.track(id)?;
+            hash.update(id.raw().to_le_bytes());
+            let mut level = |of| {
+                if let Some(curve) = self.heard_curve(of) {
+                    hash.update(Sha256::digest(
+                        postcard::to_stdvec(&course(curve, start, end)).unwrap_or_default(),
+                    ));
+                } else {
+                    hash.update(self.fixed_value(of).unwrap_or_default().to_le_bytes());
+                }
+            };
+            level(Automated::Mute(id));
+            let to = t.output.filter(|to| tracks.contains(to));
+            let sends: Vec<_> = self
+                .sends(id)
+                .iter()
+                .filter(|s| !s.bypassed && tracks.contains(&s.to))
+                .collect();
+            if to.is_some() || sends.iter().any(|s| s.tap != crate::Tap::PreFader) {
+                level(Automated::Volume(id));
+            }
+            if to.is_some() || sends.iter().any(|s| s.tap == crate::Tap::PostPan) {
+                level(Automated::Pan(id));
+            }
+            for send in &sends {
+                level(Automated::Level(send.id));
+            }
+            hash.update(to.map_or(0, TrackId::raw).to_le_bytes());
+            for send in sends {
+                hash.update(send.to.raw().to_le_bytes());
+                hash.update(send.tap.number().to_le_bytes());
+            }
+            for (p, print) in self.detector_passages(id, start, end)? {
+                hash.update((p.start - start).to_le_bytes());
+                if let Some(print) = print {
+                    hash.update(print.file.0);
+                    hash.update(print.gain.to_le_bytes());
+                } else {
+                    hash.update(postcard::to_stdvec(&self.hashed_pieces(&p)?).ok()?);
+                    if let PassageSound::Notes { version, .. } = p.sound {
+                        let v = self.version(version)?;
+                        let file = match t.input {
+                            Some((_, pair)) => *v.outputs.get(&pair)?,
+                            None => v.file,
+                        };
+                        hash.update(file.0);
+                        hash.update(v.gain.to_le_bytes());
+                    }
+                }
+            }
+            for slot in self.detector_effects(id) {
+                hash.update(self.settings_hash(slot, start, end)?);
+                hash.update(slot.side_chain.map_or(0, TrackId::raw).to_le_bytes());
+            }
+        }
+        Some(hash.finalize().into())
+    }
+
     fn effect_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
+        let settings = self.settings_hash(slot, start, end)?;
+        let Some(source) = slot.side_chain else {
+            return Some(settings);
+        };
+        let mut hash = Sha256::new();
+        hash.update(settings);
+        hash.update(self.detector_hash(source, start, end)?);
+        Some(hash.finalize().into())
+    }
+
+    fn settings_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
         match &slot.device {
-            Device::Vst3(plugin) => {
-                hash.update(b"vst3");
+            // Its notes are hashed. This one does not go through the sound.
+            Device::MidiFx(_) => return None,
+            Device::Vst3(plugin) | Device::AudioUnit(plugin) => {
+                hash.update(if slot.device.is_audio_unit() {
+                    b"au  "
+                } else {
+                    b"vst3"
+                });
                 hash.update(plugin.class_id);
                 hash.update(slot.state.map_or([0; 32], |state| state.0));
+            }
+            Device::Instrument { number, .. } => {
+                hash.update(b"moss instrument");
+                hash.update(number.to_le_bytes());
+                hash.update(hash_of(&slot.knobs).0);
+                for (_, zone) in self.zones(slot.id) {
+                    hash.update(postcard::to_stdvec(zone).ok()?);
+                }
             }
             Device::BuiltIn(effect) => {
                 hash.update(b"moss");
@@ -507,6 +761,10 @@ impl Project {
         must_fit: impl Fn(SlotId) -> bool,
         is_here: impl Fn(FileHash) -> bool,
     ) -> Option<Vec<Printed>> {
+        // A stale print would hide somebody's new notes. Play them live.
+        if matches!(passage.sound, PassageSound::Live { .. }) {
+            return None;
+        }
         let candidates = self.prints.by_effect.get(segment.through.last()?)?;
         let pieces = self.pieces(passage)?;
         // A partial print could contain another input across a junction,
@@ -567,6 +825,7 @@ impl Project {
     /// What goes into a passage, as it is kept with the print.
     fn pieces(&self, passage: &Passage) -> Option<Vec<PrintPiece>> {
         Some(match &passage.sound {
+            PassageSound::Live { .. } => Vec::new(),
             PassageSound::Audio(spans) => (spans.iter())
                 .map(|span| PrintPiece {
                     file: span.file,
@@ -625,6 +884,11 @@ impl Project {
             (segment.owner).is_none_or(|owner| owner == me || !is_online(owner))
                 && (segment.through[segment.before..].iter())
                     .all(|id| self.slot(*id).is_some_and(|slot| can_run(&slot.device)))
+                && (self.detector_tracks(segment).into_iter()).all(|id| {
+                    self.detector_effects(id)
+                        .iter()
+                        .all(|slot| can_run(&slot.device))
+                })
         };
         let mut jobs: Vec<PrintJob> = Vec::new();
         let mut planned = HashSet::new();
@@ -684,14 +948,15 @@ impl Project {
 }
 
 impl Passage {
-    fn notes_key(&self) -> Option<(VersionId, Ticks, u64)> {
+    fn notes_key(&self) -> Option<(bool, u128, Ticks, u64)> {
         match self.sound {
             PassageSound::Notes {
                 version,
                 zero,
                 gain_db,
                 ..
-            } => Some((version, zero, gain_db.to_bits())),
+            } => Some((false, version.raw(), zero, gain_db.to_bits())),
+            PassageSound::Live { source, zero } => Some((true, source.raw(), zero, 0)),
             PassageSound::Audio(_) => None,
         }
     }
@@ -741,7 +1006,7 @@ impl Print {
     ) -> Option<Printed> {
         let map = match &passage.sound {
             PassageSound::Audio(spans) => spans[index].flex.as_ref().map(|(_, map)| map),
-            PassageSound::Notes { .. } => None,
+            PassageSound::Notes { .. } | PassageSound::Live { .. } => None,
         };
         let output = |f: i64| map.map_or(f as f64, |map| map.output_frame(f as f64));
         let elapsed = |a, b| (output(b) - output(a)) / piece.speed;
@@ -900,6 +1165,20 @@ fn motion_number(motion: Motion) -> u8 {
 
 // Nothing is appended for old projects. Store the controls, never computed gains.
 fn hash_region(hash: &mut Sha256, span: &AudioSpan) -> bool {
+    let pitch = &span.pitch;
+    if pitch.active() {
+        hash.update(b"pitch");
+        hash.update([pitch.version, pitch.transpose as u8, pitch.fine_tune as u8]);
+        hash.update((pitch.notes.len() as u64).to_le_bytes());
+        for n in pitch.notes.iter() {
+            hash.update(n.from.to_le_bytes());
+            hash.update(n.to.to_le_bytes());
+            hash.update(n.heard.to_le_bytes());
+            for v in n.values() {
+                hash.update(v.to_le_bytes());
+            }
+        }
+    }
     let settings = [
         u8::from(span.reversed) + 2 * u8::from(span.dormant_reverse),
         span.fade_type as u8,
@@ -909,7 +1188,7 @@ fn hash_region(hash: &mut Sha256, span: &AudioSpan) -> bool {
         span.cross_out as u8,
     ];
     if settings == [0; 6] && span.stretch == 1. && span.joined.is_empty() {
-        return false;
+        return pitch.active();
     }
     hash.update(b"region settings 1");
     hash.update(settings);

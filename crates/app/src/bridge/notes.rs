@@ -19,7 +19,6 @@ pub struct Notes {
     region: Option<(ClipId, SourceId)>,
     source_notes: Option<Arc<Vec<Note>>>,
     source_controls: Option<Arc<Vec<Control>>>,
-    track: Option<TrackId>,
     live: Live,
 }
 
@@ -31,13 +30,8 @@ impl Notes {
         changed: &Changed,
         selected: &[ClipId],
         roll: &Entity<PianoRoll>,
-        typing: Option<&Entity<MusicalTyping>>,
         cx: &mut App,
     ) {
-        if self.track != session.live_track() {
-            self.release_all(session, roll, typing, cx);
-            self.track = session.live_track();
-        }
         let clip = selected
             .iter()
             .filter_map(|&id| session.project().clip(id))
@@ -203,13 +197,24 @@ impl Notes {
                 session.seek(tick);
                 self.frame(session, roll, cx);
             }
-            RollEvent::PreviewOn { key, velocity } => {
-                // With the sound of the region, not with that of an armed track.
+            RollEvent::PreviewOn {
+                keyboard,
+                key,
+                velocity,
+            } => {
+                // The keys at the left play and record like a keyboard if tracks are
+                // armed. Otherwise, and for a note, it is the sound of the region.
                 let clip = self.region.and_then(|(id, _)| session.project().clip(id));
                 let track = clip.map(|clip| clip.sound_from);
-                if session.audition(track) {
-                    let key = Some((key, velocity));
-                    self.live.preview(key, |e| session.play_live(e));
+                let is_armed = |track: &TrackId| session.track_state(*track).armed;
+                let play = keyboard && session.live_tracks().iter().any(is_armed);
+                let region = !play && session.audition(track);
+                if play || region || keyboard {
+                    self.live
+                        .preview(Some((key, velocity)), |e| session.play_live(e));
+                }
+                if region {
+                    session.audition(None);
                 }
             }
             RollEvent::Close | RollEvent::PreviewOff { .. } => {
@@ -266,25 +271,7 @@ impl Notes {
     }
 
     /// Selecting a different strip must not release keys on an armed instrument.
-    pub fn select_track(
-        &mut self,
-        session: &mut Session,
-        track: Option<TrackId>,
-        roll: &Entity<PianoRoll>,
-        typing: Option<&Entity<MusicalTyping>>,
-        cx: &mut App,
-    ) {
-        if session.selected_track() != track {
-            session.select_track(track);
-            if self.track != session.live_track() {
-                self.release_all(session, roll, typing, cx);
-                self.track = session.live_track();
-            }
-        }
-    }
-
-    /// Use before switching live tracks or closing the window. Queued view
-    /// releases are harmless even if GPUI delivers them on the new track.
+    /// Release the keys before closing the window.
     pub fn release_all(
         &mut self,
         session: &mut Session,
@@ -666,8 +653,8 @@ fn apply_event(
             editor.change_notes(source, &notes, "Resize Notes")?;
             ids
         }
-        RollEvent::Quantize { ids, grid } => {
-            editor.quantize_notes(source, &model_ids(ids), *grid, 1.)?;
+        RollEvent::Quantize { ids, grid, options } => {
+            editor.quantize_notes_with(source, &model_ids(ids), *grid, *options)?;
             ids
         }
         RollEvent::Delete { ids } => {
@@ -775,7 +762,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, cx| PianoRoll::new(cx));
         let mut events = cx.events(&view);
         let changed = rig.tick();
-        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[id, other], &view, None, cx));
+        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[id, other], &view, cx));
         cx.simulate_resize(size(px(840.), px(340.)));
         let content = cx.read(|cx| view.read(cx).content().unwrap().clone());
         assert_eq!(content.id, id.raw());
@@ -812,12 +799,12 @@ mod tests {
         assert_eq!(rig.history().len(), before + 2);
         rig.undo(UndoScope::Edits).unwrap();
         let changed = rig.tick();
-        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[id], &view, None, cx));
+        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[id], &view, cx));
         assert_eq!(
             cx.read(|cx| view.read(cx).content().unwrap().notes[0].key),
             note.key
         );
-        cx.update(|_, cx| bridge.changed(&mut rig, &Changed::default(), &[], &view, None, cx));
+        cx.update(|_, cx| bridge.changed(&mut rig, &Changed::default(), &[], &view, cx));
         assert!(cx.read(|cx| view.read(cx).content().is_none()));
     }
 
@@ -835,7 +822,7 @@ mod tests {
         let mut bridge = Notes::default();
         let (view, cx) = cx.add_window_view(|_, cx| PianoRoll::new(cx));
         let changed = rig.tick();
-        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[id], &view, None, cx));
+        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[id], &view, cx));
         let content = cx.read(|cx| view.read(cx).content().unwrap().clone());
         assert_eq!(content.name, "Keys");
         assert_eq!(content.color, theme::track(1).wave);
@@ -878,7 +865,7 @@ mod tests {
             rig.edit(|e| e.receive((first..).zip(remote.take_outgoing())))
                 .unwrap();
             let changed = rig.tick();
-            cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[clip], &view, None, cx));
+            cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[clip], &view, cx));
             let content = cx.read(|cx| view.read(cx).content().unwrap().clone());
             assert_eq!(content.locked_by.as_deref(), Some("Anna"));
             assert_eq!(content.notes[0].id, id.raw());
@@ -935,6 +922,7 @@ mod tests {
             ticks: 40,
         });
         apply(RollEvent::Quantize {
+            options: Default::default(),
             ids: ids.clone(),
             grid: Q,
         });
@@ -996,7 +984,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, cx| PianoRoll::new(cx));
         let changed = rig.tick();
         cx.update(|window, cx| {
-            bridge.changed(&mut rig, &changed, &[original], &view, None, cx);
+            bridge.changed(&mut rig, &changed, &[original], &view, cx);
             view.focus_handle(cx).focus(window, cx);
         });
         let mut events = cx.events(&view);
@@ -1007,14 +995,12 @@ mod tests {
         assert!(rig.project().notes(source).is_empty());
         assert_eq!(rig.editor().undo_label(UndoScope::Edits), Some("Cut Notes"));
         rig.seek(5 * Q);
-        cx.update(|_, cx| {
-            bridge.changed(&mut rig, &Changed::default(), &[original], &view, None, cx)
-        });
+        cx.update(|_, cx| bridge.changed(&mut rig, &Changed::default(), &[original], &view, cx));
         cx.run_until_parked();
         assert!(cx.update(|w, cx| w.is_action_available(&crate::commands::Paste, cx)));
         rig.play_from(6 * Q);
         let changed = rig.tick();
-        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[alias], &view, None, cx));
+        cx.update(|_, cx| bridge.changed(&mut rig, &changed, &[alias], &view, cx));
         cx.simulate_keystrokes("cmd-v");
         let paste = events.try_recv().unwrap();
         let head = rig.playhead();
@@ -1263,7 +1249,77 @@ mod tests {
     }
 
     #[gpui::test]
-    fn changing_track_clears_both_the_keys_and_the_live_state(cx: &mut TestAppContext) {
+    fn the_piano_roll_keyboard_and_typing_record_on_all_layers(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Lee");
+        let tracks = ["Keys", "Pad"].map(|name| rig.add_instrument(name).0);
+        for track in tracks {
+            rig.arm_track(track, true);
+        }
+        rig.record().unwrap();
+        rig.play_for(std::time::Duration::from_millis(2100));
+        let roll = cx.new(PianoRoll::new);
+        let mut bridge = Notes::default();
+        let press = RollEvent::PreviewOn {
+            keyboard: true,
+            key: 60,
+            velocity: 80,
+        };
+        cx.update(|cx| bridge.roll_event(&mut rig, &press, &roll, cx).unwrap());
+        bridge.typing_event(
+            &mut rig,
+            &TypingEvent::NoteOn {
+                key: 65,
+                velocity: 90,
+            },
+        );
+        rig.play_for(std::time::Duration::from_millis(100));
+        let release = RollEvent::PreviewOff { key: 60 };
+        cx.update(|cx| bridge.roll_event(&mut rig, &release, &roll, cx).unwrap());
+        bridge.typing_event(&mut rig, &TypingEvent::NoteOff { key: 65 });
+        rig.stop();
+        for track in tracks {
+            let notes = rig.project().performance(track).notes;
+            assert_eq!(notes.iter().map(|n| n.key).collect::<Vec<_>>(), [60, 65]);
+        }
+    }
+
+    #[gpui::test]
+    fn the_keys_of_the_roll_sound_like_the_region_until_a_track_is_armed(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Lee");
+        let (keys, _) = rig.add_instrument("Keys");
+        let (bass, _) = rig.add_instrument("Bass");
+        let verse = rig
+            .edit(|e| {
+                e.mute_tracks(&[bass], true)?;
+                e.add_midi_clip(keys, 4 * Q, 4 * Q, "Verse")
+            })
+            .unwrap();
+        rig.select_track(Some(bass));
+        rig.play_for(std::time::Duration::from_millis(200));
+        let roll = cx.new(PianoRoll::new);
+        let mut bridge = Notes::default();
+        let changed = Changed::default();
+        cx.update(|cx| bridge.changed(&mut rig, &changed, &[verse], &roll, cx));
+        let mut heard = |rig: &mut Rig| {
+            let press = RollEvent::PreviewOn {
+                keyboard: true,
+                key: 60,
+                velocity: 100,
+            };
+            cx.update(|cx| bridge.roll_event(rig, &press, &roll, cx).unwrap());
+            let sound = rig.play_for(std::time::Duration::from_millis(300));
+            let release = RollEvent::PreviewOff { key: 60 };
+            cx.update(|cx| bridge.roll_event(rig, &release, &roll, cx).unwrap());
+            rig.play_for(std::time::Duration::from_secs(1));
+            sound.iter().fold(0_f32, |peak, s| peak.max(s.abs())) > 0.01
+        };
+        assert!(heard(&mut rig), "the region is on Keys");
+        rig.arm_track(bass, true);
+        assert!(!heard(&mut rig), "Bass is played, which is muted");
+    }
+
+    #[gpui::test]
+    fn changing_track_keeps_the_keys_until_release(cx: &mut TestAppContext) {
         let mut rig = Rig::new("Sal");
         let a = keys(&mut rig);
         let b = keys(&mut rig);
@@ -1273,7 +1329,7 @@ mod tests {
         let (typing, cx) = cx.add_window_view(MusicalTyping::new);
         let mut events = cx.events(&typing);
         let mut bridge = Notes::default();
-        cx.update(|_, cx| bridge.select_track(&mut rig, Some(first), &roll, Some(&typing), cx));
+        rig.select_track(Some(first));
         let press = || KeyDownEvent {
             keystroke: Keystroke::parse("a").unwrap(),
             is_held: false,
@@ -1282,28 +1338,24 @@ mod tests {
         cx.simulate_event(press());
         bridge.typing_event(&mut rig, &events.try_recv().unwrap());
         assert_ne!(bridge.live.held, 0);
-        cx.update(|_, cx| bridge.select_track(&mut rig, Some(second), &roll, Some(&typing), cx));
+        rig.select_track(Some(second));
         assert_eq!(rig.selected_track(), Some(second));
-        assert_eq!(bridge.live.held, 0);
-        assert_eq!(events.try_recv().unwrap(), TypingEvent::NoteOff { key: 60 });
-        cx.simulate_event(press());
-        bridge.typing_event(&mut rig, &events.try_recv().unwrap());
         assert_ne!(bridge.live.held, 0);
+        assert!(events.try_recv().is_err());
         cx.update(|_, cx| bridge.release_all(&mut rig, &roll, Some(&typing), cx));
         assert_eq!(bridge.live.held, 0);
     }
 
-    #[gpui::test]
-    fn selecting_the_microphone_does_not_release_a_held_note(cx: &mut TestAppContext) {
+    #[test]
+    fn selecting_the_microphone_does_not_release_a_held_note() {
         let mut rig = Rig::new("Sal");
         let (instrument, _) = rig.add_instrument("Keys");
         let voice = rig
             .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
             .unwrap();
         rig.arm_track(instrument, true);
-        let roll = cx.new(PianoRoll::new);
         let mut bridge = Notes::default();
-        cx.update(|cx| bridge.select_track(&mut rig, Some(instrument), &roll, None, cx));
+        rig.select_track(Some(instrument));
         bridge.typing_event(
             &mut rig,
             &TypingEvent::NoteOn {
@@ -1311,7 +1363,7 @@ mod tests {
                 velocity: 80,
             },
         );
-        cx.update(|cx| bridge.select_track(&mut rig, Some(voice), &roll, None, cx));
+        rig.select_track(Some(voice));
         assert_ne!(bridge.live.held, 0);
         assert_eq!(rig.live_track(), Some(instrument));
         bridge.typing_event(&mut rig, &TypingEvent::NoteOff { key: 60 });

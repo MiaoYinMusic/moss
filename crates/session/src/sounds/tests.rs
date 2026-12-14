@@ -8,7 +8,7 @@ use std::rc::Rc;
 use moss_engine::AudioProcessor;
 use moss_host::{AudioConfig, Health, KeyPress, Timing};
 use moss_media::{Format, write_wav};
-use moss_model::{NewNote, Plugin, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind};
+use moss_model::{Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind};
 
 use super::*;
 use crate::state::{file_hash, media_hash};
@@ -249,7 +249,8 @@ fn another_version_of_a_plugin_does_not_stand_in() {
 fn the_version_of_an_installed_plugin_is_compared() {
     let plugins = SystemPlugins::default();
     let plugin = instrument();
-    assert!(!plugins.has_same_version(&plugin));
+    let device = Device::Vst3(plugin.clone());
+    assert!(!plugins.has_same_version(&device));
     let info = |version: &str| moss_host::PluginInfo {
         path: PathBuf::new(),
         class_id: plugin.class_id,
@@ -259,9 +260,10 @@ fn the_version_of_an_installed_plugin_is_compared() {
         categories: "Instrument".into(),
     };
     plugins.add([info("1.1")]);
-    assert!(plugins.is_installed(&plugin) && !plugins.has_same_version(&plugin));
+    assert!(plugins.is_installed(&device) && !plugins.has_same_version(&device));
     plugins.add([info(&plugin.version)]);
-    assert!(plugins.has_same_version(&plugin));
+    assert!(!plugins.is_installed(&Device::AudioUnit(plugin.clone())));
+    assert!(plugins.has_same_version(&device));
 }
 
 #[test]
@@ -533,13 +535,13 @@ impl Moody {
 }
 
 impl PluginHost for MoodyHost {
-    fn is_installed(&self, plugin: &Plugin) -> bool {
+    fn is_installed(&self, plugin: &moss_model::Device) -> bool {
         self.fakes.is_installed(plugin)
     }
 
     fn load(
         &self,
-        plugin: &Plugin,
+        plugin: &moss_model::Device,
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {

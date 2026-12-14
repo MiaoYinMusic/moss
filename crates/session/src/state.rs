@@ -172,7 +172,7 @@ pub(crate) struct Core {
     pub plugins: Rc<dyn PluginHost>,
     pub keyboards: Rc<Keyboards>,
     pub preferences: Preferences,
-    pub note_rides: Option<crate::sounds::RecordedRides>,
+    pub note_rides: BTreeMap<TrackId, crate::sounds::RecordedRides>,
     pub transport: Transport,
     pub mix: Mix,
     /// Goes up whenever the playhead starts, stops or goes somewhere else by a
@@ -189,8 +189,8 @@ pub(crate) struct Mix {
     pub soloed: BTreeSet<TrackId>,
     /// What follows from that, and from where the tracks go.
     pub solo: Solo,
-    /// The instrument chosen with R. Otherwise the keyboard follows selection.
-    pub armed_instrument: Option<TrackId>,
+    /// The instruments chosen with R. Otherwise the keyboard follows selection.
+    pub armed_instruments: BTreeSet<TrackId>,
     /// Armed audio tracks. No two record from the same input.
     pub armed: BTreeSet<TrackId>,
     /// The audio tracks that are being recorded. Their old regions are silent, as in
@@ -220,6 +220,7 @@ pub(crate) struct Mix {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Solo {
     is_on: bool,
+    detectors: BTreeSet<TrackId>,
     behind: BTreeSet<TrackId>,
     before: BTreeSet<TrackId>,
 }
@@ -234,6 +235,11 @@ impl Solo {
         let reaches = |from, to| project.reaches(from, to);
         Self {
             is_on: true,
+            detectors: project.upstream(
+                ids()
+                    .flat_map(|id| project.slots(id))
+                    .filter_map(|s| s.side_chain),
+            ),
             behind: ids()
                 .filter(|to| soloed.iter().any(|from| reaches(*from, *to)))
                 .collect(),
@@ -245,7 +251,14 @@ impl Solo {
 
     /// Whether the sound of one strip goes into another.
     pub fn lets_through(&self, from: TrackId, to: TrackId) -> bool {
-        !self.is_on || self.behind.contains(&from) || self.before.contains(&to)
+        !self.is_on
+            || self.detectors.contains(&to)
+            || self.behind.contains(&from)
+            || self.before.contains(&to)
+    }
+
+    pub fn can_skip(&self, track: TrackId) -> bool {
+        !self.detectors.contains(&track) && self.silences(track)
     }
 
     /// Whether nothing of it is heard.

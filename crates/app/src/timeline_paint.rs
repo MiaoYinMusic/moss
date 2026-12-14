@@ -500,6 +500,66 @@ pub fn colors(row: usize, colour: Option<u32>, muted: bool) -> TrackColors {
     TrackColors { body, title, wave }
 }
 
+impl Timeline {
+    /// Share geometry between the tall track display and its pitch gesture.
+    pub(crate) fn pitch_bars(
+        &self,
+        w: &Workspace,
+        c: &Clip,
+        row: usize,
+        pass: Ticks,
+    ) -> Vec<(moss_model::PitchNote, Bounds<Pixels>)> {
+        let h = self.viewport.track_height();
+        if h < 128.
+            || c.chosen.is_some()
+            || w.project().track(c.track).and_then(|t| t.flex) != Some(moss_model::FlexMode::Pitch)
+        {
+            return Vec::new();
+        }
+        let Some(rec) = w.project().recording(c.source) else {
+            return Vec::new();
+        };
+        let Some(found) = w.session().pitches_for(c.source) else {
+            return Vec::new();
+        };
+        let map = w.project().flex(c.source);
+        let lane = self.lane_bounds(row);
+        let x = |t| self.areas.lanes.left() + px(self.viewport.x_of(t));
+        let edge = |f| x(c.tick_of_frame(rec, map.heard_at(f as f64)) + (pass - c.start) as f64);
+        let top = lane.top() + px(clip_title_bottom(h));
+        let bottom = lane.bottom() - px(clip_inset(h));
+        let area = Bounds::from_corners(
+            point(x(pass as f64), top),
+            point(x((pass + c.length).min(c.repeats_until) as f64), bottom),
+        )
+        .intersect(&self.areas.lanes);
+        let keys = found.notes.iter().map(|n| n.cents());
+        let (Some(lo), Some(hi)) = (keys.clone().min(), keys.max()) else {
+            return Vec::new();
+        };
+        let centre = (lo + hi) / 2;
+        let step = (f32::from(bottom - top) / ((hi - lo) as f32 / 100. + 3.)).min(12.);
+        found
+            .notes
+            .into_iter()
+            .filter_map(|n| {
+                let delta = match self.gesture {
+                    Some(Gesture::Region(d)) => d.pitch_offset(c.id, n),
+                    _ => 0,
+                };
+                let y = (top + bottom) / 2. - px((n.cents() + delta - centre) as f32 / 100. * step);
+                let (a, b) = (edge(n.from), edge(n.to));
+                let rect = Bounds::from_corners(
+                    point(a.min(b), y - px(4.)),
+                    point(a.max(b) - px(1.), y + px(4.)),
+                )
+                .intersect(&area);
+                (!rect.is_empty()).then_some((n, rect))
+            })
+            .collect()
+    }
+}
+
 fn paint_clip(
     t: &Timeline,
     w: &Workspace,
@@ -561,6 +621,10 @@ fn paint_clip(
             body.fades(c, start, w, &t.preview, p);
         } else if let Some(wave) = wave {
             body.wave(wave.at_pass(start), start, end, p);
+            for (_, bar) in t.pitch_bars(w, c, row, start) {
+                p.rounded(bar, 2., theme::window());
+                p.rounded(bar.dilate(px(-1.)), 1., theme::selected(colors.wave));
+            }
             body.fades(c, start, w, &t.preview, p);
         }
         if let Some(color) = stripe {

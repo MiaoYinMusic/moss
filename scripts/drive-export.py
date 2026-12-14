@@ -59,7 +59,7 @@ for player in (anna, ben):
     player.until(" here Ready")
 # The slider is in the header of the track. In the mixer Drums is the second strip of 112 px.
 both("key x")
-anna.do("click 392,578", 'wait-for "Reverb"', 'click "Reverb"', "click #effect-close",
+anna.do("click " + anna.slot(1, "effect-slot"), 'wait-for "Reverb"', 'click "Reverb"', "click #effect-close",
         "drag 425,267 415,267")
 project = expect('slot "Reverb"')
 assert "0.0 dB" not in strip(project, "Drums").splitlines()[0], "The fader did not move"

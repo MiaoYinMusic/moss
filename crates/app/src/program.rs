@@ -551,7 +551,8 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
     let args = program.args.clone();
     let (library, devices) = (program.library.clone(), program.devices.clone());
     let title = title_with(program.name(), session.project().name());
-    let saved = SavedWindow::read(session.window_state());
+    let saved =
+        SavedWindow::read(session.window_state()).map(|w| w.with_extra(session.window_extra()));
     let bounds = saved.as_ref().and_then(|saved| saved.bounds);
     let options = WindowOptions {
         window_bounds: bounds
@@ -592,6 +593,9 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
         let bench = args.bench.then(|| Bench::new(None));
         cx.new(|cx| {
             let mut shell = Shell::new(document, &library, saved, bench, window, cx);
+            shell
+                .document
+                .update(cx, |w, _| w.agents.attach(&shell.roll, &shell.timeline));
             if args.play {
                 shell.play_or_stop(cx);
             }
@@ -735,6 +739,7 @@ fn close_session(cx: &mut App) -> Result<(), String> {
     let _ = window.update(cx, |shell, window, cx| shell.put_away(window, cx));
     // The list also shows who works on it, and that is known best now.
     remember(workspace.read(cx).session(), cx);
+    cx.set_global(crate::bridge::agents::Status::default());
     let result = workspace.update(cx, |workspace, _| workspace.close());
     result.map_err(|error| error.to_string())
 }

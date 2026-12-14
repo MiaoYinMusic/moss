@@ -23,6 +23,7 @@ pub const TOGETHER: f32 = 116.0;
 #[derive(Default)]
 pub struct People {
     initialized: bool,
+    agents: super::agents::Status,
     panel: Option<EntityId>,
     dialog: Option<EntityId>,
     history: Option<EntityId>,
@@ -43,6 +44,11 @@ impl People {
         dialog: Option<&Entity<ShareDialog>>,
         cx: &mut App,
     ) -> bool {
+        let agents = cx.try_global::<super::agents::Status>();
+        let agents_changed = agents.is_some_and(|s| s != &self.agents);
+        if let Some(s) = agents.filter(|_| agents_changed) {
+            self.agents = s.clone();
+        }
         let history_id = history.map(|h| h.entity_id());
         let seen = session.editor().seen();
         if let Some(view) = history
@@ -67,7 +73,7 @@ impl People {
         self.panel = panel_id;
         self.dialog = dialog_id;
         if !refresh {
-            return false;
+            return agents_changed;
         }
 
         let (data, share) = presence(
@@ -83,7 +89,7 @@ impl People {
             .filter(|p| p.online && share.state != ShareState::NotShared)
             .cloned()
             .collect::<Vec<_>>();
-        let redraw = online != self.online || self.connection != data.connection;
+        let redraw = agents_changed || online != self.online || self.connection != data.connection;
         if redraw {
             self.online = online;
             self.connection.clone_from(&data.connection);
@@ -167,7 +173,12 @@ impl People {
 
     pub fn share_button(&self, has_word: bool) -> Stateful<Div> {
         let tip = self.connection.clone();
-        share_dialog::share_button(&self.online, has_word).tooltip(ui::tip(tip))
+        let sign = self.agents.sign();
+        share_dialog::share_button(&self.online, has_word && sign.is_none())
+            .relative()
+            .children(sign)
+            .children(self.agents.popup())
+            .tooltip(ui::tip(tip))
     }
 
     pub fn people_event(&self, session: &mut Session, event: &PeopleEvent) {

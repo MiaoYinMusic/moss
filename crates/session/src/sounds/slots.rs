@@ -31,6 +31,7 @@ const EFFECTS: usize = MAX_SLOTS - 1;
 
 #[derive(Default)]
 pub(super) struct Slots {
+    midi: super::seat::MidiTracks,
     /// One for each slot whose plugin runs here, in the order of the project.
     pub(super) live: Vec<Live>,
     leaving: Vec<Leaving>,
@@ -61,18 +62,66 @@ impl Slots {
         has_edits: bool,
         is_shared: bool,
         arrived: &[FileHash],
+        files: &super::Files,
     ) -> Vec<TrackId> {
         let now = Instant::now();
         if has_edits || self.look_at.is_some_and(|at| now >= at) {
             self.look_at = None;
             self.follow(core, now);
+            for live in &mut self.live {
+                if crate::effects::instrument_of(&live.device) != Some(crate::Instrument::Sampler) {
+                    continue;
+                }
+                let zones =
+                    files.samples_for(core.editor.project().zones(live.slot).map(|(_, z)| *z));
+                if !zones.iter().map(|s| s.0).eq(live.zones.iter().map(|s| s.0)) {
+                    self.leaving.extend(live.stop(Phase::Waiting));
+                    live.zones = zones;
+                }
+            }
         }
         self.start_next(core, now);
         for live in &mut self.live {
             if live.place.is_some() {
                 live.start_own();
             }
-            if live.has_to_start_again() {
+            let connected = core
+                .editor
+                .project()
+                .slot(live.slot)
+                .is_some_and(|s| s.side_chain.is_some());
+            if live.is_mine
+                && live.device.is_instrument()
+                && let Some(r) = live.running()
+            {
+                let names = r.plugin.output_names();
+                if !names.is_empty()
+                    && core.editor.project().slot(live.slot).is_some_and(|s| {
+                        (names.len() > 1 || !s.output_names.is_empty()) && s.output_names != names
+                    })
+                    && let Err(error @ EditError::Disk(_)) =
+                        core.editor.set_output_names(live.slot, names)
+                {
+                    core.notice(SessionError::from(error).to_string());
+                }
+            }
+            let outputs = if live.device.is_instrument() {
+                core.editor.project().output_mask(live.track)
+            } else {
+                0
+            };
+            let reroute = live.device.vst3().is_some()
+                && (connected != live.side_chain || outputs != live.outputs)
+                && !live.keeper().is_some_and(Keeper::is_unsaved)
+                && !live.running().is_some_and(|r| r.parameters.is_setting());
+            if reroute {
+                if live.running().is_some_and(|r| r.plugin.is_editor_open()) {
+                    self.to_open.insert(live.slot);
+                }
+                live.side_chain = connected;
+                live.outputs = outputs;
+            }
+            if reroute || live.has_to_start_again() {
                 self.leaving.extend(live.stop(Phase::Waiting));
             }
             for event in live.tick(&core.store, is_shared, arrived, now) {
@@ -125,13 +174,20 @@ impl Slots {
                 if !is_mine && track.kind.has_clips() {
                     continue;
                 }
-                let plugin = slot.device.vst3();
-                if plugin.is_some_and(|plugin| !core.plugins.is_installed(plugin)) {
+                let plugin = slot.device.plugin();
+                if plugin.is_some() && !core.plugins.is_installed(&slot.device) {
                     self.look_at = Some(now + LOOK_AGAIN);
                     continue;
                 }
                 let known = old.remove(&slot.id);
-                let mut live = known.unwrap_or_else(|| Live::new(slot.id, &slot.device, track.id));
+                let mut live = known.unwrap_or_else(|| {
+                    let mut live = Live::new(slot.id, &slot.device, track.id);
+                    live.side_chain = slot.side_chain.is_some();
+                    if slot.device.is_instrument() {
+                        live.outputs = project.output_mask(track.id);
+                    }
+                    live
+                });
                 live.track = track.id;
                 live.track_name.clone_from(&track.name);
                 if live.is_mine && !is_mine {
@@ -180,16 +236,21 @@ impl Slots {
         let waits = |live: &Live| {
             matches!(live.phase, Phase::Waiting)
                 && live.place.is_some()
-                && live.device.vst3().is_some()
+                && live.device.plugin().is_some()
         };
         // What the user wants to play comes first.
         let is_selected = |live: &Live| Some(live.track) == core.mix.selected && waits(live);
         let next = self.live.iter().position(is_selected);
         if let Some(next) = next.or_else(|| self.live.iter().position(waits))
             && let live = &mut self.live[next]
-            && let Some(plugin) = live.device.vst3()
         {
-            let reply = core.plugins.load(plugin, config(core), false);
+            let reply = core.plugins.load_routed(
+                &live.device,
+                config(core),
+                false,
+                live.side_chain,
+                live.outputs,
+            );
             live.phase = Phase::Starting(reply, now);
         }
     }
@@ -218,7 +279,8 @@ impl Slots {
                         engine.set_processor(key_of(place.track), index, None);
                     }
                 }
-                live.seat.take(place, engine);
+                let midi = self.midi.connect(key_of(place.track), &live.device);
+                live.seat.take(place, engine, midi);
             }
         }
     }
@@ -290,7 +352,10 @@ impl Slots {
 
     pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
         let live = self.live.iter().find(|live| live.slot == slot)?;
-        Some(&live.own.as_ref()?.controls)
+        match &live.own.as_ref()?.controls {
+            super::own::Controls::Effect(c) => Some(c),
+            _ => None,
+        }
     }
 
     pub fn is_in_hand(&self, slot: SlotId) -> bool {
@@ -417,12 +482,22 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             core.notice(notice);
             return live.stop(Phase::Failed(why));
         }
-        Event::Changed(settings) => match core.editor.set_slot_state(live.slot, settings) {
-            Ok(()) => live.saved(settings),
-            Err(error @ EditError::Disk(_)) => core.notice(SessionError::from(error).to_string()),
-            // It was removed, or is not mine any more.
-            Err(_) => {}
-        },
+        Event::Changed(settings, by) => {
+            let save = |e: &mut moss_model::Editor| e.set_slot_state(live.slot, settings);
+            let result = if by.is_some() {
+                crate::session::job_edit(&mut core.editor, by.as_ref(), "Change Plug-in", save)
+            } else {
+                save(&mut core.editor)
+            };
+            match result {
+                Ok(()) => live.saved(settings),
+                Err(error @ EditError::Disk(_)) => {
+                    core.notice(SessionError::from(error).to_string())
+                }
+                // It was removed, or is not mine any more.
+                Err(_) => {}
+            }
+        }
     }
     None
 }
@@ -447,14 +522,14 @@ pub(super) fn why_not_here(core: &Core, slot: SlotId) -> Option<WhyNot> {
         return Some(WhyNot::Removed);
     };
     // Moss's own effects run everywhere.
-    let plugin = slot.device.vst3()?;
+    let plugin = slot.device.plugin()?;
     let track = project.track(slot.track);
     if track.is_none_or(|track| track.kind.has_clips())
         && let Some(why) = why_not_mine(core, slot.id)
     {
         return Some(why);
     }
-    let is_installed = core.plugins.is_installed(plugin);
+    let is_installed = core.plugins.is_installed(&slot.device);
     (!is_installed).then(|| WhyNot::NotInstalled {
         plugin: plugin.name.clone(),
     })
@@ -463,7 +538,7 @@ pub(super) fn why_not_here(core: &Core, slot: SlotId) -> Option<WhyNot> {
 fn why_not_mine(core: &Core, slot: SlotId) -> Option<WhyNot> {
     let project = core.editor.project();
     let slot = project.slot(slot)?;
-    let plugin = slot.device.vst3()?;
+    let plugin = slot.device.plugin()?;
     let owner = slot.owner.filter(|owner| *owner != core.editor.me())?;
     let name = project.person(owner).map(|person| person.name.clone());
     Some(WhyNot::SomebodyElses {

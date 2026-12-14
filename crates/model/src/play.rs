@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::sync::Arc;
 
 use crate::{
     Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Motion, Project, SAMPLE_RATE,
@@ -34,7 +35,7 @@ pub struct Performance {
     /// Sorted by time. They include what a region needs when it starts in the
     /// middle of its source, and pedals going up at the end of a region.
     pub controls: Vec<PlayControl>,
-    /// VST3 parameters in project time. Only Parameter keys occur here.
+    /// Plug-in parameters in project time. Keys include the plug-in format.
     pub parameters: BTreeMap<ControlKind, Curve>,
 }
 
@@ -82,6 +83,7 @@ pub struct AudioSpan {
     /// How its flex markers bend it, before it is played faster. `None` if they
     /// do not.
     pub flex: Option<(FlexMode, FlexMap)>,
+    pub pitch: crate::RegionPitch,
 }
 
 /// A cut through continuous audio has no effect on samples, but its
@@ -125,6 +127,44 @@ struct Window {
     to: Ticks,
 }
 
+#[derive(Clone)]
+struct MidiPlacement {
+    source: SourceId,
+    start: Ticks,
+    offset: Ticks,
+    length: Ticks,
+    until: Ticks,
+    notes: Arc<Vec<crate::Note>>,
+    controls: Arc<Vec<crate::Control>>,
+}
+
+impl PartialEq for MidiPlacement {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.start == other.start
+            && self.offset == other.offset
+            && self.length == other.length
+            && self.until == other.until
+            && (Arc::ptr_eq(&self.notes, &other.notes)
+                || self.notes.is_empty() && other.notes.is_empty())
+            && (Arc::ptr_eq(&self.controls, &other.controls)
+                || self.controls.is_empty() && other.controls.is_empty())
+    }
+}
+
+struct MidiParts {
+    track: (TrackId, TrackId),
+    inputs: Vec<MidiPlacement>,
+    chain: crate::MidiChain,
+    notes: BTreeMap<(SourceId, Ticks, Ticks), Vec<PlayNote>>,
+}
+
+thread_local! {
+    static MIDI_PARTS: std::cell::RefCell<Vec<MidiParts>> = const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(test)]
+    pub(crate) static MIDI_PART_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Project {
     /// What the instrument of `track` plays for the regions on this track.
     /// Muted regions are silent; the mute button of the track does not count.
@@ -139,7 +179,142 @@ impl Project {
         let clips = self.clips_on(track).filter(|clip| {
             !clip.muted && clip.kind == TrackKind::Instrument && clip.sound_from == sound_from
         });
-        self.performance_of(clips)
+        let clips: Vec<_> = clips.collect();
+        let mut music = self.performance_of(clips.iter().copied());
+        self.process_midi(sound_from, &mut music, clips);
+        music
+    }
+
+    /// Close the gate at each pass end, except where the same source
+    /// continues over a split or another region is still playing.
+    pub fn midi_ends<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Ticks> {
+        let mut windows = Self::windows(clips);
+        windows.sort_by_key(|w| w.from);
+        Self::window_ends(&windows)
+    }
+
+    fn window_ends(windows: &[Window]) -> Vec<Ticks> {
+        let mut ends = Vec::<Ticks>::new();
+        for w in windows {
+            if let Some(last) = ends.last_mut()
+                && *last > w.from
+            {
+                *last = (*last).max(w.to);
+            } else {
+                ends.push(w.to);
+            }
+        }
+        ends
+    }
+
+    pub fn process_midi<'a>(
+        &self,
+        track: TrackId,
+        music: &mut Performance,
+        clips: impl IntoIterator<Item = &'a Clip>,
+    ) {
+        if let Some(chain) = self.midi_chain(track) {
+            chain.process(music, Self::midi_ends(clips));
+        }
+    }
+
+    /// Render jobs, version checks and prints all ask for one pass at a time.
+    /// Keep the expanded performance on the requesting thread. Comparing the
+    /// unexpanded placements and their immutable event lists also works for
+    /// snapshots, undo and clips borrowed from a different instrument.
+    pub(crate) fn midi_part(&self, clip: &Clip, pass: Ticks) -> Option<Vec<PlayNote>> {
+        let chain = self.midi_chain(clip.sound_from)?;
+        let zero = pass - clip.source_start;
+        if clip.muted || clip.pinned.is_some() {
+            let to = (pass + clip.length).min(clip.repeats_until);
+            let mut music = self.performance_in(&[Window {
+                source: clip.source,
+                zero,
+                from: pass,
+                to,
+            }]);
+            chain.process(&mut music, [to]);
+            return Some(music.notes);
+        }
+        let clips = || {
+            self.clips_on(clip.track)
+                .filter(|c| c.sound_from == clip.sound_from && !c.muted && c.pinned.is_none())
+        };
+        let inputs = || {
+            clips().map(|c| MidiPlacement {
+                source: c.source,
+                start: c.start,
+                offset: c.source_start,
+                length: c.length,
+                until: c.repeats_until,
+                notes: self.notes(c.source),
+                controls: self.controls(c.source),
+            })
+        };
+        MIDI_PARTS.with_borrow_mut(|recent| {
+            let track = (clip.track, clip.sound_from);
+            let i = recent.iter().position(|p| p.track == track);
+            let cached = i.map(|i| recent.swap_remove(i));
+            let parts = cached
+                .filter(|p| p.chain == chain && inputs().eq(p.inputs.iter().cloned()))
+                .unwrap_or_else(|| {
+                    let windows = Self::windows(clips());
+                    MidiParts {
+                        track,
+                        inputs: inputs().collect(),
+                        notes: self.divide_midi(&chain, windows),
+                        chain,
+                    }
+                });
+            let key = (clip.source, zero, pass);
+            let notes = parts
+                .notes
+                .range((clip.source, zero, Ticks::MIN)..=key)
+                .next_back()
+                .map(|(_, notes)| notes.clone())
+                .unwrap_or_default();
+            if recent.len() == 8 {
+                recent.remove(0);
+            }
+            recent.push(parts);
+            Some(notes)
+        })
+    }
+
+    fn divide_midi(
+        &self,
+        chain: &crate::MidiChain,
+        mut windows: Vec<Window>,
+    ) -> BTreeMap<(SourceId, Ticks, Ticks), Vec<PlayNote>> {
+        let mut music = self.performance_in(&windows);
+        windows.sort_by_key(|w| w.from);
+        #[cfg(test)]
+        MIDI_PART_RUNS.set(MIDI_PART_RUNS.get() + 1);
+        chain
+            .clone()
+            .process(&mut music, Self::window_ends(&windows));
+
+        // At each attack the window with the furthest end owns the gate.
+        // Starts are sorted, so a shorter window can never take over later.
+        let mut parts = BTreeMap::new();
+        for w in &windows {
+            parts.insert((w.source, w.zero, w.from), Vec::new());
+        }
+        let mut starts = windows.into_iter().peekable();
+        let mut owner = None::<Window>;
+        for n in music.notes {
+            while let Some(w) = starts.next_if(|w| w.from <= n.start) {
+                if owner.is_none_or(|old| old.to <= w.to) {
+                    owner = Some(w);
+                }
+            }
+            if let Some(w) = owner
+                && n.start < w.to
+            {
+                parts.entry((w.source, w.zero, w.from)).or_default().push(n);
+            }
+        }
+        parts
     }
 
     /// Other tracks whose instruments regions on `track` use.
@@ -151,13 +326,16 @@ impl Project {
 
     /// What an instrument plays for these regions together.
     pub fn performance_of<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Performance {
-        let windows = Self::windows(clips);
+        self.performance_in(&Self::windows(clips))
+    }
+
+    fn performance_in(&self, windows: &[Window]) -> Performance {
         let mut performance = Performance {
-            parameters: self.play_parameters(&windows),
+            parameters: self.play_parameters(windows),
             ..Performance::default()
         };
         let mut releases = Vec::new();
-        for window in windows {
+        for &window in windows {
             self.play_notes(window, &mut performance.notes);
             self.play_controls(window, &mut performance.controls, &mut releases);
         }
@@ -285,12 +463,9 @@ impl Project {
     ) -> BTreeMap<ControlKind, Curve> {
         // A track without parameter events need not expand its loops.
         let clips = clips.filter(|c| {
-            self.events.get(&c.source).is_some_and(|events| {
-                events
-                    .controls
-                    .iter()
-                    .any(|c| matches!(c.kind, ControlKind::Parameter { .. }))
-            })
+            self.events
+                .get(&c.source)
+                .is_some_and(|events| events.controls.iter().any(|c| c.kind.is_parameter()))
         });
         self.play_parameters(&Self::windows(clips))
     }
@@ -337,7 +512,7 @@ impl Project {
         for group in windows.chunk_by(|a, b| a.source == b.source) {
             let mut source = BTreeMap::<_, Vec<_>>::new();
             for c in self.controls(group[0].source).iter() {
-                if matches!(c.kind, ControlKind::Parameter { .. }) {
+                if c.kind.is_parameter() {
                     source
                         .entry(c.kind)
                         .or_default()
@@ -901,7 +1076,19 @@ impl Project {
             clip.fade_out_ms,
             clip.fade_out_after_ms + ms(end, pass_end),
         );
+        let mut pitch = crate::RegionPitch {
+            transpose: clip.transpose,
+            fine_tune: clip.fine_tune,
+            ..Default::default()
+        };
+        if self.track(clip.track)?.flex == Some(FlexMode::Pitch) {
+            pitch.notes = self.pitch_notes(section.source, &[]).into();
+        }
+        if pitch.active() {
+            pitch.version = crate::PITCH_VERSION;
+        }
         Some(AudioSpan {
+            pitch,
             clip: clip.id,
             cross_owner: (end == clip.repeats_until
                 && clip.fade_type != crate::FadeType::Out
@@ -973,6 +1160,7 @@ impl AudioSpan {
             && self.reversed == next.reversed
             && self.dormant_reverse == next.dormant_reverse
             && self.stretch == next.stretch
+            && self.pitch == next.pitch
             && (end == high.first_frame
                 || (high.first_frame > low.first_frame && end.abs_diff(high.first_frame) == 1))
             && self.gain_db == next.gain_db
@@ -1015,7 +1203,7 @@ impl ControlKind {
     /// go of it there, so each region begins with it at rest.
     pub fn is_held(self) -> bool {
         match self {
-            Self::Parameter { .. } => false,
+            Self::Parameter { .. } | Self::AudioUnitParameter { .. } => false,
             Self::PitchBend | Self::Pressure => true,
             // Modulation wheel and pedals.
             Self::Controller(number) => number == 1 || (64..=69).contains(&number),

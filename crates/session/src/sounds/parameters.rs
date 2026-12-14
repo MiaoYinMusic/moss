@@ -33,11 +33,15 @@ pub(super) struct Parameters {
     text: VecDeque<(TextKey, Option<String>)>,
     formatting: RefCell<BTreeMap<TextKey, Reply<String>>>,
     setting: VecDeque<Setting>,
+    // Match confirmations to the exact revision the keeper saved. A later
+    // manual turn must never inherit a pending agent's identity.
+    pub(super) authors: BTreeMap<u32, crate::AgentEdit>,
     pub hurry_when_set: bool,
     pub(super) hands: Hands,
 }
 
 struct Setting {
+    by: Option<crate::AgentEdit>,
     id: u32,
     value: f64,
     /// Only changes from our own window start gestures. Returning to the
@@ -81,7 +85,7 @@ impl Parameters {
         }
 
         self.poll_values(plugin, core, slot);
-        self.poll_settings(core, slot);
+        self.poll_settings(core, slot, plugin);
     }
 
     fn poll_values(&mut self, plugin: &dyn LoadedPlugin, core: &mut Core, slot: SlotId) {
@@ -123,7 +127,7 @@ impl Parameters {
         });
     }
 
-    fn poll_settings(&mut self, core: &mut Core, slot: SlotId) {
+    fn poll_settings(&mut self, core: &mut Core, slot: SlotId, plugin: &dyn LoadedPlugin) {
         // Keep requests in order and use the time of the request. A refusal
         // must leave the document as it was.
         while let Some(setting) = self.setting.front_mut() {
@@ -135,6 +139,10 @@ impl Parameters {
                     if let Some((time, fixed)) = setting.gesture {
                         let edit = ParameterEdit::Moved(setting.id, setting.value);
                         self.hands.edit(core, slot, time, edit, Some(fixed));
+                    }
+                    if let Some(by) = setting.by.take() {
+                        self.authors.insert(plugin.changes(), by);
+                        self.hurry_when_set = true;
                     }
                     self.values.insert(setting.id, setting.value);
                 }
@@ -164,6 +172,7 @@ impl Parameters {
             return Ok(true);
         }
         self.setting.push_back(Setting {
+            by: None,
             id,
             value,
             gesture,
@@ -181,7 +190,7 @@ impl Parameters {
 impl Sounds {
     fn running_mut(&mut self, slot: SlotId) -> Option<&mut Running> {
         let live = self.slots.live.iter_mut().find(|live| live.slot == slot)?;
-        if live.device.vst3().is_none() || live.keeper().is_none() {
+        if live.device.plugin().is_none() || live.keeper().is_none() {
             return None;
         }
         match &mut live.phase {
@@ -193,26 +202,21 @@ impl Sounds {
     /// Drain edits before the take lands or is discarded. A late answer
     /// must not start another ride after the recording has gone away.
     pub(crate) fn end_note_rides(&mut self, core: &mut Core) {
-        if let Some(take) = &core.note_rides {
-            self.poll_parameters(core, false, Some(take.track));
+        if !core.note_rides.is_empty() {
+            self.poll_parameters(core, false, true);
         }
     }
 
     pub(super) fn tick_parameters(&mut self, core: &mut Core, closing: bool) {
-        self.poll_parameters(core, closing, None);
+        self.poll_parameters(core, closing, false);
     }
 
-    fn poll_parameters(
-        &mut self,
-        core: &mut Core,
-        closing: bool,
-        ending: Option<moss_model::TrackId>,
-    ) {
+    fn poll_parameters(&mut self, core: &mut Core, closing: bool, ending_notes: bool) {
         let mut held = BTreeSet::new();
         let mut touched = None;
         let playing = &self.slots.playing;
         for live in &mut self.slots.live {
-            if live.device.vst3().is_none() || live.keeper().is_none() {
+            if live.device.plugin().is_none() || live.keeper().is_none() {
                 continue;
             }
             let Phase::Running(running) = &mut live.phase else {
@@ -220,8 +224,9 @@ impl Sounds {
             };
             let (slot, plugin, p) = (live.slot, &*running.plugin, &mut running.parameters);
             p.poll(plugin, core, slot);
-            let closing = closing || ending == Some(live.track);
-            if ending == Some(live.track) {
+            let ending = ending_notes && core.note_rides.contains_key(&live.track);
+            let closing = closing || ending;
+            if ending {
                 for request in &mut p.setting {
                     request.gesture = None;
                     request.release = None;
@@ -340,7 +345,7 @@ impl Session {
         id: u32,
         value: f64,
     ) -> Result<(), SessionError> {
-        self.turn_parameter(slot, id, value, true)
+        self.turn_parameter(slot, id, value, true, None)
     }
 
     pub(crate) fn release_parameter(&mut self, slot: SlotId, id: u32, cancel: bool) {
@@ -366,6 +371,15 @@ impl Session {
         self.running_plugin(slot)?.parameters.list.clone()
     }
 
+    /// Latest known normalized value, without requesting a read.
+    pub fn cached_parameter(&self, slot: SlotId, id: u32) -> Option<f64> {
+        self.running_plugin(slot)?
+            .parameters
+            .values
+            .get(&id)
+            .copied()
+    }
+
     /// Asking keeps this value in the next second's batched reads.
     pub fn plugin_parameter(&self, slot: SlotId, id: u32) -> Option<f64> {
         let p = &self.running_plugin(slot)?.parameters;
@@ -387,7 +401,18 @@ impl Session {
         id: u32,
         value: f64,
     ) -> Result<(), SessionError> {
-        self.turn_parameter(slot, id, value, false)
+        self.turn_parameter(slot, id, value, false, None)
+    }
+
+    /// The saved plug-in state is the edit. Do not start a local automation ride.
+    pub fn set_plugin_parameter_for(
+        &mut self,
+        slot: SlotId,
+        id: u32,
+        value: f64,
+        by: crate::AgentEdit,
+    ) -> Result<(), SessionError> {
+        self.turn_parameter(slot, id, value, false, Some(by))
     }
 
     fn turn_parameter(
@@ -396,6 +421,7 @@ impl Session {
         id: u32,
         value: f64,
         hold: bool,
+        by: Option<crate::AgentEdit>,
     ) -> Result<(), SessionError> {
         if !(0.0..=1.0).contains(&value) {
             return Err(SessionError::say("Enter a parameter value from 0 to 1."));
@@ -427,8 +453,16 @@ impl Session {
             ));
         }
         let time = self.core.engine.host_time();
-        let gesture = info.can_automate.then_some((time, fixed));
+        let gesture = (by.is_none() && info.can_automate).then_some((time, fixed));
         let accepted = p.send(&*running.plugin, id, value, gesture)?;
+        if let Some(by) = by {
+            if accepted {
+                p.authors.insert(running.plugin.changes(), by);
+                p.hurry_when_set = true;
+            } else if let Some(request) = p.setting.back_mut() {
+                request.by = Some(by);
+            }
+        }
         if hold && gesture.is_some() {
             p.hands.edit(
                 &mut self.core,

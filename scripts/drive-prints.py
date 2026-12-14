@@ -54,7 +54,7 @@ assert db <= -90, "Bounces differ"
 
 print("1  Ben hears the effect that only Anna has")
 # The list can still be filling.
-anna.do("click 392,578", "wait 1.5", "type " + EFFECT, "wait 0.5", "key enter")
+anna.do("click " + anna.slot(1, "effect-slot"), "wait 1.5", "type " + EFFECT, "wait 0.5", "key enter")
 # The demo song calls her so. It has no settings before somebody changes one.
 slot = f'slot "{EFFECT}" of "Demo" settings none'
 anna.until(slot)
@@ -80,14 +80,16 @@ cut, _, _, db = bounce("cut.wav")
 assert db <= -50, "Ben hears something else"
 
 print("3  He switches the effect off and on again")
-ben.do("click 346,578")
+x, y = ben.slot(1, "effect-slot").split(",")
+ben.do(f"click {int(x) - 46},{y}")
 expect(slot + " bypassed")
 heard(ben, "UpToDate")
 off, _, _, db = bounce("off.wav")
 # From the second bar on it is the recording.
 rest = slice(96_000 + 500, None)
 assert db <= -90 and max(abs(a - b) for a, b in zip(dry[rest], off[rest])) < 10, "Still there"
-ben.do("click 346,578")
+x, y = ben.slot(1, "effect-slot").split(",")
+ben.do(f"click {int(x) - 46},{y}")
 project = agree()
 assert "bypassed" not in project
 heard(ben, "UpToDate")

@@ -49,6 +49,16 @@ impl Field {
     pub const BYPASSED: Self = Self(31);
     pub const STATE: Self = Self(32);
     pub const OWNER: Self = Self(33);
+    pub const SIDE_CHAIN: Self = Self(34);
+
+    pub const INPUT: Self = Self(35);
+    pub const INPUT_SLOT: Self = Self(36);
+    pub const OUTPUT_NAMES: Self = Self(37);
+
+    // Additional stereo files of a render. Pair zero lives in VersionBirth.
+    pub(crate) fn output_file(pair: u8) -> Self {
+        Self(100 + u16::from(pair))
+    }
 
     // Clips. 50 to 52 are kept for quantize, transpose and velocity, which will
     // be settings of a clip that do not touch the notes.
@@ -100,6 +110,39 @@ impl Field {
     pub const REVERSE: Self = Self(82);
     pub const STRETCH: Self = Self(83);
 
+    pub const TRANSPOSE: Self = Self(84);
+    pub const FINE_TUNE: Self = Self(85);
+    pub const ZONE: Self = Self(90);
+    /// Of a note in a recording, see [`PitchNote`](crate::PitchNote).
+    pub const SHIFT: Self = Self(91);
+    pub const DRIFT_IN: Self = Self(92);
+    pub const DRIFT_OUT: Self = Self(93);
+    pub const VIBRATO: Self = Self(94);
+    pub const NOTE_GAIN: Self = Self(95);
+    pub const FORMANT: Self = Self(96);
+    // A split or joined note exists even with all controls at their defaults.
+    pub const PITCH_PART: Self = Self(97);
+
+    /// Of a mixer group. Each switch is a value of its own.
+    pub const GROUP_VOLUME: Self = Self(100);
+    pub const GROUP_MUTE: Self = Self(101);
+    pub const GROUP_PAN: Self = Self(102);
+    pub const GROUP_SENDS: [Self; 8] = [
+        Self(103),
+        Self(104),
+        Self(105),
+        Self(106),
+        Self(107),
+        Self(108),
+        Self(109),
+        Self(110),
+    ];
+    pub const GROUP_COLOUR: Self = Self(111);
+    pub const GROUP_REGION_SELECTION: Self = Self(112);
+    pub const GROUP_QUANTIZE_LOCKED: Self = Self(113);
+    pub const GROUP_SOLO: Self = Self(114);
+    pub const GROUP_RECORD_ENABLE: Self = Self(115);
+    pub const GROUP_AUTOMATION_MODE: Self = Self(116);
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people
@@ -139,6 +182,7 @@ pub enum Value {
         right: Ticks,
         ticks: Ticks,
     },
+    Zone(Box<crate::Zone>),
     /// Bytes of a newer version of Moss.
     #[serde(skip)]
     Raw(Box<[u8]>),
@@ -244,6 +288,21 @@ pub enum Birth {
     SongSection {
         length: Ticks,
     },
+    Zone(SlotId),
+    PitchNote {
+        source: SourceId,
+        from: u64,
+        to: u64,
+        heard: i32,
+    },
+    /// Of channel strips, in the mixer.
+    Group,
+    /// Its id is made of both, so that two people who add the same track to a group
+    /// add it once.
+    Membership {
+        group: ObjectId,
+        track: TrackId,
+    },
 }
 
 /// What a curve of automation moves.
@@ -259,7 +318,7 @@ pub enum Automated {
     Level(SendId),
     /// A knob of a built-in effect, from 0 to 1 of its travel.
     Knob(SlotId, u16),
-    /// Normalized VST3 parameter. On instrument tracks its points live in regions.
+    /// Normalized plug-in parameter. On instrument tracks its points live in regions.
     Parameter(SlotId, u32),
     Tempo,
 }
@@ -368,34 +427,72 @@ pub enum Device {
     /// Belongs to nobody: it runs on every computer, so everybody hears it and
     /// may change it.
     BuiltIn(BuiltIn),
+    Instrument {
+        number: u16,
+        name: String,
+    },
+    AudioUnit(Plugin),
+    MidiFx(crate::MidiEffect),
+}
+
+impl From<Plugin> for Device {
+    fn from(plugin: Plugin) -> Self {
+        Self::Vst3(plugin)
+    }
 }
 
 impl Device {
+    pub fn is_audio_unit(&self) -> bool {
+        matches!(self, Self::AudioUnit(_))
+    }
+
+    pub fn vst3(&self) -> Option<&Plugin> {
+        if let Self::Vst3(plugin) = self {
+            Some(plugin)
+        } else {
+            None
+        }
+    }
     pub fn is_instrument(&self) -> bool {
         match self {
-            Self::Vst3(plugin) => plugin.is_instrument,
-            Self::BuiltIn(_) => false,
+            Self::Vst3(plugin) | Self::AudioUnit(plugin) => plugin.is_instrument,
+            Self::BuiltIn(_) | Self::MidiFx(_) => false,
+            Self::Instrument { .. } => true,
         }
     }
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Vst3(plugin) => &plugin.name,
+            Self::Vst3(plugin) | Self::AudioUnit(plugin) => &plugin.name,
             Self::BuiltIn(effect) => &effect.name,
+            Self::MidiFx(effect) => effect.name(),
+            Self::Instrument { name, .. } => name,
         }
+    }
+
+    pub fn has_knobs(&self) -> bool {
+        matches!(
+            self,
+            Self::BuiltIn(_) | Self::MidiFx(_) | Self::Instrument { .. }
+        )
     }
 
     pub fn built_in(&self) -> Option<&BuiltIn> {
         match self {
             Self::BuiltIn(effect) => Some(effect),
-            Self::Vst3(_) => None,
+            Self::Vst3(_) | Self::AudioUnit(_) | Self::MidiFx(_) | Self::Instrument { .. } => None,
         }
     }
 
-    pub fn vst3(&self) -> Option<&Plugin> {
+    /// Which plug-in it is, whatever its version. The formats count apart.
+    pub fn class(&self) -> Option<(bool, [u8; 16])> {
+        Some((self.is_audio_unit(), self.plugin()?.class_id))
+    }
+
+    pub fn plugin(&self) -> Option<&Plugin> {
         match self {
-            Self::Vst3(plugin) => Some(plugin),
-            Self::BuiltIn(_) => None,
+            Self::Vst3(plugin) | Self::AudioUnit(plugin) => Some(plugin),
+            Self::BuiltIn(_) | Self::MidiFx(_) | Self::Instrument { .. } => None,
         }
     }
 }
@@ -411,8 +508,8 @@ pub struct BuiltIn {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plugin {
-    /// The class id of the VST3 component. It identifies the plug-in on every
-    /// computer; the path does not.
+    /// Raw VST3 class or AU type, subtype and manufacturer in byte order as
+    /// written, followed by four zero bytes. The device supplies the format.
     pub class_id: [u8; 16],
     pub name: String,
     pub vendor: String,
@@ -436,12 +533,25 @@ pub enum ControlKind {
         nth: u8,
         parameter: u32,
     },
+    /// The same address in the Audio Units namespace. Class bytes can coincide.
+    AudioUnitParameter {
+        device: [u8; 16],
+        nth: u8,
+        parameter: u32,
+    },
 }
 
 impl ControlKind {
+    pub fn is_parameter(self) -> bool {
+        matches!(
+            self,
+            Self::Parameter { .. } | Self::AudioUnitParameter { .. }
+        )
+    }
+
     pub fn motion(self) -> Motion {
         match self {
-            Self::Parameter { .. } => Motion::Straight,
+            Self::Parameter { .. } | Self::AudioUnitParameter { .. } => Motion::Straight,
             Self::Controller(_) | Self::PitchBend | Self::Pressure => Motion::Step,
         }
     }
@@ -587,6 +697,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn instrument_tags_append_and_future_devices_survive() {
+        let slot = |device| Value::Birth(Birth::Slot(Box::new(device))).to_bytes();
+        let effect = slot(Device::BuiltIn(BuiltIn {
+            effect: 0,
+            name: "".into(),
+        }));
+        let mut new = slot(Device::Instrument {
+            number: 0,
+            name: "".into(),
+        });
+        let index = effect.iter().zip(&new).position(|(a, b)| a != b).unwrap();
+        assert_eq!((effect[index], new[index]), (1, 2));
+        assert_eq!(Value::from_bytes(&new).to_bytes(), new);
+        let midi = slot(Device::MidiFx(crate::MidiEffect::Arpeggiator));
+        assert_eq!(midi[index], 4);
+        assert_eq!(Value::from_bytes(&midi).to_bytes(), midi);
+        new[index] = 5;
+        assert_eq!(Value::from_bytes(&new), Value::Raw(new.clone().into()));
+        assert_eq!(Value::from_bytes(&new).to_bytes(), new);
+    }
+
+    #[test]
+    fn audio_unit_is_appended_and_unknown_slot_formats_round_trip() {
+        let plugin = Plugin {
+            class_id: *b"aumidls appl\0\0\0\0",
+            name: "Keys".into(),
+            vendor: "Maker".into(),
+            version: "1".into(),
+            is_instrument: true,
+        };
+        let bytes = |d| Value::Birth(Birth::Slot(Box::new(d))).to_bytes();
+        let mut au = bytes(Device::AudioUnit(plugin.clone()));
+        let vst = bytes(Device::Vst3(plugin));
+        let tag = au.iter().zip(&vst).position(|(a, b)| a != b).unwrap();
+        assert_eq!((vst[tag], au[tag]), (0, 3));
+        assert_eq!(Value::from_bytes(&au).to_bytes(), au);
+        au[tag] = 9;
+        assert_eq!(Value::from_bytes(&au), Value::Raw(au.clone().into()));
+        assert_eq!(Value::from_bytes(&au).to_bytes(), au);
+    }
+
+    #[test]
     fn an_unrecognized_parameter_address_round_trips_as_an_opaque_value() {
         let slot = SlotId(ObjectId::from_raw(7));
         let point = |of| {
@@ -605,6 +757,38 @@ mod tests {
         bytes[tag] += 1;
         assert_eq!(Value::from_bytes(&bytes), Value::Raw(bytes.clone().into()));
         assert_eq!(Value::from_bytes(&bytes).to_bytes(), bytes);
+    }
+
+    #[test]
+    fn old_readers_keep_the_new_birth_and_stretch_mode_three() {
+        let birth = Value::Birth(Birth::PitchNote {
+            source: SourceId::from_raw(7),
+            from: 1,
+            to: 2,
+            heard: 6000,
+        });
+        let bytes = birth.to_bytes();
+        assert_eq!(bytes, [11, 20, 0, 7, 1, 2, 224, 93]);
+        // Simulate the last released tag (Zone, 19) being the end.
+        let old = if bytes[0] == 11 && bytes[1] > 19 {
+            Value::Raw(bytes.into())
+        } else {
+            Value::from_bytes(&bytes)
+        };
+        assert_eq!(Value::from_bytes(&old.to_bytes()), birth);
+        let mode = Value::Integer(crate::FlexMode::Pitch.number()).to_bytes();
+        assert_eq!(mode, [2, 6]);
+        let old_mode = match Value::from_bytes(&mode) {
+            Value::Integer(1) => Some(crate::FlexMode::Slicing),
+            Value::Integer(2..) => Some(crate::FlexMode::Polyphonic),
+            _ => None,
+        };
+        assert_eq!(old_mode, Some(crate::FlexMode::Polyphonic));
+        assert_eq!(crate::FlexMode::from_number(4), old_mode);
+        assert_eq!(
+            crate::FlexMode::from_number(3),
+            Some(crate::FlexMode::Pitch)
+        );
     }
 
     #[test]

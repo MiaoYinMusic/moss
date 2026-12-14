@@ -593,7 +593,12 @@ fn what_a_full_disk_refuses_can_be_undone_without_losing_the_notes() {
     };
     assert_eq!(notes(&unfinished), 1);
     rig.undo(UndoScope::Edits).unwrap();
-    rig.recording.finishing.notes.as_mut().unwrap().break_file();
+    rig.recording
+        .finishing
+        .notes
+        .first_mut()
+        .unwrap()
+        .break_file();
     rig.recording.forget_undone();
     assert_eq!(notes(&unfinished), 0);
     assert_eq!(notes(&unfinished.join("discarded")), 1);
@@ -634,6 +639,6 @@ fn punch_out_keeps_playing_the_notes_until_the_audio_lands() {
     assert!(peak(&rig.play_for(BAR_TIME)) > 0.01);
     sing(&mut rig, &mut mic, 3 * TICK);
     rig.until("the project takes over", |s| s.recording().is_empty());
-    assert!(rig.recording.repeated.is_none());
+    assert!(rig.recording.repeated.is_empty());
     assert_eq!(rig.project().clips().len(), 2);
 }

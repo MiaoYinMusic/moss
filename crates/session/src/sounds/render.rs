@@ -50,6 +50,7 @@ pub(super) struct Renders {
     failures: HashMap<RecipeHash, u32>,
     /// Tracks whose plug-ins have rendered silence, as the user knows.
     silent: BTreeSet<TrackId>,
+    waiting_for_keys: BTreeSet<String>,
     /// Settings of others that are needed and not here yet.
     missing: BTreeMap<FileHash, RecipeHash>,
     is_shared: bool,
@@ -103,6 +104,7 @@ enum Step {
 }
 
 struct Written {
+    outputs: Vec<(u8, FileHash)>,
     file: FileHash,
     frames: u64,
     gain: f64,
@@ -121,6 +123,7 @@ impl Renders {
         if self.look_at.is_some_and(|at| now >= at) {
             self.look_at = None;
             self.look(core);
+            self.report_missing_keys(core, sounds);
         }
         if let Some(render) = self.current.take() {
             self.go_on(render, core, sounds);
@@ -128,6 +131,73 @@ impl Renders {
             self.start_next(core, sounds, now);
         }
         self.finish_asked(core);
+    }
+
+    fn report_missing_keys(&mut self, core: &mut Core, sounds: &Sounds) {
+        let project = core.editor.project();
+        let mut missing = BTreeSet::new();
+        for strip in project.strips_in_order() {
+            if !project
+                .slots(strip.id)
+                .iter()
+                .any(|s| s.side_chain.is_some())
+            {
+                continue;
+            }
+            for segment in project.segments(strip.id) {
+                if segment.owner.is_none_or(|owner| owner == core.editor.me()) {
+                    for id in project.detector_tracks(&segment) {
+                        let Some(track) = project.track(id) else {
+                            continue;
+                        };
+                        let effects = project.detector_effects(id).into_iter();
+                        for slot in effects.filter(|slot| !runs_here(core, &slot.device)) {
+                            missing.insert(format!(
+                                "“{}” on “{}” does not run on this Mac, so others hear “{}” without its side chain effects. Bypass it or install it.",
+                                slot.device.name(), track.name, strip.name
+                            ));
+                        }
+                    }
+                }
+                for source in segment.through[segment.before..]
+                    .iter()
+                    .filter_map(|id| project.slot(*id)?.side_chain)
+                {
+                    for id in project.upstream([source]) {
+                        let Some(track) = project.track(id) else {
+                            continue;
+                        };
+                        if project
+                            .passages(strip.id)
+                            .iter()
+                            .any(|p| project.detector_passages(id, p.start, p.end).is_none())
+                        {
+                            missing.insert(format!(
+                                "Waiting for the render or effect print of “{}” to print “{}” with its side chain.",
+                                track.name, strip.name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for work in &self.queue {
+            if let Work::Effects(job) = &work.job
+                && !project.detector_tracks(&job.segment).is_empty()
+                && PrintPlan::needs(project, job)
+                    .iter()
+                    .any(|n| !sounds.files.is_here(n.file))
+            {
+                missing.insert(format!(
+                    "Waiting for audio files to print “{}” with its side chain.",
+                    work.name
+                ));
+            }
+        }
+        for message in missing.difference(&self.waiting_for_keys) {
+            core.notice(message.clone());
+        }
+        self.waiting_for_keys = missing;
     }
 
     /// Notes what has happened since the last tick.
@@ -220,13 +290,12 @@ impl Renders {
     /// those who are not there.
     fn jobs_to_do(&self, core: &Core) -> Vec<Work> {
         let (project, me) = (core.editor.project(), core.editor.me());
-        let is_installed = |device: &Device| match device {
-            Device::Vst3(plugin) => core.plugins.is_installed(plugin),
-            Device::BuiltIn(effect) => effect_of(effect).is_some(),
-        };
+        let is_installed = |device: &Device| runs_here(core, device);
         let has_same_version = |device: &Device| match device {
-            Device::Vst3(plugin) => core.plugins.has_same_version(plugin),
+            Device::MidiFx(_) => true,
+            Device::Vst3(_) | Device::AudioUnit(_) => core.plugins.has_same_version(device),
             Device::BuiltIn(effect) => effect_of(effect).is_some(),
+            Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
         };
         let is_online = |person| self.online.contains(&person);
         let asked = self.asked.iter().filter(|(_, asked)| asked.has_notes);
@@ -271,7 +340,11 @@ impl Renders {
                 Work::Effects(job) => {
                     let needs = PrintPlan::needs(project, job);
                     let is_here = |need: &Need| sounds.files.is_here(need.file);
-                    (REST_OF_EFFECTS, needs.iter().all(is_here))
+                    let saved = project
+                        .detector_tracks(&job.segment)
+                        .iter()
+                        .all(|id| !sounds.slots.is_unsaved(*id));
+                    (REST_OF_EFFECTS, saved && needs.iter().all(is_here))
                 }
             };
             let is_at_rest = touched_at(work).is_none_or(|at| now >= at + rest);
@@ -313,10 +386,11 @@ impl Renders {
         };
         self.mention_silence(&render, &written, core);
         self.made.push(written.file);
+        self.made.extend(written.outputs.iter().map(|(_, f)| *f));
         let recipe = render.work.job.recipe();
         let published = match render.work.job {
             Work::Notes(job) => (core.editor)
-                .publish_version_with_tempo(
+                .publish_outputs(
                     NewVersion {
                         source: job.source,
                         slots: job.slots,
@@ -329,6 +403,7 @@ impl Renders {
                         length: job.length,
                     },
                     &job.tempo,
+                    &written.outputs,
                 )
                 .map(|_| ()),
             Work::Effects(job) => (core.editor)
@@ -435,7 +510,12 @@ impl Renders {
         let of_notes = project.first_segment(track);
         let of_notes: Vec<_> = of_notes.iter().map(|slot| slot.id).collect();
         let later = project.segments(track);
-        if found.kind == TrackKind::Instrument && of_notes.is_empty() {
+        if found.kind == TrackKind::Instrument
+            && of_notes.is_empty()
+            && !project
+                .instrument(track)
+                .is_some_and(|s| s.device.has_knobs())
+        {
             return Err(SessionError::Say(format!(
                 "“{name}” has no instrument that plays. Choose one, or switch it on, and render \
                  again."
@@ -473,10 +553,10 @@ impl Renders {
         let why = why_not_here(core, slot)?;
         let slot = core.editor.project().slot(slot)?;
         let is_away = slot.owner.is_none_or(|owner| !self.online.contains(&owner));
-        let plugin = slot.device.vst3();
+        let plugin = slot.device.plugin();
         // Somebody who is not there leaves it to whoever has the same plug-in.
         let can_stand_in =
-            is_away && plugin.is_none_or(|plugin| core.plugins.has_same_version(plugin));
+            is_away && (plugin.is_none() || core.plugins.has_same_version(&slot.device));
         (!(matches!(why, WhyNot::SomebodyElses { .. }) && can_stand_in)).then_some(why)
     }
 
@@ -583,8 +663,15 @@ impl Render {
                 track,
                 place,
                 device: slot.device.clone(),
+                side_chain: slot.side_chain.is_some(),
+                outputs: if place == 0 {
+                    project.output_mask(slot.track)
+                } else {
+                    0
+                },
                 settings: slot.state,
                 knobs: knobs_of(slot),
+                zones: project.zones(slot.id).map(|(_, z)| *z).collect(),
             })
         };
         // There is no room for more, also while it plays.
@@ -600,20 +687,35 @@ impl Render {
                 )
             }
             Work::Effects(job) => {
-                let slots = job.segment.through[job.segment.before..].iter();
+                let slots = &job.segment.through[job.segment.before..];
                 (
-                    (1..MAX_SLOTS).zip(slots).map(part).collect(),
+                    (PrintPlan::first_place(project, slots)..MAX_SLOTS)
+                        .zip(slots)
+                        .map(part)
+                        .collect(),
                     Step::Reading(PrintPlan::needs(project, job)),
                 )
             }
         };
+        let mut parts: Vec<_> = parts?;
+        if let Work::Effects(job) = &work.job {
+            for id in project.detector_tracks(&job.segment) {
+                let slots: Vec<_> = project.detector_effects(id).iter().map(|s| s.id).collect();
+                let first = PrintPlan::first_place(project, &slots);
+                for place_and_slot in (first..MAX_SLOTS).zip(&slots) {
+                    let mut source = part(place_and_slot)?;
+                    source.track = key_of(id);
+                    parts.push(source);
+                }
+            }
+        }
         Some(Self {
             bpm: match &work.job {
                 Work::Notes(job) => job.tempo.bpm_at(0.),
                 Work::Effects(job) => job.tempo.bpm_at(0.),
             },
             has_notes,
-            ensemble: Ensemble::new(parts?),
+            ensemble: Ensemble::new(parts),
             step,
             work,
         })
@@ -628,6 +730,18 @@ impl Render {
                 let Work::Effects(job) = &self.work.job else {
                     return Err(Problem::Failed("There is nothing to read.".to_owned()));
                 };
+                // A local bounce may omit a missing layer. Publishing that
+                // silence would keep it in the recipe even after the file arrives.
+                for need in needs.iter() {
+                    match sounds.files.state(need.file) {
+                        crate::FileState::Ready => {}
+                        crate::FileState::Damaged => {
+                            let why = "One of its audio files is damaged.";
+                            return Err(Problem::Failed(why.to_owned()));
+                        }
+                        _ => return Err(Problem::Missing(need.file)),
+                    }
+                }
                 let found = PrintPlan::new(core.editor.project(), sounds, job);
                 let PrintPlan { plan, range } = found.ok_or_else(|| {
                     Problem::Failed("The audio in it could not be read.".to_owned())
@@ -635,7 +749,7 @@ impl Render {
                 Step::Preparing(plan, range)
             }
             Step::Preparing(plan, range) => {
-                if !self.ensemble.prepare(core)? {
+                if !self.ensemble.prepare(core, &sounds.files)? {
                     return Ok(None);
                 }
                 let (plan, range) = (std::mem::take(plan), range.clone());
@@ -656,7 +770,7 @@ impl Render {
                 }
                 let store = core.store.clone();
                 Step::Writing(Task::start(move |signals| {
-                    keep(rendered.samples, &store, signals)
+                    keep(rendered.samples, rendered.outputs, &store, signals)
                 }))
             }
             Step::Writing(task) => return task.poll().transpose().map_err(failed),
@@ -682,6 +796,15 @@ fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
         .collect()
 }
 
+fn runs_here(core: &Core, device: &Device) -> bool {
+    match device {
+        Device::MidiFx(_) => true,
+        Device::Vst3(_) | Device::AudioUnit(_) => core.plugins.is_installed(device),
+        Device::BuiltIn(effect) => effect_of(effect).is_some(),
+        Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
+    }
+}
+
 fn failed(error: SessionError) -> Problem {
     Problem::Failed(error.to_string())
 }
@@ -700,7 +823,7 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
     let mut performance = project.performance_of([&clip]);
     let mut controls = Vec::new();
     for (&kind, &value) in &job.initial {
-        if matches!(kind, moss_model::ControlKind::Parameter { .. }) {
+        if kind.is_parameter() {
             performance
                 .parameters
                 .insert(kind, moss_model::Curve::new(kind.motion(), [(0, value)])?);
@@ -714,11 +837,23 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
     }
     controls.append(&mut performance.controls);
     performance.controls = controls;
+    if let Some(notes) = &job.midi_notes {
+        performance.notes.clone_from(notes);
+        if project
+            .midi_chain(job.sound_from)
+            .is_some_and(|c| c.has_arp())
+        {
+            performance
+                .controls
+                .retain(|c| c.kind != moss_model::ControlKind::Controller(64));
+        }
+    }
     let mut bars = Bars::default();
     bars.set(0, Some(signature));
     Some(Plan {
         tracks: vec![PlanTrack {
             key: key_of(job.sound_from),
+            capture_outputs: project.output_mask(job.sound_from),
             is_instrument: true,
             gain: 1.0,
             notes: plan_notes(&performance),
@@ -751,19 +886,35 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
 
 /// Puts a render into the store. A file with 24 bits holds nothing above 0 dB, so
 /// what is louder is turned down, and the gain says by how much.
-fn keep(mut samples: Vec<f32>, store: &Store, signals: &Signals) -> Result<Written, SessionError> {
-    let peak = silence_nonsense(&mut samples);
+fn keep(
+    mut samples: Vec<f32>,
+    mut outputs: Vec<(u8, Vec<f32>)>,
+    store: &Store,
+    signals: &Signals,
+) -> Result<Written, SessionError> {
+    let mut peak = silence_nonsense(&mut samples);
+    for (_, pair) in &mut outputs {
+        peak = peak.max(silence_nonsense(pair));
+    }
     let gain = peak.max(1.0);
-    if gain > 1.0 {
-        samples.iter_mut().for_each(|sample| *sample /= gain);
-    }
-    let file = TemporaryFile::new("wav");
-    write_wav(file.path(), &samples, SAMPLE_RATE, 2, Format::Pcm24)?;
-    if !signals.report(1.0) {
-        return Err(SessionError::say("It was cancelled."));
-    }
+    let write = |samples: &mut [f32]| -> Result<FileHash, SessionError> {
+        if gain > 1.0 {
+            samples.iter_mut().for_each(|sample| *sample /= gain);
+        }
+        let file = TemporaryFile::new("wav");
+        write_wav(file.path(), samples, SAMPLE_RATE, 2, Format::Pcm24)?;
+        if !signals.report(1.0) {
+            return Err(SessionError::say("It was cancelled."));
+        }
+        Ok(file_hash(store.put_file(file.path())?))
+    };
+    let outputs = outputs
+        .into_iter()
+        .map(|(pair, mut samples)| Ok((pair, write(&mut samples)?)))
+        .collect::<Result<_, SessionError>>()?;
     Ok(Written {
-        file: file_hash(store.put_file(file.path())?),
+        outputs,
+        file: write(&mut samples)?,
         frames: samples.len() as u64 / 2,
         gain: f64::from(gain),
         is_silent: peak < INAUDIBLE,

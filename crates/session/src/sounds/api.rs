@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use moss_media::Peaks;
-use moss_model::{ClipId, Device, FileHash, Plugin, SlotId, Ticks, TrackId};
+use moss_model::{ClipId, Device, FileHash, SlotId, Ticks, TrackId};
 
 use super::Analysis;
 use crate::plan::{self, Material, RegionSound, Shape};
@@ -15,6 +15,7 @@ use crate::{Job, Session, SessionError};
 pub struct SlotState {
     pub status: SlotStatus,
     pub window_is_open: bool,
+    pub has_side_chain: bool,
     /// In samples.
     pub latency: u32,
 }
@@ -60,6 +61,7 @@ pub enum BounceRange {
 }
 
 pub(crate) struct Import {
+    pub sample: Option<super::SampleTarget>,
     pub path: PathBuf,
     /// `None` makes a new audio track.
     pub track: Option<TrackId>,
@@ -67,6 +69,25 @@ pub(crate) struct Import {
 }
 
 impl Session {
+    /// The local catalog, including installed devices known to the open project.
+    pub fn installed_plugins(&self) -> Vec<Device> {
+        let mut list = self.core.plugins.installed();
+        for track in self.project().strips_in_order() {
+            for slot in self.project().slots(track.id) {
+                if slot.device.class().is_some()
+                    && !list
+                        .iter()
+                        .any(|known| known.class() == slot.device.class())
+                    && self.core.plugins.is_installed(&slot.device)
+                {
+                    list.push(slot.device.clone());
+                }
+            }
+        }
+        list.sort_by_cached_key(|device| (device.name().to_owned(), device.class()));
+        list
+    }
+
     // ---- plugins ----------------------------------------------------------
 
     /// Puts a plugin of mine into a track. `index` counts effects only, and `None`
@@ -74,22 +95,32 @@ impl Session {
     pub fn insert_plugin(
         &mut self,
         track: TrackId,
-        plugin: Plugin,
+        plugin: impl Into<Device>,
         index: Option<usize>,
     ) -> Result<SlotId, SessionError> {
-        let device = Device::Vst3(plugin);
-        let old = (self.project().instrument(track)).filter(|_| device.is_instrument());
-        let old = old.map(|slot| slot.id);
-        let editor = &mut self.core.editor;
-        Ok(match old {
-            Some(old) => editor.replace_slot(old, device, None)?,
-            None => editor.add_slot(track, device, index, None)?,
-        })
+        let device = plugin.into();
+        if device.is_instrument()
+            && let Some(slot) = self.project().instrument(track)
+        {
+            return self.replace_plugin(slot.id, device);
+        }
+        Ok((self.core.editor).add_slot(track, device, index, None)?)
     }
 
     /// The new plugin has a slot of its own at the same place.
-    pub fn replace_plugin(&mut self, slot: SlotId, plugin: Plugin) -> Result<SlotId, SessionError> {
-        Ok((self.core.editor).replace_slot(slot, Device::Vst3(plugin), None)?)
+    pub fn replace_plugin(
+        &mut self,
+        slot: SlotId,
+        plugin: impl Into<Device>,
+    ) -> Result<SlotId, SessionError> {
+        let shared = self.instrument(slot).is_some();
+        let new = (self.core.editor).replace_slot(slot, plugin.into(), None)?;
+        if shared {
+            self.core.notice(
+                "Only you can edit this track’s notes now. Others hear your rendered instrument.",
+            );
+        }
+        Ok(new)
     }
 
     pub fn remove_plugin(&mut self, slot: SlotId) -> Result<(), SessionError> {
@@ -111,6 +142,12 @@ impl Session {
     }
 
     pub fn slot_state(&self, slot: SlotId) -> SlotState {
+        if self.midi_effect(slot).is_some() {
+            return SlotState {
+                status: SlotStatus::Ready,
+                ..Default::default()
+            };
+        }
         self.sounds.slot_state(&self.core, slot)
     }
 
@@ -145,6 +182,58 @@ impl Session {
     /// Where something is struck in a file. Shortly after the waveform.
     pub fn analysis(&self, file: FileHash) -> Option<Arc<Analysis>> {
         self.sounds.analysis(file)
+    }
+
+    /// Request detection if necessary. Poll after Changed.files. When copies
+    /// differ, prefer the first Flex Pitch region. Use pitches_for to disambiguate.
+    pub fn pitches(&mut self, file: FileHash) -> Option<super::Pitches> {
+        self.sounds.files.request_pitch(file);
+        let p = self.project();
+        let source = p
+            .clips()
+            .filter(|c| p.recording(c.source).is_some_and(|r| r.file == file))
+            .min_by_key(|c| {
+                (
+                    p.track(c.track)
+                        .is_none_or(|t| t.flex != Some(moss_model::FlexMode::Pitch)),
+                    c.start,
+                    c.id,
+                )
+            })
+            .map(|c| c.source);
+        self.sounds.files.pitches(p, file, source)
+    }
+
+    /// Resolve analysis against the current edit, including any changes made
+    /// earlier in the same group. A retry may need pitch detection even if
+    /// enabling Flex Pitch was itself part of the rolled-back edit.
+    pub fn edit_with_analysis<R>(
+        &mut self,
+        gesture: impl FnOnce(
+            &mut moss_model::Editor,
+            &dyn Fn(FileHash) -> Result<Arc<Analysis>, FileState>,
+            &dyn Fn(&moss_model::Project, moss_model::SourceId) -> Option<super::Pitches>,
+            &dyn Fn(FileHash) -> Option<u64>,
+        ) -> R,
+    ) -> R {
+        let sounds = &self.sounds;
+        gesture(
+            &mut self.core.editor,
+            &|file| sounds.analysis(file).ok_or_else(|| sounds.file_state(file)),
+            &|p, source| {
+                sounds
+                    .files
+                    .pitches(p, p.recording(source)?.file, Some(source))
+            },
+            &|file| Some(sounds.samples(file, &Shape::faster(1.0))?.data.len() as u64 / 2),
+        )
+    }
+
+    pub fn pitches_for(&self, source: moss_model::SourceId) -> Option<super::Pitches> {
+        let p = self.project();
+        self.sounds
+            .files
+            .pitches(p, p.recording(source)?.file, Some(source))
     }
 
     pub fn file_state(&self, file: FileHash) -> FileState {
@@ -190,6 +279,7 @@ impl Session {
         at: Ticks,
     ) -> Result<(), SessionError> {
         let import = Import {
+            sample: None,
             path: path.to_owned(),
             track,
             at: at.max(0),

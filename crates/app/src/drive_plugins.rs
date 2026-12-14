@@ -7,27 +7,30 @@ use std::rc::Rc;
 
 use moss_engine::AudioProcessor;
 use moss_host::{ParameterInfo, TimedEdit, Timing};
-use moss_model::Plugin;
 use moss_session::{AudioConfig, Health, KeyPress, LoadedPlugin, PluginHost, Reply};
 
 pub struct WithoutWindows(pub Rc<dyn PluginHost>);
 
 impl PluginHost for WithoutWindows {
-    fn is_installed(&self, plugin: &Plugin) -> bool {
+    fn is_installed(&self, plugin: &moss_model::Device) -> bool {
         self.0.is_installed(plugin)
     }
 
-    fn has_same_version(&self, plugin: &Plugin) -> bool {
+    fn has_same_version(&self, plugin: &moss_model::Device) -> bool {
         self.0.has_same_version(plugin)
     }
 
     fn load(
         &self,
-        plugin: &Plugin,
+        plugin: &moss_model::Device,
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
         let loading = self.0.load(plugin, config, offline);
+        // EditorWindow suppresses ordering the actual child window on screen.
+        if plugin.is_audio_unit() && std::env::var_os("MOSS_TEST_HIDDEN_EDITOR").is_some() {
+            return loading;
+        }
         Box::pin(async move {
             let (plugin, processor) = loading.await?;
             let is_open = Cell::new(false);
@@ -54,7 +57,10 @@ fn hiding_windows_does_not_make_another_version_a_match() {
     installed.add([info]);
     let hidden = WithoutWindows(installed);
     assert!(hidden.has_same_version(&saved));
-    saved.version = "1".into();
+    let moss_model::Device::Vst3(p) = &mut saved else {
+        panic!()
+    };
+    p.version = "1".into();
     assert!(hidden.is_installed(&saved));
     assert!(!hidden.has_same_version(&saved));
 }

@@ -27,12 +27,16 @@ struct Output {
     Channel operator[](int c) { return {data + c}; }
 };
 
-extern "C" Stretch *moss_seek(const float *data, size_t frames, double speed, int *ahead) noexcept {
+extern "C" Stretch *moss_seek(const float *data, size_t frames, double speed, float semitones, int *ahead) noexcept {
     // Use the same phase choices on every machine, including at very slow speeds.
     Stretch *s = nullptr;
     try {
         s = new Stretch(42);
         s->configure(2, 4096, 512);
+        if (semitones != 0) {
+            s->setTransposeSemitones(semitones);
+            s->setFormantFactor(1, true);
+        }
         *ahead = s->outputSeekLength(speed);
         s->outputSeek(Input{data, frames}, *ahead);
         return s;

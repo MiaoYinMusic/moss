@@ -1,0 +1,360 @@
+//! The helper speaks MCP. Only this small, versioned protocol crosses the socket.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::ffi::CString;
+use std::fs::{self, DirBuilder, File, Permissions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::Shutdown;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering::Relaxed},
+};
+use std::thread;
+use std::time::Duration;
+
+pub const VERSION: u32 = 1;
+const SOCKET: &str = "moss.sock";
+pub const MAX: usize = 1024 * 1024;
+pub const LOST: &str = "The connection to Moss closed. Open the project, check Settings → Agents and look again before editing. Check history before repeating an edit.";
+pub const OLD: &str = "The helper and Moss use different versions. Copy the current command from Settings → Agents and restart the client.";
+
+#[derive(Serialize, Deserialize)]
+pub enum Request {
+    Hello { version: u32, name: String },
+    Call { key: u64, tool: String, args: Value },
+    Cancel(u64),
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Reply {
+    Ready(u32),
+    Progress(u64, u64, String),
+    Answer(u64, Result<Value, Value>),
+    Closed(String),
+}
+
+pub fn clean(name: &str) -> String {
+    let plain: String = name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || " ._-".contains(*c))
+        .take(40)
+        .collect();
+    let trimmed = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    if trimmed.is_empty() {
+        "Agent".into()
+    } else {
+        trimmed
+    }
+}
+
+/// Even a line without a newline cannot grow the buffer past the limit.
+pub fn line(reader: &mut impl BufRead, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let mut bytes = Vec::new();
+    loop {
+        let part = reader.fill_buf()?;
+        if part.is_empty() {
+            return Ok((!bytes.is_empty()).then_some(bytes));
+        }
+        let end = part.iter().position(|b| *b == b'\n');
+        let n = end.unwrap_or(part.len());
+        if bytes.len() + n > limit {
+            reader.skip_until(b'\n')?;
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Message too large. Send smaller requests.",
+            ));
+        }
+        bytes.extend_from_slice(&part[..n]);
+        reader.consume(n + usize::from(end.is_some()));
+        if end.is_some() {
+            return Ok(Some(bytes));
+        }
+    }
+}
+
+pub fn send(writer: &mut impl Write, v: &impl Serialize) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(v)?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
+fn uid() -> u32 {
+    // SAFETY: geteuid takes no arguments.
+    unsafe { libc::geteuid() }
+}
+
+fn owner(actual: u32) -> io::Result<()> {
+    if actual == uid() {
+        Ok(())
+    } else {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+fn peer(socket: &UnixStream) -> io::Result<()> {
+    let (mut user, mut group) = (0, 0);
+    // SAFETY: the connected socket is live and both outputs are writable.
+    if unsafe { libc::getpeereid(socket.as_raw_fd(), &mut user, &mut group) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    owner(user)?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))
+}
+
+fn check(path: &Path, socket: bool) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    owner(meta.uid())?;
+    let ok = if socket {
+        meta.file_type().is_socket() && meta.mode() & 0o777 == 0o600
+    } else {
+        meta.is_dir() && meta.mode() & 0o777 == 0o700
+    };
+    if !ok {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(())
+}
+
+// Darwin's sun_path holds only 104 bytes. Change the calling thread's directory
+// just for bind/connect, never the application's working directory.
+fn inside<T>(folder: &Path, f: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    unsafe extern "C" {
+        fn pthread_chdir_np(path: *const libc::c_char) -> libc::c_int;
+        fn pthread_fchdir_np(fd: libc::c_int) -> libc::c_int;
+    }
+    let path = CString::new(folder.as_os_str().as_encoded_bytes())?;
+    // SAFETY: path is NUL terminated and lives through the call.
+    if unsafe { pthread_chdir_np(path.as_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let result = f(Path::new(SOCKET));
+    // SAFETY: -1 restores use of the process directory on this thread.
+    if unsafe { pthread_fchdir_np(-1) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    result
+}
+
+pub fn connect(profile: &Path) -> io::Result<UnixStream> {
+    let dir = profile.join("Agents");
+    check(&dir, false)?;
+    check(&dir.join(SOCKET), true)?;
+    let socket = inside(&dir, |p| UnixStream::connect(p))?;
+    peer(&socket)?;
+    Ok(socket)
+}
+
+pub struct Server {
+    path: PathBuf,
+    _lock: File,
+    listener: UnixListener,
+    waiting: Vec<Peer>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if check(&self.path, true).is_ok() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl Server {
+    pub fn open(profile: &Path) -> io::Result<Self> {
+        let dir = profile.join("Agents");
+        match DirBuilder::new().mode(0o700).create(&dir) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        check(&dir, false)?;
+        let lock = File::open(&dir)?;
+        lock.try_lock()?;
+        let path = dir.join(SOCKET);
+        if path.symlink_metadata().is_ok() {
+            check(&path, true)?;
+            fs::remove_file(&path)?;
+        }
+        let listener = inside(&dir, |p| UnixListener::bind(p))?;
+        fs::set_permissions(&path, Permissions::from_mode(0o600))?;
+        check(&path, true)?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            path,
+            _lock: lock,
+            listener,
+            waiting: vec![],
+        })
+    }
+    pub fn accept(&mut self) -> Option<(String, Peer)> {
+        if self.waiting.len() < 16
+            && let Ok((socket, _)) = self.listener.accept()
+            && let Ok(p) = Peer::start(socket)
+        {
+            self.waiting.push(p);
+        }
+        self.waiting.retain(Peer::alive);
+        for i in 0..self.waiting.len() {
+            if let Ok(msg) = self.waiting[i].input.try_recv() {
+                let peer = self.waiting.remove(i);
+                if let Request::Hello {
+                    version: VERSION,
+                    name,
+                } = msg
+                {
+                    peer.reply(Reply::Ready(VERSION));
+                    return Some((clean(&name), peer));
+                }
+                peer.reply(Reply::Closed(OLD.into()));
+                break;
+            }
+        }
+        None
+    }
+}
+
+/// Only bounded, nonblocking channel operations on the UI thread.
+pub struct Peer {
+    pub input: Receiver<Request>,
+    output: SyncSender<Reply>,
+    open: Arc<AtomicBool>,
+    socket: UnixStream,
+}
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(Shutdown::Read);
+    }
+}
+
+impl Peer {
+    pub fn alive(&self) -> bool {
+        self.open.load(Relaxed)
+    }
+    pub fn reply(&self, r: Reply) {
+        if self.output.try_send(r).is_err() {
+            self.open.store(false, Relaxed);
+        }
+    }
+    fn start(socket: UnixStream) -> io::Result<Self> {
+        // Accepted sockets inherit O_NONBLOCK from the listener on macOS.
+        socket.set_nonblocking(false)?;
+        peer(&socket)?;
+        let (post, input) = mpsc::sync_channel(16);
+        let (output, answers) = mpsc::sync_channel(16);
+        let open = Arc::new(AtomicBool::new(true));
+        let mut reader = BufReader::new(socket.try_clone()?);
+        let mut writer = socket.try_clone()?;
+        let flag = open.clone();
+        thread::Builder::new()
+            .name("Agent replies".into())
+            .spawn(move || {
+                for answer in answers {
+                    if send(&mut writer, &answer).is_err() {
+                        break;
+                    }
+                }
+                flag.store(false, Relaxed);
+                let _ = writer.shutdown(Shutdown::Both);
+            })?;
+        let flag = open.clone();
+        thread::Builder::new()
+            .name("Agent requests".into())
+            .spawn(move || {
+                let _ = reader
+                    .get_ref()
+                    .set_read_timeout(Some(Duration::from_secs(5)));
+                while let Ok(Some(bytes)) = line(&mut reader, MAX + 4096) {
+                    let Ok(msg) = serde_json::from_slice(&bytes) else {
+                        break;
+                    };
+                    if post.try_send(msg).is_err() {
+                        break;
+                    }
+                    let _ = reader.get_ref().set_read_timeout(None);
+                }
+                flag.store(false, Relaxed);
+            })?;
+        Ok(Self {
+            input,
+            output,
+            open,
+            socket,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::support::TempFolder;
+    use std::io::Cursor;
+    #[test]
+    fn oversized_lines_do_not_swallow_the_next_call() {
+        let mut data = vec![b' '; MAX + 1];
+        data.extend_from_slice(b"\n{}\n");
+        let mut input = BufReader::with_capacity(4096, Cursor::new(data));
+        assert_eq!(
+            line(&mut input, MAX).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(line(&mut input, MAX).unwrap().unwrap(), b"{}");
+        assert!(line(&mut input, MAX).unwrap().is_none());
+    }
+    #[test]
+    fn both_ends_check_the_user_and_private_modes() {
+        assert!(owner(uid().wrapping_add(1)).is_err());
+        let folder = TempFolder::new(&"long".repeat(30));
+        let dir = folder.path().join("Agents");
+        assert!(connect(folder.path()).is_err());
+        let server = Server::open(folder.path()).unwrap();
+        assert!(Server::open(folder.path()).is_err());
+        let s = connect(folder.path()).unwrap();
+        let t = server.listener.accept().unwrap().0;
+        peer(&s).unwrap();
+        peer(&t).unwrap();
+        for (file, mode) in [(&server.path, 0o660), (&dir, 0o755)] {
+            let old = file.metadata().unwrap().permissions();
+            fs::set_permissions(file, Permissions::from_mode(mode)).unwrap();
+            assert!(connect(folder.path()).is_err());
+            fs::set_permissions(file, old).unwrap();
+        }
+        drop(server);
+        assert!(connect(folder.path()).is_err());
+    }
+
+    #[test]
+    fn old_helper_gets_a_reason_and_a_client_can_vanish_mid_call() {
+        let folder = TempFolder::new("agent");
+        let mut server = Server::open(folder.path()).unwrap();
+        let mut old = connect(folder.path()).unwrap();
+        send(
+            &mut old,
+            &Request::Hello {
+                version: 0,
+                name: "Old".into(),
+            },
+        )
+        .unwrap();
+        for _ in 0..1000 {
+            assert!(server.accept().is_none());
+            if server.waiting.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        old.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let bytes = line(&mut BufReader::new(old), MAX).unwrap().unwrap();
+        assert!(matches!(serde_json::from_slice(&bytes),Ok(Reply::Closed(text)) if text==OLD));
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let p = Peer::start(a).unwrap();
+        b.write_all(b"{\"Call\":").unwrap();
+        drop(b);
+        assert!(p.input.recv_timeout(Duration::from_secs(2)).is_err());
+        assert!(!p.alive());
+    }
+}

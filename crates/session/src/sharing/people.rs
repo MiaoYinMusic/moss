@@ -33,6 +33,7 @@ struct Other {
     name: String,
     colour: u32,
     status: Status,
+    older: bool,
 }
 
 /// What everybody tells the others. New fields go to the end: an older Moss does not
@@ -51,30 +52,48 @@ struct Status {
 }
 
 impl Status {
-    fn read(bytes: &[u8]) -> Self {
-        let bytes = [bytes, &[0; 32]].concat();
-        let status = postcard::take_from_bytes(&bytes);
-        let status: Self = status.map(|(status, _)| status).unwrap_or_default();
-        match status.playhead.is_finite() {
-            true => status,
-            false => Self::default(),
+    fn read(bytes: &[u8]) -> (Self, bool) {
+        if let Ok(status) = postcard::from_bytes::<Self>(bytes)
+            && status.playhead.is_finite()
+        {
+            return (status, false);
         }
+        // 0.2.1 ends just before also_recording. Supply exactly the
+        // missing None. An empty greeting says nothing about the version.
+        let padded = [bytes, &[0]].concat();
+        if let Ok((status, [])) = postcard::take_from_bytes::<Self>(&padded)
+            && status.playhead.is_finite()
+        {
+            return (status, true);
+        }
+        (Self::default(), false)
     }
 }
 
 impl People {
-    pub fn set(&mut self, people: Vec<moss_sync::Person>, me: PersonId) {
-        self.others = (people.into_iter())
-            .map(|person| {
-                let other = Other {
+    /// True once when somebody using 0.2.1 comes online.
+    pub fn set(&mut self, people: Vec<moss_sync::Person>, me: PersonId) -> bool {
+        let mut older_joined = false;
+        let mut others = BTreeMap::new();
+        for person in people {
+            let id = PersonId::from_bytes(person.id);
+            if id == me {
+                continue;
+            }
+            let (status, older) = Status::read(&person.status);
+            older_joined |= older && !self.others.get(&id).is_some_and(|other| other.older);
+            others.insert(
+                id,
+                Other {
                     name: person.name,
                     colour: person.colour,
-                    status: Status::read(&person.status),
-                };
-                (PersonId::from_bytes(person.id), other)
-            })
-            .filter(|(id, _)| *id != me)
-            .collect();
+                    status,
+                    older,
+                },
+            );
+        }
+        self.others = others;
+        older_joined
     }
 
     /// The connection is gone. A new one has to be told everything again.
@@ -206,6 +225,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_first_old_status_prompts_an_update() {
+        let me = PersonId::from_raw(1);
+        let mut people = People::default();
+        let mut other = moss_sync::Person {
+            id: PersonId::from_raw(2).to_bytes(),
+            name: "Lee".into(),
+            colour: 0,
+            status: vec![],
+        };
+        assert!(!people.set(vec![other.clone()], me));
+        other.status = postcard::to_stdvec(&Status::default()).unwrap();
+        other.status.pop();
+        assert!(people.set(vec![other.clone()], me));
+        assert!(!people.set(vec![other.clone()], me));
+        assert!(!people.set(vec![], me));
+        other.status.push(0);
+        assert!(!people.set(vec![other], me));
+    }
+
+    #[test]
     fn a_status_of_another_version_is_no_error() {
         let status = Status {
             selected: Some(TrackId::from_raw(7)),
@@ -214,20 +253,20 @@ mod tests {
             ..Status::default()
         };
         let mut bytes = postcard::to_stdvec(&status).unwrap();
-        assert_eq!(Status::read(&bytes), status);
+        assert_eq!(Status::read(&bytes), (status, false));
         bytes.extend([1, 2, 3]);
-        assert_eq!(Status::read(&bytes), status);
+        assert_eq!(Status::read(&bytes), (status, false));
         for bytes in [&[][..], &[9, 9, 9]] {
-            assert_eq!(Status::read(bytes), Status::default());
+            assert_eq!(Status::read(bytes), (Status::default(), false));
         }
         // Moss 0.2.1 sends all but the last field, which is one byte here.
         let older = postcard::to_stdvec(&status).unwrap();
-        assert_eq!(Status::read(&older[..older.len() - 1]), status);
+        assert_eq!(Status::read(&older[..older.len() - 1]), (status, true));
         let nowhere = Status {
             playhead: f64::NAN,
             ..status
         };
         let bytes = postcard::to_stdvec(&nowhere).unwrap();
-        assert_eq!(Status::read(&bytes), Status::default());
+        assert_eq!(Status::read(&bytes), (Status::default(), false));
     }
 }

@@ -2,6 +2,45 @@
 //! values. A panel only takes over a parameter for the duration of a gesture.
 
 mod controls;
+mod instrument;
+mod midi;
+use instrument::Selection;
+use moss_model::MidiEffect;
+use moss_session::Instrument;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Face {
+    Fx(Effect),
+    Midi(MidiEffect),
+    Instrument(Instrument),
+}
+impl Face {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Fx(e) => e.name(),
+            Self::Midi(e) => e.name(),
+            Self::Instrument(i) => i.name(),
+        }
+    }
+    fn parameters(self) -> &'static [Parameter] {
+        match self {
+            Self::Fx(e) => e.parameters(),
+            Self::Midi(e) => moss_session::midi_parameters(e),
+            Self::Instrument(i) => i.parameters(),
+        }
+    }
+    fn parameter(self, id: u16) -> Option<&'static Parameter> {
+        self.parameters().iter().find(|p| p.id == id)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoneView {
+    pub id: moss_model::ZoneId,
+    pub zone: moss_model::Zone,
+    pub peaks: Option<std::sync::Arc<moss_session::Peaks>>,
+    pub state: moss_session::FileState,
+}
 mod eq;
 mod layout;
 mod paint;
@@ -31,9 +70,11 @@ use spectrum::Spectrum;
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelData {
     pub slot: u128,
-    pub effect: Effect,
+    pub effect: Face,
+    pub zones: Vec<ZoneView>,
     /// The name of the strip containing this slot.
     pub track: String,
+    pub side_chain: Option<String>,
     pub bypassed: bool,
     /// Plain values, keyed by parameter number. Missing values use the factory setting.
     pub values: BTreeMap<u16, f64>,
@@ -43,6 +84,12 @@ pub struct PanelData {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PanelEvent {
+    Preset(u128, usize),
+    Chord(u128, u8, Vec<u8>),
+    Play(u128, u8, bool),
+    Zone(moss_model::ZoneId, moss_model::Zone),
+    Remove(moss_model::ZoneId),
+    Map(u128),
     /// Drag previews are followed by one final turn. Single edits are final.
     Turn {
         slot: u128,
@@ -62,6 +109,10 @@ pub enum PanelEvent {
         slot: u128,
     },
     /// Position in window coordinates for the project automation menu.
+    SideChain {
+        slot: u128,
+        at: Point<Pixels>,
+    },
     OpenMenu {
         slot: u128,
         knob: u16,
@@ -81,7 +132,7 @@ pub struct Panels {
 
 struct Floating {
     slot: u128,
-    effect: Effect,
+    effect: Face,
     origin: Option<Pos>,
     panel: Entity<Panel>,
 }
@@ -143,6 +194,15 @@ impl Panels {
         }
     }
 
+    pub fn sampler_at(&self, point: Pos) -> Option<moss_model::SlotId> {
+        let top = self.stack.iter().rev().find(|f| {
+            f.origin
+                .is_some_and(|o| Rect::new(o, dimensions(f.effect)).contains(&point))
+        })?;
+        (top.effect == Face::Instrument(Instrument::Sampler))
+            .then(|| moss_model::SlotId::from_raw(top.slot))
+    }
+
     pub fn is_open(&self, slot: u128) -> bool {
         self.get(slot).is_some()
     }
@@ -200,7 +260,7 @@ impl Panels {
     /// A snapshot of the most recent output, oldest sample first.
     pub fn set_sound(&mut self, slot: u128, sound: &[f32], sample_rate: f64, cx: &mut App) {
         if let Some(f) = self.get(slot)
-            && f.effect == Effect::Eq
+            && f.effect == Face::Fx(Effect::Eq)
         {
             f.panel.update(cx, |p, cx| {
                 if (8000.0..=384000.).contains(&sample_rate) && sample_rate != p.rate {
@@ -217,14 +277,21 @@ impl Panels {
     }
 }
 
-fn dimensions(effect: Effect) -> Size<Pixels> {
+fn dimensions(effect: Face) -> Size<Pixels> {
     let (w, h) = match effect {
-        Effect::Eq => (740., 474.),
-        Effect::Compressor => (740., 344.),
-        Effect::Reverb => (668., 372.),
-        Effect::Delay => (668., 354.),
-        Effect::Limiter => (416., 312.),
-        Effect::Gain => (366., 254.),
+        Face::Midi(MidiEffect::Arpeggiator) => (576., 300.),
+        Face::Midi(MidiEffect::Chord) => (612., 296.),
+        Face::Midi(_) => (492., 202.),
+        Face::Instrument(Instrument::Synth) => (900., 494.),
+        Face::Instrument(Instrument::Drums) => (610., 438.),
+        Face::Instrument(Instrument::Sampler) => (900., 554.),
+        Face::Fx(Effect::Eq) => (740., 474.),
+        Face::Fx(Effect::Compressor) => (740., 440.),
+        Face::Fx(Effect::Gate) => (520., 444.),
+        Face::Fx(Effect::Reverb) => (668., 372.),
+        Face::Fx(Effect::Delay) => (668., 354.),
+        Face::Fx(Effect::Limiter) => (416., 312.),
+        Face::Fx(Effect::Gain) => (366., 254.),
     };
     size(px(w), px(h))
 }
@@ -252,6 +319,7 @@ impl Render for Panels {
             );
             let at = inside(f.origin.unwrap_or(initial), extent, viewport);
             f.origin = Some(at);
+            let instrument = matches!(f.effect, Face::Instrument(_) | Face::Midi(_));
             let frame = div()
                 .absolute()
                 .left(at.x)
@@ -272,7 +340,7 @@ impl Render for Panels {
                     if e.button == MouseButton::Left
                         && local.y < px(TITLE)
                         && local.x > px(42.)
-                        && local.x < extent.width - px(38.)
+                        && local.x < extent.width - px(if instrument { 250. } else { 38. })
                     {
                         this.moving = Some((slot, local));
                         cx.notify();
@@ -333,6 +401,7 @@ struct Panel {
     spectrum: Option<Entity<Spectrum>>,
     curves: eq::Curves,
     watching: bool,
+    selection: Selection,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
@@ -350,12 +419,13 @@ impl Panel {
     fn new(mut data: PanelData, cx: &mut Context<Self>) -> Self {
         data.normalize();
         let monitor = match data.effect {
-            Effect::Compressor | Effect::Gain | Effect::Limiter => {
+            Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter) => {
                 Some(cx.new(|_| Monitor::new(&data)))
             }
             _ => None,
         };
-        let spectrum = (data.effect == Effect::Eq).then(|| cx.new(|_| Spectrum::default()));
+        let spectrum =
+            (data.effect == Face::Fx(Effect::Eq)).then(|| cx.new(|_| Spectrum::default()));
         let rate = 48000.;
         let mut curves = eq::Curves::default();
         if spectrum.is_some() {
@@ -371,6 +441,7 @@ impl Panel {
             edit: None,
             choices: None,
             watching: false,
+            selection: Selection::default(),
         }
     }
 
@@ -400,9 +471,9 @@ impl Panel {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if self.data.effect == Effect::Eq {
+        if self.data.effect == Face::Fx(Effect::Eq) {
             self.curves.update(&self.data.values, self.rate);
-        } else if self.data.effect == Effect::Compressor
+        } else if self.data.effect == Face::Fx(Effect::Compressor)
             && let Some(m) = &self.monitor
         {
             m.update(cx, |m, cx| m.follow(&self.data.values, cx));

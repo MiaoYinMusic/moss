@@ -24,11 +24,16 @@ mod curve;
 pub mod demo;
 mod edit;
 mod editor;
+mod feel;
 mod flex;
 mod folder;
 mod history;
 mod id;
+mod midifx;
 mod mixing;
+pub use midifx::{
+    MAX_MIDI_FX, MidiChain, MidiEffect, MidiInput, MidiKnob, MidiPlayer, MidiScore, chord_start,
+};
 mod play;
 mod print;
 mod project;
@@ -39,23 +44,27 @@ mod takes;
 mod tempo;
 mod time;
 mod value;
+mod zones;
+pub use zones::Zone;
 
 pub use arrange::{Marker, SongSection};
 pub use bars::{Bar, Bars, Beat};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
 pub use edit::{
-    AutomationPass, ClipTarget, MAX_SENDS, NewControl, NewNote, NewRecording, NewTake, NewTakes,
-    NewVersion, Stroke, passed_controls,
+    AutomationPass, ClipTarget, MAX_SENDS, Moves, NewControl, NewNote, NewRecording, NewTake,
+    NewTakes, NewVersion, PITCH_VERSION, PitchEdit, PitchNote, PitchScale, QuantizeOptions,
+    Retimed, Retiming, Stroke, passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
-pub use flex::{FlexMap, FlexMode, FlexPoint, flex_room};
+pub use feel::{Anchors, Groove, GrooveStep, Onset, SwingGrid};
+pub use flex::{FlexMap, FlexMode, FlexPoint, RegionPitch, flex_room};
 pub use folder::{FolderError, InputChannels, Local, ProjectFolder};
 pub use history::{HistoryEntry, UndoScope};
 pub use id::{
     ChangeId, ClipId, CompId, ControlId, FileHash, FlexId, MarkerId, NoteId, ObjectId,
     ParseHashError, PersonId, PointId, PrintId, SendId, SlotId, SongSectionId, SourceId,
-    TakeFolderId, TakeId, TrackId, VersionId,
+    TakeFolderId, TakeId, TrackId, VersionId, ZoneId,
 };
 pub use mixing::{BusSend, Point};
 pub use play::{AudioSpan, Performance, PlayControl, PlayNote};

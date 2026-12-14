@@ -1,0 +1,291 @@
+//! Write a phrase in one edit, including chords and drum parts.
+use super::{Act, Action, action};
+use crate::{
+    Problem,
+    names::Thing,
+    stage::{Stage, TrackRef},
+    words::{Length, Pitch, Position},
+};
+use moss_model::{Bars, Clip, NewNote, Ticks, TrackKind};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+const GROUP: &str = "Notes";
+pub(super) const ACTIONS: &[Action] = &[
+    action::<AddRegion>(
+        "add_region",
+        GROUP,
+        r#"{"track":"t1","at":"5","length":"2 bars","relative":true,"notes":[["1","2 beats",["C3","Eb3","G3"],90]],"repeat_bars":2}"#,
+    ),
+    action::<AddNotes>(
+        "add_notes",
+        GROUP,
+        r#"{"region":"r1","drums":{"kick":"X...x...x...x...","closed hat":"..x...x...x...x."}}"#,
+    ),
+];
+
+/// Add a MIDI region to an instrument track, optionally with notes and drums.
+#[derive(Deserialize, JsonSchema)]
+struct AddRegion {
+    track: TrackRef,
+    at: Position,
+    length: Length,
+    name: Option<String>,
+    r#as: Option<String>,
+    #[serde(flatten)]
+    phrase: Phrase,
+}
+
+/// Add notes or drum patterns to an existing instrument region.
+#[derive(Deserialize, JsonSchema)]
+struct AddNotes {
+    region: String,
+    #[serde(flatten)]
+    phrase: Phrase,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Phrase {
+    /// [position, length, pitch or chord, velocity 1–127]. Middle C is C3.
+    #[serde(default)]
+    #[schemars(with = "Vec<Entry>")]
+    notes: Vec<Value>,
+    /// Use 1 for the start of the region. Otherwise use song positions.
+    #[serde(default)]
+    relative: bool,
+    /// Repeat the first bar to fill this many bars, counting the first.
+    repeat_bars: Option<u32>,
+    /// Built-in pad names from read strip or General MIDI names to steps from the region start. Dot rests, x hits, X accents.
+    #[serde(default)]
+    drums: BTreeMap<String, String>,
+    /// Drum step and note length. Defaults to 1/16.
+    step: Option<Length>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum Keys {
+    One(Pitch),
+    Chord(Vec<Pitch>),
+}
+type Entry = (Position, Length, Keys, u8);
+
+impl Act for AddRegion {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let t = s.track(&self.track)?;
+        if t.kind != TrackKind::Instrument {
+            return Err(Problem::new("choose an instrument track for a MIDI region"));
+        }
+        let start = self.at.read(s.bars())?;
+        let length = self.length.read(start, s.bars())?;
+        let id =
+            s.editor
+                .add_midi_clip(t.id, start, length, self.name.as_deref().unwrap_or(&t.name))?;
+        let name = s.made(Thing::Region(id), self.r#as.as_deref())?;
+        let c = s
+            .project()
+            .clip(id)
+            .cloned()
+            .ok_or_else(|| Problem::new("choose a shorter region"))?;
+        let n = self.phrase.write(s, &c)?;
+        Ok(json!({"region":name,"notes":n}))
+    }
+}
+impl Act for AddNotes {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let c = s.region(&self.region)?;
+        let n = self.phrase.write(s, &c)?;
+        if n == 0 {
+            return Err(Problem::new("give at least one note or drum hit"));
+        }
+        Ok(json!({"region":s.name_of(Thing::Region(c.id)),"notes":n}))
+    }
+}
+
+impl Phrase {
+    fn write(self, s: &mut Stage, c: &Clip) -> Result<usize, Problem> {
+        let bars = s.bars();
+        let signature = bars.at(c.start).signature;
+        let bar = signature.bar_length();
+        let mut local = Bars::default();
+        local.set(0, Some(signature));
+        let count = i64::from(self.repeat_bars.unwrap_or(1));
+        if count == 0 || self.repeat_bars.is_some() && bar * count > c.length {
+            return Err(Problem::new(
+                "choose a positive repeat_bars that fits in the region",
+            ));
+        }
+        let mut notes = Vec::with_capacity(self.notes.len());
+        let mut add = |at: Ticks, length: Ticks, key: u8, velocity: u8| -> Result<(), Problem> {
+            if !(c.start..c.end()).contains(&at)
+                || self.repeat_bars.is_some() && at >= c.start + bar
+            {
+                return Err(Problem::new(
+                    "start inside the region, in its first bar for repeats",
+                ));
+            }
+            if !(1..=127).contains(&velocity) {
+                return Err(Problem::new("give a velocity from 1 to 127"));
+            }
+            // Even the object id alone would exceed the sharing limit.
+            if notes.len() + count as usize > moss_session::MAX_CHANGE / 16 {
+                return Err(Problem::new(
+                    "too large to share. Write fewer bars in several parts",
+                ));
+            }
+            for pass in 0..count {
+                let start = c.to_source(at + pass * bar);
+                if start < 0 || start + length > moss_model::MAX_TIME {
+                    return Err(Problem::new("choose a note inside the source time limits"));
+                }
+                notes.push(NewNote {
+                    start,
+                    length,
+                    key,
+                    velocity,
+                });
+            }
+            Ok(())
+        };
+        for (i, row) in self.notes.into_iter().enumerate() {
+            let entry = || {
+                let (pos, len, keys, vel) = Entry::deserialize(row).map_err(|_| {
+                    Problem::new("write [position, length, pitch or chord, velocity 1 to 127]")
+                })?;
+                let at = if self.relative {
+                    c.start + pos.read(&local)?
+                } else {
+                    pos.read(bars)?
+                };
+                let length = len.read(at, bars)?;
+                match keys {
+                    Keys::One(k) => add(at, length, k.read()?, vel)?,
+                    Keys::Chord(keys) => {
+                        if keys.is_empty() {
+                            return Err(Problem::new("give at least one pitch in a chord"));
+                        }
+                        for k in keys {
+                            add(at, length, k.read()?, vel)?;
+                        }
+                    }
+                }
+                Ok(())
+            };
+            entry().map_err(|e| Problem::new(format!("note {}: {e}", i + 1)))?;
+        }
+        let step = self
+            .step
+            .map_or(Ok(moss_model::TICKS_PER_WHOLE / 16), |l| {
+                l.read(c.start, bars)
+            })?;
+        for (drum, pattern) in self.drums {
+            let key = drum_key(&drum)?;
+            if let Some(slot) = s.project().instrument(c.sound_from)
+                && matches!(slot.device, moss_model::Device::Instrument { number, .. }
+                    if number == moss_session::Instrument::Drums.number())
+                && !moss_session::PADS.iter().any(|(k, _)| *k == key)
+                // General MIDI aliases also played by the built-in kit.
+                && !matches!(key, 35 | 43 | 47 | 48 | 53 | 57 | 59 | 70)
+            {
+                return Err(Problem::new(format!(
+                    "Drums has no {drum} pad. Read strip and use one of its pads."
+                )));
+            }
+            for (i, hit) in pattern.chars().filter(|c| !c.is_whitespace()).enumerate() {
+                let velocity = match hit {
+                    '.' => continue,
+                    'x' => 90,
+                    'X' => 120,
+                    _ => {
+                        return Err(Problem::new(format!(
+                            "{drum} step {}: use ., x or X",
+                            i + 1
+                        )));
+                    }
+                };
+                add(c.start + i as i64 * step, step, key, velocity)
+                    .map_err(|e| Problem::new(format!("{drum} step {}: {e}", i + 1)))?;
+            }
+        }
+        if !notes.is_empty() {
+            s.editor.add_notes(c.source, &notes)?;
+        }
+        Ok(notes.len())
+    }
+}
+fn drum_key(name: &str) -> Result<u8, Problem> {
+    let name = name.trim().to_lowercase().replace('-', " ");
+    if let Some(&(key, _)) = moss_session::PADS
+        .iter()
+        .find(|(_, pad)| pad.eq_ignore_ascii_case(&name))
+    {
+        return Ok(key);
+    }
+    let names = [
+        "acoustic bass drum",
+        "kick",
+        "side stick",
+        "snare",
+        "clap",
+        "electric snare",
+        "low floor tom",
+        "closed hat",
+        "high floor tom",
+        "pedal hat",
+        "low tom",
+        "open hat",
+        "low mid tom",
+        "hi mid tom",
+        "crash",
+        "high tom",
+        "ride",
+        "chinese cymbal",
+        "ride bell",
+        "tambourine",
+        "splash",
+        "cowbell",
+        "crash 2",
+        "vibraslap",
+        "ride 2",
+        "hi bongo",
+        "low bongo",
+        "mute hi conga",
+        "open hi conga",
+        "low conga",
+        "high timbale",
+        "low timbale",
+        "high agogo",
+        "low agogo",
+        "cabasa",
+        "maracas",
+        "short whistle",
+        "long whistle",
+        "short guiro",
+        "long guiro",
+        "claves",
+        "hi wood block",
+        "low wood block",
+        "mute cuica",
+        "open cuica",
+        "mute triangle",
+        "open triangle",
+    ];
+    let key = match name.as_str() {
+        "closed hi hat" | "hat" => "closed hat",
+        "open hi hat" => "open hat",
+        "bass drum" => "kick",
+        "hand clap" => "clap",
+        n => n,
+    };
+    names
+        .iter()
+        .position(|n| *n == key)
+        .map(|i| 35 + i as u8)
+        .ok_or_else(|| {
+            Problem::new(format!(
+                "unknown drum {name}. Try kick, snare, clap, closed hat, open hat, crash or ride"
+            ))
+        })
+}

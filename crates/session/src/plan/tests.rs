@@ -394,7 +394,6 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
         velocity: 0.5,
     };
     let overlay = Overlay {
-        track,
         notes: [played].into(),
         controls: [].into(),
     };
@@ -403,7 +402,13 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
         ..Mix::default()
     };
     soloed.update_solo(editor.project());
-    let mut held = planner.plan(editor.project(), &material, &soloed, Some(&overlay), true);
+    let mut held = planner.plan(
+        editor.project(),
+        &material,
+        &soloed,
+        Some(&[(track, overlay)].into()),
+        true,
+    );
     held.tracks.pop().expect("the main output");
     assert_eq!(held.tempo.bpm_at(0.).get(), 120.0);
     assert_eq!(held.tracks.len(), 1);
@@ -906,4 +911,68 @@ fn curves_of_knobs_go_to_where_the_effect_is() {
     assert!(parameters(&fake).is_empty(), "it does not run yet");
     fake.places.insert(slot, 3);
     assert_eq!(parameters(&fake), [(3, 102), (3, 201)]);
+}
+
+#[test]
+fn a_partial_multi_output_download_keeps_the_previous_complete_version() {
+    let mut e = editor();
+    let (track, clip) = notes(&mut e);
+    let frames = 100 + 3 * FRAMES_PER_BAR;
+    let old = publish(&mut e, track, &clip);
+    let slot = e.project().instrument(track).unwrap().id;
+    e.set_output_names(slot, &["Main".into(), "Room".into()])
+        .unwrap();
+    e.add_output_bus(track).unwrap();
+    let mut material = Fake::default().with_file(old, frames);
+    let heard = |e: &Editor, m: &Fake| {
+        let played = plan(&mut Planner::default(), e, m);
+        played
+            .tracks
+            .iter()
+            .map(|t| {
+                t.clips.first().map(|c| {
+                    assert_eq!((c.first_frame, c.gain), (100, 2.));
+                    *m.files
+                        .iter()
+                        .find(|(_, d)| Arc::ptr_eq(d, &c.samples))
+                        .unwrap()
+                        .0
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(heard(&e, &material), [Some(old), None]);
+    for n in [2, 4] {
+        let p = e.project();
+        let next = NewVersion {
+            source: clip.source,
+            slots: vec![slot],
+            recipe: p.recipe(clip.source, track).unwrap(),
+            file: file(n),
+            gain: 2.,
+            bpm: p.bpm(),
+            beat_zero: 100,
+            frames,
+            length: 2 * BAR,
+        };
+        let tempo = p.tempo().clone();
+        e.publish_outputs(next, &tempo, &[(1, file(n + 1))])
+            .unwrap();
+        material.add(file(n), frames);
+        let previous = if n == 2 {
+            [Some(old), None]
+        } else {
+            [Some(file(2)), Some(file(3))]
+        };
+        assert_eq!(heard(&e, &material), previous);
+        material.add(file(n + 1), frames);
+        assert_eq!(heard(&e, &material), [Some(file(n)), Some(file(n + 1))]);
+    }
+    e.set_bpm(Bpm::new(90.).unwrap()).unwrap();
+    let mut planner = Planner::default();
+    plan(&mut planner, &e, &material);
+    let needs = planner.needs(0);
+    assert_eq!(needs.len(), 2);
+    assert_eq!(needs[0].shape.speed, needs[1].shape.speed);
+    assert_ne!(needs[0].shape.speed, 1.);
 }

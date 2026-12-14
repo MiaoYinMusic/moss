@@ -157,6 +157,7 @@ pub enum RollEvent {
         values: Vec<(u128, u8)>,
     },
     Quantize {
+        options: moss_model::QuantizeOptions,
         ids: Vec<u128>,
         grid: Ticks,
     },
@@ -172,6 +173,7 @@ pub enum RollEvent {
     },
     GoTo(Ticks),
     PreviewOn {
+        keyboard: bool,
         key: u8,
         velocity: u8,
     },
@@ -434,6 +436,10 @@ pub struct PianoRoll {
     fit_pending: bool,
     grid: Grid,
     snap_menu: bool,
+    q: moss_model::QuantizeOptions,
+    q_menu: bool,
+    q_grid: Option<Ticks>,
+    q_edit: Option<(crate::inspector::QField, ui::Editor)>,
     strip: Strip,
     /// Whether a press draws instead of selecting. Command gives the other tool.
     pencil: bool,
@@ -467,6 +473,10 @@ impl PianoRoll {
             fit_pending: true,
             grid: Grid::default(),
             snap_menu: false,
+            q: Default::default(),
+            q_menu: false,
+            q_grid: None,
+            q_edit: None,
             strip: Strip::default(),
             pencil: false,
             playhead: 0.0,
@@ -769,7 +779,7 @@ impl PianoRoll {
         l
     }
 
-    fn audition(&mut self, key: Option<u8>, velocity: u8, cx: &mut Context<Self>) {
+    fn audition(&mut self, key: Option<u8>, velocity: u8, keyboard: bool, cx: &mut Context<Self>) {
         if key == self.preview {
             return;
         }
@@ -778,7 +788,11 @@ impl PianoRoll {
         }
         if let Some(key) = key {
             self.preview = Some(key);
-            cx.emit(RollEvent::PreviewOn { key, velocity });
+            cx.emit(RollEvent::PreviewOn {
+                keyboard,
+                key,
+                velocity,
+            });
         }
     }
 
@@ -841,7 +855,7 @@ impl PianoRoll {
         let drag = if self.on_strip_edge(p) {
             Drag::Height(self.areas.strip.size.height.into())
         } else if self.areas.keys.contains(&p) {
-            self.audition(self.key_at(p), self.last_velocity, cx);
+            self.audition(self.key_at(p), self.last_velocity, true, cx);
             Drag::Keyboard
         } else if self.areas.ruler.contains(&p) && p.y >= self.areas.ruler.center().y {
             Drag::Seek(self.snap(self.tick(p.x), m))
@@ -870,7 +884,7 @@ impl PianoRoll {
                     self.selected.push(note.id);
                     self.selected.sort_unstable();
                 }
-                self.audition(Some(note.key), note.velocity, cx);
+                self.audition(Some(note.key), note.velocity, false, cx);
                 Drag::Notes(Edit {
                     anchor: note,
                     part,
@@ -888,7 +902,7 @@ impl PianoRoll {
                 }
                 let length = self.last_length.min(MAX_TIME - start);
                 let velocity = self.last_velocity;
-                self.audition(Some(key), velocity, cx);
+                self.audition(Some(key), velocity, false, cx);
                 Drag::Draw(RollNote {
                     id: 0,
                     start,
@@ -1010,12 +1024,12 @@ impl PianoRoll {
         // Same three-pixel drag threshold as the tracks area.
         g.moved |= (p - g.pressed).magnitude() > 3.0;
         match &mut g.drag {
-            Drag::Keyboard => self.audition(self.key_at(p), self.last_velocity, cx),
+            Drag::Keyboard => self.audition(self.key_at(p), self.last_velocity, true, cx),
             Drag::Seek(tick) => *tick = self.snap(self.tick(p.x), m),
             Drag::Notes(edit) if g.moved && self.editable() => {
                 self.move_edit(edit, g.pressed, p, m);
                 let n = edit.apply(edit.anchor);
-                self.audition(Some(n.key), n.velocity, cx);
+                self.audition(Some(n.key), n.velocity, false, cx);
             }
             Drag::Draw(n) if g.moved => {
                 let end = self.snap(self.tick(p.x), m) - self.offset();
@@ -1064,16 +1078,17 @@ impl PianoRoll {
             if let Drag::Height(was) = g.drag {
                 self.strip.height = was;
             }
-            self.audition(None, 0, cx);
+            self.audition(None, 0, false, cx);
         }
         self.snap_menu = false;
+        self.q_menu = false;
         self.strip.menu = None;
         cx.notify();
     }
 
     fn release(&mut self, cx: &mut Context<Self>) {
         let Some(g) = self.gesture.take() else { return };
-        self.audition(None, 0, cx);
+        self.audition(None, 0, false, cx);
         cx.notify();
         if let (Some(kind), Drag::Strip(drag)) = (self.strip.kind, &g.drag) {
             return self.release_strip(kind, drag, &g, cx);
@@ -1201,7 +1216,7 @@ impl PianoRoll {
     }
 
     fn command(&mut self, key: &str, m: Modifiers, cx: &mut Context<Self>) -> bool {
-        let has_menu = self.snap_menu || self.strip.menu.is_some();
+        let has_menu = self.q_menu || self.snap_menu || self.strip.menu.is_some();
         if key == "escape" && (self.gesture.is_some() || has_menu) {
             self.cancel(cx);
             return true;
@@ -1298,7 +1313,8 @@ impl PianoRoll {
                 if edit {
                     cx.emit(RollEvent::Quantize {
                         ids: ids(),
-                        grid: self.step(),
+                        grid: self.q_grid.unwrap_or_else(|| self.step()),
+                        options: self.q,
                     });
                 }
             }

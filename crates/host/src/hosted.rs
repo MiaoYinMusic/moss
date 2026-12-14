@@ -1,0 +1,73 @@
+//! The two halves of a plug-in in the child. Only loading selects a format.
+use moss_engine::AudioProcessor;
+use std::rc::Rc;
+
+use crate::gestures::EditQueue;
+use crate::parameters::Catalog;
+use crate::{AudioConfig, HostError, PluginId, PluginInfo};
+
+pub(crate) trait Hosted {
+    fn parameter_revision(&self) -> u32;
+    fn tail_frames(&self) -> u32 {
+        0
+    }
+    fn setting(&self) -> bool {
+        false
+    }
+    fn take_refusal(&self) -> bool {
+        false
+    }
+    /// Whether it has an input for another track to steer it.
+    fn has_side_chain(&self) -> bool {
+        false
+    }
+    /// All stereo outputs, the main one first. Empty if there is only that.
+    fn output_names(&self) -> &[String] {
+        &[]
+    }
+    fn latency(&self) -> u32;
+    fn changes(&self) -> u32;
+    fn idle(&self, queue: &EditQueue);
+    fn catalog(&self) -> Rc<Catalog>;
+    fn values(&self, ids: &[u32]) -> Result<Vec<f64>, String>;
+    fn text_of(&self, id: u32, value: f64) -> Result<String, String>;
+    fn value_of(&self, id: u32, text: &str) -> Result<f64, String>;
+    fn set_parameter(&self, id: u32, value: f64) -> Result<(), String>;
+    fn open_editor(&self, keys: &'static crate::process::KeyQueue) -> Result<(), HostError>;
+    fn close_editor(&self);
+    fn is_editor_open(&self) -> bool;
+    fn save_state(&self) -> Result<Vec<u8>, HostError>;
+    fn load_state(&self, state: &[u8], queue: &EditQueue) -> Result<(), HostError>;
+}
+
+pub(crate) trait HostedProcessor: AudioProcessor {
+    fn flush(&mut self) {}
+}
+
+impl HostedProcessor for crate::processor::Processor {
+    fn flush(&mut self) {
+        self.flush_if_idle();
+    }
+}
+
+type Loaded = (Rc<dyn Hosted>, Box<dyn HostedProcessor>);
+
+pub(crate) fn load(
+    info: &PluginInfo,
+    config: AudioConfig,
+    offline: bool,
+    side_chain: bool,
+    outputs: u16,
+) -> Result<Loaded, HostError> {
+    match info.id() {
+        PluginId::Vst3(_) => {
+            let (plugin, processor) =
+                crate::plugin::Plugin::load(info, config, offline, side_chain, outputs)?;
+            Ok((Rc::new(plugin), processor))
+        }
+        PluginId::AudioUnit(_) => {
+            let (plugin, processor) = crate::au::Plugin::load(info, config, offline)?;
+            Ok((Rc::new(plugin), processor))
+        }
+    }
+}

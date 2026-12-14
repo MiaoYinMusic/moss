@@ -50,6 +50,7 @@ pub struct Settings {
     pub name: String,
     /// Without one, everybody in a project gets a different colour.
     pub color: Option<usize>,
+    pub agents: bool,
     pub update_by_itself: bool,
     unknown: Vec<String>,
 }
@@ -67,6 +68,7 @@ impl Default for Settings {
             disabled_midi: BTreeMap::new(),
             name: first_name(),
             color: None,
+            agents: false,
             update_by_itself: true,
             unknown: Vec::new(),
         }
@@ -190,6 +192,7 @@ impl Settings {
             format!("recording.metronome = {}", self.metronome_while_recording),
             format!("recording.delay = {}", self.recording_delay),
             format!("me.name = {}", quote(&self.name)),
+            format!("agents.enabled = {}", self.agents),
             format!("updates.automatic = {}", self.update_by_itself),
         ];
         lines.extend(self.color.map(|color| format!("me.color = {color}")));
@@ -237,6 +240,7 @@ impl Settings {
                 "recording.metronome" => settings.metronome_while_recording = value.parse().ok()?,
                 "recording.delay" => settings.recording_delay = value.parse().ok()?,
                 "me.name" => settings.name = unquote(value)?,
+                "agents.enabled" => settings.agents = value.parse().ok()?,
                 "updates.automatic" => settings.update_by_itself = value.parse().ok()?,
                 "me.color" => settings.color = Some(value.parse().ok()?),
                 _ => {
@@ -293,6 +297,19 @@ fn unquote(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_from_0_2_1_keep_the_input_and_disabled_keyboards() {
+        let old = include_str!("../../session/tests/fixtures/0.2.1/settings.txt");
+        let settings = Settings::parse(old).unwrap();
+        assert_eq!(settings.name, "Nova");
+        assert_eq!(settings.audio.input_channel, 6);
+        assert!(settings.audio.input_is_stereo);
+        assert_eq!(settings.recording_delay, -371);
+        assert_eq!(settings.disabled_midi[&-18], "Stage");
+        assert!(!settings.update_by_itself && !settings.agents);
+        assert!(settings.software_monitoring && settings.auto_input_monitoring);
+    }
 
     #[test]
     fn round_trip_keeps_unknown_keys_and_device_names() {

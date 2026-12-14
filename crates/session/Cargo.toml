@@ -9,6 +9,7 @@ description = "An open project without its window: engine, plugins, recording, r
 moss-model.workspace = true
 moss-engine.workspace = true
 moss-effects.workspace = true
+moss-instruments.workspace = true
 moss-host.workspace = true
 moss-media.workspace = true
 moss-midi.workspace = true

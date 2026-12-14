@@ -4,8 +4,8 @@
 //! Song.moss/
 //!   changes.log   every change ever made, only ever appended to
 //!   files/        recordings, renders and plug-in settings, named by content
-//!   local         what concerns only this copy: who works here, the window, the
-//!                 inputs of the tracks
+//!   local         what concerns only this copy: who works here, the window
+//!   local-extra   input channels and window options added after 0.2.1
 //!   lock          held while the project is open
 //! ```
 
@@ -24,9 +24,11 @@ use crate::{Change, ChangeError, ChangeId, EditError, PersonId, TrackId};
 const LOG: &str = "changes.log";
 const FILES: &str = "files";
 const LOCAL: &str = "local";
+const EXTRA: &str = "local-extra";
 const LOCK: &str = "lock";
 
 const LOG_HEADER: &[u8; 8] = b"MOSSLOG\x01";
+const EXTRA_HEADER: &[u8; 8] = b"MOSSEXT\x01";
 const LOCAL_HEADER: &[u8; 8] = b"MOSSLOC\x01";
 
 /// Length and checksum.
@@ -84,10 +86,12 @@ pub struct Local {
     pub sessions: u64,
     /// Window settings, in a format of the app.
     pub window: Vec<u8>,
+    /// Options that 0.2.1 would drop when it saves a window.
+    #[serde(skip)]
+    pub window_extra: Vec<u8>,
     /// How to reach the shared project, if it is one.
     pub invite: Option<String>,
-    /// What the audio tracks record from. The others have other devices. Written
-    /// behind the rest, where versions before 0.2.2 do not look.
+    /// What the audio tracks record from. The others have other devices.
     #[serde(skip)]
     pub inputs: BTreeMap<TrackId, InputChannels>,
 }
@@ -172,6 +176,7 @@ impl ProjectFolder {
                 person,
                 sessions: 0,
                 window: Vec::new(),
+                window_extra: Vec::new(),
                 invite: None,
                 inputs: BTreeMap::new(),
             },
@@ -218,13 +223,23 @@ impl ProjectFolder {
         fs::create_dir_all(path.join(FILES)).map_err(error)?;
 
         // Nothing in there is worth refusing to open the project.
-        let local = read_local(&path.join(LOCAL)).unwrap_or(Local {
+        let mut local = read_local(&path.join(LOCAL)).unwrap_or(Local {
             person,
             sessions: 0,
             window: Vec::new(),
+            window_extra: Vec::new(),
             invite: None,
             inputs: BTreeMap::new(),
         });
+        if let Ok(bytes) = fs::read(path.join(EXTRA))
+            && let Some(data) = bytes.strip_prefix(EXTRA_HEADER)
+            && let Ok(extra) = postcard::from_bytes(data)
+        {
+            (local.inputs, local.window_extra) = extra;
+        } else if !local.inputs.is_empty() {
+            // Earlier builds appended these to local. Move them before rewriting it.
+            local.write_extra(path).map_err(error)?;
+        }
         let mut folder = Self {
             path: path.to_owned(),
             log,
@@ -249,8 +264,11 @@ impl ProjectFolder {
         changes: impl Iterator<Item = &'a Change>,
     ) -> Result<Self, FolderError> {
         let mut copy = Self::create(path, self.local.person)?;
-        let (window, inputs) = (self.local.window.clone(), self.local.inputs.clone());
-        let change = |local: &mut Local| (local.window, local.inputs) = (window, inputs);
+        let change = |local: &mut Local| {
+            local.window.clone_from(&self.local.window);
+            local.window_extra.clone_from(&self.local.window_extra);
+            local.inputs.clone_from(&self.local.inputs);
+        };
         let copied = copy_files(&self.files(), &copy.files())
             .and_then(|()| copy.update_local(change))
             .map_err(|error| FolderError::Io(path.to_owned(), error))
@@ -292,13 +310,11 @@ impl ProjectFolder {
     pub fn update_local(&mut self, change: impl FnOnce(&mut Local)) -> io::Result<()> {
         let mut local = self.local.clone();
         change(&mut local);
-        let bytes = postcard::to_extend(&local, LOCAL_HEADER.to_vec())
-            .and_then(|bytes| postcard::to_extend(&local.inputs, bytes))
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        // In two steps, so that a crash leaves the old one or the new one.
-        let new = self.path.join("local.new");
-        fs::write(&new, bytes)?;
-        fs::rename(&new, self.path.join(LOCAL))?;
+        // 0.2.1 rewrites local on every open, dropping everything after the invite.
+        if local.inputs != self.local.inputs || local.window_extra != self.local.window_extra {
+            local.write_extra(&self.path)?;
+        }
+        write_local(&self.path, LOCAL, LOCAL_HEADER, &local)?;
         self.local = local;
         Ok(())
     }
@@ -429,6 +445,27 @@ fn read_record(bytes: &[u8]) -> Option<&[u8]> {
 fn checksum(bytes: &[u8]) -> [u8; 4] {
     let hash = Sha256::digest(bytes);
     [hash[0], hash[1], hash[2], hash[3]]
+}
+
+impl Local {
+    fn write_extra(&self, folder: &Path) -> io::Result<()> {
+        write_local(
+            folder,
+            EXTRA,
+            EXTRA_HEADER,
+            &(&self.inputs, &self.window_extra),
+        )
+    }
+}
+
+fn write_local(folder: &Path, name: &str, header: &[u8], value: &impl Serialize) -> io::Result<()> {
+    let bytes = postcard::to_extend(value, header.to_vec())
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    // A crash leaves the old file or the new one.
+    let path = folder.join(name);
+    let new = path.with_extension("new");
+    fs::write(&new, bytes)?;
+    fs::rename(new, path)
 }
 
 fn read_local(path: &Path) -> Option<Local> {

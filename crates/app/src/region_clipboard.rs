@@ -4,7 +4,7 @@
 use crate::workspace::Workspace;
 use moss_model::{
     Clip, ClipId, ClipTarget, CompPart, Control, EditError, Editor, FlexMap, Loop, NewControl,
-    NewNote, NewRecording, Note, Project, Recording, Ticks, TrackId,
+    NewNote, NewRecording, Note, PitchNote, Project, Recording, TakeId, Ticks, TrackId,
 };
 use std::sync::Arc;
 
@@ -16,11 +16,35 @@ struct Saved {
     row: usize,
     recording: Option<Recording>,
     flex: FlexMap,
+    pitches: Vec<PitchNote>,
     notes: Arc<Vec<Note>>,
     controls: Arc<Vec<Control>>,
     length: Ticks,
     /// What it played if it had takes.
     takes: Vec<CompPart>,
+    take_edits: Vec<TakeEdits>,
+}
+
+#[derive(PartialEq)]
+struct TakeEdits {
+    id: TakeId,
+    recording: Option<Recording>,
+    flex: FlexMap,
+    pitches: Vec<PitchNote>,
+}
+
+fn take_edits(project: &Project, clip: &Clip) -> Vec<TakeEdits> {
+    project
+        .takes_of(clip)
+        .into_iter()
+        .flat_map(|f| &f.takes)
+        .map(|t| TakeEdits {
+            id: t.id,
+            recording: project.recording(t.source).cloned(),
+            flex: project.flex(t.source),
+            pitches: project.pitch_notes(t.source, &[]),
+        })
+        .collect()
 }
 
 fn played(project: &Project, clip: &Clip) -> Vec<CompPart> {
@@ -46,10 +70,12 @@ impl Clipboard {
                     row: tracks.iter().position(|t| t.id == clip.track)?,
                     recording: project.recording(clip.source).cloned(),
                     flex: project.flex(clip.source),
+                    pitches: project.pitch_notes(clip.source, &[]),
                     notes: project.notes(clip.source),
                     controls: project.controls(clip.source),
                     length: project.source(clip.source)?.end,
                     takes: played(project, clip),
+                    take_edits: take_edits(project, clip),
                 })
             })
             .collect();
@@ -73,6 +99,15 @@ impl Clipboard {
             .ok_or(EditError::NoSuchTrack(track))?;
         let mut targets = Vec::new();
         for saved in &self.0 {
+            // A pasted folder shares its takes. Rewriting one here would
+            // also undo edits in every other region using that folder.
+            if saved.clip.chosen.is_some()
+                && take_edits(editor.project(), &saved.clip) != saved.take_edits
+            {
+                return Err(EditError::Impossible(
+                    "the takes changed or are missing here. Copy the folder again or flatten it before copying",
+                ));
+            }
             let destination = tracks
                 .get(row + saved.row - top)
                 .ok_or(EditError::Impossible(
@@ -101,7 +136,9 @@ impl Clipboard {
 impl Saved {
     fn unchanged(&self, project: &Project) -> bool {
         project.clip(self.clip.id) == Some(&self.clip)
+            && project.recording(self.clip.source) == self.recording.as_ref()
             && project.flex(self.clip.source) == self.flex
+            && project.pitch_notes(self.clip.source, &[]) == self.pitches
             && project.notes(self.clip.source) == self.notes
             && project.controls(self.clip.source) == self.controls
             && played(project, &self.clip) == self.takes
@@ -135,6 +172,9 @@ impl Saved {
             }
             if !self.flex.is_empty() {
                 editor.restore_flex(id, &self.flex)?;
+            }
+            if !self.pitches.is_empty() {
+                editor.restore_pitch(id, &self.pitches)?;
             }
             // The first marker can switch Follow Tempo on.
             if !c.follow_tempo {
@@ -358,6 +398,65 @@ mod tests {
         assert_eq!(
             e.project().flex(pasted.source),
             e.project().flex(clip.source)
+        );
+    }
+
+    #[test]
+    fn paste_recalls_pitch_at_copy_even_with_flex_off() {
+        for cut in [true, false] {
+            let mut e = recording();
+            let track = e.project().clip(DRUMS).unwrap().track;
+            e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+            let n = moss_model::PitchNote::new(12000, 24000, 6000);
+            e.shift_pitch(DRUMS, &[n], 200).unwrap();
+            e.set_region_transpose(&[DRUMS], 3).unwrap();
+            e.set_region_fine_tune(&[DRUMS], -20).unwrap();
+            let clipboard = copy(e.project());
+            if cut {
+                e.delete_clips(&[DRUMS]).unwrap();
+            } else {
+                e.shift_pitch(DRUMS, &[n], -700).unwrap();
+            }
+            let mut other = demo::editor(2, 8);
+            for dest in [&mut e, &mut other] {
+                let id = clipboard.paste(dest, BASS, 0).unwrap()[0];
+                let clip = dest.project().clip(id).unwrap();
+                assert_eq!((clip.transpose, clip.fine_tune), (3, -20));
+                assert_eq!(
+                    dest.project().pitch_notes(clip.source, &[]),
+                    [moss_model::PitchNote { shift: 200, ..n }]
+                );
+                assert_eq!(dest.project().track(BASS).unwrap().flex, None);
+            }
+        }
+    }
+
+    #[test]
+    fn paste_warns_when_a_shared_take_was_retuned() {
+        let mut e = recording();
+        let track = e.project().clip(DRUMS).unwrap().track;
+        e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+        let other = e
+            .copy_clips(
+                &[ClipTarget {
+                    clip: DRUMS,
+                    track,
+                    start: 1001,
+                }],
+                false,
+            )
+            .unwrap()[0];
+        let id = e.pack_takes(&[DRUMS, other]).unwrap();
+        let note = moss_model::PitchNote::new(12000, 24000, 6100);
+        e.shift_pitch(id, &[note], 70).unwrap();
+        let saved = Clipboard::regions(e.project(), e.project().clip(id).into_iter());
+        e.delete_clips(&[id]).unwrap();
+        let pasted = saved.paste(&mut e, track, 0).unwrap()[0];
+        let source = e.project().clip(pasted).unwrap().source;
+        assert_eq!(e.project().pitch_notes(source, &[])[0].shift, 70);
+        e.shift_pitch(pasted, &[note], 100).unwrap();
+        assert!(
+            matches!(saved.paste(&mut e, BASS, 0), Err(EditError::Impossible(message)) if message.contains("take"))
         );
     }
 }

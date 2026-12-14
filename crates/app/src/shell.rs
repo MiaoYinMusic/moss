@@ -150,6 +150,7 @@ impl Shell {
         });
         let mixing = Mixing::new(library, cx);
         let effects = Effects::new(cx);
+        timeline.update(cx, |t, _| t.panels = Some(effects.panels.clone()));
         let roll = cx.new(PianoRoll::new);
         let audio = cx.new(AudioEditor::new);
         let people_panel = cx.new(|_| PeoplePanel::default());
@@ -384,8 +385,7 @@ impl Shell {
             let session = w.session_mut();
             let problem = self.mixing.changed(session, changed, &selected, cx).err();
             self.effects.changed(session, changed, cx);
-            let typing = self.typing.as_ref();
-            (self.notes).changed(session, changed, &selected, &self.roll, typing, cx);
+            (self.notes).changed(session, changed, &selected, &self.roll, cx);
             let redraw = self.people.changed(
                 session,
                 changed,
@@ -500,9 +500,10 @@ impl Shell {
             return;
         }
         let bytes = state.write();
+        let extra = state.write_extra();
         self.saved = state;
         self.document.update(cx, |w, cx| {
-            if let Err(error) = w.session_mut().set_window_state(bytes) {
+            if let Err(error) = w.session_mut().set_window_state_with_extra(bytes, extra) {
                 w.complain(error.to_string(), cx);
             }
         });
@@ -549,6 +550,7 @@ impl Shell {
                 let send = send.map(SendId::from_raw);
                 (Popup::Sends { track, send }, at)
             }
+            StripEvent::SideChain { slot, at } => (Popup::SideChain(SlotId::from_raw(slot)), at),
             StripEvent::OpenOutputs { track, at } => (Popup::Outputs(TrackId::from_raw(track)), at),
             StripEvent::OpenAutomation { track, at } => {
                 (Popup::AutomationMode(TrackId::from_raw(track)), at)
@@ -570,8 +572,7 @@ impl Shell {
             StripEvent::Select(track) => {
                 let track = Some(TrackId::from_raw(track));
                 self.document.update(cx, |w, cx| {
-                    let typing = self.typing.as_ref();
-                    (self.notes).select_track(w.session_mut(), track, &self.roll, typing, cx);
+                    w.session_mut().select_track(track);
                     let regions = w.selection().regions.clone();
                     w.select(track, regions, cx);
                 });
@@ -619,6 +620,16 @@ impl Shell {
 
     fn panel_event(&mut self, event: &PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         match *event {
+            PanelEvent::SideChain { slot, at } => {
+                self.open_menu(
+                    &OpenMenu {
+                        popup: Popup::SideChain(SlotId::from_raw(slot)),
+                        at,
+                    },
+                    window,
+                    cx,
+                );
+            }
             PanelEvent::OpenMenu { slot, knob, at } => {
                 let of = Automated::Knob(SlotId::from_raw(slot), knob);
                 let popup = Popup::Knob(of);
@@ -649,7 +660,15 @@ impl Shell {
         let quantize = Quantize::of_division(self.timeline.read(cx).grid.division);
         let regions = self.document.read(cx).selected_regions();
         let regions = regions.map(|clip| clip.id.raw()).collect();
-        self.region_event(&RegionEvent::SetQuantize { regions, quantize }, cx);
+        let options = self.mixing.inspector.read(cx).q;
+        self.region_event(
+            &RegionEvent::SetQuantize {
+                regions,
+                quantize,
+                options,
+            },
+            cx,
+        );
     }
 
     pub fn transpose(&mut self, semitones: i8, cx: &mut Context<Self>) {
@@ -1018,6 +1037,23 @@ impl Shell {
     /// Files from the Finder land where they are dropped.
     fn dropped(&mut self, files: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         let position = window.mouse_position();
+        if let Some(target) = self.timeline.read(cx).sample_target(position, cx)
+            && files.paths().iter().all(|p| {
+                p.extension().is_some_and(|e| {
+                    matches!(
+                        e.to_string_lossy().to_lowercase().as_str(),
+                        "wav" | "aif" | "aiff" | "mp3" | "m4a" | "flac" | "caf" | "aac"
+                    )
+                })
+            })
+        {
+            self.document.update(cx, |w, cx| {
+                for path in files.paths() {
+                    w.change(cx, |s| s.add_zone_from_file(target, path));
+                }
+            });
+            return;
+        }
         let from = self.timeline.update(cx, |timeline, cx| {
             let tick = timeline.tick_under(position);
             let snapped = timeline.snapped(tick, window.modifiers(), cx);
@@ -1150,9 +1186,12 @@ impl Shell {
     /// The window of a plug-in, or the panel of one of Moss's own effects.
     fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            match w.session().effect(slot) {
-                Some(_) => self.effects.open(w.session(), slot, cx),
-                None => drop(w.change(cx, |session| session.open_plugin_window(slot))),
+            match w.session().midi_effect(slot).is_some()
+                || w.session().effect(slot).is_some()
+                || w.session().instrument(slot).is_some()
+            {
+                true => self.effects.open(w.session(), slot, cx),
+                false => drop(w.change(cx, |session| session.open_plugin_window(slot))),
             };
         });
     }
@@ -1162,7 +1201,13 @@ impl Shell {
     pub fn toggle_plugin_windows(&mut self, cx: &mut Context<Self>) {
         let w = self.document.read(cx);
         let project = w.project();
-        let slots_of = |track: TrackId| project.slots(track).iter().map(|slot| slot.id);
+        let slots_of = |track: TrackId| {
+            project
+                .midi_slots(track)
+                .iter()
+                .chain(project.slots(track))
+                .map(|slot| slot.id)
+        };
         let strips = project.strips_in_order().into_iter();
         let all: Vec<_> = strips.flat_map(|strip| slots_of(strip.id)).collect();
         let is_open = |id: &SlotId| w.session().slot_state(*id).window_is_open;
@@ -1226,7 +1271,17 @@ impl Shell {
     // ---- drawing -----------------------------------------------------------
 
     fn render_lower(&mut self, lower: Lower, room: Pixels, cx: &mut Context<Self>) -> Div {
-        let height = self.layout.lower_height(lower, room);
+        let mut height = self.layout.lower_height(lower, room);
+        // Only grow the default mixer. A musician who moved the splitter
+        // keeps that size and can scroll the rack above the faders.
+        if lower == Lower::Mixer && height == Layout::default().lower_height(lower, room) {
+            let wanted = px(self.mixing.mixer.read(cx).preferred_height);
+            if wanted > height {
+                let mut layout = self.layout.clone();
+                layout.set_lower_height(lower, wanted, room);
+                height = layout.lower_height(lower, room);
+            }
+        }
         let edge = div()
             .id("splitter")
             .debug_selector(|| "splitter".into())

@@ -1,5 +1,7 @@
 //! Flex Time: moving what is heard inside of a recording.
 
+use std::collections::HashMap;
+
 use super::clips::SHORTEST;
 use super::title;
 use crate::flex::CLOSEST;
@@ -7,8 +9,9 @@ use crate::table::Record;
 use crate::takes::folder_of;
 use crate::value::Birth;
 use crate::{
-    ChangeKind, Choice, Clip, ClipId, EditError, Editor, Field, FlexId, FlexMap, FlexMode,
-    FlexPoint, MAX_TIME, Recording, SourceId, Ticks, TrackId, TrackKind, Value,
+    ChangeId, ChangeKind, Choice, Clip, ClipId, EditError, Editor, Field, FileHash, FlexId,
+    FlexMap, FlexMode, FlexPoint, QuantizeOptions, Recording, SourceId, Ticks, TrackId, TrackKind,
+    Value,
 };
 
 /// Quantizing stretches sound at most this much, and leaves out hits that would
@@ -16,7 +19,7 @@ use crate::{
 const MOST_STRETCH: f64 = 4.0;
 
 /// What an edit of the markers of one region needs to know.
-struct Flexing {
+pub(super) struct Flexing {
     clip: Clip,
     recording: Recording,
     map: FlexMap,
@@ -37,12 +40,12 @@ impl Editor {
             // Switched off, it is written as a negative number.
             let before = || Some(-now.flex.or(now.flex_before)?.number());
             let number = mode.map(FlexMode::number).or_else(before);
-            if now.flex.is_some() != mode.is_some() {
+            if FlexMode::allows_reverse(now.flex) != FlexMode::allows_reverse(mode) {
                 let anchors: Vec<_> = editor
                     .project
                     .clips_on(track)
                     .filter(|c| c.reverse && c.chosen.is_none())
-                    .map(|c| (c.id, c.placement_for(mode.is_none())))
+                    .map(|c| (c.id, c.placement_for(FlexMode::allows_reverse(mode))))
                     .collect();
                 for (id, placement) in anchors {
                     editor.put(id, Field::PLACEMENT, placement);
@@ -51,6 +54,48 @@ impl Editor {
             editor.put(track, Field::FLEX, number);
             Ok(())
         })
+    }
+
+    /// Quantize the recording and make the result audible in the same edit.
+    pub fn quantize_recording(
+        &mut self,
+        clip: ClipId,
+        transients: &[i64],
+        grid: Ticks,
+        mode: FlexMode,
+    ) -> Result<(), EditError> {
+        self.quantize_recording_with(clip, transients, grid, mode, QuantizeOptions::default())
+            .map(drop)
+    }
+
+    pub fn quantize_recording_with(
+        &mut self,
+        clip: ClipId,
+        transients: &[i64],
+        grid: Ticks,
+        mode: FlexMode,
+        options: QuantizeOptions,
+    ) -> Result<crate::Retimed, EditError> {
+        self.edit(ChangeKind::Edit, "Quantize Audio", |editor| {
+            let track = editor.find_clip(clip)?.track;
+            let done = editor.quantize_audio_with(clip, transients, grid, options)?;
+            if options.strength > 0. {
+                editor.enable_timing(track, mode)?;
+            }
+            Ok(done)
+        })
+    }
+
+    pub(super) fn enable_timing(
+        &mut self,
+        track: TrackId,
+        mode: FlexMode,
+    ) -> Result<(), EditError> {
+        if self.find_track(track)?.flex.is_none() {
+            self.project.check_timing(track)?;
+            self.set_track_flex(track, Some(mode))?;
+        }
+        Ok(())
     }
 
     /// Puts flex markers at these places of the file, or moves those that are
@@ -112,6 +157,83 @@ impl Editor {
         })
     }
 
+    /// The regions that other microphones of a Quantize Locked group have recorded
+    /// in the same pass as this one. A separate performance at the same location
+    /// must keep its own timing.
+    pub fn quantize_partners(&self, id: ClipId) -> Result<Vec<ClipId>, EditError> {
+        let clip = self.find_clip(id)?;
+        let project = self.project();
+        if self.document.record(clip.source.0).is_none() {
+            return Err(EditError::NoSuchSource(clip.source));
+        }
+        let Some(reference) = project.recording(clip.source) else {
+            return Ok(Vec::new());
+        };
+        let mut others = Vec::new();
+        for track in project.linked_tracks(clip.track, Field::GROUP_QUANTIZE_LOCKED) {
+            if track == clip.track {
+                continue;
+            }
+            for c in project.clips_on(track) {
+                if (clip.start, clip.length, clip.source_start, clip.source_end)
+                    != (c.start, c.length, c.source_start, c.source_end)
+                    || c.repeats_until != clip.repeats_until
+                    || c.stretch != clip.stretch
+                    || c.follow_tempo != clip.follow_tempo
+                {
+                    continue;
+                }
+                if let Some(r) = project.recording(c.source)
+                    && (r.frames, r.beat_zero, &r.tempo)
+                        == (reference.frames, reference.beat_zero, &reference.tempo)
+                {
+                    others.push((c.id, r.file));
+                }
+            }
+        }
+        if others.is_empty() {
+            return Ok(Vec::new());
+        }
+        // One pass creates its sources in the same change. A region that became
+        // different from its copies has a source of its own since then, so look
+        // for the oldest one with the same file, also if nothing plays it now.
+        let mut passes: HashMap<FileHash, ChangeId> = HashMap::new();
+        for (_, record) in self.document.objects() {
+            if let Some(Birth::Recording(birth)) = record.birth() {
+                let pass = passes.entry(birth.file).or_insert(record.created());
+                *pass = record.created().min(*pass);
+            }
+        }
+        let pass = passes.get(&reference.file);
+        others.retain(|(_, file)| passes.get(file) == pass);
+        Ok(others.into_iter().map(|(id, ..)| id).collect())
+    }
+
+    /// Gives all these regions the markers of the first one, with the very same
+    /// frames of the file. Moving the hits of each microphone by itself would
+    /// change the delay between them.
+    pub(super) fn put_flex_together(
+        &mut self,
+        regions: &[ClipId],
+        points: &[FlexPoint],
+    ) -> Result<(), EditError> {
+        for &id in regions {
+            let part = self.flexing(id)?;
+            let track = part.clip.track;
+            if FlexMode::allows_reverse(self.find_track(track)?.flex)
+                && self.project.check_timing(track).is_err()
+            {
+                return Err(EditError::Impossible(
+                    "Quantize Locked moves all tracks of this group. Turn off Reverse on each of \
+                     them first.",
+                ));
+            }
+            self.put_flex(&part, points)?;
+            self.set_track_flex(track, Some(FlexMode::Slicing))?;
+        }
+        Ok(())
+    }
+
     /// Moves hits towards the nearest multiple of `grid` on the timeline, counted
     /// from the bar line. Hits are the flex markers of the region and those of
     /// `transients`, frames of the file, that it shows. Those that cannot go to
@@ -123,22 +245,74 @@ impl Editor {
         grid: Ticks,
         strength: f64,
     ) -> Result<(), EditError> {
-        if !(1..=MAX_TIME).contains(&grid) || !(0.0..=1.0).contains(&strength) {
-            return Err(EditError::OutOfRange("there is no such grid"));
-        }
+        self.quantize_audio_with(
+            clip,
+            transients,
+            grid,
+            QuantizeOptions {
+                strength,
+                ..Default::default()
+            },
+        )
+        .map(drop)
+    }
+
+    fn quantize_audio_with(
+        &mut self,
+        clip: ClipId,
+        transients: &[i64],
+        grid: Ticks,
+        options: QuantizeOptions,
+    ) -> Result<crate::Retimed, EditError> {
+        let lines = options.grid(grid)?;
+        let mut done = crate::Retimed::default();
         self.edit(ChangeKind::Edit, "Quantize Audio", |editor| {
-            let flexing = editor.flexing(clip)?;
-            if strength == 0.0 {
-                return Ok(());
+            let scope = editor.gesture.as_ref();
+            if scope.is_some_and(|s| s.done.contains(&clip)) {
+                return Ok(done);
             }
-            let hits = editor.hits_on_grid(&flexing, transients, grid, strength);
+            let mut others = match scope {
+                Some(s) if !s.active => Vec::new(),
+                _ => editor.quantize_partners(clip)?,
+            };
+            if let Some(scope) = scope {
+                others.retain(|id| !scope.done.contains(id));
+            }
+            let flexing = editor.flexing(clip)?;
+            if options.strength == 0.0 {
+                return Ok(done);
+            }
+            let to_the_grid = |_, at| options.place(lines, editor.project.bars(), at);
+            let hits = editor.hits_moved(&flexing, transients, &to_the_grid);
             if hits.is_empty() {
                 return Err(EditError::Impossible(
                     "Moss has found no hits in this region that it could move to the grid",
                 ));
             }
             let points = flexing.quantized(&hits);
-            editor.put_flex(&flexing, &points)
+            for (point, distance) in hits {
+                if distance > 0.
+                    && point.heard_at != flexing.map.heard_at(point.frame as f64).round() as i64
+                {
+                    if points.binary_search(&point).is_ok() {
+                        done.hits += 1;
+                    } else {
+                        done.stayed += 1;
+                    }
+                }
+            }
+            if others.is_empty() {
+                editor.put_flex(&flexing, &points)?;
+            } else {
+                let regions: Vec<_> = std::iter::once(clip).chain(others).collect();
+                editor.put_flex_together(&regions, &points)?;
+                done.together.extend(&regions[1..]);
+            }
+            if let Some(scope) = &mut editor.gesture {
+                scope.done.insert(clip);
+                scope.done.extend(&done.together);
+            }
+            Ok(done)
         })
     }
 
@@ -194,7 +368,7 @@ impl Editor {
         })
     }
 
-    fn flexing(&self, clip: ClipId) -> Result<Flexing, EditError> {
+    pub(super) fn flexing(&self, clip: ClipId) -> Result<Flexing, EditError> {
         let clip = self.find_clip(clip)?;
         check_one_recording(&clip)?;
         let (Some(recording), Some(edges)) = (
@@ -212,40 +386,22 @@ impl Editor {
     }
 
     /// Replaces all markers of the recording that the region shows.
-    fn put_flex(&mut self, flexing: &Flexing, points: &[FlexPoint]) -> Result<(), EditError> {
+    pub(super) fn put_flex(
+        &mut self,
+        flexing: &Flexing,
+        points: &[FlexPoint],
+    ) -> Result<(), EditError> {
         let clip = &flexing.clip;
         if points == flexing.map.points() {
             return Ok(());
         }
-        // From now on the region is different from its copies and from its other
-        // halves, so it needs a recording of its own. The file stays the same.
-        // A collaborator can bring a deleted region or its track back with Undo.
-        // The regions of a take folder all play its take, so they change together.
-        let take = match clip.chosen.map(|chosen| chosen.choice) {
-            Some(Choice::Take(take)) => Some(take.0),
-            _ => None,
-        };
-        let shares_takes = |record: &Record| {
-            let plays = record.object(Field::TAKE);
-            let folder = plays.and_then(|plays| folder_of(plays, &self.document));
-            folder.is_some() && folder == clip.chosen.map(|chosen| chosen.folder)
-        };
-        let is_shared = self.document.objects().any(|(id, record)| {
-            record.object(Field::SOURCE) == Some(clip.source.0)
-                && id != clip.id.0
-                && Some(id) != take
-                && !shares_takes(record)
-        });
-        if is_shared {
-            let source = self.copy_of_recording(clip.source)?;
-            for owner in take.into_iter().chain([clip.id.0]) {
-                self.put(owner, Field::SOURCE, Value::Object(source.0));
-            }
+        let source = self.unique_recording(clip)?;
+        if source == clip.source {
+            self.change_markers(source, points);
+        } else {
             for point in points {
                 self.put_marker(source, point);
             }
-        } else {
-            self.change_markers(clip.source, points);
         }
         // Who puts hits on the grid wants them to stay there.
         let is_first = flexing.map.is_empty() && !points.is_empty();
@@ -292,44 +448,43 @@ impl Editor {
         self.put(id, Field::BIRTH, birth);
     }
 
-    fn copy_of_recording(&mut self, source: SourceId) -> Result<SourceId, EditError> {
+    pub(super) fn copy_of_recording(&mut self, source: SourceId) -> Result<SourceId, EditError> {
         let birth = self.birth(source.0).cloned();
         let birth = birth.ok_or(EditError::NoSuchSource(source))?;
         let copy = SourceId(self.new_id());
         self.put(copy, Field::BIRTH, birth);
         self.copy_values(source.0, copy.0, &[Field::BIRTH]);
+        self.copy_pitches(source, copy);
         Ok(copy)
     }
 
-    /// Where the hits of a region go, with how far that is from where they are.
-    fn hits_on_grid(
+    /// Where the hits of a region go, with how far that is from where they are. `to`
+    /// says it in ticks of the timeline.
+    pub(super) fn hits_moved(
         &self,
         flexing: &Flexing,
         transients: &[i64],
-        grid: Ticks,
-        strength: f64,
+        to: &dyn Fn(i64, f64) -> f64,
     ) -> Vec<(FlexPoint, f64)> {
         let (first, last) = flexing.edges;
         let markers = flexing.map.points().iter().map(|point| point.frame);
-        let mut frames: Vec<_> = (markers.chain(transients.iter().copied()))
+        let free = transients.iter().copied();
+        let free = free.filter(|frame| !flexing.map.holds(*frame));
+        let mut frames: Vec<_> = (markers.chain(free))
             .filter(|frame| (first.frame..last.frame).contains(frame))
             .collect();
         frames.sort_unstable();
         frames.dedup();
         let mut hits: Vec<(FlexPoint, f64)> = Vec::new();
         for frame in frames {
-            let now = flexing.map.heard_at(frame as f64);
-            let tick = flexing.clip.tick_of_frame(&flexing.recording, now);
-            let bar = self.project.bars().at(tick.floor() as Ticks);
-            let steps = ((tick - bar.start as f64) / grid as f64).round();
-            let line = (bar.start as f64 + steps * grid as f64).min(bar.end as f64);
-            let wanted = tick + (line - tick) * strength;
+            let tick = flexing.tick_of(frame);
+            let wanted = to(frame, tick);
             let heard_at = (flexing.clip.frame_of_tick(&flexing.recording, wanted)).round() as i64;
             // A hit does not leave its region. What was right before the end stays.
             if heard_at < first.heard_at || heard_at > last.heard_at - CLOSEST {
                 continue;
             }
-            let hit = (FlexPoint::new(frame, heard_at), (line - tick).abs());
+            let hit = (FlexPoint::new(frame, heard_at), (wanted - tick).abs());
             match hits.last_mut() {
                 // At partial strength two hits aiming for one line can both move.
                 Some(other) if other.0.heard_at == heard_at => {
@@ -356,9 +511,15 @@ fn check_one_recording(clip: &Clip) -> Result<(), EditError> {
 }
 
 impl Flexing {
+    /// When this frame of the file is heard on the timeline, in the first pass.
+    pub(super) fn tick_of(&self, frame: i64) -> f64 {
+        let heard_at = self.map.heard_at(frame as f64);
+        self.clip.tick_of_frame(&self.recording, heard_at)
+    }
+
     /// The markers of the recording once its hits are there, without those that
     /// would stretch the sound too much.
-    fn quantized(&self, hits: &[(FlexPoint, f64)]) -> Vec<FlexPoint> {
+    pub(super) fn quantized(&self, hits: &[(FlexPoint, f64)]) -> Vec<FlexPoint> {
         let (first, last) = self.edges;
         let held = [(first, f64::NEG_INFINITY)];
         let mut inside: Vec<(FlexPoint, f64)> = held.to_vec();
@@ -399,5 +560,183 @@ impl Flexing {
         points.sort_unstable();
         points.dedup_by(|next, before| !next.follows(before));
         points
+    }
+}
+
+impl Editor {
+    pub(super) fn unique_recording(&mut self, clip: &Clip) -> Result<SourceId, EditError> {
+        // From now on the region is different from its copies and from its other
+        // halves, so it needs a recording of its own. The file stays the same.
+        // A collaborator can bring a deleted region or its track back with Undo.
+        // The regions of a take folder all play its take, so they change together.
+        let take = match clip.chosen.map(|chosen| chosen.choice) {
+            Some(Choice::Take(take)) => Some(take.0),
+            _ => None,
+        };
+        let shares_takes = |record: &Record| {
+            let plays = record.object(Field::TAKE);
+            let folder = plays.and_then(|plays| folder_of(plays, &self.document));
+            folder.is_some() && folder == clip.chosen.map(|chosen| chosen.folder)
+        };
+        let is_shared = self.document.objects().any(|(id, record)| {
+            record.object(Field::SOURCE) == Some(clip.source.0)
+                && id != clip.id.0
+                && Some(id) != take
+                && !shares_takes(record)
+        });
+        if is_shared {
+            let source = self.copy_of_recording(clip.source)?;
+            for owner in take.into_iter().chain([clip.id.0]) {
+                self.put(owner, Field::SOURCE, Value::Object(source.0));
+            }
+            Ok(source)
+        } else {
+            Ok(clip.source)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Clock, Loop, Moves, Onset, Person, PersonId, Retiming, TICKS_PER_QUARTER as BEAT};
+
+    fn kit() -> (Editor, [ClipId; 3]) {
+        let person = Person {
+            id: PersonId::from_raw(1),
+            name: "Anna".into(),
+            colour: None,
+        };
+        let mut e = Editor::with_session(person, 1, Clock::fixed(1000));
+        let tracks =
+            ["Kick", "Room", "Snare"].map(|n| e.add_track(TrackKind::Audio, n, None).unwrap());
+        let clips = e
+            .group("Record", |e| {
+                let mut mic = |i: usize| {
+                    let recording = crate::NewRecording {
+                        file: FileHash([i as u8; 32]),
+                        frames: 96000,
+                        beat_zero: 0,
+                        bpm: None,
+                        follow_tempo: true,
+                    };
+                    e.add_recording(tracks[i], recording, 0, 0, "")
+                };
+                Ok([mic(0)?, mic(1)?, mic(2)?])
+            })
+            .unwrap();
+        for pair in tracks.windows(2) {
+            let g = e.add_group("Pair", 1, pair).unwrap();
+            e.set_group_setting(g, Field::GROUP_QUANTIZE_LOCKED, true)
+                .unwrap();
+        }
+        (e, clips)
+    }
+
+    fn map(e: &Editor, c: ClipId) -> FlexMap {
+        e.project().flex(e.project().clip(c).unwrap().source)
+    }
+
+    #[test]
+    fn partners_must_cover_the_same_repeats_and_trims() {
+        let (mut e, [x, y, _]) = kit();
+        e.loop_clips(&[y], Loop::Until(8 * BEAT)).unwrap();
+        assert!(e.quantize_partners(x).unwrap().is_empty());
+        e.loop_clips(&[x], Loop::Until(8 * BEAT)).unwrap();
+        assert_eq!(e.quantize_partners(x).unwrap(), [y]);
+        e.trim_left(&[(x, BEAT)]).unwrap();
+        assert!(e.quantize_partners(x).unwrap().is_empty());
+    }
+
+    #[test]
+    fn copying_different_performances_together_does_not_make_them_one_pass() {
+        let (mut e, [x, y, _]) = kit();
+        let tracks = [x, y].map(|id| e.project().clip(id).unwrap().track);
+        let recording = crate::NewRecording {
+            file: FileHash([10; 32]),
+            frames: 96000,
+            beat_zero: 0,
+            bpm: None,
+            follow_tempo: true,
+        };
+        let later = e.add_recording(tracks[1], recording, 0, 0, "").unwrap();
+        for track in tracks {
+            e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+        }
+        let copies = [x, later].map(|clip| crate::ClipTarget {
+            clip,
+            track: e.project().clip(clip).unwrap().track,
+            start: 8 * BEAT,
+        });
+        let copies = e.copy_clips(&copies, false).unwrap();
+        assert!(e.quantize_partners(copies[0]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_shared_microphone_only_follows_the_first_reference() {
+        let (mut e, [x, y, z]) = kit();
+        e.with_groups(true, &Default::default(), |e| {
+            e.group("Quantize", |e| {
+                e.quantize_audio(x, &[22000], BEAT, 0.5)?;
+                e.quantize_audio(z, &[22100], BEAT, 0.5)
+            })
+        })
+        .unwrap();
+        assert_eq!(map(&e, x), map(&e, y));
+        assert_eq!(map(&e, x).heard_at(22000.), 23000.);
+        assert_eq!(map(&e, z).heard_at(22100.), 23050.);
+    }
+
+    #[test]
+    fn retiming_respects_groups_off() {
+        let (mut e, [x, y, _]) = kit();
+        let region = Retiming {
+            clip: x,
+            transients: vec![22000],
+            mode: Some(FlexMode::Polyphonic),
+        };
+        e.with_groups(false, &Default::default(), |e| {
+            e.retime(&[region], Moves::Time, "Move", &|onset| Onset {
+                at: onset.at + 500.,
+                ..onset
+            })
+        })
+        .unwrap();
+        assert!(!map(&e, x).is_empty());
+        assert!(map(&e, y).is_empty());
+    }
+
+    #[test]
+    fn another_grid_moves_the_same_markers_only_once() {
+        let (mut e, [x, y, _]) = kit();
+        let empty = e.document().clone();
+        assert!(e.quantize_audio(x, &[], BEAT, 1.).is_err());
+        let mode = FlexMode::Polyphonic;
+        let zero = QuantizeOptions {
+            strength: 0.,
+            ..Default::default()
+        };
+        e.quantize_recording_with(x, &[11000], BEAT, mode, zero)
+            .unwrap();
+        assert_eq!(e.document(), &empty);
+        for (step, strength, swing, wanted) in [
+            (BEAT / 2, 0.5, 0.5, 11500.),
+            (BEAT / 2, 1., 0.6, 14400.),
+            (BEAT / 4, 0.5, 0.5, 13200.),
+        ] {
+            let options = QuantizeOptions {
+                swing,
+                strength,
+                range: 0,
+            };
+            e.with_groups(true, &Default::default(), |e| {
+                for (clip, hit) in [(x, 11000), (y, 11090)] {
+                    e.quantize_recording_with(clip, &[hit], step, mode, options)
+                        .unwrap();
+                }
+            });
+            assert_eq!(map(&e, x), map(&e, y));
+            assert_eq!(map(&e, y).heard_at(11000.), wanted);
+        }
     }
 }

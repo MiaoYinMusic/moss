@@ -1,7 +1,15 @@
 //! What an instrument is told: the notes and controllers of the plan and those
 //! played live, merged so that no key is left hanging.
 
-use moss_model::Ticks;
+use moss_model::{MidiInput, MidiPlayer, MidiScore, TICKS_PER_QUARTER, Ticks};
+
+pub(crate) fn same_score(a: &PlanTrack, b: &PlanTrack) -> bool {
+    match (&a.midi_fx, &b.midi_fx) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
 
 use crate::plan::{CONTROLS, PITCH_BEND, PRESSURE, PlanTrack, control_of, event_of};
 use crate::processor::{MAX_EVENTS, NoteEvent, NoteKind};
@@ -63,6 +71,88 @@ impl Scratch {
     }
 }
 
+/// Input survives a change of chain. Keep strike order for As Played,
+/// including keys whose physical release the pedal or Latch caught.
+struct Keyboard {
+    down: u128,
+    held: Vec<(u8, u8)>,
+    pedal: f32,
+}
+
+impl Keyboard {
+    fn clear(&mut self) {
+        self.down = 0;
+        self.held.clear();
+        self.pedal = 0.;
+    }
+
+    fn lift(&mut self, latch: bool) {
+        if !latch && self.pedal < 0.5 {
+            self.held.retain(|&(k, _)| self.down & (1 << k) != 0);
+        }
+    }
+
+    fn input(&mut self, event: &NoteEvent, latch: bool) -> Option<MidiInput> {
+        let key = event.key & 127;
+        let bit = 1u128 << key;
+        match event.kind {
+            NoteKind::On { velocity } => {
+                let velocity = (velocity * 127.).round().clamp(1., 127.) as u8;
+                if self.down == 0 && self.pedal < 0.5 {
+                    self.held.clear();
+                }
+                self.down |= bit;
+                self.held.retain(|&(k, _)| k != key);
+                self.held.push((key, velocity));
+                Some(MidiInput::Key { key, velocity })
+            }
+            NoteKind::Off => {
+                self.down &= !bit;
+                self.lift(latch);
+                Some(MidiInput::Key { key, velocity: 0 })
+            }
+            NoteKind::Control {
+                controller: 64,
+                value,
+            } => {
+                self.pedal = value;
+                self.lift(latch);
+                Some(MidiInput::Sustain(value >= 0.5))
+            }
+            NoteKind::Control {
+                controller: 120, ..
+            } => {
+                self.clear();
+                Some(MidiInput::AllSoundOff)
+            }
+            NoteKind::Control {
+                controller: 123, ..
+            } => {
+                self.down = 0;
+                self.lift(latch);
+                Some(MidiInput::AllNotesOff)
+            }
+            _ => None,
+        }
+    }
+
+    fn restore(&self, arp: bool, mut send: impl FnMut(MidiInput)) {
+        if arp && self.pedal >= 0.5 {
+            send(MidiInput::Sustain(true));
+        }
+        for &(key, velocity) in &self.held {
+            if arp || self.down & (1 << key) != 0 {
+                send(MidiInput::Key { key, velocity });
+            }
+        }
+        for &(key, _) in &self.held {
+            if arp && self.down & (1 << key) == 0 {
+                send(MidiInput::Key { key, velocity: 0 });
+            }
+        }
+    }
+}
+
 /// The state of an instrument's keys and controllers, and its next events.
 pub(crate) struct Performance {
     /// Start and end of the note of the plan that holds each key.
@@ -71,6 +161,18 @@ pub(crate) struct Performance {
     /// for the live player. It sounds until both have let go.
     by_plan: u128,
     by_live: u128,
+    keyboard: Keyboard,
+    listening: bool,
+    /// Keep collecting releases after the last route to this track goes away.
+    releasing: bool,
+    /// Do not send a new instrument a strike meant for its predecessor.
+    pub first_live: u64,
+    arp: bool,
+    midi_until: Option<Ticks>,
+    running: bool,
+    deferred: Vec<(Ticks, MidiInput)>,
+    free_tick: f64,
+    restart: bool,
     /// What each controller was last set to. `NaN` if it never was.
     controls: [f32; CONTROLS],
     /// Controllers that the live player has moved away from zero.
@@ -100,6 +202,20 @@ impl Performance {
             held: [None; 128],
             by_plan: 0,
             by_live: 0,
+            listening: false,
+            releasing: false,
+            first_live: 0,
+            keyboard: Keyboard {
+                down: 0,
+                held: Vec::with_capacity(128),
+                pedal: 0.,
+            },
+            arp: false,
+            midi_until: None,
+            running: false,
+            deferred: Vec::with_capacity(MAX_LIVE),
+            free_tick: 0.,
+            restart: true,
             controls: [f32::NAN; CONTROLS],
             live_controls: [false; CONTROLS],
             release_plan: false,
@@ -114,13 +230,121 @@ impl Performance {
         }
     }
 
+    pub fn listen(&mut self, on: bool) {
+        self.releasing = !on && (self.listening || self.releasing);
+        self.listening = on;
+    }
+
+    /// New keys follow R. A physical release goes only to the instruments
+    /// that got the press, even across a route change within this block.
+    pub fn route<'a>(
+        &mut self,
+        key: crate::TrackKey,
+        destinations: &crate::live::Destinations,
+        (events, numbers): (&'a [NoteEvent], &[u64]),
+        scratch: &'a mut Vec<NoteEvent>,
+    ) -> &'a [NoteEvent] {
+        let first = numbers.first().copied().unwrap_or(u64::MAX);
+        let current = destinations.since();
+        if !self.listening && !self.releasing && first >= current {
+            return &[];
+        }
+        let mut down = self.keyboard.down;
+        let mut pedal = self.keyboard.pedal > 0.;
+        if self.release_live {
+            down = 0;
+            pedal = false;
+        }
+        if self.releasing && down == 0 && !pedal {
+            // A latched arpeggio or a bend must not outlive its last key.
+            self.releasing = false;
+            if self.is_played_live() {
+                self.release_live();
+            }
+        }
+        if events.is_empty() {
+            return &[];
+        }
+        // With unchanged routing, all layers can borrow the very same
+        // block. Only releases may belong to a different set of tracks.
+        if self.listening
+            && first >= current.max(self.first_live)
+            && events.iter().all(|e| matches!(e.kind, NoteKind::On { .. }))
+        {
+            return events;
+        }
+        scratch.clear();
+        for (&event, &number) in events.iter().zip(numbers) {
+            if number < self.first_live {
+                continue;
+            }
+            let selected = if number >= current {
+                self.listening
+            } else {
+                destinations.received(key, number)
+            };
+            let bit = 1_u128 << event.key;
+            let send = match event.kind {
+                NoteKind::On { .. } if selected => {
+                    down |= bit;
+                    true
+                }
+                NoteKind::Off => {
+                    let held = down & bit != 0;
+                    down &= !bit;
+                    held
+                }
+                NoteKind::Control {
+                    controller: 64,
+                    value,
+                } => {
+                    let send = if value == 0. {
+                        pedal
+                    } else {
+                        selected || pedal
+                    };
+                    pedal = send && value > 0.;
+                    send
+                }
+                NoteKind::Control {
+                    controller: 120 | 123,
+                    ..
+                } => {
+                    let send = selected || down != 0 || pedal;
+                    down = 0;
+                    send
+                }
+                _ => selected,
+            };
+            if send {
+                scratch.push(event);
+            }
+        }
+        self.releasing |= !self.listening && !scratch.is_empty();
+        scratch
+    }
+
     /// For a new instrument, which has heard nothing yet.
     pub fn forget(&mut self) {
+        self.restart = true;
+        self.keyboard.clear();
+        self.midi_until = None;
+        self.deferred.clear();
         self.held = [None; 128];
         (self.by_plan, self.by_live) = (0, 0);
         self.controls = [f32::NAN; CONTROLS];
         self.live_controls = [false; CONTROLS];
         self.chase = true;
+    }
+
+    /// A reset may have cleared any controller. Keep the values that let_go
+    /// still needs to release explicitly before the next chase.
+    pub fn processors_reset(&mut self) {
+        for (id, value) in self.controls.iter_mut().enumerate() {
+            if !PEDALS.contains(&id) && id != PRESSURE && id != PITCH_BEND {
+                *value = f32::NAN;
+            }
+        }
     }
 
     /// With the next block, the plan lets go of keys, pedals and the pitch wheel.
@@ -140,7 +364,10 @@ impl Performance {
     }
 
     pub fn is_played_live(&self) -> bool {
-        self.by_live != 0 || self.live_controls.contains(&true)
+        self.by_live != 0
+            || self.live_controls.contains(&true)
+            || self.keyboard.pedal >= 0.5
+            || !self.keyboard.held.is_empty()
     }
 
     /// The notes have changed. Those that go on keep sounding, up to their new
@@ -152,6 +379,162 @@ impl Performance {
                 .binary_search_by_key(&(*start, key as u8), |note| (note.start, note.key));
             *end = note.map_or(Ticks::MIN, |i| track.notes[i].end);
         }
+    }
+
+    pub fn change_score(&mut self) {
+        self.chase();
+        self.restart = true;
+    }
+
+    /// The last insert was removed. The unprocessed keys are already
+    /// known, so there is no need to scan the track back to the start.
+    pub fn bypass(&mut self, player: &MidiPlayer) {
+        self.held.fill(None);
+        for (key, start) in player.plan_keys() {
+            self.held[key as usize] = Some((start, start));
+        }
+    }
+
+    /// The ordinary controller chase still handles wheels, pressure and CCs.
+    /// Only an arpeggiator consumes the pedal itself.
+    pub fn prepare_midi(
+        &mut self,
+        track: (&PlanTrack, usize),
+        window: Option<Window<impl Fn(Ticks) -> u32>>,
+        live: &[NoteEvent],
+        scratch: &mut Scratch,
+        block: &crate::track::Block,
+        (score, player): (&MidiScore, &mut MidiPlayer),
+    ) {
+        let playing = window.is_some();
+        if self.release_plan || self.midi_until.is_none() {
+            self.free_tick = block.transport.position_beats * TICKS_PER_QUARTER as f64;
+        }
+        let first = self.free_tick;
+        let step = block.transport.bpm * TICKS_PER_QUARTER as f64 / (60. * block.stretch.rate);
+        self.free_tick += block.frames as f64 * step;
+        let from = window.as_ref().map_or(first, |w| w.from).ceil() as Ticks;
+        let until = window.as_ref().map_or(self.free_tick, |w| w.until).ceil() as Ticks;
+        // A count-in or a plug-in lead-in runs the keyboard clock only.
+        // The first playing window still has to position the score.
+        let moved_clock =
+            self.release_plan || self.running != playing || self.midi_until != Some(from);
+        let rebuild = self.restart || self.release_live;
+        let previous = self.midi_until.filter(|_| !rebuild);
+        self.restart = false;
+        self.running = playing;
+        self.midi_until = Some(until);
+        if self.release_live {
+            self.keyboard.clear();
+            self.chase();
+        }
+        let arp = score.has_arp();
+        // At most one pedal and two edges per restored key, plus this block.
+        let mut input = [(0, MidiInput::End); MAX_LIVE + 1 + 2 * 128];
+        let mut count = 0;
+        let mut controls = [UNUSED; MAX_LIVE];
+        let mut moved = 0;
+        self.keyboard.lift(score.latches(from));
+        if rebuild {
+            self.keyboard.restore(arp, |message| {
+                input[count] = (from, message);
+                count += 1;
+            });
+        } else {
+            for &(_, message) in &self.deferred {
+                input[count] = (from, message);
+                count += 1;
+            }
+        }
+        self.deferred.clear();
+        for event in live.iter().take(MAX_LIVE) {
+            let tick = block.from.map_or(first + event.offset as f64 * step, |f| {
+                block.stretch.tick_at(f + u64::from(event.offset))
+            });
+            let tick = (tick.ceil() as Ticks).max(from);
+            if let Some(message) = self.keyboard.input(event, score.latches(tick))
+                && (!matches!(message, MidiInput::Sustain(_)) || arp)
+            {
+                input[count] = (tick, message);
+                count += 1;
+                if !matches!(message, MidiInput::AllNotesOff | MidiInput::AllSoundOff) {
+                    continue;
+                }
+            }
+            controls[moved] = *event;
+            moved += 1;
+        }
+        // Some one-frame blocks contain no tick. Keep the input until its
+        // tick arrives, so the grid is independent of the device block size.
+        let due = input[..count].partition_point(|e| e.0 < until);
+        if count - due <= MAX_LIVE {
+            self.deferred.extend_from_slice(&input[due..count]);
+        } else {
+            // Reconstruct the final physical key state after a flood.
+            self.restart = true;
+        }
+        let offsets = window.as_ref().map(|w| &w.offset_of);
+        let offset = |t| {
+            offsets.map_or_else(
+                || (((t as f64 - first) / step).floor() as u32).min(block.frames as u32 - 1),
+                |f| f(t),
+            )
+        };
+        // The output of the chain has a single owner. Let the normal
+        // controller path release only the song keys on a transport jump.
+        self.by_plan |= self.by_live;
+        self.by_live = 0;
+        let keep = if self.release_plan && previous.is_some() {
+            self.by_plan & player.live_output(score)
+        } else {
+            0
+        };
+        self.by_plan &= !keep;
+        self.held.fill(None);
+        self.prepare(
+            track.0,
+            track.1,
+            window.as_ref().map(|w| Window {
+                from: w.from,
+                until: w.until,
+                offset_of: &w.offset_of,
+            }),
+            &controls[..moved],
+            scratch,
+        );
+        self.by_plan |= keep;
+        if rebuild || moved_clock {
+            player.position(score, from, playing, previous, self.by_plan);
+        }
+        let send = |at: Ticks, key: u8, velocity: u8| {
+            let bit = 1u128 << key;
+            let kind = if velocity == 0 {
+                if self.by_plan & bit == 0 {
+                    return;
+                }
+                self.by_plan &= !bit;
+                NoteKind::Off
+            } else {
+                // Keep space for every possible release, even after fan-out.
+                if self.events.len() >= MAX_EVENTS - 128 {
+                    return;
+                }
+                self.by_plan |= bit;
+                NoteKind::On {
+                    velocity: f32::from(velocity) / 127.,
+                }
+            };
+            // Edits take effect at the block boundary, which can fall
+            // between ticks. Scheduled events keep the song clock.
+            let at = if rebuild && !moved_clock && at == from {
+                0
+            } else {
+                offset(at)
+            };
+            let i = self.events.partition_point(|e| e.offset <= at);
+            self.events.insert(i, event(at, key, kind));
+        };
+        player.run(score, until, playing, &input[..due], send);
     }
 
     /// Takes down the events of a block. `window` is `None` while nothing plays.
@@ -166,20 +549,90 @@ impl Performance {
         std::mem::swap(&mut self.raw, &mut scratch.0);
         self.raw.clear();
         self.raw_controls = 0;
+        let plain = track.midi_fx.is_none();
+        if plain && self.release_live {
+            self.keyboard.clear();
+        }
+        if plain && self.midi_until.take().is_some() {
+            self.resume_plain(track, window.as_ref().map(|w| w.from));
+        }
         self.let_go();
+        let arp = track.midi_fx.as_ref().is_some_and(|score| score.has_arp());
+        if self.arp != arp {
+            self.arp = arp;
+            let pedal = if arp { 0. } else { self.keyboard.pedal };
+            if pedal != 0. || self.controls[64] > 0. {
+                self.push_control(0, event_of(64, pedal), Source::Live);
+                self.controls[64] = pedal;
+                self.live_controls[64] = pedal != 0.;
+            }
+        }
         if let Some(window) = window {
             if std::mem::take(&mut self.chase) {
                 self.chase_controls(track, controls_used, window.from);
             }
             self.collect_controls(track, &window);
-            self.collect_notes(track, &window);
+            if track.midi_fx.is_none() {
+                self.collect_notes(track, &window);
+            }
         }
         for event in live {
+            if plain {
+                self.keyboard.input(event, false);
+            }
             self.push(*event, Source::Live, Rank::ControlOrLive);
         }
         self.raw.sort_by_key(|raw| (raw.event.offset, raw.rank));
         self.resolve();
         std::mem::swap(&mut self.raw, &mut scratch.0);
+    }
+
+    fn resume_plain(&mut self, track: &PlanTrack, from: Option<f64>) {
+        self.keyboard.lift(false);
+        let mut velocity = [0.; 128];
+        let mut plan = 0u128;
+        for (key, held) in self.held.iter_mut().enumerate() {
+            let Some((start, end)) = *held else { continue };
+            if !self.release_plan
+                && from.is_some_and(|t| t < end as f64)
+                && let Ok(i) = track
+                    .notes
+                    .binary_search_by_key(&(start, key as u8), |n| (n.start, n.key))
+            {
+                plan |= 1 << key;
+                velocity[key] = track.notes[i].velocity;
+            } else {
+                *held = None;
+            }
+        }
+        let live = self.keyboard.down;
+        for &(key, v) in &self.keyboard.held {
+            velocity[key as usize] = f32::from(v) / 127.;
+        }
+        let old = self.by_plan;
+        for k in keys(old & !(plan | live)) {
+            self.push(event(0, k, NoteKind::Off), Source::Plan, Rank::Release);
+        }
+        self.by_live = live & old;
+        self.by_plan = old & (!live | plan);
+        for k in keys((plan | live) & !old) {
+            let source = if plan & (1 << k) != 0 {
+                Source::Plan
+            } else {
+                Source::Live
+            };
+            self.push(
+                event(
+                    0,
+                    k,
+                    NoteKind::On {
+                        velocity: velocity[k as usize],
+                    },
+                ),
+                source,
+                Rank::ControlOrLive,
+            );
+        }
     }
 
     pub fn events(&self) -> &[NoteEvent] {
@@ -206,10 +659,10 @@ impl Performance {
         if plan {
             self.held = [None; 128];
         }
-        for control in PEDALS.chain([PRESSURE, PITCH_BEND]) {
+        for control in PEDALS.chain([PRESSURE, PITCH_BEND, 1]) {
             let is_live = self.live_controls[control];
             let is_set = self.controls[control].abs() > 0.0;
-            if is_set && (if is_live { live } else { plan }) {
+            if is_set && (if is_live { live } else { plan && control != 1 }) {
                 let source = if is_live { Source::Live } else { Source::Plan };
                 self.push_control(0, event_of(control, 0.0), source);
                 // So that chasing compares with what the instrument will have.
@@ -222,6 +675,12 @@ impl Performance {
     }
 
     fn push_control(&mut self, offset: u32, kind: NoteKind, source: Source) {
+        if self.arp
+            && source == Source::Plan
+            && matches!(kind, NoteKind::Control { controller: 64, .. })
+        {
+            return;
+        }
         if self.raw_controls < MAX_CONTROLS {
             self.raw_controls += 1;
             self.push(event(offset, 0, kind), source, Rank::ControlOrLive);
@@ -243,6 +702,13 @@ impl Performance {
                 if self.controls[control] != value && !self.live_controls[control] {
                     self.push_control(0, event_of(control, value), Source::Plan);
                 }
+            }
+        }
+        // Removing a region or a lane also removes its last value. Only
+        // controls that Moss holds to the end of a region have a known rest.
+        for id in PEDALS.chain([1, PRESSURE, PITCH_BEND]) {
+            if !seen[id] && !self.live_controls[id] && self.controls[id].abs() > 0. {
+                self.push_control(0, event_of(id, 0.), Source::Plan);
             }
         }
     }
@@ -331,6 +797,9 @@ impl Performance {
                 }
                 kind => {
                     if let Some((control, value)) = control_of(kind) {
+                        if matches!(control, 120 | 123) {
+                            self.by_live = 0;
+                        }
                         self.controls[control] = value;
                         self.live_controls[control] = *source == Source::Live && value != 0.0;
                         self.events.push(*event);

@@ -15,6 +15,12 @@ scripts/drive.sh target/a a.txt --demo
 
 脚本里的 Moss 从不打开麦克风。它有 8 个输入，录音录到的是静音，`microphone 440` 之后是 440 Hz 的正弦波，后一个输入总比前一个轻一点，`microphone 0` 恢复静音，`microphone off` 则完全没有信号，如同设备没有开。隐藏时插件窗口也不出现，只在 `state` 里记为 `window open`。
 
+在仓库根目录运行 `scripts/drive-pair.sh target/chain scripts/drive-chain.py`。两份隐藏静音的 Moss 导入合成的底鼓和贝斯，比较 No Output、侧链压缩、独奏和 Gate 的 WAV。面板菜单用 `click #side-chain`。状态里的 `side chain` 后面是源轨名。两个人的文件和截图在各自的子目录里。
+
+`scripts/drive-pair.sh target/flexpitch scripts/drive-flexpitch.py` 用合成的单声部旋律测试两人同时改音高和增益、撤销、六个把手、移动、修剪、切开接合、校音、转 MIDI 和整段移调，最后逐采样比较两份 WAV。等 `here pitch notes 8` 后用 `#pitch-note-2` 和 `#pitch-2-Gain` 操作第 3 个音。各自目录下的 `editor.png` 显示选中的音和把手。Anna 的 `menu.png` 显示右键菜单，`tracks.png` 显示轨道拉高后的音符和片段检查器。
+
+多路乐器的按钮是 `#add-output-bus` 和 `#remove-output-bus`。总线状态的 `input "Kit" pair 2` 表示乐器 Kit 的第二对输出。无需安装插件的双人测试可用 `cargo test --offline -p moss-session --test prints output_pairs`。
+
 ## 示例
 
 ```text
@@ -55,6 +61,20 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前工程：前半部分是速度点、标记、段落、轨道（最后是总线和总输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、region、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、分享状态和邀请、在线的人、正在做的事和最近的提示。两个人打开同一个工程时，前半部分只有以 `here` 标出的内容可以不同。`clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 单独检查窄面板可用 `target/release/moss --mute --show controls --capture controls.png 0`。
 
+## 通过 MCP 编曲
+
+```sh
+scripts/drive-agent.py target/agent
+```
+
+复用下面的双人脚本。Python 扮演客户端，向 Anna 的 `moss mcp --profile …` 发请求，不启动外部 agent。检查超长和损坏的消息、默认关闭、拒绝和允许、取消、同名连接之间的撤销限制、编曲、测量、撤销、两份并轨和断开。声音来自临时生成的脉冲文件，不录麦克风。运行目录的 `anna/` 有 `agents.png`、`question.png`、`connected.png`、`working.png`、`clients.png`。也可以用 `scripts/drive-pair.sh target/agent scripts/drive-agent.py`。
+
+## 通道条编组
+
+在仓库根目录运行 `scripts/drive-pair.sh target/groups scripts/drive-groups.py`。两份隐藏静音的 Moss 使用 1440×900 的工程窗口。Anna 连选通道条，建组并改名。Ben 拖推子时 Anna 加入另一条轨道。点一个片段时 Ben 选中两个，Anna 按 ⇧G 后只选中一个。最后逐采样比较两份 WAV。脚本只导入合成的测试音。
+
+用 `text strips.txt` 查每个 `#group-slot` 的文字和位置。菜单里有 `#new-group`、`#group-settings` 和 `#groups-active`。设置面板中 `#group-member-0` 是第一条通道条，`#group-send-0` 是发送 1，`#close-groups` 关闭面板。图片在本次运行的 anna 和 ben 文件夹里。
+
 ## 虚拟 MIDI 键盘
 
 ```sh
@@ -81,7 +101,27 @@ scripts/drive-pair.sh target/mix scripts/drive-mixing.py
 
 只编译一次，启动两个隐藏、静音的 Moss。Anna 把空的演示工程另存后分享，Ben 在本机加入。每次运行都会在输出目录中新建一个文件夹，路径印在第一行。里面的 `anna/` 和 `ben/` 各有自己的设置、命令、日志、截图和并轨文件。脚本结束或出错时两个进程都会退出。
 
-自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），15 秒后仍不一致就列出差异。`expect(文字)` 还会检查两边的工程都含有这段文字。`compare("mix.wav")` 比较两边同名的并轨文件，返回左右声道的采样、峰值和最大差别（dBFS）。
+自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），15 秒后仍不一致就列出差异。`expect(文字)` 还会检查两边的工程都含有这段文字。`anna.slot(1, "output-slot")` 给出调音台第二条通道上这个控件的位置，通道条多一行少一行都不用改脚本。`compare("mix.wav")` 比较两边同名的并轨文件，返回左右声道的采样、峰值和最大差别（dBFS）。
+
+检查自带乐器时，两边都留空插件目录。
+
+```sh
+scripts/drive-pair.sh target/instruments/pair scripts/drive-instruments.py
+```
+
+Anna 导入 MIDI，依次打开 Synth、Drums 和 Sampler，再把一个音频片段拖到轨道头。Ben 改滤波器，在钢琴卷帘里加音符。脚本比较两边的 `shared.wav`，检查非静音和逐采样相等。面板截图在 `anna/Synth.png`、`anna/Drums.png`、`anna/Sampler.png`。状态里 `slot` 的主人是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒放开关。`here sample Ready` 表示这台电脑已经拿到文件。
+
+- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预设，`#preset-0` 是第一项。
+- `#pad-38` 选军鼓并试听。拖 `#knob-2001` 改截止频率。
+- `#zone-0` 选第一个分区，`#sample-0` 到 `#sample-4` 依次为头、尾、循环头、循环尾、交叉长度。后三项要先点 `#sampler-Loop`。上下拖 `#zone-field-0` 到 `#zone-field-8` 调整分区下方从左到右的各项。
+
+检查 MIDI 效果和量化面板也用两个隐藏、静音的窗口。
+
+```sh
+scripts/drive-pair.sh target/midifx scripts/drive-midifx.py
+```
+
+Anna 用 `#midi-fx-add` 插入琶音器并选预设。Ben 点 `#midi-fx-slot` 打开面板，用 `#knob-3001` 改速度，在钢琴卷帘加音。两边从和弦中间播放，检查 `middle.txt` 的播放位置，再比较整首并轨的每个采样。Anna 点 `#region-more` 查看量化参数，用 `#apply-midi-fx` 写回。脚本检查十六个音符的时间、长度、键号和力度，对比写回前后的 `shared.wav` 和 `written.wav`，然后撤销。看 `anna/Arpeggiator.png`、`anna/Chord.png`、`anna/mixer.png`、`anna/chain.png`、`anna/inspector.png` 和 `ben/notes.png`。
 
 两边默认都没有插件。只给一个人装插件，用 `MOSS_DRIVE_PLUGINS_ANNA` 或 `MOSS_DRIVE_PLUGINS_BEN` 指定文件夹。`scripts/drive-prints.py` 检查 Ben 没有装某个效果器时听到的是否和 Anna 一样，`MOSS_EFFECT` 写效果器的名字：
 

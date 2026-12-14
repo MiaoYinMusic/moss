@@ -277,6 +277,7 @@ pub struct FakePlugins {
     started: RefCell<Vec<Weak<FakePlugin>>>,
     /// How many have been started, also offline ones.
     pub loads: Cell<usize>,
+    pub outputs: RefCell<Vec<String>>,
     /// The next ones do not start.
     pub is_broken: Cell<bool>,
 }
@@ -304,17 +305,24 @@ impl FakePlugins {
 }
 
 impl PluginHost for FakePlugins {
-    fn is_installed(&self, plugin: &Plugin) -> bool {
-        !self.removed.borrow().contains(&plugin.class_id)
+    fn is_installed(&self, plugin: &moss_model::Device) -> bool {
+        !self
+            .removed
+            .borrow()
+            .contains(&plugin.plugin().unwrap().class_id)
     }
 
-    fn has_same_version(&self, plugin: &Plugin) -> bool {
-        self.is_installed(plugin) && !self.updated.borrow().contains(&plugin.class_id)
+    fn has_same_version(&self, plugin: &moss_model::Device) -> bool {
+        self.is_installed(plugin)
+            && !self
+                .updated
+                .borrow()
+                .contains(&plugin.plugin().unwrap().class_id)
     }
 
     fn load(
         &self,
-        plugin: &Plugin,
+        plugin: &moss_model::Device,
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
@@ -322,9 +330,11 @@ impl PluginHost for FakePlugins {
             let error = PluginError::NotStarted("it is broken".into());
             return Box::pin(future::ready(Err(error)));
         }
+        let plugin = plugin.plugin().unwrap();
         self.loads.set(self.loads.get() + 1);
         let settings = Arc::new(Settings::default());
         let fake = Rc::new(FakePlugin {
+            outputs: self.outputs.borrow().clone(),
             plugin: plugin.clone(),
             settings: settings.clone(),
             editor_is_open: Cell::new(false),
@@ -344,7 +354,7 @@ impl PluginHost for FakePlugins {
         }
         let processor: Box<dyn AudioProcessor> = match plugin.is_instrument {
             true => Box::new(FakeOrgan::new(settings, config.sample_rate)),
-            false => Box::new(FakeGain(settings)),
+            false => Box::new(FakeGain(settings, None)),
         };
         let loaded: Box<dyn LoadedPlugin> = Box::new(Loaded(fake));
         Box::pin(future::ready(Ok((loaded, processor))))
@@ -353,6 +363,7 @@ impl PluginHost for FakePlugins {
 
 /// What the test can do to a plugin that a session has loaded.
 pub struct FakePlugin {
+    outputs: Vec<String>,
     pub plugin: Plugin,
     settings: Arc<Settings>,
     editor_is_open: Cell<bool>,
@@ -421,6 +432,9 @@ impl Loaded {
 }
 
 impl LoadedPlugin for Loaded {
+    fn output_names(&self) -> &[String] {
+        &self.0.outputs
+    }
     fn take_edits(&self) -> Vec<TimedEdit> {
         self.0.edits.take()
     }
@@ -546,6 +560,7 @@ impl LoadedPlugin for Loaded {
 /// A tone per key. The knob is how much of its octave sounds along. Its output
 /// does not depend on how time is cut into blocks.
 struct FakeOrgan {
+    output: [f32; moss_engine::MAX_BLOCK],
     settings: Arc<Settings>,
     rate: f64,
     keys: [Tone; 128],
@@ -572,6 +587,7 @@ impl FakeOrgan {
             settings,
             rate,
             keys: [Tone::default(); 128],
+            output: [0.; moss_engine::MAX_BLOCK],
             sustain: false,
             bend: 0.0,
         }
@@ -630,6 +646,12 @@ impl FakeOrgan {
 }
 
 impl AudioProcessor for FakeOrgan {
+    fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
+        for i in 0..l.len() {
+            l[i] = self.output[i] * f32::from(pair) * 0.25;
+            r[i] = -l[i];
+        }
+    }
     fn reset(&mut self) {
         for tone in &mut self.keys {
             (tone.is_down, tone.is_held) = (false, false);
@@ -652,15 +674,21 @@ impl AudioProcessor for FakeOrgan {
                 self.handle(note);
             }
             let sample = if is_dead { 0.0 } else { self.next_frame() };
+            self.output[frame] = sample;
             (left[frame], right[frame]) = (sample, sample);
         }
     }
 }
 
 /// At 0, the sound passes unchanged; at 255, nothing does.
-struct FakeGain(Arc<Settings>);
+struct FakeGain(Arc<Settings>, Option<[f32; moss_engine::MAX_BLOCK]>);
 
 impl AudioProcessor for FakeGain {
+    fn side_chain(&mut self, l: &[f32], _: &[f32]) {
+        let mut key = [0.; moss_engine::MAX_BLOCK];
+        key[..l.len()].copy_from_slice(l);
+        self.1 = Some(key);
+    }
     fn process(
         &mut self,
         _: &Transport,
@@ -681,9 +709,11 @@ impl AudioProcessor for FakeGain {
             } else {
                 1.0 - f32::from(self.0.knob.load(Relaxed)) / 255.0
             };
+            let gain = self.1.as_ref().map_or(gain, |key| gain * key[i].abs());
             *l *= gain;
             *r *= gain;
         }
+        self.1 = None;
     }
 }
 

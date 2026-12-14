@@ -25,6 +25,24 @@ fn check(x: &[f32], speed: f64) -> Arc<[f32]> {
 }
 
 #[test]
+fn transpose_keeps_the_file_clock_and_can_be_cancelled() {
+    let input: Vec<_> = (0..RATE + 1)
+        .flat_map(|i| [sine(i, 330.), sine(i, 440.)])
+        .collect();
+    assert!(transpose(&input, 0., |_| true).unwrap().as_ref() == input);
+    for semitones in [-25., 3.25, 25.] {
+        let output = transpose(&input, semitones, |_| true).unwrap();
+        assert_eq!(output.len(), input.len());
+        assert!(output.iter().all(|s| s.is_finite()));
+        assert!(power(&output) > 0.01);
+        assert!(transpose(&input, semitones, |p| p < 0.25).is_none());
+    }
+    for bad in [f32::NAN, -25.1, 25.1] {
+        assert!(transpose(&input, bad, |_| true).is_none());
+    }
+}
+
+#[test]
 fn two_pitches_stay_put() {
     let x: Vec<_> = (0..2 * RATE + 1)
         .flat_map(|i| [sine(i, 440.), sine(i, 660.)])
@@ -631,4 +649,40 @@ fn isolated_unmarked_impulse_survives_compression() {
     );
     assert_eq!(y[12000], 1.);
     assert!(y[10000..12000].iter().all(|v| v.abs() < 0.01));
+}
+
+/// One marker map for several microphones: each has heard the hits a little
+/// earlier or later than the one that the markers come from.
+#[test]
+fn microphones_with_one_map_keep_their_distance() {
+    let map = [
+        point(12000, 12000),
+        point(24000, 25800),
+        point(36000, 36600),
+        point(48000, 48000),
+    ];
+    for delay in [-720, -90, 0, 90, 720i64] {
+        let mut x = vec![0.; 4 * RATE];
+        for hit in &map[1..3] {
+            let at = (hit.frame + delay) as usize;
+            for i in 0..4000 {
+                x[2 * (at + i)] = 0.8 * (-(i as f32) / 700.).exp() * sine(i, 900.).signum();
+            }
+        }
+        for speed in [1., 0.8] {
+            let y = render(&x, &map, speed, Method::Slicing);
+            let mut from = 0;
+            for hit in &map[1..3] {
+                let marker = (hit.heard_at as f64 / speed).round() as i64;
+                let wanted = (marker + delay) as usize;
+                let quiet = y[2 * from..2 * (wanted - 400)].chunks(2);
+                assert!(quiet.skip(6000).all(|v| v[0].abs() < 0.2), "{delay}");
+                let at = (wanted - 400..wanted + 400)
+                    .find(|&i| y[2 * i].abs() > 0.5)
+                    .unwrap();
+                assert_eq!(at, wanted, "{delay} at {speed}");
+                from = at;
+            }
+        }
+    }
 }

@@ -270,6 +270,16 @@ impl Mixing {
                 let of = Automated::Level(SendId::from_raw(send));
                 self.turn(session, of, db, finished, cx)?;
             }
+            InstrumentOutput { track, add } => session
+                .edit(|e| {
+                    let track = track_id(track);
+                    if add {
+                        e.add_output_bus(track).map(|_| ())
+                    } else {
+                        e.remove_output_bus(track)
+                    }
+                })
+                .map_err(sentence)?,
             BypassSend { send, bypassed } => session
                 .edit(|e| e.bypass_send(SendId::from_raw(send), bypassed))
                 .map_err(sentence)?,
@@ -288,18 +298,24 @@ impl Mixing {
                 exclusive,
             } => {
                 if exclusive {
-                    session.disarm_tracks();
+                    session.arm_track_exclusively(track_id(track), armed);
+                } else {
+                    session.arm_track(track_id(track), armed);
                 }
-                session.arm_track(track_id(track), armed);
             }
             // The window opens them.
-            OpenInputs { .. } | OpenSends { .. } | OpenOutputs { .. } | OpenAutomation { .. } => {}
+            SideChain { .. }
+            | OpenInputs { .. }
+            | OpenSends { .. }
+            | OpenOutputs { .. }
+            | OpenAutomation { .. } => {}
             SetInput { track, input } => session
                 .set_track_input(track_id(track), input)
                 .map_err(sentence)?,
-            Rename { track, ref name } => session
-                .edit(|e| e.rename_track(track_id(track), name))
-                .map_err(sentence)?,
+            Rename { track, ref name } => {
+                let tracks = session.selected_strips(track_id(track));
+                session.rename_tracks(&tracks, name).map_err(sentence)?
+            }
             SetFollowTempo { track, follow } => {
                 let clips: Vec<_> = self
                     .selection
@@ -315,6 +331,43 @@ impl Mixing {
                 session
                     .edit(|e| e.set_follow_tempo(&clips, follow))
                     .map_err(sentence)?;
+            }
+            AddPlugin {
+                track,
+                ref choice,
+                position,
+            } if let Some(fx) = choice.midi => {
+                self.new_effect = Some(
+                    session
+                        .insert_midi_effect(track_id(track), fx, Some(position))
+                        .map_err(sentence)?,
+                );
+            }
+            ReplacePlugin { slot, ref choice } if let Some(fx) = choice.midi => {
+                self.new_effect = Some(
+                    session
+                        .edit(|e| {
+                            e.replace_slot(slot_id(slot), moss_model::Device::MidiFx(fx), None)
+                        })
+                        .map_err(sentence)?,
+                );
+            }
+            AddPlugin {
+                track, ref choice, ..
+            } if let Some(kind) = choice.native => {
+                self.new_effect = Some(
+                    session
+                        .insert_instrument(track_id(track), kind)
+                        .map_err(sentence)?,
+                );
+            }
+            ReplacePlugin { slot, ref choice } if let Some(kind) = choice.native => {
+                let track = session
+                    .project()
+                    .slot(slot_id(slot))
+                    .ok_or("Select an existing instrument.")?
+                    .track;
+                self.new_effect = Some(session.insert_instrument(track, kind).map_err(sentence)?);
             }
             AddPlugin {
                 track,
@@ -359,9 +412,16 @@ impl Mixing {
             OpenPlugin { slot } => session
                 .open_plugin_window(slot_id(slot))
                 .map_err(sentence)?,
-            TakeOverPlugin { slot } => session
-                .take_over_plugins(&[slot_id(slot)])
-                .map_err(sentence)?,
+            TakeOverPlugin { slot } => {
+                let mut id = slot_id(slot);
+                if let Some(s) = session.project().slot(id)
+                    && s.device.midi_effect().is_some()
+                    && let Some(owner) = session.project().instrument(s.track)
+                {
+                    id = owner.id;
+                }
+                session.take_over_plugins(&[id]).map_err(sentence)?;
+            }
             RestartPlugin { slot } => session.restart_plugin(slot_id(slot)).map_err(sentence)?,
             ResetPeak { track } => {
                 if let Some(level) = self.levels.iter_mut().find(|l| l.0 == track) {
@@ -381,10 +441,14 @@ impl Mixing {
         session: &mut Session,
         event: &RegionEvent,
     ) -> Result<(), String> {
-        if let RegionEvent::SetQuantize { regions, quantize } = event
+        if let RegionEvent::SetQuantize {
+            regions,
+            quantize,
+            options,
+        } = event
             && *quantize != Quantize::Off
         {
-            return self::quantize(session, &ids(regions), grid(*quantize));
+            return quantize_with(session, &ids(regions), grid(*quantize), *options);
         }
         session.edit(|e| edit_regions(e, event)).map_err(sentence)
     }
@@ -415,12 +479,20 @@ pub fn turn(
 
 /// Moves notes and hits to the grid, in one step.
 pub fn quantize(session: &mut Session, regions: &[ClipId], grid: i64) -> Result<(), String> {
+    quantize_with(session, regions, grid, Default::default())
+}
+fn quantize_with(
+    session: &mut Session,
+    regions: &[ClipId],
+    grid: i64,
+    options: moss_model::QuantizeOptions,
+) -> Result<(), String> {
     let is_midi = |id: &ClipId| {
         let clip = session.project().clip(*id);
         clip.is_none_or(|clip| clip.kind == TrackKind::Instrument)
     };
     let (notes, sounds): (Vec<_>, Vec<_>) = regions.iter().copied().partition(is_midi);
-    let audio = match audio::quantizing(session, &sounds, grid) {
+    let audio = match audio::quantizing(session, &sounds, grid, options) {
         Ok(audio) => Some(audio),
         // That the sound is not here is no reason to leave the notes.
         Err(SessionError::Edit(EditError::Impossible(_))) if !notes.is_empty() => None,
@@ -429,7 +501,7 @@ pub fn quantize(session: &mut Session, regions: &[ClipId], grid: i64) -> Result<
     let quantize = |e: &mut Editor| {
         if !notes.is_empty() {
             edit_notes(e, &notes, "Quantize Notes", |e, source, notes| {
-                e.quantize_notes(source, notes, grid, 1.)
+                e.quantize_notes_with(source, notes, grid, options)
             })?;
         }
         match audio.as_ref().map_or(Ok(()), |audio| audio(e)) {
@@ -437,7 +509,9 @@ pub fn quantize(session: &mut Session, regions: &[ClipId], grid: i64) -> Result<
             result => result,
         }
     };
-    (session.edit(|e| e.group("Quantize", quantize))).map_err(sentence)
+    // What is too large for the others must not change this copy alone.
+    (session.edit(|e| e.group_within(moss_session::MAX_CHANGE, "Quantize", quantize)))
+        .map_err(sentence)
 }
 
 fn sentence(e: impl Into<SessionError>) -> String {
@@ -501,12 +575,16 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
             TrackKind::Output => StripKind::Output,
         },
         slots: project
-            .slots(track.id)
+            .midi_slots(track.id)
             .iter()
+            .chain(project.slots(track.id))
             .map(|slot| slot_data(session, slot))
             .collect(),
         sends: sends.collect(),
-        output: track.output.map(name_of),
+        output: track
+            .output
+            .map(name_of)
+            .or_else(|| (track.id != TrackId::OUTPUT).then(|| "No Output".into())),
         automation: AutomationData {
             mode: session.automation_mode(track.id),
             has_curves: !project.automated(track.id).is_empty(),
@@ -533,6 +611,7 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
 
 fn slot_data(session: &Session, slot: &Slot) -> SlotData {
     let state = session.slot_state(slot.id);
+    let auxiliary = state.has_side_chain;
     let locked_by = session.editor().slot_locked_by(slot.id).map(|person| {
         session.editor().author_name(&Author {
             person,
@@ -564,7 +643,25 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
     };
     SlotData {
         id: slot.id.raw(),
-        name: slot.device.name().into(),
+        name: if slot.side_chain.is_some() {
+            format!("SC · {}", slot.device.name())
+        } else {
+            slot.device.name().into()
+        },
+        outputs: slot.output_names.len(),
+        connected: if slot.device.is_instrument() {
+            session.project().output_buses(slot.track).count()
+        } else {
+            0
+        },
+        can_key: !slot.device.is_instrument()
+            && (auxiliary
+                || slot.side_chain.is_some()
+                || matches!(
+                    session.effect(slot.id),
+                    Some(moss_session::Effect::Compressor | moss_session::Effect::Gate)
+                )),
+        midi: slot.device.midi_effect().is_some(),
         instrument: slot.device.is_instrument(),
         bypassed: slot.bypassed,
         state,
@@ -588,7 +685,12 @@ fn slot_status(status: SlotStatus) -> SlotState {
 
 fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
     let audio = clip.kind == TrackKind::Audio;
-    let version = (!audio && single).then(|| {
+    let local = clip.pinned.is_none()
+        && session
+            .project()
+            .instrument(clip.sound_from)
+            .is_some_and(|s| s.device.has_knobs());
+    let version = (!audio && single && !local).then(|| {
         let mut choices: Vec<_> = session
             .project()
             .versions_of(clip.source)
@@ -626,7 +728,8 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
         muted: clip.muted,
         looped: clip.looped != Loop::Off,
         quantize: Some(Quantize::Off),
-        transpose: (!audio).then_some(0),
+        transpose: Some(clip.transpose),
+        fine_tune: audio.then_some(clip.fine_tune),
         velocity: (!audio).then_some(0),
         gain_db: Some(clip.gain_db as f32),
         colour: clip.colour,
@@ -636,7 +739,7 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
         } else if session
             .project()
             .track(clip.track)
-            .is_some_and(|t| t.flex.is_some())
+            .is_some_and(|t| !moss_model::FlexMode::allows_reverse(t.flex))
         {
             Some("Turn off Flex to use Reverse.")
         } else {
@@ -694,8 +797,17 @@ fn edit_regions(e: &mut Editor, event: &RegionEvent) -> Result<(), EditError> {
             e.pin_version(id, version)
         }
         // It needs to know more than the editor does.
+        ApplyMidi(regions) => e.apply_midi_effects(&ids(regions)),
         SetQuantize { .. } => Ok(()),
+        FineTune { regions, cents } => e.set_region_fine_tune(&ids(regions), i32::from(*cents)),
         SetTranspose { regions, semitones } => {
+            if regions
+                .first()
+                .and_then(|id| e.project().clip(ClipId::from_raw(*id)))
+                .is_some_and(|c| c.kind == TrackKind::Audio)
+            {
+                return e.set_region_transpose(&ids(regions), i32::from(*semitones));
+            }
             edit_notes(e, &ids(regions), "Transpose Notes", |e, source, notes| {
                 e.move_notes(source, notes, 0, (*semitones).into())
             })
@@ -739,7 +851,7 @@ fn edit_notes(
     })
 }
 
-fn grid(q: Quantize) -> i64 {
+pub(crate) fn grid(q: Quantize) -> i64 {
     use Quantize::*;
     let quarter = TICKS_PER_QUARTER;
     match q {

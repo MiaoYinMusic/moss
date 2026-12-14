@@ -4,12 +4,14 @@ members = [
     "crates/model",
     "crates/engine",
     "crates/effects",
+    "crates/instruments",
     "crates/host",
     "crates/media",
     "crates/midi",
     "crates/sync",
     "crates/stretch",
     "crates/session",
+    "crates/actions",
     "crates/app",
 ]
 
@@ -24,12 +26,14 @@ publish = false
 moss-model = { path = "crates/model" }
 moss-engine = { path = "crates/engine" }
 moss-effects = { path = "crates/effects" }
+moss-instruments = { path = "crates/instruments" }
 moss-host = { path = "crates/host" }
 moss-media = { path = "crates/media" }
 moss-midi = { path = "crates/midi" }
 moss-sync = { path = "crates/sync" }
 moss-stretch = { path = "crates/stretch" }
 moss-session = { path = "crates/session" }
+moss-actions = { path = "crates/actions" }
 
 # UI. `runtime_shaders` compiles Metal shaders at startup, so the separate
 # Xcode "Metal Toolchain" download is not needed.
@@ -47,6 +51,10 @@ ulid = "3.0.0"   # stable entity IDs
 serde = { version = "1.0.230", features = ["derive"] }
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
 sha2 = "0.11.3"  # names of audio files, and checks of updates; in the dependency tree through GPUI
+
+# What agents send and get. Both are in the dependency tree through GPUI already.
+serde_json = "1.0.157"
+schemars = "1.2.3"         # the parameters of an action, described from its Rust type
 
 # Both are in the dependency tree through GPUI already.
 libc = "0.2.191"           # shared memory and real-time threads for plugin processes

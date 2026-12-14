@@ -45,8 +45,11 @@ pub fn track_of(w: &Workspace) -> Option<TrackId> {
 
 /// The track whose Flex the key switches.
 pub fn flex_track(w: &Workspace) -> Option<TrackId> {
-    let selected = w.selection().track.and_then(|track| audio_track(w, track));
-    selected.or_else(|| track_of(w))
+    let session = w.session();
+    let selected = session.audio_tracks(&session.selected_tracks());
+    let focused = w.selection().track.filter(|track| selected.contains(track));
+    let first = selected.first().copied();
+    focused.or(first).or_else(|| track_of(w))
 }
 
 fn audio_track(w: &Workspace, track: TrackId) -> Option<TrackId> {
@@ -113,6 +116,11 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
             period,
             flex: project.flex(clip.source),
             edges: project.flex_edges(&clip)?,
+            pitches: if track.flex == Some(FlexMode::Pitch) {
+                session.pitches_for(clip.source).map(Arc::new)
+            } else {
+                None
+            },
             analysis: session.analysis(recording.file),
             peaks: w.peaks(recording.file),
             frames: session.frames(recording.file),
@@ -161,6 +169,11 @@ pub fn edit(
     event: &AudioEvent,
 ) -> Result<(), SessionError> {
     match event {
+        AudioEvent::Pitch {
+            clip,
+            notes,
+            action,
+        } => session.edit(|e| action.apply(e, *clip, notes)),
         AudioEvent::Flex {
             clip,
             points,
@@ -170,16 +183,24 @@ pub fn edit(
             session.edit(|e| e.delete_flex_markers(*clip, &[*frame]))
         }
         AudioEvent::ToggleFlex => {
-            let now = session.project().track(track);
-            let now = now.map(|track| (track.flex, track.flex_before));
-            let mode = match now {
-                Some((Some(_), _)) => None,
-                Some((None, Some(before))) => Some(before),
-                _ => Some(suggested(session, track, selected)?),
+            let is_on = |id| {
+                session
+                    .project()
+                    .track(id)
+                    .is_some_and(|t| t.flex.is_some())
             };
-            session.edit(|e| e.set_track_flex(track, mode))
+            let modes = match is_on(track) {
+                true => flex_tracks(session, track).map(|id| (id, None)).collect(),
+                false => turned_on(session, track, selected)?,
+            };
+            session.set_flex_modes(&modes)
         }
-        AudioEvent::SetMode(mode) => session.edit(|e| e.set_track_flex(track, Some(*mode))),
+        AudioEvent::SetMode(mode) => {
+            let modes: Vec<_> = flex_tracks(session, track)
+                .map(|id| (id, Some(*mode)))
+                .collect();
+            session.set_flex_modes(&modes)
+        }
         AudioEvent::Select { .. }
         | AudioEvent::SelectAll
         | AudioEvent::Quantize(_)
@@ -200,6 +221,37 @@ fn is_listening(session: &Session, clip: &Clip) -> bool {
     let state = recording.map(|recording| session.file_state(recording.file));
     matches!(state, Some(FileState::Ready | FileState::Loading(_)))
         && analysis(session, clip).is_none()
+}
+
+/// This track, with the others that are selected together with it.
+fn flex_tracks(session: &Session, track: TrackId) -> impl Iterator<Item = TrackId> {
+    let tracks = session.audio_tracks(&session.selected_strips(track));
+    tracks.into_iter()
+}
+
+/// The modes with which Flex comes on. Leaves out the tracks where nobody can tell
+/// yet, unless there are no others.
+fn turned_on(
+    session: &Session,
+    track: TrackId,
+    selected: &[ClipId],
+) -> Result<Vec<(TrackId, Option<FlexMode>)>, SessionError> {
+    let mut modes = Vec::new();
+    let mut problem = None;
+    for id in flex_tracks(session, track) {
+        let before = session
+            .project()
+            .track(id)
+            .and_then(|t| t.flex.or(t.flex_before));
+        match before.map_or_else(|| suggested(session, id, selected), Ok) {
+            Ok(mode) => modes.push((id, Some(mode))),
+            Err(error) => problem = Some(error),
+        }
+    }
+    match problem {
+        Some(error) if modes.is_empty() => Err(error),
+        _ => Ok(modes),
+    }
 }
 
 /// Drums are cut into slices. Everything else is stretched.
@@ -252,16 +304,13 @@ pub fn quantizing(
     session: &Session,
     clips: &[ClipId],
     grid: Ticks,
+    options: moss_model::QuantizeOptions,
 ) -> Result<impl Fn(&mut Editor) -> Result<(), EditError> + use<>, SessionError> {
     let struck = struck(session, clips)?;
     Ok(move |e: &mut Editor| {
         at_least_one(&struck, |(clip, analysis)| {
-            e.quantize_audio(clip.id, &hits(analysis), grid, 1.0)?;
-            let track = e.project().track(clip.track);
-            match track.is_some_and(|track| track.flex.is_none()) {
-                true => e.set_track_flex(clip.track, Some(analysis.mode)),
-                false => Ok(()),
-            }
+            e.quantize_recording_with(clip.id, &hits(analysis), grid, analysis.mode, options)
+                .map(drop)
         })
     })
 }

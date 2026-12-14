@@ -100,6 +100,12 @@ fn write_track(
         if track.muted { " muted" } else { "" }
     )?;
     let name = |id| project.track(id).map_or("", |track: &Track| &track.name);
+    if let Some((from, pair)) = track.input {
+        writeln!(out, "  input {:?} pair {}", name(from), pair + 1)?;
+    }
+    if track.output.is_none() && track.id != TrackId::OUTPUT {
+        writeln!(out, "  No Output")?;
+    }
     if let Some(to) = track.output
         && to != TrackId::OUTPUT
     {
@@ -119,10 +125,17 @@ fn write_track(
         let name = session.name_of(of).unwrap_or_default();
         writeln!(out, "  curve {name:?} {}", points.join(", "))?;
     }
+    if let Some(mode) = track.flex {
+        writeln!(out, "  flex {mode:?}")?;
+    }
     if track.ignores_automation {
         writeln!(out, "  automation off")?;
     }
-    for slot in project.slots(track.id) {
+    for slot in project
+        .midi_slots(track.id)
+        .iter()
+        .chain(project.slots(track.id))
+    {
         let owner = slot.owner.and_then(|id| project.person(id));
         let state = session.slot_state(slot.id);
         writeln!(
@@ -133,12 +146,31 @@ fn write_track(
             if slot.state.is_some() { "kept" } else { "none" },
             if slot.bypassed { " bypassed" } else { "" },
         )?;
+        if let Some(id) = slot.side_chain {
+            writeln!(out, "    side chain {:?}", name(id))?;
+        }
         let effect = session.effect(slot.id);
         for (id, value) in &slot.knobs {
-            if let Some(knob) = effect.and_then(|effect| effect.parameter(*id)) {
+            if let Some(knob) = effect
+                .and_then(|effect| effect.parameter(*id))
+                .or_else(|| session.instrument(slot.id)?.parameter(*id))
+                .or_else(|| {
+                    moss_session::midi_parameters(session.midi_effect(slot.id)?)
+                        .iter()
+                        .find(|p| p.id == *id)
+                })
+            {
                 let (group, name) = (knob.group, knob.name);
                 writeln!(out, "    knob {group:?} {name:?} {}", knob.text(*value))?;
             }
+        }
+        for (_, z) in session.zones(slot.id) {
+            writeln!(
+                out,
+                "    zone {} key {} frames {}..{} reverse {}",
+                z.file, z.root, z.start, z.end, z.reverse
+            )?;
+            writeln!(out, "    here sample {:?}", session.file_state(z.file))?;
         }
         let window = if state.window_is_open {
             ", window open"
@@ -153,6 +185,13 @@ fn write_track(
         let mut extra = String::new();
         if clip.gain_db != 0. {
             write!(extra, " gain {:.3}", clip.gain_db)?;
+        }
+        if clip.transpose != 0 || clip.fine_tune != 0 {
+            write!(
+                extra,
+                " transpose {} fine {}",
+                clip.transpose, clip.fine_tune
+            )?;
         }
         if clip.reverse {
             extra += " reverse";
@@ -182,6 +221,26 @@ fn write_track(
             "  region {:?} start {} length {} source {}..{}{extra}",
             clip.name, clip.start, clip.length, clip.source_start, clip.source_end
         )?;
+        if track.flex == Some(moss_model::FlexMode::Pitch) {
+            for n in project.pitch_notes(clip.source, &[]) {
+                writeln!(
+                    out,
+                    "    pitch {}..{} heard {} shift {} drift {} {} vibrato {} gain {} formant {}",
+                    n.from,
+                    n.to,
+                    n.heard,
+                    n.shift,
+                    n.drift_in,
+                    n.drift_out,
+                    n.vibrato,
+                    n.gain,
+                    n.formant
+                )?;
+            }
+            if let Some(found) = session.pitches_for(clip.source) {
+                writeln!(out, "    here pitch notes {}", found.notes.len())?;
+            }
+        }
         let notes: Vec<_> = project
             .notes(clip.source)
             .iter()

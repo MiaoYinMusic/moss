@@ -2,15 +2,15 @@
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
 use moss_media::{Format, Sound, Store, write_wav};
 use moss_model::{FileHash, NewRecording, TrackId, TrackKind};
 
-use super::api::Import;
 use super::task::{Signals, Task};
 use super::temporary::TemporaryFile;
+use super::{SampleTarget, api::Import};
 use crate::state::{Core, extension_of, file_hash};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
@@ -92,7 +92,7 @@ impl Imports {
             && let Some(import) = self.waiting.pop_front()
         {
             let (path, store) = (import.path.clone(), core.store.clone());
-            let task = Task::start(move |signals| fetch(&path, &store, signals));
+            let task = Task::start(move |signals| fetch(&path, &store, signals, false));
             self.current = Some((import, task));
         }
     }
@@ -112,7 +112,22 @@ impl Imports {
         let (import, _) = self.current.take()?;
         self.start_next(core);
         let result = result.and_then(|imported| {
-            place(core, &import, &imported)?;
+            match import.sample {
+                Some(target) => {
+                    let frames = imported.sound.samples.len() as u64 / 2;
+                    let zone = moss_model::Zone::new(imported.file, frames);
+                    super::sampler::put(
+                        core,
+                        target,
+                        &stem(&import.path),
+                        &file_name(&import.path),
+                        zone,
+                    )?;
+                }
+                None => {
+                    place(core, &import, &imported, None)?;
+                }
+            }
             Ok((imported.file, imported.sound))
         });
         let failed = |error: SessionError| {
@@ -137,6 +152,169 @@ impl Imports {
     }
 }
 
+/// An agent owns this task. Closing the connection drops it, so it cannot
+/// be resumed as a manual import when the project opens again.
+pub struct FileImport {
+    task: Task<Content>,
+    import: Import,
+    project: Option<PathBuf>,
+    by: crate::AgentEdit,
+}
+
+enum Content {
+    Audio(Imported),
+    Midi(moss_media::midi_file::Song),
+}
+
+impl FileImport {
+    pub fn progress(&self) -> f32 {
+        self.task.progress()
+    }
+
+    pub fn start(
+        session: &crate::Session,
+        path: PathBuf,
+        track: Option<TrackId>,
+        at: i64,
+        midi: bool,
+        by: crate::AgentEdit,
+    ) -> Self {
+        let store = session.core.store.clone();
+        let project = session.path();
+        let import = Import {
+            path: path.clone(),
+            track,
+            at,
+            sample: None,
+        };
+        let task = Task::start(move |signals| {
+            let mut file = open_visible(&path)?;
+            let problem = |e| SessionError::Io("Check the file and try importing again", e);
+            if midi {
+                let mut bytes = vec![];
+                file.take(64 * 1024 * 1024 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(problem)?;
+                if bytes.len() > 64 * 1024 * 1024 {
+                    return Err(SessionError::say(
+                        "Import MIDI files larger than 64 MiB in parts.",
+                    ));
+                }
+                return Ok(Content::Midi(moss_media::midi_file::parse(&bytes)?));
+            }
+            // The decoder and store open by name. Give them a private copy
+            // so a replaced symlink can never change the bytes we share.
+            let base = project
+                .ok_or_else(|| SessionError::say("Save the project before importing audio."))?;
+            let mut head = Vec::new();
+            (&mut file)
+                .take(12)
+                .read_to_end(&mut head)
+                .map_err(problem)?;
+            file.rewind().map_err(problem)?;
+            let copy = TemporaryFile::with_extension(&base.join("import"), extension_of(&head))
+                .map_err(problem)?;
+            let mut dest = File::options()
+                .write(true)
+                .open(copy.path())
+                .map_err(problem)?;
+            std::io::copy(&mut file, &mut dest).map_err(problem)?;
+            drop(dest);
+            if !signals.report(0.) {
+                return Err(SessionError::say("Import cancelled."));
+            }
+            fetch(copy.path(), &store, signals, true).map(Content::Audio)
+        });
+        Self {
+            task,
+            import,
+            project: session.path(),
+            by,
+        }
+    }
+
+    /// Use the same visible-file check and private copy as an audio import.
+    pub fn poll_zone(
+        &self,
+        session: &mut crate::Session,
+        slot: moss_model::SlotId,
+    ) -> Option<Result<moss_model::ZoneId, SessionError>> {
+        let content = self.task.poll()?;
+        Some(content.and_then(|content| {
+            if session.path() != self.project {
+                return Err(SessionError::say(
+                    "The project changed. Import the sample again.",
+                ));
+            }
+            let Content::Audio(audio) = content else {
+                return Err(SessionError::say("Choose an audio file."));
+            };
+            let zone = moss_model::Zone::new(audio.file, audio.sound.samples.len() as u64 / 2);
+            let id = crate::session::job_edit(
+                &mut session.core.editor,
+                Some(&self.by),
+                "Load Sample",
+                |e| e.add_named_zone(slot, zone, &file_name(&self.import.path)),
+            )?;
+            session.sounds.files.insert(audio.file, audio.sound);
+            Ok(id)
+        }))
+    }
+
+    pub fn poll(
+        &self,
+        session: &mut crate::Session,
+    ) -> Option<Result<Vec<moss_model::ClipId>, SessionError>> {
+        let content = self.task.poll()?;
+        Some(content.and_then(|content| {
+            if session.path() != self.project {
+                return Err(SessionError::say(
+                    "The project changed. Import the file again.",
+                ));
+            }
+            match content {
+                Content::Midi(song) => {
+                    session.place_midi(&self.import.path, self.import.at, song, Some(&self.by))
+                }
+                Content::Audio(audio) => {
+                    let id = place(&mut session.core, &self.import, &audio, Some(&self.by))?;
+                    session.sounds.files.insert(audio.file, audio.sound);
+                    Ok(vec![id])
+                }
+            }
+        }))
+    }
+}
+
+fn open_visible(path: &Path) -> Result<File, SessionError> {
+    use std::os::unix::fs::MetadataExt;
+    let refused =
+        || SessionError::say("Give the absolute path of a regular file outside hidden folders.");
+    let visible = |p: &Path| {
+        p.is_absolute()
+            && p.components()
+                .all(|part| !part.as_os_str().as_encoded_bytes().starts_with(b"."))
+    };
+    if !visible(path) {
+        return Err(refused());
+    }
+    let resolved = path.canonicalize().map_err(|_| refused())?;
+    if !visible(&resolved) || !resolved.is_file() {
+        return Err(refused());
+    }
+    let file = File::open(&resolved).map_err(|_| refused())?;
+    let meta = file.metadata().map_err(|_| refused())?;
+    let check = resolved.canonicalize().map_err(|_| refused())?;
+    let found = check.metadata().map_err(|_| refused())?;
+    if check != resolved
+        || !meta.is_file()
+        || (found.dev(), found.ino()) != (meta.dev(), meta.ino())
+    {
+        return Err(refused());
+    }
+    Ok(file)
+}
+
 /// Where a project remembers its imports while it is closed.
 fn list_of(core: &Core) -> Option<PathBuf> {
     Some(core.unfinished_folder()?.join("imports.txt"))
@@ -145,14 +323,42 @@ fn list_of(core: &Core) -> Option<PathBuf> {
 /// `None` for a name that does not fit into a line of text.
 fn encode(import: &Import) -> Option<String> {
     let path = import.path.to_str().filter(|path| !path.contains('\n'))?;
+    if let Some(target) = import.sample {
+        let key = match target {
+            SampleTarget::New => "new".to_owned(),
+            SampleTarget::Slot(slot) => format!("s{:032x}", slot.raw()),
+            SampleTarget::Track(track) => format!("t{:032x}", track.raw()),
+        };
+        return Some(format!("sample {key} {path}\n"));
+    }
     let track = import.track.map_or(0, TrackId::raw);
     Some(format!("{track:032x} {} {path}\n", import.at))
 }
 
 fn parse(line: &str) -> Option<Import> {
     let mut parts = line.splitn(3, ' ');
-    let track = u128::from_str_radix(parts.next()?, 16).ok()?;
+    let first = parts.next()?;
+    if first == "sample" {
+        let key = parts.next()?;
+        let number = || u128::from_str_radix(key.get(1..)?, 16).ok();
+        let target = match key {
+            "new" => SampleTarget::New,
+            _ if key.starts_with('s') => {
+                SampleTarget::Slot(moss_model::SlotId::from_raw(number()?))
+            }
+            _ if key.starts_with('t') => SampleTarget::Track(TrackId::from_raw(number()?)),
+            _ => return None,
+        };
+        return Some(Import {
+            path: parts.next()?.into(),
+            track: None,
+            at: 0,
+            sample: Some(target),
+        });
+    }
+    let track = u128::from_str_radix(first, 16).ok()?;
     Some(Import {
+        sample: None,
         track: (track != 0).then(|| TrackId::from_raw(track)),
         at: parts.next()?.parse().ok()?,
         path: parts.next()?.into(),
@@ -164,13 +370,19 @@ fn file_name(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
+fn stem(path: &Path) -> String {
+    let name = path.file_stem().unwrap_or_default();
+    name.to_string_lossy().into_owned()
+}
+
 /// Makes a region of it, and a track if it has none.
-fn place(core: &mut Core, import: &Import, imported: &Imported) -> Result<(), SessionError> {
-    let name = import
-        .path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy();
+fn place(
+    core: &mut Core,
+    import: &Import,
+    imported: &Imported,
+    by: Option<&crate::AgentEdit>,
+) -> Result<moss_model::ClipId, SessionError> {
+    let name = stem(&import.path);
     let recording = NewRecording {
         file: imported.file,
         frames: imported.sound.samples.len() as u64 / 2,
@@ -181,18 +393,29 @@ fn place(core: &mut Core, import: &Import, imported: &Imported) -> Result<(), Se
     // Somebody may have deleted the track meanwhile.
     let is_there = |track: &_| core.track_kind(*track) == Some(TrackKind::Audio);
     let track = import.track.filter(is_there);
-    core.editor.group("Import Audio", |editor| {
-        let track = match track {
-            Some(track) => track,
-            None => editor.add_track(TrackKind::Audio, &name, None)?,
-        };
-        editor.add_recording(track, recording, import.at, import.at, &name)
-    })?;
-    Ok(())
+    Ok(crate::session::job_edit(
+        &mut core.editor,
+        by,
+        "Import Audio",
+        |editor| {
+            let track = match track {
+                Some(track) => track,
+                None => editor.add_track(TrackKind::Audio, &name, None)?,
+            };
+            let id = editor.add_recording(track, recording, import.at, import.at, &name)?;
+            editor.name_recording_file(id, &file_name(&import.path))?;
+            Ok(id)
+        },
+    )?)
 }
 
 /// Reads a file, and puts it into the store as it is.
-fn fetch(path: &Path, store: &Store, signals: &Signals) -> Result<Imported, SessionError> {
+fn fetch(
+    path: &Path,
+    store: &Store,
+    signals: &Signals,
+    in_project: bool,
+) -> Result<Imported, SessionError> {
     let sound = Sound::load(path, SAMPLE_RATE, |done| signals.report(0.9 * done as f32))?;
     if sound.samples.is_empty() {
         return Err(SessionError::say("There is no sound in it."));
@@ -203,17 +426,24 @@ fn fetch(path: &Path, store: &Store, signals: &Signals) -> Result<Imported, Sess
     file.take(12).read_to_end(&mut start).map_err(problem)?;
     let extension = extension_of(&start);
     let has_this = |found: &std::ffi::OsStr| found.eq_ignore_ascii_case(extension);
+    let scratch = |extension| {
+        if in_project {
+            TemporaryFile::with_extension(path, extension).map_err(problem)
+        } else {
+            Ok(TemporaryFile::new(extension))
+        }
+    };
     let hash = if extension == "state" {
         // Others would not know that it is audio: an MP3 without a title, for
         // example.
-        let copy = TemporaryFile::new("wav");
+        let copy = scratch("wav")?;
         write_wav(copy.path(), &sound.samples, SAMPLE_RATE, 2, Format::Float32)?;
         store.put_file(copy.path())?
     } else if path.extension().is_some_and(has_this) {
         store.put_file(path)?
     } else {
         // The store takes the extension from the name.
-        let copy = TemporaryFile::new(extension);
+        let copy = scratch(extension)?;
         std::fs::copy(path, copy.path()).map_err(problem)?;
         store.put_file(copy.path())?
     };

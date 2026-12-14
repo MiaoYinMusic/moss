@@ -23,6 +23,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 pub(super) struct Live {
     // What the project wants.
     pub slot: SlotId,
+    pub side_chain: bool,
+    pub outputs: u16,
     pub device: Device,
     pub track: TrackId,
     pub track_name: String,
@@ -35,6 +37,7 @@ pub(super) struct Live {
     pub is_in_files: bool,
     pub settings: Option<FileHash>,
     /// Of one of Moss's own effects.
+    pub zones: Vec<moss_instruments::Sample>,
     pub knobs: Vec<(u16, f64)>,
 
     // What there is.
@@ -96,7 +99,7 @@ pub(super) fn reason(error: PluginError) -> String {
 /// What has to be known elsewhere.
 pub(super) enum Event {
     /// The user has changed the settings, and this is the file with them.
-    Changed(FileHash),
+    Changed(FileHash, Option<crate::AgentEdit>),
     /// The plugin does not run any more.
     Failed {
         /// A sentence for the slot.
@@ -115,11 +118,14 @@ impl Live {
             device: device.clone(),
             track,
             track_name: String::new(),
+            side_chain: false,
+            outputs: 0,
             is_mine: true,
             place: None,
             bypassed: false,
             is_in_files: false,
             settings: None,
+            zones: Vec::new(),
             knobs: Vec::new(),
             phase: Phase::Waiting,
             seat: Seat::Nowhere,
@@ -211,6 +217,7 @@ impl Live {
         let running = self.running();
         SlotState {
             status,
+            has_side_chain: running.is_some_and(|r| r.plugin.has_side_chain()),
             window_is_open: running.is_some_and(|running| running.plugin.is_editor_open()),
             latency: running.map_or(0, |running| {
                 running.plugin.latency().min(MAX_LATENCY as u32)
@@ -293,10 +300,10 @@ impl Live {
 
     /// One of Moss's own effects does not have to wait for its turn.
     pub fn start_own(&mut self) {
-        let (Phase::Waiting, Some(device)) = (&self.phase, self.device.built_in()) else {
+        if !matches!(self.phase, Phase::Waiting) || !self.device.has_knobs() {
             return;
         };
-        match own::load(device, &self.knobs) {
+        match own::load(&self.device, &self.knobs, self.zones.clone()) {
             Ok((loaded, own)) => {
                 self.run(loaded);
                 self.own = Some(own);
@@ -322,7 +329,13 @@ impl Live {
         match keeper.tick(&*running.plugin, store, now)? {
             // What has come from the project meanwhile counts.
             Ok(_) if running.settings != self.settings => None,
-            Ok(settings) => Some(Event::Changed(settings)),
+            Ok(settings) => {
+                let revision = keeper.saved_revision();
+                let authors = &mut running.parameters.authors;
+                let by = authors.remove(&revision);
+                authors.retain(|r, _| r.wrapping_sub(revision) < u32::MAX / 2);
+                Some(Event::Changed(settings, by))
+            }
             Err(why) => Some(Event::Notice(format!(
                 "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
                  Until then, a bounce sounds as before the last changes.",

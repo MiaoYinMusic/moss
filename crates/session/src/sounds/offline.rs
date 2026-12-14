@@ -23,10 +23,13 @@ const PATIENCE: Duration = Duration::from_secs(60);
 pub(super) struct Part {
     pub track: TrackKey,
     pub place: usize,
+    pub side_chain: bool,
+    pub outputs: u16,
     pub device: Device,
     /// `None` is how it starts.
     pub settings: Option<FileHash>,
-    /// Of one of Moss's own effects.
+    /// Frozen along with the knobs when a bounce is queued.
+    pub zones: Vec<moss_model::Zone>,
     pub knobs: Vec<(u16, f64)>,
 }
 
@@ -73,7 +76,7 @@ impl Ensemble {
     }
 
     /// Goes on with loading. Returns whether all are ready.
-    pub fn prepare(&mut self, core: &Core) -> Result<bool, Problem> {
+    pub fn prepare(&mut self, core: &Core, files: &super::Files) -> Result<bool, Problem> {
         let is_under_way = |m: &&Member| !matches!(m.step, Step::Waiting | Step::Ready);
         let busy = self.members.iter().filter(is_under_way).count();
         let is_waiting = |m: &&mut Member| matches!(m.step, Step::Waiting);
@@ -81,7 +84,7 @@ impl Ensemble {
         if busy < STARTING
             && let Some(member) = self.members.iter_mut().find(is_waiting)
         {
-            member.start(core)?;
+            member.start(core, files)?;
         }
         for member in &mut self.members {
             member.prepare(&core.store)?;
@@ -92,7 +95,12 @@ impl Ensemble {
     /// As [`render_offline`](moss_engine::render_offline) wants them.
     pub fn take_processors(&mut self) -> Vec<(TrackKey, usize, Box<dyn AudioProcessor>)> {
         let members = self.members.iter_mut();
-        let take = |m: &mut Member| Some((m.part.track, m.part.place, m.processor.take()?));
+        let mut midi = super::seat::MidiTracks::default();
+        let take = |m: &mut Member| {
+            let processor = m.processor.take()?;
+            let link = midi.connect(m.part.track, &m.part.device);
+            Some((m.part.track, m.part.place, link.offline(processor)))
+        };
         members.filter_map(take).collect()
     }
 
@@ -112,12 +120,24 @@ impl Ensemble {
 }
 
 impl Member {
-    fn start(&mut self, core: &Core) -> Result<(), Problem> {
+    fn start(&mut self, core: &Core, files: &super::Files) -> Result<(), Problem> {
         self.since = Instant::now();
         self.step = match &self.part.device {
-            Device::Vst3(plugin) => Step::Starting(core.plugins.load(plugin, config(core), true)),
-            Device::BuiltIn(device) => {
-                let loaded = own::load(device, &self.part.knobs);
+            device @ (Device::Vst3(_) | Device::AudioUnit(_)) => {
+                Step::Starting(core.plugins.load_routed(
+                    device,
+                    config(core),
+                    true,
+                    self.part.side_chain,
+                    self.part.outputs,
+                ))
+            }
+            device => {
+                let loaded = own::load(
+                    device,
+                    &self.part.knobs,
+                    files.samples_for(self.part.zones.iter().copied()),
+                );
                 let ((plugin, processor), _) = loaded.map_err(Problem::Failed)?;
                 (self.plugin, self.processor) = (Some(plugin), Some(processor));
                 Step::Ready

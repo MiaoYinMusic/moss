@@ -19,7 +19,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
 use moss_engine::host_time_from_nanos;
-use moss_model::{Bars, ControlKind, TrackId};
+use moss_model::{Bars, ControlKind, SourceId, TrackId};
 
 use super::{Beginning, Hands, Move, NoteTake, Place};
 use crate::recording::recovery::NOTES;
@@ -66,6 +66,9 @@ impl NoteTake {
         );
         if let Some(grid) = self.grid {
             text += &format!("grid = {grid}\n");
+        }
+        for source in &self.shared {
+            let _ = writeln!(text, "alias = {:032x}", source.raw());
         }
         self.diary.news.insert_str(0, &text);
         self.save()
@@ -125,6 +128,28 @@ pub(in crate::recording) fn read(path: &Path, bars: &Bars) -> io::Result<NoteTak
     parse(&text, bars).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
+#[test]
+fn recovery_reads_older_diaries_and_shared_sources() {
+    let header = "track = 11\nname = Pad\nfrom = 0\nstarts = 0\npass = 0\n";
+    let notes = "on = 0 0 60 95\noff = 0 960 60\nnow = 0 1920\n";
+    for aliases in ["", "alias = ab\nalias = cd\n"] {
+        let text = format!("{header}{aliases}{notes}");
+        let take = parse(&text, &Bars::default()).unwrap();
+        assert_eq!(take.track, TrackId::from_raw(0x11));
+        let keys: Vec<_> = take.notes().iter().map(|n| n.key).collect();
+        assert_eq!(keys, [60]);
+        let sources: Vec<_> = take.shared.iter().map(|s| s.raw()).collect();
+        assert_eq!(
+            sources,
+            if aliases.is_empty() {
+                vec![]
+            } else {
+                vec![0xab, 0xcd]
+            }
+        );
+    }
+}
+
 fn parse(text: &str, bars: &Bars) -> Option<NoteTake> {
     let mut lines = text.split_inclusive('\n').peekable();
     let mut field = |name: &str| {
@@ -152,6 +177,10 @@ fn parse(text: &str, bars: &Bars) -> Option<NoteTake> {
     };
     let mut take = NoteTake::new(beginning, bars.clone(), &Hands::default());
     take.first_pass = first_pass;
+    while let Some(alias) = field("alias") {
+        take.shared
+            .insert(SourceId::from_raw(u128::from_str_radix(alias, 16).ok()?));
+    }
     for line in lines {
         // The crash has cut it off.
         let Some(line) = line.strip_suffix('\n') else {
@@ -221,7 +250,7 @@ impl KindText {
             ControlKind::Controller(n) => Some(Self::Controller(n)),
             ControlKind::PitchBend => Some(Self::PitchBend),
             ControlKind::Pressure => Some(Self::Pressure),
-            ControlKind::Parameter { .. } => None,
+            ControlKind::Parameter { .. } | ControlKind::AudioUnitParameter { .. } => None,
         }
     }
 }

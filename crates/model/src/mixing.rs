@@ -7,9 +7,95 @@ use std::sync::Arc;
 use crate::table::Record;
 use crate::value::Birth;
 use crate::{
-    Automated, ChangeId, Clip, ControlKind, Curve, Document, Field, MIN_VOLUME_DB, ObjectId,
-    PointId, Project, SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
+    Automated, ChangeId, Clip, Curve, Document, Field, MIN_VOLUME_DB, ObjectId, PointId, Project,
+    SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
 };
+
+impl ObjectId {
+    /// SHA-256 of the two little-endian ids, truncated to the size of an id.
+    pub fn membership(group: ObjectId, track: TrackId) -> Self {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::new()
+            .chain_update(group.raw().to_le_bytes())
+            .chain_update(track.raw().to_le_bytes())
+            .finalize();
+        let mut bytes = [0; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        Self::from_raw(u128::from_le_bytes(bytes))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub id: ObjectId,
+    pub name: String,
+    /// 0xRRGGBB, as for a track.
+    pub colour: u32,
+    switches: BTreeMap<Field, bool>,
+}
+
+impl Group {
+    pub fn links(&self, setting: Field) -> bool {
+        self.switches.get(&setting).copied().unwrap_or({
+            matches!(
+                setting,
+                Field::GROUP_VOLUME | Field::GROUP_MUTE | Field::GROUP_REGION_SELECTION
+            )
+        })
+    }
+
+    pub(crate) fn read(id: ObjectId, record: &Record) -> Self {
+        let switches = record
+            .entries()
+            .filter_map(|(field, entry)| match entry.value {
+                Value::Flag(on) => Some((field, on)),
+                _ => None,
+            })
+            .collect();
+        Self {
+            id,
+            name: record.text(Field::NAME).to_owned(),
+            colour: record.colour().unwrap_or_default(),
+            switches,
+        }
+    }
+}
+
+impl Project {
+    pub fn groups(&self) -> impl Iterator<Item = &Group> {
+        self.groups.groups.values()
+    }
+
+    pub fn group(&self, id: ObjectId) -> Option<&Group> {
+        self.groups.groups.get(&id)
+    }
+
+    pub fn groups_of(&self, track: TrackId) -> impl Iterator<Item = &Group> {
+        self.groups().filter(move |g| {
+            self.groups.memberships.contains(&(g.id, track)) && self.track(track).is_some()
+        })
+    }
+
+    pub fn group_members(&self, id: ObjectId) -> impl Iterator<Item = TrackId> + '_ {
+        self.groups
+            .memberships
+            .range((id, TrackId::from_raw(0))..=(id, TrackId::from_raw(u128::MAX)))
+            .filter_map(move |&(_, track)| {
+                (self.groups.groups.contains_key(&id) && self.track(track).is_some())
+                    .then_some(track)
+            })
+    }
+
+    /// Direct memberships only. A shared member must not relay the gesture into
+    /// a second group that the strip under the pointer does not belong to.
+    pub fn linked_tracks(&self, track: TrackId, setting: Field) -> BTreeSet<TrackId> {
+        self.groups_of(track)
+            .filter(|g| g.links(setting))
+            .flat_map(|g| self.group_members(g.id))
+            .chain([track])
+            .collect()
+    }
+}
 
 /// A copy of the signal of a track that goes into a bus.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,6 +127,21 @@ pub struct Point {
 pub(crate) struct Points {
     pub list: Arc<Vec<Point>>,
     pub curve: Curve,
+}
+
+/// Which strips belong together.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Groups {
+    pub groups: BTreeMap<ObjectId, Group>,
+    pub memberships: BTreeSet<(ObjectId, TrackId)>,
+}
+
+/// What the person who makes an edit has chosen for themselves.
+pub(crate) struct GroupGesture {
+    pub active: bool,
+    pub selection: BTreeSet<TrackId>,
+    /// While applying a selection, only use the first set of hits per pass.
+    pub done: BTreeSet<crate::ClipId>,
 }
 
 /// The main output, also in a project that says nothing about it.
@@ -80,8 +181,30 @@ impl Project {
         sends.iter().find(|send| send.id == id)
     }
 
+    pub fn output_buses(&self, track: TrackId) -> impl Iterator<Item = (u8, TrackId)> + '_ {
+        self.tracks.values().filter_map(move |t| {
+            let (from, pair) = t.input?;
+            (from == track).then_some((pair, t.id))
+        })
+    }
+
+    /// Bit zero is implicit. The remaining bits name the connected buses.
+    pub fn output_mask(&self, track: TrackId) -> u16 {
+        self.output_buses(track)
+            .fold(0, |mask, (i, _)| mask | (1 << i))
+    }
+
     /// Whether the sound of `from` arrives at `to`, through any number of buses.
     pub fn reaches(&self, from: TrackId, to: TrackId) -> bool {
+        self.path(from, to, false)
+    }
+
+    /// Side chains impose an order without carrying sound to the mix.
+    pub fn would_cycle(&self, from: TrackId, to: TrackId) -> bool {
+        self.path(to, from, true)
+    }
+
+    fn path(&self, from: TrackId, to: TrackId, detectors: bool) -> bool {
         let mut seen = BTreeSet::new();
         let mut ahead = vec![from];
         while let Some(track) = ahead.pop() {
@@ -90,15 +213,54 @@ impl Project {
             }
             if seen.insert(track) {
                 ahead.extend(self.track(track).and_then(|track| track.output));
+                ahead.extend(self.output_buses(track).map(|(_, id)| id));
+                if detectors {
+                    ahead.extend(
+                        self.slots
+                            .values()
+                            .filter(|s| s.side_chain == Some(track))
+                            .map(|s| s.track),
+                    );
+                }
                 ahead.extend(self.sends(track).iter().map(|send| send.to));
             }
         }
         false
     }
 
+    /// Everything needed to run a strip, even when its output isn't heard.
+    pub fn upstream(&self, roots: impl IntoIterator<Item = TrackId>) -> BTreeSet<TrackId> {
+        let mut needed = BTreeSet::new();
+        let mut pending: Vec<_> = roots.into_iter().collect();
+        while let Some(id) = pending.pop() {
+            if !needed.insert(id) {
+                continue;
+            }
+            pending.extend(
+                self.slots(id)
+                    .iter()
+                    .filter(|s| !s.bypassed)
+                    .filter_map(|s| s.side_chain),
+            );
+            pending.extend(self.track(id).and_then(|t| t.input).map(|(id, _)| id));
+            if self.track(id).is_some_and(|t| !t.kind.has_clips()) {
+                pending.extend(
+                    self.tracks
+                        .values()
+                        .filter(|t| {
+                            t.output == Some(id)
+                                || self.sends(t.id).iter().any(|s| s.to == id && !s.bypassed)
+                        })
+                        .map(|t| t.id),
+                );
+            }
+        }
+        needed
+    }
+
     fn lanes(&self, slot: SlotId) -> Option<&BTreeMap<Automated, Points>> {
         let found = self.slot(slot)?;
-        found.device.vst3()?;
+        found.device.plugin()?;
         let track = found.track;
         if self.track(track)?.kind == TrackKind::Instrument {
             self.region_points.get(&track)
@@ -112,7 +274,7 @@ impl Project {
             Automated::Tempo => self.points.get(&of),
             Automated::Parameter(slot, _) => self.lanes(slot)?.get(&of),
             Automated::Knob(slot, _) => {
-                self.slot(slot)?.device.built_in()?;
+                self.slot(slot)?.device.has_knobs().then_some(())?;
                 self.points.get(&of)
             }
             _ => {
@@ -155,12 +317,7 @@ impl Project {
         {
             let clip = self.parameter_region(track.id, tick)?;
             if existing_only {
-                let (device, nth) = self.parameter_device(slot)?;
-                let kind = ControlKind::Parameter {
-                    device,
-                    nth,
-                    parameter,
-                };
+                let kind = self.parameter_kind(slot, parameter)?;
                 if clip.sound_from != track.id
                     || !self.controls(clip.source).iter().any(|c| c.kind == kind)
                 {
@@ -215,7 +372,7 @@ impl Project {
         let levels = levels.map(|send| Automated::Level(send.id));
         let has_points = |of: &Automated| self.points.contains_key(of);
         let mut all: Vec<_> = strip.into_iter().chain(levels).filter(has_points).collect();
-        for slot in self.slots(track) {
+        for slot in self.slots(track).iter().chain(self.midi_slots(track)) {
             all.extend(self.automated_knobs(slot.id));
         }
         all
@@ -228,9 +385,7 @@ impl Project {
             .lanes(slot)
             .into_iter()
             .flat_map(move |map| map.range(parameters.clone()));
-        let built_in = self
-            .slot(slot)
-            .is_some_and(|s| s.device.built_in().is_some());
+        let built_in = self.slot(slot).is_some_and(|s| s.device.has_knobs());
         self.points
             .range(knobs)
             .filter(move |_| built_in)
@@ -261,6 +416,8 @@ impl Project {
         enum Way {
             Output,
             Send(BusSend),
+            Detector(SlotId),
+            Pair(u8),
         }
         let is_bus = |id: &TrackId| {
             let track = self.tracks.get(id);
@@ -277,6 +434,24 @@ impl Project {
         let mut ways: Vec<_> = (outputs.chain(sends))
             .filter(|(_, _, from, to, _)| is_bus(to) && self.tracks.contains_key(from))
             .collect();
+        ways.extend(self.slots.values().filter_map(|slot| {
+            let (since, from) = slot.wanted_side_chain?;
+            (self.tracks.contains_key(&from)
+                && self.track(slot.track).is_some()
+                && !slot.device.is_instrument())
+            .then_some((since, slot.id.0, from, slot.track, Way::Detector(slot.id)))
+        }));
+        ways.extend(self.tracks.values().filter_map(|bus| {
+            let (since, from, slot, pair) = bus.wanted_input?;
+            let instrument = self.instrument(from)?;
+            (self.tracks.contains_key(&from)
+                && instrument.id == slot
+                && usize::from(pair) < instrument.output_names.len())
+            .then_some((since, bus.id.0, from, bus.id, Way::Pair(pair)))
+        }));
+        let mut taken = BTreeSet::new();
+        let mut inputs = BTreeMap::new();
+        let mut detectors = BTreeMap::new();
         ways.sort_by_key(|(since, id, ..)| (*since, *id));
 
         let mut onward: BTreeMap<TrackId, Vec<TrackId>> = BTreeMap::new();
@@ -292,14 +467,22 @@ impl Project {
             {
                 continue;
             }
-            // Only buses can be in a circle, because nothing else has an input.
-            if is_bus(&from) {
-                if leads_to(&onward, to, from) {
-                    continue;
-                }
-                onward.entry(from).or_default().push(to);
+            if leads_to(&onward, to, from) {
+                continue;
             }
+            if let Way::Pair(i) = way
+                && !taken.insert((from, i))
+            {
+                continue;
+            }
+            onward.entry(from).or_default().push(to);
             match way {
+                Way::Pair(i) => {
+                    inputs.insert(to, (from, i));
+                }
+                Way::Detector(id) => {
+                    detectors.insert(id, from);
+                }
                 Way::Output => drop(outputs.insert(from, to)),
                 Way::Send(send) => routes.entry(from).or_default().push(send),
             }
@@ -309,12 +492,29 @@ impl Project {
             sends.sort_by_key(|send| (send.created, send.id));
         }
         for track in self.tracks.values_mut() {
+            let input = inputs.get(&track.id).copied();
+            if track.input != input {
+                changed.insert(track.id);
+                changed.extend(track.input.map(|(id, _)| id));
+                track.input = input;
+            }
             let output = outputs.get(&track.id).copied().unwrap_or(TrackId::OUTPUT);
-            if track.output.replace(output) != Some(output)
+            let output = (!track.no_output).then_some(output);
+            if std::mem::replace(&mut track.output, output) != output
                 || self.routes.get(&track.id) != routes.get(&track.id)
             {
                 changed.insert(track.id);
             }
+        }
+        for slot in self.slots.values_mut() {
+            let source = detectors.get(&slot.id).copied();
+            if slot.side_chain != source {
+                slot.side_chain = source;
+                changed.insert(slot.track);
+            }
+        }
+        for slot in self.strips.values_mut().flatten() {
+            slot.side_chain = detectors.get(&slot.id).copied();
         }
         self.routes = routes;
         changed
@@ -326,7 +526,10 @@ impl Project {
         if self
             .track(track)
             .is_none_or(|t| t.kind != TrackKind::Instrument)
-            || !self.slots(track).iter().any(|s| s.device.vst3().is_some())
+            || !self
+                .slots(track)
+                .iter()
+                .any(|s| s.device.plugin().is_some())
         {
             return;
         }
@@ -341,9 +544,7 @@ impl Project {
         let mut visible = BTreeMap::<_, Vec<_>>::new();
         for clip in clips() {
             for c in self.controls(clip.source).iter() {
-                if matches!(c.kind, ControlKind::Parameter { .. })
-                    && (clip.source_start..clip.source_end).contains(&c.tick)
-                {
+                if c.kind.is_parameter() && (clip.source_start..clip.source_end).contains(&c.tick) {
                     visible.entry(c.kind).or_default().push(Point {
                         id: PointId(c.id.0),
                         tick: clip.to_timeline(c.tick),
@@ -354,15 +555,7 @@ impl Project {
         }
         let mut lanes = BTreeMap::new();
         for (kind, curve) in self.parameters_of(clips()) {
-            let ControlKind::Parameter {
-                device,
-                nth,
-                parameter,
-            } = kind
-            else {
-                continue;
-            };
-            let Some(slot) = self.parameter_slot(track, device, nth) else {
+            let Some((slot, parameter)) = self.resolve_parameter(track, kind) else {
                 continue;
             };
             // A trimmed window can have a slope without a single visible point.

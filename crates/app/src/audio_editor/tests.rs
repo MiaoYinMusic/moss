@@ -98,6 +98,18 @@ impl<'a> Rig<'a> {
                 recording: project.recording(clip.source).unwrap().clone(),
                 flex: project.flex(clip.source),
                 edges: project.flex_edges(clip).unwrap(),
+                pitches: Some(Arc::new(moss_session::Pitches {
+                    source: Some(clip.source),
+                    notes: vec![
+                        moss_model::PitchNote::new(12_000, 36_000, 6000),
+                        moss_model::PitchNote {
+                            shift: -45,
+                            ..moss_model::PitchNote::new(36000, 60000, 6200)
+                        },
+                    ],
+                    curve: Arc::from([]),
+                    version: moss_model::PITCH_VERSION,
+                })),
                 analysis: Some(analysis.clone()),
                 peaks: None,
                 frames: None,
@@ -512,4 +524,40 @@ fn q_takes_the_grid_that_was_chosen(cx: &mut TestAppContext) {
         .update(rig.cx, |editor, _| editor.grid.snap = Snap::Beat);
     rig.cx.dispatch_action(crate::commands::Quantize);
     assert_eq!(rig.take(), [AudioEvent::Quantize(TICKS_PER_QUARTER)]);
+}
+
+#[gpui::test]
+fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    rig.project
+        .set_track_flex(track, Some(FlexMode::Pitch))
+        .unwrap();
+    rig.show(&[DRUMS]);
+    let (at, height) = rig.read(|e| {
+        let r = e.region(DRUMS).unwrap();
+        let note = r.notes().next().unwrap();
+        (e.bar(r, note, 0).center(), e.pitch_height())
+    });
+    rig.take();
+    rig.drag(at, at - point(px(0.), px(height)), NONE);
+    assert!(matches!(
+        &rig.take()[..],
+        [AudioEvent::Pitch {
+            clip: DRUMS,
+            action: PitchAction::Shift(100),
+            ..
+        }]
+    ));
+    rig.cx.simulate_keystrokes("cmd-a");
+    rig.drag(
+        at,
+        at - point(px(0.), px(13.)),
+        Modifiers { shift: true, ..ALT },
+    );
+    assert!(matches!(&rig.take()[..], [AudioEvent::Pitch {
+            clip: DRUMS,
+            action: PitchAction::Shift(13),
+            notes
+        }] if notes.len() == 2 && notes[1].shift == -45));
 }

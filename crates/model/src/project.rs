@@ -43,8 +43,12 @@ pub struct Track {
     pub flex: Option<FlexMode>,
     /// How they were heard before that was switched off.
     pub flex_before: Option<FlexMode>,
-    /// The bus that it goes into, or [`TrackId::OUTPUT`]. `None` only for that one.
+    /// The bus that it goes into, or [`TrackId::OUTPUT`]. `None` for No Output and Stereo Out.
     pub output: Option<TrackId>,
+    /// Instrument and zero-based stereo output. Pair zero stays on the strip.
+    pub input: Option<(TrackId, u8)>,
+    pub(crate) wanted_input: Option<(ChangeId, TrackId, SlotId, u8)>,
+    pub(crate) no_output: bool,
     /// Whether it has a row in the tracks area. Tracks with clips always do.
     pub is_shown: bool,
     /// Its faders and knobs stay where they are, whatever its curves say.
@@ -60,6 +64,9 @@ pub struct Slot {
     pub track: TrackId,
     pub device: Device,
     pub bypassed: bool,
+    pub side_chain: Option<TrackId>,
+    pub output_names: Vec<String>,
+    pub(crate) wanted_side_chain: Option<(ChangeId, TrackId)>,
     /// The file with its settings. `None`: as the plug-in starts.
     pub state: Option<FileHash>,
     /// Only this person may change the settings, and the notes that an
@@ -145,6 +152,7 @@ pub(crate) struct Events {
     /// Of a recording, sorted by frame and id. [`Project::flex`] has those that
     /// make sense together.
     pub flex: Vec<FlexMarker>,
+    pub pitches: BTreeMap<u64, crate::PitchNote>,
 }
 
 /// The drag mode belongs to this window. Only the resulting edits travel.
@@ -223,6 +231,9 @@ pub struct Clip {
     pub fade_in_curve: i8,
     pub fade_out_curve: i8,
     pub fade_type: FadeType,
+    /// Audio region controls, in semitones and cents respectively.
+    pub transpose: i8,
+    pub fine_tune: i8,
     /// Stored even while Flex is on.
     pub reverse: bool,
     pub reversed: bool,
@@ -399,6 +410,7 @@ pub struct Version {
     pub slots: Vec<SlotId>,
     pub recipe: Recipe,
     pub file: FileHash,
+    pub outputs: BTreeMap<u8, FileHash>,
     /// Multiply the samples by this: files are turned down before they clip.
     pub gain: f64,
     /// The tempo that it was rendered at.
@@ -410,6 +422,12 @@ pub struct Version {
     /// Of the source. What the file has after that is the tail.
     pub length: Ticks,
     pub name: String,
+}
+
+impl Version {
+    pub fn files(&self) -> impl Iterator<Item = FileHash> + '_ {
+        std::iter::once(self.file).chain(self.outputs.values().copied())
+    }
 }
 
 /// Everything that decides how a source sounds, as a hash. Sources with equal
@@ -467,6 +485,7 @@ pub struct Project {
     /// Without the main output.
     pub(crate) tracks: BTreeMap<TrackId, Track>,
     pub(crate) main_output: MainOutput,
+    pub(crate) groups: crate::mixing::Groups,
     /// All that are not deleted, also those that lead nowhere.
     pub(crate) sends: BTreeMap<SendId, BusSend>,
     /// The sends that are heard, by the track that they come from.
@@ -478,9 +497,11 @@ pub struct Project {
     /// MIDI controllers that keep their value across region boundaries.
     pub(crate) controllers: BTreeMap<TrackId, BTreeMap<ControlKind, crate::Curve>>,
     /// All that are not deleted, also those that do not play.
+    pub(crate) zones: BTreeMap<crate::ZoneId, (SlotId, crate::Zone)>,
     pub(crate) slots: BTreeMap<SlotId, Slot>,
     /// The slots that play, in order. Also of deleted tracks, because clips may
     /// still use their instrument.
+    pub(crate) midi_strips: BTreeMap<TrackId, Vec<Slot>>,
     pub(crate) strips: BTreeMap<TrackId, Vec<Slot>>,
     pub(crate) sources: BTreeMap<SourceId, Source>,
     /// Also of sources that have not arrived yet.
@@ -651,23 +672,67 @@ impl Project {
 
     /// The nth instance of this VST3 class, including bypassed slots.
     pub fn parameter_slot(&self, track: TrackId, device: [u8; 16], nth: u8) -> Option<SlotId> {
-        self.instances(track, device).nth(usize::from(nth))
+        self.instances(track, device, false).nth(usize::from(nth))
     }
 
     /// The address used by region automation. Built-in effects have none.
     pub fn parameter_device(&self, slot: SlotId) -> Option<([u8; 16], u8)> {
         let found = self.slot(slot)?;
-        let device = found.device.vst3()?.class_id;
+        let device = found.device.plugin()?.class_id;
         let nth = self
-            .instances(found.track, device)
+            .instances(found.track, device, found.device.is_audio_unit())
             .position(|id| id == slot)?;
         Some((device, nth.try_into().ok()?))
     }
 
-    fn instances(&self, track: TrackId, device: [u8; 16]) -> impl Iterator<Item = SlotId> {
-        self.slots(track)
-            .iter()
-            .filter_map(move |slot| (slot.device.vst3()?.class_id == device).then_some(slot.id))
+    /// Full region address, including the format of the plug-in.
+    pub fn parameter_kind(&self, slot: SlotId, parameter: u32) -> Option<ControlKind> {
+        let (device, nth) = self.parameter_device(slot)?;
+        Some(if self.slot(slot)?.device.is_audio_unit() {
+            ControlKind::AudioUnitParameter {
+                device,
+                nth,
+                parameter,
+            }
+        } else {
+            ControlKind::Parameter {
+                device,
+                nth,
+                parameter,
+            }
+        })
+    }
+
+    pub fn resolve_parameter(&self, track: TrackId, kind: ControlKind) -> Option<(SlotId, u32)> {
+        let (device, nth, parameter, au) = match kind {
+            ControlKind::Parameter {
+                device,
+                nth,
+                parameter,
+            } => (device, nth, parameter, false),
+            ControlKind::AudioUnitParameter {
+                device,
+                nth,
+                parameter,
+            } => (device, nth, parameter, true),
+            _ => return None,
+        };
+        Some((
+            self.instances(track, device, au).nth(usize::from(nth))?,
+            parameter,
+        ))
+    }
+
+    fn instances(
+        &self,
+        track: TrackId,
+        device: [u8; 16],
+        au: bool,
+    ) -> impl Iterator<Item = SlotId> {
+        self.slots(track).iter().filter_map(move |slot| {
+            (slot.device.is_audio_unit() == au && slot.device.plugin()?.class_id == device)
+                .then_some(slot.id)
+        })
     }
 
     pub fn instrument(&self, track: TrackId) -> Option<&Slot> {

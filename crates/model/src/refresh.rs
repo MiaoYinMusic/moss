@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::flex::FlexMarker;
-use crate::mixing::{MainOutput, send};
+use crate::mixing::{Group, MainOutput, send};
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::table::Record;
 use crate::takes::folder_of;
@@ -103,6 +103,10 @@ impl Project {
                     {
                         clips.extend(self.clips_on(id).filter(|c| c.reverse).map(|c| c.id));
                     }
+                    if let Some((from, _)) = self.track(id).and_then(|t| t.input) {
+                        dirty.tracks.insert(from);
+                        sounds.insert(from);
+                    }
                     let was_there = if record.is_deleted() {
                         self.tracks.remove(&id).is_some()
                     } else {
@@ -115,6 +119,18 @@ impl Project {
                         clips.extend(self.clips_on(id).map(|clip| clip.id));
                     }
                     dirty.tracks.insert(id);
+                }
+                Some(Birth::Zone(slot)) => {
+                    let id = crate::ZoneId(id);
+                    if let Value::Zone(zone) = record.raw(Field::ZONE)
+                        && !record.is_deleted()
+                        && zone.valid()
+                    {
+                        self.zones.insert(id, (*slot, **zone));
+                    } else {
+                        self.zones.remove(&id);
+                    }
+                    dirty.tracks.extend(self.slot(*slot).map(|s| s.track));
                 }
                 Some(Birth::Slot(device)) => {
                     let id = SlotId(id);
@@ -149,6 +165,21 @@ impl Project {
                 }
                 Some(Birth::Point { of, .. }) => {
                     points.entry(*of).or_default().push(PointId(id));
+                }
+                Some(Birth::PitchNote {
+                    source,
+                    from,
+                    to,
+                    heard,
+                }) => {
+                    if ObjectId::pitch(*source, *from) == id {
+                        let rows = &mut self.events.entry(*source).or_default().pitches;
+                        rows.remove(from);
+                        if let Some(note) = crate::PitchNote::read(*from, *to, *heard, record) {
+                            rows.insert(*from, note);
+                        }
+                        sources.insert(*source);
+                    }
                 }
                 Some(Birth::FlexMarker { source, .. }) => {
                     markers.entry(*source).or_default().push(FlexId(id));
@@ -211,6 +242,24 @@ impl Project {
                     self.people.insert(person.id, person);
                     dirty.other = true;
                 }
+                Some(Birth::Group) => {
+                    let groups = &mut self.groups.groups;
+                    match record.is_deleted() {
+                        true => groups.remove(&id),
+                        false => groups.insert(id, Group::read(id, record)),
+                    };
+                    dirty.other = true;
+                }
+                Some(&Birth::Membership { group, track }) => {
+                    let members = &mut self.groups.memberships;
+                    if id == ObjectId::membership(group, track) {
+                        match record.is_deleted() {
+                            true => members.remove(&(group, track)),
+                            false => members.insert((group, track)),
+                        };
+                    }
+                    dirty.other = true;
+                }
                 // Something that only a newer Moss knows.
                 None => {}
             }
@@ -222,8 +271,14 @@ impl Project {
         for track in &strips {
             self.refresh_strip(*track);
         }
-        if rerouted {
+        if rerouted || !strips.is_empty() {
             let changed = self.refresh_routes();
+            for id in &changed {
+                if let Some((from, _)) = self.track(*id).and_then(|t| t.input) {
+                    sounds.insert(from);
+                    dirty.tracks.insert(from);
+                }
+            }
             dirty.tracks.extend(changed);
         }
         let tempo_changed =
@@ -359,6 +414,27 @@ impl Project {
                 self.refresh_region_points(track);
             }
         }
+        // A changed source can invalidate a print on another strip.
+        if self.slots.values().any(|s| s.side_chain.is_some())
+            || self.tracks.values().any(|t| t.input.is_some())
+        {
+            let mut pending = dirty.tracks.clone();
+            while let Some(from) = pending.pop_first() {
+                let next = self
+                    .slots
+                    .values()
+                    .filter(|s| s.side_chain == Some(from))
+                    .map(|s| s.track)
+                    .chain(self.output_buses(from).map(|(_, id)| id))
+                    .chain(self.track(from).and_then(|t| t.output))
+                    .chain(self.sends(from).iter().map(|s| s.to));
+                for id in next {
+                    if dirty.tracks.insert(id) {
+                        pending.insert(id);
+                    }
+                }
+            }
+        }
         dirty
     }
 
@@ -385,6 +461,16 @@ impl Project {
         let instrument = instruments.max_by_key(|s| (s.created, s.id)).map(|s| s.id);
         strip.retain(|slot| !slot.device.is_instrument() || Some(slot.id) == instrument);
         strip.sort_by_key(|slot| (!slot.device.is_instrument(), slot.position, slot.id));
+        let (mut midi, strip): (Vec<_>, Vec<_>) = strip
+            .into_iter()
+            .partition(|s| s.device.midi_effect().is_some());
+        // Two people may both have filled the last place.
+        midi.truncate(crate::MAX_MIDI_FX);
+        if midi.is_empty() {
+            self.midi_strips.remove(&track);
+        } else {
+            self.midi_strips.insert(track, midi);
+        }
         if strip.is_empty() {
             self.strips.remove(&track);
         } else {
@@ -519,7 +605,9 @@ impl Project {
         };
         time.scale = (stretch != 1.).then_some(stretch);
         let reverse = kind == TrackKind::Audio && record.flag(Field::REVERSE);
-        let reversed = reverse && takes.is_none() && self.track(placement.track)?.flex.is_none();
+        let reversed = reverse
+            && takes.is_none()
+            && FlexMode::allows_reverse(self.track(placement.track)?.flex);
         let (whole_start, whole_end) = takes.map_or((source.start, source.end), |(_, folder)| {
             (folder.start, folder.end)
         });
@@ -628,6 +716,11 @@ impl Project {
             colour: record.colour(),
             muted: record.flag(Field::MUTED),
             gain_db: gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB),
+            transpose: record.integer(Field::TRANSPOSE).unwrap_or(0).clamp(-24, 24) as i8,
+            fine_tune: record
+                .integer(Field::FINE_TUNE)
+                .unwrap_or(0)
+                .clamp(-100, 100) as i8,
             reverse,
             reversed,
             stretch,
@@ -727,6 +820,20 @@ fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
         flex_before: FlexMode::from_number(flex.saturating_neg()),
         // The routes are worked out when all tracks are there.
         output: None,
+        input: None,
+        wanted_input: record.entry(Field::INPUT).and_then(|entry| {
+            let Value::Strip(from, pair) = entry.value else {
+                return None;
+            };
+            let slot = SlotId(record.object(Field::INPUT_SLOT)?);
+            (kind == TrackKind::Bus && (1..16).contains(&pair)).then_some((
+                entry.origin,
+                from,
+                slot,
+                pair as u8,
+            ))
+        }),
+        no_output: record.flag(Field::OUTPUT),
         is_shown: kind.has_clips() || record.flag(Field::SHOWN),
         ignores_automation: record.flag(Field::IGNORES_AUTOMATION),
         wanted_output,
@@ -759,14 +866,28 @@ fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
         track: *track,
         device: device.clone(),
         bypassed: record.flag(Field::BYPASSED),
+        side_chain: None,
+        output_names: record
+            .text(Field::OUTPUT_NAMES)
+            .lines()
+            .take(16)
+            .map(str::to_owned)
+            .collect(),
+        wanted_side_chain: record.entry(Field::SIDE_CHAIN).and_then(|entry| {
+            let Value::Object(id) = entry.value else {
+                return None;
+            };
+            let moved = record.entry(Field::STRIP)?.origin;
+            Some((entry.origin.max(moved), TrackId(id)))
+        }),
         state: record.file(Field::STATE),
         owner: match device {
-            Device::Vst3(_) => record.object(Field::OWNER).map(PersonId),
-            Device::BuiltIn(_) => None,
+            Device::Vst3(_) | Device::AudioUnit(_) => record.object(Field::OWNER).map(PersonId),
+            Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => None,
         },
         knobs: match device {
-            Device::Vst3(_) => BTreeMap::new(),
-            Device::BuiltIn(_) => record.knobs(),
+            Device::Vst3(_) | Device::AudioUnit(_) => BTreeMap::new(),
+            Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => record.knobs(),
         },
         position: *position,
         created: record.created(),
@@ -856,6 +977,9 @@ fn version(id: VersionId, birth: &VersionBirth, record: &Record) -> Version {
             without_tempo: birth.music,
         },
         file: birth.file,
+        outputs: (1..16)
+            .filter_map(|i| Some((i, record.file(Field::output_file(i))?)))
+            .collect(),
         gain: match birth.gain {
             gain if gain.is_finite() => gain.clamp(0.0, 1_000.0),
             _ => 1.0,

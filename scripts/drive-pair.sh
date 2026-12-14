@@ -102,6 +102,20 @@ class Player:
         path.write_text(state, encoding="utf8")
         return state
 
+    def slot(self, strip, kind, row=0):
+        """The middle of a control in the mixer, for a click: the number of the strip from
+        the left, the id of the control and which one of several from the top."""
+        self.do("text controls.txt")
+        text = (self.folder / "controls.txt").read_text(encoding="utf8")
+        found = []
+        for line in re.findall(rf'^#{kind}\s+"[^"]*" (.*)$', text, re.M):
+            left, top, width, height = map(float, line.split()[:4])
+            # The inspector on the left has two strips of its own.
+            if 224 + 112 * strip <= left < 336 + 112 * strip:
+                found.append((top, f"{left + width / 2:.0f},{top + height / 2:.0f}"))
+        assert len(found) > row, f"No #{kind} {row} in strip {strip}. Check controls.txt"
+        return sorted(found)[row][1]
+
     def until(self, text):
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:

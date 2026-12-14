@@ -150,7 +150,7 @@ impl Panel {
             self.turn(vec![(id, 1. - value)], true, cx);
         } else if e.click_count == 2 {
             self.edit(p, w, cx);
-        } else if matches!(p.kind, Kind::Choice(_)) && self.data.effect != Effect::Eq {
+        } else if matches!(p.kind, Kind::Choice(_)) && self.data.effect != Face::Fx(Effect::Eq) {
             self.choices = Some(id);
             cx.notify();
         } else {
@@ -435,7 +435,7 @@ impl Panel {
         let width = cols as f32 * 106. + 12.;
         let height = rows as f32 * 29. + 12.;
         // Keep the slope field under the pointer for a second click to type.
-        let (x, y) = if self.data.effect == Effect::Eq {
+        let (x, y) = if self.data.effect == Face::Fx(Effect::Eq) {
             (435., if id == 102 { 252. } else { 458. - height })
         } else {
             (
@@ -480,7 +480,7 @@ impl Panel {
                     cx.notify();
                 }),
             );
-            menu = menu.child(item);
+            menu = menu.child(ui::findable(item, format!("option-{i}"), name));
         }
         Some(menu)
     }
@@ -554,6 +554,38 @@ impl Panel {
                             .child(self.data.track.clone()),
                     ),
             )
+            .children(self.preset_button(cx))
+            .when(
+                matches!(
+                    self.data.effect,
+                    Face::Fx(Effect::Compressor | Effect::Gate)
+                ),
+                |header| {
+                    let name = self.data.side_chain.as_deref().unwrap_or("None");
+                    let menu = div()
+                        .id("side-chain")
+                        .truncate()
+                        .max_w(px(210.))
+                        .rounded(px(4.))
+                        .px(px(7.))
+                        .py(px(3.))
+                        .cursor_pointer()
+                        .bg(theme::card())
+                        .hover(|s| s.bg(theme::control_hover()))
+                        .child(format!("Side Chain   {name}  ▾"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(PanelEvent::SideChain {
+                                    slot,
+                                    at: event.position,
+                                });
+                            }),
+                        );
+                    header.child(ui::findable(menu, "side-chain", "Side Chain"))
+                },
+            )
             .child(ui::findable(close, "effect-close", "Close"))
     }
 }
@@ -578,12 +610,14 @@ impl Render for Panel {
             .text_color(theme::text())
             .line_height(px(16.))
             .child(self.title(cx))
-            .child(if self.data.effect == Effect::Eq {
+            .child(if self.data.effect == Face::Fx(Effect::Eq) {
                 self.eq(cx)
             } else {
                 self.groups(cx)
             })
+            .children(self.preset_menu(cx))
             .children(self.choices.and_then(|id| self.menu(id, cx)))
+            .children(self.sample_tracker(cx))
             .when(self.drag.is_some(), |d| d.child(self.tracker(cx)))
     }
 }

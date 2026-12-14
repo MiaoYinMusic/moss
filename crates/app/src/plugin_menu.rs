@@ -21,6 +21,8 @@ pub struct PluginChoice {
     pub category: String,
     pub instrument: bool,
     pub built_in: Option<Effect>,
+    pub midi: Option<moss_model::MidiEffect>,
+    pub native: Option<moss_session::Instrument>,
 }
 
 #[derive(PartialEq)]
@@ -42,7 +44,33 @@ impl Default for PluginCatalog {
                 category: "Audio FX".into(),
                 instrument: false,
                 built_in: Some(effect),
+                midi: None,
+                native: None,
             })
+            .chain(
+                moss_session::Instrument::ALL
+                    .into_iter()
+                    .map(|kind| PluginChoice {
+                        key: format!("instrument:{}", kind.number()),
+                        name: kind.name().into(),
+                        vendor: "Moss".into(),
+                        category: "Instrument".into(),
+                        instrument: true,
+                        built_in: None,
+                        midi: None,
+                        native: Some(kind),
+                    }),
+            )
+            .chain(moss_model::MidiEffect::ALL.map(|fx| PluginChoice {
+                key: format!("midi:{}", fx.name()),
+                name: fx.name().into(),
+                vendor: "Moss".into(),
+                category: "MIDI FX".into(),
+                instrument: false,
+                built_in: None,
+                native: None,
+                midi: Some(fx),
+            }))
             .collect();
         Self {
             choices,
@@ -54,6 +82,7 @@ impl Default for PluginCatalog {
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Target {
+    pub midi: bool,
     pub track: u128,
     pub instrument: bool,
     pub position: usize,
@@ -66,6 +95,7 @@ enum Row {
     TakeOver,
     Remove,
     Bypass,
+    SideChain,
     Restart,
     Category(String),
     Vendor(String),
@@ -78,6 +108,7 @@ impl Row {
             Self::Moss => "Moss".into(),
             Self::TakeOver => "Take Over".into(),
             Self::Remove => "No Plug-in".into(),
+            Self::SideChain => "Side Chain".into(),
             Self::Bypass => "Bypass".into(),
             Self::Restart => "Restart".into(),
             Self::Category(name) | Self::Vendor(name) => name.clone(),
@@ -189,7 +220,7 @@ impl PluginMenu {
                     rows.push(Row::Restart);
                 }
                 // Everybody can skip or remove an effect, but not edit it.
-                if !slot.instrument {
+                if !slot.instrument && !slot.midi {
                     rows.extend([Row::Bypass, Row::Remove]);
                 }
                 return rows;
@@ -199,25 +230,29 @@ impl PluginMenu {
                     rows.push(Row::Restart);
                 }
                 rows.extend([Row::Bypass, Row::Remove]);
+                if slot.can_key {
+                    rows.push(Row::SideChain);
+                }
             }
         }
-        let choices = self
-            .catalog
-            .choices
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.instrument == self.target.instrument);
-        if self.folder.is_none() && !self.target.instrument {
+        let choices = self.catalog.choices.iter().enumerate().filter(|(_, p)| {
+            p.instrument == self.target.instrument && p.midi.is_some() == self.target.midi
+        });
+        if self.folder.is_none() {
             let mut effects = choices
                 .clone()
-                .filter(|(_, p)| p.built_in.is_some() && matches_query(p, query))
+                .filter(|(_, p)| {
+                    (p.built_in.is_some() || p.native.is_some() || p.midi.is_some())
+                        && matches_query(p, query)
+                })
                 .peekable();
             if effects.peek().is_some() {
                 rows.push(Row::Moss);
                 rows.extend(effects.map(|(i, _)| Row::Plugin(i)));
             }
         }
-        let choices = choices.filter(|(_, p)| p.built_in.is_none());
+        let choices =
+            choices.filter(|(_, p)| p.built_in.is_none() && p.native.is_none() && p.midi.is_none());
         if query.is_empty() && self.folder.is_none() {
             let before = rows.len();
             for key in &self.catalog.recent {
@@ -324,6 +359,10 @@ impl PluginMenu {
                 };
                 let slot = data.id;
                 match row {
+                    Row::SideChain => StripEvent::SideChain {
+                        slot,
+                        at: window.mouse_position(),
+                    },
                     Row::TakeOver => StripEvent::TakeOverPlugin { slot },
                     Row::Remove => StripEvent::RemovePlugin { slot },
                     Row::Restart => StripEvent::RestartPlugin { slot },
@@ -356,7 +395,13 @@ impl PluginMenu {
         let with = with.map(|instrument| format!("with {instrument}"));
         let detail = match row {
             Row::TakeOver => with.as_deref().unwrap_or_default(),
-            Row::Plugin(i) if self.catalog.choices[*i].built_in.is_some() => "",
+            Row::Plugin(i)
+                if self.catalog.choices[*i].built_in.is_some()
+                    || self.catalog.choices[*i].native.is_some()
+                    || self.catalog.choices[*i].midi.is_some() =>
+            {
+                ""
+            }
             Row::Plugin(_)
                 if self.folder.is_none() && self.field.read(cx).text().trim().is_empty() =>
             {
@@ -408,7 +453,20 @@ fn matches_query(choice: &PluginChoice, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    let text = format!("{} {} {}", choice.name, vendor(choice), category(choice)).to_lowercase();
+    let format = if choice.built_in.is_some() {
+        ""
+    } else if choice.key.starts_with("au:") {
+        "Audio Units AU"
+    } else {
+        "VST3"
+    };
+    let text = format!(
+        "{} {} {} {format}",
+        choice.name,
+        vendor(choice),
+        category(choice)
+    )
+    .to_lowercase();
     query.split_whitespace().all(|part| text.contains(part))
 }
 
@@ -431,6 +489,7 @@ impl Render for PluginMenu {
                 let plugin = self.target.slot.as_ref().map_or("", |slot| &slot.name);
                 format!("{plugin} · Locked by {}", owner.unwrap_or_default())
             }
+            None if self.target.midi => "MIDI FX".into(),
             None if self.target.instrument => "Software Instrument".into(),
             None => "Audio FX".into(),
         };

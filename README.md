@@ -6,7 +6,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="macOS 14 or later on Apple silicon only">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
-  <img src="https://img.shields.io/badge/VST3-Instruments%20%26%20effects-584d86" alt="VST3 instruments and effects">
+  <img src="https://img.shields.io/badge/Audio%20Units%20%2B%20VST3-Instruments%20%26%20effects-584d86" alt="Audio Units and VST3 instruments and effects">
   <img src="https://img.shields.io/badge/Sharing-One%20Mac%20only-356658" alt="Sharing on one Mac only">
 </p>
 <p align="center">
@@ -54,14 +54,14 @@ scripts/bundle.sh --open
 
 ### First launch
 
-- Moss scans installed VST3 plug-ins. **Some plug-ins may open licence windows.** Moss caches the results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
+- Moss lists Audio Units from the macOS registry without loading them. It scans installed VST3 plug-ins. **Some plug-ins may open licence windows.** Moss caches the results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
 - **Open the app, not the bare program, for microphone access.** That lets macOS ask for permission on behalf of Moss. It may ask again after an update or a rebuild. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
 
 ### Record a part
 
 Choose **New Project**, give it a name and click **Create**.
 
-- **For keys**, press `⌥⌘S` for a software instrument track. Press `I` if the Inspector is hidden. Click **Instrument** on the channel strip and choose a VST3 instrument. Play a MIDI keyboard or press `⌘K` to play from the computer keyboard.
+- **For keys**, press `⌥⌘S` for a software instrument track. Press `I` if the Inspector is hidden. Click **Instrument** on the channel strip and choose **Synth**, **Drums**, **Sampler** or an Audio Unit or VST3 instrument. When both formats have the same name, the menu shows the format after it. Play a MIDI keyboard or press `⌘K` to play from the computer keyboard.
 - **For vocals**, press `⌥⌘A` for an audio track. Choose your interface in **Settings → Audio**, then the input of the track in the first slot of its channel strip. Press `⌃R` to arm the selected track. Arm several tracks with different inputs to record them together. Press `⌃I` or click **I** on the track or channel strip to hear yourself through the track’s effects, even during playback. Use headphones to avoid feedback. By default, armed tracks also monitor while stopped or recording.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
@@ -83,6 +83,12 @@ Sharing has only been tried with two copies on one Mac. Invites currently work o
 4. Move a region in the second window and watch it move in the first. To listen together, click **Play together** at the top right. Whoever presses Space then plays for both.
 
 The second profile starts out as **Second**. Change its name in **Settings → General**.
+
+## Connect Claude Code or Codex
+
+Open a project. In **Settings → Agents**, turn on **Let agents on this Mac work in Moss**. Copy the command for your client, run it in Terminal and restart the client. The command uses this copy of Moss and its profile. Claude Code connects from any folder.
+
+Choose **Allow** in the project window only for a client you started. It can read the project, edit the song and import files that will be shared with collaborators. Try selecting notes and asking it to soften them. Click **AI** beside Share to disconnect. Use **History** to undo an agent edit. ⌘Z still undoes your own work. The agent cannot undo over your edits or replace your Redo. [Available actions](ACTIONS.md)
 
 ## Report a problem
 
@@ -109,6 +115,10 @@ Work on the verse while your collaborator records a chorus. Listen independently
 
 Moss follows Logic Pro's layout and key commands. Double-click a MIDI region to open the Piano Roll. Drag notes to change pitch or timing, edit velocity and press `Q` to quantize a selection. In the Tracks area, `⌘T` splits regions at the playhead.
 
+Choose **MIDI FX** above the instrument to add an Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer. Up to eight run from top to bottom. The keyboard and regions play through them together. Moss records the original performance. To edit the generated notes, select the regions and click **Apply MIDI Effects to Region** in the Inspector. This bypasses the chain for the whole track. Undo restores both the notes and the chain.
+
+Use **More** in the region Inspector or the Piano Roll toolbar to set **Q-Swing**, **Q-Strength** and **Q-Range** before quantizing. A positive range moves notes within that many ticks of the grid. A negative range moves only notes farther away. Zero includes every note.
+
 ![MIDI notes and their velocity bars in the Piano Roll](docs/images/piano-roll.png)
 
 ### Mix and bounce
@@ -119,39 +129,50 @@ Turn on **Follow Tempo** to keep audio on the beat through tempo changes. An emp
 
 To fix the timing of a recording, select it and press `E`. Moss marks the hits it hears in the waveform. Press `⌃F` to turn on Flex, then drag a hit to where it belongs, or press `Q` to move all of them to the grid. **Slice at Transient Markers** in the **Functions** menu cuts a loop into its hits. The recording itself never changes, and the person you share the project with hears the same result.
 
-Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, reverb, delay, limiter and gain, next to your VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
+For a solo voice or instrument, press `E` and choose **Flex Pitch**. Drag a note vertically to transpose it or horizontally to move it. Use the six handles for drift at either end, fine pitch, gain, vibrato and formant. Choose a root and scale and apply **Pitch Correction**, or right-click to create an instrument track from the notes. **Transpose** and **Fine Tune** in the region inspector also work on chords and with Flex off.
+
+Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, gate, reverb, delay, limiter and gain, alongside Audio Units and VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
+
+Shift-click strip names to select a range or Command-click to add or remove a strip. The selection moves together. To keep it, click **Group** below the output, choose **New Group**, type a name and press Return. In **Group Settings…** you can change the color, members and linked controls. Volume, mute and region selection start linked. Press `⇧G` to suspend or resume groups just for yourself.
 
 Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV.
 
 Use `⌘E` for the selected track or `⇧⌘E` for every track with regions. The WAVs start together and omit sends, buses and Stereo Out. **File → Export → Regions as Audio Files** writes each selected region separately. To turn regions into editable audio inside the project, press `⌃B`. Use `⌃⌘B` for the track. One undo restores the sources.
 
+For a multi-output instrument, click **+** beside its slot to put the next stereo pair on a new bus. Click **−** to remove the last bus. The first pair stays on the instrument strip. When sharing a song, your partner receives all connected pairs in one render version.
+
+To duck a bass line, open **Compressor** on Bass and choose the kick under **Side Chain**. Solo Bass to check the result. Choose **No Output** on the kick to use it only as a trigger. **Gate** opens when the trigger crosses the threshold. **Listen** plays the filtered trigger.
+
 ![Mixer channel strips with plug-in slots, pan controls and volume faders](docs/images/mixer.png)
 
 ## Working together
 
-Here's the design for two Macs. Today you can try both roles on one Mac.
+Both people can edit notes, presets, automation and sample zones on the three built-in instruments. Each Mac plays them locally. Drag a file or an audio region onto Sampler. To play slices from C1 upwards, right-click an audio region and choose **Convert to New Sampler Track**. The slices keep the region’s start and repeats. The original stays muted until you unmute it or undo the conversion. If a sample is missing, bounces and measurements identify affected regions. Bounce in Place leaves those sources intact.
+
+For VST3 instruments, here's the design for two Macs. Today you can try both roles on one Mac.
 
 ```mermaid
 flowchart LR
-    A["MIDI notes on the owner's Mac"] --> B["VST3 instrument"]
+    A["MIDI notes on the owner's Mac"] --> B["Audio Unit or VST3 instrument"]
     B -->|Render| C["Audio file"]
     C -->|Sync| D["Editable audio on the other Mac"]
 ```
 
-Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. Moss's own effects run on both Macs, so both people hear them. Any other VST3 effect on a track is shared as sound, too: its owner's Mac turns the result into audio, and nobody else has to install it. A VST3 effect on a bus or on the main output is heard only on a Mac that has it.
+Moss shares the arrangement and the sound separately. Splitting a region leaves the notes intact. After the owner edits the notes or the sound, Moss renders an updated file in the background. The render includes the owner's effects directly after the instrument. Moss's own effects run on both Macs, so both people hear them. The owner’s Mac also renders other Audio Unit and VST3 effects on the track, so nobody else has to install them. Taking over a plug-in requires the same format. An Audio Unit or VST3 effect on a bus or on the main output is heard only on a Mac that has it.
 
-MIDI regions follow the latest sound by default. To keep an earlier version for just one region, select it and choose **Version** in the Inspector. To render again, choose **Track → Render Track for Others**.
+On VST3 tracks, MIDI regions follow the latest sound by default. To keep an earlier version for just one region, select it and choose **Version** in the Inspector. To render again, choose **Track → Render Track for Others**.
 
-The person who adds a plug-in owns that slot. Both people can see the notes.
+The person who adds a VST3 plug-in owns that slot. Both people can see the notes.
 
 | What changes | Who can change it |
 | --- | --- |
 | Moving, splitting or trimming regions | Either person |
 | Region gain, fades, reverse and stretch | Either person |
 | Track volume, pan and mute, and their automation | Either person |
-| Buses, sends and built-in effects | Either person |
-| MIDI notes, quantization and transposition | The instrument owner, or whoever takes over |
-| VST3 settings or replacement | The owner of that slot |
+| Groups, buses, sends and built-in effects | Either person |
+| Built-in instruments, their notes and sample zones | Either person |
+| Audio Unit or VST3 instrument notes, quantization and transposition | The instrument owner, or whoever takes over |
+| Audio Unit or VST3 settings or replacement | The owner of that slot |
 | Bypassing or removing an effect | Either person |
 | Solo and record enable | Each person independently |
 
@@ -161,14 +182,14 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, VST3, arranging, tempo changes, markers and song sections, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
+| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers and song sections, automation, buses and sends, built-in instruments and effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
 | Next | Sharing across Macs |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
 
 ## Under the hood
 
-Moss is written in Rust with GPUI. Each VST3 instance runs in its own process so a crashed plug-in can be restarted without closing the song. Audio passes through shared memory. The audio thread stops waiting when a plug-in misses its deadline.
+Moss is written in Rust with GPUI. Each Audio Unit or VST3 instance runs in its own process so a crashed plug-in can be restarted without closing the song. Audio passes through shared memory. The audio thread stops waiting when a plug-in misses its deadline.
 
 | Crate | Role |
 | --- | --- |
@@ -176,11 +197,11 @@ Moss is written in Rust with GPUI. Each VST3 instance runs in its own process so
 | `moss-session` | Connects an open project to playback, recording and sharing |
 | `moss-model` | Project data, merging edits, undo and disk format |
 | `moss-engine` | Audio processing, transport, mixing and recording |
-| `moss-host` | VST3 scanning, processes, editors and saved settings |
+| `moss-host` | Audio Unit discovery, VST3 scanning, processes, editors and saved settings |
 | `moss-media` | Audio files, waveform data and storage by content hash |
 | `moss-midi` | CoreMIDI keyboard and controller input |
-| `moss-stretch` | Time stretching without changing pitch, flex markers and finding hits |
-| `moss-effects` | The built-in EQ, compressor, reverb, delay, limiter and gain |
+| `moss-stretch` | Time stretching without changing pitch, flex markers, transient detection, pitch analysis and tuning |
+| `moss-effects` | The built-in EQ, compressor, gate, reverb, delay, limiter and gain |
 | `moss-sync` | Project edits, file transfers, presence and shared playback over TCP |
 
 Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md), [mixing design](MIXING.md) and [architecture](ARCHITECTURE.md) in Chinese.

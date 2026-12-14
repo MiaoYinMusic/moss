@@ -23,27 +23,20 @@ fn no_region() -> EditError {
 impl RegionLane {
     pub fn of(editor: &Editor, slot: SlotId, parameter: u32) -> Result<Option<Self>, EditError> {
         let found = editor.find_slot(slot)?;
-        if found.device.vst3().is_none() {
+        if found.device.plugin().is_none() {
             return Err(EditError::WrongKind(
-                "choose a knob of this built-in effect. Parameters belong to VST3 plug-ins",
+                "choose a knob of this built-in effect. Parameters belong to VST3 plug-ins and Audio Units",
             ));
         }
         let track = found.track;
         if editor.find_track(track)?.kind != TrackKind::Instrument {
             return Ok(None);
         }
-        let (device, nth) = editor
+        let kind = editor
             .project
-            .parameter_device(slot)
+            .parameter_kind(slot, parameter)
             .ok_or(EditError::NoSuchSlot(slot))?;
-        Ok(Some(Self {
-            track,
-            kind: ControlKind::Parameter {
-                device,
-                nth,
-                parameter,
-            },
-        }))
+        Ok(Some(Self { track, kind }))
     }
 
     pub fn sources(self, editor: &Editor) -> BTreeSet<SourceId> {

@@ -46,6 +46,7 @@ fn attack(samples: &[f32], from: usize) -> usize {
 fn is_there(rig: &Session, track: TrackId) -> bool {
     let span = rig.project().audio_spans(track).remove(0);
     let shape = Shape {
+        pitch: Default::default(),
         speed: span.speed,
         flex: span.flex,
         part: crate::plan::Part::WHOLE,
@@ -126,6 +127,7 @@ fn the_last_sound_plays_until_the_next_one_is_made() {
     let shape = |rig: &Rig| {
         let span = rig.project().audio_spans(track).remove(0);
         Shape {
+            pitch: Default::default(),
             speed: span.speed,
             flex: span.flex,
             part: crate::plan::Part::WHOLE,
@@ -272,4 +274,292 @@ fn two_minutes_of_dense_drums() {
 #[ignore = "release planning time with 2,000 regions"]
 fn two_thousand_regions() {
     sliced_drums(250, 1);
+}
+
+use moss_model::{Loop, PitchEdit, PitchScale};
+
+fn voice(rig: &mut Rig, seconds: usize) -> (TrackId, ClipId, FileHash, SourceId) {
+    let path = rig.folder().join("Solo.wav");
+    let mut phase = 0f64;
+    let frames: Vec<_> = (0..seconds * 48000)
+        .flat_map(|i| {
+            let t = (i % 48000) as f64 / SAMPLE_RATE;
+            let pitch = if i < 48000 { 6135. } else { 5700. };
+            let vibrato = 30. * (std::f64::consts::TAU * t * 5.).sin();
+            phase += std::f64::consts::TAU * 440. * ((pitch + vibrato - 6900.) / 1200.).exp2()
+                / SAMPLE_RATE;
+            let envelope = ((t - 0.1).min(0.9 - t) * 100.).clamp(0., 1.);
+            let sample = (envelope
+                * (0.3 * phase.sin() + 0.15 * (phase * 2.).sin() + 0.1 * (phase * 3.).sin()))
+                as f32;
+            [sample, sample]
+        })
+        .collect();
+    write_wav(&path, &frames, SAMPLE_RATE, 2, Format::Float32).unwrap();
+    rig.import_audio(&path, None, 0).unwrap();
+    rig.until("solo import", |s| s.project().clips().next().is_some());
+    let c = rig.project().clips().next().unwrap().clone();
+    let file = rig.project().recording(c.source).unwrap().file;
+    rig.until("hits", |s| s.analysis(file).is_some());
+    assert!(rig.pitches_for(c.source).is_none());
+    rig.edit(|e| e.set_track_flex(c.track, Some(FlexMode::Pitch)))
+        .unwrap();
+    rig.until("pitch analysis", |s| s.pitches_for(c.source).is_some());
+    (c.track, c.id, file, c.source)
+}
+
+fn bounce_voice(rig: &mut Rig, name: &str) -> Arc<[f32]> {
+    let path = rig.folder().join(name);
+    rig.bounce(&path, BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("the tuned bounce", |s| s.jobs().is_empty());
+    Sound::load(path, SAMPLE_RATE, |_| true).unwrap().samples
+}
+
+#[test]
+fn pitch_correction_moves_one_note_and_survives_the_song_clock() {
+    let mut rig = Rig::new("Anna");
+    let (track, clip, file, source) = voice(&mut rig, 2);
+    let before = rig.pitches(file).unwrap();
+    assert_eq!(before.notes.len(), 2);
+    assert!(before.notes[0].level < 0);
+    let dry = bounce_voice(&mut rig, "Dry.wav");
+    let scale = PitchScale {
+        root: 0,
+        intervals: PitchScale::MAJOR,
+    };
+    let key = |s: &Session| {
+        let p = s.project();
+        crate::plan::shape_of(p, &p.audio_spans(track)[0]).key(file)
+    };
+    let raw = key(&rig);
+    rig.edit(|e| e.correct_pitch(clip, &before.notes[..1], scale, 1.))
+        .unwrap();
+    let tuned = key(&rig);
+    assert_ne!(raw, tuned);
+    assert_eq!(tuned.pitch.version, before.version);
+    assert_eq!(rig.pitches_for(source).unwrap().notes[0].cents(), 6200);
+    let wet = bounce_voice(&mut rig, "Wet.wav");
+    let heard = moss_stretch::pitch(&wet, |_| true).unwrap();
+    assert!(
+        (heard.notes[0].cents - 6200.).abs() < 5.,
+        "{:?}",
+        heard.notes
+    );
+    assert_eq!(dry[96000..], wet[96000..]);
+    rig.edit(|e| e.set_region_reverse(&[clip], true)).unwrap();
+    let reversed = bounce_voice(&mut rig, "Back.wav");
+    assert_eq!(reversed[20000], wet[192000 - 20002]);
+    rig.edit(|e| {
+        e.set_region_reverse(&[clip], false)?;
+        e.set_follow_tempo(&[clip], true)?;
+        e.loop_clips(&[clip], Loop::Until(2 * BAR))?;
+        e.set_bpm(Bpm::new(100.).unwrap())
+    })
+    .unwrap();
+    let slower = bounce_voice(&mut rig, "Again.wav");
+    assert!(slower.len() >= 2 * 230400);
+    assert_eq!(slower[24000..72000], slower[230400 + 24000..230400 + 72000]);
+    rig.edit(|e| {
+        e.set_track_flex(track, None)?;
+        e.set_region_transpose(&[clip], 3)?;
+        e.set_region_fine_tune(&[clip], 25)
+    })
+    .unwrap();
+    let whole = key(&rig);
+    assert!(whole.pitch.notes.is_empty());
+    assert_eq!((whole.pitch.transpose, whole.pitch.fine_tune), (3, 25));
+    let up = bounce_voice(&mut rig, "Transpose.wav");
+    let found = moss_stretch::pitch(&up[..115200], |_| true).unwrap();
+    assert!(
+        (found.notes[0].cents - 6460.).abs() < 12.,
+        "{:?}",
+        found.notes
+    );
+}
+
+#[test]
+fn an_explicit_pitch_request_does_not_switch_on_flex() {
+    let mut rig = Rig::new("Anna");
+    let (track, clip, file) = import(&mut rig);
+    let source = rig.project().clip(clip).unwrap().source;
+    rig.until("transients", |s| s.analysis(file).is_some());
+    assert!(rig.pitches_for(source).is_none());
+    assert!(rig.pitches(file).is_none());
+    rig.until("requested pitch curve", |s| s.pitches_for(source).is_some());
+    let p = rig.pitches(file).unwrap();
+    assert!(p.notes.is_empty());
+    assert_eq!(p.curve.len(), 96000 / moss_stretch::HOP);
+    assert_eq!(rig.project().track(track).unwrap().flex, None);
+}
+
+#[test]
+fn two_people_edit_one_pitch_note_and_bounce_identically() {
+    let mut anna = Rig::new("Anna");
+    let (_, clip, _, source) = voice(&mut anna, 2);
+    anna.share().unwrap();
+    let mut ben = Rig::without_project("Ben");
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    crate::support::until([&mut anna, &mut ben], "pitch at Ben's", |[_, b]| {
+        b.pitches_for(source).is_some()
+    });
+    let n = anna.pitches_for(source).unwrap().notes[0];
+    anna.edit(|e| {
+        e.tune_notes(
+            clip,
+            &[n],
+            PitchEdit {
+                shift: Some(100),
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    ben.edit(|e| {
+        e.tune_notes(
+            clip,
+            &[n],
+            PitchEdit {
+                gain: Some(-60),
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+    crate::support::until([&mut anna, &mut ben], "both controls", |rigs| {
+        rigs.iter().all(|s| {
+            let n = s.pitches_for(source).unwrap().notes[0];
+            (n.shift, n.gain) == (100, -60)
+        })
+    });
+    let a = bounce_voice(&mut anna, "Anna.wav");
+    let b = bounce_voice(&mut ben, "Ben.wav");
+    assert!(peak(&a) > 0.1);
+    assert_eq!(difference(&a, &b), 0.);
+    assert_eq!(a.len(), b.len());
+}
+
+#[test]
+#[ignore = "measure a single note edit in thirty seconds of audio"]
+fn pitch_latency() {
+    let mut rig = Rig::new("Anna");
+    let (track, clip, file, source) = voice(&mut rig, 30);
+    let n = rig.pitches_for(source).unwrap().notes[14];
+    for shift in [100, 150, 200] {
+        let start = Instant::now();
+        rig.edit(|e| {
+            e.tune_notes(
+                clip,
+                &[n],
+                PitchEdit {
+                    shift: Some(shift),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+        let shape = crate::plan::shape_of(rig.project(), &rig.project().audio_spans(track)[0]);
+        let need = Need {
+            file,
+            shape,
+            start: 0,
+            end: 1,
+        };
+        rig.until("tuned note", |s| {
+            s.sounds
+                .files
+                .is_settled(std::slice::from_ref(&need))
+                .unwrap()
+        });
+        eprintln!("30 s, edit to plan update: {:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn export_and_bounce_in_place_bake_pitch_and_fades_once() {
+    let mut rig = Rig::new("Anna");
+    let (_, clip, _, source) = voice(&mut rig, 2);
+    let note = rig.pitches_for(source).unwrap().notes[1];
+    rig.edit(|e| {
+        e.shift_pitch(clip, &[note], 200)?;
+        e.set_region_transpose(&[clip], 3)?;
+        e.set_region_fine_tune(&[clip], -25)?;
+        e.set_region_reverse(&[clip], true)?;
+        e.set_fade_length(&[clip], false, 450.)
+    })
+    .unwrap();
+    rig.normalize_regions(
+        &[clip],
+        GainTarget {
+            method: GainMethod::Peak,
+            process: GainProcess::Individually,
+            level: -4.,
+        },
+    )
+    .unwrap();
+    rig.until("normalize tuned voice", |s| s.jobs().is_empty());
+    rig.take_levels().remove(0).1.unwrap();
+    let mix = bounce_voice(&mut rig, "Mix.wav");
+    rig.take_finished();
+    let folder = rig.folder().join("Export");
+    std::fs::create_dir(&folder).unwrap();
+    rig.export_regions(
+        &[clip],
+        &folder,
+        ExportOptions {
+            format: Format::Float32,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rig.until("export tuned voice", |s| s.jobs().is_empty());
+    let file = rig.take_finished().remove(0).1.unwrap().files.remove(0);
+    let exported = Sound::load(file, SAMPLE_RATE, |_| true).unwrap().samples;
+    assert_eq!(mix.len(), exported.len());
+    assert!(difference(&mix, &exported) < 1e-6);
+    rig.add_zone_from_region(crate::SampleTarget::New, clip)
+        .unwrap();
+    rig.until("sample tuned region", |s| s.jobs().is_empty());
+    let sample = rig.take_finished().remove(0).1.unwrap().recordings[0];
+    assert!(!rig.project().clip(clip).unwrap().muted);
+    rig.bounce_in_place(BounceSource::Regions(vec![clip]), InPlaceOptions::default())
+        .unwrap();
+    rig.until("bake pitch", |s| s.jobs().is_empty());
+    let result = rig.take_finished().remove(0).1.unwrap();
+    assert_eq!(result.recordings, [sample]);
+    let baked = result.regions[0];
+    assert_eq!(rig.project().clip(baked).unwrap().transpose, 0);
+    assert_eq!(rig.project().clip(baked).unwrap().fine_tune, 0);
+    let after = bounce_voice(&mut rig, "Baked.wav");
+    assert!(difference(&after, &mix) < 1e-5);
+}
+
+#[test]
+fn edits_while_bouncing_keep_the_tuned_source() {
+    for replace in [false, true] {
+        let mut rig = Rig::new("Anna");
+        let (track, clip, _, source) = voice(&mut rig, 1);
+        let n = rig.pitches_for(source).unwrap().notes[0];
+        let mut options = InPlaceOptions::default();
+        let target = if replace {
+            options.destination = crate::Destination::Replace;
+            BounceSource::Tracks(vec![track])
+        } else {
+            BounceSource::Regions(vec![clip])
+        };
+        rig.bounce_in_place(target, options).unwrap();
+        rig.edit(|e| e.shift_pitch(clip, &[n], 150)).unwrap();
+        rig.until("bounce completed", |s| s.jobs().is_empty());
+        let result = rig.take_finished().remove(0).1.unwrap();
+        assert!(
+            result
+                .remarks
+                .iter()
+                .any(|s| s.contains("edited during the bounce")),
+            "{:?}",
+            result.remarks
+        );
+        assert!(!rig.project().clip(clip).unwrap().muted);
+        assert_eq!(rig.project().pitch_notes(source, &[])[0].shift, 150);
+    }
 }

@@ -3048,6 +3048,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "libc",
+ "moss-actions",
  "moss-effects",
  "moss-engine",
  "moss-host",
@@ -3059,8 +3060,24 @@ dependencies = [
  "postcard",
  "raw-window-handle",
  "serde",
+ "serde_json",
  "sha2",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "moss-actions"
+version = "0.2.1"
+dependencies = [
+ "moss-effects",
+ "moss-engine",
+ "moss-host",
+ "moss-media",
+ "moss-model",
+ "moss-session",
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -3089,10 +3106,22 @@ dependencies = [
  "moss-engine",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "rtrb",
  "vst3",
+]
+
+[[package]]
+name = "moss-instruments"
+version = "0.2.1"
+dependencies = [
+ "moss-effects",
+ "moss-engine",
+ "moss-media",
+ "moss-model",
 ]
 
 [[package]]
@@ -3131,6 +3160,7 @@ dependencies = [
  "moss-effects",
  "moss-engine",
  "moss-host",
+ "moss-instruments",
  "moss-media",
  "moss-midi",
  "moss-model",

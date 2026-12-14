@@ -103,6 +103,7 @@ impl Band {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Part {
+    Pitch(moss_model::PitchNote),
     Move,
     Left,
     Right,
@@ -141,9 +142,17 @@ impl RegionDrag {
         }
     }
 
+    pub fn pitch_offset(self, clip: ClipId, n: moss_model::PitchNote) -> i32 {
+        if self.id != clip || !matches!(self.part, Part::Pitch(p) if p.from == n.from) {
+            return 0;
+        }
+        let delta = (f32::from(self.pressed.y - self.now.y) / 12.).round() as i32 * 100;
+        (n.shift + delta).clamp(-2400, 2400) - n.shift
+    }
+
     pub fn cursor(self) -> CursorStyle {
         match self.part {
-            Part::Curve { .. } => CursorStyle::ResizeUpDown,
+            Part::Curve { .. } | Part::Pitch(_) => CursorStyle::ResizeUpDown,
             Part::Move => CursorStyle::ClosedHand,
             Part::Loop => CursorStyle::PointingHand,
             _ => CursorStyle::ResizeLeftRight,
@@ -152,6 +161,7 @@ impl RegionDrag {
 
     pub fn label(self) -> &'static str {
         match self.part {
+            Part::Pitch(_) => "Pitch",
             Part::Move if self.alias => "Alias",
             Part::Move if self.copy => "Copy",
             Part::Move => "Move",
@@ -206,8 +216,9 @@ impl Timeline {
         };
         if let Some(c) = chosen {
             let extent = self.extent(cx);
+            let ids = w.with_partners([c.id]);
             self.viewport.follow(c.start as f64, extent);
-            self.select(Some(track), vec![c.id], cx);
+            self.select(Some(track), ids, cx);
         }
     }
 
@@ -483,6 +494,14 @@ impl Timeline {
                 falling,
             };
         }
+        if let Some(row) = self.row_of(c.track, cx)
+            && let Some((note, _)) = self
+                .pitch_bars(self.document.read(cx), c, row, c.start)
+                .into_iter()
+                .find(|(_, b)| b.contains(&p))
+        {
+            return Part::Pitch(note);
+        }
         Part::Move
     }
 
@@ -493,7 +512,7 @@ impl Timeline {
         }
         Some(match self.part(c, p, Modifiers::default(), cx) {
             Part::Loop => CursorStyle::PointingHand,
-            Part::Curve { .. } => CursorStyle::ResizeUpDown,
+            Part::Curve { .. } | Part::Pitch(_) => CursorStyle::ResizeUpDown,
             Part::Move => CursorStyle::OpenHand,
             _ => CursorStyle::ResizeLeftRight,
         })
@@ -518,13 +537,13 @@ impl Timeline {
             let id = c.id;
             if self.tool == Tool::Scissors {
                 let at = self.snapped_tick_under(p, m, cx);
-                self.select(track, vec![id], cx);
+                self.select(track, w.with_partners([id]), cx);
                 self.split(at, cx);
                 return;
             }
             if event.click_count == 2 {
                 let has_takes = c.chosen.is_some();
-                self.select(track, vec![id], cx);
+                self.select(track, w.with_partners([id]), cx);
                 let height = self.viewport.track_height();
                 if self.y_in_row(p) < clip_title_bottom(height) {
                     self.rename_regions(window, cx);
@@ -537,13 +556,11 @@ impl Timeline {
             }
             let part = self.part(c, p, m, cx);
             let selected = w.is_selected(id);
-            let mut ids = w.selection().regions.clone();
-            if !selected {
-                if !m.shift || m.alt {
-                    ids.clear();
-                }
-                ids.push(id);
-            }
+            let ids = match selected {
+                true => w.selection().regions.clone(),
+                false if m.shift && !m.alt => w.toggled(id),
+                false => w.with_partners([id]),
+            };
             self.select(track, ids, cx);
             self.gesture = Some(Gesture::Region(RegionDrag {
                 id,
@@ -593,11 +610,7 @@ impl Timeline {
         }
         band.now = now;
         let area = band.bounds().intersect(&self.areas.lanes);
-        let mut ids = if band.extend {
-            self.before_drag.regions.clone()
-        } else {
-            vec![]
-        };
+        let mut ids = vec![];
         let w = self.document.read(cx);
         let from = self.tick_under(area.origin).floor() as Ticks;
         let to = self.tick_under(area.bottom_right()).ceil() as Ticks;
@@ -612,6 +625,10 @@ impl Timeline {
                 .and_then(|id| w.project().clip(*id))
                 .map(|c| c.track)
         });
+        let mut ids = w.with_partners(ids);
+        if band.extend {
+            ids.splice(0..0, self.before_drag.regions.iter().copied());
+        }
         self.select(track, ids, cx);
         band
     }
@@ -640,6 +657,9 @@ impl Timeline {
             return drag;
         };
         drag.now = event.position;
+        if matches!(drag.part, Part::Pitch(_)) {
+            return drag;
+        }
         drag.copy = drag.part == Part::Move && event.modifiers.alt;
         drag.alias = drag.copy && event.modifiers.shift;
         let at = match drag.part {
@@ -705,6 +725,7 @@ impl Timeline {
             }
             let mut shown = c.clone();
             match drag.part {
+                Part::Pitch(_) => return drag,
                 Part::Move => {
                     if let Some(i) = index(c.track).and_then(|i| i.checked_add_signed(rows)) {
                         shown.track = tracks[i].id;
@@ -786,8 +807,50 @@ impl Timeline {
         drag
     }
 
+    pub fn sample_target(&self, p: Pt, cx: &App) -> Option<moss_session::SampleTarget> {
+        use moss_session::SampleTarget;
+        if let Some(slot) = self.panels.as_ref().and_then(|v| v.read(cx).sampler_at(p)) {
+            return Some(SampleTarget::Slot(slot));
+        }
+        // Keep the empty lanes available for regular audio imports.
+        if !self.areas.headers.contains(&p) {
+            return None;
+        }
+        match self.track_under(p, cx) {
+            None => Some(SampleTarget::New),
+            Some(t) if self.document.read(cx).project().track(t)?.kind == TrackKind::Instrument => {
+                Some(SampleTarget::Track(t))
+            }
+            _ => None,
+        }
+    }
+
     pub fn release_region(&mut self, drag: RegionDrag, cx: &mut Context<Self>) {
         let preview = std::mem::take(&mut self.preview);
+        if let Part::Pitch(n) = drag.part {
+            let delta = drag.pitch_offset(drag.id, n);
+            if delta != 0 {
+                self.document.update(cx, |w, cx| {
+                    w.edit(cx, |e| e.shift_pitch(drag.id, &[n], delta));
+                });
+            }
+            return;
+        }
+        if drag.part == Part::Move
+            && passed_threshold(drag.pressed, drag.now)
+            && self
+                .document
+                .read(cx)
+                .project()
+                .clip(drag.id)
+                .is_some_and(|c| c.kind == TrackKind::Audio)
+            && let Some(target) = self.sample_target(drag.now, cx)
+        {
+            self.document.update(cx, |w, cx| {
+                w.change(cx, |s| s.add_zone_from_region(target, drag.id));
+            });
+            return;
+        }
         // Dropping on a bus must not move the region along its original track.
         if drag.part == Part::Move
             && !preview.is_empty()
@@ -808,16 +871,11 @@ impl Timeline {
             let track = c.track;
             if preview.is_empty() {
                 let ids = if drag.toggle {
-                    w.selection()
-                        .regions
-                        .iter()
-                        .copied()
-                        .filter(|id| *id != drag.id)
-                        .collect()
+                    w.toggled(drag.id)
                 } else if self.before_drag.regions.contains(&drag.id)
                     || w.selection().regions.len() == 1
                 {
-                    vec![drag.id]
+                    w.with_partners([drag.id])
                 } else {
                     return;
                 };
@@ -828,6 +886,7 @@ impl Timeline {
                 return;
             };
             match drag.part {
+                Part::Pitch(_) => (),
                 Part::Move => {
                     let targets: Vec<_> = preview
                         .iter()

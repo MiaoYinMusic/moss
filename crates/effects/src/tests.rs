@@ -111,7 +111,7 @@ fn catalog_and_knob_laws() {
             }
         }
     }
-    assert_eq!(Effect::from_number(6), None);
+    assert_eq!(Effect::from_number(7), None);
     assert_eq!(
         Effect::Eq.parameter(301).unwrap().parse("1.2k"),
         Some(1200.)
@@ -518,6 +518,7 @@ fn preset(effect: Effect) -> &'static [(u16, f64)] {
             (800, 1.),
         ],
         Effect::Delay => &[(0, 0.), (2, 12.), (8, 20.)],
+        Effect::Gate => &[(0, -18.), (5, 48.), (21, 1.)],
         Effect::Compressor => &[(10, 1.), (20, 1.)],
         Effect::Reverb => &[(3, 0.)],
         Effect::Limiter => &[(0, 12.)],
@@ -881,4 +882,49 @@ fn every_knob_can_cross_its_range_in_one_sample() {
             }
         }
     }
+}
+
+#[test]
+fn side_chain_listens_filters_and_returns_to_the_internal_detector() {
+    for effect in [Effect::Gate, Effect::Compressor] {
+        for mode in 0..=2 {
+            let (mut p, _) = create(effect, RATE, &[(21, mode.into()), (22, 1500.), (23, 1.)]);
+            p.side_chain(&[0.25; 512], &[-0.5; 512]);
+            let (l, r) = render(&mut *p, &[0.; 512]);
+            let gain = if mode == 1 { 0. } else { 1. };
+            assert!((l[511] - gain * 0.25).abs() < 1e-6);
+            assert!((r[511] + gain * 0.5).abs() < 1e-6);
+            if mode == 2 {
+                assert!(l[0] < 0.25);
+            }
+            let (l, _) = render(&mut *p, &[0.5; 512]);
+            assert!((l[511] - gain * 0.5).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn side_chain_gate_hold_hysteresis_and_range() {
+    let (mut p, c) = create(
+        Effect::Gate,
+        RATE,
+        &[(0, -20.), (1, 6.), (2, 0.1), (3, 2.), (4, 1.), (5, 40.)],
+    );
+    let mut key = [0.; 512];
+    key[..60].fill(1.);
+    key[60..140].fill(0.075);
+    p.side_chain(&key, &[0.; 512]);
+    let (l, _) = render(&mut *p, &[1.; 512]);
+    assert!(l[235] > 0.999 && l[236] < 0.99);
+    assert!((l[511] - 0.01).abs() < 0.004);
+    assert!(c.meters().reduction > 35.);
+}
+
+#[test]
+fn side_chain_compression_uses_the_key_only_for_gain() {
+    let (mut p, c) = create(Effect::Compressor, RATE, &[(3, 0.1)]);
+    p.side_chain(&[1.; 512], &[0.; 512]);
+    let (l, r) = render(&mut *p, &[0.01; 512]);
+    assert!(l[511] > 0. && l[511] < 0.004 && l == r);
+    assert!(c.meters().reduction > 10.);
 }

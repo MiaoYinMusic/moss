@@ -21,6 +21,10 @@
 
 mod automation;
 mod effects;
+pub use effects::{
+    midi_parameters, parameter as built_in_parameter, parameters as built_in_parameters,
+};
+pub use moss_model::MidiEffect;
 mod error;
 mod midi_files;
 mod ownership;
@@ -35,21 +39,23 @@ mod transport;
 
 pub use automation::{AutomationMode, Movable};
 pub use error::SessionError;
+pub use moss_instruments::{Instrument, PADS};
 pub use plan::RegionSound;
 pub use profile::Profile;
 pub use recording::{
     InterruptedRecording, Keyboards, LiveEvent, MONITORING_NOTICE, PreviousPass, RecordingPreview,
 };
-pub use session::Session;
+pub use session::{AgentEdit, Session};
 pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
 pub use sounds::{
-    Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileState,
-    FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId, LevelResult,
-    LoadedPlugin, Normalize, PluginHost, RegionLevels, RenderOptions, Reply, SlotState, SlotStatus,
-    SourceAction, SystemPlugins,
+    Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileImport,
+    FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
+    LevelResult, LoadedPlugin, Meter as LevelMeter, Normalize, Pitches, PluginHost, RegionLevels,
+    RenderOptions, Reply, SampleTarget, SliceAt, SlotState, SlotStatus, SourceAction,
+    SystemPlugins,
 };
 pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
-pub use transport::Transport;
+pub use transport::{Audition, Transport};
 
 // What the window needs from the crates below, so that it can name it.
 pub use moss_effects::{
@@ -63,11 +69,14 @@ pub use moss_host::{
 };
 pub use moss_media::{Format, Peaks};
 pub use moss_midi::{InputId, InputInfo, MidiEvent};
-pub use moss_stretch::Transient;
+pub use moss_stretch::{HOP as PITCH_HOP, Transient};
 
 /// The rate at which everything is played, rendered and bounced: that of the
 /// project. The device may have another one.
 pub const SAMPLE_RATE: f64 = moss_model::SAMPLE_RATE;
+
+/// A change of more bytes than this cannot be shared.
+pub const MAX_CHANGE: usize = moss_sync::MAX_CHANGE;
 
 // So that unit tests can use the same fakes as the tests of the whole crate.
 #[cfg(test)]

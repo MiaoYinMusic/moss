@@ -155,10 +155,21 @@ impl Editor {
             }
             let new = TrackId(editor.new_id());
             editor.put(new, Field::BIRTH, Birth::Track(old.kind));
-            editor.copy_values(track.0, new.0, &[Field::BIRTH, Field::ORDER]);
+            editor.copy_values(
+                track.0,
+                new.0,
+                &[Field::BIRTH, Field::ORDER, Field::INPUT, Field::INPUT_SLOT],
+            );
             editor.order_tracks(&[new], editor.track_below(track));
-            for slot in editor.project.slots(track).to_vec() {
-                if !can_run(&slot.device) {
+            let slots: Vec<_> = editor
+                .project
+                .slots(track)
+                .iter()
+                .chain(editor.project.midi_slots(track))
+                .cloned()
+                .collect();
+            for slot in slots {
+                if slot.device.midi_effect().is_none() && !can_run(&slot.device) {
                     continue;
                 }
                 let copy = SlotId(editor.new_id());
@@ -170,6 +181,17 @@ impl Editor {
                     editor.put(copy, Field::OWNER, Value::Object(editor.me.0));
                 }
                 editor.copy_slot_curves(slot.id, copy, old.kind)?;
+                let zones: Vec<_> = editor
+                    .project
+                    .zones(slot.id)
+                    .map(|(id, z)| (id, *z))
+                    .collect();
+                for (id, zone) in zones {
+                    let new_zone = editor.create_zone(copy, zone);
+                    if let Some(name) = editor.zone_name(id).map(str::to_owned) {
+                        editor.put(new_zone, Field::NAME, name.as_str());
+                    }
+                }
             }
             editor.copy_sends(track, new)?;
             for of in [Automated::Volume, Automated::Pan, Automated::Mute] {

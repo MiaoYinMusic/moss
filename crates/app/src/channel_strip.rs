@@ -24,7 +24,7 @@ pub const WIDTH: f32 = 112.;
 const MAX_FX: usize = 8;
 const ROW: f32 = 21.;
 const PAN_HEIGHT: f32 = 44.;
-const ROUTING: f32 = ROW * 2.;
+const ROUTING: f32 = ROW * 3.;
 const MIN_FADER: f32 = 120.;
 const MIN_RACK: f32 = 49.;
 const FOOT: f32 = 84.;
@@ -103,6 +103,10 @@ pub struct SlotData {
     pub id: u128,
     pub name: String,
     pub instrument: bool,
+    pub can_key: bool,
+    pub outputs: usize,
+    pub connected: usize,
+    pub midi: bool,
     pub bypassed: bool,
     pub state: SlotState,
     pub locked_by: Option<String>,
@@ -125,6 +129,10 @@ pub enum SlotState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StripEvent {
     Select(u128),
+    InstrumentOutput {
+        track: u128,
+        add: bool,
+    },
     /// With `finished: false` the fader is in a hand. Every gesture ends with
     /// `finished: true`. That alone is a click, the wheel or a typed value.
     SetVolume {
@@ -214,6 +222,10 @@ pub enum StripEvent {
         at: Point<Pixels>,
     },
     /// The menu with the places that the sound can go to.
+    SideChain {
+        slot: u128,
+        at: Point<Pixels>,
+    },
     OpenOutputs {
         track: u128,
         at: Point<Pixels>,
@@ -285,11 +297,16 @@ impl StripData {
     }
 
     fn effects(&self) -> impl Iterator<Item = &SlotData> {
-        self.slots.iter().filter(|s| !s.instrument)
+        self.slots.iter().filter(|s| !s.instrument && !s.midi)
     }
 
     pub(crate) fn rows(&self) -> RackRows {
         RackRows {
+            midi: if self.kind == StripKind::Instrument {
+                (self.slots.iter().filter(|s| s.midi).count() + 1).min(MAX_FX)
+            } else {
+                0
+            },
             effects: (self.effects().count() + 1).min(MAX_FX),
             sends: self.sends.len(),
         }
@@ -298,12 +315,14 @@ impl StripData {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RackRows {
+    midi: usize,
     effects: usize,
     sends: usize,
 }
 
 impl RackRows {
     pub fn include(mut self, other: Self) -> Self {
+        self.midi = self.midi.max(other.midi);
         self.effects = self.effects.max(other.effects);
         self.sends = self.sends.max(other.sends);
         self
@@ -311,7 +330,18 @@ impl RackRows {
 
     fn height(self) -> f32 {
         // Input, effects, sends and a shallower empty send slot.
-        7. + ROW * (1 + self.effects + self.sends) as f32 + 16.
+        7. + ROW * (1 + self.midi + self.effects + self.sends) as f32 + 16.
+    }
+
+    /// Leave room for the instrument and one audio insert even when all
+    /// eight MIDI inserts are in use. Longer audio racks scroll as usual.
+    pub(crate) fn preferred_height(self) -> f32 {
+        let rows = Self {
+            midi: self.midi,
+            effects: 1,
+            sends: 0,
+        };
+        min_height() - MIN_RACK + rows.height() + 1.
     }
 
     fn space(self) -> Div {
@@ -347,6 +377,9 @@ impl ChannelStrip {
             drag: Rc::default(),
             edit: None,
             menu: None,
+            group: Default::default(),
+            group_menu: None,
+            document: None,
         });
         cx.subscribe(&controls, |_, _, event, cx| cx.emit(event.clone()))
             .detach();
@@ -522,6 +555,9 @@ struct Controls {
     rows: RackRows,
     scroll: ScrollHandle,
     catalog: Rc<PluginCatalog>,
+    document: Option<gpui::WeakEntity<crate::workspace::Workspace>>,
+    group: crate::mixer::GroupSlot,
+    group_menu: Option<(Point<Pixels>, Entity<crate::mixer::GroupPanel>)>,
     menu: Option<(Point<Pixels>, Entity<PluginMenu>)>,
     edit: Option<(Field, ui::Editor)>,
     drag: Rc<Cell<Option<Drag>>>,
@@ -557,12 +593,12 @@ impl Controls {
                         if text.is_empty() {
                             return false;
                         }
-                        if text != this.data.name {
-                            cx.emit(StripEvent::Rename {
-                                track,
-                                name: text.into(),
-                            });
-                        }
+                        // Also if it has the name already: the other selected tracks
+                        // get it, too.
+                        cx.emit(StripEvent::Rename {
+                            track,
+                            name: text.into(),
+                        });
                     }
                     Field::Volume | Field::Send(_) => {
                         let Ok(db) = text.parse::<f32>() else {
@@ -916,6 +952,9 @@ impl Controls {
                 let record = button("R", armed, theme::alarm()).ml(px(4.));
                 let record = record.when(d.kind == StripKind::Audio, |d| d.rounded_r_none());
                 let record = record.when(!armed, |d| d.text_color(theme::alarm()));
+                let record = record.tooltip(ui::tip(
+                    "Record Enable (⌃R) · ⌥-click to disarm other tracks",
+                ));
                 switches = switches.child(record.on_click(cx.listener(
                     move |_, event: &ClickEvent, _, cx| {
                         cx.emit(StripEvent::SetArmed {
@@ -966,6 +1005,9 @@ impl Controls {
         let label = div()
             .id("strip-name")
             .debug_selector(|| "strip-name".into())
+            .when(self.group.selected == Some(true), |label| {
+                label.bg(theme::accent_soft())
+            })
             .w_full()
             .px_1()
             .h(px(25.))
@@ -975,9 +1017,24 @@ impl Controls {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if !is_output
+                        && let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade())
+                    {
+                        doc.update(cx, |w, cx| {
+                            w.name_click(
+                                moss_model::TrackId::from_raw(track),
+                                event.click_count == 2,
+                                cx,
+                            )
+                        });
+                    }
                     if event.click_count == 2 && !is_output {
                         this.edit(Field::Name, window, cx);
                     } else {
+                        if let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade()) {
+                            crate::mixer::select_strips(&doc, track, event.modifiers, cx);
+                            return;
+                        }
                         cx.emit(StripEvent::Select(track));
                     }
                 }),
@@ -1011,6 +1068,75 @@ impl Controls {
             .child(div().mt_auto().h(px(4.)).bg(d.color))
     }
 
+    fn add_to_selected(&self, event: &StripEvent, cx: &mut Context<Self>) -> bool {
+        let StripEvent::AddPlugin {
+            track,
+            choice,
+            position,
+        } = event
+        else {
+            return false;
+        };
+        let Some(doc) = self.document.as_ref().and_then(|d| d.upgrade()) else {
+            return false;
+        };
+        let track = moss_model::TrackId::from_raw(*track);
+        let mut ids = doc.read(cx).session().selected_strips(track);
+        if ids.len() < 2 || choice.instrument {
+            return false;
+        }
+        ids.sort_by_key(|&id| id != track);
+        let index = Some(*position);
+        let slots = if let Some(effect) = choice.built_in {
+            doc.update(cx, |w, cx| {
+                w.change(cx, |s| s.insert_builtin_effects(&ids, effect, index))
+            })
+        } else if let Some(fx) = choice.midi {
+            doc.update(cx, |w, cx| {
+                w.change(cx, |s| {
+                    s.insert_effects(&ids, moss_model::Device::MidiFx(fx), index)
+                })
+            })
+        } else {
+            let Some(library) = crate::plugins_tab::library(cx) else {
+                return false;
+            };
+            let au = choice.key.strip_prefix("au:");
+            let Ok(class) = u128::from_str_radix(au.unwrap_or(&choice.key), 16) else {
+                return false;
+            };
+            let plugin = match au {
+                Some(_) => moss_host::PluginId::AudioUnit(class.to_be_bytes()),
+                None => moss_host::PluginId::Vst3(class.to_be_bytes()),
+            };
+            let Some(info) = library.read(cx).find(plugin).filter(|p| !p.is_instrument()) else {
+                return false;
+            };
+            let device = moss_session::SystemPlugins::describe(info);
+            let slots = doc.update(cx, |w, cx| {
+                w.change(cx, |s| s.insert_effects(&ids, device, index))
+            });
+            if slots.is_some()
+                && let Err(error) = library.update(cx, |lib, cx| {
+                    cx.notify();
+                    lib.used(plugin)
+                })
+            {
+                doc.update(cx, |w, cx| {
+                    w.complain(
+                        format!("Could not save the recent plug-ins list. {error}"),
+                        cx,
+                    )
+                });
+            }
+            slots
+        };
+        if let Some(slot) = slots.and_then(|slots| slots.first().copied()) {
+            cx.emit(StripEvent::OpenPlugin { slot: slot.raw() });
+        }
+        true
+    }
+
     fn show_menu(
         &mut self,
         target: Target,
@@ -1021,7 +1147,9 @@ impl Controls {
         let menu = cx.new(|cx| PluginMenu::new(target, self.catalog.clone(), window, cx));
         cx.subscribe(&menu, |this, _, event: &Dismiss, cx| {
             this.menu = None;
-            if let Some(event) = &event.0 {
+            if let Some(event) = &event.0
+                && !this.add_to_selected(event, cx)
+            {
                 cx.emit(event.clone());
             }
             cx.notify();
@@ -1035,17 +1163,25 @@ impl Controls {
         &self,
         track: u128,
         instrument: bool,
+        midi: bool,
         position: usize,
         data: Option<&SlotData>,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let target = Target {
+            midi,
             track,
             instrument,
             position,
             slot: data.cloned(),
         };
-        let empty = if instrument { "Instrument" } else { "Audio FX" };
+        let empty = if midi {
+            "MIDI FX"
+        } else if instrument {
+            "Instrument"
+        } else {
+            "Audio FX"
+        };
         let id = data.map_or_else(|| empty.to_owned(), |s| format!("slot-{}", s.id));
         let mut row = div()
             .id(id.clone())
@@ -1069,18 +1205,22 @@ impl Controls {
             }
         });
         row = row.on_any_mouse_down(open_menu);
-        let count = self.data.effects().count();
+        let count = if midi {
+            self.data.slots.iter().filter(|s| s.midi).count()
+        } else {
+            self.data.effects().count()
+        };
         if !instrument || data.is_none() {
             row = row
                 .drag_over::<Moving>(move |style, moving, _, _| {
-                    if moving.allows(track, instrument, count) {
+                    if moving.midi == midi && moving.allows(track, instrument, count) {
                         style.border_t_2().border_color(theme::accent())
                     } else {
                         style
                     }
                 })
                 .on_drop(cx.listener(move |_, moving: &Moving, _, cx| {
-                    if moving.allows(track, instrument, count) {
+                    if moving.midi == midi && moving.allows(track, instrument, count) {
                         let position = position.min(if moving.track == track {
                             count.saturating_sub(1)
                         } else {
@@ -1099,7 +1239,11 @@ impl Controls {
         let label = data.map_or_else(|| empty.to_owned(), SlotData::label);
         row = ui::findable(
             row,
-            if instrument {
+            if midi && data.is_some() {
+                "midi-fx-slot"
+            } else if midi {
+                "midi-fx-add"
+            } else if instrument {
                 "instrument-slot"
             } else {
                 "effect-slot"
@@ -1133,7 +1277,7 @@ impl Controls {
         let instrument = target.instrument;
         let slot_id = slot.id;
         let bypassed = slot.bypassed;
-        let can_bypass = !locked || !instrument;
+        let can_bypass = !locked || !(instrument || slot.midi);
         let can_open = !locked && matches!(slot.state, SlotState::Ready | SlotState::Late);
         let bypass = move |cx: &mut Context<Self>| {
             cx.emit(StripEvent::BypassPlugin {
@@ -1211,6 +1355,7 @@ impl Controls {
             }));
         if !locked {
             let moving = Moving {
+                midi: slot.midi,
                 track: target.track,
                 slot: slot_id,
                 instrument,
@@ -1245,10 +1390,83 @@ impl Controls {
             .px(px(7.))
             .pt(px(7.))
             .gap(px(2.));
+        if self.rows.midi > 0 {
+            let mut section = div()
+                .flex_none()
+                .h(px(ROW * self.rows.midi as f32 - 2.))
+                .justify_end()
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            if d.kind == StripKind::Instrument {
+                let slots = d
+                    .slots
+                    .iter()
+                    .filter(|s| s.midi)
+                    .map(Some)
+                    .chain([None])
+                    .take(MAX_FX);
+                section = section.children(
+                    slots
+                        .enumerate()
+                        .map(|(i, s)| self.slot(track, false, true, i, s, cx)),
+                );
+            }
+            rack = rack.child(section);
+        }
         rack = match d.kind {
             StripKind::Instrument => {
                 let instrument = d.slots.iter().find(|s| s.instrument);
-                rack.child(self.slot(track, true, 0, instrument, cx))
+                let slot = self.slot(track, true, false, 0, instrument, cx);
+                if let Some(info) = instrument.filter(|s| s.outputs > 1) {
+                    let button = |add: bool| {
+                        let enabled = if add {
+                            info.connected + 1 < info.outputs
+                        } else {
+                            info.connected > 0
+                        };
+                        let (id, label, tip) = if add {
+                            ("add-output-bus", "+", "Add Instrument Output")
+                        } else {
+                            ("remove-output-bus", "−", "Remove Last Instrument Output")
+                        };
+                        ui::findable(
+                            div().relative().debug_selector(|| id.into()).id(id),
+                            id,
+                            tip,
+                        )
+                        .flex_none()
+                        .w(px(17.))
+                        .h(px(19.))
+                        .rounded(px(4.))
+                        .bg(theme::lcd())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(14.))
+                        .child(label)
+                        .tooltip(ui::tip(tip))
+                        .when(!enabled, |d| d.text_color(theme::text_dim()))
+                        .when(enabled, |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.bg(theme::control_hover()))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(StripEvent::InstrumentOutput { track, add });
+                                }))
+                        })
+                    };
+                    rack.child(
+                        div()
+                            .flex()
+                            .gap(px(1.))
+                            .child(div().flex_1().min_w_0().child(slot))
+                            .child(button(false))
+                            .child(button(true)),
+                    )
+                } else {
+                    rack.child(slot)
+                }
             }
             StripKind::Audio => rack.child(input_slot(track, d.input.unwrap_or_default(), cx)),
             StripKind::Bus => rack.child(strip_caption("Bus")),
@@ -1265,7 +1483,7 @@ impl Controls {
                 .children(
                     effects
                         .enumerate()
-                        .map(|(i, slot)| self.slot(track, false, i, slot, cx)),
+                        .map(|(i, slot)| self.slot(track, false, false, i, slot, cx)),
                 ),
         );
         if d.kind != StripKind::Output {
@@ -1400,6 +1618,57 @@ impl Controls {
                 .tooltip(ui::tip(output.to_owned())),
             );
         }
+        let group = &self.group;
+        let label = group.label();
+        let slot = ui::findable(
+            div()
+                .id("group-slot")
+                .debug_selector(|| "group-slot".into()),
+            "group-slot",
+            label.clone(),
+        )
+        .relative()
+        .flex_none()
+        .h(px(19.))
+        .px_1()
+        .flex()
+        .gap_1()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .bg(theme::lcd())
+        .text_size(px(11.))
+        .text_color(if group.active && !group.colours.is_empty() {
+            theme::text()
+        } else {
+            theme::text_dim()
+        })
+        .hover(|s| s.bg(theme::lit()))
+        .cursor_pointer()
+        .tooltip(ui::tip(group.tip()))
+        .children(
+            group
+                .colours
+                .iter()
+                .take(3)
+                .map(|&c| div().flex_none().size(px(7.)).rounded_full().bg(rgb(c))),
+        )
+        .child(div().min_w_0().truncate().child(label))
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade()) else {
+                return;
+            };
+            let menu = cx.new(|cx| crate::mixer::GroupPanel::new(doc, track, window, cx));
+            cx.observe(&menu, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&menu, |this, _, _: &gpui::DismissEvent, cx| {
+                this.group_menu = None;
+                cx.notify();
+            })
+            .detach();
+            this.group_menu = Some((event.position(), menu));
+            cx.notify();
+        }));
+        rows = rows.child(slot);
         let (label, color) = d.automation.label();
         rows.child(
             menu_slot("automation-slot", label, cx, move |at, _| {
@@ -1535,6 +1804,8 @@ impl SlotData {
             theme::control_hover()
         } else if self.bypassed {
             theme::lcd()
+        } else if self.midi {
+            rgb(0x5460a1).into()
         } else if self.instrument {
             rgb(0x2c6e58).into()
         } else {
@@ -1576,6 +1847,7 @@ impl SlotData {
 }
 
 struct Moving {
+    midi: bool,
     track: u128,
     slot: u128,
     instrument: bool,
@@ -1590,7 +1862,29 @@ impl Moving {
 }
 
 impl Render for Controls {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.document.is_none()
+            && let Some(Some(shell)) = window.root::<crate::shell::Shell>()
+        {
+            let doc = shell.read(cx).document.clone();
+            self.document = Some(doc.downgrade());
+            cx.observe(&doc, |this, doc, cx| {
+                let w = doc.read(cx);
+                if !w.is_closed() {
+                    let next = crate::mixer::GroupSlot::read(w, this.data.track);
+                    if next != this.group {
+                        this.group = next;
+                        cx.notify();
+                    }
+                }
+            })
+            .detach();
+        }
+        if let Some(doc) = self.document.as_ref().and_then(|d| d.upgrade())
+            && !doc.read(cx).is_closed()
+        {
+            self.group = crate::mixer::GroupSlot::read(doc.read(cx), self.data.track);
+        }
         div()
             .size_full()
             .flex()
@@ -1601,12 +1895,19 @@ impl Render for Controls {
             .border_color(theme::border())
             .bg(if self.data.selected {
                 theme::control()
+            } else if self.group.selected == Some(true) {
+                theme::also_selected()
             } else {
                 theme::panel()
             })
             .on_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
                 if ui::wants_menu(event) {
                     let (track, at) = (this.data.track, event.position);
+                    if let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade()) {
+                        doc.update(cx, |w, cx| {
+                            w.select_for_menu(moss_model::TrackId::from_raw(track), cx)
+                        });
+                    }
                     cx.emit(StripEvent::OpenMenu { track, at });
                 }
             }))
@@ -1626,6 +1927,17 @@ impl Render for Controls {
                         });
                     }
                 })
+            })
+            .when_some(self.group_menu.clone(), |d, (at, menu)| {
+                let at = if menu.read(cx).settings_open() {
+                    let size = window.viewport_size();
+                    point((size.width - px(610.)) / 2., (size.height - px(396.)) / 2.)
+                } else {
+                    at
+                };
+                d.child(ui::popup_at(at, menu.clone(), move |_, w, cx| {
+                    menu.update(cx, |menu, cx| menu.dismiss(w, cx));
+                }))
             })
             .when_some(self.menu.clone(), |d, (at, menu)| {
                 d.child(ui::popup_at(at, menu.clone(), move |_, w, cx| {
@@ -2197,6 +2509,25 @@ mod tests {
     }
 
     #[gpui::test]
+    fn instrument_outputs_can_be_added_and_removed_from_the_strip(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 0);
+        let mut data = strip(0);
+        data.slots[0].outputs = 3;
+        data.slots[0].connected = 1;
+        let track = data.track;
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let mut events = cx.events(&view);
+        for (id, add) in [("add-output-bus", true), ("remove-output-bus", false)] {
+            click(cx, id);
+            assert_eq!(
+                events.try_recv().unwrap(),
+                StripEvent::InstrumentOutput { track, add }
+            );
+        }
+    }
+
+    #[gpui::test]
     fn slot_parts_lock_and_restart(cx: &mut TestAppContext) {
         let (view, cx) = setup(cx, 0);
         let mut events = cx.events(&view);
@@ -2280,6 +2611,9 @@ mod tests {
             }
         );
         click(cx, "Instrument");
+        for _ in moss_session::Instrument::ALL {
+            cx.simulate_keystrokes("down");
+        }
         cx.simulate_keystrokes("down down right left right down up enter");
         assert!(
             matches!(events.try_recv(),Ok(StripEvent::AddPlugin {choice,..}) if choice.instrument && choice.category=="Keys")
@@ -2450,9 +2784,11 @@ mod tests {
         let mut events = cx.events(&view);
         view.update(cx, |v, cx| v.set_catalog(Rc::default(), cx));
         click(cx, "Instrument");
-        assert!(cx.debug_bounds("menu-Moss").is_none());
-        cx.simulate_input("Moss");
-        cx.simulate_keystrokes("enter escape");
+        for name in ["menu-Moss", "menu-Synth", "menu-Drums", "menu-Sampler"] {
+            assert!(cx.debug_bounds(name).is_some());
+        }
+        assert!(cx.debug_bounds("menu-Gain").is_none());
+        cx.simulate_keystrokes("escape");
         assert!(events.try_recv().is_err());
         click(cx, "Audio FX");
         let heading = cx.debug_bounds("menu-Moss").unwrap();

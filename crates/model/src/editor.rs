@@ -25,7 +25,7 @@ use crate::{
 /// leaves no trace.
 pub struct Editor {
     pub(crate) me: PersonId,
-    agent: Option<Agent>,
+    pub(crate) agent: Option<Agent>,
     session: u64,
     next_number: u64,
     clock: Clock,
@@ -35,6 +35,7 @@ pub struct Editor {
     folder: Option<ProjectFolder>,
     /// The change that is being made.
     draft: Option<Draft>,
+    pub(crate) gesture: Option<crate::mixing::GroupGesture>,
     dirty: Dirty,
     outgoing: Vec<Change>,
     seen: u64,
@@ -69,6 +70,11 @@ impl Draft {
         let writes = self.change.writes.iter().zip(&self.before);
         undo.writes.extend(writes.map(|(write, before)| {
             let (field, value, origin) = match (write.field, before) {
+                (Field::BIRTH, Some(entry))
+                    if matches!(write.value, Value::Birth(Birth::PitchNote { .. })) =>
+                {
+                    (Field::BIRTH, entry.value.clone(), entry.origin)
+                }
                 (Field::BIRTH, _) => (Field::DELETED, Value::Flag(true), of),
                 (field, Some(entry)) => (field, entry.value.clone(), entry.origin),
                 (field, None) => (field, Value::Unset, ChangeId::NOBODY),
@@ -237,6 +243,7 @@ impl Editor {
             history: History::default(),
             folder: None,
             draft: None,
+            gesture: None,
             dirty: Dirty::default(),
             outgoing: Vec::new(),
             seen: 0,
@@ -730,7 +737,7 @@ impl Editor {
         if change.is_empty() && change.kind != ChangeKind::Save {
             return Ok(());
         }
-        change.seen = self.seen;
+        change.finish(self.seen);
 
         if let Some(folder) = &mut self.folder
             && let Err(error) = folder.append(&change)

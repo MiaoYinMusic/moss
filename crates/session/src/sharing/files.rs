@@ -288,16 +288,24 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
         .flat_map(|track| project.slots(track.id))
         .filter_map(|slot| slot.state)
         .collect();
+    for track in project.strips_in_order() {
+        if let Some(slot) = project.instrument(track.id) {
+            files.extend(project.zones(slot.id).map(|(_, z)| z.file));
+        }
+    }
     let mut clips: Vec<_> = project.clips().collect();
     clips.sort_by_key(|clip| clip.start);
     files.extend(clips.into_iter().flat_map(|clip| {
         // Takes that nobody has chosen too: somebody may want to hear them.
         let recordings = project.files_of(clip);
-        let renders = project.render_passes(clip).filter_map(|pass| {
-            project
-                .version_at(clip, pass)
-                .map(|(version, ..)| version.file)
-        });
+        let renders = project
+            .render_passes(clip)
+            .filter_map(|pass| {
+                project
+                    .version_at(clip, pass)
+                    .map(|(version, ..)| version.files())
+            })
+            .flatten();
         match recordings.is_empty() {
             true => renders.collect(),
             false => recordings,
@@ -312,7 +320,7 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
 fn name_of(project: &Project, file: FileHash) -> String {
     let clip = project.clips().find(|clip| {
         project.files_of(clip).contains(&file)
-            || (project.versions_of(clip.source)).any(|version| version.file == file)
+            || (project.versions_of(clip.source)).any(|version| version.files().any(|f| f == file))
     });
     let slot = || {
         let tracks = project.strips_in_order().into_iter();
