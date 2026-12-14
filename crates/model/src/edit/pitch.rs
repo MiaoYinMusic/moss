@@ -8,7 +8,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Part of both the local cache key and the shared recipe.
-pub const PITCH_VERSION: u8 = 2;
+pub const PITCH_VERSION: u8 = 3;
 
 /// File frames, end exclusive. Pitch and formant are cents, vibrato is
 /// percent and gain is tenths of a dB. Level is measured, never written.
@@ -24,6 +24,9 @@ pub struct PitchNote {
     pub gain: i32,
     pub formant: i32,
     pub level: i32,
+    /// From the full analysis only. Lets Join cross a breath without
+    /// swallowing a sung note that has no row in the document.
+    pub next_after_gap: Option<u64>,
 }
 
 /// Only the specified controls are written. Shift is absolute, from the
@@ -93,6 +96,7 @@ impl PitchNote {
             gain: 0,
             formant: 0,
             level: 0,
+            next_after_gap: None,
         }
     }
     pub fn cents(self) -> i32 {
@@ -142,6 +146,16 @@ impl PitchNote {
         ] = values;
         n.valid().then_some(n)
     }
+    fn piece(self, from: u64, to: u64) -> Self {
+        Self {
+            from,
+            to,
+            drift_in: if from == self.from { self.drift_in } else { 0 },
+            drift_out: if to == self.to { self.drift_out } else { 0 },
+            next_after_gap: None,
+            ..self
+        }
+    }
     fn birth(self, source: SourceId) -> Birth {
         Birth::PitchNote {
             source,
@@ -156,8 +170,29 @@ impl Project {
     /// Merge the saved rows with local analysis. At each boundary the latest
     /// starting row wins, then the previous one can resume under its tail.
     pub fn pitch_notes(&self, source: SourceId, analysis: &[PitchNote]) -> Vec<PitchNote> {
+        let mut notes: Vec<PitchNote> = Vec::new();
+        self.pitch_pieces(source, analysis, |_, piece| {
+            if !analysis.is_empty()
+                && let Some(prev) = notes.last_mut()
+                && prev.to < piece.from
+            {
+                prev.next_after_gap = Some(piece.from);
+            }
+            notes.push(piece);
+        });
+        notes
+    }
+
+    // Keep the owner's start as well as the visible range. Several
+    // disjoint pieces can still read their controls from the same row.
+    fn pitch_pieces(
+        &self,
+        source: SourceId,
+        analysis: &[PitchNote],
+        mut emit: impl FnMut(u64, PitchNote),
+    ) {
         let Some(rec) = self.recording(source) else {
-            return Vec::new();
+            return;
         };
         let rows = self
             .events
@@ -177,35 +212,26 @@ impl Project {
         }
         events.sort_unstable();
         let mut active = BTreeSet::new();
-        let mut result: Vec<PitchNote> = Vec::new();
-        let mut previous = None;
-        let mut last = 0;
-        for (at, start, saved, n) in events {
-            if at > last {
-                let current = active.last().copied();
-                if let Some((_, note)) = current {
-                    if previous == current
-                        && let Some(tail) = result.last_mut()
-                    {
-                        tail.to = at
-                    } else {
-                        result.push(PitchNote {
-                            from: last,
-                            to: at,
-                            ..note
-                        });
-                    }
+        let mut previous: Option<(bool, PitchNote)> = None;
+        let mut from = 0;
+        for boundary in events.chunk_by(|a, b| a.0 == b.0) {
+            let at = boundary[0].0;
+            for &(_, start, saved, n) in boundary {
+                if start {
+                    active.insert((saved, n));
+                } else {
+                    active.remove(&(saved, n));
+                }
+            }
+            let current = active.last().copied();
+            if current != previous {
+                if let Some((_, row)) = previous {
+                    emit(row.from, row.piece(from, at));
                 }
                 previous = current;
-                last = at;
-            }
-            if start {
-                active.insert((saved, n));
-            } else {
-                active.remove(&(saved, n));
+                from = at;
             }
         }
-        result
     }
 }
 impl Editor {
@@ -263,11 +289,31 @@ impl Editor {
         }
     }
 
-    fn pitch_source(&mut self, clip: &Clip) -> Result<SourceId, EditError> {
+    fn pitch_source(&mut self, clip: &Clip, notes: &[PitchNote]) -> Result<SourceId, EditError> {
         let source = self.unique_recording(clip)?;
         if source != clip.source {
             for p in self.project.flex(clip.source).points() {
                 self.put_marker(source, p);
+            }
+        }
+        // Before changing a clipped head, detach every place where it
+        // resumes. Use the original recording even when this edit made a copy.
+        if let Some(rows) = self.project.events.get(&clip.source) {
+            let heads: BTreeSet<_> = notes
+                .iter()
+                .filter(|n| rows.pitches.get(&n.from).is_some_and(|row| row.to > n.to))
+                .map(|n| n.from)
+                .collect();
+            if !heads.is_empty() {
+                let mut tails = Vec::new();
+                self.project.pitch_pieces(clip.source, &[], |owner, piece| {
+                    if owner != piece.from && heads.contains(&owner) {
+                        tails.push(piece);
+                    }
+                });
+                for tail in tails {
+                    self.put_pitch(source, tail, true);
+                }
             }
         }
         Ok(source)
@@ -336,7 +382,7 @@ impl Editor {
                 ));
             }
             if !notes.is_empty() {
-                let source = e.pitch_source(&clip)?;
+                let source = e.pitch_source(&clip, notes)?;
                 for &note in notes {
                     e.put_pitch(source, note, true);
                 }
@@ -398,7 +444,8 @@ impl Editor {
                     .copied();
                 let tail =
                     row.is_none() && n.values() != PitchNote::new(n.from, n.to, n.heard).values();
-                let current = row.unwrap_or(n);
+                let clipped = row.is_some_and(|r| r.to > n.to);
+                let current = row.map_or(n, |r| r.piece(n.from, n.to));
                 let mut id = None;
                 for (((field, value), before), (low, high)) in FIELDS
                     .into_iter()
@@ -420,10 +467,11 @@ impl Editor {
                         continue;
                     }
                     if source.is_none() {
-                        source = Some(e.pitch_source(&clip)?);
+                        source = Some(e.pitch_source(&clip, notes)?);
                     }
                     if let Some(source) = source {
-                        let id = *id.get_or_insert_with(|| e.put_pitch(source, n, tail));
+                        let id = *id
+                            .get_or_insert_with(|| e.put_pitch(source, current, tail || clipped));
                         e.put(id, field, i64::from(value));
                     }
                 }
@@ -469,7 +517,7 @@ impl Editor {
                     "cut inside a note, away from its edges",
                 ));
             }
-            let source = e.pitch_source(&clip)?;
+            let source = e.pitch_source(&clip, &[n])?;
             e.put_pitch(
                 source,
                 PitchNote {
@@ -492,19 +540,33 @@ impl Editor {
         })
     }
 
+    /// Join touching notes, or neighbours across a gap from the full
+    /// list returned by [Project::pitch_notes] with analysis.
     pub fn join_pitch_notes(&mut self, clip: ClipId, notes: &[PitchNote]) -> Result<(), EditError> {
         self.group("Join Pitch Notes", |e| {
             let clip = e.pitch_targets(clip, notes)?;
-            if notes.len() < 2 {
+            let mut notes = notes.to_vec();
+            notes.sort_unstable();
+            let skipped = notes
+                .windows(2)
+                .any(|p| p[0].to != p[1].from && p[0].next_after_gap != Some(p[1].from));
+            let mut joined = notes[0];
+            joined.to = notes[notes.len() - 1].to;
+            // Recheck the shared rows in case another editor cut a note
+            // since the selection was made.
+            let changed = e.project.pitch_notes(clip.source, &[]).iter().any(|row| {
+                row.to > joined.from
+                    && row.from < joined.to
+                    && notes
+                        .binary_search_by_key(&(row.from, row.to), |n| (n.from, n.to))
+                        .is_err()
+            });
+            if notes.len() < 2 || skipped || changed {
                 return Err(EditError::Impossible(
                     "select two or more adjacent pitch notes",
                 ));
             }
-            let mut notes = notes.to_vec();
-            notes.sort_unstable();
-            let mut joined = notes[0];
-            joined.to = notes[notes.len() - 1].to;
-            let source = e.pitch_source(&clip)?;
+            let source = e.pitch_source(&clip, &notes)?;
             for note in &notes[1..] {
                 let id = ObjectId::pitch(source, note.from);
                 if e.birth(id).is_some() {
@@ -525,22 +587,26 @@ impl Editor {
             let selected: BTreeMap<_, _> = notes.iter().map(|n| (n.from, n)).collect();
             let mut earlier = rows.pitches.values().peekable();
             let mut covered_until = 0;
+            let mut selected_until = 0;
             let mut changes = Vec::new();
             for &n in selected.values() {
                 while let Some(row) = earlier.next_if(|row| row.from < n.from) {
-                    if !selected.contains_key(&row.from) {
+                    if selected.contains_key(&row.from) {
+                        selected_until = selected_until.max(row.to);
+                    } else {
                         covered_until = covered_until.max(row.to);
                     }
                 }
                 // Deleting a tail would uncover the joined note again. Cover it
                 // with neutral controls unless we are removing that row too.
                 let covered = covered_until > n.from;
-                if covered || rows.pitches.contains_key(&n.from) {
+                // pitch_source will give a selected head's tail its own row.
+                if covered || selected_until > n.from || rows.pitches.contains_key(&n.from) {
                     changes.push((*n, covered));
                 }
             }
             if !changes.is_empty() {
-                let source = e.pitch_source(&clip)?;
+                let source = e.pitch_source(&clip, notes)?;
                 for (n, covered) in changes {
                     if covered {
                         e.put_pitch(source, PitchNote::new(n.from, n.to, n.heard), true);
@@ -687,5 +753,176 @@ impl Editor {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Clock, FileHash, NewRecording, Person, PersonId, UndoScope};
+
+    fn sync(a: &mut Editor, b: &mut Editor) {
+        let changes: Vec<_> = (a.seen() + 1..)
+            .zip(a.take_outgoing().into_iter().chain(b.take_outgoing()))
+            .collect();
+        a.receive(changes.clone()).unwrap();
+        b.receive(changes).unwrap();
+        assert_eq!(a.project(), b.project());
+    }
+
+    fn voices() -> (Editor, Editor, ClipId, SourceId) {
+        let editor = |id: u64| {
+            Editor::with_session(
+                Person {
+                    id: PersonId::from_raw(id as u128),
+                    name: id.to_string(),
+                    colour: None,
+                },
+                id,
+                Clock::fixed(1000),
+            )
+        };
+        let (mut a, mut b) = (editor(1u64), editor(2));
+        let track = a.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        a.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+        let clip = a
+            .add_recording(
+                track,
+                NewRecording {
+                    file: FileHash([7; 32]),
+                    frames: 192000,
+                    beat_zero: 0,
+                    bpm: None,
+                    follow_tempo: false,
+                },
+                0,
+                0,
+                "Voice",
+            )
+            .unwrap();
+        sync(&mut a, &mut b);
+        let source = a.project().clip(clip).unwrap().source;
+        (a, b, clip, source)
+    }
+
+    #[test]
+    fn a_join_keeps_its_tail_when_the_head_changes() {
+        let sung = [
+            PitchNote::new(0, 48000, 6000),
+            PitchNote::new(48000, 96000, 6200),
+        ];
+        for edit in 0..4 {
+            let (mut a, mut b, c, s) = voices();
+            a.split_pitch_note(c, sung[0], 24000).unwrap();
+            b.rename_track(b.project().clip(c).unwrap().track, "Solo")
+                .unwrap();
+            b.join_pitch_notes(c, &sung).unwrap();
+            let joined = b.project().pitch_notes(s, &[]);
+            b.tune_notes(
+                c,
+                &joined,
+                PitchEdit {
+                    shift: Some(100),
+                    gain: Some(-30),
+                    drift_in: Some(-200),
+                    drift_out: Some(80),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            sync(&mut a, &mut b);
+            let shown = a.project().pitch_notes(s, &sung);
+            let tail = PitchNote {
+                shift: 100,
+                gain: -30,
+                drift_out: 80,
+                ..PitchNote::new(48000, 96000, 6000)
+            };
+            assert_eq!(shown[2], tail);
+            assert_eq!(shown[0].drift_out, 0);
+            match edit {
+                0 => a.split_pitch_note(c, shown[0], 12000).unwrap(),
+                1 => a.join_pitch_notes(c, &shown[..2]).unwrap(),
+                2 => a.reset_pitch(c, &shown[..1]).unwrap(),
+                _ => a.shift_pitch(c, &shown[..1], 50).unwrap(),
+            }
+            sync(&mut a, &mut b);
+            assert_eq!(
+                b.project().pitch_notes(s, &sung).last(),
+                Some(&tail),
+                "{edit}"
+            );
+            a.undo(UndoScope::Edits).unwrap();
+            sync(&mut a, &mut b);
+            assert_eq!(b.project().pitch_notes(s, &sung), shown);
+            a.reset_pitch(c, &shown).unwrap();
+            sync(&mut a, &mut b);
+            assert_eq!(b.project().pitch_notes(s, &sung), sung);
+        }
+    }
+
+    #[test]
+    fn concurrent_splits_keep_drift_only_at_the_two_outer_ends() {
+        let (mut a, mut b, c, s) = voices();
+        let n = PitchNote {
+            drift_in: 150,
+            drift_out: -300,
+            ..PitchNote::new(0, 72000, 6000)
+        };
+        a.restore_pitch(c, &[n]).unwrap();
+        sync(&mut a, &mut b);
+        a.split_pitch_note(c, n, 24000).unwrap();
+        b.split_pitch_note(c, n, 48000).unwrap();
+        sync(&mut a, &mut b);
+        let parts = b.project().pitch_notes(s, &[]);
+        assert_eq!(
+            parts
+                .iter()
+                .map(|p| (p.from, p.to, p.drift_in, p.drift_out))
+                .collect::<Vec<_>>(),
+            [
+                (0, 24000, 150, 0),
+                (24000, 48000, 0, 0),
+                (48000, 72000, 0, -300)
+            ]
+        );
+    }
+
+    #[test]
+    fn join_can_cross_a_breath_but_checks_for_new_edits_in_the_gap() {
+        let (mut a, _, c, s) = voices();
+        let sung = [
+            PitchNote::new(0, 24000, 6000),
+            PitchNote::new(48000, 72000, 6200),
+        ];
+        let shown = a.project().pitch_notes(s, &sung);
+        a.join_pitch_notes(c, &shown).unwrap();
+        assert_eq!(
+            a.project().pitch_notes(s, &[]),
+            [PitchNote::new(0, 72000, 6000)]
+        );
+        a.undo(UndoScope::Edits).unwrap();
+        a.shift_pitch(c, &[PitchNote::new(24000, 48000, 6100)], 20)
+            .unwrap();
+        assert!(a.join_pitch_notes(c, &shown).is_err());
+    }
+
+    #[test]
+    fn join_cannot_skip_a_sung_note_even_if_it_has_no_edits() {
+        let (mut a, _, c, s) = voices();
+        let sung = [
+            PitchNote::new(0, 48000, 6000),
+            PitchNote::new(48000, 96000, 6200),
+            PitchNote::new(96000, 144000, 6400),
+        ];
+        a.shift_pitch(c, &sung[2..], 35).unwrap();
+        for middle in [false, true] {
+            if middle {
+                a.shift_pitch(c, &sung[1..2], 20).unwrap();
+            }
+            let shown = a.project().pitch_notes(s, &sung);
+            assert!(a.join_pitch_notes(c, &[shown[2], shown[0]]).is_err());
+            assert_eq!(a.project().pitch_notes(s, &sung), shown);
+        }
     }
 }

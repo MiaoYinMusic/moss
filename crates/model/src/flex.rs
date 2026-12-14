@@ -38,8 +38,18 @@ impl RegionPitch {
         self.transpose != 0 || self.fine_tune != 0 || !self.notes.is_empty()
     }
     pub fn within(&self, from: u64, to: u64) -> Self {
-        let first = self.notes.partition_point(|n| n.to <= from);
-        let last = self.notes.partition_point(|n| n.from < to);
+        let mut first = self.notes.partition_point(|n| n.to <= from);
+        let mut last = self.notes.partition_point(|n| n.from < to);
+        // Touching edits share a pulse train. Both sides of a split need
+        // the same start and end, even beyond the stretch window.
+        if first < last {
+            while first > 0 && self.notes[first - 1].to == self.notes[first].from {
+                first -= 1;
+            }
+            while last < self.notes.len() && self.notes[last - 1].to == self.notes[last].from {
+                last += 1;
+            }
+        }
         let mut out = self.clone();
         if first > 0 || last < self.notes.len() {
             out.notes = self.notes[first.min(last)..last].into();
@@ -452,6 +462,29 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_sides_of_a_cut_keep_the_whole_tuned_phrase() {
+        use crate::PitchNote;
+        let mut notes: Vec<_> = (0..8)
+            .map(|i| PitchNote {
+                shift: 20,
+                ..PitchNote::new(i * 24000, (i + 1) * 24000, 5000)
+            })
+            .collect();
+        notes.push(PitchNote::new(200000, 220000, 6200));
+        let pitch = RegionPitch {
+            notes: notes.clone().into(),
+            version: crate::PITCH_VERSION,
+            ..Default::default()
+        };
+        for cut in [62400, 84000, 96000, 108000, 115200] {
+            assert_eq!(&*pitch.within(0, cut + 48000).notes, &notes[..8]);
+            assert_eq!(&*pitch.within(cut - 48000, 192000).notes, &notes[..8]);
+        }
+        assert!(pitch.within(192000, 200000).notes.is_empty());
+        assert_eq!(&*pitch.within(200000, 210000).notes, &notes[8..]);
+    }
 
     fn marker(id: u128, frame: i64, heard_at: i64) -> FlexMarker {
         FlexMarker {

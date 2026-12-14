@@ -94,7 +94,6 @@ pub fn tune(
     if tunes.iter().any(Tune::bends) {
         let mono = mono(samples);
         let kernel = Kernel::new();
-        let bends = Bends::new(curve, tunes);
         let all = runs(curve);
         let mut regions: Vec<Range<usize>> = Vec::new();
         for note in tunes.iter().filter(|n| n.bends()) {
@@ -106,6 +105,7 @@ pub fn tune(
                 regions.push(note.from as usize..note.to as usize);
             }
         }
+        let bends = Bends::new(curve, tunes, &regions);
         for (i, run) in all.iter().enumerate() {
             if !progress(0.1 + 0.85 * i as f32 / all.len() as f32) {
                 return None;
@@ -119,9 +119,9 @@ pub fn tune(
                     .iter()
                     .take_while(|r| r.start < run.end * HOP)
                 {
-                    let begin = marks.partition_point(|&m| m < r.start as f64);
-                    let end = marks.partition_point(|&m| m < r.end as f64);
-                    bend(samples, out, &marks[begin..end], run, &bends, &kernel);
+                    bend(samples, out, &marks, run, r, &bends, &kernel);
+                    let range = r.start.max(run.start * HOP)..r.end.min(run.end * HOP);
+                    match_levels(samples, out, tunes, range);
                 }
             }
         }
@@ -174,7 +174,7 @@ struct Bends {
 }
 
 impl Bends {
-    fn new(curve: &[f32], tunes: &[Tune]) -> Self {
+    fn new(curve: &[f32], tunes: &[Tune], regions: &[Range<usize>]) -> Self {
         let mut offset = vec![0f32; curve.len()];
         let mut formant = vec![0f32; curve.len()];
         let mut vibrato = vec![0f32; curve.len()];
@@ -195,9 +195,15 @@ impl Bends {
                 shake(curve, &part, &mut around[part.clone()]);
             }
         }
-        for run in runs(curve) {
-            for values in [&mut offset, &mut formant, &mut vibrato] {
-                soften(&mut values[run.clone()]);
+        // Smooth between touching edits only. The glide to an untouched
+        // neighbour is made inside the edited note when we place the pulses.
+        for region in regions {
+            let hops = region.start.div_ceil(HOP).min(curve.len())
+                ..region.end.div_ceil(HOP).min(curve.len());
+            for run in runs(&curve[hops.clone()]) {
+                for values in [&mut offset, &mut formant, &mut vibrato] {
+                    soften(&mut values[hops.clone()][run.clone()]);
+                }
             }
         }
         let pitch = (offset.iter().zip(&vibrato).zip(&around))
@@ -342,59 +348,117 @@ fn follow(mono: &[f32], mark: f64, step: f64) -> f64 {
     exact + (mark - from as f64)
 }
 
-/// Keep the first and last pulse in phase with the recording. Simply
-/// crossfading to a dry note can cancel a voice half a period out of phase.
+// Integrate the pitch ratio between successive source pulses. A glide
+// can be shorter than a bass period, so sample it at least once per ms.
+fn target_cycles(
+    marks: &[f64],
+    dry: [bool; 2],
+    span: Range<f64>,
+    glide: f64,
+    ratio: impl Fn(f64) -> f64,
+) -> Vec<(f64, f64)> {
+    let mut cycles = Vec::with_capacity(marks.len() + 48);
+    cycles.push((marks[0], 0.));
+    let mut total = 0.;
+    for pair in marks.windows(2) {
+        let length = pair[1] - pair[0];
+        let edge =
+            (dry[0] && pair[0] < span.start + glide) || (dry[1] && pair[1] > span.end - glide);
+        let steps = if edge {
+            (length / MS as f64).ceil() as usize
+        } else {
+            1
+        };
+        let step = length / steps as f64;
+        for k in 1..=steps {
+            let at = pair[0] + step * k as f64;
+            total += ratio(at - 0.5 * step) / steps as f64;
+            cycles.push((at, total));
+        }
+    }
+    if dry == [true, true] {
+        // In the body add a constant phase, never a change of pitch.
+        // Absorb half the remainder in each glide. If a very short
+        // glide cannot lose that much phase, add a pulse instead.
+        let ease = |distance: f64| {
+            let x = (distance / glide).clamp(0., 1.);
+            x * x * (3. - 2. * x)
+        };
+        let weight = |at: f64| 0.5 * (ease(at - span.start) + 1. - ease(span.end - at));
+        let mut correction = total.round() - total;
+        if correction < 0.
+            && cycles
+                .windows(2)
+                .any(|p| p[1].1 - p[0].1 <= -correction * (weight(p[1].0) - weight(p[0].0)))
+        {
+            correction += 1.;
+        }
+        for (at, phase) in &mut cycles {
+            *phase += correction * weight(*at);
+        }
+    }
+    cycles
+}
+
+/// Count target cycles between consecutive marks. A breath leaves the phase
+/// free. Only when both ends touch an untouched voice must the count be whole.
 fn bend(
     samples: &[f32],
     out: &mut [f32],
     marks: &[f64],
     run: &Range<usize>,
+    region: &Range<usize>,
     bends: &Bends,
     kernel: &Kernel,
 ) {
+    let range = region.start.max(run.start * HOP)..region.end.min(run.end * HOP);
+    let dry = [region.start > run.start * HOP, region.end < run.end * HOP];
+    // Include a pulse on either side. At bass pitches the nearest mark
+    // *inside* a cut can be over 12 ms away.
+    let first = marks
+        .partition_point(|&m| m < range.start as f64)
+        .saturating_sub(1);
+    let last = marks.partition_point(|&m| m < range.end as f64);
+    let marks = &marks[first..(last + 1).min(marks.len())];
     if marks.len() < 3 {
         return;
     }
-    let start = marks[0];
-    let end = marks[marks.len() - 1];
+    let start = (range.start as f64).max(marks[0]);
+    let end = (range.end as f64).min(marks[marks.len() - 1]);
+    let glide = ((20 * MS) as f64).min((end - start) / 10.);
     let settings = |at: f64| {
         let (cents, formant) = bends.at(at, run).unwrap_or_default();
-        let distance = (at - start).min(end - at);
-        let amount = 1. - f64::from(fade(distance / (20 * MS) as f64));
+        let left = if dry[0] { at - start } else { glide };
+        let right = if dry[1] { end - at } else { glide };
+        let amount = 1. - f64::from(fade(left.min(right) / glide));
         (
             (amount * cents / 1200.).exp2(),
             (amount * formant / 1200.).exp2(),
         )
     };
-    let mut pulses = vec![start];
-    let mut at = start;
-    loop {
-        let next = at + period_at(marks, at) / settings(at).0;
-        if next >= end {
-            if next - end < end - at {
-                pulses.push(next);
-            }
-            break;
-        }
-        pulses.push(next);
-        at = next;
-    }
-    if pulses.len() < 3 {
-        return;
-    }
-    // Distribute the fractional period over the phrase. The slope of
-    // the correction vanishes at both ends, so the pitch meets the dry voice.
-    let last = pulses[pulses.len() - 1];
-    let range = start.ceil() as usize..end.ceil() as usize;
+    let cycles = target_cycles(marks, dry, start..end, glide, |at| settings(at).0);
+    let total = cycles[cycles.len() - 1].1;
+    // Count from the last pulse if only the right end is fixed.
+    let offset = if dry[1] { total.fract() } else { 0. };
+
     out[2 * range.start..2 * range.end].fill(0.);
+    let mut i = 0;
+    let gap = |i: usize| marks[i + 1] - marks[i];
+    let before = (marks[0] - range.start as f64).max(0.) / gap(0) * settings(marks[0]).0;
+    let last = marks.len() - 1;
+    let after = (range.end as f64 - marks[last]).max(0.) / gap(last - 1) * settings(marks[last]).0;
     let mut near = 0;
-    for at in pulses {
-        let t = (at - start) / (last - start);
-        let at = at + (end - last) * t * t * (3. - 2. * t);
+    for pulse in (-before - offset).floor() as i64..=(total + after - offset).ceil() as i64 {
+        let phase = pulse as f64 + offset;
+        while i + 2 < cycles.len() && cycles[i + 1].1 < phase {
+            i += 1;
+        }
+        let (a, low) = cycles[i];
+        let (b, high) = cycles[i + 1];
+        let at = a + (phase - low) / (high - low) * (b - a);
         while near + 1 < marks.len() && marks[near + 1] - at <= at - marks[near] {
             near += 1;
         }
-        let gap = |i: usize| marks[i + 1] - marks[i];
         let (ratio, speed) = settings(at);
         let grain = Grain {
             from: marks[near],
@@ -406,24 +470,73 @@ fn bend(
         };
         grain.add(samples, out, kernel, &range);
     }
+    // Taper the very edge of the outer grain. A mark can land on a peak,
+    // even where the detector stops hearing a period.
+    let ramp = (3 * MS).min(range.len() / 2);
+    for i in 0..ramp {
+        let dry = fade(i as f64 / ramp as f64);
+        for frame in [range.start + i, range.end - 1 - i] {
+            for j in [2 * frame, 2 * frame + 1] {
+                out[j] += dry * (finite(samples[j]) - out[j]);
+            }
+        }
+    }
 }
 
-/// The period around a frame, without steps from mark to mark.
-fn period_at(marks: &[f64], at: f64) -> f64 {
-    let last = marks.len() - 2;
-    let middle = |i: usize| 0.5 * (marks[i] + marks[i + 1]);
-    let gap = |i: usize| marks[i + 1] - marks[i];
-    let i = marks.partition_point(|m| *m <= at).clamp(1, last + 1) - 1;
-    let other = if at < middle(i) {
-        i.saturating_sub(1)
-    } else {
-        (i + 1).min(last)
-    };
-    if other == i {
-        return gap(i);
+// Treat a cut with identical settings as a single note for level matching.
+fn match_levels(samples: &[f32], out: &mut [f32], tunes: &[Tune], range: Range<usize>) {
+    let first = tunes.partition_point(|n| n.to <= range.start as u64);
+    let last = tunes.partition_point(|n| n.from < range.end as u64);
+    let mut from = range.start;
+    for group in tunes[first..last]
+        .chunk_by(|a, b| a.shift == b.shift && a.formant == b.formant && a.vibrato == b.vibrato)
+    {
+        let to = range.end.min(group[group.len() - 1].to as usize);
+        match_level(samples, out, from..to);
+        from = to;
     }
-    let part = (at - middle(i)) / (middle(other) - middle(i));
-    gap(i) + (gap(other) - gap(i)) * part.clamp(0.0, 1.0)
+}
+
+// The harmonics of overlapping grains can reinforce or cancel. Match
+// stereo energy before applying the singer's gain edit.
+fn match_level(samples: &[f32], out: &mut [f32], range: Range<usize>) {
+    let span = 2 * range.start..2 * range.end;
+    let ramp = (20 * MS).min(range.len() / 6).max(1);
+    let end = range.len() - 1;
+    let mix = |i: usize| i.min(end - i).min(ramp) as f64 / ramp as f64;
+    let frames = out[span.clone()].as_chunks_mut::<2>().0;
+    // Solve for a gain that matches the energy including the two ramps.
+    // Each output sample y becomes y * (1 + change * mix).
+    let (mut a, mut b, mut difference) = (0., 0., 0.);
+    let energy = |frame: &[f32; 2]| {
+        frame
+            .iter()
+            .map(|&x| f64::from(finite(x)).powi(2))
+            .sum::<f64>()
+    };
+    for (i, (x, y)) in samples[span]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(frames.iter())
+        .enumerate()
+    {
+        let wet = energy(y);
+        let w = mix(i);
+        a += wet * w * w;
+        b += wet * w;
+        difference += energy(x) - wet;
+    }
+    if b == 0. || difference == 0. {
+        return;
+    }
+    let change = (difference / (b + (b * b + a * difference).max(0.).sqrt())).clamp(-0.75, 3.);
+    for (i, frame) in frames.iter_mut().enumerate() {
+        let gain = (1. + change * mix(i)) as f32;
+        for x in frame {
+            *x *= gain;
+        }
+    }
 }
 
 /// 1 at the mark, 0 a whole period away.
@@ -490,6 +603,9 @@ impl Kernel {
         let part = (at - whole) * Self::STEPS as f64;
         let (step, rest) = (part as usize, part.fract() as f32);
         let frame = |i: isize| {
+            if i < 0 {
+                return [0.; 2];
+            }
             let i = 2 * i as usize;
             (samples.get(i..i + 2)).map_or([0.0; 2], |f| [finite(f[0]), finite(f[1])])
         };
@@ -505,5 +621,163 @@ impl Kernel {
             sum[1] += weight * r;
         }
         sum
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pitch;
+    use std::f64::consts::TAU;
+
+    // A periodic pulse with harmonics around two vowel resonances and a
+    // little breath noise. Leave 100 ms on both sides of the edit.
+    fn voice(hz: f64, ms: usize, legato: bool) -> Vec<f32> {
+        let mut seed = 5u32;
+        let mut out = Vec::new();
+        let frames = (200 + ms) * MS;
+        let formants = if hz < 200. {
+            [700., 1220.]
+        } else {
+            [380., 2240.]
+        };
+        let harmonics: Vec<_> = (1..=(6000. / hz) as usize)
+            .map(|k| {
+                let f = hz * k as f64;
+                (0.25
+                    + formants
+                        .iter()
+                        .map(|c| 1. / (1. + ((f - c) / 100.).powi(2)))
+                        .sum::<f64>())
+                    / k as f64
+            })
+            .collect();
+        for i in 0..frames {
+            let phase = TAU * hz * i as f64 / 48000.;
+            let mut x = 0.;
+            for (k, gain) in harmonics.iter().enumerate() {
+                x += gain * (phase * (k + 1) as f64).sin();
+            }
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            x += 0.003 * f64::from(seed as i32) / f64::from(i32::MAX);
+            if !legato {
+                let edge = i.min(frames - 1 - i).saturating_sub(100 * MS);
+                x *= edge.min(6 * MS) as f64 / (6 * MS) as f64;
+            }
+            out.extend([x as f32, 0.8 * x as f32]);
+        }
+        out
+    }
+
+    fn median(curve: &[f32], note: Tune) -> f32 {
+        let range = note.hops(curve.len());
+        let quarter = range.len() / 4;
+        let mut values: Vec<_> = curve[range.start + quarter..range.end - quarter]
+            .iter()
+            .copied()
+            .filter(|v| v.is_finite())
+            .collect();
+        values.sort_by(f32::total_cmp);
+        values[values.len() / 2]
+    }
+
+    #[test]
+    fn short_notes_reach_the_requested_pitch() {
+        for (hz, ms, legato) in [
+            (82., 120, false),
+            (110., 200, false),
+            (147., 300, false),
+            (80., 60, true),
+            (110., 120, true),
+            (147., 200, true),
+            (330., 120, false),
+            (800., 60, false),
+        ] {
+            let x = voice(hz, ms, legato);
+            let p = pitch(&x, |_| true).unwrap();
+            let note = if legato {
+                Tune::new(4817, (4817 + ms * MS) as u64)
+            } else {
+                let n = p.notes[0];
+                Tune::new(n.from, n.to)
+            };
+            let start = note.from as usize * 2;
+            let end = note.to as usize * 2;
+            let energy = |x: &[f32]| {
+                x[start..end]
+                    .iter()
+                    .map(|&x| f64::from(x).powi(2))
+                    .sum::<f64>()
+            };
+            for shift in [-100., -50., -30., 30., 50., 100.] {
+                let y = tune(&x, &p.curve, &[Tune { shift, ..note }], |_| true).unwrap();
+                let after = pitch(&y, |_| true).unwrap();
+                let moved = median(&after.curve, note) - median(&p.curve, note);
+                assert!(
+                    (moved - shift).abs() < 5.,
+                    "{hz} Hz, {ms} ms, {shift:+} gave {moved}"
+                );
+                assert_eq!(y.len(), x.len());
+                assert!(x[..start] == y[..start] && x[end..] == y[end..]);
+                assert!((10. * (energy(&y) / energy(&x)).log10()).abs() < 0.5);
+            }
+        }
+    }
+
+    // Largest sample step and energy above 4 kHz in a 20 ms Hann window.
+    fn border(x: &[f32], at: usize) -> (f32, f64) {
+        const N: usize = 20 * MS;
+        let part = &x[2 * at - N..2 * at + N];
+        let step = part
+            .windows(3)
+            .map(|w| (w[2] - w[0]).abs())
+            .fold(0., f32::max);
+        let samples: Vec<_> = (0..N)
+            .map(|i| f64::from(part[2 * i]) * (1. - (TAU * i as f64 / N as f64).cos()))
+            .collect();
+        let mut high = 0.;
+        for bin in 81..=N / 2 {
+            let coefficient = 2. * (TAU * bin as f64 / N as f64).cos();
+            let (mut a, mut b) = (0., 0.);
+            for x in &samples {
+                (a, b) = (x + coefficient * a - b, a);
+            }
+            high += a * a + b * b - coefficient * a * b;
+        }
+        (step, high)
+    }
+
+    #[test]
+    fn borders_are_as_smooth_as_the_voice_and_a_cut_does_not_restart_it() {
+        let x = voice(220., 400, true);
+        let curve = pitch(&x, |_| true).unwrap().curve;
+        let (a, b) = (4817, 24017);
+        for shift in [-1200., -50., 10., 700., 1200.] {
+            let note = Tune {
+                shift,
+                ..Tune::new(a, b)
+            };
+            let y = tune(&x, &curve, &[note], |_| true).unwrap();
+            let inside = border(&y, 14417);
+            let dry = border(&y, 2400);
+            for at in [a, b] {
+                let (step, high) = border(&y, at as usize);
+                assert!(
+                    step < 1.5 * inside.0.max(dry.0),
+                    "{shift} at {at}, step {step}"
+                );
+                assert!(
+                    high < 2. * inside.1.max(dry.1),
+                    "{shift} at {at}, high {high}"
+                );
+            }
+            for cut in [a + 1, 14403, b - 127] {
+                let parts = [Tune { to: cut, ..note }, Tune { from: cut, ..note }];
+                assert!(
+                    tune(&x, &curve, &parts, |_| true).unwrap() == y,
+                    "{shift} at {cut}"
+                );
+            }
+        }
     }
 }
