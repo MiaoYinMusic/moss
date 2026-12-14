@@ -174,9 +174,14 @@ impl AudioEditor {
     fn toolbar(&self, cx: &Context<Self>) -> Div {
         let c = self.content.as_ref();
         let region = self.selected_regions().next();
-        let caption = match (c, self.selected_regions().count()) {
+        let mut selected: Vec<_> = self.selected_regions().map(|r| r.clip.id).collect();
+        let is_comp = selected.len() > 1;
+        selected.sort_unstable();
+        selected.dedup();
+        let caption = match (c, selected.len()) {
             (None, _) => "No Region Selected".to_owned(),
             (Some(c), 0) => c.name.clone(),
+            (Some(c), 1) if is_comp => c.name.clone(),
             (Some(_), 1) => region.map(|r| r.name.clone()).unwrap_or_default(),
             (Some(c), count) => format!("{} · {count} regions selected", c.name),
         };

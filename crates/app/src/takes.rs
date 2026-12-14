@@ -7,7 +7,7 @@ use gpui::{
     App, Bounds, Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Point, Window,
     point, px, size,
 };
-use moss_model::{Choice, Clip, ClipId, Loop, Project, Section, Stroke, TakeFolder, TakeId, Ticks};
+use moss_model::{Choice, Clip, ClipId, Loop, Section, Stroke, TakeFolder, TakeId, Ticks};
 
 use crate::menus::{OpenMenu, Popup};
 use crate::timeline::{Gesture, Timeline, passed_threshold};
@@ -135,17 +135,6 @@ pub fn piece(clip: &Clip, section: &Section) -> Clip {
         piece.repeats_until = end;
     }
     piece
-}
-
-/// What a region plays, each part as a region of its own.
-pub fn pieces(project: &Project, clip: &Clip) -> Vec<Clip> {
-    match clip.chosen {
-        None => vec![clip.clone()],
-        Some(_) => {
-            let sections = project.sections(clip);
-            sections.iter().map(|it| piece(clip, it)).collect()
-        }
-    }
 }
 
 /// The section that plays at this time, or else the gap there is.

@@ -3,11 +3,13 @@
 use std::sync::Arc;
 
 use gpui::{App, Entity};
-use moss_model::{Clip, ClipId, EditError, Editor, FlexMode, Project, Ticks, TrackId, TrackKind};
+use moss_model::{
+    Clip, ClipId, EditError, Editor, FlexMode, Project, Take, Ticks, TrackId, TrackKind,
+};
 use moss_session::{Analysis, Changed, FileState, Session, SessionError};
 
 use crate::audio_editor::{AudioContent, AudioEditor, AudioEvent, AudioRegion};
-use crate::takes::pieces;
+use crate::takes::piece;
 use crate::timeline_paint::colors;
 use crate::workspace::Workspace;
 
@@ -97,13 +99,15 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
     // The colours are those of the tracks area.
     let row = (project.tracks_in_order().iter()).position(|t| t.id == track)?;
     let track = project.track(track)?;
-    // A comp shows what it is made of. The model says why it cannot be flexed.
-    let region = |clip: Clip| {
+    let region = |(clip, take): (Clip, Option<&Take>)| {
         let recording = *project.recording(clip.source)?;
-        let name = match clip.name.is_empty() {
+        let mut name = match clip.name.is_empty() {
             true => track.name.clone(),
             false => clip.name.clone(),
         };
+        if let Some(take) = take {
+            name = format!("{name}: {}", take.name);
+        }
         let colour = clip.colour.or(track.colour);
         Some(AudioRegion {
             flex: project.flex(clip.source),
@@ -117,16 +121,17 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
             recording,
         })
     };
+    // A comp shows what it is made of. The model says why it cannot be flexed.
     let pieces = project.clips_on(track.id).flat_map(|clip| {
-        let choice = project.takes_of(clip).zip(clip.chosen);
-        let choice = choice.map(|(folder, chosen)| folder.name_of(chosen.choice));
-        let mut pieces = pieces(project, clip);
-        if let Some(choice) = choice {
-            for piece in &mut pieces {
-                piece.name = format!("{}: {choice}", piece.name);
-            }
-        }
-        pieces
+        let Some(folder) = project.takes_of(clip) else {
+            return vec![(clip.clone(), None)];
+        };
+        let sections = project.sections(clip);
+        let pieces = sections.iter().map(|section| {
+            let take = section.take.and_then(|id| folder.take(id));
+            (piece(clip, section), take)
+        });
+        pieces.collect()
     });
     let mut regions: Vec<_> = pieces.filter_map(region).collect();
     // The one that is heard where several overlap comes last.

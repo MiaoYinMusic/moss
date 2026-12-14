@@ -508,9 +508,7 @@ fn the_audio_editor_shows_what_a_comp_plays(cx: &mut TestAppContext) {
         let regions = regions.filter(|it| it.clip.id == f.clip);
         regions.map(|it| it.name.clone()).collect::<Vec<_>>()
     });
-    assert_eq!(names.len(), 3);
-    assert!(
-        names.iter().all(|name| name.ends_with(": Comp A")),
-        "{names:?}"
-    );
+    let takes = names.iter().map(|name| name.rsplit(": ").next());
+    let takes: Vec<_> = takes.flatten().collect();
+    assert_eq!(takes, ["Take 3", "Take 1", "Take 3"]);
 }
