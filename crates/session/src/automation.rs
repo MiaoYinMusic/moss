@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use moss_model::{
     Automated, Bpm, ClipId, MAX_TIME, MIN_VOLUME_DB, Motion, PointId, Project, SlotId,
-    TICKS_PER_QUARTER, Ticks, TrackId,
+    TICKS_PER_QUARTER, Ticks, TrackId, TrackKind,
 };
 
 use crate::effects::{effect_of, set, standing_at};
@@ -150,7 +150,11 @@ impl Automation {
                 continue;
             }
             for of in project.automated(*track) {
-                if project.heard_curve(of).is_none() || self.rides.contains_key(&of) {
+                // VST3 gestures use the host clock in sounds::rides.
+                if matches!(of, Automated::Parameter(..))
+                    || project.heard_curve(of).is_none()
+                    || self.rides.contains_key(&of)
+                {
                     continue;
                 }
                 let value = project.curve(of).map(|curve| curve.at(here as f64));
@@ -295,7 +299,8 @@ pub struct Movable {
 }
 
 /// Everything on a strip that can have a curve.
-fn movables(project: &Project, track: TrackId) -> Vec<Movable> {
+fn movables(session: &Session, track: TrackId) -> Vec<Movable> {
+    let project = session.project();
     if project.track(track).is_none() {
         return Vec::new();
     }
@@ -320,7 +325,17 @@ fn movables(project: &Project, track: TrackId) -> Vec<Movable> {
             items: sends.collect(),
         },
     ];
+    let automated = project.automated(track);
     for (index, slot) in project.slots(track).iter().enumerate() {
+        if let Some(plugin) = slot.device.vst3() {
+            let items = plugin_items(session, slot.id, &automated);
+            found.push(Movable {
+                group: format!("{} {}", index + 1, plugin.name),
+                slot: Some(slot.id),
+                items,
+            });
+            continue;
+        }
         let Some(effect) = slot.device.built_in().and_then(effect_of) else {
             continue;
         };
@@ -341,6 +356,37 @@ fn movables(project: &Project, track: TrackId) -> Vec<Movable> {
     found
 }
 
+fn plugin_items(
+    session: &Session,
+    slot: SlotId,
+    automated: &[Automated],
+) -> Vec<(Automated, String)> {
+    let mut items = Vec::new();
+    let mut known = BTreeSet::new();
+    if let Some(list) = session.plugin_parameters(slot) {
+        for info in list.iter() {
+            known.insert(info.id);
+            if info.can_automate && !info.is_read_only {
+                let name = if info.title.is_empty() {
+                    format!("Parameter {}", info.id)
+                } else {
+                    info.title.clone()
+                };
+                items.push((Automated::Parameter(slot, info.id), name));
+            }
+        }
+    }
+    for &of in automated {
+        if let Automated::Parameter(s, id) = of
+            && s == slot
+            && !known.contains(&id)
+        {
+            items.push((of, format!("Parameter {id}")));
+        }
+    }
+    items
+}
+
 fn decibels(value: f64) -> String {
     match value {
         value if value <= MIN_VOLUME_DB => "−∞ dB".into(),
@@ -353,18 +399,18 @@ fn decibels(value: f64) -> String {
 impl Session {
     /// Everything on a strip that can have a curve, with names.
     pub fn movables(&self, track: TrackId) -> Vec<Movable> {
-        movables(self.project(), track)
+        movables(self, track)
     }
 
     /// What it is called on its track. `None` for what is not there.
     pub fn name_of(&self, of: Automated) -> Option<String> {
         let project = self.project();
-        let groups = movables(project, project.track_of(of)?);
+        let groups = self.movables(project.track_of(of)?);
         groups.iter().find_map(|group| {
             let (_, name) = group.items.iter().find(|(item, _)| *item == of)?;
             Some(match of {
                 Automated::Level(_) => format!("Send to {name}"),
-                Automated::Knob(..) => format!("{} {name}", group.group),
+                Automated::Knob(..) | Automated::Parameter(..) => format!("{} {name}", group.group),
                 _ => name.clone(),
             })
         })
@@ -380,6 +426,9 @@ impl Session {
                 pan => format!("−{}", -pan),
             },
             Automated::Mute(_) => if value >= 0.5 { "On" } else { "Off" }.into(),
+            Automated::Parameter(slot, id) => self
+                .parameter_text(slot, id, value)
+                .unwrap_or_else(|| format!("{:.0}%", 100.0 * value)),
             Automated::Knob(slot, id) => {
                 let effect = self.effect(slot);
                 let parameter = effect.and_then(|effect| effect.parameter(id));
@@ -390,6 +439,9 @@ impl Session {
 
     /// The points that are being written at the moment, and not yet in the project.
     pub fn being_written(&self, of: Automated) -> Option<&[(Ticks, f64)]> {
+        if let Automated::Parameter(slot, id) = of {
+            return self.parameter_writing(slot, id);
+        }
         let pass = self.automation.rides.get(&of)?.pass.as_ref()?;
         Some(&pass.points)
     }
@@ -398,6 +450,14 @@ impl Session {
     /// this person only, and is in no project until [`release`](Self::release).
     /// `value` is in the units of [`Automated`].
     pub fn hold(&mut self, of: Automated, value: f64) {
+        if let Automated::Parameter(slot, id) = of {
+            if value.is_finite()
+                && let Err(error) = self.hold_parameter(slot, id, of.limit(value))
+            {
+                self.core.notice(error.to_string());
+            }
+            return;
+        }
         if value.is_finite() && is_there(self.core.editor.project(), of) {
             self.automation.hold(&mut self.core, of, value, true);
         }
@@ -410,6 +470,10 @@ impl Session {
     /// * Otherwise they put one point at the playhead.
     /// * In Read, it goes back to the curve.
     pub fn release(&mut self, of: Automated) -> Result<(), SessionError> {
+        if let Automated::Parameter(slot, id) = of {
+            self.release_parameter(slot, id, false);
+            return Ok(());
+        }
         let Some((value, pass)) = self.automation.release(&mut self.core, of) else {
             return Ok(());
         };
@@ -424,6 +488,10 @@ impl Session {
 
     /// Lets go of it as if nobody had touched it. What it has written stays.
     pub fn cancel_hold(&mut self, of: Automated) {
+        if let Automated::Parameter(slot, id) = of {
+            self.release_parameter(slot, id, true);
+            return;
+        }
         if let Some((_, Some(pass))) = self.automation.release(&mut self.core, of) {
             let end = End::At(pass.last());
             write(&mut self.core, vec![(of, pass, end)]);
@@ -435,6 +503,9 @@ impl Session {
     /// it is until the next click, also in Touch.
     pub fn set_value(&mut self, of: Automated, value: f64) -> Result<(), SessionError> {
         let project = self.core.editor.project();
+        if let Automated::Parameter(slot, id) = of {
+            return self.set_plugin_parameter(slot, id, value);
+        }
         if !value.is_finite() || !is_there(project, of) {
             return Err(SessionError::say("This has been removed."));
         }
@@ -455,22 +526,23 @@ impl Session {
             return Ok(());
         }
         let here = self.core.engine.playhead().max(0.0) as Ticks;
-        let points = project.points(of);
-        let there = points.iter().rev().find(|point| point.tick == here);
-        let editor = &mut self.core.editor;
-        match there {
-            Some(point) => {
-                let point = moss_model::Point { value, ..*point };
-                editor.change_points(of, &[point], "Change Automation")?;
-            }
-            None => drop(editor.add_points(of, &[(here, value)])?),
-        }
+        self.core.editor.write_automation_point(of, here, value)?;
         Ok(())
     }
 
     /// Where it is heard now: in the hand, on its curve at the playhead, or where it
     /// stands. In the units of [`Automated`]. `None` for what is not there.
     pub fn value_of(&self, of: Automated) -> Option<f64> {
+        if let Automated::Parameter(slot, id) = of {
+            let project = self.project();
+            project.slot(slot)?.device.vst3()?;
+            if !self.parameter_overridden(slot, id)
+                && let Some(value) = self.moved_to(of)
+            {
+                return Some(value);
+            }
+            return self.plugin_parameter(slot, id);
+        }
         self.moved_to(of)
             .or_else(|| standing_at(self.project(), of))
     }
@@ -487,24 +559,29 @@ impl Session {
     /// The tracks on which something is in a hand, or goes on as a hand has left it.
     pub fn held_tracks(&self) -> BTreeSet<TrackId> {
         let held = self.core.mix.held.keys();
-        held.filter_map(|of| self.project().track_of(*of)).collect()
+        held.filter_map(|of| self.project().track_of(*of))
+            .chain(self.held_plugin_tracks())
+            .collect()
     }
 
     /// Whether somebody here has it in their hand, after [`hold`](Self::hold).
     pub fn is_held(&self, of: Automated) -> bool {
+        if let Automated::Parameter(slot, id) = of {
+            return self.parameter_held(slot, id);
+        }
         let ride = self.automation.rides.get(&of);
         ride.is_some_and(|ride| ride.is_held)
     }
 
     /// Whether its moves are being written.
     pub fn is_writing(&self, of: Automated) -> bool {
-        let ride = self.automation.rides.get(&of);
-        ride.is_some_and(|ride| ride.pass.is_some())
+        self.being_written(of).is_some()
     }
 
     /// Points where regions begin and end, with the value that is there, so that the
     /// curve can be changed inside of them. `twice` also puts one just outside of
-    /// each border, so that nothing changes there.
+    /// each border, so that nothing changes there. Region automation ends at
+    /// the last tick inside the window and has no outside points.
     pub fn points_at_borders(
         &mut self,
         of: Automated,
@@ -512,15 +589,49 @@ impl Session {
         twice: bool,
     ) -> Result<Vec<PointId>, SessionError> {
         let project = self.core.editor.project();
-        let standing =
-            standing_at(project, of).ok_or_else(|| SessionError::say("This has been removed."))?;
         let curve = project.curve(of);
-        let value = |tick: Ticks| curve.map_or(standing, |curve| curve.at(tick as f64));
+        let value = |tick: Ticks| {
+            if let Some(curve) = curve {
+                return Ok(curve.at(tick as f64));
+            }
+            if let Automated::Parameter(slot, id) = of {
+                return self
+                    .plugin_parameter(slot, id)
+                    .or_else(|| {
+                        self.plugin_parameters(slot)?
+                            .iter()
+                            .find(|p| p.id == id)
+                            .map(|p| p.default_normalized)
+                    })
+                    .ok_or_else(|| {
+                        SessionError::say("Wait for a parameter value or draw a point first.")
+                    });
+            }
+            standing_at(project, of).ok_or_else(|| SessionError::say("This has been removed."))
+        };
+        let region = matches!(of, Automated::Parameter(..))
+            && project
+                .track_of(of)
+                .and_then(|track| project.track(track))
+                .is_some_and(|t| t.kind == TrackKind::Instrument);
         let ramp = (RAMP / 4.0 * project.bpm().get() / 60.0 * TICKS_PER_QUARTER as f64) as Ticks;
         let mut ticks = BTreeSet::new();
+        let mut borders = BTreeSet::new();
         for clip in clips {
             let clip = project.clip(*clip);
             let clip = clip.ok_or_else(|| SessionError::say("This region has been removed."))?;
+            if region {
+                // The far edge is exclusive and repeats share the first pass.
+                let first = clip.start.max(clip.to_timeline(0));
+                if first < clip.end() {
+                    for tick in [first, clip.end() - 1] {
+                        if borders.insert((clip.source, clip.to_source(tick))) {
+                            ticks.insert(tick);
+                        }
+                    }
+                }
+                continue;
+            }
             let (start, end) = (clip.start, clip.repeats_until);
             ticks.extend([start, end]);
             if twice {
@@ -529,7 +640,10 @@ impl Session {
         }
         let is_there = |tick: &Ticks| project.points(of).iter().any(|it| it.tick == *tick);
         ticks.retain(|tick| (0..MAX_TIME).contains(tick) && !is_there(tick));
-        let points: Vec<_> = ticks.into_iter().map(|tick| (tick, value(tick))).collect();
+        let points = ticks
+            .into_iter()
+            .map(|tick| Ok((tick, value(tick)?)))
+            .collect::<Result<Vec<_>, SessionError>>()?;
         match points.is_empty() {
             true => Ok(Vec::new()),
             false => Ok(self.core.editor.add_points(of, &points)?),

@@ -63,6 +63,7 @@ pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), 
         Automated::Pan(track) => editor.set_pan(track, value),
         Automated::Mute(track) => editor.mute_tracks(&[track], value >= 0.5),
         Automated::Level(send) => editor.set_send_level(send, value),
+        Automated::Parameter(..) => Err(EditError::WrongKind("turn this parameter in the plug-in")),
         Automated::Knob(slot, id) => {
             let parameter = (editor.project().slot(slot))
                 .and_then(|slot| effect_of(slot.device.built_in()?)?.parameter(id));

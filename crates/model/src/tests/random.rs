@@ -89,6 +89,17 @@ fn mix(
                 e.add_points(knob, &[(tick, 0.5)])?;
             }
         }
+        (72 | 73, ..) => {
+            let slot = e.add_slot(strip, plugin("Chorus", false), Some(number % 2), None)?;
+            e.add_points(
+                Automated::Parameter(slot, 7),
+                &[(tick, value), (tick + 1, -value)],
+            )?;
+        }
+        (74, .., Some(curve)) => {
+            e.thin_automation(&[curve], 0.002)?;
+        }
+        (75, .., Some(Automated::Parameter(slot, _))) => e.move_slot(slot, strip, 0)?,
         (71, .., Some(curve)) if number.is_multiple_of(3) => e.delete_automation(&[curve])?,
         (71, ..) => match number % 4 {
             0 => e.ignore_automation(&[strip], number.is_multiple_of(8))?,
@@ -175,7 +186,7 @@ impl Session {
         let curves: Vec<_> = (strips.iter())
             .flat_map(|strip| project.automated(*strip))
             .collect();
-        let action = self.below(72);
+        let action = self.below(76);
         let tick = self.rng.below(40) as Ticks * BEAT + self.rng.below(3) as Ticks * 77;
         let (clip, track) = (self.pick(&clips), self.pick(&tracks));
         let few = self.some(&clips);
@@ -215,6 +226,12 @@ impl Session {
                 let notes = [note(0, BAR, 60), note(BEAT, BAR, 60), note(BAR, BEAT, 64)];
                 if let Some(source) = source {
                     e.add_notes(source, &notes)?;
+                    if let Some(slot) = e.project().instrument(track) {
+                        e.add_points(
+                            Automated::Parameter(slot.id, 3),
+                            &[(tick, 0.25), (tick + BEAT, 0.5)],
+                        )?;
+                    }
                 }
             }
             (8 | 9, _, Some(track), ..) => {
@@ -594,6 +611,18 @@ impl Session {
             );
             for (kind, curve) in performance.parameters {
                 assert!(matches!(kind, ControlKind::Parameter { .. }));
+                if let ControlKind::Parameter {
+                    device,
+                    nth,
+                    parameter,
+                } = kind
+                    && let Some(slot) = project.parameter_slot(track.id, device, nth)
+                {
+                    assert_eq!(
+                        project.curve(Automated::Parameter(slot, parameter)),
+                        Some(&curve)
+                    );
+                }
                 assert_eq!(curve.motion(), crate::Motion::Straight);
                 assert!(curve.points().iter().all(|(_, v)| (0.0..=1.0).contains(v)));
             }

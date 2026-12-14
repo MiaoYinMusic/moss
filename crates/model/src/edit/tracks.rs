@@ -169,12 +169,7 @@ impl Editor {
                 if slot.owner.is_some() {
                     editor.put(copy, Field::OWNER, Value::Object(editor.me.0));
                 }
-                let knobs: Vec<_> = editor.project.automated_knobs(slot.id).collect();
-                for knob in knobs {
-                    if let Automated::Knob(_, id) = knob {
-                        editor.copy_points(knob, Automated::Knob(copy, id))?;
-                    }
-                }
+                editor.copy_slot_curves(slot.id, copy, old.kind)?;
             }
             editor.copy_sends(track, new)?;
             for of in [Automated::Volume, Automated::Pan, Automated::Mute] {

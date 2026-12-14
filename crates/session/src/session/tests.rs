@@ -202,3 +202,82 @@ fn a_fader_in_a_hand_stays_there_whatever_happens_around_it() {
     rig.hold(volume, 0.0);
     assert!(rig.core.mix.held.is_empty() && rig.value_of(volume).is_none());
 }
+
+#[test]
+fn both_people_can_draw_effect_curves_even_when_only_one_hears_the_effect() {
+    use moss_media::{Format, write_wav};
+    use moss_model::{FileHash, NewRecording, TrackId};
+
+    let (mut a, mut b) = (Rig::new("Anna"), Rig::new("Ben"));
+    b.plugins.uninstall(&effect());
+    let path = a.folder().join("constant.wav");
+    write_wav(&path, &vec![0.25; 96_000], 48_000.0, 2, Format::Float32).unwrap();
+    let file = FileHash(a.core.store.put_file(&path).unwrap().0);
+    b.core.store.put_file(&path).unwrap();
+    let recording = NewRecording {
+        file,
+        frames: 48_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    let voice = a.edit(|e| e.add_track(TrackKind::Audio, "", None)).unwrap();
+    a.edit(|e| e.add_recording(voice, recording, 0, 0, ""))
+        .unwrap();
+    let sync = |a: &mut Rig, b: &mut Rig| {
+        let next = a.editor().seen() + 1;
+        let changes: Vec<_> = a
+            .editor()
+            .unsent()
+            .chain(b.editor().unsent())
+            .cloned()
+            .collect();
+        for rig in [a, b] {
+            rig.core
+                .editor
+                .receive((next..).zip(changes.iter().cloned()))
+                .unwrap();
+        }
+    };
+    let group = a.edit(|e| e.group_into_bus(&[voice], "Group")).unwrap();
+    let mut lanes = Vec::new();
+    for track in [voice, group, TrackId::OUTPUT] {
+        let slot = a.insert_plugin(track, effect(), None).unwrap();
+        lanes.push((track, slot, Automated::Parameter(slot, 7)));
+    }
+    sync(&mut a, &mut b);
+    for &(_, _, of) in &lanes {
+        a.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+        b.edit(|e| e.add_points(of, &[(BAR, 0.5)])).unwrap();
+    }
+    sync(&mut a, &mut b);
+    assert_eq!(a.editor().document(), b.editor().document());
+    for rig in [&mut a, &mut b] {
+        rig.until("the recording", |s| {
+            s.file_state(file) == crate::FileState::Ready
+        });
+    }
+    a.until("all effects", |s| {
+        lanes
+            .iter()
+            .all(|(_, slot, _)| s.plugin_parameters(*slot).is_some())
+    });
+    for &(track, slot, of) in &lanes {
+        assert!(b.plugin_parameters(slot).is_none());
+        let group = b
+            .movables(track)
+            .into_iter()
+            .find(|g| g.slot == Some(slot))
+            .unwrap();
+        assert_eq!(group.items, [(of, "Parameter 7".into())]);
+        assert_eq!(b.value_of(of), Some(0.5));
+        assert_eq!(a.project().points(of).len(), 2);
+    }
+    a.play_from(0);
+    b.play_from(0);
+    for (rig, gain) in [(&mut a, 0.125), (&mut b, 1.0)] {
+        let samples = rig.play_for(Duration::from_millis(150));
+        assert!((samples.last().unwrap() / 0.25 - gain).abs() < 0.01);
+    }
+    assert!(b.notices().is_empty(), "{:?}", b.notices());
+}

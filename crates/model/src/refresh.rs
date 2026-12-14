@@ -282,7 +282,12 @@ impl Project {
             // Clips that borrow an instrument sound different, too.
             let borrowers = (self.clips.values()).filter(|clip| strips.contains(&clip.sound_from));
             dirty.tracks.extend(borrowers.map(|clip| clip.track));
-            dirty.tracks.extend(strips);
+            dirty.tracks.extend(&strips);
+        }
+        if !clips.is_empty() || !strips.is_empty() {
+            for &track in &dirty.tracks {
+                self.refresh_region_points(track);
+            }
         }
         dirty
     }

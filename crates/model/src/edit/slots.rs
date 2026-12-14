@@ -1,8 +1,8 @@
 use super::keys_between;
 use crate::value::Birth;
 use crate::{
-    ChangeKind, Device, EditError, Editor, Field, FileHash, PersonId, Slot, SlotId, TrackId,
-    TrackKind, Value,
+    Automated, ChangeKind, Device, EditError, Editor, Field, FileHash, PersonId, Slot, SlotId,
+    TrackId, TrackKind, Value,
 };
 
 impl Editor {
@@ -92,6 +92,53 @@ impl Editor {
             editor.put(new, Field::STRIP, Value::Strip(old.track, old.position));
             Ok(new)
         })
+    }
+
+    /// Copies an effect and its track automation. Instrument parameters stay
+    /// with their regions, even when copied to another instrument track.
+    pub fn duplicate_slot(
+        &mut self,
+        slot: SlotId,
+        track: TrackId,
+        index: usize,
+    ) -> Result<SlotId, EditError> {
+        self.edit(ChangeKind::Plugin, "Duplicate Plug-in", |editor| {
+            let old = editor.find_slot(slot)?;
+            editor.check_slot(&old)?;
+            let kind = editor.find_track(track)?.kind;
+            if old.device.is_instrument() {
+                return Err(EditError::Impossible(
+                    "duplicate the track to copy its instrument",
+                ));
+            }
+            let copy = editor.add_slot(track, old.device, Some(index), old.state)?;
+            editor.copy_values(slot.0, copy.0, &[Field::BIRTH, Field::STRIP, Field::OWNER]);
+            editor.copy_slot_curves(slot, copy, kind)?;
+            Ok(copy)
+        })
+    }
+
+    pub(super) fn copy_slot_curves(
+        &mut self,
+        from: SlotId,
+        to: SlotId,
+        target: TrackKind,
+    ) -> Result<(), EditError> {
+        let source = self.find_track(self.find_slot(from)?.track)?.kind;
+        let lanes: Vec<_> = self.project.automated_knobs(from).collect();
+        for lane in lanes {
+            let copy = match lane {
+                Automated::Knob(_, id) => Automated::Knob(to, id),
+                Automated::Parameter(_, id)
+                    if source != TrackKind::Instrument && target != TrackKind::Instrument =>
+                {
+                    Automated::Parameter(to, id)
+                }
+                _ => continue,
+            };
+            self.copy_points(lane, copy)?;
+        }
+        Ok(())
     }
 
     /// Moves an effect that is mine to `index` among the effects of a track.

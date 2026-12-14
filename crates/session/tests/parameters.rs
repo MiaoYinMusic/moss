@@ -268,3 +268,163 @@ fn a_pinned_file_contributes_no_live_parameter_curve() {
     rig.play_for(Duration::from_millis(100));
     assert!((120..=135).contains(&rig.plugin().knob()));
 }
+
+#[test]
+fn touch_in_an_effect_window_writes_on_the_strip_even_without_regions() {
+    use moss_model::{Automated, TrackKind};
+    for kind in [TrackKind::Audio, TrackKind::Bus, TrackKind::Output] {
+        let mut rig = Rig::new("Anna");
+        let track = if kind == TrackKind::Output {
+            TrackId::OUTPUT
+        } else {
+            rig.edit(|e| e.add_track(kind, "", None)).unwrap()
+        };
+        let slot = rig.insert_plugin(track, support::effect(), None).unwrap();
+        let of = Automated::Parameter(slot, 7);
+        rig.set_automation_mode(&[track], AutomationMode::Touch);
+        rig.tick();
+        rig.play();
+        rig.tick();
+        rig.advance(Duration::from_millis(300));
+        let p = rig.plugin();
+        p.gesture(100_000_000, Touched(7));
+        p.gesture(100_000_000, Moved(7, 0.75));
+        rig.tick();
+        assert!(rig.is_held(of) && rig.is_writing(of));
+        assert_eq!(rig.value_of(of), Some(0.75));
+        assert_eq!(rig.being_written(of).unwrap()[0], (BEAT / 5, 0.75));
+        p.gesture(300_000_000, Released(7));
+        rig.tick();
+        assert!(!rig.is_held(of) && !rig.is_writing(of));
+        let curve = rig.project().curve(of).unwrap();
+        assert_eq!(curve.at((BEAT / 5 - 1) as f64), 0.0);
+        assert_eq!(curve.at((BEAT / 2) as f64), 0.75);
+        assert_eq!(curve.at((2 * BEAT) as f64), 0.0);
+        rig.undo(UndoScope::Edits).unwrap();
+        assert!(rig.project().curve(of).is_none());
+    }
+}
+
+#[test]
+fn an_instrument_lane_turns_the_plugin_and_writes_the_region() {
+    use moss_model::Automated;
+    let (mut rig, track, slot, source) = song(AutomationMode::Touch, 4 * BEAT);
+    let of = Automated::Parameter(slot, 7);
+    assert_eq!(rig.name_of(of).as_deref(), Some("1 Fake Organ Knob 0"));
+    assert_eq!(rig.value_of(of), None);
+    assert_eq!(rig.text_of(of, 0.25), "25%");
+    rig.tick();
+    assert_eq!(rig.value_of(of), Some(0.0));
+    assert_eq!(rig.parameter_text(slot, 7, 0.25).as_deref(), Some("25%"));
+    rig.play();
+    rig.play_for(Duration::from_millis(100));
+    let first = rig.playhead().round() as Ticks;
+    rig.set_value(of, 0.75).unwrap();
+    assert_eq!(rig.plugin().knob(), 191);
+    assert!(rig.is_writing(of));
+    assert_eq!(rig.value_of(of), Some(0.75));
+    rig.play_for(Duration::from_millis(600));
+    assert!(!rig.is_writing(of));
+    assert_eq!(at(&rig, source, first), 0.75);
+    assert_eq!(at(&rig, source, first - 1), 0.0);
+    assert_eq!(
+        rig.value_of(of),
+        rig.project()
+            .parameter_curve(source, KNOB)
+            .map(|curve| curve.at(rig.playhead()))
+    );
+    let clip = rig.project().clips_on(track).next().unwrap().id;
+    let ids = rig.points_at_borders(of, &[clip], true).unwrap();
+    assert_eq!(ids.len(), 2);
+    let points = rig.project().points(of);
+    assert_eq!(points[0].tick, 0);
+    assert_eq!(points.last().unwrap().tick, 4 * BEAT - 1);
+}
+
+#[test]
+fn track_latch_and_write_keep_their_value_until_stop() {
+    use moss_model::Automated;
+    for mode in [AutomationMode::Latch, AutomationMode::Write] {
+        let mut rig = Rig::new("Anna");
+        let track = TrackId::OUTPUT;
+        let slot = rig.insert_plugin(track, support::effect(), None).unwrap();
+        let of = Automated::Parameter(slot, 7);
+        rig.edit(|e| e.add_points(of, &[(0, 0.25), (BEAT, 1.0)]))
+            .unwrap();
+        rig.set_automation_mode(&[track], mode);
+        rig.play();
+        rig.play_for(Duration::from_millis(150));
+        assert_eq!(rig.is_writing(of), mode == AutomationMode::Write);
+        let expected = if mode == AutomationMode::Latch {
+            rig.hold(of, 0.75);
+            rig.release(of).unwrap();
+            0.75
+        } else {
+            rig.value_of(of).unwrap()
+        };
+        assert!(!rig.is_held(of));
+        assert!(rig.is_writing(of));
+        rig.play_for(Duration::from_millis(600));
+        assert_eq!(rig.value_of(of), Some(expected));
+        rig.stop();
+        rig.tick();
+        assert!(!rig.is_writing(of));
+        assert_eq!(rig.project().curve(of).unwrap().at(BEAT as f64), expected);
+    }
+}
+
+#[test]
+fn release_waits_for_a_delayed_move_and_cancel_restores_the_knob() {
+    use moss_model::Automated;
+    let (mut rig, _, slot, source) = song(AutomationMode::Touch, 4 * BEAT);
+    let of = Automated::Parameter(slot, 7);
+    let p = rig.plugin();
+    rig.hold(of, 0.5);
+    assert!(rig.is_held(of));
+    rig.cancel_hold(of);
+    rig.tick();
+    assert!(!rig.is_held(of));
+    assert_eq!(p.knob(), 0);
+    rig.play();
+    rig.play_for(Duration::from_millis(160));
+    p.delay_set.set(true);
+    rig.hold(of, 0.75);
+    rig.play_for(Duration::from_millis(160));
+    rig.release(of).unwrap();
+    assert!(rig.project().controls(source).is_empty());
+    p.delay_set.set(false);
+    rig.tick();
+    assert_eq!(at(&rig, source, BEAT / 2), 0.75);
+    assert!(!rig.is_held(of) && !rig.is_writing(of));
+}
+
+#[test]
+fn lane_names_follow_the_catalog_and_text_arrives_on_the_next_tick() {
+    use moss_model::Automated;
+    let (mut rig, track, slot, _) = song(AutomationMode::Read, BEAT);
+    let p = rig.plugin();
+    let knob = rig.plugin_parameters(slot).unwrap()[0].clone();
+    let mut list = Vec::new();
+    for (id, title) in [(19, "Cutoff"), (12, "Meter"), (8, "Program"), (7, "Gain")] {
+        let mut info = knob.clone();
+        info.id = id;
+        info.title = title.to_owned();
+        info.is_read_only = id == 12;
+        info.can_automate = id != 8;
+        list.push(info);
+    }
+    p.catalog.replace(Some(list));
+    p.revision.set(1);
+    rig.tick();
+    let of = |id| Automated::Parameter(slot, id);
+    let groups = rig.movables(track);
+    let group = groups.iter().find(|g| g.slot == Some(slot)).unwrap();
+    assert_eq!(
+        group.items,
+        [(of(19), "Cutoff".into()), (of(7), "Gain".into())]
+    );
+    assert_eq!(rig.text_of(of(19), 0.75), "75%");
+    rig.tick();
+    assert_eq!(rig.text_of(of(19), 0.75), "75 Hz");
+    assert!(rig.set_value(of(12), 0.5).is_err());
+}

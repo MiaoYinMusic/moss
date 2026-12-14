@@ -124,6 +124,41 @@ impl Project {
 
     /// What an instrument plays for these regions together.
     pub fn performance_of<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Performance {
+        let windows = Self::windows(clips);
+        let mut performance = Performance {
+            parameters: self.play_parameters(&windows),
+            ..Performance::default()
+        };
+        let mut releases = Vec::new();
+        for window in windows {
+            self.play_notes(window, &mut performance.notes);
+            self.play_controls(window, &mut performance.controls, &mut releases);
+        }
+        performance.notes = one_per_key(performance.notes);
+        // The pedal of one region goes up before that of the next goes down.
+        releases.append(&mut performance.controls);
+        releases.sort_by_key(|control| control.tick);
+        performance.controls = releases;
+        performance
+    }
+
+    pub(crate) fn parameters_of<'a>(
+        &self,
+        clips: impl Iterator<Item = &'a Clip>,
+    ) -> BTreeMap<ControlKind, Curve> {
+        // A track without parameter events need not expand its loops.
+        let clips = clips.filter(|c| {
+            self.events.get(&c.source).is_some_and(|events| {
+                events
+                    .controls
+                    .iter()
+                    .any(|c| matches!(c.kind, ControlKind::Parameter { .. }))
+            })
+        });
+        self.play_parameters(&Self::windows(clips))
+    }
+
+    fn windows<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Window> {
         let mut windows: Vec<_> = (clips.into_iter())
             .flat_map(|clip| {
                 let (source, start) = (clip.source, clip.source_start);
@@ -148,21 +183,7 @@ impl Project {
             continues
         });
 
-        let mut performance = Performance {
-            parameters: self.play_parameters(&windows),
-            ..Performance::default()
-        };
-        let mut releases = Vec::new();
-        for window in windows {
-            self.play_notes(window, &mut performance.notes);
-            self.play_controls(window, &mut performance.controls, &mut releases);
-        }
-        performance.notes = one_per_key(performance.notes);
-        // The pedal of one region goes up before that of the next goes down.
-        releases.append(&mut performance.controls);
-        releases.sort_by_key(|control| control.tick);
-        performance.controls = releases;
-        performance
+        windows
     }
 
     /// A lane in source time, including the parts outside the visible region.

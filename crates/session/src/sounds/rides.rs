@@ -1,14 +1,11 @@
 //! The plug-in supplies times on the host clock. Keep the ride on the song
-//! clock until the hand lets go, then cut it into the source windows it crossed.
+//! clock until the hand lets go, then let the model place its points.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use moss_engine::{Heard, host_time_from_nanos};
 use moss_host::ParameterEdit;
-use moss_model::{
-    Clip, ControlKind, Curve, EditError, Editor, Motion, NewControl, PersonId, Project, SlotId,
-    SourceId, TICKS_PER_QUARTER, Ticks, TrackId, TrackKind, thinned,
-};
+use moss_model::{Automated, EditError, SlotId, TICKS_PER_QUARTER, Ticks, TrackId};
 
 use crate::automation::{Pass, RAMP, TOLERANCE};
 use crate::state::Core;
@@ -22,7 +19,7 @@ pub(super) struct Hands {
 
 struct Ride {
     track: TrackId,
-    kind: ControlKind,
+    of: Automated,
     mode: AutomationMode,
     jumps: u64,
     fixed: Option<f64>,
@@ -36,6 +33,14 @@ struct Ride {
 }
 
 fn mode(core: &Core, track: TrackId) -> AutomationMode {
+    if core
+        .editor
+        .project()
+        .track(track)
+        .is_none_or(|t| t.ignores_automation)
+    {
+        return AutomationMode::Read;
+    }
     core.mix.modes.get(&track).copied().unwrap_or_default()
 }
 
@@ -50,6 +55,33 @@ fn position(core: &Core, time: u64) -> Heard {
 impl Hands {
     pub fn held(&self, id: u32) -> bool {
         self.rides.contains_key(&id)
+    }
+
+    pub fn in_hand(&self, id: u32) -> bool {
+        self.rides
+            .get(&id)
+            .is_some_and(|r| r.latched_until.is_none())
+    }
+
+    pub fn writing(&self, id: u32) -> Option<&[(Ticks, f64)]> {
+        Some(&self.rides.get(&id)?.passes.last()?.points)
+    }
+
+    pub fn let_go(&mut self, core: &mut Core, slot: SlotId, id: u32, time: u64, cancel: bool) {
+        if !cancel {
+            self.edit(core, slot, time, ParameterEdit::Released(id), None);
+            return;
+        }
+        if let Some(ride) = self.rides.get_mut(&id) {
+            ride.stopped = None;
+            if ride.passes.is_empty()
+                && core.editor.project().heard_curve(ride.of).is_none()
+                && let Some(fixed) = ride.fixed
+            {
+                self.returns.push((id, fixed));
+            }
+        }
+        self.finish(core, id);
     }
 
     pub fn ids(&self) -> impl Iterator<Item = u32> + '_ {
@@ -85,15 +117,9 @@ impl Hands {
             self.release(core, id, position(core, deadline));
         }
         let project = core.editor.project();
-        let Some((device, nth)) = project.parameter_device(slot) else {
-            return;
-        };
         let Some(track) = project.slot(slot).and_then(|s| project.track(s.track)) else {
             return;
         };
-        if track.kind != TrackKind::Instrument || track.ignores_automation {
-            return;
-        }
         self.returns.retain(|(parameter, _)| *parameter != id);
         let implicit = moved.is_some()
             && self
@@ -102,11 +128,7 @@ impl Hands {
                 .is_none_or(|r| r.deadline.is_some() || r.latched_until.is_some());
         let ride = self.rides.entry(id).or_insert_with(|| Ride {
             track: track.id,
-            kind: ControlKind::Parameter {
-                device,
-                nth,
-                parameter: id,
-            },
+            of: Automated::Parameter(slot, id),
             mode: mode(core, track.id),
             jumps: core.jumps,
             fixed,
@@ -137,10 +159,13 @@ impl Hands {
         }
         if !ride.passes.is_empty()
             && matches!(ride.mode, AutomationMode::Latch | AutomationMode::Write)
-            && let Some(clip) = region_at(core.editor.project(), ride.track, at.tick as Ticks)
+            && let Some(end) =
+                core.editor
+                    .project()
+                    .automation_end(ride.of, at.tick as Ticks, false)
         {
             ride.deadline = None;
-            ride.latched_until = Some(clip.repeats_until);
+            ride.latched_until = Some(end);
             return;
         }
         self.finish(core, id);
@@ -151,22 +176,60 @@ impl Hands {
             return;
         };
         let project = core.editor.project();
-        if project
-            .track(ride.track)
-            .is_none_or(|t| t.ignores_automation)
+        if project.track_of(ride.of) != Some(ride.track)
+            || project
+                .track(ride.track)
+                .is_none_or(|t| t.ignores_automation)
         {
             return;
         }
         if ride.mode == AutomationMode::Read {
-            let clips = project
-                .clips_on(ride.track)
-                .filter(|c| !c.muted && c.pinned.is_none() && c.sound_from == ride.track);
-            let played = project.performance_of(clips);
-            if let Some(curve) = played.parameters.get(&ride.kind) {
+            if let Some(curve) = project.heard_curve(ride.of) {
                 self.returns.push((id, curve.at(core.engine.playhead())));
             }
         } else if let Err(error) = ride.write(core) {
             core.notice(SessionError::from(error).to_string());
+        }
+    }
+
+    /// Write starts at the current position of every existing curve, even
+    /// before the first touch. A region ride stops at that region's edge.
+    pub fn begin_write(&mut self, core: &mut Core, slot: SlotId, track: TrackId) {
+        if !core.transport.playing || mode(core, track) != AutomationMode::Write {
+            return;
+        }
+        let now = core.engine.host_time();
+        let here = position(core, now);
+        if !here.playing || here.tick < 0.0 {
+            return;
+        }
+        for of in core.editor.project().automated(track) {
+            let Automated::Parameter(found, id) = of else {
+                continue;
+            };
+            if found != slot || self.held(id) {
+                continue;
+            }
+            let project = core.editor.project();
+            let Some(curve) = project.heard_curve(of) else {
+                continue;
+            };
+            let Some(end) = project.automation_end(of, here.tick as Ticks, true) else {
+                continue;
+            };
+            let value = curve.at(here.tick);
+            self.edit(
+                core,
+                slot,
+                now,
+                ParameterEdit::Moved(id, value),
+                Some(value),
+            );
+            if let Some(ride) = self.rides.get_mut(&id) {
+                ride.deadline = None;
+                ride.latched_until = Some(end);
+                self.returns.push((id, value));
+            }
         }
     }
 
@@ -204,13 +267,6 @@ impl Hands {
             }
         }
     }
-}
-
-fn region_at(project: &Project, track: TrackId, tick: Ticks) -> Option<&Clip> {
-    project
-        .clips_on(track)
-        .filter(|c| !c.muted && c.pinned.is_none() && c.start <= tick && tick < c.repeats_until)
-        .max_by_key(|c| c.height())
 }
 
 impl Ride {
@@ -266,7 +322,10 @@ impl Ride {
         let mut owner = None;
         let result = core.editor.group("Write Automation", |editor| {
             let Some(first) = self.passes.first() else {
-                return self.put_stopped(editor, value as f32, &mut owner);
+                if let Some(tick) = self.stopped {
+                    editor.write_automation_point(self.of, tick, value)?;
+                }
+                return Ok(());
             };
             let fixed = self.fixed.unwrap_or(first.points[0].1);
             let ramp =
@@ -276,16 +335,9 @@ impl Ride {
                     AutomationMode::Touch if i + 1 == self.passes.len() => ramp,
                     _ => 1,
                 };
-                let points = thinned(&pass.points, Motion::Straight, |v| v, TOLERANCE);
-                let Some(curve) = Curve::new(Motion::Straight, points) else {
-                    continue;
-                };
-                for window in windows(editor, self.track, pass, &mut owner) {
-                    let points = window.points(&curve);
-                    let after = (window.last + return_time).min(window.end);
-                    let range = window.first - window.zero..after - window.zero;
-                    editor.write_controls(window.source, self.kind, range, &points, fixed)?;
-                }
+                let points = self.of.thinned(&pass.points, TOLERANCE);
+                let skipped = editor.write_ride(self.of, &points, fixed, return_time)?;
+                owner = owner.or(skipped);
             }
             Ok(())
         });
@@ -297,121 +349,4 @@ impl Ride {
         }
         result
     }
-
-    fn put_stopped(
-        &self,
-        editor: &mut Editor,
-        amount: f32,
-        owner: &mut Option<PersonId>,
-    ) -> Result<(), EditError> {
-        let Some(tick) = self.stopped else {
-            return Ok(());
-        };
-        let Some(clip) = region_at(editor.project(), self.track, tick) else {
-            return Ok(());
-        };
-        let source = clip.source;
-        let tick = clip.source_start + (tick - clip.start) % clip.length;
-        let controls = editor.project().controls(source);
-        let mut lane = controls.iter().filter(|c| c.kind == self.kind).peekable();
-        if lane.peek().is_none() {
-            return Ok(());
-        }
-        *owner = editor.notes_locked_by(source);
-        if owner.is_some() || clip.sound_from != self.track {
-            return Ok(());
-        }
-        if let Some(c) = lane.rfind(|c| c.tick == tick) {
-            let point = moss_model::Control { amount, ..*c };
-            editor.change_controls(source, &[point], "Write Automation")?;
-        } else {
-            editor.add_controls(
-                source,
-                &[NewControl {
-                    tick,
-                    kind: self.kind,
-                    amount,
-                }],
-            )?;
-        }
-        Ok(())
-    }
-}
-
-/// The intersection of one ride and one pass of a region. The two samples
-/// belong to this pass. Only the return ramp can extend past the last one.
-struct Window {
-    source: SourceId,
-    zero: Ticks,
-    first: Ticks,
-    last: Ticks,
-    end: Ticks,
-}
-
-impl Window {
-    fn points(&self, curve: &Curve) -> Vec<(Ticks, f64)> {
-        let sample = |tick: Ticks| (tick - self.zero, curve.at(tick as f64));
-        let mut points = vec![sample(self.first)];
-        if self.last > self.first {
-            let all = curve.points();
-            let first = all.partition_point(|p| p.0 <= self.first);
-            let last = all.partition_point(|p| p.0 < self.last);
-            points.extend(all[first..last].iter().map(|p| (p.0 - self.zero, p.1)));
-            points.push(sample(self.last));
-        }
-        points
-    }
-}
-
-fn windows(
-    editor: &Editor,
-    track: TrackId,
-    pass: &Pass,
-    owner: &mut Option<PersonId>,
-) -> Vec<Window> {
-    let mut played = Vec::new();
-    let last = pass.last();
-    for clip in editor.project().clips_on(track) {
-        if clip.muted
-            || clip.pinned.is_some()
-            || clip.repeats_until <= pass.start
-            || clip.start > last
-        {
-            continue;
-        }
-        for (start, end) in clip.passes().take_while(|(start, _)| *start <= last) {
-            if end > pass.start {
-                played.push((start, clip, end));
-            }
-        }
-    }
-    played.sort_by_key(|(start, clip, _)| (*start, clip.height()));
-    let mut windows = Vec::new();
-    for (i, &(start, clip, end)) in played.iter().enumerate() {
-        let end = played.get(i + 1).map_or(end, |w| end.min(w.0));
-        let first = start.max(pass.start);
-        if first >= end {
-            continue;
-        }
-        if let Some(who) = editor.notes_locked_by(clip.source) {
-            owner.get_or_insert(who);
-            continue;
-        }
-        if clip.sound_from == track {
-            windows.push(Window {
-                source: clip.source,
-                zero: start - clip.source_start,
-                first,
-                last: last.min(end - 1),
-                end,
-            });
-        }
-    }
-    // Thousands of short repeats need at most the last full pass and
-    // the partial one that follows it for each source window.
-    let mut covered = BTreeSet::new();
-    windows.reverse();
-    windows.retain(|w| covered.insert((w.source, w.first - w.zero, w.last - w.zero)));
-    windows.reverse();
-    windows
 }

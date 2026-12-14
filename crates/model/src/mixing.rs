@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::table::Record;
 use crate::value::Birth;
 use crate::{
-    Automated, ChangeId, Curve, Document, Field, MIN_VOLUME_DB, ObjectId, PointId, Project, SendId,
-    SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
+    Automated, ChangeId, Clip, ControlKind, Curve, Document, Field, MIN_VOLUME_DB, ObjectId,
+    PointId, Project, SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
 };
 
 /// A copy of the signal of a track that goes into a bus.
@@ -96,17 +96,70 @@ impl Project {
         false
     }
 
-    /// The points of a curve, sorted by time. Of two at the same time, the last
-    /// one counts. The list is shared: it stays the same allocation until a point
-    /// in it changes.
+    fn lanes(&self, slot: SlotId) -> Option<&BTreeMap<Automated, Points>> {
+        let track = self.slot(slot)?.track;
+        if self.track(track)?.kind == TrackKind::Instrument {
+            self.region_points.get(&track)
+        } else {
+            Some(&self.points)
+        }
+    }
+
+    fn lane(&self, of: Automated) -> Option<&Points> {
+        match of {
+            Automated::Parameter(slot, _) => self.lanes(slot)?.get(&of),
+            _ => self.points.get(&of),
+        }
+    }
+
+    pub(crate) fn parameter_region(&self, track: TrackId, tick: Ticks) -> Option<&Clip> {
+        self.clips_on(track)
+            .filter(|c| {
+                !c.muted && c.pinned.is_none() && (c.start..c.repeats_until).contains(&tick)
+            })
+            .max_by_key(|c| c.height())
+    }
+
+    /// Where a latched ride must stop. Write starts only on existing lanes,
+    /// even if a previous region still holds its last value.
+    pub fn automation_end(&self, of: Automated, tick: Ticks, existing_only: bool) -> Option<Ticks> {
+        let track = self.track(self.track_of(of)?)?;
+        if track.ignores_automation || (existing_only && self.curve(of).is_none()) {
+            return None;
+        }
+        if let Automated::Parameter(slot, parameter) = of
+            && track.kind == TrackKind::Instrument
+        {
+            let clip = self.parameter_region(track.id, tick)?;
+            if existing_only {
+                let (device, nth) = self.parameter_device(slot)?;
+                let kind = ControlKind::Parameter {
+                    device,
+                    nth,
+                    parameter,
+                };
+                if clip.sound_from != track.id
+                    || !self.controls(clip.source).iter().any(|c| c.kind == kind)
+                {
+                    return None;
+                }
+            }
+            return Some(clip.repeats_until);
+        }
+        Some(crate::MAX_TIME)
+    }
+
+    /// Editable points in timeline order. An instrument lane shows the first
+    /// pass of each region. Aliases share the event id. Copies share the list.
     pub fn points(&self, of: Automated) -> Arc<Vec<Point>> {
-        let points = self.points.get(&of);
+        let points = self.lane(of);
         points.map(|points| points.list.clone()).unwrap_or_default()
     }
 
-    /// What its points describe. `None` without any.
+    /// The played course including loops and slopes across trimmed edges.
+    /// A region can have a curve with no points in its visible window.
     pub fn curve(&self, of: Automated) -> Option<&Curve> {
-        self.points.get(&of).map(|points| &points.curve)
+        self.lane(of).map(|points| &points.curve)
     }
 
     /// The same, if it is heard: not while the track ignores its automation.
@@ -122,7 +175,9 @@ impl Project {
                 Some(track)
             }
             Automated::Level(send) => self.sends.get(&send).map(|send| send.track),
-            Automated::Knob(slot, _) => self.slots.get(&slot).map(|slot| slot.track),
+            Automated::Knob(slot, _) | Automated::Parameter(slot, _) => {
+                self.slots.get(&slot).map(|slot| slot.track)
+            }
         }
     }
 
@@ -141,7 +196,12 @@ impl Project {
 
     pub(crate) fn automated_knobs(&self, slot: SlotId) -> impl Iterator<Item = Automated> {
         let knobs = Automated::Knob(slot, 0)..=Automated::Knob(slot, u16::MAX);
-        self.points.range(knobs).map(|(of, _)| *of)
+        let parameters = Automated::Parameter(slot, 0)..=Automated::Parameter(slot, u32::MAX);
+        let lanes = self
+            .lanes(slot)
+            .into_iter()
+            .flat_map(move |map| map.range(parameters.clone()));
+        self.points.range(knobs).chain(lanes).map(|(of, _)| *of)
     }
 
     /// Where a fader or switch stands without automation. `None` for the knobs of
@@ -152,7 +212,7 @@ impl Project {
             Automated::Pan(track) => Some(self.track(track)?.pan),
             Automated::Mute(track) => Some(f64::from(self.track(track)?.muted)),
             Automated::Level(send) => Some(self.sends.get(&send)?.level_db),
-            Automated::Knob(..) => None,
+            Automated::Knob(..) | Automated::Parameter(..) => None,
         }
     }
 
@@ -214,6 +274,62 @@ impl Project {
         }
         self.routes = routes;
         changed
+    }
+
+    pub(crate) fn refresh_region_points(&mut self, track: TrackId) {
+        self.region_points.remove(&track);
+        if self
+            .track(track)
+            .is_none_or(|t| t.kind != TrackKind::Instrument)
+            || !self.slots(track).iter().any(|s| s.device.vst3().is_some())
+        {
+            return;
+        }
+        let clips = || {
+            self.clips_on(track)
+                .filter(|c| !c.muted && c.sound_from == track)
+        };
+        let mut visible = BTreeMap::<_, Vec<_>>::new();
+        for clip in clips() {
+            for c in self.controls(clip.source).iter() {
+                if matches!(c.kind, ControlKind::Parameter { .. })
+                    && (clip.source_start..clip.source_end).contains(&c.tick)
+                {
+                    visible.entry(c.kind).or_default().push(Point {
+                        id: PointId(c.id.0),
+                        tick: clip.to_timeline(c.tick),
+                        value: c.amount.into(),
+                    });
+                }
+            }
+        }
+        let mut lanes = BTreeMap::new();
+        for (kind, curve) in self.parameters_of(clips()) {
+            let ControlKind::Parameter {
+                device,
+                nth,
+                parameter,
+            } = kind
+            else {
+                continue;
+            };
+            let Some(slot) = self.parameter_slot(track, device, nth) else {
+                continue;
+            };
+            // A trimmed window can have a slope without a single visible point.
+            let mut list = visible.remove(&kind).unwrap_or_default();
+            list.sort_by_key(|p| (p.tick, p.id));
+            lanes.insert(
+                Automated::Parameter(slot, parameter),
+                Points {
+                    list: Arc::new(list),
+                    curve,
+                },
+            );
+        }
+        if !lanes.is_empty() {
+            self.region_points.insert(track, lanes);
+        }
     }
 
     pub(crate) fn refresh_points(
@@ -301,7 +417,7 @@ impl From<Automated> for ObjectId {
         match of {
             Automated::Volume(track) | Automated::Pan(track) | Automated::Mute(track) => track.0,
             Automated::Level(send) => send.0,
-            Automated::Knob(slot, _) => slot.0,
+            Automated::Knob(slot, _) | Automated::Parameter(slot, _) => slot.0,
         }
     }
 }

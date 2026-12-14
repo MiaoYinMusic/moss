@@ -564,3 +564,37 @@ fn both_hear_the_same_mix_and_both_can_change_it() {
     assert!(a.project().curve(width).is_none());
     assert!(a.project().curve(volume).is_some());
 }
+
+#[test]
+fn an_audio_effect_follows_the_curve_on_the_same_frame_live_and_in_a_bounce() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let slot = rig.insert_plugin(voice, support::effect(), None).unwrap();
+    let of = Automated::Parameter(slot, 7);
+    rig.until("the plug-in", |s| s.plugin_parameters(slot).is_some());
+    rig.edit(|e| e.add_points(of, &[(0, 0.0), (BEAT - 1, 0.0), (BEAT, 1.0)]))
+        .unwrap();
+    let check_step = |sound: &[f32]| {
+        let first_silent = (1000..sound.len() / 2).find(|i| sound[2 * i] == 0.0);
+        assert_eq!(first_silent, Some(24_000));
+        assert!((sound[2 * 23_999] - LEVEL).abs() < 1e-6);
+    };
+    rig.play_from(0);
+    rig.tick();
+    check_step(&rig.advance(Duration::from_millis(700)));
+    rig.tick();
+    assert_eq!(rig.value_of(of), Some(1.0));
+    rig.hold(of, 0.0);
+    assert!(rig.is_held(of) && rig.held_tracks().contains(&voice));
+    assert_heard(&mut rig, 1.0);
+    assert_eq!(rig.value_of(of), Some(0.0));
+    rig.release(of).unwrap();
+    assert_heard(&mut rig, 0.0);
+    assert_eq!(rig.value_of(of), Some(1.0));
+    rig.stop();
+    let path = rig.folder().join("Gain.wav");
+    rig.bounce(&path, BounceRange::Ticks(0, 2 * BEAT), Format::Float32)
+        .unwrap();
+    rig.until("the bounce", |s| s.jobs().is_empty());
+    check_step(&samples(&path));
+}

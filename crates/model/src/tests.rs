@@ -183,7 +183,14 @@ fn check(editor: &Editor) {
         for of in project.automated(track.id) {
             assert_eq!(project.track_of(of), Some(track.id));
             let points = project.points(of);
-            assert!(!points.is_empty() && points.is_sorted_by_key(|p| (p.tick, p.id)));
+            assert!(project.curve(of).is_some());
+            if points.is_empty() {
+                assert!(
+                    matches!(of, crate::Automated::Parameter(..))
+                        && track.kind == TrackKind::Instrument
+                );
+            }
+            assert!(points.is_sorted_by_key(|p| (p.tick, p.id)));
             assert!(
                 points
                     .iter()

@@ -3,12 +3,14 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+mod regions;
 use super::{finite, title};
 use crate::value::Birth;
 use crate::{
-    Automated, ChangeKind, Device, EditError, Editor, Field, MAX_TIME, Point, PointId, Ticks,
-    TrackId,
+    Automated, ChangeKind, Device, EditError, Editor, Field, MAX_TIME, PersonId, Point, PointId,
+    Ticks, TrackId,
 };
+use regions::RegionLane;
 
 /// Two values that are as near as this are the same for a curve.
 const SAME: f64 = 1e-9;
@@ -22,7 +24,12 @@ impl Editor {
     ) -> Result<Vec<PointId>, EditError> {
         let label = title("Add", points.len(), "Automation Point");
         self.edit(ChangeKind::Edit, &label, |editor| {
-            editor.check_automated(of)?;
+            if let Some(lane) = editor.check_automated(of)? {
+                return points
+                    .iter()
+                    .map(|&(tick, value)| lane.add(editor, tick, value))
+                    .collect();
+            }
             let points = points.iter();
             points
                 .map(|(tick, value)| editor.put_point(of, *tick, *value))
@@ -39,7 +46,9 @@ impl Editor {
         label: &str,
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, label, |editor| {
-            editor.check_automated(of)?;
+            if let Some(lane) = editor.check_automated(of)? {
+                return lane.change(editor, points, false, label);
+            }
             editor.put_points(of, points)
         })
     }
@@ -50,7 +59,9 @@ impl Editor {
     pub fn move_points(&mut self, of: Automated, points: &[Point]) -> Result<(), EditError> {
         let label = title("Move", points.len(), "Automation Point");
         self.edit(ChangeKind::Edit, &label, |editor| {
-            editor.check_automated(of)?;
+            if let Some(lane) = editor.check_automated(of)? {
+                return lane.change(editor, points, true, &label);
+            }
             let passed = editor.passed_points(of, points);
             editor.drop_points(of, |point| passed.contains(&point.id));
             editor.put_points(of, points)
@@ -59,28 +70,18 @@ impl Editor {
 
     /// The points that a move as in [`Self::move_points`] deletes.
     pub fn passed_points(&self, of: Automated, moved: &[Point]) -> BTreeSet<PointId> {
-        let moving: BTreeSet<_> = moved.iter().map(|point| point.id).collect();
-        let list = self.project.points(of);
-        let before = list.iter().filter(|point| moving.contains(&point.id));
-        let before = before.map(|point| point.tick);
-        let after = moved.iter().map(|point| point.tick);
-        let (Some(old_first), Some(old_last)) = (before.clone().min(), before.max()) else {
-            return BTreeSet::new();
-        };
-        let (Some(first), Some(last)) = (after.clone().min(), after.max()) else {
-            return BTreeSet::new();
-        };
-        let is_passed =
-            |tick: Ticks| (first..old_first).contains(&tick) || (tick > old_last && tick <= last);
-        let others = list.iter().filter(|point| !moving.contains(&point.id));
-        let passed = others.filter(|point| is_passed(point.tick));
-        passed.map(|point| point.id).collect()
+        if let Ok(Some(lane)) = self.check_automated(of) {
+            return lane.passed(self, moved);
+        }
+        passed_points(&self.project.points(of), moved)
     }
 
     pub fn delete_points(&mut self, of: Automated, ids: &[PointId]) -> Result<(), EditError> {
         let label = title("Delete", ids.len(), "Automation Point");
         self.edit(ChangeKind::Edit, &label, |editor| {
-            editor.check_automated(of)?;
+            if let Some(lane) = editor.check_automated(of)? {
+                return lane.delete(editor, ids);
+            }
             editor.drop_points(of, |point| ids.contains(&point.id));
             Ok(())
         })
@@ -90,8 +91,15 @@ impl Editor {
     pub fn delete_automation(&mut self, curves: &[Automated]) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Delete Automation", |editor| {
             for of in curves {
-                editor.check_automated(*of)?;
-                editor.drop_points(*of, |_| true);
+                if let Some(lane) = editor.check_automated(*of)? {
+                    for source in lane.sources(editor) {
+                        if editor.notes_locked_by(source).is_none() {
+                            editor.delete_control_kind(source, lane.kind)?;
+                        }
+                    }
+                } else {
+                    editor.drop_points(*of, |_| true);
+                }
             }
             Ok(())
         })
@@ -109,8 +117,60 @@ impl Editor {
         points: &[(Ticks, f64)],
         fixed: f64,
     ) -> Result<(), EditError> {
+        self.write_course(of, range, points, fixed, None).map(drop)
+    }
+
+    /// Changes a point at the stopped playhead, or inserts one on an existing
+    /// curve. Without a curve here, turning the knob only changes its setting.
+    pub fn write_automation_point(
+        &mut self,
+        of: Automated,
+        tick: Ticks,
+        value: f64,
+    ) -> Result<(), EditError> {
+        let lane = self.check_automated(of)?;
+        if self.project.heard_curve(of).is_none() {
+            return Ok(());
+        }
+        if let Some(lane) = lane {
+            return self.group("Write Automation", |editor| {
+                lane.write_stopped(editor, tick, value)
+            });
+        }
+        let points = self.project.points(of);
+        if let Some(point) = points.iter().rev().find(|p| p.tick == tick) {
+            self.change_points(of, &[Point { value, ..*point }], "Change Automation")
+        } else {
+            self.add_points(of, &[(tick, value)]).map(drop)
+        }
+    }
+
+    /// Writes a recorded pass. The return to the old curve ends at the region
+    /// edge at the latest. Reports the owner of the first skipped region.
+    pub fn write_ride(
+        &mut self,
+        of: Automated,
+        points: &[(Ticks, f64)],
+        fixed: f64,
+        return_time: Ticks,
+    ) -> Result<Option<PersonId>, EditError> {
+        let (Some(first), Some(last)) = (points.first(), points.last()) else {
+            return Ok(None);
+        };
+        let end = last.0.saturating_add(return_time.max(1));
+        self.write_course(of, first.0..end, points, fixed, Some(last.0))
+    }
+
+    fn write_course(
+        &mut self,
+        of: Automated,
+        range: Range<Ticks>,
+        points: &[(Ticks, f64)],
+        fixed: f64,
+        release: Option<Ticks>,
+    ) -> Result<Option<PersonId>, EditError> {
         self.edit(ChangeKind::Edit, "Write Automation", |editor| {
-            editor.check_automated(of)?;
+            let lane = editor.check_automated(of)?;
             let range = range.start.clamp(0, MAX_TIME)..range.end.clamp(0, MAX_TIME);
             if range.is_empty() {
                 return Err(EditError::OutOfRange(
@@ -131,6 +191,9 @@ impl Editor {
                 }
                 *value = of.limit(finite(*value)?);
             }
+            if let Some(lane) = lane {
+                return lane.write(editor, range, new, fixed, release);
+            }
             // The old curve goes on as it was, also if it was on its way from a
             // point in here to one outside.
             let list = editor.project.points(of);
@@ -149,7 +212,7 @@ impl Editor {
             for (tick, value) in new {
                 editor.put_point(of, tick, value)?;
             }
-            Ok(())
+            Ok(None)
         })
     }
 
@@ -163,7 +226,12 @@ impl Editor {
         self.edit(ChangeKind::Edit, "Thin Out Automation", |editor| {
             let mut dropped = 0;
             for of in curves {
-                editor.check_automated(*of)?;
+                if let Some(lane) = editor.check_automated(*of)? {
+                    for source in lane.sources(editor) {
+                        dropped += editor.thin_controls(source, lane.kind, tolerance)?;
+                    }
+                    continue;
+                }
                 let points = editor.project.points(*of);
                 let course: Vec<_> = points.iter().map(|p| (p.tick, p.value)).collect();
                 let mut kept = of.thinned(&course, tolerance).into_iter().peekable();
@@ -201,19 +269,24 @@ impl Editor {
 
     // ---- what they share -------------------------------------------------
 
-    fn check_automated(&self, of: Automated) -> Result<(), EditError> {
+    fn check_automated(&self, of: Automated) -> Result<Option<RegionLane>, EditError> {
         match of {
             Automated::Volume(track) | Automated::Pan(track) | Automated::Mute(track) => {
-                self.find_track(track).map(drop)
+                self.find_track(track)?;
             }
-            Automated::Level(send) => self.find_send(send).map(drop),
-            Automated::Knob(slot, _) => match self.find_slot(slot)?.device {
-                Device::BuiltIn(_) => Ok(()),
-                Device::Vst3(_) => Err(EditError::WrongKind(
-                    "the parameters of this plug-in are automated in its regions",
-                )),
-            },
+            Automated::Level(send) => {
+                self.find_send(send)?;
+            }
+            Automated::Knob(slot, _) => {
+                if !matches!(self.find_slot(slot)?.device, Device::BuiltIn(_)) {
+                    return Err(EditError::WrongKind(
+                        "choose a VST3 parameter for this plug-in. Knobs belong to built-in effects",
+                    ));
+                }
+            }
+            Automated::Parameter(slot, id) => return RegionLane::of(self, slot, id),
         }
+        Ok(None)
     }
 
     pub(super) fn put_point(
@@ -273,4 +346,22 @@ fn check_tick(tick: Ticks) -> Result<(), EditError> {
             "a point must lie between the start of the project and its longest time",
         )),
     }
+}
+
+fn passed_points(list: &[Point], moved: &[Point]) -> BTreeSet<PointId> {
+    let moving: BTreeSet<_> = moved.iter().map(|point| point.id).collect();
+    let before = list.iter().filter(|point| moving.contains(&point.id));
+    let before = before.map(|point| point.tick);
+    let after = moved.iter().map(|point| point.tick);
+    let (Some(old_first), Some(old_last)) = (before.clone().min(), before.max()) else {
+        return BTreeSet::new();
+    };
+    let (Some(first), Some(last)) = (after.clone().min(), after.max()) else {
+        return BTreeSet::new();
+    };
+    let is_passed =
+        |tick: Ticks| (first..old_first).contains(&tick) || (tick > old_last && tick <= last);
+    let others = list.iter().filter(|point| !moving.contains(&point.id));
+    let passed = others.filter(|point| is_passed(point.tick));
+    passed.map(|point| point.id).collect()
 }

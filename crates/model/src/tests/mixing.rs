@@ -532,7 +532,7 @@ fn a_duplicate_has_the_sends_and_curves_of_its_original() {
 }
 
 #[test]
-fn a_foreign_plug_in_is_automated_in_its_regions() {
+fn built_in_knobs_and_plugin_parameters_have_distinct_addresses() {
     let mut e = editor(0);
     let track = e.audio_track();
     let slot: SlotId = e
@@ -541,7 +541,12 @@ fn a_foreign_plug_in_is_automated_in_its_regions() {
     let error = e
         .add_points(Automated::Knob(slot, 1), &[(0, 0.0)])
         .unwrap_err();
-    assert!(error.to_string().contains("in its regions"), "{error}");
+    assert!(error.to_string().contains("VST3 parameter"), "{error}");
+    let built_in = e.add_slot(track, effect("EQ"), None, None).unwrap();
+    let error = e
+        .add_points(Automated::Parameter(built_in, 1), &[(0, 0.0)])
+        .unwrap_err();
+    assert!(error.to_string().contains("built-in effect"), "{error}");
 }
 
 #[test]
@@ -563,4 +568,222 @@ fn going_back_also_restores_the_mixer() {
     );
     assert!(e.project().buses().is_empty());
     check(&e);
+}
+
+#[test]
+fn the_same_point_edits_work_on_an_effect_and_an_instrument() {
+    for kind in [TrackKind::Audio, TrackKind::Instrument] {
+        let mut e = editor(0);
+        let track = e.add_track(kind, "", None).unwrap();
+        let slot = e
+            .add_slot(track, plugin("Echo", false), None, None)
+            .unwrap();
+        if kind == TrackKind::Instrument {
+            e.add_midi_clip(track, 100, 100, "").unwrap();
+            e.add_midi_clip(track, 300, 100, "").unwrap();
+        }
+        let of = Automated::Parameter(slot, u32::MAX);
+        assert_eq!(of.motion(), crate::Motion::Straight);
+        assert_eq!(of.value_at(of.height(0.625)), 0.625);
+        assert_eq!(e.project().fixed_value(of), None);
+        let original = [(110, 0.0), (120, 0.5), (130, 1.0), (320, 0.25)];
+        let ids = e
+            .add_points(of, &[(110, -1.0), (120, 0.5), (130, 2.0), (320, 0.25)])
+            .unwrap();
+        assert_eq!(e.project().automated(track), [of]);
+        assert_eq!(curve(&e, of), original);
+        e.undo(UndoScope::Edits).unwrap();
+        assert!(e.project().curve(of).is_none());
+        e.redo(UndoScope::Edits).unwrap();
+
+        let undo = |e: &mut Editor| {
+            check(e);
+            e.undo(UndoScope::Edits).unwrap();
+            assert_eq!(curve(e, of), original);
+            check(e);
+        };
+        let changed = [Point {
+            id: ids[0],
+            tick: 125,
+            value: 0.75,
+        }];
+        e.change_points(of, &changed, "Change").unwrap();
+        assert_eq!(curve(&e, of)[1], (125, 0.75));
+        undo(&mut e);
+        assert_eq!(e.passed_points(of, &changed), [ids[1]].into());
+        e.move_points(of, &changed).unwrap();
+        assert_eq!(curve(&e, of), [(125, 0.75), (130, 1.0), (320, 0.25)]);
+        undo(&mut e);
+        e.delete_points(of, &[ids[0], ids[3]]).unwrap();
+        assert_eq!(curve(&e, of), original[1..3]);
+        undo(&mut e);
+        assert_eq!(e.thin_automation(&[of], 0.001).unwrap(), 1);
+        assert_eq!(curve(&e, of), [original[0], original[2], original[3]]);
+        undo(&mut e);
+        e.write_automation(of, 125..326, &[(125, 0.25), (325, 0.75)], 0.0)
+            .unwrap();
+        let written = e.project().curve(of).unwrap();
+        assert_eq!(written.at(125.0), 0.25);
+        assert_eq!(written.at(325.0), 0.75);
+        if kind == TrackKind::Instrument {
+            assert!((written.at(300.0) - 0.6875).abs() < 1e-6);
+            assert!(curve(&e, of).iter().all(|(t, _)| !(200..300).contains(t)));
+        }
+        undo(&mut e);
+        e.delete_automation(&[of]).unwrap();
+        assert!(e.project().automated(track).is_empty());
+        undo(&mut e);
+        e.ignore_automation(&[track], true).unwrap();
+        assert!(e.project().heard_curve(of).is_none());
+        assert!(e.project().curve(of).is_some());
+        undo(&mut e);
+    }
+}
+
+#[test]
+fn a_trimmed_loop_and_its_alias_show_the_same_events_but_play_every_pass() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let slot = e.project().instrument(track).unwrap().id;
+    let of = Automated::Parameter(slot, 7);
+    let clip = e.add_midi_clip(track, 100, 200, "").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    e.add_points(of, &[(100, 0.0), (260, 1.0)]).unwrap();
+    e.trim_left(&[(clip, 140)]).unwrap();
+    e.trim_right(&[(clip, 220)]).unwrap();
+    e.loop_clips(&[clip], crate::Loop::Until(380)).unwrap();
+    assert!(e.project().points(of).is_empty());
+    assert_eq!(e.project().curve(of).unwrap().at(220.0), 0.25);
+    let id = e.add_points(of, &[(240, 0.75)]).unwrap()[0];
+    let event = e.project().controls(source)[1];
+    assert_eq!((event.tick, event.id.raw()), (160, id.raw()));
+    let alias = e
+        .copy_clips(
+            &[crate::ClipTarget {
+                clip,
+                track,
+                start: 500,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    assert_eq!(curve(&e, of), [(160, 0.75), (520, 0.75)]);
+    assert!(e.project().points(of).iter().all(|p| p.id == id));
+    let points = e.project().points(of);
+    assert!(std::sync::Arc::ptr_eq(&points, &e.project().points(of)));
+    assert_eq!(
+        e.project().curve(of),
+        e.project().performance(track).parameters.get(&event.kind)
+    );
+    let place = |tick| Point {
+        tick,
+        id,
+        value: 0.5,
+    };
+    e.change_points(of, &[place(530)], "Edit Alias").unwrap();
+    assert_eq!(curve(&e, of), [(170, 0.5), (530, 0.5)]);
+    e.mute_clips(&[alias], true).unwrap();
+    e.move_points(of, &[place(310)]).unwrap();
+    assert_eq!(curve(&e, of), [(150, 0.5)]);
+    e.move_points(of, &[place(450)]).unwrap();
+    assert_eq!(curve(&e, of), [(219, 0.5)]);
+    assert!(
+        e.add_points(of, &[(180, 1.0), (450, 0.0)])
+            .unwrap_err()
+            .to_string()
+            .contains("no region")
+    );
+    assert!(e.change_points(of, &[place(450)], "Gap").is_err());
+    assert!(
+        e.write_automation(of, 400..460, &[(450, 0.5)], 0.0)
+            .is_err()
+    );
+    assert_eq!(curve(&e, of), [(219, 0.5)]);
+    e.write_automation(of, 220..380, &[(220, 0.0), (300, 1.0)], 0.0)
+        .unwrap();
+    assert_eq!(e.project().curve(of).unwrap().at(140.0), 1.0);
+    e.delete_automation(&[of]).unwrap();
+    assert!(e.project().controls(source).is_empty());
+    check(&e);
+}
+
+#[test]
+fn locks_follow_the_notes_even_when_only_one_region_is_locked() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+    let slot = e
+        .add_slot(track, plugin("Echo", false), None, None)
+        .unwrap();
+    let of = Automated::Parameter(slot, 17);
+    let first = e.add_midi_clip(track, 0, 100, "").unwrap();
+    e.add_midi_clip(track, 200, 100, "").unwrap();
+    let id = e.add_points(of, &[(10, 1.0), (210, 0.0)]).unwrap()[0];
+    let locked = e.synth_track("Keys");
+    e.copy_clips(
+        &[crate::ClipTarget {
+            clip: first,
+            track: locked,
+            start: 0,
+        }],
+        true,
+    )
+    .unwrap();
+    band.sync_all();
+    let e = &mut band.editors[1];
+    let point = Point {
+        id,
+        tick: 20,
+        value: 0.5,
+    };
+    for result in [
+        e.add_points(of, &[(15, 0.5)]).map(drop),
+        e.delete_points(of, &[id]),
+        e.move_points(of, &[point]),
+        e.change_points(of, &[point], "Change"),
+        e.thin_automation(&[of], 0.001).map(drop),
+        e.write_automation(of, 0..100, &[(15, 0.5)], 0.0),
+    ] {
+        assert!(
+            matches!(result, Err(EditError::Locked { .. })),
+            "{result:?}"
+        );
+    }
+    e.write_automation(of, 0..300, &[(10, 0.5), (210, 0.75)], 0.0)
+        .unwrap();
+    assert_eq!(e.project().curve(of).unwrap().at(10.0), 1.0);
+    assert_eq!(e.project().curve(of).unwrap().at(210.0), 0.75);
+    e.delete_automation(&[of]).unwrap();
+    assert_eq!(curve(e, of), [(10, 1.0)]);
+    band.sync_all();
+}
+
+#[test]
+fn effect_points_follow_slot_copies_and_are_shared_independently_of_settings() {
+    let (mut band, track) = duo();
+    let e = &mut band.editors[0];
+    let slot = e
+        .add_slot(track, plugin("Echo", false), None, None)
+        .unwrap();
+    let of = Automated::Parameter(slot, 17);
+    band.sync_all();
+    for (i, e) in band.editors.iter_mut().enumerate() {
+        e.add_points(of, &[(i as Ticks, i as f64)]).unwrap();
+    }
+    band.sync_all();
+    let e = &mut band.editors[0];
+    assert_eq!(curve(e, of), [(0, 0.0), (1, 1.0)]);
+    let track_copy = e.duplicate_track(track, |_| true).unwrap();
+    let copy = e.project().slots(track_copy)[0].id;
+    let other = e.duplicate_slot(slot, TrackId::OUTPUT, 0).unwrap();
+    for copied in [copy, other] {
+        let lane = Automated::Parameter(copied, 17);
+        assert_eq!(curve(e, lane), curve(e, of));
+        assert_ne!(e.project().points(lane)[0].id, e.project().points(of)[0].id);
+    }
+    e.remove_slot(slot).unwrap();
+    assert!(e.project().curve(of).is_none());
+    e.undo(UndoScope::Everything).unwrap();
+    assert_eq!(curve(e, of).len(), 2);
+    band.sync_all();
 }
