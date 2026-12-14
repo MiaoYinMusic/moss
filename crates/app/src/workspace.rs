@@ -349,8 +349,30 @@ impl Workspace {
     }
 
     pub fn select_track(&mut self, id: TrackId, cx: &mut Context<Self>) {
-        let ids = self.project().clips_on(id).map(|c| c.id).collect();
-        self.select(Some(id), ids, cx);
+        let ids = self.project().clips_on(id).map(|c| c.id);
+        self.select(Some(id), self.with_partners(ids), cx);
+    }
+
+    /// Regions that somebody picks, with those that other tracks of their groups
+    /// have at the same time. Only for what is new in a selection: the partner can
+    /// also be in another group, which nobody has clicked.
+    pub fn with_partners(&self, ids: impl IntoIterator<Item = ClipId>) -> Vec<ClipId> {
+        let mut seen = HashSet::new();
+        let ids = ids.into_iter();
+        let all = ids.flat_map(|id| self.session().grouped_regions(id));
+        all.filter(|id| seen.insert(*id)).collect()
+    }
+
+    /// Adds a region and its partners to the selection, or takes them out.
+    pub fn toggled(&self, id: ClipId) -> Vec<ClipId> {
+        let partners = self.with_partners([id]);
+        let mut regions = self.selection.regions.clone();
+        if self.is_selected(id) {
+            regions.retain(|id| !partners.contains(id));
+        } else {
+            regions.extend(partners);
+        }
+        regions
     }
 
     pub fn selected_regions(&self) -> impl Iterator<Item = &Clip> {

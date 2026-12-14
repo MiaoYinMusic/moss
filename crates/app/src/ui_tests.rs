@@ -1243,6 +1243,77 @@ fn shift_click_group_drag_cancel_and_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn regions_of_a_group_stay_selected_together(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let other = ClipId::from_raw(0x1002);
+    let tracks = [r.clip(DRUMS).0, r.clip(other).0];
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_group("Kit", 1, &tracks)).unwrap();
+        // As two microphones record them.
+        w.edit(cx, |e| e.trim_right(&[(DRUMS, BAR / 2), (other, BAR / 2)]))
+            .unwrap();
+    });
+    r.frames();
+    let a = r.at(BAR / 4, 1);
+    let both = [DRUMS, other];
+    // However often one of them is clicked.
+    for _ in 0..3 {
+        r.click(a);
+        r.frames();
+        assert_eq!(r.selected(), both);
+    }
+    r.double_click(a);
+    r.frames();
+    assert_eq!(r.selected(), both);
+    // The editor takes room. Scroll back to the tracks.
+    let a = r.at(BAR / 4, 1);
+    let shift = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    r.document.update(r.cx, |w, cx| w.select(None, vec![], cx));
+    r.frames();
+    r.cx.simulate_click(a, shift);
+    r.frames();
+    assert_eq!(r.selected(), both);
+    r.cx.simulate_click(a, shift);
+    r.frames();
+    assert!(r.selected().is_empty());
+    // A band over one lane, with many moves on the way.
+    let lane = r.timeline(|t| t.lane_bounds(1));
+    let start = point(r.at(BAR * 3 / 4, 1).x, lane.top() + px(2.));
+    let none = Modifiers::default();
+    r.cx.simulate_mouse_down(start, MouseButton::Left, none);
+    for step in 1..=4 {
+        let x = start.x + (a.x - start.x) * (step as f32 / 4.);
+        let to = point(x, lane.bottom() - px(2.));
+        r.cx.simulate_mouse_move(to, MouseButton::Left, none);
+        r.frames();
+    }
+    assert_eq!(r.selected(), both);
+    r.cx.simulate_mouse_up(a, MouseButton::Left, none);
+    // The header selects all of its track, and nobody is left behind.
+    r.click(a);
+    let head = r.header(1, 90., 28.);
+    r.click(head);
+    r.frames();
+    let chosen = r.selected();
+    let partners = r.cx.read(|cx| {
+        let w = r.document.read(cx);
+        w.with_partners(w.project().clips_on(tracks[0]).map(|c| c.id))
+    });
+    assert!(partners.len() > 5);
+    assert_eq!(chosen, partners);
+    // Alone again without groups.
+    r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.set_groups_active(false));
+    });
+    r.click(a);
+    r.frames();
+    assert_eq!(r.selected(), [DRUMS]);
+}
+
+#[gpui::test]
 fn band_header_and_keyboard_selection(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let from = r.at(BAR / 4, 1);

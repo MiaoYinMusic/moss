@@ -28,20 +28,16 @@ impl Shell {
                 w.with_session(cx, |session| session.seek(tick));
             }),
             AudioEvent::Select { clip, extend } => self.document.update(cx, |w, cx| {
-                let mut regions = w.selection().regions.clone();
-                let is_selected = w.is_selected(clip);
-                match extend {
-                    true if is_selected => regions.retain(|id| *id != clip),
-                    true => regions.push(clip),
-                    false => regions = vec![clip],
-                }
+                let regions = match extend {
+                    true => w.toggled(clip),
+                    false => w.with_partners([clip]),
+                };
                 let track = w.project().clip(clip).map(|clip| clip.track);
                 w.select(track, regions, cx);
             }),
             AudioEvent::SelectAll => self.document.update(cx, |w, cx| {
                 if let Some(track) = audio::track_of(w) {
-                    let all = w.project().clips_on(track).map(|clip| clip.id).collect();
-                    w.select(Some(track), all, cx);
+                    w.select_track(track, cx);
                 }
             }),
             AudioEvent::Quantize(grid) => self.document.update(cx, |w, cx| {

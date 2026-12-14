@@ -565,7 +565,7 @@ impl Timeline {
             let w = self.document.read(cx);
             if !w.is_selected(clip) {
                 let track = w.project().clip(clip).map(|clip| clip.track);
-                self.select(track, vec![clip], cx);
+                self.select(track, w.with_partners([clip]), cx);
             }
             match button {
                 Button::Triangle => self.show_takes(&[clip], !self.shows_takes(clip), cx),
@@ -584,7 +584,7 @@ impl Timeline {
         self.before_drag = w.selection().clone();
         if !w.is_selected(under.clip) {
             let track = w.project().clip(under.clip).map(|clip| clip.track);
-            self.select(track, vec![under.clip], cx);
+            self.select(track, w.with_partners([under.clip]), cx);
         }
         let kind = match self.takes.quick_swipe {
             true => self.swipe_kind(p, under, cx),

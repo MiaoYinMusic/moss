@@ -216,8 +216,9 @@ impl Timeline {
         };
         if let Some(c) = chosen {
             let extent = self.extent(cx);
+            let ids = w.with_partners([c.id]);
             self.viewport.follow(c.start as f64, extent);
-            self.select(Some(track), vec![c.id], cx);
+            self.select(Some(track), ids, cx);
         }
     }
 
@@ -536,13 +537,13 @@ impl Timeline {
             let id = c.id;
             if self.tool == Tool::Scissors {
                 let at = self.snapped_tick_under(p, m, cx);
-                self.select(track, vec![id], cx);
+                self.select(track, w.with_partners([id]), cx);
                 self.split(at, cx);
                 return;
             }
             if event.click_count == 2 {
                 let has_takes = c.chosen.is_some();
-                self.select(track, vec![id], cx);
+                self.select(track, w.with_partners([id]), cx);
                 let height = self.viewport.track_height();
                 if self.y_in_row(p) < clip_title_bottom(height) {
                     self.rename_regions(window, cx);
@@ -555,13 +556,11 @@ impl Timeline {
             }
             let part = self.part(c, p, m, cx);
             let selected = w.is_selected(id);
-            let mut ids = w.selection().regions.clone();
-            if !selected {
-                if !m.shift || m.alt {
-                    ids.clear();
-                }
-                ids.push(id);
-            }
+            let ids = match selected {
+                true => w.selection().regions.clone(),
+                false if m.shift && !m.alt => w.toggled(id),
+                false => w.with_partners([id]),
+            };
             self.select(track, ids, cx);
             self.gesture = Some(Gesture::Region(RegionDrag {
                 id,
@@ -611,11 +610,7 @@ impl Timeline {
         }
         band.now = now;
         let area = band.bounds().intersect(&self.areas.lanes);
-        let mut ids = if band.extend {
-            self.before_drag.regions.clone()
-        } else {
-            vec![]
-        };
+        let mut ids = vec![];
         let w = self.document.read(cx);
         let from = self.tick_under(area.origin).floor() as Ticks;
         let to = self.tick_under(area.bottom_right()).ceil() as Ticks;
@@ -630,6 +625,10 @@ impl Timeline {
                 .and_then(|id| w.project().clip(*id))
                 .map(|c| c.track)
         });
+        let mut ids = w.with_partners(ids);
+        if band.extend {
+            ids.splice(0..0, self.before_drag.regions.iter().copied());
+        }
         self.select(track, ids, cx);
         band
     }
@@ -872,16 +871,11 @@ impl Timeline {
             let track = c.track;
             if preview.is_empty() {
                 let ids = if drag.toggle {
-                    w.selection()
-                        .regions
-                        .iter()
-                        .copied()
-                        .filter(|id| *id != drag.id)
-                        .collect()
+                    w.toggled(drag.id)
                 } else if self.before_drag.regions.contains(&drag.id)
                     || w.selection().regions.len() == 1
                 {
-                    vec![drag.id]
+                    w.with_partners([drag.id])
                 } else {
                     return;
                 };

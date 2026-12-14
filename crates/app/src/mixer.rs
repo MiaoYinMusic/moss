@@ -22,8 +22,6 @@ pub struct Mixer {
     catalog: Rc<PluginCatalog>,
     rack_scroll: ScrollHandle,
     pub(crate) preferred_height: f32,
-    observing: bool,
-    regions: Vec<moss_model::ClipId>,
 }
 
 impl EventEmitter<StripEvent> for Mixer {}
@@ -32,20 +30,6 @@ impl Mixer {
     /// Preserve gestures, editors and meter history when tracks move.
     pub fn set_data(&mut self, strips: Vec<StripData>, cx: &mut Context<Self>) {
         install_groups(cx);
-        // set_data runs while the workspace is borrowed by the bridge.
-        if !self.observing {
-            let mixer = cx.weak_entity();
-            cx.defer(move |cx| {
-                if let Some(doc) = crate::program::project(cx).cloned() {
-                    let _ = mixer.update(cx, |this, cx| {
-                        if !this.observing {
-                            this.observing = true;
-                            cx.observe(&doc, Self::follow_selection).detach();
-                        }
-                    });
-                }
-            });
-        }
         let rows = strips
             .iter()
             .map(StripData::rows)
@@ -72,41 +56,6 @@ impl Mixer {
             self.order.push(track);
         }
         cx.notify();
-    }
-
-    fn follow_selection(&mut self, doc: Entity<Workspace>, cx: &mut Context<Self>) {
-        let w = doc.read(cx);
-        if w.is_closed() || self.regions == w.selection().regions {
-            return;
-        }
-        let selected = &w.selection().regions;
-        let mut next = selected.clone();
-        // Only expand the new part of a selection. Re-expanding the existing
-        // members on every update would relay clicks into unrelated groups.
-        if w.project().groups().next().is_some() && w.session().groups_active() {
-            let mut seen: std::collections::HashSet<_> = selected.iter().copied().collect();
-            for &id in selected.iter().filter(|id| !self.regions.contains(id)) {
-                for other in w.session().grouped_regions(id) {
-                    if seen.insert(other) {
-                        next.push(other);
-                    }
-                }
-            }
-            if selected.len() < self.regions.len() {
-                let removed: std::collections::HashSet<_> = self
-                    .regions
-                    .iter()
-                    .filter(|id| !seen.contains(id))
-                    .flat_map(|&id| w.session().grouped_regions(id))
-                    .collect();
-                next.retain(|id| !removed.contains(id));
-            }
-        }
-        self.regions.clone_from(&next);
-        if next != *selected {
-            let track = w.selection().track;
-            doc.update(cx, |w, cx| w.select(track, next, cx));
-        }
     }
 
     /// Something moves by itself, or in the other panel. Emits no event.

@@ -600,15 +600,17 @@ impl Timeline {
         } else if let Some(clip) = self.clip_under(at, cx) {
             let fade = self.fade_under(clip, at, cx);
             let id = clip.id;
-            if !self.document.read(cx).is_selected(id) {
-                self.select(track, vec![id], cx);
+            let w = self.document.read(cx);
+            if !w.is_selected(id) {
+                self.select(track, w.with_partners([id]), cx);
             }
             fade.map_or(Popup::Region, |(owner, incoming, _)| {
                 Popup::Fade(owner, incoming)
             })
         } else if let Some(under) = self.take_under(at, cx) {
-            if !self.document.read(cx).is_selected(under.clip) {
-                self.select(track, vec![under.clip], cx);
+            let w = self.document.read(cx);
+            if !w.is_selected(under.clip) {
+                self.select(track, w.with_partners([under.clip]), cx);
             }
             Popup::Takes {
                 clip: under.clip,
