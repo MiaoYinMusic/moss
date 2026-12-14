@@ -156,16 +156,21 @@ def samples(data):
             for i in range(0, len(data), 3)]
 
 
-def compare(name):
+def compare(name, may_ring=False):
     """Both bounces of this name: their left and right samples, peak and the largest
-    difference in dBFS."""
-    paths = [player.folder / name for player in (anna, ben)]
-    with wave.open(str(paths[0])) as a, wave.open(str(paths[1])) as b:
-        assert a.getparams() == b.getparams(), (a.getparams(), b.getparams())
-        assert a.getsampwidth() == 3 and a.getnchannels() == 2, a.getparams()
-        frames = a.getnframes()
-        x, y = samples(a.readframes(frames)), samples(b.readframes(frames))
-    assert len(x) == len(y) == 2 * frames, "Truncated bounce"
+    difference in dBFS. A plug-in can ring on inaudibly, which a file does not keep."""
+    read = []
+    for player in (anna, ben):
+        with wave.open(str(player.folder / name)) as file:
+            assert file.getnchannels() == 2 and file.getsampwidth() == 3, file.getparams()
+            assert file.getframerate() == 48_000, file.getparams()
+            read.append(samples(file.readframes(file.getnframes())))
+    x, y = read
+    frames = [len(x) // 2, len(y) // 2]
+    assert may_ring or len(x) == len(y), frames
+    longest = max(len(x), len(y))
+    for side in read:
+        side.extend([0] * (longest - len(side)))
     peak = max(map(abs, x)) / 2**23
     error = max(abs(l - r) for l, r in zip(x, y)) / 2**23
     db = 20 * math.log10(error) if error else -math.inf

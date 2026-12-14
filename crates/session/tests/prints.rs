@@ -11,7 +11,8 @@ use moss_model::{
     TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
 };
 use moss_session::{
-    BounceRange, FileState, Format, JobKind, RegionSound, Session, SharingStatus, SlotStatus,
+    BounceRange, Effect, FileState, Format, JobKind, RegionSound, Session, SharingStatus,
+    SlotStatus,
 };
 use support::{Rig, difference, effect, instrument, peak, until};
 
@@ -562,4 +563,18 @@ fn who_has_the_effect_prints_for_an_owner_who_is_away() {
     let quieter = 10f32.powf(-6.0 / 20.0);
     let expected: Vec<_> = sound.iter().map(|sample| sample * quieter).collect();
     assert_same_sound(&bounce(&mut ben), &expected);
+}
+
+#[test]
+fn what_rings_on_behind_a_region_rings_on_for_the_other() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    let delay = anna.insert_effect(track, Effect::Delay, None).unwrap();
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    assert!(anna.project().slot(delay).is_some());
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(loudness(&sound, 4, 5) > 0.02);
+    assert!(ben.region_sound(clip) == Some(RegionSound::UpToDate));
 }

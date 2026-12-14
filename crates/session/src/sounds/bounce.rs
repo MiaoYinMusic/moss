@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use moss_engine::{Plan, Rendered, render_offline};
 use moss_media::{Format, write_wav};
-use moss_model::{Automated, Clip, Project, TrackId};
+use moss_model::{Automated, Clip, Project, Ticks, TrackId};
 
 use super::Sounds;
 use super::api::Bounce;
@@ -140,8 +140,16 @@ impl Bouncing {
                         let prints = track.prints.iter().flat_map(|prints| &*prints.clips);
                         track.clips.iter().chain(prints)
                     });
-                    let last = clips.map(|clip| clip.end).max();
-                    self.bounce.range.1 = last.map_or(end, |last| last.max(end));
+                    // A sound that is cut fades a moment longer than its region.
+                    let per_tick = project.bpm().samples_per_tick(SAMPLE_RATE);
+                    let moment = (0.005 * SAMPLE_RATE / per_tick).ceil() as Ticks;
+                    let silent_from = clips.map(|clip| {
+                        let frames = (clip.end - clip.start) as f64 * per_tick;
+                        let goes_on = clip.first_frame as f64 + frames;
+                        let is_cut = goes_on + 1.0 < (clip.samples.len() / 2) as f64;
+                        clip.end + if is_cut { moment } else { 0 }
+                    });
+                    self.bounce.range.1 = silent_from.max().map_or(end, |last| last.max(end));
                 }
                 let is_silent = |key| plan.tracks.iter().any(|t| t.key == key && t.muted);
                 let mut parts = sounds.slots.parts();

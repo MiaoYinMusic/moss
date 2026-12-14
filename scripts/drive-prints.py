@@ -12,10 +12,6 @@ def both(command):
     together(command, command)
 
 
-def menu(player, target, label, marker=None):
-    player.do("click " + target, f'wait-for "{marker or label}"', f'click "{label}"')
-
-
 def strip(state, name):
     project = state.partition("\ntransport ")[0]
     return next(section for section in project.split("\ntrack ")
@@ -42,7 +38,7 @@ def bounce(name):
     both("click #bounce-ok")
     for player in (anna, ben):
         player.until(f"Bounced to “{name}”")
-    return compare(name)
+    return compare(name, may_ring=True)
 
 
 print("Record a 330 Hz tone on Drums")
@@ -57,19 +53,50 @@ dry, _, _, db = bounce("dry.wav")
 assert db <= -90, "Bounces differ"
 
 print("1  Ben hears the effect that only Anna has")
-menu(anna, "392,578", EFFECT)
-expect(f'slot "{EFFECT}" of "Anna" settings kept')
-assert "here Ready" in strip(anna.state(), "Drums")
-assert "here Ready" not in strip(ben.state(), "Drums"), "Ben must not have the plug-in"
+# The list can still be filling.
+anna.do("click 392,578", "wait 1.5", "type " + EFFECT, "wait 0.5", "key enter")
+# The demo song calls her so. It has no settings before somebody changes one.
+slot = f'slot "{EFFECT}" of "Demo" settings none'
+anna.until(slot)
+expect(slot)
+anna.until("here Ready, window open")
+assert '    here SomebodyElses("Demo")' in strip(ben.state(), "Drums"), "Ben has it, too"
 heard(ben, "UpToDate")
 ben.do("shot printed.png")
 wet, _, peak, db = bounce("wet.wav")
 assert max(abs(a - b) for a, b in zip(dry, wet)) > 0.01 * 2**23, "The effect does nothing"
 assert db <= -50, "Ben hears something else"
 
-print("2  He cuts the region and turns down a half. The old file goes on")
-ben.do("click 620,243", "key cmd-a", "key cmd-t")
+print("2  He cuts the region, which changes nothing, and throws the first bar away")
+ben.do("key enter", "key .", "click 540,243", "key cmd-t", "key enter")
 agree()
-print(strip(ben.state(), "Drums"))
+heard(ben, "UpToDate", "UpToDate")
+ben.do("click 350,400", "click 540,243", "key backspace")
+heard(ben, "Older")
+ben.do("shot older.png")
+heard(ben, "UpToDate")
+agree()
+cut, _, _, db = bounce("cut.wav")
+assert db <= -50, "Ben hears something else"
 
-print("3  He switches the effect off and on")
+print("3  He switches the effect off and on again")
+ben.do("click 346,578")
+expect(slot + " bypassed")
+heard(ben, "UpToDate")
+off, _, _, db = bounce("off.wav")
+# From the second bar on it is the recording.
+rest = slice(96_000 + 500, None)
+assert db <= -90 and max(abs(a - b) for a, b in zip(dry[rest], off[rest])) < 10, "Still there"
+ben.do("click 346,578")
+project = agree()
+assert "bypassed" not in project
+heard(ben, "UpToDate")
+
+print("4  Anna goes away. What she has made stays")
+anna.do("click #show-share", "click #stop-sharing", "click #confirm-stop")
+anna.until("sharing not shared")
+anna.do("click #share-close")
+ben.until("sharing Offline")
+heard(ben, "UpToDate")
+alone, _, _, db = bounce("alone.wav")
+assert db <= -50, "It changed without her"

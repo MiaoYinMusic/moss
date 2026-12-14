@@ -81,4 +81,11 @@ scripts/drive-pair.sh target/mix scripts/drive-mixing.py
 
 只编译一次，启动两个隐藏、静音的 Moss。Anna 把空的演示工程另存后分享，Ben 在本机加入。每次运行都会在输出目录中新建一个文件夹，路径印在第一行。里面的 `anna/` 和 `ben/` 各有自己的设置、命令、日志、截图和并轨文件。脚本结束或出错时两个进程都会退出。
 
-自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），15 秒后仍不一致就列出差异。`expect(文字)` 还会检查两边的工程都含有这段文字。
+自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），15 秒后仍不一致就列出差异。`expect(文字)` 还会检查两边的工程都含有这段文字。`compare("mix.wav")` 比较两边同名的并轨文件，返回左右声道的采样、峰值和最大差别（dBFS）。
+
+两边默认都没有插件。只给一个人装插件，用 `MOSS_DRIVE_PLUGINS_ANNA` 或 `MOSS_DRIVE_PLUGINS_BEN` 指定文件夹。`scripts/drive-prints.py` 检查 Ben 没有装某个效果器时听到的是否和 Anna 一样，`MOSS_EFFECT` 写效果器的名字：
+
+```sh
+MOSS_EFFECT="Comp FET-76" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
+    scripts/drive-pair.sh target/prints scripts/drive-prints.py
+```
