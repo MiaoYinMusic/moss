@@ -1215,3 +1215,57 @@ fn one_of_many_knobs_is_found_by_typing(cx: &mut TestAppContext) {
     assert_eq!(r.shell(|s| s.open_popup), None);
     assert_eq!(r.lanes(0)[0].of, knob("Band 4 Gain"));
 }
+
+#[gpui::test]
+fn a_removed_main_send_does_not_duplicate_the_volume_lane(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.choose(
+        Popup::Sends {
+            track: FIRST,
+            send: None,
+        },
+        "New Bus",
+    );
+    let send = r.project(|p| p.sends(FIRST)[0].id);
+    let level = Automated::Level(send);
+    r.add_points(level, &[(0, -12.)]);
+    r.press("a", false);
+    r.triangle(0);
+    r.choose(
+        Popup::Parameters {
+            track: FIRST,
+            lane: 0,
+        },
+        "Send to Bus 1 ●",
+    );
+    let lanes = |r: &Rig| {
+        r.lanes(0)
+            .into_iter()
+            .map(|lane| lane.of)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lanes(&r), [level, VOLUME]);
+    r.choose(
+        Popup::Sends {
+            track: FIRST,
+            send: Some(send),
+        },
+        "No Send",
+    );
+    assert_eq!(lanes(&r), [VOLUME]);
+    r.press("cmd-z", false);
+    assert_eq!(lanes(&r), [level, VOLUME]);
+}
+
+#[gpui::test]
+fn dragging_a_selection_spanning_the_entire_song_stops_at_the_edges(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let lane = r.pan_lane();
+    r.add_points(PAN, &[(0, 0.), (moss_model::MAX_TIME, 0.)]);
+    let first = r.on_curve(lane, 0, 0.) + point(px(2.), px(0.));
+    r.cx.simulate_click(first, Modifiers::alt());
+    assert_eq!(r.selected_ticks(PAN), [0, moss_model::MAX_TIME]);
+    let to = r.on_curve(lane, BEAT, 0.);
+    r.drag(first, to);
+    assert_eq!(r.ticks(PAN), [0, moss_model::MAX_TIME]);
+}

@@ -81,6 +81,8 @@ impl Pass {
     }
 
     pub(crate) fn note(&mut self, tick: Ticks, value: f64) {
+        // Write ranges exclude their far edge, even if playback runs past it.
+        let tick = tick.min(MAX_TIME - 1);
         match self.points.as_mut_slice() {
             // It stood still until now, which must not become a slope.
             [.., (from, before), (last, old)]
@@ -125,13 +127,15 @@ impl Automation {
         let has_jumped = std::mem::replace(&mut self.jumps, core.jumps) != core.jumps;
         let project = core.editor.project();
         self.rides.retain(|of, _| is_there(project, *of));
-        if has_jumped || !core.transport.playing {
-            self.finish(core, |_, _| true);
-        }
+        self.finish(core, |core, of| {
+            has_jumped || !core.transport.playing || !core.mix.writes(core.editor.project(), of)
+        });
         let here = core.engine.playhead();
         if core.transport.playing && here >= 0.0 {
             let here = here as Ticks;
-            self.begin(core, here);
+            if here < MAX_TIME {
+                self.begin(core, here);
+            }
             self.go_on(core, here);
         }
         let held: BTreeMap<_, _> = (core.mix.held.iter())
@@ -226,6 +230,10 @@ impl Automation {
     }
 
     fn hold(&mut self, core: &mut Core, of: Automated, value: f64, is_held: bool) {
+        // A click can arrive after Play or Seek but before the next tick.
+        if self.jumps != core.jumps {
+            self.tick(core);
+        }
         let here = core.engine.playhead();
         let ride = self.rides.entry(of).or_insert(Ride {
             is_held,
@@ -233,24 +241,38 @@ impl Automation {
         });
         ride.is_held = is_held;
         let value = of.limit(value);
-        let is_playing = core.transport.playing && self.jumps == core.jumps;
-        // What goes on is noted in every tick.
-        if ride.pass.is_none()
-            && is_playing
-            && here >= 0.0
+        if core.transport.playing
+            && (0.0..MAX_TIME as f64).contains(&here)
             && core.mix.writes(core.editor.project(), of)
         {
-            ride.pass = Some(Pass::new(here as Ticks, value));
+            let tick = here as Ticks;
+            match &mut ride.pass {
+                Some(pass) if tick >= pass.last() => pass.note(tick, value),
+                Some(_) => {} // The next tick splits the ride at the cycle boundary.
+                None => ride.pass = Some(Pass::new(tick, value)),
+            }
         }
         core.mix.is_new |= core.mix.held.insert(of, value) != Some(value);
     }
 
     /// Returns what was in the hand, and its pass if it ends here.
-    fn release(&mut self, core: &mut Core, of: Automated) -> Option<(f64, Option<Pass>)> {
+    fn release(
+        &mut self,
+        core: &mut Core,
+        of: Automated,
+        cancel: bool,
+    ) -> Option<(f64, Option<Pass>)> {
+        // Mouse-up can be the first event after the cycle wraps.
+        if self.jumps == core.jumps && core.transport.active_cycle().is_some() {
+            let here = core.engine.playhead();
+            if here >= 0.0 {
+                self.go_on(core, here as Ticks);
+            }
+        }
         let ride = self.rides.get_mut(&of)?;
         ride.is_held = false;
         let mode = core.mix.mode_of(core.editor.project(), of);
-        if ride.pass.is_some() && mode != AutomationMode::Touch {
+        if !cancel && ride.pass.is_some() && mode != AutomationMode::Touch {
             return None;
         }
         let pass = self.rides.remove(&of)?.pass;
@@ -274,12 +296,18 @@ fn write(core: &mut Core, finished: Vec<(Automated, Pass, End)>) {
         return;
     }
     let bpm = core.editor.project().bpm();
+    let cycle = core.transport.active_cycle();
     let result = core.editor.group("Write Automation", |editor| {
         for (of, pass, end) in finished {
             let Some(fixed) = standing_at(editor.project(), of) else {
                 continue;
             };
-            let (range, pass) = pass.finish(of, end, bpm);
+            let (mut range, pass) = pass.finish(of, end, bpm);
+            if let Some((_, end)) = cycle
+                && pass.last() < end
+            {
+                range.end = range.end.min(end);
+            }
             editor.write_automation(of, range, &pass.points, fixed)?;
         }
         Ok(())
@@ -499,11 +527,16 @@ impl Session {
             self.release_parameter(slot, id, false);
             return Ok(());
         }
-        let Some((value, pass)) = self.automation.release(&mut self.core, of) else {
+        let Some((value, pass)) = self.automation.release(&mut self.core, of, false) else {
             return Ok(());
         };
         if let Some(pass) = pass {
-            let here = self.core.engine.playhead().max(0.0) as Ticks;
+            // A seek moves the display immediately, before tick ends this pass.
+            let here = if self.automation.jumps == self.core.jumps {
+                self.core.engine.playhead() as Ticks
+            } else {
+                pass.last()
+            };
             let end = End::At(here.max(pass.last()));
             write(&mut self.core, vec![(of, pass, end)]);
             return Ok(());
@@ -517,7 +550,7 @@ impl Session {
             self.release_parameter(slot, id, true);
             return;
         }
-        if let Some((_, Some(pass))) = self.automation.release(&mut self.core, of) {
+        if let Some((_, Some(pass))) = self.automation.release(&mut self.core, of, true) {
             let end = End::At(pass.last());
             write(&mut self.core, vec![(of, pass, end)]);
         }
