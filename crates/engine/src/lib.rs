@@ -1,10 +1,12 @@
 //! Audio thread, transport, mixing and plugin processing.
 
+mod automation;
 mod bounce;
 mod clips;
 mod clock;
 mod devices;
 mod engine;
+mod graph;
 mod input;
 mod latency;
 mod live;
@@ -18,6 +20,7 @@ mod processor;
 mod realtime;
 mod renderer;
 mod resample;
+mod routing;
 mod test_synth;
 mod track;
 

@@ -1816,3 +1816,72 @@ fn speed() {
         );
     }
 }
+
+#[test]
+fn legacy_mix_hash() {
+    let samples: Arc<[f32]> = (0..40000)
+        .map(|i| ((i * 73 % 521) - 260) as f32 / 2048.0)
+        .collect();
+    let tracks = (1..=5)
+        .map(|key| PlanTrack {
+            gain: key as f32 * 0.15,
+            pan: key as f32 * 0.3 - 0.9,
+            ..audio(key, vec![clip(key as i64 * T, BEAT, &samples)])
+        })
+        .collect();
+    let mut rig = Rig::new(plan(125.0, tracks));
+    rig.insert(1, Some(Box::new(Late::new(303))));
+    rig.send(Message::Play);
+    let mut out = rig.run(5000, 231);
+    let mut song = rig.renderer.plan.plan.clone();
+    song.master_gain = 0.75;
+    song.tracks[3].muted = true;
+    rig.set_plan(song);
+    out.extend(rig.run(5000, 177));
+    let hash = out.iter().fold(0xcbf29ce484222325u64, |h, x| {
+        (h ^ u64::from(x.to_bits())).wrapping_mul(0x100000001b3)
+    });
+    assert_eq!(hash, 3150345013050163619);
+}
+
+#[test]
+#[ignore = "release timing"]
+fn bus_cost() {
+    let sound: Arc<[f32]> = (0..600_000)
+        .map(|i| (i as f32 * 0.025).sin() * 0.005)
+        .collect();
+    for buses in [false, true] {
+        let mut tracks: Vec<_> = (1..=100)
+            .map(|key| PlanTrack {
+                gain: 0.8,
+                pan: 0.2,
+                output: buses.then_some(101 + key % 8),
+                ..audio(key, vec![clip(0, 20 * BEAT, &sound)])
+            })
+            .collect();
+        if buses {
+            tracks.extend((101..=109).map(|key| PlanTrack {
+                output: (key != 109).then_some(109),
+                ..audio(key, vec![])
+            }));
+        }
+        let mut rig = Rig::new(plan(125.0, tracks));
+        rig.send(Message::Play);
+        rig.run(8192, 256);
+        let mut out = [0.0; 512];
+        let mut times = Vec::with_capacity(1000);
+        for _ in 0..1000 {
+            let start = Instant::now();
+            rig.render(&mut out, 2);
+            times.push(start.elapsed());
+            std::hint::black_box(&out);
+        }
+        times.sort_unstable();
+        println!(
+            "100 tracks, buses={buses}, 256 frames, median {:?}, p99 {:?}",
+            times[500], times[990]
+        );
+    }
+}
+
+mod routing;

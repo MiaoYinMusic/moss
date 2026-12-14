@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use moss_model::{Bars, Bpm, Curve, Ticks};
 
+use crate::automation::{Timeline, TrackState};
+use crate::graph::Graph;
 use crate::processor::NoteKind;
 
 /// Names a track for as long as the app runs, and longer: the engine keeps the
@@ -277,13 +279,16 @@ pub(crate) fn event_of(control: usize, value: f32) -> NoteKind {
 }
 
 /// A plan with what the audio thread should not have to work out.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Compiled {
     pub plan: Plan,
     /// The keys of the tracks with their places in the plan, sorted.
     places: Vec<(TrackKey, usize)>,
     /// For each track.
     pub facts: Vec<Facts>,
+    pub graph: Graph,
+    pub timeline: Timeline,
+    pub states: Vec<TrackState>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -317,7 +322,18 @@ impl Compiled {
         places.sort_unstable();
         places.dedup_by_key(|(key, _)| *key);
         let facts = plan.tracks.iter().map(Facts::of).collect();
+        let graph = Graph::new(&plan.tracks, &places);
+        let timeline = Timeline::new(&plan.tracks);
+        let states = plan
+            .tracks
+            .iter()
+            .zip(&graph.nodes)
+            .map(|(track, node)| TrackState::new(track, node.has_input))
+            .collect();
         Box::new(Self {
+            graph,
+            timeline,
+            states,
             plan,
             places,
             facts,

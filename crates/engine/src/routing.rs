@@ -1,0 +1,298 @@
+//! Each copy of a track has a separate fader but reads the same audio history.
+use moss_model::gain_of;
+
+use crate::automation::Timeline;
+use crate::mixer::{Fader, pan_gains};
+use crate::plan::{Compiled, MAX_SENDS, PlanSend, PlanTrack, Tap, TrackKey};
+
+pub(crate) struct Routes {
+    pub edges: Vec<Route>,
+    rate: f64,
+    pub meter: Level,
+}
+
+pub(crate) struct Route {
+    key: Option<TrackKey>,
+    pub place: Option<usize>,
+    pub send: Option<usize>,
+    pub fading: bool,
+    /// If an edit reverses the order, fade the last sample. Waiting for
+    /// the new downstream track here could close a feedback loop.
+    pub held: bool,
+    pub last: [f32; 2],
+    pub level: Level,
+    pub delay: usize,
+    pub target: usize,
+    pub next: Option<(usize, usize)>,
+    pub old_delay: Option<usize>,
+}
+
+impl Route {
+    fn new(key: Option<TrackKey>, send: Option<usize>, level: Level) -> Self {
+        Self {
+            key,
+            send,
+            level,
+            place: None,
+            fading: true,
+            held: false,
+            last: [0.0; 2],
+            delay: 0,
+            target: usize::MAX,
+            next: None,
+            old_delay: None,
+        }
+    }
+}
+
+impl Routes {
+    pub fn new(rate: f64) -> Self {
+        Self {
+            edges: Vec::with_capacity(2 * (1 + MAX_SENDS)),
+            rate,
+            meter: Level::new(rate, true),
+        }
+    }
+
+    pub fn follow(
+        &mut self,
+        previous: &PlanTrack,
+        plan: &mut Compiled,
+        place: Option<usize>,
+        unheard: bool,
+    ) {
+        // Put the current edges first. Keep the previous destinations for
+        // the duration of a glide, unless that would reintroduce a cycle.
+        let mut kept = 0;
+        if let Some(i) = place {
+            let track = &plan.plan.tracks[i];
+            self.meter
+                .follow(track, None, previous, None, unheard, false);
+            for edge in &plan.graph.nodes[i].edges {
+                let key = edge.to.map(|j| plan.plan.tracks[j].key);
+                let found = self.edges[kept..]
+                    .iter()
+                    .position(|r| r.key == key && r.send.is_some() == edge.send.is_some());
+                let index = match found {
+                    Some(j) => kept + j,
+                    None => {
+                        if self.edges.len() == self.edges.capacity() {
+                            let route = self.displace(kept);
+                            if let Some(to) = route.key.and_then(|key| plan.place_of(key)) {
+                                let value = route.level.fader.value();
+                                for (c, sample) in plan.states[to].residual.iter_mut().enumerate() {
+                                    *sample += route.last[c] * value[c];
+                                }
+                            }
+                        }
+                        self.edges
+                            .push(Route::new(key, edge.send, Level::new(self.rate, unheard)));
+                        self.edges.len() - 1
+                    }
+                };
+                self.edges.swap(kept, index);
+                let route = &mut self.edges[kept];
+                let old_send = route.send.and_then(|s| previous.sends.get(s));
+                let send = edge.send.map(|s| &track.sends[s]);
+                if send.is_none() && track.output_is_off {
+                    route.level.silence(unheard);
+                } else {
+                    route.level.follow(
+                        track,
+                        send,
+                        previous,
+                        old_send,
+                        unheard,
+                        route.fading || send.is_none() && previous.output_is_off,
+                    );
+                }
+                route.place = edge.to;
+                route.send = edge.send;
+                route.fading = false;
+                route.held = false;
+                kept += 1;
+            }
+        }
+        for route in &mut self.edges[kept..] {
+            route.fading = true;
+            route.place = route.key.and_then(|key| plan.place_of(key));
+            let missing = route.key.is_some() && route.place.is_none();
+            let backwards = place
+                .zip(route.place)
+                .is_some_and(|(i, j)| plan.graph.nodes[i].rank >= plan.graph.nodes[j].rank);
+            route.held |= backwards;
+            route.level.silence(unheard || missing);
+        }
+        self.prune();
+    }
+
+    /// Several complete reroutes can arrive within a single glide. Fold
+    /// the oldest fades into the destination instead of cutting them off.
+    fn displace(&mut self, kept: usize) -> Route {
+        // At most nine routes are current and only one can go to the
+        // final mix. There is always an old route to a track here.
+        let i = self.edges[kept..]
+            .iter()
+            .rposition(|r| r.fading && r.key.is_some())
+            .map_or(self.edges.len() - 1, |i| i + kept);
+        self.edges.swap_remove(i)
+    }
+
+    pub fn prune(&mut self) {
+        self.edges
+            .retain(|r| !r.fading || !r.level.fader.is_silent());
+    }
+
+    pub fn leave(&mut self) {
+        for route in &mut self.edges {
+            route.fading = true;
+            route.level.silence(false);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Level {
+    fader: Fader,
+    automated: bool,
+    edited: bool,
+    first: bool,
+    open: f32,
+    mute_step: f32,
+}
+
+impl Level {
+    pub fn is_silent(&self) -> bool {
+        !self.automated && self.fader.is_silent()
+    }
+    pub fn fade_last(&mut self, last: [f32; 2], left: &mut [f32], right: &mut [f32]) {
+        self.fader.add_to(last, left, right);
+    }
+
+    fn new(rate: f64, first: bool) -> Self {
+        Self {
+            fader: Fader::new(rate),
+            automated: false,
+            edited: false,
+            first,
+            open: 1.0,
+            mute_step: (1.0 / (rate * 0.004)) as f32,
+        }
+    }
+
+    fn silence(&mut self, jump: bool) {
+        self.automated = false;
+        if jump {
+            self.fader.jump([0.0; 2]);
+        } else {
+            self.fader.glide([0.0; 2]);
+        }
+    }
+
+    fn follow(
+        &mut self,
+        track: &PlanTrack,
+        send: Option<&PlanSend>,
+        old: &PlanTrack,
+        previous: Option<&PlanSend>,
+        jump: bool,
+        changed: bool,
+    ) {
+        if track.muted || send.is_some_and(|s| s.is_off) {
+            self.silence(jump);
+            return;
+        }
+        let a = &track.automation;
+        let automated = a.volume.is_some()
+            || a.pan.is_some()
+            || a.mute.is_some()
+            || send.is_some_and(|s| s.curve.is_some());
+        if automated {
+            let before = &old.automation;
+            self.edited |= !jump
+                && (changed
+                    || !self.automated
+                    || (track.gain, track.pan, track.muted) != (old.gain, old.pan, old.muted)
+                    || send != previous
+                    || a.pan != before.pan
+                    || a.volume != before.volume
+                    || a.mute != before.mute);
+        } else {
+            let target = gains(track, send, 0.0);
+            if jump {
+                self.fader.jump(target);
+            } else {
+                self.fader.glide(target);
+            }
+        }
+        self.automated = automated;
+    }
+
+    pub fn apply(
+        &mut self,
+        track: &PlanTrack,
+        send: Option<usize>,
+        timeline: &Timeline,
+        delay: usize,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        if !self.automated {
+            self.first = false;
+            self.fader.apply(left, right);
+            return;
+        }
+        let send = send.map(|s| &track.sends[s]);
+        let mut start = 0;
+        while start < left.len() {
+            let pos = timeline.at(delay, start);
+            let count = pos.step.min(left.len() - start);
+            // Use the original endpoints even when a delay splits a
+            // step across two callbacks.
+            let a = gains(track, send, timeline.at(delay + pos.offset, start).tick);
+            let b = gains(track, send, timeline.at(delay, start + pos.step - 1).tick);
+            let step = [0, 1].map(|c| (b[c] - a[c]) / (pos.offset + pos.step - 1).max(1) as f32);
+            for i in 0..count {
+                let frame = start + i;
+                let muted = track
+                    .automation
+                    .mute
+                    .as_ref()
+                    .is_some_and(|curve| curve.at(timeline.at(delay, frame).tick) >= 0.5);
+                let target = if muted { 0.0 } else { 1.0 };
+                if self.first || self.edited {
+                    self.open = target;
+                }
+                self.first = false;
+                self.open += (target - self.open).clamp(-self.mute_step, self.mute_step);
+                let gains = [0, 1].map(|c| (a[c] + step[c] * (pos.offset + i) as f32) * self.open);
+                let [l, r] = self.fader.automate(gains, std::mem::take(&mut self.edited));
+                left[frame] *= l;
+                right[frame] *= r;
+            }
+            start += count;
+        }
+    }
+}
+
+fn gains(track: &PlanTrack, send: Option<&PlanSend>, tick: f64) -> [f32; 2] {
+    let mut gain = send.map_or(1.0, |s| {
+        s.curve.as_ref().map_or(s.gain, |c| gain_of(c.at(tick)))
+    });
+    let tap = send.map_or(Tap::PostPan, |s| s.tap);
+    let a = &track.automation;
+    if tap != Tap::PreFader {
+        gain *= a
+            .volume
+            .as_ref()
+            .map_or(track.gain, |c| gain_of(c.at(tick)));
+    }
+    if !gain.is_finite() {
+        return [0.0; 2];
+    }
+    match tap {
+        Tap::PostPan => pan_gains(a.pan.as_ref().map_or(track.pan, |c| c.at(tick) as f32))
+            .map(|side| side * gain),
+        _ => [gain; 2],
+    }
+}
