@@ -1951,7 +1951,7 @@ fn pretend(rig: &mut Rig, people: &[&str], job: Option<JobKind>, has_dropouts: b
             name,
             fraction: None,
         });
-        shell.jobs = job.into_iter().collect();
+        shell.jobs.set(job.into_iter().collect());
         cx.notify();
     });
     rig.frames();
@@ -1982,6 +1982,8 @@ fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
             pretend(&mut rig, people, None, true);
             assert!(rig.cx.debug_bounds("load").is_some());
             lie_apart(&mut rig, width, &all);
+            pretend(&mut rig, people, Some(JobKind::Rendering), true);
+            lie_apart(&mut rig, width, &[&all[..], &["busy"]].concat());
             pretend(&mut rig, people, Some(JobKind::Bouncing), false);
             all.extend(["status", "cancel-bounce"]);
             let status = rig.cx.debug_bounds("status").unwrap().size.width;
@@ -1990,6 +1992,39 @@ fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
             lie_apart(&mut rig, width, &all);
         }
     }
+}
+
+#[gpui::test]
+fn what_takes_time_is_a_ring_that_says_more_when_asked(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.cx.simulate_resize(size(px(1120.0), px(860.0)));
+    // The demo looks for its sounds first.
+    let started = std::time::Instant::now();
+    for is_idle in [false, true] {
+        while rig.shell(|shell| shell.jobs.is_idle()) != is_idle {
+            assert!(started.elapsed() < support::LIMIT);
+            rig.tick();
+        }
+    }
+    pretend(&mut rig, &[], None, false);
+    assert!(rig.cx.debug_bounds("busy").is_none());
+    let before = rig.center("metronome");
+    pretend(&mut rig, &[], Some(JobKind::Rendering), false);
+    let all = [&CONTROL_BAR[..], &["busy"]].concat();
+    lie_apart(&mut rig, 1120.0, &all);
+    // Nothing that can be pressed moves away from the pointer.
+    assert_eq!(rig.center("metronome"), before);
+    assert!(rig.cx.debug_bounds("status").is_none());
+    assert!(rig.cx.debug_bounds("busy").unwrap().size.width < px(20.0));
+
+    let ring = rig.center("busy");
+    rig.cx.simulate_mouse_move(ring, None, Modifiers::default());
+    rig.cx.executor().advance_clock(Duration::from_millis(200));
+    rig.frames();
+    let list = rig.cx.debug_bounds("busy-list").unwrap();
+    assert!(list.right() <= px(1120.0), "{list:?}");
+    pretend(&mut rig, &[], None, false);
+    assert!(rig.cx.debug_bounds("busy-list").is_none());
 }
 
 #[gpui::test]

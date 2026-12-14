@@ -11,7 +11,7 @@ use gpui::{
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_model::{SlotId, Ticks, TrackId, TrackKind};
-use moss_session::{Changed, Job, Meters, Session, SharingStatus};
+use moss_session::{Changed, Meters, Session, SharingStatus};
 
 use crate::audio_editor::{AudioEditor, AudioEvent};
 use crate::bench::Bench;
@@ -22,6 +22,7 @@ use crate::bridge::mixing::Mixing;
 use crate::bridge::notes::Notes;
 use crate::bridge::people::People;
 use crate::bridge::projects;
+use crate::busy::Busy;
 use crate::channel_strip::StripEvent;
 use crate::commands::{self, plain_command};
 use crate::control_bar::NumberDrag;
@@ -81,7 +82,7 @@ pub struct Shell {
     /// What else the control bar shows about the engine.
     pub status: Status,
     /// What takes time now.
-    pub jobs: Vec<Job>,
+    pub jobs: Busy,
     /// A number in the LCD is being dragged.
     pub number_drag: Option<NumberDrag>,
     /// Something is being typed in the LCD or a dialog.
@@ -234,7 +235,7 @@ impl Shell {
             last_dropout: None,
             has_dropouts: false,
             status: Status::default(),
-            jobs: w.session().jobs(),
+            jobs: Busy::new(w.session().jobs()),
             number_drag: None,
             entry: None,
             open_popup: None,
@@ -279,7 +280,7 @@ impl Shell {
             cx.defer(program::quit);
         }
         if changed.jobs {
-            self.jobs = self.document.read(cx).session().jobs();
+            self.jobs.set(self.document.read(cx).session().jobs());
             cx.notify();
         }
         self.intervals += 1;
@@ -288,7 +289,7 @@ impl Shell {
             self.read_meters(cx);
             let sharing = self.document.read(cx).session().sharing();
             let is_busy =
-                playing || !self.jobs.is_empty() || sharing.status != SharingStatus::NotShared;
+                playing || !self.jobs.is_idle() || sharing.status != SharingStatus::NotShared;
             if is_busy != self.awake.is_some() {
                 self.awake = is_busy.then(Awake::new);
             }
