@@ -103,6 +103,23 @@ impl AudioProcessor for Late {
     }
 }
 
+struct Variable(Arc<std::sync::atomic::AtomicUsize>, DelayLine);
+impl AudioProcessor for Variable {
+    fn latency(&self) -> u32 {
+        self.0.load(std::sync::atomic::Ordering::Relaxed) as u32
+    }
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        self.1.process(self.latency() as usize, l, r);
+    }
+}
+
 const ON: bool = true;
 const OFF: bool = false;
 
@@ -136,7 +153,7 @@ impl Rig {
         let live = Arc::new(LiveQueue::default());
         let keys: Vec<_> = plan.tracks.iter().map(|track| track.key).collect();
         let reader = LiveReader::new(live.clone());
-        let renderer = Renderer::new(rate, Compiled::new(plan), inbox, garbage_in, reader);
+        let renderer = Renderer::new(rate, Compiled::new(plan, rate), inbox, garbage_in, reader);
         let mut rig = Self {
             renderer,
             to_audio,
@@ -178,7 +195,10 @@ impl Rig {
     }
 
     fn set_plan(&mut self, plan: Plan) {
-        self.send(Message::Plan(Compiled::new(plan)));
+        self.send(Message::Plan(Compiled::new(
+            plan,
+            self.renderer.sample_rate,
+        )));
         self.renderer.receive();
         while self.garbage.pop().is_ok() {}
     }
@@ -1117,7 +1137,7 @@ fn replaced_objects_come_back_instead_of_being_dropped() {
     rig.run(64, 64);
     // Two objects to retire, but the garbage ring holds one.
     rig.insert(0, None);
-    rig.send(Message::Plan(Compiled::new(notes_plan(&[]))));
+    rig.send(Message::Plan(Compiled::new(notes_plan(&[]), RATE)));
     rig.run(64, 64);
     assert_eq!(*rig.drops.lock().unwrap(), 0);
     assert!(matches!(rig.garbage.pop(), Ok(Garbage::Processor(_))));
@@ -1732,7 +1752,7 @@ fn the_audio_thread_never_allocates() {
             song.tracks[n].clips = [].into();
             song.tracks[20].notes = [].into();
             song.bpm = Bpm::new(120.0 + n as f64 / 2.0).unwrap();
-            Compiled::new(song)
+            Compiled::new(song, RATE)
         })
         .collect();
     let mut tracks: Vec<_> = (0..4)
@@ -1884,4 +1904,5 @@ fn bus_cost() {
     }
 }
 
+mod prints;
 mod routing;

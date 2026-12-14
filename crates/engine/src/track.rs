@@ -10,7 +10,7 @@ use crate::automation::{Automation, Knobs, Timeline};
 use crate::clips::{Fades, Stretch, add_clips, add_started_clips, skip_past};
 use crate::mixer::{DelayLine, Fader, Tail};
 use crate::performance::{Performance, Scratch, Window};
-use crate::plan::{Compiled, Facts, PlanClip, PlanTrack, TrackKey};
+use crate::plan::{Compiled, Facts, PlanClip, PlanTrack, TrackKey, same_clips};
 use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, NoteEvent, Transport};
 use crate::routing::Routes;
 
@@ -73,6 +73,162 @@ impl Slot {
 
 pub(crate) type Stereo = [[f32; MAX_BLOCK]; 2];
 
+/// One entry into a strip. Fade in project time, then wait for the sound
+/// that passed through the processors in front of this entry.
+struct ClipInput {
+    pending: usize,
+    delay: DelayLine,
+    tail: Tail,
+}
+
+impl ClipInput {
+    fn new(sample_rate: f64) -> Self {
+        Self {
+            pending: 0,
+            delay: DelayLine::new(),
+            tail: Tail::new(Fades::new(sample_rate).jump as usize),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pending == 0 && self.tail.is_empty()
+    }
+
+    /// Crossfades from some clips to others during the next moment. The new ones
+    /// play by themselves; only the difference has to be added. A clip that would
+    /// start at `frame` or later was never heard, so there is nothing to fade.
+    fn fade_to(
+        &mut self,
+        scratch: &mut Stereo,
+        old: &[PlanClip],
+        new: &[PlanClip],
+        stretch: &Stretch,
+        frame: u64,
+        fades: Fades,
+    ) {
+        if old.is_empty() && new.is_empty() {
+            return;
+        }
+        let [left, right] = scratch;
+        self.tail.restart();
+        let mut done = 0;
+        while done < self.tail.frames() {
+            let frames = (self.tail.frames() - done).min(MAX_BLOCK);
+            let from = frame + done as u64;
+            for (clips, sign) in [(old, 1.0), (new, -1.0)] {
+                let (left, right) = (&mut left[..frames], &mut right[..frames]);
+                left.fill(0.0);
+                right.fill(0.0);
+                add_started_clips(clips, stretch, frame as i64, from, fades, left, right);
+                self.tail.add(done, sign, left, right);
+            }
+            done += frames;
+        }
+    }
+
+    fn render(
+        &mut self,
+        clips: &[PlanClip],
+        longest: Ticks,
+        block: &Block,
+        delay: usize,
+        buffer: &mut Stereo,
+    ) {
+        let frames = block.frames;
+        let [left, right] = buffer;
+        let (left, right) = (&mut left[..frames], &mut right[..frames]);
+        left.fill(0.0);
+        right.fill(0.0);
+        let has_clips = !clips.is_empty() || !self.tail.is_empty();
+        if has_clips {
+            if let Some(from) = block.from {
+                let (stretch, fades) = (block.stretch, block.fades);
+                let clips = skip_past(clips, longest, stretch, from, fades);
+                add_clips(clips, stretch, from, fades, left, right);
+            }
+            self.tail.add_to(left, right);
+        }
+        if has_clips || self.pending > 0 {
+            self.pending = if has_clips {
+                delay
+            } else {
+                self.pending.saturating_sub(frames)
+            };
+            self.delay.process(delay, left, right);
+        }
+    }
+}
+
+pub(crate) struct PrintInput {
+    before: usize,
+    longest: Ticks,
+    previous_longest: Ticks,
+    input: ClipInput,
+}
+
+impl PrintInput {
+    pub fn prepare(track: &PlanTrack, sample_rate: f64) -> Vec<Self> {
+        if track.prints.is_empty() {
+            return Vec::new();
+        }
+        // Leave room for the places that were in the previous plan and
+        // still have a fade or delayed audio to play.
+        let mut inputs = Vec::with_capacity(MAX_SLOTS);
+        for group in &track.prints {
+            inputs.push(Self {
+                before: group.before,
+                previous_longest: 0,
+                longest: group
+                    .clips
+                    .iter()
+                    .map(|c| c.end.saturating_sub(c.start))
+                    .max()
+                    .unwrap_or(0),
+                input: ClipInput::new(sample_rate),
+            });
+        }
+        inputs
+    }
+
+    fn clips<'a>(&self, track: &'a PlanTrack) -> Option<&'a Arc<[PlanClip]>> {
+        track
+            .prints
+            .iter()
+            .find(|p| p.before == self.before)
+            .map(|p| &p.clips)
+    }
+
+    fn follow(current: &mut Vec<Self>, fresh: &mut Vec<Self>, previous: &PlanTrack) {
+        if fresh.is_empty() {
+            if !current.is_empty()
+                && previous.prints.is_empty()
+                && current.iter().all(|p| p.input.is_empty())
+            {
+                std::mem::swap(current, fresh);
+            }
+            return;
+        }
+        // Unused buffers go back with the plan, never freed here.
+        for i in (0..current.len()).rev() {
+            let old = &mut current[i];
+            // Once an entry has drained, its history is stale. A longer
+            // latency on reuse could otherwise bring back the old sound.
+            if old.input.is_empty() && old.clips(previous).is_none() {
+                continue;
+            }
+            match fresh.binary_search_by_key(&old.before, |p| p.before) {
+                Ok(j) => {
+                    fresh[j].previous_longest = old.longest;
+                    std::mem::swap(&mut fresh[j].input, &mut old.input);
+                }
+                // One entry per place, so the reserved capacity is enough.
+                Err(j) => fresh.insert(j, current.remove(i)),
+            }
+        }
+        std::mem::swap(current, fresh);
+    }
+}
+
 pub(crate) struct Track {
     pub key: TrackKey,
     /// Where the track is in the current plan. It is silent without a place.
@@ -96,9 +252,9 @@ pub(crate) struct Track {
 
     /// Audio clips that join the signal after the instrument.
     clips: Box<Stereo>,
-    clips_pending: usize,
-    clips_delay: DelayLine,
-    tail: Tail,
+    input: ClipInput,
+    prints: Vec<PrintInput>,
+    next_print: usize,
 
     delay: DelayLine,
     pub routes: Routes,
@@ -131,9 +287,9 @@ impl Track {
             signal: silence(),
             dry: silence(),
             clips: silence(),
-            clips_pending: 0,
-            clips_delay: DelayLine::new(),
-            tail: Tail::new(Fades::new(sample_rate).jump as usize),
+            input: ClipInput::new(sample_rate),
+            prints: Vec::new(),
+            next_print: 0,
             delay: DelayLine::new(),
             routes: Routes::new(sample_rate),
             residual: Fader::new(sample_rate),
@@ -193,6 +349,7 @@ impl Track {
             .follow(previous, plan, self.place, self.is_unheard);
         if let Some(i) = self.place {
             let track = &plan.plan.tracks[i];
+            PrintInput::follow(&mut self.prints, &mut plan.states[i].prints, previous);
             self.is_instrument = track.is_instrument;
             self.performance.follow(track);
         }
@@ -243,35 +400,36 @@ impl Track {
         self.routes.edges.iter().all(|e| e.level.is_silent())
     }
 
-    /// Crossfades from some clips to others during the next moment. The new ones
-    /// play by themselves; only the difference has to be added. A clip that would
-    /// start at `frame` or later was never heard, so there is nothing to fade.
+    /// Between blocks the signal buffer is free for rendering the fades.
     pub fn fade_to(
         &mut self,
-        old: &[PlanClip],
-        new: &[PlanClip],
+        old: &PlanTrack,
+        new: Option<&PlanTrack>,
         stretch: &Stretch,
         frame: u64,
         fades: Fades,
     ) {
-        if old.is_empty() && new.is_empty() {
-            return;
+        if new.is_none_or(|new| !same_clips(&old.clips, &new.clips)) {
+            let next = new.map_or(&[][..], |track| &track.clips);
+            self.input
+                .fade_to(&mut self.signal, &old.clips, next, stretch, frame, fades);
         }
-        // Nothing uses the buffers for the signal between blocks.
-        let [left, right] = &mut *self.signal;
-        self.tail.restart();
-        let mut done = 0;
-        while done < self.tail.frames() {
-            let frames = (self.tail.frames() - done).min(MAX_BLOCK);
-            let from = frame + done as u64;
-            for (clips, sign) in [(old, 1.0), (new, -1.0)] {
-                let (left, right) = (&mut left[..frames], &mut right[..frames]);
-                left.fill(0.0);
-                right.fill(0.0);
-                add_started_clips(clips, stretch, frame as i64, from, fades, left, right);
-                self.tail.add(done, sign, left, right);
+        for print in &mut self.prints {
+            let previous = print.clips(old);
+            let next = new.and_then(|track| print.clips(track));
+            if let (Some(a), Some(b)) = (previous, next)
+                && Arc::ptr_eq(a, b)
+            {
+                continue;
             }
-            done += frames;
+            let longest = print.longest.max(print.previous_longest);
+            let [from, to] = [previous, next].map(|group| {
+                let clips = group.map_or(&[][..], |clips| clips);
+                skip_past(clips, longest, stretch, frame, fades)
+            });
+            print
+                .input
+                .fade_to(&mut self.signal, from, to, stretch, frame, fades);
         }
     }
 
@@ -279,33 +437,13 @@ impl Track {
     /// incoming edges also wait for slot zero before joining the signal.
     pub fn prepare_input(&mut self, track: &PlanTrack, facts: Facts, block: &Block) -> &mut Stereo {
         let delay = self.input_time();
-        let frames = block.frames;
         let clips = if self.is_instrument {
             &mut self.clips
         } else {
             &mut self.signal
         };
-        let [left, right] = &mut **clips;
-        let (left, right) = (&mut left[..frames], &mut right[..frames]);
-        left.fill(0.0);
-        right.fill(0.0);
-        let has_clips = !track.clips.is_empty() || !self.tail.is_empty();
-        if has_clips {
-            if let Some(from) = block.from {
-                let (stretch, fades) = (block.stretch, block.fades);
-                let clips = skip_past(&track.clips, facts.longest_clip, stretch, from, fades);
-                add_clips(clips, stretch, from, fades, left, right);
-            }
-            self.tail.add_to(left, right);
-        }
-        if has_clips || self.clips_pending > 0 {
-            self.clips_pending = if has_clips {
-                delay
-            } else {
-                self.clips_pending.saturating_sub(frames)
-            };
-            self.clips_delay.process(delay, left, right);
-        }
+        self.input
+            .render(&track.clips, facts.longest_clip, block, delay, clips);
         clips
     }
 
@@ -343,14 +481,36 @@ impl Track {
         }
 
         self.slot_time = if self.is_instrument { 0 } else { self.arrival };
+        self.next_print = 0;
         self.stage = usize::from(!self.is_instrument);
         self.has_begun = false;
         self.skip_empty_slots(automation);
         self.begin(block, automation);
     }
 
+    fn mix_prints(&mut self, track: &PlanTrack, block: &Block) {
+        // Empty slots add no latency. All entries passed on the way to
+        // the next processor (or the end of the strip) can join here.
+        while let Some(print) = self.prints.get_mut(self.next_print)
+            && print.before <= self.stage
+        {
+            self.next_print += 1;
+            let clips = print.clips(track).map_or(&[][..], |clips| clips);
+            if clips.is_empty() && print.input.is_empty() {
+                continue;
+            }
+            print
+                .input
+                .render(clips, print.longest, block, self.slot_time, &mut self.clips);
+            self.add_clips(block.frames);
+        }
+    }
+
     /// Lets the processor of the current slot begin, if it can.
     fn begin(&mut self, block: &Block, automation: &mut Automation) {
+        if self.next_print < self.prints.len() {
+            self.mix_prints(automation.track, block);
+        }
         let Some(slot) = self.slots.get_mut(self.stage) else {
             return;
         };
@@ -456,6 +616,10 @@ impl Track {
             let [l, r] = &mut *self.signal;
             delay.process(self.arrival, &mut l[..frames], &mut r[..frames]);
         }
+        self.add_clips(frames);
+    }
+
+    fn add_clips(&mut self, frames: usize) {
         for (signal, clips) in self.signal.iter_mut().zip(&*self.clips) {
             for (sample, clip) in signal[..frames].iter_mut().zip(clips) {
                 *sample += *clip;
