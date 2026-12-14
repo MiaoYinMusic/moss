@@ -749,11 +749,14 @@ impl Render for Inspector {
                 div()
                     .flex_1()
                     .mt(px(6.))
-                    .min_h(px(self.mixer.read(cx).minimum_height()))
+                    .min_h(px(self.mixer.read(cx).minimum_height() + 1.))
                     .border_t_1()
                     .border_color(theme::border())
                     // Keep Stereo Out under the same pointer when selection clears.
-                    .when(self.track.is_none(), |d| d.pl(px(WIDTH)))
+                    .when(
+                        self.track.as_ref().is_none_or(|t| t.2 == StripKind::Output),
+                        |d| d.pl(px(WIDTH)),
+                    )
                     .child(self.mixer.clone()),
             )
             .children(self.menu.as_ref().map(|menu| self.quantize_menu(menu, cx)))

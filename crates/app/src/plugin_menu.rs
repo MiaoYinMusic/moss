@@ -6,6 +6,7 @@ use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
 };
+use moss_session::Effect;
 
 use crate::channel_strip::{SlotData, SlotState, StripEvent};
 use crate::text_field::{TextField, TextFieldEvent};
@@ -19,14 +20,36 @@ pub struct PluginChoice {
     pub vendor: String,
     pub category: String,
     pub instrument: bool,
+    pub built_in: Option<Effect>,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(PartialEq)]
 pub struct PluginCatalog {
     pub choices: Vec<PluginChoice>,
     /// Keys, most recent first. Shared by both panels.
     pub recent: Vec<String>,
     pub scanning: Option<(usize, usize)>,
+}
+
+impl Default for PluginCatalog {
+    fn default() -> Self {
+        let choices = Effect::ALL
+            .iter()
+            .map(|&effect| PluginChoice {
+                key: format!("moss:{}", effect.number()),
+                name: effect.name().into(),
+                vendor: "Moss".into(),
+                category: "Audio FX".into(),
+                instrument: false,
+                built_in: Some(effect),
+            })
+            .collect();
+        Self {
+            choices,
+            recent: vec![],
+            scanning: None,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -39,6 +62,7 @@ pub(crate) struct Target {
 
 #[derive(Clone, PartialEq, Eq)]
 enum Row {
+    Moss,
     TakeOver,
     Remove,
     Bypass,
@@ -51,6 +75,7 @@ enum Row {
 impl Row {
     fn label(&self, catalog: &PluginCatalog) -> String {
         match self {
+            Self::Moss => "Moss".into(),
             Self::TakeOver => "Take Over".into(),
             Self::Remove => "No Plug-in".into(),
             Self::Bypass => "Bypass".into(),
@@ -178,12 +203,24 @@ impl PluginMenu {
             .iter()
             .enumerate()
             .filter(|(_, p)| p.instrument == self.target.instrument);
+        if self.folder.is_none() && !self.target.instrument {
+            let mut effects = choices
+                .clone()
+                .filter(|(_, p)| p.built_in.is_some() && matches_query(p, query))
+                .peekable();
+            if effects.peek().is_some() {
+                rows.push(Row::Moss);
+                rows.extend(effects.map(|(i, _)| Row::Plugin(i)));
+            }
+        }
+        let choices = choices.filter(|(_, p)| p.built_in.is_none());
         if query.is_empty() && self.folder.is_none() {
+            let before = rows.len();
             for key in &self.catalog.recent {
                 if let Some((i, _)) = choices.clone().find(|(_, p)| &p.key == key) {
                     rows.push(Row::Plugin(i));
                 }
-                if rows.len() >= 8 {
+                if rows.len() - before >= 8 {
                     break;
                 }
             }
@@ -200,11 +237,7 @@ impl PluginMenu {
                 .filter(|(_, p)| match &self.folder {
                     Some(Row::Category(name)) => category(p) == name,
                     Some(Row::Vendor(name)) => vendor(p) == name,
-                    _ => {
-                        let text =
-                            format!("{} {} {}", p.name, vendor(p), category(p)).to_lowercase();
-                        query.split_whitespace().all(|part| text.contains(part))
-                    }
+                    _ => matches_query(p, query),
                 })
                 .collect();
             found.sort_by_key(|(_, p)| &p.name);
@@ -214,9 +247,20 @@ impl PluginMenu {
     }
 
     fn highlight(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.selected = index.min(self.rows.len().saturating_sub(1));
-        self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        let index = index.min(self.rows.len().saturating_sub(1));
+        self.selected = if self.rows.get(index) == Some(&Row::Moss) {
+            if index > 0 && index < self.selected {
+                index - 1
+            } else {
+                index + 1
+            }
+        } else {
+            index
+        };
+        self.scroll.scroll_to_item(
+            if index == 0 { 0 } else { self.selected },
+            ScrollStrategy::Nearest,
+        );
         cx.notify();
     }
 
@@ -251,6 +295,7 @@ impl PluginMenu {
             return;
         };
         let event = match row {
+            Row::Moss => return,
             Row::Category(_) | Row::Vendor(_) => {
                 self.folder = Some(row);
                 return self.refresh(cx);
@@ -292,11 +337,22 @@ impl PluginMenu {
         let row = &self.rows[index];
         let row_kind = row;
         let name = row.label(&self.catalog);
+        if *row == Row::Moss {
+            return ui::text("menu-Moss", name)
+                .h(px(24.))
+                .line_height(px(24.))
+                .px_2()
+                .text_size(px(11.))
+                .text_color(theme::text_dim())
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .into_any_element();
+        }
         let slot = self.target.slot.as_ref();
         let with = slot.and_then(|slot| slot.taken_with.as_ref());
         let with = with.map(|instrument| format!("with {instrument}"));
         let detail = match row {
             Row::TakeOver => with.as_deref().unwrap_or_default(),
+            Row::Plugin(i) if self.catalog.choices[*i].built_in.is_some() => "",
             Row::Plugin(_)
                 if self.folder.is_none() && self.field.read(cx).text().trim().is_empty() =>
             {
@@ -340,7 +396,16 @@ impl PluginMenu {
             .when(matches!(row_kind, Row::Bypass), |row| {
                 row.child(ui::check(slot.is_some_and(|slot| slot.bypassed)))
             })
+            .into_any_element()
     }
+}
+
+fn matches_query(choice: &PluginChoice, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let text = format!("{} {} {}", choice.name, vendor(choice), category(choice)).to_lowercase();
+    query.split_whitespace().all(|part| text.contains(part))
 }
 
 impl Render for PluginMenu {
