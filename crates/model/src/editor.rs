@@ -311,6 +311,15 @@ impl Editor {
         self.edit(ChangeKind::Edit, label, edits)
     }
 
+    /// The same for changes of plug-ins, which Cmd-Z leaves alone.
+    pub fn group_for_plugins<R>(
+        &mut self,
+        label: &str,
+        edits: impl FnOnce(&mut Self) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        self.edit(ChangeKind::Plugin, label, edits)
+    }
+
     /// Marks the state in the history, as Cmd-S does. Everything is on disk
     /// already; this also waits until the disk has really written it.
     pub fn save(&mut self) -> Result<(), EditError> {

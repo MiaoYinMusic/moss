@@ -1,7 +1,9 @@
 //! The effects that Moss brings along: what their knobs mean in a project.
 
 use moss_effects::Effect;
-use moss_model::{Automated, BuiltIn, Device, EditError, Editor, Project, Slot, SlotId, TrackId};
+use moss_model::{
+    Automated, BuiltIn, Device, EditError, Editor, Project, Slot, SlotId, TrackId, TrackKind,
+};
 
 use crate::{Session, SessionError};
 
@@ -16,6 +18,25 @@ pub(crate) fn device_of(effect: Effect) -> Device {
         effect: effect.number(),
         name: effect.name().to_owned(),
     })
+}
+
+/// The knobs of a new effect that should not stand where they usually do. On a bus
+/// that only gets sends, a reverb or a delay gives nothing but its own sound: the
+/// tracks are heard already.
+fn fitting(project: &Project, track: TrackId, effect: Effect) -> Vec<(u16, Option<f64>)> {
+    let is_bus = (project.track(track)).is_some_and(|track| track.kind == TrackKind::Bus);
+    let strips = project.strips_in_order().into_iter();
+    let has_tracks = strips.map(|strip| strip.output).any(|to| to == Some(track));
+    if !is_bus || has_tracks {
+        return Vec::new();
+    }
+    let knobs = effect.parameters().iter();
+    let knobs = knobs.filter_map(|knob| match knob.name {
+        "Dry" => Some((knob.id, Some(0.0))),
+        "Wet" => Some((knob.id, Some(100.0))),
+        _ => None,
+    });
+    knobs.collect()
 }
 
 /// Where the knobs stand that have been turned, in their own units.
@@ -60,7 +81,13 @@ impl Session {
         effect: Effect,
         index: Option<usize>,
     ) -> Result<SlotId, SessionError> {
-        Ok((self.core.editor).add_slot(track, device_of(effect), index, None)?)
+        let label = format!("Add {}", effect.name());
+        let new = self.core.editor.group_for_plugins(&label, |editor| {
+            let slot = editor.add_slot(track, device_of(effect), index, None)?;
+            editor.turn_knobs(slot, &fitting(editor.project(), track, effect))?;
+            Ok(slot)
+        });
+        Ok(new?)
     }
 
     /// The new effect has a slot of its own at the same place.
@@ -69,7 +96,16 @@ impl Session {
         slot: SlotId,
         effect: Effect,
     ) -> Result<SlotId, SessionError> {
-        Ok((self.core.editor).replace_slot(slot, device_of(effect), None)?)
+        let label = format!("Replace with {}", effect.name());
+        let new = self.core.editor.group_for_plugins(&label, |editor| {
+            let new = editor.replace_slot(slot, device_of(effect), None)?;
+            let track = editor.project().slot(new).map(|slot| slot.track);
+            if let Some(track) = track {
+                editor.turn_knobs(new, &fitting(editor.project(), track, effect))?;
+            }
+            Ok(new)
+        });
+        Ok(new?)
     }
 
     /// What is in a slot, if it is one of Moss's own effects that this version

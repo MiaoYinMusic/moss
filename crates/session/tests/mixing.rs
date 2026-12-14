@@ -410,6 +410,64 @@ fn knobs_are_heard_at_once_and_can_move_by_themselves() {
     assert_heard(&mut rig, gain_of(-6.0));
 }
 
+/// The tracks that send to it are heard already.
+#[test]
+fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let (_, room) = rig.edit(|e| e.add_send_to_new_bus(voice, "Room")).unwrap();
+    let group = rig.edit(|e| e.group_into_bus(&[voice], "Group")).unwrap();
+    let mix = |rig: &Rig, slot| [10, 11].map(|id| rig.knob(slot, id).unwrap());
+    for effect in [Effect::Reverb, Effect::Delay] {
+        let new = rig.insert_effect(room, effect, None).unwrap();
+        assert_eq!(mix(&rig, new), [0.0, 100.0]);
+        for track in [voice, group] {
+            let new = rig.insert_effect(track, effect, None).unwrap();
+            assert_eq!(mix(&rig, new), [100.0, 25.0]);
+        }
+    }
+    let first = rig.project().slots(room)[0].id;
+    let new = rig.replace_with_effect(first, Effect::Reverb).unwrap();
+    assert_eq!(mix(&rig, new), [0.0, 100.0]);
+    // One step each.
+    let undone = rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(undone, "Replace with Reverb");
+    assert_eq!(rig.project().slots(room)[0].id, first);
+}
+
+#[test]
+fn a_gesture_with_two_knobs_is_one_step_of_the_history() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let eq = rig.insert_effect(voice, Effect::Eq, None).unwrap();
+    let [frequency, gain] = [301, 302];
+    for (hertz, db) in [(300.0, 1.0), (400.0, 4.0)] {
+        rig.turn_by_hand(eq, &[(frequency, hertz), (gain, db)], false)
+            .unwrap();
+        assert!((rig.knob(eq, gain).unwrap() - db).abs() < 1e-6);
+        assert!(rig.project().slot(eq).unwrap().knobs.is_empty());
+    }
+    rig.turn_by_hand(eq, &[(frequency, 500.0), (gain, 6.0)], true)
+        .unwrap();
+    let knobs = &rig.project().slot(eq).unwrap().knobs;
+    assert_eq!((knobs[&frequency], knobs[&gain]), (500.0, 6.0));
+    assert_eq!(rig.undo(UndoScope::Everything).unwrap(), "Change EQ");
+    assert!(rig.project().slot(eq).unwrap().knobs.is_empty());
+
+    // The one with a curve goes back to it in Read, and the other one stays.
+    let of = Automated::Knob(eq, gain);
+    rig.edit(|e| e.add_points(of, &[(0, 0.75)])).unwrap();
+    let on_curve = rig.knob(eq, gain).unwrap();
+    rig.turn_by_hand(eq, &[(frequency, 700.0), (gain, -9.0)], false)
+        .unwrap();
+    assert!((rig.knob(eq, gain).unwrap() + 9.0).abs() < 1e-6);
+    rig.turn_by_hand(eq, &[(frequency, 700.0), (gain, -9.0)], true)
+        .unwrap();
+    assert_eq!(rig.knob(eq, gain), Some(on_curve));
+    assert_eq!(rig.knob(eq, frequency), Some(700.0));
+    assert_eq!(rig.project().points(of).len(), 1);
+}
+
 #[test]
 fn an_effect_of_a_newer_moss_is_left_alone() {
     let mut rig = Rig::new("Anna");

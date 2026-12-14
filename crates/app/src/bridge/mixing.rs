@@ -31,6 +31,8 @@ pub struct Mixing {
     levels: Vec<Levels>,
     /// Tracks whose faders were in a hand in the last frame.
     held: BTreeSet<TrackId>,
+    /// One of Moss's own effects that somebody has just put into a strip.
+    pub new_effect: Option<SlotId>,
 }
 
 impl Mixing {
@@ -55,6 +57,7 @@ impl Mixing {
             regions: Vec::new(),
             levels: Vec::new(),
             held: BTreeSet::new(),
+            new_effect: None,
         }
     }
 
@@ -313,14 +316,12 @@ impl Mixing {
                 ref choice,
                 position,
             } if let Some(effect) = choice.built_in => {
-                session
-                    .insert_effect(track_id(track), effect, Some(position))
-                    .map_err(sentence)?;
+                let slot = session.insert_effect(track_id(track), effect, Some(position));
+                self.new_effect = Some(slot.map_err(sentence)?);
             }
             ReplacePlugin { slot, ref choice } if let Some(effect) = choice.built_in => {
-                session
-                    .replace_with_effect(slot_id(slot), effect)
-                    .map_err(sentence)?;
+                let slot = session.replace_with_effect(slot_id(slot), effect);
+                self.new_effect = Some(slot.map_err(sentence)?);
             }
             AddPlugin {
                 track,

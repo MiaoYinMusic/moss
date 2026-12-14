@@ -559,6 +559,9 @@ impl Shell {
                 w.bridge(cx, |session, cx| mixing.strip_event(session, event, cx));
             }),
         }
+        if let Some(slot) = self.mixing.new_effect.take() {
+            self.open_plugin(slot, cx);
+        }
     }
 
     fn panel_event(&mut self, event: &PanelEvent, window: &mut Window, cx: &mut Context<Self>) {

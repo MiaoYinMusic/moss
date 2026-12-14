@@ -263,6 +263,8 @@ impl Render for Panels {
                 .rounded(px(10.))
                 .shadow_lg()
                 .bg(theme::panel())
+                .border_1()
+                .border_color(theme::outline())
                 .occlude()
                 .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.raise(slot, cx);

@@ -479,11 +479,12 @@ pub(crate) fn decibels(fraction: f32) -> f32 {
 
 pub(crate) fn db_text(db: f32) -> String {
     if !db.is_finite() {
-        "−∞".into()
-    } else if db > 0. {
-        format!("+{db:.1}")
-    } else {
-        format!("{db:.1}")
+        return "−∞".into();
+    }
+    // A value on a curve can be a little beside zero.
+    match (db * 10.).round() / 10. {
+        0. => "0.0".into(),
+        db => format!("{}{db:.1}", if db > 0. { "+" } else { "" }),
     }
 }
 
@@ -1766,6 +1767,12 @@ mod tests {
     use super::*;
     use crate::mixer::examples::{catalog, strip};
     use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext};
+
+    #[test]
+    fn a_level_beside_zero_has_no_sign() {
+        let texts = [-0.04, 0.04, -0.06, 1.5, f32::NEG_INFINITY].map(db_text);
+        assert_eq!(texts, ["0.0", "0.0", "-0.1", "+1.5", "−∞"]);
+    }
 
     #[test]
     fn fader_scale_and_pan_endpoints() {
