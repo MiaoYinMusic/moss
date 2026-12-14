@@ -521,10 +521,13 @@ fn a_curve_in_a_region_moves_an_effect_behind_a_file() {
     hear_the_same(&mut anna, &mut ben);
     let slot = add_effect(&mut ben, track, bens_effect(), 0);
     agree(&mut anna, &mut ben);
-    // The second half of the bar is silent.
+    // The second half of the bar is silent. What moves during her notes is hers to
+    // say, also for his effect.
     let knob = Automated::Parameter(slot, 7);
-    let points = [(0, 0.0), (2 * BEAT, 1.0)];
-    ben.edit(|editor| editor.add_points(knob, &points)).unwrap();
+    let points = [(0, 0.0), (2 * BEAT - 1, 0.0), (2 * BEAT, 1.0)];
+    assert!(ben.edit(|editor| editor.add_points(knob, &points)).is_err());
+    anna.edit(|editor| editor.add_points(knob, &points))
+        .unwrap();
     agree(&mut anna, &mut ben);
     let sound = hear_the_same(&mut anna, &mut ben);
     assert!(loudness(&sound, 0, 2) > 0.05);
