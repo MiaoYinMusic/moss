@@ -761,6 +761,7 @@ fn remote_curves_follow_song_time_and_leave_pre_fader_sends_alone() {
     };
     let dry = render(a.clone());
     let remote = crate::RemoteFader {
+        deferred: Default::default(),
         gain: 1.,
         volume: Curve::new(Motion::Fader, [(0, -3.), (BEAT, -7.)]),
         muted: false,
@@ -802,6 +803,7 @@ fn remote_edits_and_reparenting_glide_through_automation() {
         a.remotes = gain
             .into_iter()
             .map(|gain| crate::RemoteFader {
+                deferred: Default::default(),
                 gain,
                 volume: None,
                 muted: false,

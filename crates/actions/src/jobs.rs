@@ -422,10 +422,13 @@ enum Pending {
     Rendering(JobId, Option<(Temporary, usize)>, Option<u64>),
     Reading(Arc<AtomicUsize>, mpsc::Receiver<Result<Value, String>>),
 }
-struct Temporary(PathBuf);
+struct Temporary(PathBuf, Vec<PathBuf>);
 impl Drop for Temporary {
     fn drop(&mut self) {
         // Only remove our private render. Never recursively delete a project folder.
+        for path in &self.1 {
+            let _ = std::fs::remove_file(path);
+        }
         let _ = std::fs::remove_dir(&self.0);
     }
 }
@@ -519,11 +522,14 @@ impl Jobs {
                 result
             }
             Work::Measure(track, range, frames) => {
-                let temp = Temporary(folder(
-                    s.path()
-                        .ok_or_else(|| Problem::new("Save the project before measuring."))?,
-                    &format!("moss-measure-{}", std::process::id()),
-                )?);
+                let temp = Temporary(
+                    folder(
+                        s.path()
+                            .ok_or_else(|| Problem::new("Save the project before measuring."))?,
+                        &format!("moss-measure-{}", std::process::id()),
+                    )?,
+                    Vec::new(),
+                );
                 let result = s.render_measurement(&temp.0, track, range);
                 temporary = Some((temp, frames));
                 result
@@ -648,12 +654,14 @@ impl Desk {
                     Ok(r) => r,
                     Err(e) => return Ok(done(Err(e))),
                 };
-                if let Some((temp, frames)) = temp {
-                    let path = result
-                        .files
-                        .first()
-                        .ok_or_else(|| Problem::new("render the range again to get a file"))?
-                        .clone();
+                if let Some((mut temp, frames)) = temp {
+                    temp.1 = result.files;
+                    let [path] = temp.1.as_slice() else {
+                        return Err(Problem::new(
+                            "Render the range again to get one measurement file.",
+                        ));
+                    };
+                    let path = path.clone();
                     let progress = Arc::new(AtomicUsize::new(0));
                     let worker = progress.clone();
                     let (send, receive) = mpsc::channel();
@@ -665,7 +673,6 @@ impl Desk {
                                     levels["remarks"] = json!(result.remarks);
                                     levels
                                 });
-                            let _ = std::fs::remove_file(path);
                             drop(temp);
                             let _ = send.send(answer);
                         })

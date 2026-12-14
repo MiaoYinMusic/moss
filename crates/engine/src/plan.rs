@@ -47,6 +47,8 @@ impl Default for Plan {
 /// A folder controls each path up to the first bus, without receiving audio.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RemoteFader {
+    /// Destinations where a later strip already applies this folder's gain.
+    pub deferred: Arc<[TrackKey]>,
     pub gain: f32,
     pub volume: Option<Curve>,
     pub muted: bool,

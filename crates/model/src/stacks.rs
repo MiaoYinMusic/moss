@@ -116,6 +116,18 @@ impl Project {
             .take_while(|p| self.tracks[p].kind == TrackKind::Folder)
     }
 
+    /// Apply a folder's gain at the last strip it controls on this path.
+    /// Its mute still closes every strip, including pre-fader sends.
+    pub fn volume_downstream(&self, mut to: Option<TrackId>, folder: TrackId) -> bool {
+        while let Some(id) = to {
+            if self.remote_faders(id).any(|p| p == folder) {
+                return true;
+            }
+            to = self.track(id).and_then(|t| t.output);
+        }
+        false
+    }
+
     pub fn home(&self, id: TrackId) -> TrackId {
         self.ancestors(id)
             .find(|p| self.tracks[p].kind == TrackKind::Bus)

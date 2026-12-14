@@ -760,14 +760,7 @@ impl Session {
             return Err(EditError::WrongKind("select a track to duplicate"));
         };
         let parent = e.project().track(last).and_then(|t| t.stack);
-        let below = e
-            .project()
-            .track_order()
-            .into_iter()
-            .skip_while(|t| t.id != last)
-            .skip(1)
-            .find(|t| t.stack == parent && t.id != TrackId::OUTPUT)
-            .map(|t| t.id);
+        let below = e.track_below(last);
         let label = if roots.len() == 1 {
             "Duplicate Track"
         } else {

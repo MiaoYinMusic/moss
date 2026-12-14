@@ -87,18 +87,42 @@ impl Editor {
     }
 
     pub fn remove_output_bus(&mut self, track: TrackId) -> Result<(), EditError> {
+        self.remove_output_pairs(track, None, false).map(drop)
+    }
+
+    /// Remove the requested zero-based pair, the highest pair, or all pairs.
+    pub fn remove_output_pairs(
+        &mut self,
+        track: TrackId,
+        pair: Option<u8>,
+        all: bool,
+    ) -> Result<Vec<TrackId>, EditError> {
         self.edit(ChangeKind::Edit, "Remove Instrument Output", |editor| {
-            let (_, bus) = editor
+            let mut buses: Vec<_> = editor
                 .project
                 .output_buses(track)
-                .max()
-                .ok_or(EditError::Impossible("add an instrument output first"))?;
-            if !editor.project.subtracks(bus).is_empty() {
+                .filter(|(i, _)| pair.is_none_or(|p| p == *i))
+                .collect();
+            buses.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
+            if !all {
+                buses.truncate(1);
+            }
+            if buses.is_empty() {
+                return Err(EditError::Impossible(
+                    "choose a connected instrument output after the first",
+                ));
+            }
+            let ids: Vec<_> = buses.into_iter().map(|(_, id)| id).collect();
+            if ids
+                .iter()
+                .any(|&id| !editor.project.subtracks(id).is_empty())
+            {
                 return Err(EditError::Impossible(
                     "flatten the summing stack before removing this output",
                 ));
             }
-            editor.delete_tracks(&[bus])
+            editor.delete_tracks(&ids)?;
+            Ok(ids)
         })
     }
 
@@ -157,7 +181,7 @@ impl Editor {
                     continue;
                 };
                 editor.check_way(*track, to)?;
-                let value = (to != TrackId::OUTPUT).then_some(Value::Object(to.0));
+                let value = (to != editor.project.home(*track)).then_some(Value::Object(to.0));
                 editor.put(*track, Field::OUTPUT, value.unwrap_or(Value::Unset));
             }
             Ok(())

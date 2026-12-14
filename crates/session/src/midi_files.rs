@@ -67,8 +67,10 @@ impl Session {
             at,
             division: song.division,
         };
-        let mut after = self
-            .selected_track()
+        let mut after = by
+            .is_none()
+            .then(|| self.selected_track())
+            .flatten()
             .filter(|&id| id != moss_model::TrackId::OUTPUT);
         let clips = self.edit(|editor| {
             crate::session::job_edit(editor, by, STEP, |editor| {

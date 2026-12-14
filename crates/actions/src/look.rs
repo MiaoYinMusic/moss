@@ -312,7 +312,11 @@ fn strip(session: &Session, names: &mut Names, track: &Track, skip: usize) -> Va
     }
     if project.remote_faders(track.id).next().is_some() {
         let mut db = 0.;
-        for id in std::iter::once(track.id).chain(project.remote_faders(track.id)) {
+        for id in std::iter::once(track.id).chain(
+            project
+                .remote_faders(track.id)
+                .filter(|&f| !project.volume_downstream(track.output, f)),
+        ) {
             let value = session.value_of(Automated::Volume(id)).unwrap_or_default();
             if value <= moss_model::MIN_VOLUME_DB {
                 db = moss_model::MIN_VOLUME_DB;

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::{finite, keys_between, title};
 use crate::value::Birth;
 use crate::{
@@ -37,14 +39,6 @@ impl Editor {
             editor.put(track, Field::NAME, name.as_str());
             let parent = after.and_then(|id| editor.project.track(id)?.stack);
             editor.place_in(track, parent);
-            if kind != TrackKind::Folder
-                && let Some(after) = after
-            {
-                let home = editor.project.home(after);
-                if home != TrackId::OUTPUT {
-                    editor.put(track, Field::OUTPUT, Value::Object(home.0));
-                }
-            }
             editor.order_tracks(&[track], parent, below);
             Ok(track)
         })
@@ -64,7 +58,8 @@ impl Editor {
             .expect("there are more numbers than tracks")
     }
 
-    pub(super) fn track_below(&self, track: TrackId) -> Option<TrackId> {
+    /// Next sibling in arrangement order, including hidden buses.
+    pub fn track_below(&self, track: TrackId) -> Option<TrackId> {
         let siblings = self.project.siblings(self.project.track(track)?.stack);
         siblings
             .get(siblings.iter().position(|&id| id == track)? + 1)
@@ -96,17 +91,27 @@ impl Editor {
             .count();
         let above = place.checked_sub(1).map(|i| still[i].1);
         let keys = keys_between(above, still.get(place).map(|t| t.1), moving.len());
-        if let Some(keys) = keys {
+        // A surviving child of a deleted stack still has an order key local
+        // to that stack. Re-key the visible level together on its next edit.
+        let one_level = still.iter().all(|(id, _)| {
+            self.document
+                .record(id.0)
+                .and_then(|r| r.object(Field::STACK))
+                .map(TrackId)
+                == stack
+        });
+        if one_level && let Some(keys) = keys {
             for (track, key) in moving.iter().zip(keys) {
                 self.put(*track, Field::ORDER, key);
             }
             return;
         }
-        // No number is left between the two, so all get new ones.
+
         let mut all: Vec<_> = still.iter().map(|(id, _)| *id).collect();
         all.splice(place..place, moving.iter().copied());
         let keys = keys_between(None, None, all.len()).unwrap_or_default();
         for (track, key) in all.into_iter().zip(keys) {
+            self.place_in(track, stack);
             self.put(track, Field::ORDER, key);
         }
     }
@@ -143,7 +148,7 @@ impl Editor {
     }
 
     /// Its clips are hidden with it, and come back with it. What went into a bus
-    /// goes to the main output then.
+    /// follows its home then.
     pub fn delete_tracks(&mut self, tracks: &[TrackId]) -> Result<(), EditError> {
         let label = title("Delete", tracks.len(), "Track");
         self.edit(ChangeKind::Edit, &label, |editor| {
@@ -172,12 +177,27 @@ impl Editor {
         self.edit(ChangeKind::Edit, "Duplicate Track", |editor| {
             editor.find_track(track)?;
             let all = editor.project.with_subtracks(&[track]);
-            let copies: std::collections::BTreeMap<_, _> = all
+            let copies: BTreeMap<_, _> = all
                 .iter()
                 .map(|&id| (id, TrackId(editor.new_id())))
                 .collect();
+            let mut instruments = BTreeMap::new();
             for id in all {
-                editor.copy_track(id, track, &copies, &can_run)?;
+                editor.copy_track(id, track, &copies, &mut instruments, &can_run)?;
+            }
+            // A bus may precede its instrument. Reconnect only pairs for
+            // which both the bus and the playing instrument were copied.
+            for (&id, &copy) in &copies {
+                if let Some((from, pair)) = editor.find_track(id)?.input
+                    && let Some(&slot) = instruments.get(&from)
+                {
+                    editor.put(
+                        copy,
+                        Field::INPUT,
+                        Value::Strip(copies[&from], i64::from(pair)),
+                    );
+                    editor.put(copy, Field::INPUT_SLOT, Value::Object(slot.0));
+                }
             }
             Ok(copies[&track])
         })
@@ -187,7 +207,8 @@ impl Editor {
         &mut self,
         track: TrackId,
         root: TrackId,
-        copies: &std::collections::BTreeMap<TrackId, TrackId>,
+        copies: &BTreeMap<TrackId, TrackId>,
+        instruments: &mut BTreeMap<TrackId, SlotId>,
         can_run: &impl Fn(&Device) -> bool,
     ) -> Result<(), EditError> {
         let editor = self;
@@ -208,7 +229,7 @@ impl Editor {
         } else {
             editor.put(new, Field::ORDER, old.order);
         }
-        if let Some(target) = old.output.and_then(|id| copies.get(&id)) {
+        if let Some(target) = old.wanted_output.and_then(|(_, id)| copies.get(&id)) {
             editor.put(new, Field::OUTPUT, Value::Object(target.0));
         }
         let slots: Vec<_> = editor
@@ -223,6 +244,9 @@ impl Editor {
                 continue;
             }
             let copy = SlotId(editor.new_id());
+            if slot.device.is_instrument() {
+                instruments.insert(track, copy);
+            }
             editor.put(copy, Field::BIRTH, Birth::Slot(Box::new(slot.device)));
             let skipped = [Field::BIRTH, Field::STRIP, Field::OWNER];
             editor.copy_values(slot.id.0, copy.0, &skipped);

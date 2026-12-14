@@ -14,6 +14,45 @@ impl Editor {
         );
     }
 
+    // A cut edge must not spring back when the user separates the stacks.
+    fn detach_cut_parent(&mut self, id: TrackId) {
+        let outer = self.project.ancestors(id).last().unwrap_or(id);
+        if let Some(parent) = self
+            .document
+            .record(outer.0)
+            .and_then(|r| r.object(Field::STACK))
+            && self.project.ancestors(TrackId(parent)).any(|p| p == outer)
+        {
+            self.place_in(outer, None);
+        }
+    }
+
+    fn reparent(&mut self, id: TrackId, stack: Option<TrackId>) -> Result<(), EditError> {
+        if self.find_track(id)?.stack != stack {
+            self.detach_cut_parent(id);
+            let into_bus = stack.is_some_and(|p| {
+                self.project
+                    .track(p)
+                    .is_some_and(|t| t.kind == TrackKind::Bus)
+            });
+            let old_home = self.project.home(id);
+            // Older stack edits could store the home explicitly. Leave other
+            // choices alone, except on a strip dropped straight into a bus.
+            for strip in self.project.controlled_strips(id) {
+                if (strip == id && into_bus)
+                    || self
+                        .find_track(strip)?
+                        .wanted_output
+                        .is_some_and(|(_, to)| to == old_home)
+                {
+                    self.put(strip, Field::OUTPUT, Value::Unset);
+                }
+            }
+        }
+        self.place_in(id, stack);
+        Ok(())
+    }
+
     fn roots(&self, ids: &[TrackId]) -> Result<Vec<TrackId>, EditError> {
         for &id in ids {
             if self.find_track(id)?.kind == TrackKind::Output {
@@ -35,7 +74,6 @@ impl Editor {
                 .first()
                 .ok_or(EditError::Impossible("select tracks to put in a stack"))?;
             let parent = e.find_track(first)?.stack;
-            let home = e.project.home(first);
             let id = match kind {
                 StackKind::Folder => e.add_track(TrackKind::Folder, name, None)?,
                 StackKind::Summing => {
@@ -48,19 +86,13 @@ impl Editor {
                     } else {
                         name.to_owned()
                     };
-                    let strips: Vec<_> = roots
-                        .iter()
-                        .flat_map(|&id| e.project.controlled_strips(id))
-                        .collect();
-                    let bus = e.group_into_bus(&strips, &name)?;
-                    e.set_output(&[bus], home)?;
-                    bus
+                    e.add_track(TrackKind::Bus, &name, None)?
                 }
             };
             e.place_in(id, parent);
             e.order_tracks(&[id], parent, Some(first));
             for &track in &roots {
-                e.place_in(track, Some(id));
+                e.reparent(track, Some(id))?;
             }
             e.order_tracks(&roots, Some(id), None);
             Ok(id)
@@ -99,35 +131,8 @@ impl Editor {
                     "choose a position in the destination stack",
                 ));
             }
-            let bus =
-                stack.filter(|&p| e.project.track(p).is_some_and(|t| t.kind == TrackKind::Bus));
-            let home = bus
-                .or_else(|| stack.map(|id| e.project.home(id)))
-                .unwrap_or(TrackId::OUTPUT);
             for &id in &roots {
-                if e.find_track(id)?.stack == stack {
-                    continue;
-                }
-                let old_home = e.project.home(id);
-                let mut reroute = Vec::new();
-                for strip in e.project.controlled_strips(id) {
-                    if bus.is_some()
-                        || (old_home != home && e.find_track(strip)?.output == Some(old_home))
-                    {
-                        reroute.push(strip);
-                    }
-                }
-                if old_home != home {
-                    for child in e.project.descendants(id) {
-                        if e.find_track(child)?.output == Some(old_home)
-                            && !reroute.contains(&child)
-                        {
-                            reroute.push(child);
-                        }
-                    }
-                }
-                e.set_output(&reroute, home)?;
-                e.place_in(id, stack);
+                e.reparent(id, stack)?;
             }
             e.order_tracks(&roots, stack, below);
             Ok(())
@@ -142,15 +147,15 @@ impl Editor {
             let old = e.find_track(folder)?.clone();
             let children = e.project.subtracks(folder).to_vec();
             let groups: Vec<_> = e.project.groups_of(folder).map(|g| g.id).collect();
-            let bus = e.group_into_bus(&e.project.controlled_strips(folder), &old.name)?;
-            e.set_output(&[bus], e.project.home(folder))?;
+            let bus = e.add_track(TrackKind::Bus, &old.name, None)?;
+            e.detach_cut_parent(folder);
             e.copy_values(folder.0, bus.0, &[Field::BIRTH, Field::STACK]);
             e.place_in(bus, old.stack);
             for of in [Automated::Volume, Automated::Mute] {
                 e.copy_points(of(folder), of(bus))?;
             }
             for child in children {
-                e.place_in(child, Some(bus));
+                e.reparent(child, Some(bus))?;
             }
             e.put(folder, Field::DELETED, true);
             e.settle();
@@ -176,7 +181,6 @@ impl Editor {
                 Some(StackKind::Summing) => {
                     let home = e.project.home(id);
                     let members: BTreeSet<_> = e.project.descendants(id).collect();
-                    let mut sources = Vec::new();
                     let mut clean = track.volume_db == 0.
                         && track.pan == 0.
                         && !track.muted
@@ -188,7 +192,6 @@ impl Editor {
                     for t in e.project.strips_in_order() {
                         if t.output == Some(id) {
                             clean &= members.contains(&t.id);
-                            sources.push(t.id);
                         }
                         clean &= !e.project.sends(t.id).iter().any(|s| s.to == id)
                             && !e
@@ -197,13 +200,22 @@ impl Editor {
                                 .iter()
                                 .any(|s| s.side_chain == Some(id));
                     }
-                    if clean {
-                        e.set_output(&sources, home)?;
+                    for source in members {
+                        let t = e.find_track(source)?;
+                        if !clean && t.output == Some(id) {
+                            // The retained bus no longer encloses this source.
+                            e.put(source, Field::OUTPUT, Value::Object(id.0));
+                        } else if clean && t.wanted_output.is_some_and(|(_, to)| to == id) {
+                            // A missing destination may come back on undo.
+                            // Only clear an explicit choice of this bus.
+                            e.put(source, Field::OUTPUT, Value::Unset);
+                        }
                     }
                     clean
                 }
                 None => return Err(EditError::WrongKind("choose a track stack to flatten")),
             };
+            e.detach_cut_parent(id);
             for &child in &children {
                 e.place_in(child, track.stack);
             }
@@ -229,9 +241,23 @@ impl Editor {
                 Ok((x + y).clamp(MIN_VOLUME_DB, MAX_VOLUME_DB))
             }
         };
-        let fixed = combine(a.volume_db, b.volume_db)?;
+        let volume_here = !self.project.volume_downstream(b.output, folder);
+        let fixed = if !volume_here {
+            b.volume_db
+        } else if [folder, id]
+            .iter()
+            .any(|&t| self.project.heard_curve(Automated::Volume(t)).is_some())
+        {
+            // Only the curve is heard. Limit the fallback for when it is removed.
+            combine(a.volume_db, b.volume_db).unwrap_or(MAX_VOLUME_DB)
+        } else {
+            combine(a.volume_db, b.volume_db)?
+        };
         for of in [Automated::Volume, Automated::Mute] {
             let volume = matches!(of(id), Automated::Volume(_));
+            if volume && !volume_here {
+                continue;
+            }
             let remote = self.project.heard_curve(of(folder));
             let own = self.project.curve(of(id));
             if remote.is_none()
@@ -297,7 +323,7 @@ fn refine(
         }
         let db = at(tick)?;
         let linear = Motion::Fader.between(x, y, (tick - start) as f64 / (end - start) as f64);
-        if (linear - db).abs() > 0.001 {
+        if (linear - db).abs() > 0.01 {
             refine(points, (start, x), (tick, db), at)?;
             points.push((tick, db));
             refine(points, (tick, db), (end, y), at)?;

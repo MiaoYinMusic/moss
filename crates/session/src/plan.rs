@@ -505,7 +505,15 @@ impl Mix {
                     let volume = Automated::Volume(folder);
                     let mute = Automated::Mute(folder);
                     let mute_curve = curve(mute);
+                    let deferred = track
+                        .output
+                        .into_iter()
+                        .chain(project.sends(id).iter().map(|s| s.to))
+                        .filter(|&to| project.volume_downstream(Some(to), folder))
+                        .map(key_of)
+                        .collect();
                     Some(moss_engine::RemoteFader {
+                        deferred,
                         gain: gain_of(held(volume).unwrap_or(t.volume_db)),
                         volume: curve(volume),
                         muted: held(mute).map_or(t.muted && mute_curve.is_none(), |v| v >= 0.5),

@@ -133,6 +133,31 @@ impl Piece {
         self.tracks.len() > 1
     }
 
+    /// Place combined audio alongside the first source, moving out of
+    /// folders that would otherwise attenuate only part of the recording.
+    pub fn anchor(&self, project: &Project) -> TrackId {
+        let first = self.tracks[0];
+        let mut after = first;
+        for folder in project.remote_faders(first) {
+            if self
+                .tracks
+                .iter()
+                .all(|&id| project.remote_faders(id).any(|p| p == folder))
+            {
+                break;
+            }
+            after = folder;
+        }
+        after
+    }
+
+    pub fn measured_folder(&self, project: &Project) -> Option<TrackId> {
+        match self.tracks.as_slice() {
+            [id] if project.stack_kind(*id) == Some(moss_model::StackKind::Folder) => Some(*id),
+            _ => None,
+        }
+    }
+
     pub fn all_muted(&self, project: &Project) -> bool {
         self.tracks.iter().all(|&id| {
             project.track(id).is_some_and(|t| t.muted)
@@ -293,8 +318,26 @@ impl Session {
         } else {
             FilesPerBounce::Track
         };
-        let (mut pieces, skipped_muted) = source.pieces(self.project(), grouping, false)?;
         let range = self.bounce_range(options.range)?;
+        // Keep a metered folder as one signal. Export still splits its strips.
+        let (mut pieces, skipped_muted) = if matches!(purpose, Purpose::Measure)
+            && let BounceSource::Tracks(selected) = &source
+            && let [id] = selected.as_slice()
+            && self.project().stack_kind(*id) == Some(moss_model::StackKind::Folder)
+        {
+            (
+                vec![Piece {
+                    name: "Folder".into(),
+                    tracks: vec![*id],
+                    clips: BTreeSet::new(),
+                    range,
+                    path: None,
+                }],
+                false,
+            )
+        } else {
+            source.pieces(self.project(), grouping, false)?
+        };
         let mut used = BTreeSet::new();
         for piece in &mut pieces {
             if regions {

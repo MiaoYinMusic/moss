@@ -947,22 +947,9 @@ impl Act for RemoveOutput {
             return Err(Problem::new("Give pair or all, not both."));
         }
         let t = s.track(&self.track)?.id;
-        let mut buses = s
-            .project()
-            .output_buses(t)
-            .filter(|(i, _)| self.pair.is_none_or(|p| p == i + 1))
-            .collect::<Vec<_>>();
-        buses.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
-        if !self.all {
-            buses.truncate(1);
-        }
-        if buses.is_empty() {
-            return Err(Problem::new(
-                "Read strip and choose a connected output pair after the first.",
-            ));
-        }
-        let ids = buses.into_iter().map(|(_, id)| id).collect::<Vec<_>>();
-        s.editor.delete_tracks(&ids)?;
+        let ids =
+            s.editor
+                .remove_output_pairs(t, self.pair.map(|p| p.saturating_sub(1)), self.all)?;
         Ok(
             json!({"removed":ids.into_iter().map(|id|s.name_of(Thing::Track(id))).collect::<Vec<_>>()}),
         )

@@ -223,7 +223,8 @@ impl Level {
                     || track.remotes.iter().zip(&*old.remotes).any(|(r, b)| {
                         !same_curve(r.mute.as_ref(), b.mute.as_ref())
                             || post
-                                && (r.gain != b.gain
+                                && (r.deferred != b.deferred
+                                    || r.gain != b.gain
                                     || !same_curve(r.volume.as_ref(), b.volume.as_ref()))
                     })
                     || (tap != Tap::PreFader && a.volume.is_none() && track.gain != old.gain)
@@ -334,7 +335,11 @@ fn gains(track: &PlanTrack, send: Option<&PlanSend>, tick: f64) -> [f32; 2] {
             .volume
             .as_ref()
             .map_or(track.gain, |c| gain_of(c.at(tick)));
+        let to = send.map(|s| s.to).or(track.output);
         for r in &*track.remotes {
+            if to.is_some_and(|key| r.deferred.contains(&key)) {
+                continue;
+            }
             gain *= r.volume.as_ref().map_or(r.gain, |c| gain_of(c.at(tick)));
         }
     }

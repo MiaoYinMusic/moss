@@ -2412,3 +2412,147 @@ fn stack_exports_follow_remote_faders_and_capture_a_single_bus() {
     );
     assert_same_sound(&before, &bounce(&mut rig));
 }
+
+#[test]
+fn stack_flatten_keeps_one_folder_gain_on_each_output_and_send() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = sing(&mut rig, 1);
+    let sum = rig
+        .create_track_stack(&[a], moss_model::StackKind::Summing, "Sum")
+        .unwrap();
+    let f = rig
+        .create_track_stack(&[sum], moss_model::StackKind::Folder, "F")
+        .unwrap();
+    rig.edit(|e| {
+        e.set_volume(sum, -1.)?;
+        e.add_points(Automated::Volume(f), &[(0, -6.), (BAR, -12.)])?;
+        Ok(())
+    })
+    .unwrap();
+    let before = bounce(&mut rig);
+    rig.flatten_track_stack(sum).unwrap();
+    assert_same_sound(&before, &bounce(&mut rig));
+    rig.edit(|e| {
+        let mid = e.add_track(TrackKind::Bus, "Bridge", None)?;
+        e.set_output(&[a], mid)?;
+        e.set_output(&[mid], sum)?;
+        let hall = e.add_track(TrackKind::Bus, "Hall", None)?;
+        let post = e.add_send(a, hall)?;
+        e.set_send_level(post, -1.)
+    })
+    .unwrap();
+    let twice: Vec<_> = before.iter().map(|v| v * 2.).collect();
+    assert_same_sound(&twice, &bounce(&mut rig));
+    rig.edit(|e| {
+        let pre = e.project().sends(a)[0].id;
+        e.set_send_tap(pre, moss_model::Tap::PreFader)?;
+        e.mute_tracks(&[f], true)
+    })
+    .unwrap();
+    assert_eq!(peak(&bounce(&mut rig)), 0.);
+}
+
+#[test]
+fn stack_combined_bounce_prints_only_unshared_folder_controls() {
+    for (first_inside, mute) in [(false, false), (true, false), (false, true)] {
+        let mut rig = Rig::new("Anna");
+        let (a, _) = sing(&mut rig, 1);
+        let (b, _) = sing(&mut rig, 1);
+        let g = rig
+            .create_track_stack(
+                &[if first_inside { a } else { b }],
+                moss_model::StackKind::Folder,
+                "G",
+            )
+            .unwrap();
+        let f = rig
+            .create_track_stack(
+                &[if first_inside { b } else { a }, g],
+                moss_model::StackKind::Folder,
+                "F",
+            )
+            .unwrap();
+        rig.edit(|e| {
+            e.set_volume(f, -3.)?;
+            if mute {
+                e.mute_tracks(&[g], true)?;
+            } else {
+                e.add_points(Automated::Volume(g), &[(0, -10.), (BAR, -5.)])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let before = bounce(&mut rig);
+        rig.take_finished();
+        rig.bounce_in_place(BounceSource::Tracks(vec![f]), InPlaceOptions::default())
+            .unwrap();
+        done(&mut rig);
+        let result = rig.take_finished().pop().unwrap().1.unwrap();
+        assert_eq!(
+            rig.project().track(result.tracks[0]).unwrap().stack,
+            Some(f)
+        );
+        assert_same_sound(&before, &bounce(&mut rig));
+    }
+}
+
+#[test]
+fn stack_bounce_reports_outside_sends_and_keeps_the_sources() {
+    for source in [
+        SourceAction::Mute,
+        SourceAction::Delete,
+        SourceAction::Leave,
+    ] {
+        let mut rig = Rig::new("Anna");
+        let (a, clip) = sing(&mut rig, 1);
+        let choir = rig
+            .create_track_stack(&[a], moss_model::StackKind::Summing, "Choir")
+            .unwrap();
+        rig.edit(|e| {
+            let hall = e.add_track(TrackKind::Bus, "Hall", None)?;
+            let send = e.add_send(a, hall)?;
+            e.set_send_level(send, 0.)
+        })
+        .unwrap();
+        rig.bounce_in_place(
+            BounceSource::Tracks(vec![choir]),
+            InPlaceOptions {
+                source,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        done(&mut rig);
+        let result = rig.take_finished().pop().unwrap().1.unwrap();
+        assert!(
+            result.remarks.iter().any(|r| r.contains("Hall")),
+            "{:?}",
+            result.remarks
+        );
+        assert!(!rig.project().clip(clip).unwrap().muted);
+    }
+}
+
+#[test]
+fn stack_duplicates_ignore_hidden_buses_after_the_last_row() {
+    let mut rig = Rig::new("Anna");
+    let (b, c) = rig
+        .edit(|e| {
+            let a = e.add_track(TrackKind::Audio, "A", None)?;
+            let bus = e.add_track(TrackKind::Bus, "Bus 1", None)?;
+            e.add_send(a, bus)?;
+            Ok((
+                e.add_track(TrackKind::Audio, "B", None)?,
+                e.add_track(TrackKind::Audio, "C", None)?,
+            ))
+        })
+        .unwrap();
+    let copies = rig.duplicate_tracks(&[b, c]).unwrap();
+    let rows: Vec<_> = rig
+        .project()
+        .tracks_in_order()
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(rows[rows.len() - 4..], [b, c, copies[0], copies[1]]);
+}

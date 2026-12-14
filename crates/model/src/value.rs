@@ -37,7 +37,7 @@ impl Field {
     pub const MUTED: Self = Self(23);
     /// The Flex mode of an audio track. Not set: Flex is off.
     pub const FLEX: Self = Self(24);
-    /// The bus that the track goes into. Not set: the main output.
+    /// An explicit destination, or true for No Output. Unset follows the stack.
     pub const OUTPUT: Self = Self(25);
     /// Whether a bus or the main output has a row in the tracks area.
     pub const SHOWN: Self = Self(26);
