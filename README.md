@@ -66,6 +66,8 @@ Choose **New Project**, give it a name and click **Create**.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
 
+**To sing a line until it is right**, drag a range in the upper half of the ruler and record round it. Moss keeps every pass as a take. When you stop, the region opens and shows them all, the newest on top. Drag over the best part of each one, and Moss puts them together. The small arrow in the title of the region has the list of takes.
+
 ### Try two copies on one Mac
 
 Sharing has only been tried with two copies on one Mac. Invites currently work on that Mac only.
