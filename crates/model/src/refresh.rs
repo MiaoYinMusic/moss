@@ -88,6 +88,10 @@ impl Project {
                 Some(Birth::Track(kind)) => {
                     let id = TrackId(id);
                     rerouted = true;
+                    if let Some(birth) = record.entry(Field::BIRTH) {
+                        let order = record.integer(Field::ORDER).unwrap_or(0);
+                        self.births.0.insert(id, (birth.origin, order));
+                    }
                     if *kind == TrackKind::Instrument
                         && self.track(id).map(|t| t.ignores_automation)
                             != (!record.is_deleted())
@@ -272,6 +276,7 @@ impl Project {
             self.refresh_strip(*track);
         }
         if rerouted || !strips.is_empty() {
+            self.refresh_stacks(document, &mut dirty.tracks);
             let changed = self.refresh_routes();
             for id in &changed {
                 if let Some((from, _)) = self.track(*id).and_then(|t| t.input) {
@@ -412,6 +417,15 @@ impl Project {
         if !clips.is_empty() || !strips.is_empty() {
             for &track in &dirty.tracks {
                 self.refresh_region_points(track);
+            }
+        }
+        // A remote changes the sound and any detector fed by its strips.
+        for folder in dirty.tracks.clone() {
+            if self
+                .track(folder)
+                .is_some_and(|t| t.kind == TrackKind::Folder)
+            {
+                dirty.tracks.extend(self.controlled_strips(folder));
             }
         }
         // A changed source can invalidate a print on another strip.
@@ -813,6 +827,7 @@ fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
         kind,
         colour: record.colour(),
         order: record.integer(Field::ORDER).unwrap_or(0),
+        created: 0,
         volume_db: volume.clamp(MIN_VOLUME_DB, MAX_VOLUME_DB),
         pan: record.number(Field::PAN).unwrap_or(0.0).clamp(-1.0, 1.0),
         muted: record.flag(Field::MUTED),
@@ -834,6 +849,7 @@ fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
             ))
         }),
         no_output: record.flag(Field::OUTPUT),
+        stack: None,
         is_shown: kind.has_clips() || record.flag(Field::SHOWN),
         ignores_automation: record.flag(Field::IGNORES_AUTOMATION),
         wanted_output,
@@ -852,6 +868,7 @@ pub(crate) fn main_output(record: Option<&Record>) -> Track {
     Track {
         name: name.to_owned(),
         order: record.integer(Field::ORDER).unwrap_or(i64::MAX),
+        created: 0,
         wanted_output: None,
         ..track(TrackId::OUTPUT, TrackKind::Output, record)
     }

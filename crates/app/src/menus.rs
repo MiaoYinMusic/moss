@@ -639,6 +639,7 @@ impl Shell {
             Popup::View => vec![
                 vec![
                     command::<ToggleCatch>(timeline.catch),
+                    command::<FollowTrackStacks>(self.document.read(cx).session().follows_stacks()),
                     command::<ToggleGlobalTracks>(timeline.globals.is_shown),
                     command::<ConfigureGlobalTracks>(false),
                     command::<ToggleAutomation>(timeline.automation.is_shown),
@@ -949,6 +950,15 @@ impl Shell {
                     renamed::<DeleteTrack>(format!("Delete {n} Tracks")),
                 ],
             };
+            if n > 0 {
+                items.push(command::<CreateTrackStack>(false));
+                if let Some(main) = w.stack_target() {
+                    if w.project().stack_kind(main) == Some(moss_model::StackKind::Folder) {
+                        items.push(command::<ConvertFolderStack>(false));
+                    }
+                    items.push(command::<FlattenTrackStack>(false));
+                }
+            }
             items.push(choice("Track Color…", false, move |shell, cx| {
                 shell.open_popup = Some(Popup::TrackColour(id));
                 cx.notify();
@@ -964,7 +974,7 @@ impl Shell {
                     && (slot.device.is_instrument() || !w.project().segments(id).is_empty())
             })
         });
-        let can_arm = tracks.iter().any(|&id| {
+        let can_arm = w.project().with_subtracks(&tracks).iter().any(|&id| {
             w.project().track(id).is_some_and(|t| t.kind.has_clips())
                 && w.project()
                     .instrument(id)
@@ -986,7 +996,10 @@ impl Shell {
                     .chain(can_arm.then(record))
                     .chain(can_render.then(for_others))
                     .collect(),
-                vec![show],
+                (track.stack.is_none() && w.project().stack_kind(id).is_none())
+                    .then_some(show)
+                    .into_iter()
+                    .collect(),
             ];
         }
         vec![

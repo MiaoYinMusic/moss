@@ -4,6 +4,7 @@
 mod audio;
 mod automation;
 mod globals;
+mod stacks;
 mod takes;
 
 use std::rc::Rc;

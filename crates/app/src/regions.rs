@@ -4,7 +4,7 @@ use crate::globals::Selected;
 use crate::region_clipboard::Clipboard;
 use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
 use crate::timeline_paint::clip_title_bottom;
-use crate::workspace::Workspace;
+use crate::workspace::{Overview, Workspace};
 use gpui::{
     App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels, Point,
     Window, point,
@@ -127,6 +127,7 @@ pub struct RegionDrag {
     pub now: Pt,
     part: Part,
     toggle: bool,
+    overview: Option<TrackId>,
     pub copy: bool,
     pub alias: bool,
     stretch: Option<f64>,
@@ -140,6 +141,12 @@ impl RegionDrag {
             Part::Curve { owner, .. } | Part::Fade { owner, .. } => owner,
             _ => self.id,
         }
+    }
+
+    fn horizontal_only(self, w: &Workspace) -> bool {
+        self.overview.is_some()
+            || w.selected_regions()
+                .any(|c| w.session().visible_parent(c.track, false) != c.track)
     }
 
     pub fn pitch_offset(self, clip: ClipId, n: moss_model::PitchNote) -> i32 {
@@ -186,7 +193,13 @@ impl Timeline {
         let w = self.document.read(cx);
         self.select(
             w.selection().track,
-            w.project().clips().map(|c| c.id).collect(),
+            // Every hidden region belongs to a visible overview block.
+            w.project()
+                .tracks_in_order()
+                .into_iter()
+                .flat_map(|t| w.project().clips_on(t.id))
+                .map(|c| c.id)
+                .collect(),
             cx,
         );
     }
@@ -196,6 +209,27 @@ impl Timeline {
         let Some(track) = w.selection().track else {
             return;
         };
+        let track = w.session().visible_parent(track, false);
+        if w.session().closed(track, false) {
+            let blocks = w.overview(track);
+            let selected = |b: &Overview| b.clips.iter().any(|&id| w.is_selected(id));
+            let block = if next {
+                let index = blocks.iter().rposition(selected).map_or(0, |i| i + 1);
+                blocks.get(index)
+            } else {
+                let end = blocks.iter().position(selected).unwrap_or(blocks.len());
+                blocks[..end].last()
+            };
+            if let Some(block) = block {
+                self.viewport.follow(block.start as f64, self.extent(cx));
+                self.select(
+                    Some(track),
+                    w.with_partners(block.clips.iter().copied()),
+                    cx,
+                );
+            }
+            return;
+        }
         let chosen = {
             let mut lane = w.between(track, 0, MAX_TIME);
             if next {
@@ -374,9 +408,10 @@ impl Timeline {
             let Some(track) = w.selection().track else {
                 return;
             };
-            if w.project()
-                .track(track)
-                .is_some_and(|t| !t.kind.has_clips())
+            if !w.session().closed(track, false)
+                && w.project()
+                    .track(track)
+                    .is_some_and(|t| !t.kind.has_clips())
             {
                 return w.complain(NO_REGIONS, cx);
             }
@@ -393,11 +428,28 @@ impl Timeline {
         Some(
             self.document
                 .read(cx)
-                .project()
-                .tracks_in_order()
+                .session()
+                .visible_tracks(false)
                 .get(row)?
                 .id,
         )
+    }
+
+    pub(crate) fn block_under(&self, p: Pt, cx: &Context<Self>) -> Option<(TrackId, Overview)> {
+        if !self.areas.lanes.contains(&p) {
+            return None;
+        }
+        let main = self.track_under(p, cx)?;
+        let w = self.document.read(cx);
+        if !w.session().closed(main, false) || self.y_in_row(p) >= self.viewport.track_height() {
+            return None;
+        }
+        let at = self.tick_under(p).floor() as Ticks;
+        let block = w
+            .overview(main)
+            .into_iter()
+            .find(|b| b.start <= at && at < b.end)?;
+        Some((main, block))
     }
 
     pub fn clip_under<'a>(&self, p: Pt, cx: &'a Context<Self>) -> Option<&'a Clip> {
@@ -506,6 +558,13 @@ impl Timeline {
     }
 
     pub fn region_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
+        if self.block_under(p, cx).is_some() {
+            return Some(if self.tool == Tool::Scissors {
+                CursorStyle::Crosshair
+            } else {
+                CursorStyle::OpenHand
+            });
+        }
         let c = self.clip_under(p, cx)?;
         if self.tool == Tool::Scissors {
             return Some(CursorStyle::Crosshair);
@@ -533,6 +592,23 @@ impl Timeline {
             return;
         }
         let w = self.document.read(cx);
+        if event.click_count == 2
+            && let Some(main) = self.track_under(p, cx)
+            && w.session().closed(main, false)
+        {
+            self.document
+                .update(cx, |w, cx| w.toggle_stack(main, false, false, cx));
+            return;
+        }
+        if let Some((main, block)) = self.block_under(p, cx) {
+            if self.tool == Tool::Scissors {
+                self.select(Some(main), w.with_partners(block.clips), cx);
+                self.split(self.snapped_tick_under(p, m, cx), cx);
+                return;
+            }
+            self.start_region_drag(event, main, &block.clips, Part::Move, cx);
+            return;
+        }
         if let Some(c) = self.clip_under(p, cx) {
             let id = c.id;
             if self.tool == Tool::Scissors {
@@ -555,23 +631,7 @@ impl Timeline {
                 return;
             }
             let part = self.part(c, p, m, cx);
-            let selected = w.is_selected(id);
-            let ids = match selected {
-                true => w.selection().regions.clone(),
-                false if m.shift && !m.alt => w.toggled(id),
-                false => w.with_partners([id]),
-            };
-            self.select(track, ids, cx);
-            self.gesture = Some(Gesture::Region(RegionDrag {
-                id,
-                pressed: p,
-                now: p,
-                part,
-                toggle: selected && m.shift,
-                copy: false,
-                alias: false,
-                stretch: None,
-            }));
+            self.start_region_drag(event, c.track, &[id], part, cx);
         } else if (event.click_count == 2 || self.tool == Tool::Pencil)
             && let Some(id) = self.track_under(p, cx)
             && let Some(kind) = w.project().track(id).map(|t| t.kind)
@@ -594,6 +654,42 @@ impl Timeline {
         }
     }
 
+    fn start_region_drag(
+        &mut self,
+        event: &MouseDownEvent,
+        track: TrackId,
+        clicked: &[ClipId],
+        part: Part,
+        cx: &mut Context<Self>,
+    ) {
+        let w = self.document.read(cx);
+        let m = event.modifiers;
+        let overview = w.session().closed(track, false).then_some(track);
+        let id = clicked[0];
+        let selected = clicked.iter().all(|&id| w.is_selected(id));
+        let ids = if selected {
+            w.selection().regions.clone()
+        } else {
+            let mut ids = w.with_partners(clicked.iter().copied());
+            if m.shift && !m.alt {
+                ids.splice(0..0, w.selection().regions.iter().copied());
+            }
+            ids
+        };
+        self.select(Some(track), ids, cx);
+        self.gesture = Some(Gesture::Region(RegionDrag {
+            id,
+            pressed: event.position,
+            now: event.position,
+            part,
+            toggle: selected && m.shift,
+            overview,
+            copy: false,
+            alias: false,
+            stretch: None,
+        }));
+    }
+
     /// An empty one for notes, one bar long.
     pub fn add_region(&mut self, track: TrackId, start: Ticks, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
@@ -614,16 +710,25 @@ impl Timeline {
         let w = self.document.read(cx);
         let from = self.tick_under(area.origin).floor() as Ticks;
         let to = self.tick_under(area.bottom_right()).ceil() as Ticks;
-        for (row, t) in w.project().tracks_in_order().iter().enumerate() {
+        for (row, t) in w.session().visible_tracks(false).iter().enumerate() {
             let lane = self.lane_bounds(row);
             if lane.top() < area.bottom() && lane.bottom() > area.top() {
-                ids.extend(w.between(t.id, from, to).map(|c| c.id));
+                if w.session().closed(t.id, false) {
+                    ids.extend(
+                        w.overview(t.id)
+                            .into_iter()
+                            .filter(|b| b.start < to && b.end > from)
+                            .flat_map(|b| b.clips),
+                    );
+                } else {
+                    ids.extend(w.between(t.id, from, to).map(|c| c.id));
+                }
             }
         }
         let track = self.track_under(band.pressed, cx).or_else(|| {
             ids.first()
                 .and_then(|id| w.project().clip(*id))
-                .map(|c| c.track)
+                .map(|c| w.session().visible_parent(c.track, false))
         });
         let mut ids = w.with_partners(ids);
         if band.extend {
@@ -694,11 +799,12 @@ impl Timeline {
             }
             drag.stretch = Some(ratio.max(1. / anchor.length as f64));
         }
-        let tracks = project.tracks_in_order();
+        let tracks = self.document.read(cx).session().visible_tracks(false);
         let index = |id| tracks.iter().position(|t| t.id == id);
         let mut rows = 0;
         if drag.part == Part::Move {
-            if let Some(row) = self.row_at((drag.now.y - self.areas.lanes.top()).into())
+            if !drag.horizontal_only(w)
+                && let Some(row) = self.row_at((drag.now.y - self.areas.lanes.top()).into())
                 && let Some(home) = index(anchor.track)
             {
                 rows = row as isize - home as isize;
@@ -836,12 +942,12 @@ impl Timeline {
             }
             return;
         }
-        if drag.part == Part::Move
+        let w = self.document.read(cx);
+        let horizontal = drag.horizontal_only(w);
+        if !horizontal
+            && drag.part == Part::Move
             && passed_threshold(drag.pressed, drag.now)
-            && self
-                .document
-                .read(cx)
-                .project()
+            && w.project()
                 .clip(drag.id)
                 .is_some_and(|c| c.kind == TrackKind::Audio)
             && let Some(target) = self.sample_target(drag.now, cx)
@@ -852,15 +958,11 @@ impl Timeline {
             return;
         }
         // Dropping on a bus must not move the region along its original track.
-        if drag.part == Part::Move
+        if !horizontal
+            && drag.part == Part::Move
             && !preview.is_empty()
             && let Some(id) = self.track_under(drag.now, cx)
-            && self
-                .document
-                .read(cx)
-                .project()
-                .track(id)
-                .is_some_and(|t| !t.kind.has_clips())
+            && w.project().track(id).is_some_and(|t| !t.kind.has_clips())
         {
             return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
         }
@@ -870,16 +972,32 @@ impl Timeline {
             };
             let track = c.track;
             if preview.is_empty() {
-                let ids = if drag.toggle {
-                    w.toggled(drag.id)
-                } else if self.before_drag.regions.contains(&drag.id)
-                    || w.selection().regions.len() == 1
-                {
-                    w.with_partners([drag.id])
+                let clicked = if let Some(main) = drag.overview {
+                    let Some(block) = w
+                        .overview(main)
+                        .into_iter()
+                        .find(|b| b.clips.contains(&drag.id))
+                    else {
+                        return;
+                    };
+                    block.clips
                 } else {
-                    return;
+                    vec![drag.id]
                 };
-                w.select(Some(track), ids, cx);
+                if !clicked
+                    .iter()
+                    .all(|id| self.before_drag.regions.contains(id))
+                {
+                    // Pressing an unselected region already added or selected it.
+                    return;
+                }
+                let mut ids = w.with_partners(clicked);
+                if drag.toggle {
+                    let mut rest = w.selection().regions.clone();
+                    rest.retain(|id| !ids.contains(id));
+                    ids = rest;
+                }
+                w.select(Some(w.session().visible_parent(track, false)), ids, cx);
                 return;
             }
             let Some(anchor) = preview.iter().find(|c| c.id == drag.target()) else {
@@ -899,7 +1017,11 @@ impl Timeline {
                     if let Some(ids) = w.edit(cx, |e| {
                         e.drag_regions(&targets, drag.copy, drag.alias, self.drag_mode)
                     }) {
-                        w.select(Some(anchor.track), ids, cx);
+                        w.select(
+                            Some(w.session().visible_parent(anchor.track, false)),
+                            ids,
+                            cx,
+                        );
                     }
                 }
                 Part::Left | Part::Right => {
@@ -962,7 +1084,7 @@ fn place(
         }
     });
     if let Some(ids) = ids {
-        w.select(Some(track), ids, cx);
+        w.select(Some(w.session().visible_parent(track, false)), ids, cx);
     }
 }
 

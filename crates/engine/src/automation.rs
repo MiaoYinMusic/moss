@@ -29,6 +29,10 @@ impl Timeline {
         let automated = tracks.iter().any(|track| {
             let a = &track.automation;
             a.volume.is_some()
+                || track
+                    .remotes
+                    .iter()
+                    .any(|r| r.mute.is_some() || r.volume.is_some())
                 || a.pan.is_some()
                 || a.mute.is_some()
                 || !a.parameters.is_empty()

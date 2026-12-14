@@ -129,7 +129,8 @@ struct Quantize {
 | 要改的 | 操作和参数 |
 | --- | --- |
 | 乐器 | `add_track` 给 `kind:"instrument"` 和 `instrument`，已有轨道用 `add_effect`。自带乐器可选 Synth、Drums、Sampler。给 `preset` 先载入，再按 `knobs` 调整。Drums 的 `add_notes.drums` 用鼓名；读出的音符第五项也是鼓名 |
-| 效果与路由 | `add_effect` 的 `effect` 可给厂商和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true` |
+| 轨道文件夹 | `create_track_stack` 给 `tracks`、`kind`（`folder` 或 `summing`）和可选的 `name`。`flatten_track_stack`、`convert_folder_stack` 给主轨 `track`。`move_tracks` 可给 `stack`，`null` 移到最外层。`read` 工程返回 `stack`，主轨另有 `stack_kind`、`subtracks`，受遥控的通道条有 `effective_volume_db`。复制或删除主轨包括所有子轨 |
+| 效果与路由 | `add_effect` 的 `effect` 可给厂商和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true`。要删的总线有子轨时，先拆开，整次请求都不删 |
 | MIDI 效果 | 用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/16","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。`apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果 |
 | Sampler | `add_zone` 给 `slot` 和 `region`（整份源录音），或单独发带 `path` 的文件导入任务。`set_zone` 给 `zone` 和要改的字段，时间以秒计，`loop_seconds:null` 取消循环。`map_zones` 从 `first` 起逐键排列。`slice_region` 给 `region`，按起音切片并写出对应的 MIDI 音符 |
 | 混音组 | `add_group`、`set_group` 的 `tracks` 给完整成员列表，`settings` 只给要改的开关。`set_strip` 默认 `take_along:true`，`moved_with` 是一起改变的其他通道。给 `alone:true` 或 `take_along:false` 单改。窗口的选中状态和本地组总开关不影响操作 |
@@ -153,11 +154,11 @@ struct Quantize {
 
 `Desk::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `Desk::job` 查询，或用 `Desk::cancel` 取消。`finished` 为真时读取一次 `result` 或 `error`。导入、采样、归一化、就地并轨完成时才写入修改，沿用提交时的 agent 和标签。改动的编号在 `result.step`。`slice_region` 完成前若有人改过 Flex 标记、音高、模式或选用的遍，转换失败，原片段继续发声，请重新转换。
 
-先保存工程再导入音频、测量或导出。导出写入工程内新的 `Export N` 目录。测量整段混音或一条轨道（含声像，不含发送返回），后台读临时 WAV 后删除，不显示导出通知。结果里的 `remarks` 列出缺失或过期的声音（包括音符用到但还没收到的采样）和没有运行的效果器。给出峰值、RMS 和五段频谱（分界 120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。`loudness_lufs` 是综合响度，用与片段测量相同的表。太短（不足 400 毫秒）或低于门限时是 `null`。
+先保存工程再导入音频、测量或导出。导出写入工程内新的 `Export N` 目录。测量整段混音或一条轨道（含声像，不含发送返回）。测量 Folder 时把里面的通道条合成一个声音，算上静音和自动化。后台读临时 WAV 后删除，不显示导出通知。结果里的 `remarks` 列出缺失或过期的声音（包括音符用到但还没收到的采样）和没有运行的效果器。给出峰值、RMS 和五段频谱（分界 120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。`loudness_lufs` 是综合响度，用与片段测量相同的表。太短（不足 400 毫秒）或低于门限时是 `null`。
 
 音频片段的 `set_region` 还接受 `transpose`（−24 到 24 半音）、`fine_tune`（−100 到 100 音分）、`fade_in_curve`、`fade_out_curve`（−99 到 99）、`fade_type`（`out`、`crossfade`、`equal_power`、`s_curve`，交叉渐变写在相接的前一段上，长度用 `fade_out_ms`）、`reverse` 和 `stretch_percent`（25 到 400）。`read details` 还区分反转开关和实际播放方向 `reversed`。
 
-`normalize_regions` 选 `peak_dbfs` 或 `loudness_lufs`，`group` 可用 `all`、`per_track`、`individually`。结果列出受限的和跳过的片段。`import_audio` 和 `import_midi` 给 `path` 和歌曲位置 `at`，音频还可给已有的 `track`。只用人提供的绝对路径，文件只读，拒绝文件夹和通往点开头的隐藏目录的链接。注意导入文件也会共享。
+`normalize_regions` 选 `peak_dbfs` 或 `loudness_lufs`，`group` 可用 `all`、`per_track`、`individually`。结果列出受限的和跳过的片段。`import_audio` 和 `import_midi` 给 `path` 和歌曲位置 `at`，音频还可给已有的 `track`。导入 MIDI 总是在最外层末尾新建轨道，窗口里选了哪条都一样。只用人提供的绝对路径，文件只读，拒绝文件夹和通往点开头的隐藏目录的链接。注意导入文件也会共享。
 
 ## 6. MCP 的工具
 
@@ -183,11 +184,11 @@ struct Quantize {
 3. 每个操作至少有一个测试，用的是 JSON，不是 Rust 结构；`find_actions` 给的例子都真的能跑。
 4. `scripts/drive-agent.py` 通过 `moss mcp` 在共享的空工程编出十六小节，包含侧链、琶音、分组、采样切片和音高校正，调到 −16 LUFS ±1。两份工程并轨后逐样本比较。
 
-## 8. 当前操作清单（88 项）
+## 8. 当前操作清单（91 项）
 
 | 类别 | 操作 |
 | --- | --- |
-| 轨道与发送 | `add_track`、`set_strip`、`set_output`、`set_track_inputs`、`arm_tracks`、`delete_track`、`duplicate_track`、`move_tracks`、`group_into_bus`、`add_send`、`set_send`、`remove_send`、`add_output_bus`、`remove_output_bus` |
+| 轨道与发送 | `add_track`、`set_strip`、`set_output`、`set_track_inputs`、`arm_tracks`、`delete_track`、`duplicate_track`、`move_tracks`、`create_track_stack`、`flatten_track_stack`、`convert_folder_stack`、`group_into_bus`、`add_send`、`set_send`、`remove_send`、`add_output_bus`、`remove_output_bus` |
 | 混音组 | `add_group`、`set_group`、`remove_group` |
 | 效果器 | `add_effect`、`set_effect`、`move_effect`、`replace_effect`、`remove_effect`、`set_parameter`、`set_midi_chord`、`apply_midi_effects` |
 | Sampler | `add_zone`、`set_zone`、`map_zones`、`remove_zone`、`slice_region` |

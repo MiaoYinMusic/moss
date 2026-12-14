@@ -829,7 +829,9 @@ impl Inspector {
         };
         let shape = match kind {
             StripKind::Audio => Icon::Wave,
-            _ => Icon::Keys,
+            StripKind::Instrument => Icon::Keys,
+            StripKind::Folder => Icon::Folder,
+            StripKind::Bus | StripKind::Output => Icon::Mixer,
         };
         let mut panel = box_frame().child(
             header("Track")

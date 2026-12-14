@@ -8,6 +8,7 @@ mod mixing;
 mod playing;
 mod prints;
 mod random;
+mod stacks;
 mod takes;
 mod timing;
 mod together;
@@ -169,14 +170,17 @@ fn check(editor: &Editor) {
         Project::of(editor.document()),
         "computed in steps and at once"
     );
+    assert_eq!(project.strips_in_order().len(), project.tracks.len() + 1);
     for track in project.strips_in_order() {
         let goes_to = |to| project.track(to).is_some_and(|to| !to.kind.has_clips());
         assert_eq!(
             track.output.is_none(),
-            track.kind == TrackKind::Output || track.no_output
+            matches!(track.kind, TrackKind::Output | TrackKind::Folder) || track.no_output
         );
         assert!(track.output.is_none_or(goes_to));
-        if !project.strips_in_order().iter().any(|t| t.no_output) {
+        assert!(!project.ancestors(track.id).any(|id| id == track.id));
+        if track.kind != TrackKind::Folder && !project.strips_in_order().iter().any(|t| t.no_output)
+        {
             assert!(project.reaches(track.id, TrackId::OUTPUT));
         }
         for next in project

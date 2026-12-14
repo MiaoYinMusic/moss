@@ -87,13 +87,42 @@ impl Editor {
     }
 
     pub fn remove_output_bus(&mut self, track: TrackId) -> Result<(), EditError> {
+        self.remove_output_pairs(track, None, false).map(drop)
+    }
+
+    /// Remove the requested zero-based pair, the highest pair, or all pairs.
+    pub fn remove_output_pairs(
+        &mut self,
+        track: TrackId,
+        pair: Option<u8>,
+        all: bool,
+    ) -> Result<Vec<TrackId>, EditError> {
         self.edit(ChangeKind::Edit, "Remove Instrument Output", |editor| {
-            let (_, bus) = editor
+            let mut buses: Vec<_> = editor
                 .project
                 .output_buses(track)
-                .max()
-                .ok_or(EditError::Impossible("add an instrument output first"))?;
-            editor.delete_tracks(&[bus])
+                .filter(|(i, _)| pair.is_none_or(|p| p == *i))
+                .collect();
+            buses.sort_unstable_by_key(|v| std::cmp::Reverse(v.0));
+            if !all {
+                buses.truncate(1);
+            }
+            if buses.is_empty() {
+                return Err(EditError::Impossible(
+                    "choose a connected instrument output after the first",
+                ));
+            }
+            let ids: Vec<_> = buses.into_iter().map(|(_, id)| id).collect();
+            if ids
+                .iter()
+                .any(|&id| !editor.project.subtracks(id).is_empty())
+            {
+                return Err(EditError::Impossible(
+                    "flatten the summing stack before removing this output",
+                ));
+            }
+            editor.delete_tracks(&ids)?;
+            Ok(ids)
         })
     }
 
@@ -104,7 +133,7 @@ impl Editor {
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Change Side Chain", |editor| {
             if let Some(id) = source {
-                editor.find_track(id)?;
+                editor.audio_path(id)?;
                 if id == TrackId::OUTPUT {
                     return Err(EditError::WrongKind(
                         "choose a track or bus for the side chain",
@@ -142,7 +171,7 @@ impl Editor {
         let to = to.into();
         self.edit(ChangeKind::Edit, "Change Output", |editor| {
             for track in tracks {
-                if editor.find_track(*track)?.kind == TrackKind::Output {
+                if editor.audio_path(*track)?.kind == TrackKind::Output {
                     return Err(EditError::WrongKind(
                         "the main output goes to the sound card, and nowhere else",
                     ));
@@ -152,7 +181,7 @@ impl Editor {
                     continue;
                 };
                 editor.check_way(*track, to)?;
-                let value = (to != TrackId::OUTPUT).then_some(Value::Object(to.0));
+                let value = (to != editor.project.home(*track)).then_some(Value::Object(to.0));
                 editor.put(*track, Field::OUTPUT, value.unwrap_or(Value::Unset));
             }
             Ok(())
@@ -189,7 +218,7 @@ impl Editor {
         tracks.remove(&TrackId::OUTPUT);
         tracks
             .into_iter()
-            .filter(|&t| self.project.track(t).is_some())
+            .filter(|&t| self.audio_path(t).is_ok())
             .collect()
     }
 
@@ -320,7 +349,10 @@ impl Editor {
         let label = title(verb, tracks.len(), "Track");
         self.edit(ChangeKind::Edit, &label, |editor| {
             for track in tracks {
-                if editor.find_track(*track)?.kind.has_clips() {
+                if editor.find_track(*track)?.kind.has_clips()
+                    || editor.project.stack_kind(*track).is_some()
+                    || editor.find_track(*track)?.stack.is_some()
+                {
                     return Err(EditError::WrongKind("this track is always shown"));
                 }
                 editor.put(*track, Field::SHOWN, shown);
@@ -336,6 +368,7 @@ impl Editor {
 
     /// Fails if the sound cannot go this way.
     fn check_way(&self, from: TrackId, to: TrackId) -> Result<(), EditError> {
+        self.audio_path(from)?;
         if !matches!(
             self.find_track(to)?.kind,
             TrackKind::Bus | TrackKind::Output
@@ -353,12 +386,17 @@ impl Editor {
     }
 
     /// Gives a new track the sends of another one, with their automation.
-    pub(super) fn copy_sends(&mut self, from: TrackId, to: TrackId) -> Result<(), EditError> {
+    pub(super) fn copy_sends(
+        &mut self,
+        from: TrackId,
+        to: TrackId,
+        copies: &std::collections::BTreeMap<TrackId, TrackId>,
+    ) -> Result<(), EditError> {
         for send in self.project.sends(from).to_vec() {
             let copy = SendId(self.new_id());
             let birth = Birth::Send {
                 track: to,
-                to: send.to,
+                to: copies.get(&send.to).copied().unwrap_or(send.to),
             };
             self.put(copy, Field::BIRTH, birth);
             self.copy_values(send.id.0, copy.0, &[Field::BIRTH, Field::SEND_TO]);

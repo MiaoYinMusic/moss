@@ -487,6 +487,7 @@ impl Shell {
         let transport = w.session().transport();
         let Bounds { origin, size } = window.window_bounds().get_bounds();
         let state = SavedWindow {
+            stacks: w.session().stack_view.clone(),
             layout: self.layout.clone(),
             view: self.timeline.read(cx).view(),
             cycle: transport.cycle,
@@ -978,11 +979,7 @@ impl Shell {
         {
             return root;
         }
-        let selected = self
-            .document
-            .read(cx)
-            .selected_regions()
-            .any(|c| c.kind == TrackKind::Instrument);
+        let selected = self.document.read(cx).midi_selection().next().is_some();
         root.on_action(cx.listener(|this, _: &commands::ImportMidi, _, cx| {
             this.choose_media(panels::Wanted::Midi, cx);
         }))
@@ -996,11 +993,7 @@ impl Shell {
     fn export_midi(&self, cx: &mut Context<Self>) {
         let w = self.document.read(cx);
         // Keep the exact selection even if it changes while the panel is open.
-        let clips: Vec<_> = w
-            .selected_regions()
-            .filter(|c| c.kind == TrackKind::Instrument)
-            .map(|c| c.id)
-            .collect();
+        let clips: Vec<_> = w.midi_selection().collect();
         let folder = w
             .session()
             .path()
@@ -1058,7 +1051,7 @@ impl Shell {
             let tick = timeline.tick_under(position);
             let snapped = timeline.snapped(tick, window.modifiers(), cx);
             let y = position.y - timeline.areas.lanes.top();
-            let tracks = timeline.document.read(cx).project().tracks_in_order();
+            let tracks = timeline.document.read(cx).session().visible_tracks(false);
             let track = (timeline.row_at(y.into()))
                 .and_then(|row| tracks.get(row))
                 .filter(|track| track.kind == TrackKind::Audio)
@@ -1404,6 +1397,7 @@ impl Shell {
 /// Puts back what the window had when the project was closed.
 fn restore(w: &mut Workspace, saved: &SavedWindow, cx: &mut Context<Workspace>) {
     let session = w.session_mut();
+    session.stack_view = saved.stacks.clone();
     if saved.cycle.is_some() {
         session.set_cycle(saved.cycle, saved.cycle_is_on);
     }

@@ -1346,6 +1346,31 @@ fn stop_while_idle_does_not_carry_keys_or_the_pedal_into_a_new_recording() {
 }
 
 #[test]
+fn a_closed_sum_records_one_region_on_each_instrument_without_arming() {
+    let (mut rig, keys) = pianist();
+    let (pad, _) = rig.add_instrument("Pad");
+    let sum = rig
+        .create_track_stack(&[keys, pad], moss_model::StackKind::Summing, "")
+        .unwrap();
+    rig.select_track(Some(sum));
+    rig.toggle_stack(sum, false, false);
+    rig.tick();
+    assert_eq!(rig.live_tracks().len(), 2);
+    rig.play();
+    rig.play_for(BEAT_TIME);
+    rig.record().unwrap();
+    tap(&mut rig, 57, BEAT_TIME);
+    rig.stop();
+    for track in [keys, pad] {
+        assert_eq!(only_clip(&rig, track).track, track);
+        assert_eq!(played(&rig, track)[0].2, 57);
+    }
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(rig.project().clips().len(), 0);
+    assert!(rig.closed(sum, false));
+}
+
+#[test]
 fn a_held_key_belongs_to_the_original_layers_at_punch_in() {
     let (mut rig, keys) = pianist();
     let (pad, _) = rig.add_instrument("Pad");

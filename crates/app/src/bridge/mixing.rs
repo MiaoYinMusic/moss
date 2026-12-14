@@ -98,8 +98,13 @@ impl Mixing {
             }
         }
         if refresh && let Some(output) = self.output_strip(session) {
-            let selected = self.selected_strip().map(|s| self.with_levels(s));
-            let output = self.with_levels(output);
+            // One frame around a whole stack needs the strips next to each other.
+            let alone = |s: &StripData| StripData {
+                stack: None,
+                ..self.with_levels(s)
+            };
+            let selected = self.selected_strip().map(alone);
+            let output = alone(output);
             self.inspector.update(cx, |i, cx| {
                 i.set_data(self.regions.clone(), selected, output, None, cx)
             });
@@ -134,8 +139,7 @@ impl Mixing {
             .project()
             .strips_in_order()
             .into_iter()
-            .enumerate()
-            .map(|(i, track)| strip(session, track, i))
+            .map(|track| strip(session, track))
             .collect();
         if strips == self.strips {
             return false;
@@ -163,6 +167,12 @@ impl Mixing {
             strip.levels = levels;
             strip.peak_db = peak;
         }
+        strips.retain(|s| {
+            session
+                .visible_parent(TrackId::from_raw(s.track), true)
+                .raw()
+                == s.track
+        });
         self.mixer.update(cx, |m, cx| m.set_data(strips, cx));
         shown.each_ref().map(Option::as_ref) != [self.selected_strip(), self.output_strip(session)]
     }
@@ -559,7 +569,7 @@ fn positions(session: &Session, track: &Track) -> Positions {
     }
 }
 
-fn strip(session: &Session, track: &Track, index: usize) -> StripData {
+fn strip(session: &Session, track: &Track) -> StripData {
     let project = session.project();
     let state = session.track_state(track.id);
     let audio = track.kind == TrackKind::Audio;
@@ -582,16 +592,25 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
     });
     let colour = match track.kind {
         TrackKind::Output => theme::text_dim(),
-        _ => theme::track(index).wave,
+        _ => theme::track(track.created).wave,
     };
     let mut strip = StripData {
         track: track.id.raw(),
+        closed: project
+            .stack_kind(track.id)
+            .map(|_| session.closed(track.id, true)),
+        stack: project
+            .ancestors(track.id)
+            .last()
+            .or_else(|| project.stack_kind(track.id).map(|_| track.id))
+            .map(TrackId::raw),
         name: track.name.clone(),
         color: track.colour.map_or(colour, |c| rgb(c).into()),
         kind: match track.kind {
             TrackKind::Instrument => StripKind::Instrument,
             TrackKind::Audio => StripKind::Audio,
             TrackKind::Bus => StripKind::Bus,
+            TrackKind::Folder => StripKind::Folder,
             TrackKind::Output => StripKind::Output,
         },
         slots: project

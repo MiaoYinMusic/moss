@@ -212,7 +212,7 @@ impl Timeline {
             }
         }
         let mut above = 0.0;
-        for track in project.tracks_in_order() {
+        for track in self.document.read(cx).session().visible_tracks(false) {
             self.takes.above.push(above);
             let takes = counts.get(&track.id).copied().unwrap_or(0) as f32 * TAKE_HEIGHT;
             self.takes.heights.push(takes);
@@ -489,7 +489,7 @@ impl Timeline {
             return None;
         }
         let w = self.document.read(cx);
-        let track = w.project().tracks_in_order().get(row)?.id;
+        let track = w.session().visible_tracks(false).get(row)?.id;
         let tick = self.tick_under(p).floor() as Ticks;
         let index = (below / TAKE_HEIGHT) as usize;
         // A shorter stack covers only its own lanes, including their blank ends.

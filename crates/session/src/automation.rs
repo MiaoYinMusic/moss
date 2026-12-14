@@ -415,7 +415,16 @@ fn movables(session: &Session, track: TrackId) -> Vec<Movable> {
         Movable {
             group: "Main".into(),
             slot: None,
-            items: strip.map(|(of, name)| (of, name.to_owned())).into(),
+            items: strip
+                .into_iter()
+                .filter(|(of, _)| {
+                    !matches!(of, Automated::Pan(_))
+                        || project
+                            .track(track)
+                            .is_some_and(|t| t.kind != moss_model::TrackKind::Folder)
+                })
+                .map(|(of, name)| (of, name.to_owned()))
+                .collect(),
         },
         Movable {
             group: "Sends".into(),
@@ -608,6 +617,13 @@ impl Session {
         };
         for track in self.linked(lead, setting) {
             if track == lead {
+                continue;
+            }
+            if matches!(of, Automated::Pan(_))
+                && project
+                    .track(track)
+                    .is_some_and(|t| t.kind == moss_model::TrackKind::Folder)
+            {
                 continue;
             }
             let other = match of {

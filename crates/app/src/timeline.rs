@@ -65,6 +65,7 @@ pub struct Timeline {
     pub tool: Tool,
     pub drag_mode: moss_model::DragMode,
     pub takes: Takes,
+    stack_view: moss_session::StackView,
     pub automation: Automation,
     pub hover: Option<(ClipId, Point<Pixels>)>,
     pub gesture: Option<Gesture>,
@@ -193,7 +194,7 @@ impl Timeline {
             cx.notify();
         })
         .detach();
-        // Only edits and opening or closing a folder can change the lane count.
+        // Shared edits can change both lane counts and track order.
         cx.subscribe(&document, |this, _, _: &ProjectChanged, cx| {
             this.layout_lanes(cx);
         })
@@ -218,6 +219,7 @@ impl Timeline {
             dialog: None,
             tool: Tool::default(),
             takes: Takes::default(),
+            stack_view: moss_session::StackView::default(),
             automation: Automation::default(),
             hover: None,
             gesture: None,
@@ -265,6 +267,12 @@ impl Timeline {
         let document = self.document.read(cx);
         if document.is_closed() {
             return;
+        }
+        // Disclosure is local. Even a mixer click can change the row of
+        // every take and automation lane below the stack without an edit.
+        if self.stack_view != document.session().stack_view {
+            self.stack_view.clone_from(&document.session().stack_view);
+            self.layout_lanes(cx);
         }
         let transport = document.session().transport();
         if let Some((start, end)) = transport.cycle {
@@ -399,8 +407,8 @@ impl Timeline {
                 .max(self.end_of_globals(project))
                 .max(self.reached)
                 .max(recording.iter().map(|r| r.end).max().unwrap_or(0)),
-            tracks: project.track_count(),
-            between: self.lanes_above(project.track_count()),
+            tracks: self.document.read(cx).session().visible_tracks(false).len(),
+            between: self.lanes_above(self.document.read(cx).session().visible_tracks(false).len()),
         }
     }
 
@@ -493,7 +501,7 @@ impl Timeline {
         let height = f32::from(self.areas.lanes.size.height);
         let y = self
             .selected_clip(cx)
-            .and_then(|clip| self.row_of(clip.track, cx))
+            .and_then(|clip| self.visible_row(clip.track, cx))
             .map(|row| self.y_of_row(row))
             .filter(|y| (0.0..=height).contains(y))
             .unwrap_or(height / 2.0);
@@ -532,13 +540,20 @@ impl Timeline {
                 .document
                 .read(cx)
                 .selected_regions()
-                .filter_map(|c| self.row_of(c.track, cx));
-            let (a, b) = rows.fold((project.track_count(), 0), |(a, b), i| {
-                (a.min(i), b.max(i + 1))
-            });
+                .filter_map(|c| self.visible_row(c.track, cx));
+            let (a, b) = rows.fold(
+                (
+                    self.document.read(cx).session().visible_tracks(false).len(),
+                    0,
+                ),
+                |(a, b), i| (a.min(i), b.max(i + 1)),
+            );
             (start..end, a..b)
         } else {
-            (0..project.end().max(1), 0..project.track_count())
+            (
+                0..project.end().max(1),
+                0..self.document.read(cx).session().visible_tracks(false).len(),
+            )
         };
         let extent = self.extent(cx);
         let between = self.lanes_above(rows.start)..self.lanes_above(rows.end);
@@ -611,6 +626,15 @@ impl Timeline {
         } else if let Some(popup) = self.curve_popup(at, cx) {
             self.select(track, vec![], cx);
             popup
+        } else if let Some((main, block)) = self.block_under(at, cx) {
+            let w = self.document.read(cx);
+            let regions = if block.clips.iter().all(|&id| w.is_selected(id)) {
+                w.selection().regions.clone()
+            } else {
+                w.with_partners(block.clips)
+            };
+            self.select(Some(main), regions, cx);
+            Popup::Region
         } else if let Some(clip) = self.clip_under(at, cx) {
             let fade = self.fade_under(clip, at, cx);
             let id = clip.id;
@@ -769,8 +793,18 @@ impl Timeline {
         self.snapped(self.tick_under(position), modifiers, cx)
     }
 
+    pub(crate) fn visible_row(&self, track: TrackId, cx: &Context<Self>) -> Option<usize> {
+        self.row_of(
+            self.document
+                .read(cx)
+                .session()
+                .visible_parent(track, false),
+            cx,
+        )
+    }
+
     pub fn row_of(&self, track: TrackId, cx: &Context<Self>) -> Option<usize> {
-        let tracks = self.document.read(cx).project().tracks_in_order();
+        let tracks = self.document.read(cx).session().visible_tracks(false);
         tracks.iter().position(|t| t.id == track)
     }
 }

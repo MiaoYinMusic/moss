@@ -373,7 +373,11 @@ impl Editor {
         match of {
             Automated::Tempo => {}
             Automated::Volume(track) | Automated::Pan(track) | Automated::Mute(track) => {
-                self.find_track(track)?;
+                if matches!(of, Automated::Pan(_)) {
+                    self.audio_path(track)?;
+                } else {
+                    self.find_track(track)?;
+                }
             }
             Automated::Level(send) => {
                 self.find_send(send)?;

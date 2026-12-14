@@ -6,6 +6,7 @@ mod support;
 use std::fs;
 use std::net::TcpListener;
 use std::path::PathBuf;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media::{Store, write_wav};
@@ -406,7 +407,15 @@ fn a_port_that_is_taken_gives_a_new_invitation() {
     let old = invite(&a);
     let port = old.parse::<Invite>().unwrap().address;
     a.close();
-    let other_program = TcpListener::bind(port).unwrap();
+    // The server stops on a thread of its own, so the port is not free at once.
+    let soon = Instant::now() + Duration::from_secs(5);
+    let other_program = loop {
+        match TcpListener::bind(port) {
+            Ok(listener) => break listener,
+            Err(error) => assert!(Instant::now() < soon, "{error}"),
+        }
+        thread::sleep(Duration::from_millis(2));
+    };
     a.open();
     a.until("the server is there", is_connected);
     let new = invite(&a);

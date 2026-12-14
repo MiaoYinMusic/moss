@@ -34,6 +34,9 @@ pub struct Track {
     /// Sort key. Gaps between keys let a track be inserted without renumbering
     /// its neighbours; equal keys fall back to the id, so order is total.
     pub order: i64,
+    /// How many tracks were created before it, with the deleted ones. A track
+    /// without a colour gets one by this number, and keeps it wherever it goes.
+    pub created: usize,
     /// [`MIN_VOLUME_DB`] is silence.
     pub volume_db: f64,
     /// -1 is left, 1 is right.
@@ -51,10 +54,24 @@ pub struct Track {
     pub(crate) no_output: bool,
     /// Whether it has a row in the tracks area. Tracks with clips always do.
     pub is_shown: bool,
+    /// Immediate enclosing folder or summing bus, after resolving concurrent moves.
+    pub stack: Option<TrackId>,
     /// Its faders and knobs stay where they are, whatever its curves say.
     pub ignores_automation: bool,
     /// What somebody has chosen, and when. It may not be there any more.
     pub(crate) wanted_output: Option<(ChangeId, TrackId)>,
+}
+
+/// When each track was created and where it stands, also if it is deleted.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Births(pub BTreeMap<TrackId, (ChangeId, i64)>);
+
+/// Two projects are the same whatever was in them before. What follows from it is
+/// in [`Track::created`].
+impl PartialEq for Births {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A plug-in on a track.
@@ -484,6 +501,8 @@ pub struct Project {
     pub(crate) song_sections: Vec<crate::SongSection>,
     /// Without the main output.
     pub(crate) tracks: BTreeMap<TrackId, Track>,
+    pub(crate) children: BTreeMap<Option<TrackId>, Vec<TrackId>>,
+    pub(crate) births: Births,
     pub(crate) main_output: MainOutput,
     pub(crate) groups: crate::mixing::Groups,
     /// All that are not deleted, also those that lead nowhere.
@@ -647,9 +666,8 @@ impl Project {
     /// The rows of the tracks area. [`Project::strips_in_order`] has everything
     /// that is in the mixer.
     pub fn tracks_in_order(&self) -> Vec<&Track> {
-        let all = self.tracks.values().chain([&self.main_output.0]);
-        let mut tracks: Vec<_> = all.filter(|track| track.is_shown).collect();
-        tracks.sort_by_key(|t| (t.order, t.id));
+        let mut tracks = self.track_order();
+        tracks.retain(|t| t.is_shown);
         tracks
     }
 

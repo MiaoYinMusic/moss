@@ -336,6 +336,46 @@ fn finish(d: &mut Desk, s: &mut Rig, n: u64) -> Value {
     panic!("job {n} stalled");
 }
 
+#[test]
+fn agents_read_nested_levels_and_move_back_to_the_root() {
+    let (mut d, mut rig) = prepare();
+    let answer = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"create_track_stack","kind":"folder","tracks":["Organ"],"name":"Layers"},
+            {"do":"set_strip","track":"Layers","volume_db":-5}
+        ])),
+    )
+    .unwrap();
+    let folder = &answer["done"][0]["track"];
+    let look = d.look(&rig, &Pointing::default());
+    let tracks = look["tracks"].as_array().unwrap();
+    let organ = tracks.iter().find(|t| t["name"] == "Organ").unwrap();
+    let parent = tracks.iter().find(|t| t["id"] == *folder).unwrap();
+    assert_eq!(parent["stack_kind"], "folder");
+    assert_eq!(parent["subtracks"][0], organ["id"]);
+    assert_eq!(organ["effective_volume_db"], -5.);
+    assert_eq!(organ["stack"], *folder);
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"move_tracks","tracks":["Organ"],"stack":null}
+        ])),
+    )
+    .unwrap();
+    let organ = d
+        .read(
+            &rig,
+            &Pointing::default(),
+            json!({"kind":"strip","track":"Organ"}),
+        )
+        .unwrap();
+    assert_eq!(organ.get("stack"), Some(&Value::Null));
+    assert!(organ.get("effective_volume_db").is_none());
+}
+
 fn examples() -> (Desk, Rig) {
     let (mut d, mut rig) = prepare();
     let organ = rig
@@ -380,7 +420,8 @@ fn examples() -> (Desk, Rig) {
             {"do":"add_zone","slot":"s5","region":"r3"},
             {"do":"add_group","name":"Kit","tracks":["t1","t2"]},
             {"do":"set_strip","track":"Melody","flex":"pitch"},
-            {"do":"set_pitch","region":"r5","numbers":[1],"gain_db":-1}
+            {"do":"set_pitch","region":"r5","numbers":[1],"gain_db":-1},
+            {"do":"create_track_stack","kind":"folder","tracks":["Sampler"],"name":"Layers"}
         ])),
     )
     .unwrap();
@@ -522,7 +563,10 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "set_output" => ("to", json!("Missing")),
             "arm_tracks" | "set_track_inputs" => ("tracks", json!(["Room"])),
             "delete_track" | "duplicate_track" => ("track", json!("Stereo Out")),
-            "move_tracks" | "group_into_bus" | "duplicate_part" => ("tracks", json!([])),
+            "flatten_track_stack" | "convert_folder_stack" => ("track", json!("Bass")),
+            "create_track_stack" | "move_tracks" | "group_into_bus" | "duplicate_part" => {
+                ("tracks", json!([]))
+            }
             "add_send" => ("to", json!("Bass")),
             "set_send" => ("level_db", json!(12)),
             "remove_send" => ("send", json!("b999")),
@@ -2796,4 +2840,137 @@ fn quantize_uses_the_alias_named_by_the_agent() {
         .unwrap();
     agree(&mut anna, &mut ben);
     assert_eq!(ben.project().notes(clip.source)[0].start, BEAT);
+}
+
+#[test]
+fn stack_output_removal_refuses_the_same_subtracks_as_the_window() {
+    let (mut d, mut rig) = examples();
+    let named = |name: &str| {
+        rig.project()
+            .tracks_in_order()
+            .into_iter()
+            .find(|t| t.name == name)
+            .unwrap()
+            .id
+    };
+    let organ = named("Organ");
+    let clicks = named("Clicks");
+    let bus = rig.project().output_buses(organ).max().unwrap().1;
+    rig.edit(|e| e.move_tracks_to(&[clicks], Some(bus), None))
+        .unwrap();
+    assert!(rig.edit(|e| e.remove_output_bus(organ)).is_err());
+    for args in [json!({}), json!({"pair":2}), json!({"all":true})] {
+        let mut action = json!({"do":"remove_output_bus","track":"Organ"});
+        action
+            .as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        let err = perform(&mut d, &mut rig, &request(json!([action]))).unwrap_err();
+        assert!(err.to_string().contains("flatten"));
+        assert!(rig.project().clips_on(clicks).next().is_some());
+    }
+}
+
+#[test]
+fn stack_measurement_sums_strips_and_removes_the_render() {
+    let mut rig = Rig::new("Anna");
+    let mut d = Desk::new("Band");
+    let clip = import_clicks(&mut rig);
+    let a = rig.project().clip(clip).unwrap().track;
+    let (b, folder) = rig
+        .edit(|e| {
+            let b = e.duplicate_track(a, |_| true)?;
+            e.copy_clips(
+                &[moss_model::ClipTarget {
+                    clip,
+                    track: b,
+                    start: 0,
+                }],
+                false,
+            )?;
+            e.rename_track(b, "Double")?;
+            let f = e.create_track_stack(&[a, b], moss_model::StackKind::Folder, "Vocals")?;
+            e.set_volume(f, -9.)?;
+            Ok((b, f))
+        })
+        .unwrap();
+    let mut measure = |rig: &mut Rig, track: &str| {
+        let job = perform(
+            &mut d,
+            rig,
+            &request(json!([{"do":"measure","track":track}])),
+        )
+        .unwrap();
+        let answer = finish(&mut d, rig, job["job"].as_u64().unwrap());
+        answer["result"]["peak_dbfs"].as_f64().unwrap()
+    };
+    let one = measure(&mut rig, "Double");
+    let both = measure(&mut rig, "Vocals");
+    assert!((both - one - 6.02).abs() < 0.05, "{one}, {both}");
+    rig.edit(|e| e.mute_tracks(&[b], true)).unwrap();
+    assert_eq!(measure(&mut rig, "Vocals"), one);
+    // The retained bus and its source are both members, but form one path.
+    let sum = rig
+        .create_track_stack(&[a], moss_model::StackKind::Summing, "Submix")
+        .unwrap();
+    rig.edit(|e| e.set_volume(sum, -3.)).unwrap();
+    let submix = measure(&mut rig, "Vocals");
+    assert!((submix - one + 3.).abs() < 0.05);
+    rig.flatten_track_stack(sum).unwrap();
+    assert_eq!(measure(&mut rig, "Vocals"), submix);
+    rig.edit(|e| e.mute_tracks(&[folder], true)).unwrap();
+    let job = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"measure","track":"Vocals"}])),
+    )
+    .unwrap();
+    let answer = finish(&mut d, &mut rig, job["job"].as_u64().unwrap());
+    assert_eq!(answer["result"]["peak_dbfs"], Value::Null);
+    assert!(!std::fs::read_dir(rig.path().unwrap()).unwrap().any(|e| {
+        e.unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("moss-measure")
+    }));
+}
+
+#[test]
+fn stack_selection_at_completion_does_not_steer_agent_midi_import() {
+    let (mut d, mut rig) = prepare();
+    let path = rig.folder().join("Keys.mid");
+    let clip = rig
+        .project()
+        .clips()
+        .find(|c| c.kind == moss_model::TrackKind::Instrument)
+        .unwrap()
+        .id;
+    rig.export_midi_file(&[clip], &path).unwrap();
+    let clicks = rig
+        .project()
+        .tracks_in_order()
+        .into_iter()
+        .find(|t| t.name == "Clicks")
+        .unwrap()
+        .id;
+    rig.create_track_stack(&[clicks], moss_model::StackKind::Summing, "Drums")
+        .unwrap();
+    let before = rig.project().clone();
+    let job = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"import_midi","path":path,"at":"1"}])),
+    )
+    .unwrap();
+    rig.select_track(Some(clicks));
+    let answer = finish(&mut d, &mut rig, job["job"].as_u64().unwrap());
+    assert!(answer["result"].is_object(), "{answer}");
+    let new = rig
+        .project()
+        .tracks_in_order()
+        .into_iter()
+        .find(|t| before.track(t.id).is_none())
+        .unwrap();
+    assert_eq!(new.stack, None);
+    assert_eq!(new.output, Some(moss_model::TrackId::OUTPUT));
 }

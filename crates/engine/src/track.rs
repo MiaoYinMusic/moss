@@ -504,12 +504,7 @@ impl Track {
         r.copy_from_slice(&source.signal[1][..frames]);
         source.delay.tap(delay, delay, l, r);
         for i in 0..frames {
-            let muted = track.muted
-                || track
-                    .automation
-                    .mute
-                    .as_ref()
-                    .is_some_and(|curve| curve.at(plan.timeline.at(at, i).tick) >= 0.5);
+            let muted = track.muted_at(plan.timeline.at(at, i).tick);
             let target = if muted { 0. } else { 1. };
             let gain = detector.gain.get_or_insert(target);
             let step = self.bypass_step * 1.25;

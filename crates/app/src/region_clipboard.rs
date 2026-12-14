@@ -62,6 +62,7 @@ impl Clipboard {
     }
 
     fn regions<'a>(project: &Project, clips: impl Iterator<Item = &'a Clip>) -> Self {
+        // Folding a stack changes its row, never the distance between sources.
         let tracks = project.tracks_in_order();
         let saved = clips
             .filter_map(|clip| {
@@ -93,6 +94,14 @@ impl Clipboard {
         };
         let top = self.0.iter().map(|s| s.row).min().unwrap_or_default();
         let tracks = editor.project().tracks_in_order();
+        // The main track stands for the whole selection, including clips
+        // selected alongside the block on other rows.
+        let back_home = self.0.iter().any(|s| {
+            editor
+                .project()
+                .ancestors(s.clip.track)
+                .any(|id| id == track)
+        });
         let row = tracks
             .iter()
             .position(|t| t.id == track)
@@ -108,14 +117,19 @@ impl Clipboard {
                     "the takes changed or are missing here. Copy the folder again or flatten it before copying",
                 ));
             }
-            let destination = tracks
-                .get(row + saved.row - top)
-                .ok_or(EditError::Impossible(
-                    "Select a track with enough tracks below it to paste these regions.",
-                ))?;
+            let destination = if back_home {
+                saved.clip.track
+            } else {
+                tracks
+                    .get(row + saved.row - top)
+                    .ok_or(EditError::Impossible(
+                        "Select a track with enough tracks below it to paste these regions.",
+                    ))?
+                    .id
+            };
             targets.push(ClipTarget {
                 clip: saved.clip.id,
-                track: destination.id,
+                track: destination,
                 start: at + saved.clip.start - first,
             });
         }

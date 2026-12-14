@@ -51,7 +51,7 @@ pub(super) fn place(
                 .recording
                 .take()
                 .expect("every in-place file is a recording");
-            let source = piece.tracks[0];
+            let source = piece.anchor(before);
             let after = below
                 .get(&source)
                 .copied()
@@ -126,13 +126,67 @@ fn sources_to_change(
     let before = &snapshot.project;
     let mut delete_tracks = BTreeSet::new();
     let mut clips = Vec::new();
+    let mut keep_tracks = BTreeSet::new();
+    // Report the missing returns even for a silent render or Leave Sources.
+    for piece in pieces {
+        if let [bus] = piece.tracks.as_slice()
+            && before.stack_kind(*bus) == Some(moss_model::StackKind::Summing)
+        {
+            let outside: BTreeSet<_> = before
+                .descendants(*bus)
+                .flat_map(|id| before.sends(id))
+                .filter(|s| {
+                    !s.bypassed && s.to != *bus && !before.ancestors(s.to).any(|p| p == *bus)
+                })
+                .filter_map(|s| before.track(s.to))
+                .map(|t| t.name.as_str())
+                .collect();
+            for name in outside {
+                keep_tracks.insert(*bus);
+                result.remarks.push(format!(
+                    "Kept the sources because the bounce does not include the send to “{name}”."
+                ));
+            }
+        }
+    }
     if action != SourceAction::Leave {
         let mut changed = false;
         let mut checked = BTreeMap::new();
-        let mut keep_tracks = BTreeSet::new();
         for (piece, file) in pieces.iter().zip(written.iter()) {
             if file.peak == 0.0 {
                 keep_tracks.extend(piece.tracks.iter().copied());
+                continue;
+            }
+            if let [id] = piece.tracks.as_slice()
+                && before.track(*id).is_some_and(|t| t.kind == TrackKind::Bus)
+            {
+                if keep_tracks.contains(id) {
+                    continue;
+                }
+                // Never remove unrelated inputs of a bus or newly arrived descendants.
+                let members = before.with_subtracks(&[*id]);
+                let inputs = before.upstream([*id]);
+                if members == current.with_subtracks(&[*id])
+                    && inputs == current.upstream([*id])
+                    && inputs.iter().all(|t| members.contains(t))
+                    && piece.clips.is_disjoint(&snapshot.missing)
+                    && members
+                        .iter()
+                        .all(|&t| before.clips_on(t).all(|c| piece.clips.contains(&c.id)))
+                    && members
+                        .iter()
+                        .all(|&t| snapshot.same_slots(current, t) && same_strip(before, current, t))
+                {
+                    if action == SourceAction::Delete {
+                        delete_tracks.insert(*id);
+                    } else {
+                        clips.extend(piece.clips.iter().copied().filter(|&id| {
+                            before.clip(id).is_some_and(|c| members.contains(&c.track))
+                        }));
+                    }
+                } else {
+                    changed = true;
+                }
                 continue;
             }
             for &track in &piece.tracks {

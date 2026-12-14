@@ -23,6 +23,14 @@ use crate::{SAMPLE_RATE, SessionError, Transport};
 
 type AddedSends = (TrackId, Vec<(TrackId, moss_model::SendId)>);
 
+/// Fold state belongs to this window, never to shared history.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct StackView {
+    closed: BTreeSet<TrackId>,
+    mixer_closed: BTreeSet<TrackId>,
+    independent: bool,
+}
+
 /// An open project with everything that makes it sound. See the
 /// [crate](crate)'s introduction.
 ///
@@ -48,6 +56,7 @@ pub struct Session {
     last_agent_task: u64,
     agent_seen: Option<u64>,
     groups_active: bool,
+    pub stack_view: StackView,
     pub(crate) strip_selection: BTreeSet<TrackId>,
     // A bus selected in the mixer may never have had a row in the tracks area.
     hidden_strips: BTreeSet<TrackId>,
@@ -193,6 +202,7 @@ impl Session {
             last_agent_task: 0,
             agent_seen: None,
             groups_active: true,
+            stack_view: StackView::default(),
             strip_selection: BTreeSet::new(),
             hidden_strips: BTreeSet::new(),
             is_closed: false,
@@ -485,6 +495,17 @@ impl Session {
 
     /// A move keeps the selection. A row that disappears leaves the others intact.
     pub fn reconcile_tracks(&mut self) {
+        if let Some(focus) = self.selected_track() {
+            let visible = self.visible_parent(focus, false);
+            if visible != focus && self.visible_parent(focus, true) != focus {
+                let selected: Vec<_> = self
+                    .selected_tracks()
+                    .into_iter()
+                    .map(|id| self.visible_parent(id, false))
+                    .collect();
+                self.select_tracks(Some(visible), &selected);
+            }
+        }
         let project = self.core.editor.project();
         self.hidden_strips
             .retain(|id| project.track(*id).is_some_and(|t| !t.is_shown));
@@ -518,6 +539,81 @@ impl Session {
         self.core.changed.tracks = true;
     }
 
+    pub fn follows_stacks(&self) -> bool {
+        !self.stack_view.independent
+    }
+
+    pub fn follow_stacks(&mut self, follow: bool) {
+        self.stack_view.independent = !follow;
+        self.core.changed.tracks = true;
+    }
+
+    pub fn closed(&self, id: TrackId, mixer: bool) -> bool {
+        let view = &self.stack_view;
+        let closed = if mixer && view.independent {
+            &view.mixer_closed
+        } else {
+            &view.closed
+        };
+        closed.contains(&id) && self.project().stack_kind(id).is_some()
+    }
+
+    pub fn visible_parent(&self, id: TrackId, mixer: bool) -> TrackId {
+        self.project()
+            .ancestors(id)
+            .filter(|&p| self.closed(p, mixer))
+            .last()
+            .unwrap_or(id)
+    }
+
+    pub fn visible_tracks(&self, mixer: bool) -> Vec<&moss_model::Track> {
+        let mut rows = if mixer {
+            self.project().strips_in_order()
+        } else {
+            self.project().tracks_in_order()
+        };
+        rows.retain(|t| self.visible_parent(t.id, mixer) == t.id);
+        rows
+    }
+
+    pub fn toggle_stack(&mut self, id: TrackId, mixer: bool, all: bool) {
+        let close = !self.closed(id, mixer);
+        let ids = if all {
+            self.project()
+                .strips_in_order()
+                .into_iter()
+                .filter(|t| self.project().stack_kind(t.id).is_some())
+                .map(|t| t.id)
+                .collect()
+        } else {
+            vec![id]
+        };
+        let view = &mut self.stack_view;
+        let closed = if mixer && view.independent {
+            &mut view.mixer_closed
+        } else {
+            &mut view.closed
+        };
+        for id in ids {
+            if close {
+                closed.insert(id);
+            } else {
+                closed.remove(&id);
+            }
+        }
+        if close && let Some(focus) = self.selected_track() {
+            let next = self.visible_parent(focus, mixer);
+            let mut selected: Vec<_> = self
+                .selected_tracks()
+                .into_iter()
+                .filter(|&t| self.visible_parent(t, mixer) == t)
+                .collect();
+            selected.push(next);
+            self.select_tracks(Some(next), &selected);
+        }
+        self.core.changed.tracks = true;
+    }
+
     pub fn selected_tracks(&self) -> Vec<TrackId> {
         let Some(focus) = self.selected_track() else {
             return Vec::new();
@@ -525,19 +621,49 @@ impl Session {
         if self.strip_selection.len() <= 1 {
             return vec![focus];
         }
-        let mut ids: Vec<_> = self
-            .strip_selection
-            .iter()
-            .copied()
-            .filter(|&id| self.project().track(id).is_some())
-            .collect();
-        // A shown bus can be between two audio tracks.
-        ids.sort_by_key(|id| {
-            self.project()
-                .track(*id)
-                .map(|t| (!t.is_shown, t.order, t.id))
-        });
-        ids
+        self.project()
+            .track_order()
+            .into_iter()
+            .map(|t| t.id)
+            .filter(|id| self.strip_selection.contains(id))
+            .collect()
+    }
+
+    pub fn create_track_stack(
+        &mut self,
+        ids: &[TrackId],
+        kind: moss_model::StackKind,
+        name: &str,
+    ) -> Result<TrackId, EditError> {
+        self.edit(|e| {
+            e.group_within(moss_sync::MAX_CHANGE, "Create Track Stack", |e| {
+                e.create_track_stack(ids, kind, name)
+            })
+        })
+    }
+    pub fn convert_folder_stack(&mut self, id: TrackId) -> Result<TrackId, EditError> {
+        self.edit(|e| {
+            e.group_within(
+                moss_sync::MAX_CHANGE,
+                "Convert Folder Stack to Summing Stack",
+                |e| e.convert_folder_stack(id),
+            )
+        })
+    }
+    pub fn flatten_track_stack(&mut self, id: TrackId) -> Result<Vec<TrackId>, EditError> {
+        self.edit(|e| {
+            e.group_within(moss_sync::MAX_CHANGE, "Flatten Track Stack", |e| {
+                e.flatten_track_stack(id)
+            })
+        })
+    }
+    pub fn move_tracks_to(
+        &mut self,
+        ids: &[TrackId],
+        stack: Option<TrackId>,
+        below: Option<TrackId>,
+    ) -> Result<(), EditError> {
+        self.edit(|e| e.move_tracks_to(ids, stack, below))
     }
 
     pub fn strip_selected(&self, track: TrackId) -> bool {
@@ -627,34 +753,34 @@ impl Session {
         tracks: &[TrackId],
         available: impl Fn(&Editor, &moss_model::Slot) -> bool,
     ) -> Result<Vec<TrackId>, EditError> {
-        let Some(&last) = tracks.last() else {
+        // A stack takes its subtracks along.
+        let mut roots = e.project().track_roots(tracks);
+        roots.sort_by_key(|id| tracks.iter().position(|t| t == id));
+        let Some(&last) = roots.last() else {
             return Err(EditError::WrongKind("select a track to duplicate"));
         };
-        let rows = e.project().tracks_in_order();
-        let below = rows
-            .iter()
-            .position(|t| t.id == last)
-            .and_then(|i| rows.get(i + 1))
-            .map(|t| t.id);
-        let label = if tracks.len() == 1 {
+        let parent = e.project().track(last).and_then(|t| t.stack);
+        let below = e.track_below(last);
+        let label = if roots.len() == 1 {
             "Duplicate Track"
         } else {
             "Duplicate Tracks"
         };
         e.group_within(moss_sync::MAX_CHANGE, label, |e| {
             let mut copies = Vec::new();
-            for &id in tracks {
+            for &id in &roots {
                 let local: Vec<_> = e
                     .project()
-                    .slots(id)
-                    .iter()
+                    .with_subtracks(&[id])
+                    .into_iter()
+                    .flat_map(|t| e.project().slots(t))
                     .filter(|s| available(e, s))
                     .map(|s| s.device.clone())
                     .collect();
                 copies.push(e.duplicate_track(id, |d| local.contains(d))?);
             }
             if copies.len() > 1 {
-                e.move_tracks(&copies, below)?;
+                e.move_tracks_to(&copies, parent, below)?;
             }
             Ok(copies)
         })
@@ -677,14 +803,12 @@ impl Session {
     }
 
     pub fn audio_tracks(&self, ids: &[TrackId]) -> Vec<TrackId> {
-        let mut audio: Vec<_> = ids
-            .iter()
-            .filter_map(|&id| self.project().track(id))
-            .filter(|t| t.kind == TrackKind::Audio)
-            .collect();
-        audio.sort_by_key(|t| (t.order, t.id));
-        audio.dedup_by_key(|t| t.id);
-        audio.into_iter().map(|t| t.id).collect()
+        self.project()
+            .tracks_in_order()
+            .into_iter()
+            .filter(|t| t.kind == TrackKind::Audio && ids.contains(&t.id))
+            .map(|t| t.id)
+            .collect()
     }
 
     /// Check the whole run before changing any input. During a swap, do not let
@@ -739,7 +863,19 @@ impl Session {
         on: bool,
         exclusive: bool,
     ) -> Result<(), SessionError> {
-        let ids: BTreeSet<_> = ids.iter().copied().filter(|&id| self.can_arm(id)).collect();
+        let mut members = ids.to_vec();
+        if !exclusive && self.groups_active && self.project().stack_kind(lead).is_some() {
+            members.extend(
+                self.project()
+                    .linked_tracks(lead, Field::GROUP_RECORD_ENABLE),
+            );
+        }
+        let ids: BTreeSet<_> = self
+            .project()
+            .with_subtracks(&members)
+            .into_iter()
+            .filter(|&id| self.can_arm(id))
+            .collect();
         let Some(lead) = ids.get(&lead).or_else(|| ids.first()).copied() else {
             return Err(SessionError::say(
                 "Choose an audio track or an instrument of your own to record.",
@@ -747,6 +883,12 @@ impl Session {
         };
         if exclusive {
             self.arm_track_exclusively(lead, on);
+            if on && ids.len() > 1 {
+                for id in ids {
+                    self.arm_one(id, true);
+                }
+                self.recording.track_changed(&mut self.core);
+            }
         } else {
             let selection = std::mem::replace(&mut self.strip_selection, ids);
             self.arm_track(lead, on);
@@ -832,6 +974,9 @@ impl Session {
                 let Some(track) = e.project().track(id) else {
                     continue;
                 };
+                if track.kind == TrackKind::Folder {
+                    continue;
+                }
                 if device.midi_effect().is_some() {
                     if track.kind != TrackKind::Instrument
                         || e.project().midi_slots(id).len() >= moss_model::MAX_MIDI_FX
@@ -912,7 +1057,9 @@ impl Session {
             }
         }
         ids.retain(|&id| {
-            e.project().track(id).is_some()
+            e.project()
+                .track(id)
+                .is_some_and(|t| t.kind != TrackKind::Folder)
                 && id != TrackId::OUTPUT
                 && e.project().sends(id).len() < moss_model::MAX_SENDS
                 && bus.is_none_or(|b| id != b && !e.project().would_cycle(id, b))
@@ -956,7 +1103,9 @@ impl Session {
             .copied()
             .filter(|&id| {
                 id != TrackId::OUTPUT
-                    && e.project().track(id).is_some()
+                    && e.project()
+                        .track(id)
+                        .is_some_and(|t| t.kind != TrackKind::Folder)
                     && to.is_none_or(|b| id != b && !e.project().would_cycle(id, b))
             })
             .collect();
@@ -1014,8 +1163,33 @@ impl Session {
             input_monitoring: self.recording.monitoring(&self.core, track),
             selected: mix.selected == Some(track),
             soloed: mix.soloed.contains(&track),
-            armed: mix.armed_instruments.contains(&track) || mix.armed.contains(&track),
-            silenced_by_solo: mix.solo.silences(track),
+            armed: if self.project().stack_kind(track).is_some() {
+                let mut candidates = self
+                    .project()
+                    .descendants(track)
+                    .filter(|&id| self.can_arm(id))
+                    .peekable();
+                candidates.peek().is_some()
+                    && candidates.all(|id| match self.core.track_kind(id) {
+                        Some(TrackKind::Audio) => mix.armed.iter().any(|&other| {
+                            self.core.input_of(other) == self.core.input_of(id)
+                                && self
+                                    .project()
+                                    .ancestors(other)
+                                    .any(|parent| parent == track)
+                        }),
+                        _ => mix.armed_instruments.contains(&id),
+                    })
+            } else {
+                mix.armed_instruments.contains(&track) || mix.armed.contains(&track)
+            },
+            silenced_by_solo: mix.solo.silences(track)
+                && (self.project().stack_kind(track) != Some(moss_model::StackKind::Folder)
+                    || self
+                        .project()
+                        .controlled_strips(track)
+                        .iter()
+                        .all(|&id| mix.solo.silences(id))),
         }
     }
 
@@ -1401,6 +1575,46 @@ mod group_tests {
             s.insert_effects(&[a, b], Device::MidiFx(crate::MidiEffect::ALL[0]), None)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn selected_sum_layers_owned_instruments_and_folding_is_local() {
+        let (mut s, _, _, _) = kit();
+        let [a, b, c] = ["Pad", "Piano", "Solo"].map(|name| {
+            s.edit(|e| e.add_track(TrackKind::Instrument, name, None))
+                .unwrap()
+        });
+        let f = s
+            .create_track_stack(&[a, b], moss_model::StackKind::Folder, "")
+            .unwrap();
+        let bus = s
+            .create_track_stack(&[f], moss_model::StackKind::Summing, "")
+            .unwrap();
+        s.solo_tracks(&[f], true);
+        assert!(!s.track_state(a).silenced_by_solo);
+        assert!(!s.track_state(bus).silenced_by_solo);
+        assert!(!s.track_state(f).silenced_by_solo);
+        assert!(s.track_state(c).silenced_by_solo);
+        s.solo_nothing();
+        s.select_track(Some(bus));
+        let mut pair = [a, b];
+        pair.sort();
+        assert_eq!(s.live_tracks(), pair);
+        s.arm_track(c, true);
+        assert_eq!(s.live_tracks(), [c]);
+        s.arm_for_recording(&[bus], bus, true, true).unwrap();
+        assert_eq!(s.live_tracks(), pair);
+        assert!(s.track_state(bus).armed);
+        s.select_track(Some(a));
+        let before = s.history().len();
+        s.follow_stacks(false);
+        s.toggle_stack(bus, false, false);
+        assert_eq!(s.selected_track(), Some(bus));
+        assert_eq!(s.visible_parent(a, false), bus);
+        assert_eq!(s.visible_parent(a, true), a);
+        s.follow_stacks(true);
+        assert_eq!(s.visible_parent(a, true), bus);
+        assert_eq!(s.history().len(), before);
     }
 
     #[test]

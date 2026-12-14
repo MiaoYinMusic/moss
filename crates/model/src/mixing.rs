@@ -157,15 +157,6 @@ impl Default for MainOutput {
 }
 
 impl Project {
-    /// Tracks with clips, then the buses, then the main output: the order in the
-    /// mixer.
-    pub fn strips_in_order(&self) -> Vec<&Track> {
-        let mut strips: Vec<_> = self.tracks.values().collect();
-        strips.sort_by_key(|t| (t.kind == TrackKind::Bus, t.order, t.id));
-        strips.push(&self.main_output.0);
-        strips
-    }
-
     pub fn buses(&self) -> Vec<&Track> {
         let mut strips = self.strips_in_order();
         strips.retain(|track| track.kind == TrackKind::Bus);
@@ -411,9 +402,8 @@ impl Project {
     /// Works out where everything goes. Returns the tracks for which that is
     /// different now.
     ///
-    /// What points to something that is not a bus, or is deleted, goes to the main
-    /// output, and a send is not heard. If two people have each made a half of a
-    /// circle, the connection that was made later counts as not made.
+    /// Resolve explicit connections in creation order, then let unconnected
+    /// strips follow the closest enclosing bus that would not feed back.
     pub(crate) fn refresh_routes(&mut self) -> BTreeSet<TrackId> {
         enum Way {
             Output,
@@ -489,6 +479,26 @@ impl Project {
                 Way::Send(send) => routes.entry(from).or_default().push(send),
             }
         }
+        // Track ids give all copies the same tie-break between homes.
+        for track in self.tracks.values() {
+            let from = track.id;
+            if track.no_output
+                || track.kind == TrackKind::Folder
+                || outputs.contains_key(&from)
+                || track
+                    .wanted_output
+                    .is_some_and(|(_, to)| to == TrackId::OUTPUT)
+            {
+                continue;
+            }
+            if let Some(to) = self
+                .ancestors(from)
+                .find(|to| is_bus(to) && !leads_to(&onward, *to, from))
+            {
+                outputs.insert(from, to);
+                onward.entry(from).or_default().push(to);
+            }
+        }
         let mut changed = BTreeSet::new();
         for sends in routes.values_mut() {
             sends.sort_by_key(|send| (send.created, send.id));
@@ -501,7 +511,7 @@ impl Project {
                 track.input = input;
             }
             let output = outputs.get(&track.id).copied().unwrap_or(TrackId::OUTPUT);
-            let output = (!track.no_output).then_some(output);
+            let output = (!track.no_output && track.kind != TrackKind::Folder).then_some(output);
             if std::mem::replace(&mut track.output, output) != output
                 || self.routes.get(&track.id) != routes.get(&track.id)
             {
@@ -600,7 +610,11 @@ impl Project {
     }
 }
 
-fn leads_to(onward: &BTreeMap<TrackId, Vec<TrackId>>, from: TrackId, to: TrackId) -> bool {
+pub(crate) fn leads_to(
+    onward: &BTreeMap<TrackId, Vec<TrackId>>,
+    from: TrackId,
+    to: TrackId,
+) -> bool {
     let mut seen = BTreeSet::new();
     let mut ahead = vec![from];
     while let Some(track) = ahead.pop() {

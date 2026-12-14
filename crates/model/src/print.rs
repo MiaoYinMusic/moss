@@ -620,6 +620,9 @@ impl Project {
                 }
             };
             level(Automated::Mute(id));
+            for folder in self.remote_faders(id) {
+                level(Automated::Mute(folder));
+            }
             let to = t.output.filter(|to| tracks.contains(to));
             let sends: Vec<_> = self
                 .sends(id)
@@ -628,6 +631,16 @@ impl Project {
                 .collect();
             if to.is_some() || sends.iter().any(|s| s.tap != crate::Tap::PreFader) {
                 level(Automated::Volume(id));
+                for folder in self.remote_faders(id) {
+                    if to.is_some() && !self.volume_downstream(to, folder)
+                        || sends.iter().any(|s| {
+                            s.tap != crate::Tap::PreFader
+                                && !self.volume_downstream(Some(s.to), folder)
+                        })
+                    {
+                        level(Automated::Volume(folder));
+                    }
+                }
             }
             if to.is_some() || sends.iter().any(|s| s.tap == crate::Tap::PostPan) {
                 level(Automated::Pan(id));

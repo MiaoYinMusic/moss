@@ -45,7 +45,7 @@ pub use profile::Profile;
 pub use recording::{
     InterruptedRecording, Keyboards, LiveEvent, MONITORING_NOTICE, PreviousPass, RecordingPreview,
 };
-pub use session::{AgentEdit, Session};
+pub use session::{AgentEdit, Session, StackView};
 pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileImport,

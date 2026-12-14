@@ -231,6 +231,10 @@ impl Solo {
             return Self::default();
         }
         let strips = project.strips_in_order();
+        let soloed: BTreeSet<_> = soloed
+            .iter()
+            .flat_map(|&id| project.controlled_strips(id))
+            .collect();
         let ids = || strips.iter().map(|strip| strip.id);
         let reaches = |from, to| project.reaches(from, to);
         Self {

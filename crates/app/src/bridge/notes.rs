@@ -95,14 +95,11 @@ impl Notes {
         let region = (clip.start, clip.end());
         let offset = clip.to_timeline(0);
         // Both as in the tracks area.
-        let tracks = project.tracks_in_order();
-        let row = tracks.iter().position(|track| track.id == clip.track);
-        let row = row.unwrap_or(0);
-        let track = tracks.get(row);
-        let color = clip
-            .colour
-            .or_else(|| track?.colour)
-            .map_or_else(|| theme::track(row).wave, |c| rgb(c).into());
+        let track = project.track(clip.track);
+        let color = clip.colour.or_else(|| track?.colour).map_or_else(
+            || theme::track(track.map_or(0, |t| t.created)).wave,
+            |c| rgb(c).into(),
+        );
         let name = match (&clip.name, track) {
             (name, Some(track)) if name.is_empty() => &track.name,
             (name, _) => name,

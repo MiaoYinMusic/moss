@@ -148,6 +148,18 @@ impl Snapshot {
         if mix {
             return vec![input(BTreeSet::new(), Role::Mix)];
         }
+        if let Some(folder) = piece.measured_folder(&self.project) {
+            let strips = self.project.controlled_strips(folder);
+            return vec![input(self.project.upstream(strips), Role::Folder)];
+        }
+        if let [id] = piece.tracks.as_slice()
+            && self
+                .project
+                .track(*id)
+                .is_some_and(|t| t.kind == moss_model::TrackKind::Bus)
+        {
+            return vec![input(self.project.upstream([*id]), Role::File)];
+        }
         let mut inputs = vec![input(piece.tracks.iter().copied().collect(), Role::File)];
         if !options.bypass_effects {
             let slots = piece.tracks.iter().flat_map(|id| self.project.slots(*id));
@@ -206,8 +218,56 @@ impl Snapshot {
         };
         let mut plans = planned.into_iter().map(|(plan, _)| plan);
         let mut plan = plans.next().unwrap_or_default();
-        if inputs.iter().all(|input| input.role != Role::Mix) {
+        if let Some(folder) = piece.measured_folder(&self.project) {
+            // Tap the output of each path once. Keep the connections into
+            // member buses, including sends, and leave their inputs alone.
+            let included = |key| inputs[0].tracks.contains(&TrackId::from_raw(key));
             for track in &mut plan.tracks {
+                let id = TrackId::from_raw(track.key);
+                let member = self.project.remote_faders(id).any(|p| p == folder);
+                if member
+                    && !self
+                        .project
+                        .volume_downstream(track.output.map(TrackId::from_raw), folder)
+                {
+                    track.output = None;
+                } else {
+                    track.output_is_off |= !track.output.is_some_and(included);
+                }
+                for send in std::sync::Arc::make_mut(&mut track.sends) {
+                    send.is_off |= !included(send.to);
+                }
+            }
+        } else if inputs.iter().all(|input| input.role != Role::Mix) {
+            let anchor = piece.anchor(&self.project);
+            let shared: BTreeSet<_> = self.project.remote_faders(anchor).collect();
+            for track in &mut plan.tracks {
+                if !is_piece(track.key) {
+                    let included = |key| inputs[0].tracks.iter().any(|&id| key_of(id) == key);
+                    track.output_is_off |= !track.output.is_some_and(included);
+                    for send in std::sync::Arc::make_mut(&mut track.sends) {
+                        send.is_off |= !included(send.to);
+                    }
+                    continue;
+                }
+                if piece.path.is_none() {
+                    // Shared folders remain live on the new track. Print the
+                    // other folders, including their mutes and automation.
+                    let id = TrackId::from_raw(track.key);
+                    track.remotes = self
+                        .project
+                        .remote_faders(id)
+                        .zip(track.remotes.iter())
+                        .filter(|(folder, _)| !shared.contains(folder))
+                        .map(|(_, remote)| remote.clone())
+                        .collect();
+                } else if !options.include_volume_pan {
+                    track.remotes = Default::default();
+                } else {
+                    for remote in std::sync::Arc::make_mut(&mut track.remotes) {
+                        remote.muted = false;
+                    }
+                }
                 track.output_is_off = false;
                 track.output = None;
                 track.sends = Default::default();
@@ -324,7 +384,9 @@ fn with_file_tails(tracks: &[PlanTrack], tempo: &TempoMap, end: Ticks) -> Ticks 
         } else if available > 1. {
             0.005 * SAMPLE_RATE
         } else {
-            0.
+            // A recording ends on any frame, and its region on a tick before
+            // that. Its last frame must not fade as if the song stopped there.
+            available.max(0.)
         };
         end.max(clip.end + tempo.after_frames(clip.end, extra).ceil() as Ticks)
     })
@@ -336,6 +398,8 @@ enum Role {
     Mix,
     /// The chosen regions, for the file.
     File,
+    /// The sum at a folder's outgoing strips, with their live mutes.
+    Folder,
     /// Tracks that steer effects. They are heard by those only.
     Key,
 }
@@ -363,7 +427,9 @@ impl Material for Input<'_> {
         match self.role {
             Role::Mix => true,
             Role::File => self.piece.clips.contains(&id),
-            Role::Key => clip().is_some_and(|clip| self.tracks.contains(&clip.track)),
+            Role::Folder | Role::Key => {
+                clip().is_some_and(|clip| self.tracks.contains(&clip.track))
+            }
         }
     }
     fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<moss_model::AudioSpan> {

@@ -53,7 +53,9 @@ impl Action {
 /// Those of the selected tracks that make a file.
 fn tracks_with_regions(w: &Workspace) -> Vec<TrackId> {
     let mut tracks = w.session().selected_tracks();
-    tracks.retain(|&track| w.project().clips_on(track).next().is_some());
+    tracks.retain(|&track| {
+        w.project().clips_on(track).next().is_some() || w.project().stack_kind(track).is_some()
+    });
     tracks
 }
 
@@ -327,11 +329,14 @@ impl Dialog {
             }
         } else {
             let mut tracks = if self.action == Action::All {
-                project.tracks_in_order().iter().map(|t| t.id).collect()
+                project.strips_in_order().iter().map(|t| t.id).collect()
             } else {
                 self.tracks.clone()
             };
-            tracks.retain(|&id| project.clips_on(id).next().is_some());
+            tracks.retain(|&id| {
+                project.clips_on(id).next().is_some()
+                    || self.action != Action::All && project.stack_kind(id).is_some()
+            });
             if !tracks.is_empty() {
                 return Ok(BounceSource::Tracks(tracks));
             }

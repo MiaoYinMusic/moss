@@ -88,7 +88,7 @@ The second profile starts out as **Second**. Change its name in **Settings → G
 
 Open a project. In **Settings → Agents**, turn on **Let agents on this Mac work in Moss**. Copy the command for your client, run it in Terminal and restart the client. The command uses this copy of Moss and its profile. Claude Code connects from any folder.
 
-Choose **Allow** in the project window only for a client you started. It can read the project, edit the song and import files that will be shared with collaborators. Try selecting notes and asking it to soften them. Click **AI** beside Share to disconnect. Use **History** to undo an agent edit. ⌘Z still undoes your own work. The agent cannot undo over your edits or replace your Redo. [Available actions](ACTIONS.md)
+Choose **Allow** in the project window only for a client you started. It can read the project, edit the song and import files that will be shared with collaborators. Try selecting notes and asking it to soften them. Or ask it to give all drums a 56% swing, line up the attacks of a guitar with the beat, arpeggiate the chorus or bring the tracks to a similar loudness. It uses Moss's own features, so you can go on editing the notes, markers and curves that it leaves behind. Click **AI** beside Share to disconnect. Use **History** to undo an agent edit. ⌘Z still undoes your own work. The agent cannot undo over your edits or replace your Redo. [Available actions](ACTIONS.md)
 
 ## Report a problem
 
@@ -134,6 +134,10 @@ For a solo voice or instrument, press `E` and choose **Flex Pitch**. Drag a note
 Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, gate, reverb, delay, limiter and gain, alongside Audio Units and VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
 
 Shift-click strip names to select a range or Command-click to add or remove a strip. The selection moves together. To keep it, click **Group** below the output, choose **New Group**, type a name and press Return. In **Group Settings…** you can change the color, members and linked controls. Volume, mute and region selection start linked. Press `⇧G` to suspend or resume groups just for yourself.
+
+Shift-click or Command-click track headers to select several tracks. Mute, volume, color, output and more then change together. Arm several instrument tracks with **R** to play them all from one keyboard. Each records its own region.
+
+Press `⇧⌘D` to put the selected tracks in a Track Stack. A **Summing Stack** sends them through one bus, so they can share effects. A **Folder Stack** has a single fader, mute and solo for them and leaves their sound alone. Click the triangle to close it. The other person decides for themselves what is open on their screen.
 
 Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV.
 
@@ -182,7 +186,7 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers and song sections, automation, buses and sends, built-in instruments and effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
+| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers and song sections, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
 | Next | Sharing across Macs |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
@@ -202,9 +206,11 @@ Moss is written in Rust with GPUI. Each Audio Unit or VST3 instance runs in its 
 | `moss-midi` | CoreMIDI keyboard and controller input |
 | `moss-stretch` | Time stretching without changing pitch, flex markers, transient detection, pitch analysis and tuning |
 | `moss-effects` | The built-in EQ, compressor, gate, reverb, delay, limiter and gain |
+| `moss-instruments` | The built-in Synth, Drums and Sampler |
+| `moss-actions` | What agents can do, with the same features as the window |
 | `moss-sync` | Project edits, file transfers, presence and shared playback over TCP |
 
-Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md), [mixing design](MIXING.md) and [architecture](ARCHITECTURE.md) in Chinese.
+Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md), [mixing design](MIXING.md), [track stacks](STACKS.md), [agent actions](ACTIONS.md) and [architecture](ARCHITECTURE.md) in Chinese.
 
 ## Development
 
