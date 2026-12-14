@@ -40,6 +40,7 @@ mod plugins_tab;
 mod program;
 mod region_clipboard;
 mod regions;
+mod report;
 mod ruler;
 mod settings;
 mod settings_window;
@@ -58,6 +59,7 @@ mod tracks_capture;
 mod ui;
 #[cfg(test)]
 mod ui_tests;
+mod updates;
 mod viewport;
 pub mod workspace;
 
@@ -76,6 +78,15 @@ static ALLOCATOR: moss_engine::CheckedAllocator = moss_engine::CheckedAllocator;
 fn main() -> ExitCode {
     // Scanning and loading plugins start this same executable as a child process.
     moss_host::run_child_if_requested();
+
+    // An update is asked this before it takes the place of this program.
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--version")
+    {
+        println!("{}", report::about());
+        return ExitCode::SUCCESS;
+    }
 
     let args = std::env::args_os().skip(1);
     #[cfg(feature = "drive")]
@@ -160,7 +171,9 @@ fn main() -> ExitCode {
         move |urls| requests.add(urls)
     });
     app.run(move |cx| {
+        let profile = parts.store.profile.clone();
         program::install(args, parts, cx);
+        updates::install(&profile, cx);
         program::start(requests, notice, cx);
         cx.activate(true);
     });

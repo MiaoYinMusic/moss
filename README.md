@@ -29,16 +29,33 @@ In a shared Moss project, **your Mac renders the synth and both of you can edit 
 
 ## Quick start
 
-Moss is in early development. You'll need **macOS 14 or later on Apple silicon**, the Xcode Command Line Tools and Rust via rustup. The repository pins the [Rust toolchain](rust-toolchain.toml).
+Moss is in early development. You'll need **macOS 14 or later on Apple silicon**.
 
-From the repository root, build and open `target/Moss.app` with one command.
+### Install
+
+This repository is private, so you need an invitation to it, and the [GitHub CLI](https://cli.github.com) (`brew install gh`, then `gh auth login`). Accept the invitation on github.com, then run this in Terminal.
+
+```sh
+gh release download -R MiaoYinMusic/moss -p 'Moss-*.zip' -O /tmp/Moss.zip --clobber &&
+  ditto -x -k /tmp/Moss.zip /Applications && open /Applications/Moss.app
+```
+
+Don't download the file with a browser instead. Moss isn't registered with Apple yet, so macOS refuses to open such a copy.
+
+**Moss keeps itself up to date.** It looks for a new version every hour, downloads and checks it, and changes to it when you quit. To get it at once, choose **Moss → Check for Updates**. You can turn this off in **Settings → General**.
+
+### Build it yourself
+
+You'll need the Xcode Command Line Tools and Rust via rustup. The repository pins the [Rust toolchain](rust-toolchain.toml). From the repository root, build and open `target/Moss.app` with one command. Such a copy doesn't update itself.
 
 ```sh
 scripts/bundle.sh --open
 ```
 
-- On first launch, Moss scans installed VST3 plug-ins. **Some plug-ins may open licence windows.** Moss caches the results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
-- **Open the bundled app for microphone access.** That lets macOS ask for permission on behalf of Moss. It may ask again after a rebuild. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
+### First launch
+
+- Moss scans installed VST3 plug-ins. **Some plug-ins may open licence windows.** Moss caches the results and checks for new or changed plug-ins on later launches. To retry a failed scan, select the plug-in in **Settings → Plug-ins** and click **Scan Again**.
+- **Open the app, not the bare program, for microphone access.** That lets macOS ask for permission on behalf of Moss. It may ask again after an update or a rebuild. If you denied access, enable Moss in **System Settings → Privacy & Security → Microphone**.
 
 ### Record a part
 
@@ -64,6 +81,19 @@ Sharing has only been tried with two copies on one Mac. Invites currently work o
 4. Move a region in the second window and watch it move in the first. To listen together, click **Play together** at the top right. Whoever presses Space then plays for both.
 
 The second profile starts out as **Second**. Change its name in **Settings → General**.
+
+## Report a problem
+
+Choose **Moss → Report a Problem**. Your browser opens a new [issue](https://github.com/MiaoYinMusic/moss/issues) with the versions of Moss and macOS filled in. Anything that feels wrong counts, not only crashes.
+
+An agent can do the same from Terminal. It should say what happened, what you expected and how to make it happen again, and add the output of the first command.
+
+```sh
+/Applications/Moss.app/Contents/MacOS/moss --version
+gh issue create -R MiaoYinMusic/moss --label bug --title "…" --body "…"
+```
+
+Leave out invitations (`moss://…`): whoever has one can join the project.
 
 ## Features
 
@@ -157,6 +187,8 @@ Quit Moss before you run the tests. The MIDI tests create virtual keyboards, and
 The [plug-in process test](crates/host/tests/plugin_process.rs) opens an editor for a test plug-in. It also sets `MOSS_TEST_HIDDEN_EDITOR=1` itself to keep the window off screen.
 
 For scripted UI checks, see the [driver guide](docs/DRIVE.md). The script runs Moss hidden and muted by default.
+
+To publish a version, raise `version` in `Cargo.toml`, commit and push, and write what is new into a file. `scripts/release.sh NOTES.md` builds Moss, checks the result and publishes it. Every installed Moss gets it within an hour, so **whoever can write to this repository can change the Moss on everybody's Mac**.
 
 ## Credits
 

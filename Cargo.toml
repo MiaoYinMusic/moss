@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
@@ -44,7 +44,7 @@ ulid = "3.0.0"   # stable entity IDs
 # Project files and the messages between two copies of Moss.
 serde = { version = "1.0.230", features = ["derive"] }
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
-sha2 = "0.11.3"  # names of audio files; in the dependency tree through GPUI
+sha2 = "0.11.3"  # names of audio files, and checks of updates; in the dependency tree through GPUI
 
 # Both are in the dependency tree through GPUI already.
 libc = "0.2.191"           # shared memory and real-time threads for plugin processes

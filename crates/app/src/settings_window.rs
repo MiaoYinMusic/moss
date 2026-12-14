@@ -222,7 +222,7 @@ enum Tab {
 impl Tab {
     fn height(self) -> f32 {
         match self {
-            Self::General => 256.0,
+            Self::General => 344.0,
             Self::Audio => 504.0,
             Self::Midi => 328.0,
             Self::Plugins => 504.0,
@@ -584,6 +584,11 @@ impl SettingsWindow {
                 .child(div().size_full().rounded_full().bg(theme::track(i).wave))
                 .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.color = Some(i))))
         });
+        let updates = ui::checkbox("updates", self.current.read(cx).update_by_itself)
+            .child("Update Moss automatically")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.change(cx, |s| s.update_by_itself = !s.update_by_itself);
+            }));
         section("My Info")
             .child(
                 row("Name")
@@ -595,6 +600,13 @@ impl SettingsWindow {
                 "Only people you share a project with see your name and color. \
                  If you choose none, you get one that nobody else has.",
             )))
+            .child(div().h_4())
+            .child(section("Updates"))
+            .child(row("").child(updates))
+            .child(row("").child(hint(format!(
+                "This is Moss {}. It changes to a new version when you quit.",
+                crate::updates::Version::current()
+            ))))
     }
 
     fn menu<T: PartialEq + Clone + 'static>(

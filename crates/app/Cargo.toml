@@ -32,6 +32,8 @@ moss-sync.workspace = true
 serde.workspace = true
 postcard.workspace = true
 gpui.workspace = true
+libc.workspace = true
+sha2.workspace = true
 gpui_platform.workspace = true
 unicode-segmentation = "=1.14.0"
 # To find the window of macOS behind one of GPUI, which uses the same version.

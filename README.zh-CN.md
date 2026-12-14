@@ -29,16 +29,33 @@
 
 ## 快速开始
 
-Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac**，并装好 Xcode 命令行工具和 rustup。仓库里的[配置文件](rust-toolchain.toml)指定了 Rust 版本。
+Moss 还在开发早期。需要一台**搭载 Apple 芯片、运行 macOS 14 或更高版本的 Mac**。
 
-在仓库根目录运行下面的命令，就能生成并打开 `target/Moss.app`。
+### 安装
+
+这个仓库是私有的，要先收到邀请，并装好 [GitHub CLI](https://cli.github.com)（先运行 `brew install gh`，再运行 `gh auth login` 登录）。在 github.com 上接受邀请，然后在终端里运行下面的命令。
+
+```sh
+gh release download -R MiaoYinMusic/moss -p 'Moss-*.zip' -O /tmp/Moss.zip --clobber &&
+  ditto -x -k /tmp/Moss.zip /Applications && open /Applications/Moss.app
+```
+
+不要改用浏览器下载。Moss 还没有在 Apple 那里登记，浏览器下载的副本会被 macOS 拦住，打不开。
+
+**Moss 会自动更新。** 它每小时查一次新版本，下载并检查好，等你退出时换上。想马上更新，就选 **Moss → Check for Updates**。不想自动更新，可以在 **Settings → General** 里关掉。
+
+### 自己编译
+
+需要 Xcode 命令行工具和 rustup。仓库里的[配置文件](rust-toolchain.toml)指定了 Rust 版本。在仓库根目录运行下面的命令，就能生成并打开 `target/Moss.app`。自己编译的 Moss 不会自动更新。
 
 ```sh
 scripts/bundle.sh --open
 ```
 
-- 首次启动时，Moss 会扫描已安装的 VST3 插件。**有些插件会弹出授权窗口。** Moss 会记住扫描结果，以后只检查新增或有变化的插件。扫描失败时，在 **Settings → Plug-ins** 里选中插件，点 **Scan Again** 重试。
-- **用麦克风录音时，请打开打包好的 Moss.app。** 这样 macOS 才会询问是否允许 Moss 使用麦克风。每次重新打包后，系统可能会再问一次。如果之前拒绝了，可以在「系统设置 → 隐私与安全性 → 麦克风」里打开权限。
+### 第一次打开
+
+- Moss 会扫描已安装的 VST3 插件。**有些插件会弹出授权窗口。** Moss 会记住扫描结果，以后只检查新增或有变化的插件。扫描失败时，在 **Settings → Plug-ins** 里选中插件，点 **Scan Again** 重试。
+- **用麦克风录音时，请打开 Moss.app，不要直接运行里面的程序。** 这样 macOS 才会询问是否允许 Moss 使用麦克风。每次更新或重新打包后，系统可能会再问一次。如果之前拒绝了，可以在「系统设置 → 隐私与安全性 → 麦克风」里打开权限。
 
 ### 录一段试试
 
@@ -64,6 +81,19 @@ scripts/bundle.sh --open
 4. 在第二个窗口里挪一个片段，看看第一个窗口里它是不是也跟着动了。想一起听，点右上角的 **Play together**。之后谁按空格，两边就一起播放。
 
 第二个 Moss 里的用户名默认是 **Second**，可以在 **Settings → General** 里改。
+
+## 报告问题
+
+选 **Moss → Report a Problem**，浏览器会打开一个新的 [issue](https://github.com/MiaoYinMusic/moss/issues)，Moss 和 macOS 的版本已经填好。不只是崩溃，用着不顺手的地方也可以写。
+
+也可以让智能体在终端里提交。请写清楚发生了什么、本来应该怎样、怎么重现，并附上第一条命令的输出。
+
+```sh
+/Applications/Moss.app/Contents/MacOS/moss --version
+gh issue create -R MiaoYinMusic/moss --label bug --title "…" --body "…"
+```
+
+不要贴邀请（`moss://…`）：谁拿到邀请，谁就能加入工程。
 
 ## 主要功能
 
@@ -157,6 +187,8 @@ MOSS_TEST_HIDDEN_EDITOR=1 cargo test -p moss-host
 [插件进程测试](crates/host/tests/plugin_process.rs)会打开测试插件的编辑器。测试本身也会设置 `MOSS_TEST_HIDDEN_EDITOR=1`，让窗口保持隐藏。
 
 要用脚本操作界面，见[脚本测试指南](docs/DRIVE.md)。脚本默认隐藏窗口并静音。
+
+发布新版本时，先调高 `Cargo.toml` 里的 `version`，提交并推送，再把更新内容写进一个文件。`scripts/release.sh NOTES.md` 会编译 Moss、检查结果并发布。所有装好的 Moss 一小时内都会收到，所以**谁能写这个仓库，谁就能更换每个人电脑上的 Moss**。
 
 ## 致谢
 

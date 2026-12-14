@@ -12,7 +12,8 @@ usage: moss [options] [PROJECT.moss]
   --buffer N      audio buffer size in frames (default: as in the settings)
   --play          start playing at once
   --mute          process audio but keep the speakers silent
-  --bench         measure scrolling and zooming, print the result, quit";
+  --bench         measure scrolling and zooming, print the result, quit
+  --version       print the version of Moss and of this Mac, quit";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Args {
@@ -89,6 +90,22 @@ impl Args {
         Ok(parsed)
     }
 
+    /// The options for a Moss that takes the place of this one.
+    pub fn for_restart(&self, project: Option<PathBuf>) -> Vec<OsString> {
+        let mut args = Vec::new();
+        if let Some(profile) = &self.profile {
+            args.extend(["--profile".into(), profile.into()]);
+        }
+        if let Some(frames) = self.buffer_frames {
+            args.extend(["--buffer".into(), frames.to_string().into()]);
+        }
+        if self.mute {
+            args.push("--mute".into());
+        }
+        args.extend(project.map(PathBuf::into_os_string));
+        args
+    }
+
     /// Where Moss keeps what belongs to its user, and not to a project.
     pub fn profile_folder(&self) -> Result<PathBuf, String> {
         if let Some(folder) = &self.profile {
@@ -136,5 +153,25 @@ mod tests {
         assert!(parse(&["--clips", "100000"]).is_ok());
         assert!(parse(&["--clips", "100001"]).is_err());
         assert!(parse(&["--nonsense"]).is_err());
+    }
+
+    #[test]
+    fn a_restart_keeps_what_moss_was_started_with() {
+        let args = parse(&[
+            "--mute",
+            "--buffer",
+            "64",
+            "--play",
+            "--profile",
+            "/a b",
+            "/x.moss",
+        ]);
+        let options = args.unwrap().for_restart(Some("/My Song.moss".into()));
+        let again = Args::parse(options.into_iter()).unwrap();
+        assert_eq!(again.project, Some("/My Song.moss".into()));
+        assert_eq!(again.profile, Some("/a b".into()));
+        assert_eq!((again.buffer_frames, again.mute), (Some(64), true));
+        assert!(!again.play);
+        assert!(parse(&[]).unwrap().for_restart(None).is_empty());
     }
 }

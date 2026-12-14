@@ -56,8 +56,9 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Signed for this Mac only. A new build is a new app to macOS, so it may ask for
-# the microphone again.
+# Without an Apple Developer account. macOS therefore takes each build for a new
+# app, which may ask for the microphone again, and does not open one that a
+# browser has downloaded.
 codesign --force --sign - "$app"
 echo "$app"
 if [ "${1:-}" = "--open" ]; then open -n "$app"; fi

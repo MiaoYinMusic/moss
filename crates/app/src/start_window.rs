@@ -472,6 +472,11 @@ impl Render for StartWindow {
             _ => "Continue",
         };
         let missing = self.selected.is_some_and(|i| self.data.recents[i].missing);
+        let update = crate::updates::ready(cx).map(|version| {
+            ui::button("update", format!("Update to Moss {version}…")).on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(crate::commands::CheckForUpdates), cx);
+            })
+        });
         let chooser = div()
             .size_full()
             .flex()
@@ -543,6 +548,7 @@ impl Render for StartWindow {
                             |this, _, window, cx| this.select(StartPage::Join, window, cx),
                         )))
                     })
+                    .children(update)
                     .child(div().flex_1())
                     .when(self.project_open, |row| {
                         row.child(

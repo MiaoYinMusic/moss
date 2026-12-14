@@ -12,8 +12,9 @@ use gpui::{
 };
 use moss_session::KeyPress;
 
-use crate::program;
 use crate::start_window::StartEvent;
+use crate::updates::{self, Version};
+use crate::{program, report};
 
 actions!(
     daw,
@@ -94,6 +95,8 @@ actions!(
         Undo,
         Redo,
         Settings,
+        CheckForUpdates,
+        ReportProblem,
         Quit
     ]
 );
@@ -198,6 +201,8 @@ pub const COMMANDS: &[Command] = &[
     command::<Undo>("Undo", "cmd-z"),
     command::<Redo>("Redo", "cmd-shift-z"),
     command::<Settings>("Settings…", "cmd-,"),
+    command::<CheckForUpdates>("Check for Updates…", ""),
+    command::<ReportProblem>("Report a Problem…", ""),
     command::<Quit>("Quit Moss", "cmd-q"),
 ];
 
@@ -371,6 +376,8 @@ pub fn listen(cx: &mut App) {
         let path = action.path.clone();
         cx.defer(|cx| program::perform(StartEvent::Open { path }, cx));
     });
+    cx.on_action(|_: &CheckForUpdates, cx| cx.defer(updates::check));
+    cx.on_action(|_: &ReportProblem, cx| report::open(cx));
     cx.on_action(|_: &Quit, cx| cx.defer(program::quit));
 }
 
@@ -413,7 +420,8 @@ fn item<A: Action + Default>() -> MenuItem {
 
 /// The menu bar at the top of the screen, with the same menus as in Logic Pro.
 /// `recent` are the projects of File > Open Recent.
-pub fn app_menus(recent: &[PathBuf]) -> Vec<Menu> {
+/// `update` is the version that is ready to be installed.
+pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
     let line = MenuItem::separator;
     let name = |path: &Path| {
         let name = path.file_stem().unwrap_or_default();
@@ -423,8 +431,19 @@ pub fn app_menus(recent: &[PathBuf]) -> Vec<Menu> {
         let path = path.clone();
         MenuItem::action(name(&path), OpenRecent { path })
     });
+    let update = match update {
+        Some(version) => MenuItem::action(format!("Update to Moss {version}…"), CheckForUpdates),
+        None => item::<CheckForUpdates>(),
+    };
     vec![
-        Menu::new("Moss").items([item::<Settings>(), line(), item::<Quit>()]),
+        Menu::new("Moss").items([
+            update,
+            item::<ReportProblem>(),
+            line(),
+            item::<Settings>(),
+            line(),
+            item::<Quit>(),
+        ]),
         Menu::new("File").items([
             item::<New>(),
             item::<Open>(),

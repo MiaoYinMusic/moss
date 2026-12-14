@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Entity, Global, Pixels, Size, TitlebarOptions, WindowBounds, WindowHandle,
-    WindowOptions, div, point, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Entity, Global, Pixels, Size, Task, TitlebarOptions,
+    WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
 use moss_model::demo;
 use moss_session::{
@@ -28,7 +28,7 @@ use crate::settings::Settings;
 use crate::shell::Shell;
 use crate::start_window::{StartData, StartEvent, StartWindow};
 use crate::workspace::Workspace;
-use crate::{commands, macos, plugins_tab, settings_window, theme, ui};
+use crate::{commands, macos, plugins_tab, settings_window, theme, ui, updates};
 
 pub const DEMO_SEED: u64 = 7;
 const WINDOW: Size<Pixels> = size(px(1440.0), px(860.0));
@@ -139,7 +139,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
     } = parts;
     commands::bind_keys(cx);
     commands::listen(cx);
-    cx.set_menus(commands::app_menus(&[]));
+    cx.set_menus(commands::app_menus(&[], None));
 
     let devices = Rc::new(SessionDevices::new(profile.clone(), keyboards.clone()));
     let settings = settings_window::install(store.profile.clone(), devices.clone(), cx);
@@ -165,6 +165,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         if let Err(error) = close_session(cx) {
             eprintln!("{error}");
         }
+        updates::at_quit(cx);
         #[cfg(debug_assertions)]
         eprintln!(
             "allocations on the audio thread: {}",
@@ -254,6 +255,37 @@ fn title_with(name: Option<String>, title: &str) -> String {
         Some(name) => format!("{title} — {name}"),
         None => title.to_owned(),
     }
+}
+
+/// Whether the user lets Moss look for new versions.
+pub fn updates_by_itself(cx: &App) -> bool {
+    let program = cx.global::<Program>();
+    program.settings.read(cx).update_by_itself
+}
+
+/// Asks in the window that is in front. Returns the index of the button, or `None`
+/// if there is no window.
+pub fn ask(
+    message: &str,
+    detail: &str,
+    buttons: &'static [&'static str],
+    cx: &mut App,
+) -> Task<Option<usize>> {
+    let program = cx.global::<Program>();
+    let start = program.start.as_ref().map(|start| start.0.into());
+    let project = || program.project.as_ref().map(|open| open.0.into());
+    let Some(window): Option<AnyWindowHandle> = start.or_else(project) else {
+        return Task::ready(None);
+    };
+    let detail = (!detail.is_empty()).then_some(detail);
+    let answer = window.update(cx, |_, window, cx| {
+        panels::ask(message, detail, buttons, window, cx)
+    });
+    answer.unwrap_or_else(|_| Task::ready(None))
+}
+
+pub fn tell_in_dialog(message: &str, detail: &str, cx: &mut App) {
+    ask(message, detail, &["OK"], cx).detach();
 }
 
 // ---- the start window ----------------------------------------------------------
@@ -426,8 +458,8 @@ fn change_start(event: StartEvent, cx: &mut App) {
     .detach();
 }
 
-/// File > Open Recent.
-fn refresh_recent(cx: &mut App) {
+/// The menus, with File > Open Recent.
+pub fn refresh_recent(cx: &mut App) {
     let store = cx.global::<Program>().store.clone();
     let data = cx.background_spawn(async move { store.start_data(None) });
     cx.spawn(async move |cx| {
@@ -435,7 +467,7 @@ fn refresh_recent(cx: &mut App) {
         let Ok(data) = data.await else { return };
         let there = data.recents.into_iter().filter(|recent| !recent.missing);
         let paths: Vec<_> = there.map(|recent| recent.path).collect();
-        cx.update(|cx| cx.set_menus(commands::app_menus(&paths)));
+        cx.update(|cx| cx.set_menus(commands::app_menus(&paths, updates::ready(cx))));
     })
     .detach();
 }
@@ -510,7 +542,8 @@ fn show_demo(cx: &mut App) {
 }
 
 /// Opens the window of a project. The start window goes away.
-fn show(session: Session, notices: Vec<String>, cx: &mut App) {
+fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
+    notices.extend(updates::take_news(cx));
     #[cfg(feature = "drive")]
     let session = crate::drive::without_microphone(session, cx);
     let program = cx.global_mut::<Program>();
@@ -711,6 +744,16 @@ pub fn quit(cx: &mut App) {
     ask_to_leave(&["Quit", "Cancel"], cx, quit_now);
 }
 
+/// Quits, and opens the same project in the new version.
+pub fn restart(cx: &mut App) {
+    ask_to_leave(&["Restart", "Cancel"], cx, |cx| {
+        let path = project(cx).and_then(|workspace| workspace.read(cx).session().path());
+        let options = cx.global::<Program>().args.for_restart(path);
+        updates::restart_with(options, cx);
+        quit_now(cx);
+    });
+}
+
 pub fn quit_now(cx: &mut App) {
     let Err(problem) = close_session(cx) else {
         return end(cx);
@@ -792,6 +835,7 @@ mod tests {
 
     use super::*;
     use crate::bridge::support::Rig;
+    use crate::updates::tests::Place;
 
     /// Moss as it is after the start, without a sound card.
     fn begin(rig: &Rig, arguments: &[&str], cx: &mut TestAppContext) -> OpenRequests {
@@ -907,6 +951,215 @@ mod tests {
         );
         assert!(cx.update(|cx| project(cx) == Some(&open)));
         assert!(!rig.folder().join("Second copy.moss").exists());
+    }
+
+    fn newest_notice(cx: &mut TestAppContext) -> String {
+        cx.update(|cx| {
+            let workspace = project(cx).unwrap().read(cx);
+            let notice = workspace.notices.newest_first().next();
+            notice.map(|n| n.text.to_string()).unwrap_or_default()
+        })
+    }
+
+    #[gpui::test]
+    fn an_update_that_moss_finds_by_itself_is_installed_at_the_end(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(|cx| {
+            place.install(cx);
+            updates::look(cx);
+        });
+        cx.run_until_parked();
+        let notice = newest_notice(cx);
+        assert!(notice.contains("Moss 99.1.0 is ready"), "{notice}");
+        assert!(!cx.has_pending_prompt(), "it must not interrupt anybody");
+        assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 99.1.0 (abc1234)");
+    }
+
+    #[gpui::test]
+    fn who_does_not_want_updates_gets_one_only_after_asking(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        cx.update(|cx| {
+            settings_window::change_settings(cx, |s| s.update_by_itself = false).unwrap();
+            place.install(cx);
+            updates::look(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+
+        // The start window is the only one.
+        cx.update(updates::check);
+        cx.run_until_parked();
+        let (message, detail) = cx.pending_prompt().unwrap();
+        assert_eq!(message, "Moss 99.1.0 is ready.");
+        assert!(detail.contains("Louder."), "{detail}");
+        cx.simulate_prompt_answer("When I Quit");
+        cx.run_until_parked();
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 99.1.0 (abc1234)");
+    }
+
+    #[gpui::test]
+    fn a_restart_opens_the_same_project_again(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &["--mute"], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(|cx| {
+            place.install(cx);
+            updates::check(cx);
+        });
+        cx.run_until_parked();
+        assert!(newest_notice(cx).contains("downloads version 99.1.0"));
+        cx.simulate_prompt_answer("Restart Now");
+        cx.run_until_parked();
+        assert_eq!(open_project_name(cx), None, "it is closed and saved");
+        let song = rig.folder().join("Song.moss").into_os_string();
+        let options = cx.update(Place::take_restart).unwrap();
+        assert_eq!(options, ["--mute".into(), song]);
+    }
+
+    #[gpui::test]
+    fn a_manual_check_joins_the_automatic_one(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        cx.update(|cx| {
+            place.install(cx);
+            updates::look(cx);
+            updates::check(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(place.log(), ["latest", "file"]);
+        assert_eq!(cx.pending_prompt().unwrap().0, "Moss 99.1.0 is ready.");
+        cx.simulate_prompt_answer("When I Quit");
+        cx.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+    }
+
+    #[gpui::test]
+    fn restart_after_save_as_reopens_the_edited_copy_with_its_profile(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        let profile = rig.profile.folder().to_str().unwrap();
+        begin(&rig, &["--profile", profile, "--mute"], cx);
+        new_project(&rig, "Original", cx);
+        let copy = rig.folder().join("冬 & Spring.moss");
+        cx.update(|cx| {
+            let open = project(cx).unwrap().clone();
+            open.update(cx, |w, cx| {
+                w.with_session(cx, |session| {
+                    session.save_as(&copy).unwrap();
+                    session.edit(|e| e.rename_project("After Save As")).unwrap();
+                })
+            });
+            place.install(cx);
+            updates::check(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Restart Now");
+        cx.run_until_parked();
+        let args = Args::parse(cx.update(Place::take_restart).unwrap().into_iter()).unwrap();
+        assert_eq!(args.profile.as_deref(), Some(rig.profile.folder()));
+        assert!(args.mute);
+        assert_eq!(args.project.as_ref(), Some(&copy));
+        let (session, repair) = Session::open(&copy, rig.setup()).unwrap();
+        assert_eq!(repair, None);
+        assert_eq!(session.project().name(), "After Save As");
+    }
+
+    #[gpui::test]
+    fn cancelling_a_restart_keeps_the_shared_project_open(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        let invite = open.update(cx, |w, cx| {
+            w.with_session(cx, |session| {
+                session.share().unwrap();
+                session.sharing().invite.clone().unwrap()
+            })
+        });
+        let mut ben = Rig::without_project("Ben");
+        ben.join(&invite);
+        crate::bridge::support::until([&mut ben], "Ben is online", |_| {
+            open.update(cx, |w, cx| {
+                w.tick(cx);
+                w.session()
+                    .people()
+                    .iter()
+                    .any(|p| p.is_online && p.name == "Ben")
+            })
+        });
+        cx.update(|cx| {
+            place.install(cx);
+            updates::check(cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Restart Now");
+        cx.run_until_parked();
+        assert!(cx.pending_prompt().unwrap().0.contains("Ben"));
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(cx.update(Place::take_restart).is_none());
+        assert!(
+            cx.update(|cx| project(cx) == Some(&open) && open.read(cx).session().sharing().is_host)
+        );
+        assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+    }
+
+    #[gpui::test]
+    fn a_republished_version_uses_the_new_digest(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        cx.update(|cx| {
+            place.install(cx);
+            updates::look(cx);
+        });
+        cx.run_until_parked();
+        place.replace_release("99.1.0");
+        cx.update(updates::look);
+        cx.run_until_parked();
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 99.1.0 (def5678)");
+    }
+
+    #[gpui::test]
+    fn a_release_that_was_taken_back_is_not_installed(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        cx.update(|cx| {
+            place.install(cx);
+            updates::look(cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| updates::ready(cx)).is_some());
+        place.take_release_back();
+        cx.update(updates::look);
+        cx.run_until_parked();
+        assert!(cx.update(|cx| updates::ready(cx)).is_none());
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+    }
+
+    #[gpui::test]
+    fn switching_off_updates_during_a_check_must_not_promise_installation(cx: &mut TestAppContext) {
+        let (rig, place) = (Rig::without_project("Ann"), Place::new());
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        cx.update(|cx| {
+            place.install(cx);
+            updates::look(cx);
+            settings_window::change_settings(cx, |s| s.update_by_itself = false).unwrap();
+        });
+        cx.run_until_parked();
+        let notice = newest_notice(cx);
+        cx.update(|cx| updates::at_quit(cx));
+        assert_eq!(place.installed_version(), "Moss 0.0.1 (abc1234)");
+        assert!(!notice.contains("You get it when you quit"), "{notice}");
     }
 
     #[gpui::test]
