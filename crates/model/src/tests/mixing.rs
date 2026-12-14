@@ -791,3 +791,293 @@ fn effect_points_follow_slot_copies_and_are_shared_independently_of_settings() {
     assert_eq!(curve(e, of).len(), 2);
     band.sync_all();
 }
+
+#[test]
+fn concurrent_sends_share_the_last_place_and_the_overflow_can_return() {
+    let (mut band, track) = duo();
+    let target = bus(&mut band.editors[0]);
+    for _ in 1..MAX_SENDS {
+        band.editors[0].add_send(track, target).unwrap();
+    }
+    band.sync_all();
+    let first = band.editors[0].add_send(track, target).unwrap();
+    let second = band.editors[1].add_send(track, target).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    assert_eq!(e.project().sends(track).len(), MAX_SENDS);
+    assert!(e.project().send(first).is_some());
+    assert!(e.project().send(second).is_none());
+    e.remove_send(first).unwrap();
+    band.sync_all();
+    assert!(band.editors[1].project().send(second).is_some());
+}
+
+#[test]
+fn a_group_that_leaves_a_route_alone_keeps_its_priority() {
+    let mut e = editor(0);
+    let (a, b) = (bus(&mut e), bus(&mut e));
+    e.set_output(&[a], b).unwrap();
+    e.group("Try another output", |e| {
+        e.set_output(&[a], TrackId::OUTPUT)?;
+        e.set_output(&[a], b)
+    })
+    .unwrap();
+    check(&e);
+}
+
+#[test]
+fn going_back_restores_which_side_of_a_circle_was_heard() {
+    let mut band = Band::new(2);
+    let a = bus(&mut band.editors[0]);
+    let b = bus(&mut band.editors[0]);
+    band.sync_all();
+    band.editors[0].set_output(&[a], b).unwrap();
+    let send = band.editors[1].add_send(b, a).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    let then = e.history().last().unwrap().id;
+    assert_eq!(output(e, a), b);
+    e.set_output(&[a], TrackId::OUTPUT).unwrap();
+    assert!(e.project().send(send).is_some());
+    e.go_back_to(then).unwrap();
+    assert_eq!(output(e, a), b);
+    e.undo(UndoScope::Edits).unwrap();
+    assert!(e.project().send(send).is_some());
+    e.redo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_eq!(output(&band.editors[1], a), b);
+}
+
+#[test]
+fn a_stale_selection_does_not_erase_unrelated_points() {
+    let mut e = editor(0);
+    let of = Automated::Pan(e.audio_track());
+    let ids = e.add_points(of, &[(0, 0.0), (10, 0.5), (20, 1.0)]).unwrap();
+    let old = e.project().points(of);
+    e.delete_points(of, &[ids[2]]).unwrap();
+    e.move_points(of, &moved(&[old[0], old[2]], 1)).unwrap();
+    assert_eq!(curve(&e, of), [(1, 0.0), (10, 0.5)]);
+}
+
+#[test]
+fn drawing_from_the_old_height_preserves_the_incoming_slope() {
+    let mut e = editor(0);
+    let of = Automated::Pan(e.audio_track());
+    e.add_points(of, &[(0, 0.0), (100, 1.0)]).unwrap();
+    e.write_automation(of, 51..110, &[(51, 0.5)], 0.0).unwrap();
+    assert_eq!(e.project().curve(of).unwrap().at(25.0), 0.25);
+}
+
+#[test]
+fn invalid_tolerance_cannot_erase_a_curve() {
+    let mut e = editor(0);
+    let of = Automated::Pan(e.audio_track());
+    e.add_points(of, &[(0, 0.0), (1, 1.0), (2, 0.0)]).unwrap();
+    for tolerance in [f64::NAN, f64::INFINITY, -1.0, 2.0] {
+        assert!(e.thin_automation(&[of], tolerance).is_err());
+        assert_eq!(e.project().points(of).len(), 3);
+    }
+}
+
+#[test]
+fn replacing_an_effect_hides_its_knob_curves_until_undo() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let slot = e.add_slot(track, effect("EQ"), None, None).unwrap();
+    let of = Automated::Knob(slot, 1);
+    e.add_points(of, &[(0, 0.3)]).unwrap();
+    e.replace_slot(slot, effect("Gain"), None).unwrap();
+    assert!(e.project().curve(of).is_none());
+    e.undo(UndoScope::Everything).unwrap();
+    assert_eq!(curve(&e, of), [(0, 0.3)]);
+}
+
+#[test]
+fn changing_the_rendered_segment_also_invalidates_borrowed_instruments() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, 0, BAR);
+    let eq = e.add_slot(track, effect("EQ"), None, None).unwrap();
+    e.add_slot(track, plugin("Echo", false), None, None)
+        .unwrap();
+    let other = band.editors[1].synth_track("Organ");
+    band.sync_all();
+    let e = &mut band.editors[1];
+    e.move_clips(&[crate::ClipTarget {
+        clip,
+        track: other,
+        start: 0,
+    }])
+    .unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().sound_from, track);
+    e.take_dirty();
+    e.add_points(Automated::Knob(eq, 1), &[(0, 0.25)]).unwrap();
+    assert_eq!(e.project().first_segment(track).len(), 1);
+    assert!(e.take_dirty().tracks.contains(&other));
+    e.ignore_automation(&[track], true).unwrap();
+    assert_eq!(e.project().first_segment(track).len(), 3);
+    assert!(e.take_dirty().tracks.contains(&other));
+    band.sync_all();
+}
+
+#[test]
+fn foreign_points_are_visible_only_when_their_target_is_the_right_kind() {
+    use crate::{ChangeKind, Field, value::Birth};
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let eq = e.add_slot(track, effect("EQ"), None, None).unwrap();
+    let echo = e
+        .add_slot(track, plugin("Echo", false), None, None)
+        .unwrap();
+    let bad = [
+        Automated::Parameter(eq, 1),
+        Automated::Knob(echo, 2),
+        Automated::Volume(TrackId::from_raw(eq.raw())),
+    ];
+    e.edit(ChangeKind::Edit, "Incoming", |e| {
+        for of in bad {
+            let id = e.new_id();
+            e.put(
+                id,
+                Field::BIRTH,
+                Birth::Point {
+                    of,
+                    tick: i64::MIN,
+                    value: f64::NAN,
+                },
+            );
+        }
+        for (tick, value) in [(i64::MAX, f64::INFINITY), (-1, f64::MAX)] {
+            let id = e.new_id();
+            e.put(
+                id,
+                Field::BIRTH,
+                Birth::Point {
+                    of: Automated::Pan(track),
+                    tick,
+                    value,
+                },
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    for of in bad {
+        assert!(e.project().curve(of).is_none(), "{of:?}");
+    }
+    assert_eq!(e.project().automated(track), [Automated::Pan(track)]);
+    assert_eq!(
+        curve(&e, Automated::Pan(track)),
+        [(0, 1.0), (crate::MAX_TIME, 0.0)]
+    );
+    check(&e);
+}
+
+#[test]
+fn drawing_across_a_split_does_not_add_a_step_at_the_cut() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let of = Automated::Parameter(e.project().instrument(track).unwrap().id, 1);
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    e.split_clips(&[clip], BEAT).unwrap();
+    e.write_automation(of, 0..2 * BEAT, &[(0, 0.0), (2 * BEAT - 1, 1.0)], 0.0)
+        .unwrap();
+    let curve = e.project().curve(of).unwrap();
+    for t in [BEAT - 1, BEAT, BEAT + 1] {
+        assert!(
+            (curve.at(t as f64) - t as f64 / (2 * BEAT - 1) as f64).abs() < 1e-6,
+            "{t}"
+        );
+    }
+}
+
+#[test]
+fn editing_the_height_of_a_point_does_not_move_it_to_an_overlapping_region() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let of = Automated::Parameter(e.project().instrument(track).unwrap().id, 1);
+    let clip = e.add_midi_clip(track, 0, BAR, "").unwrap();
+    let source = e.project().clip(clip).unwrap().source;
+    let id = e.add_points(of, &[(BEAT, 0.5)]).unwrap()[0];
+    e.add_midi_clip(track, 0, BAR, "").unwrap();
+    e.change_points(
+        of,
+        &[Point {
+            id,
+            tick: BEAT,
+            value: 0.75,
+        }],
+        "Adjust",
+    )
+    .unwrap();
+    let controls = e.project().controls(source);
+    assert_eq!(controls.len(), 1);
+    assert_eq!((controls[0].id.raw(), controls[0].amount), (id.raw(), 0.75));
+}
+
+#[test]
+fn a_late_replacement_birth_cannot_leave_a_ghost_curve() {
+    use crate::value::Birth;
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let volume = Automated::Volume(track);
+    let pan = Automated::Pan(track);
+    e.add_points(volume, &[(0, 0.5)]).unwrap();
+    let mut changes = e.take_outgoing();
+    let mut other = changes.last().unwrap().clone();
+    other.id.time += 1;
+    other.writes[0].value = crate::Value::Birth(Birth::Point {
+        of: pan,
+        tick: 1,
+        value: -0.5,
+    });
+    changes.push(other);
+    let mut a = editor(1);
+    let mut b = editor(1);
+    for (number, change) in (1..).zip(changes.iter().cloned()) {
+        a.receive([(number, change)]).unwrap();
+    }
+    b.receive(
+        changes
+            .into_iter()
+            .rev()
+            .enumerate()
+            .map(|(i, c)| (i as u64 + 1, c)),
+    )
+    .unwrap();
+    assert_eq!(a.document(), b.document());
+    assert_eq!(a.project().automated(track), [pan]);
+    assert_eq!(a.project(), b.project());
+    check(&a);
+}
+
+#[test]
+fn thinning_a_zigzag_does_not_rescan_the_whole_lane_per_point() {
+    let points: Vec<_> = (0..2048).map(|i| (i, (i % 2) as f64)).collect();
+    let visits = std::cell::Cell::new(0);
+    let height = |value| {
+        visits.set(visits.get() + 1);
+        value
+    };
+    let result = crate::thinned(&points, crate::Motion::Straight, height, 0.01);
+    assert_eq!(points, result);
+    assert!(visits.get() < 64 * points.len(), "{} visits", visits.get());
+}
+
+#[test]
+fn undoing_a_send_level_keeps_the_send_and_skips_the_track_fader() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let (send, _) = e.add_send_to_new_bus(track, "Return").unwrap();
+    e.set_send_level(send, -12.0).unwrap();
+    e.set_volume(track, -3.0).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(
+        e.project().send(send).map(|s| s.level_db),
+        Some(MIN_VOLUME_DB)
+    );
+    assert_eq!(e.project().track(track).unwrap().volume_db, -3.0);
+    e.redo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().send(send).unwrap().level_db, -12.0);
+}

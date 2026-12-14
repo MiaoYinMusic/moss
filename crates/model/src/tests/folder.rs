@@ -278,3 +278,56 @@ fn what_cannot_be_written_does_not_happen() {
     drop(e);
     assert_eq!(*open(&path).project(), project);
 }
+
+#[test]
+#[ignore = "measures a large project on demand"]
+fn automation_timings() {
+    use std::time::Instant;
+    for n in [100_000, 200_000] {
+        let scratch = Scratch::new("automation-timings");
+        let path = scratch.project();
+        let mut e = Editor::create(&path, person(0)).unwrap();
+        let track = e.audio_track();
+        let of = crate::Automated::Volume(track);
+        let points: Vec<_> = (0..n).map(|i| (i * 10, -(i % 24) as f64)).collect();
+        e.add_points(of, &points).unwrap();
+        let bytes = e.unsent().last().unwrap().to_bytes().len();
+        e.save().unwrap();
+        drop(e);
+        let start = Instant::now();
+        let mut e = open(&path);
+        let load = start.elapsed();
+        assert_eq!(e.project().points(of).len(), n as usize);
+        let start = Instant::now();
+        e.add_points(of, &[(n * 5 + 1, 1.0)]).unwrap();
+        let add = start.elapsed();
+        let start = Instant::now();
+        for i in 1..=100 {
+            e.set_volume(track, -f64::from(i) / 10.0).unwrap();
+        }
+        let fader = start.elapsed() / 100;
+        eprintln!("{n} points, {bytes} bytes, open {load:?}, insert {add:?}, fader {fader:?}");
+        assert_eq!(e.project().points(of).len(), n as usize + 1);
+    }
+}
+
+#[test]
+fn a_remote_clock_at_the_limit_cannot_make_the_next_edit_unreadable() {
+    let scratch = Scratch::new("last-clock");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let mut remote = editor(1);
+    remote
+        .add_points(crate::Automated::Pan(TrackId::OUTPUT), &[(0, 0.25)])
+        .unwrap();
+    let mut last = remote.take_outgoing().pop().unwrap();
+    last.id.time = 1 << 62;
+    let incoming = Change::from_bytes(&last.to_bytes()).unwrap();
+    e.receive([(1, incoming)]).unwrap();
+    let edited = e.set_pan(TrackId::OUTPUT, 0.5);
+    let before = e.project().clone();
+    drop(e);
+    let e = open(&path);
+    assert_eq!(e.project(), &before);
+    assert!(edited.is_err());
+}

@@ -1,6 +1,6 @@
 //! Curves of automation: their points, one by one and as a whole.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 mod regions;
@@ -82,6 +82,7 @@ impl Editor {
             if let Some(lane) = editor.check_automated(of)? {
                 return lane.delete(editor, ids);
             }
+            let ids: BTreeSet<_> = ids.iter().copied().collect();
             editor.drop_points(of, |point| ids.contains(&point.id));
             Ok(())
         })
@@ -198,15 +199,16 @@ impl Editor {
             // point in here to one outside.
             let list = editor.project.points(of);
             let is_there = |tick| list.iter().any(|point| point.tick == tick);
+            let has_earlier = list.iter().any(|point| point.tick < before);
             let has_later = list.iter().any(|point| point.tick > range.end);
             editor.drop_points(of, |point| range.contains(&point.tick));
             let [(before, left), (after, right)] = ends;
             let first = new.first().map_or(right, |(_, value)| *value);
-            if before >= 0 && !is_there(before) && differs(left, first) {
+            if before >= 0 && !is_there(before) && (has_earlier || differs(left, first)) {
                 editor.put_point(of, before, left)?;
             }
             let last = new.last().map_or(left, |(_, value)| *value);
-            if !is_there(after) && (has_later || differs(right, last)) && after < MAX_TIME {
+            if !is_there(after) && (has_later || differs(right, last)) {
                 editor.put_point(of, after, right)?;
             }
             for (tick, value) in new {
@@ -224,6 +226,11 @@ impl Editor {
         tolerance: f64,
     ) -> Result<usize, EditError> {
         self.edit(ChangeKind::Edit, "Thin Out Automation", |editor| {
+            if !(0.0..=1.0).contains(&tolerance) {
+                return Err(EditError::OutOfRange(
+                    "choose a thinning tolerance from 0 to 1",
+                ));
+            }
             let mut dropped = 0;
             for of in curves {
                 if let Some(lane) = editor.check_automated(*of)? {
@@ -303,11 +310,10 @@ impl Editor {
     }
 
     fn put_points(&mut self, of: Automated, points: &[Point]) -> Result<(), EditError> {
-        let list = self.project.points(of);
         for point in points {
             check_tick(point.tick)?;
             let value = of.limit(finite(point.value)?);
-            let Some(old) = list.iter().find(|old| old.id == point.id) else {
+            let Some(old) = crate::mixing::point(point.id, of, &self.document) else {
                 continue;
             };
             if point.tick != old.tick {
@@ -349,10 +355,14 @@ fn check_tick(tick: Ticks) -> Result<(), EditError> {
 }
 
 fn passed_points(list: &[Point], moved: &[Point]) -> BTreeSet<PointId> {
-    let moving: BTreeSet<_> = moved.iter().map(|point| point.id).collect();
-    let before = list.iter().filter(|point| moving.contains(&point.id));
-    let before = before.map(|point| point.tick);
-    let after = moved.iter().map(|point| point.tick);
+    // A point may have disappeared during the drag. Neither end of its
+    // proposed move should count towards the swept range.
+    let moving: BTreeMap<_, _> = moved.iter().map(|p| (p.id, p.tick)).collect();
+    let pairs = list
+        .iter()
+        .filter_map(|p| Some((p.tick, *moving.get(&p.id)?)));
+    let before = pairs.clone().map(|(old, _)| old);
+    let after = pairs.map(|(_, new)| new);
     let (Some(old_first), Some(old_last)) = (before.clone().min(), before.max()) else {
         return BTreeSet::new();
     };
@@ -361,7 +371,7 @@ fn passed_points(list: &[Point], moved: &[Point]) -> BTreeSet<PointId> {
     };
     let is_passed =
         |tick: Ticks| (first..old_first).contains(&tick) || (tick > old_last && tick <= last);
-    let others = list.iter().filter(|point| !moving.contains(&point.id));
+    let others = list.iter().filter(|point| !moving.contains_key(&point.id));
     let passed = others.filter(|point| is_passed(point.tick));
     passed.map(|point| point.id).collect()
 }

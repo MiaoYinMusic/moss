@@ -84,9 +84,10 @@ impl Editor {
         })
     }
 
-    /// As [`Self::set_volume`].
+    /// In the range of [`Self::set_volume`]. Undo takes it back, as everything else
+    /// about a send.
     pub fn set_send_level(&mut self, send: SendId, decibels: f64) -> Result<(), EditError> {
-        self.edit(ChangeKind::Mixer, "Change Send Level", |editor| {
+        self.edit(ChangeKind::Edit, "Change Send Level", |editor| {
             editor.find_send(send)?;
             let level = match decibels {
                 f64::NEG_INFINITY => crate::MIN_VOLUME_DB,

@@ -111,8 +111,11 @@ pub fn thinned(
     let mut stays = vec![false; points.len()];
     // Between two points that stay, the one that is the furthest from a straight
     // line has to stay, too, and then each half is looked at.
-    let mut spans = vec![(0, points.len().saturating_sub(1))];
-    while let Some((first, last)) = spans.pop() {
+    // A zigzag can put the furthest point next to the end every time.
+    // After this many cuts, halve the remaining spans to bound the work.
+    let budget = points.len().max(1).ilog2() * 2;
+    let mut spans = vec![(0, points.len().saturating_sub(1), budget)];
+    while let Some((first, last, budget)) = spans.pop() {
         let Some((from, to)) = points.get(first).zip(points.get(last)) else {
             break;
         };
@@ -126,7 +129,13 @@ pub fn thinned(
         let between = (first + 1..last).map(|index| (index, distance(points[index])));
         let furthest = between.max_by(|a, b| a.1.total_cmp(&b.1));
         if let Some((index, _)) = furthest.filter(|(_, distance)| *distance > tolerance) {
-            spans.extend([(first, index), (index, last)]);
+            let cut = if budget == 0 {
+                first.midpoint(last)
+            } else {
+                index
+            };
+            let next = budget.saturating_sub(1);
+            spans.extend([(first, cut, next), (cut, last, next)]);
         }
     }
     let kept = points.iter().zip(stays).filter(|(_, stays)| *stays);

@@ -117,15 +117,14 @@ impl RegionLane {
 
     // An alias can show one id several times. Use the occurrence nearest the
     // destination and change each event only once.
-    fn original<'a>(self, editor: &'a Editor, point: &Point) -> Option<&'a Clip> {
+    fn original<'a>(self, editor: &'a Editor, point: &Point) -> Option<(&'a Clip, Ticks)> {
         let Birth::Control { source, kind, .. } = editor.birth(point.id.0)? else {
             return None;
         };
         if *kind != self.kind {
             return None;
         }
-        let controls = editor.project.controls(*source);
-        let old = controls.iter().find(|c| c.id.0 == point.id.0)?;
+        let old = crate::refresh::control(ControlId(point.id.0), &editor.document)?;
         editor
             .project
             .clips_on(self.track)
@@ -136,6 +135,7 @@ impl RegionLane {
                     && (c.source_start..c.source_end).contains(&old.tick)
             })
             .min_by_key(|c| c.to_timeline(old.tick).abs_diff(point.tick))
+            .map(|clip| (clip, old.tick))
     }
 
     fn drag(self, editor: &Editor, points: &[Point]) -> BTreeMap<SourceId, Vec<Point>> {
@@ -145,7 +145,7 @@ impl RegionLane {
             if !seen.insert(point.id) {
                 continue;
             }
-            let Some(clip) = self.original(editor, point) else {
+            let Some((clip, _)) = self.original(editor, point) else {
                 continue;
             };
             let tick = point.tick.clamp(clip.start, clip.repeats_until - 1);
@@ -194,10 +194,17 @@ impl RegionLane {
                 if !seen.insert(point.id) {
                     continue;
                 }
-                let Some(clip) = self.original(editor, point) else {
+                let Some((clip, old)) = self.original(editor, point) else {
                     continue;
                 };
-                let (destination, tick) = self.at(editor, point.tick)?;
+                // A region on top must not take ownership of an existing
+                // event when only its value changes.
+                let (destination, tick) =
+                    if clip.pinned.is_none() && clip.to_timeline(old) == point.tick {
+                        (clip, old)
+                    } else {
+                        self.at(editor, point.tick)?
+                    };
                 let source = destination.source;
                 if source != clip.source {
                     // A control's source is part of its birth.
