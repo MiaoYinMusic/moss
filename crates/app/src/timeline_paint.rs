@@ -1226,7 +1226,7 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
             track_header::paint_header(timeline, i, number, track, painter, cx);
         }
     });
-    track_header::insertion(timeline, painter);
+    track_header::insertion(timeline, painter, cx);
     painter.vertical_line(
         corner.right() - px(painter.device_pixel),
         corner.top(),
