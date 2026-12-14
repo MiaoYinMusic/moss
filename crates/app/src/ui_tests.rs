@@ -1800,6 +1800,33 @@ fn piano_roll_edits_notes_without_deleting_the_region(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_pedal_is_played_in_the_strip_of_the_piano_roll(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    r.click_widget("roll-strip");
+    r.frames();
+    r.click_widget("roll-show-sustain");
+    r.frames();
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let old = r.project(|p| p.controls(source).len());
+    let at = r.center("roll-strip") + point(px(300.0), px(10.0));
+    r.click(at);
+    assert_eq!(r.project(|p| p.controls(source).len()), old + 2);
+    // The region is selected, too, but the keys are for the strip.
+    r.press("backspace", false);
+    assert!(r.project(|p| p.clip(MIDI).is_some()));
+    assert_eq!(r.project(|p| p.controls(source).len()), old);
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.controls(source).len()), old + 2);
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.controls(source).len()), old);
+    r.press("cmd-shift-z", false);
+    assert_eq!(r.project(|p| p.controls(source).len()), old + 2);
+}
+
+#[gpui::test]
 fn scissors_split_at_the_pointer_without_seeking(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.click_widget("tool-scissors");

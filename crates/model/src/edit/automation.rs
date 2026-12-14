@@ -429,7 +429,7 @@ fn check_tick(tick: Ticks) -> Result<(), EditError> {
     }
 }
 
-fn passed_points(list: &[Point], moved: &[Point]) -> BTreeSet<PointId> {
+pub(super) fn passed_points(list: &[Point], moved: &[Point]) -> BTreeSet<PointId> {
     // A point may have disappeared during the drag. Neither end of its
     // proposed move should count towards the swept range.
     let moving: BTreeMap<_, _> = moved.iter().map(|p| (p.id, p.tick)).collect();

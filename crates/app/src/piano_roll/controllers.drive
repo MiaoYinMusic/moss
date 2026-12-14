@@ -1,0 +1,72 @@
+# scripts/drive.sh target/roll crates/app/src/piano_roll/controllers.drive --demo --clips 8
+window main
+size 1180,780
+wait-idle
+double 520,170
+wait-idle
+text controls.txt
+
+# The strip gets some height, then a press of the pedal, a longer one, and a move.
+drag #roll-strip+300,-14 #roll-strip+300,-74
+wait-idle
+click #roll-strip
+wait-idle
+shot menu.png
+click #roll-show-sustain
+wait-idle
+click #roll-strip+200,40
+click #roll-strip+300,40
+drag #roll-strip+420,40 #roll-strip+560,40 cmd 200
+wait-idle
+shot pedal.png
+down #roll-strip+500,40
+move #roll-strip+640,40
+shot pedal-moves.png
+up #roll-strip+640,40
+
+# A bend drawn with the pencil, then one point of it by hand.
+click #roll-strip
+wait-idle
+click #roll-show-pitch-bend
+wait-idle
+click #roll-pencil
+down #roll-strip+150,45
+move #roll-strip+200,10
+move #roll-strip+300,8
+shot bend-draws.png
+move #roll-strip+360,60
+move #roll-strip+420,90
+move #roll-strip+470,48
+up #roll-strip+470,48
+click #roll-pointer
+wait-idle
+shot bend.png
+double #roll-strip+620,20
+down #roll-strip+620,20
+move #roll-strip+640,60
+shot bend-point.png
+up #roll-strip+640,60
+wait-idle
+shot bend-after.png
+key cmd-a
+key alt-shift-down
+wait-idle
+shot bend-selected.png
+key cmd-z
+wait-idle
+click #roll-strip
+wait-idle
+shot menu-marks.png
+key escape
+
+# The longest name, in a strip of the usual height.
+click #roll-strip
+wait-idle
+click #roll-show-channel-pressure
+drag #roll-strip+300,-14 #roll-strip+300,46
+wait-idle
+double #roll-strip+300,20
+wait-idle
+shot pressure.png
+state after.txt
+quit
