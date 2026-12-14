@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use moss_engine::{MAX_SLOTS, Plan, PlanTrack, Rendered, render_offline};
+use moss_engine::{
+    MAX_SLOTS, Plan, PlanAutomation, PlanParameter, PlanTrack, Rendered, render_offline,
+};
 use moss_media::{Format, Store, write_wav};
 use moss_model::{
     Bars, Bpm, Device, EditError, FileHash, Loop, NewVersion, PersonId, Project, RenderJob, SlotId,
@@ -17,7 +19,7 @@ use super::slots::{Slots, WhyNot, why_not_here};
 use super::task::{Signals, Task};
 use super::temporary::TemporaryFile;
 use crate::effects::{effect_of, knobs_of};
-use crate::plan::{plan_controls, plan_notes};
+use crate::plan::{plan_controls, plan_notes, region_parameters};
 use crate::state::{Core, file_hash, key_of};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
@@ -556,6 +558,24 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
             gain: 1.0,
             notes: plan_notes(&performance),
             controls: plan_controls(&performance),
+            automation: PlanAutomation {
+                parameters: {
+                    let slots = &job.slots;
+                    let mut knobs: Vec<_> = region_parameters(project, job.sound_from, performance)
+                        .filter_map(|(id, parameter, curve)| {
+                            let slot = slots.iter().take(MAX_SLOTS).position(|s| *s == id)?;
+                            Some(PlanParameter {
+                                slot,
+                                parameter,
+                                curve,
+                            })
+                        })
+                        .collect();
+                    knobs.sort_by_key(|p| (p.slot, p.parameter));
+                    knobs.into()
+                },
+                ..PlanAutomation::default()
+            },
             ..PlanTrack::default()
         }],
         bpm: project.bpm(),

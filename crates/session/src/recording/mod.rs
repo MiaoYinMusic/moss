@@ -636,9 +636,11 @@ impl Recording {
                     velocity: f32::from(note.velocity) / 127.0,
                 })),
                 controls: (controls.iter())
-                    .map(|control| PlanControl {
-                        tick: control.tick,
-                        kind: note_kind(control.kind, control.amount),
+                    .filter_map(|control| {
+                        Some(PlanControl {
+                            tick: control.tick,
+                            kind: note_kind(control.kind, control.amount)?,
+                        })
                     })
                     .collect(),
             }

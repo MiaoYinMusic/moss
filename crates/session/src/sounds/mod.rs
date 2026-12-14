@@ -23,8 +23,10 @@ mod keeper;
 mod live;
 mod offline;
 mod own;
+mod parameters;
 mod plugins;
 mod render;
+mod rides;
 mod seat;
 mod slots;
 mod task;
@@ -79,6 +81,7 @@ pub(crate) struct News {
 pub(crate) struct Sounds {
     files: Files,
     slots: Slots,
+    last_touched: Option<(SlotId, u32)>,
     renders: Renders,
     bouncing: Option<Bouncing>,
     imports: Imports,
@@ -104,6 +107,7 @@ impl Sounds {
         let has_edits = !around.dirty.tracks.is_empty();
         let tracks = (self.slots).tick(core, has_edits, around.is_shared, around.arrived);
 
+        self.tick_parameters(core, false);
         let mut files = Vec::new();
         if let Some((file, sound)) = self.imports.tick(core) {
             self.files.insert(file, sound);
@@ -225,11 +229,15 @@ impl Sounds {
     /// not be imported any more, nor be kept for the next time.
     pub fn close(&mut self, core: &mut Core) -> Vec<String> {
         self.bouncing = None;
+        self.tick_parameters(core, true);
         self.renders = Renders::default();
         self.files = Files::default();
         self.slots.hurry();
         let start = Instant::now();
         while !(self.slots.is_saved() && self.imports.is_empty()) && start.elapsed() < LAST_WORDS {
+            if self.slots.is_setting() {
+                self.tick_parameters(core, true);
+            }
             self.slots.save(core);
             self.imports.tick(core);
             thread::sleep(Duration::from_millis(1));

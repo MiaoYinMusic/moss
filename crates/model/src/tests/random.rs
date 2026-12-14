@@ -253,7 +253,15 @@ impl Session {
                 e.add_notes(source, &[note(tick, BEAT, number as u8 % 128)])?;
                 let control = NewControl {
                     tick,
-                    kind: ControlKind::Controller(64),
+                    kind: if number.is_multiple_of(3) {
+                        ControlKind::Parameter {
+                            device: [7; 16],
+                            nth: 0,
+                            parameter: 3,
+                        }
+                    } else {
+                        ControlKind::Controller(64)
+                    },
                     amount: (number % 2) as f32,
                 };
                 e.add_controls(source, &[control])?;
@@ -286,6 +294,28 @@ impl Session {
                 let version = e.render(clip);
                 let version = version.filter(|_| number.is_multiple_of(2));
                 e.pin_version(clip, version)?;
+            }
+            (39, _, _, _, Some(source)) => {
+                let kind = ControlKind::Parameter {
+                    device: [7; 16],
+                    nth: 0,
+                    parameter: 3,
+                };
+                let ids: Vec<_> = e.project().controls(source).iter().map(|c| c.id).collect();
+                match number % 5 {
+                    0 => e.delete_control_kind(source, kind)?,
+                    1 => {
+                        e.thin_controls(source, kind, 0.002)?;
+                    }
+                    2 => e.move_controls(source, &ids, BEAT, -0.2)?,
+                    _ => e.write_controls(
+                        source,
+                        kind,
+                        tick..tick + BAR,
+                        &[(tick, 0.8), (tick + BEAT, 0.2)],
+                        0.5,
+                    )?,
+                }
             }
             (40 | 41, _, Some(track), ..) => {
                 let into = clip.filter(|_| !number.is_multiple_of(3));
@@ -555,7 +585,19 @@ impl Session {
             let spans = project.audio_spans(track.id);
             assert!(spans.windows(2).all(|pair| pair[0].end <= pair[1].start));
             assert!(spans.iter().all(|span| span.start < span.end));
-            let notes = project.performance(track.id).notes;
+            let performance = project.performance(track.id);
+            assert!(
+                performance
+                    .controls
+                    .iter()
+                    .all(|c| c.kind.motion() == crate::Motion::Step)
+            );
+            for (kind, curve) in performance.parameters {
+                assert!(matches!(kind, ControlKind::Parameter { .. }));
+                assert_eq!(curve.motion(), crate::Motion::Straight);
+                assert!(curve.points().iter().all(|(_, v)| (0.0..=1.0).contains(v)));
+            }
+            let notes = performance.notes;
             let mut ends = BTreeMap::new();
             for note in notes {
                 assert!(note.start < note.end);

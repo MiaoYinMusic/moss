@@ -33,9 +33,9 @@ pub enum AutomationMode {
 }
 
 /// How far a written curve may be from the hand, of the whole travel.
-const TOLERANCE: f64 = 0.002;
+pub(crate) const TOLERANCE: f64 = 0.002;
 /// The way back to the old curve takes this many seconds, as in Logic.
-const RAMP: f64 = 0.2;
+pub(crate) const RAMP: f64 = 0.2;
 
 #[derive(Default)]
 pub(crate) struct Automation {
@@ -52,9 +52,9 @@ struct Ride {
 }
 
 /// A ride over a part of the song, without a jump.
-struct Pass {
-    start: Ticks,
-    points: Vec<(Ticks, f64)>,
+pub(crate) struct Pass {
+    pub(crate) start: Ticks,
+    pub(crate) points: Vec<(Ticks, f64)>,
 }
 
 /// How a pass ends.
@@ -67,18 +67,18 @@ enum End {
 }
 
 impl Pass {
-    fn new(tick: Ticks, value: f64) -> Self {
+    pub(crate) fn new(tick: Ticks, value: f64) -> Self {
         Self {
             start: tick,
             points: vec![(tick, value)],
         }
     }
 
-    fn last(&self) -> Ticks {
+    pub(crate) fn last(&self) -> Ticks {
         self.points.last().map_or(self.start, |(tick, _)| *tick)
     }
 
-    fn note(&mut self, tick: Ticks, value: f64) {
+    pub(crate) fn note(&mut self, tick: Ticks, value: f64) {
         match self.points.as_mut_slice() {
             // It stood still until now, which must not become a slope.
             [.., (from, before), (last, old)]

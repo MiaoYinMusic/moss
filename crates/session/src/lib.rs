@@ -53,7 +53,9 @@ pub use moss_effects::{
 pub use moss_engine::{
     DeviceInfo, Meters, OfflineInput, OutputInfo, input_devices, output_devices,
 };
-pub use moss_host::{AudioConfig, Health, KeyPress, PluginError, PluginInfo};
+pub use moss_host::{
+    AudioConfig, Health, KeyPress, ParameterEdit, ParameterInfo, PluginError, PluginInfo, TimedEdit,
+};
 pub use moss_media::{Format, Peaks};
 pub use moss_midi::{InputId, InputInfo, MidiEvent};
 pub use moss_stretch::Transient;

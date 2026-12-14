@@ -33,7 +33,7 @@ const EFFECTS: usize = MAX_SLOTS - 1;
 #[derive(Default)]
 pub(super) struct Slots {
     /// One for each slot whose plugin runs here, in the order of the project.
-    live: Vec<Live>,
+    pub(super) live: Vec<Live>,
     leaving: Vec<Leaving>,
     /// Deleted tracks whose processors the engine may still have: a recording holds
     /// the plan, and the undo can be faster.
@@ -42,7 +42,7 @@ pub(super) struct Slots {
     /// them may still go on.
     look_at: Option<Instant>,
     /// Tracks whose instrument plays live.
-    playing: BTreeSet<TrackId>,
+    pub(super) playing: BTreeSet<TrackId>,
     /// Their windows open as soon as they can.
     to_open: BTreeSet<SlotId>,
     /// What the window was told.
@@ -211,7 +211,7 @@ impl Slots {
     /// Of Moss's own effects. The plan has the curves of those that move by
     /// themselves.
     fn turn_knobs(&mut self, core: &mut Core, has_edits: bool, now: Instant) {
-        let places = self.live.iter().filter(|live| live.own.is_some());
+        let places = self.live.iter().filter(|live| live.is_playing());
         let places = places.filter_map(|live| Some((live.slot, live.seat.place()?.index)));
         let places: Places = places.collect();
         let has_moved = places != self.places;
@@ -300,7 +300,10 @@ impl Slots {
     /// Whether settings of plugins on this track will soon be others.
     pub fn is_unsaved(&self, track: TrackId) -> bool {
         let mut live = self.live.iter().filter(|live| live.track == track);
-        live.any(|live| live.keeper().is_some_and(Keeper::is_unsaved))
+        live.any(|live| {
+            live.keeper().is_some_and(Keeper::is_unsaved)
+                || live.running().is_some_and(|r| r.parameters.is_setting())
+        })
     }
 
     /// The plugins that are heard, with the settings of the project.
@@ -334,7 +337,13 @@ impl Slots {
 
     pub fn is_saved(&self) -> bool {
         let mut keepers = self.live.iter().filter_map(Live::keeper);
-        keepers.all(Keeper::is_settled)
+        keepers.all(Keeper::is_settled) && !self.is_setting()
+    }
+
+    pub fn is_setting(&self) -> bool {
+        self.live
+            .iter()
+            .any(|l| l.running().is_some_and(|r| r.parameters.is_setting()))
     }
 
     /// Whether every plugin plays with the settings of the project, or never will.
