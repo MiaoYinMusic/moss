@@ -641,6 +641,7 @@ impl Editor {
             Some(Birth::Track(_)) => "the track",
             Some(Birth::Slot(device)) => return format!("the plug-in “{}”", device.name()),
             Some(Birth::Clip) => "the region",
+            Some(Birth::Zone(_)) => "the sample zone",
             Some(Birth::Note { .. } | Birth::Control { .. } | Birth::Midi { .. }) => {
                 return "the notes".to_owned();
             }

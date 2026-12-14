@@ -27,7 +27,7 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         std::sync::Arc::new(()),
         gpui_platform::current_headless_renderer,
     );
-    let extent = dimensions(effect);
+    let extent = dimensions(Face::Fx(effect));
     let window = cx
         .open_window(
             size(extent.width + px(32.), extent.height + px(32.)),
@@ -65,7 +65,8 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
     panels.open(
         PanelData {
             slot: 1,
-            effect,
+            effect: Face::Fx(effect),
+            zones: vec![],
             track: "Glass Piano".into(),
             bypassed: false,
             values,

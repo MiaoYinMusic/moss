@@ -51,6 +51,7 @@ pub enum Tool {
 }
 
 pub struct Timeline {
+    pub panels: Option<Entity<crate::effect_panel::Panels>>,
     pub document: Entity<Workspace>,
     pub viewport: Viewport,
     pub areas: Areas,
@@ -61,6 +62,7 @@ pub struct Timeline {
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
     pub tool: Tool,
+    pub drag_mode: moss_model::DragMode,
     pub takes: Takes,
     pub automation: Automation,
     pub hover: Option<(ClipId, Point<Pixels>)>,
@@ -200,6 +202,8 @@ impl Timeline {
         })
         .detach();
         let mut this = Self {
+            panels: None,
+            drag_mode: document.read(cx).session().drag_mode(),
             document,
             viewport: Viewport::default(),
             areas: Areas::default(),
@@ -592,10 +596,12 @@ impl Timeline {
             self.select(track, vec![], cx);
             popup
         } else if let Some(clip) = self.clip_under(at, cx) {
-            if !self.document.read(cx).is_selected(clip.id) {
-                self.select(track, vec![clip.id], cx);
+            let fade = self.fade_under(clip, at, cx, false);
+            let id = fade.map_or(clip.id, |(owner, _)| owner);
+            if !self.document.read(cx).is_selected(id) {
+                self.select(track, vec![id], cx);
             }
-            Popup::Region
+            fade.map_or(Popup::Region, |(_, incoming)| Popup::Fade(id, incoming))
         } else if let Some(under) = self.take_under(at, cx) {
             if !self.document.read(cx).is_selected(under.clip) {
                 self.select(track, vec![under.clip], cx);

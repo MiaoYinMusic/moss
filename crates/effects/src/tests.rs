@@ -798,6 +798,7 @@ fn a_silenced_effect_plays_like_a_fresh_one_but_keeps_its_knobs() {
 fn a_dotted_whole_note_on_a_wet_bus_survives_the_silence_before_it() {
     use moss_engine::{Plan, PlanClip, PlanTrack, render_offline};
     let clip = PlanClip {
+        reversed: false,
         start: 0,
         end: 100,
         first_frame: 0,

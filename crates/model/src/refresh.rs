@@ -95,6 +95,14 @@ impl Project {
                     {
                         sounds.insert(id);
                     }
+                    if *kind == TrackKind::Audio
+                        && self.track(id).map(|t| t.flex)
+                            != Some(FlexMode::from_number(
+                                record.integer(Field::FLEX).unwrap_or(0),
+                            ))
+                    {
+                        clips.extend(self.clips_on(id).filter(|c| c.reverse).map(|c| c.id));
+                    }
                     let was_there = if record.is_deleted() {
                         self.tracks.remove(&id).is_some()
                     } else {
@@ -107,6 +115,18 @@ impl Project {
                         clips.extend(self.clips_on(id).map(|clip| clip.id));
                     }
                     dirty.tracks.insert(id);
+                }
+                Some(Birth::Zone(slot)) => {
+                    let id = crate::ZoneId(id);
+                    if let Value::Zone(zone) = record.raw(Field::ZONE)
+                        && !record.is_deleted()
+                        && zone.valid()
+                    {
+                        self.zones.insert(id, (*slot, **zone));
+                    } else {
+                        self.zones.remove(&id);
+                    }
+                    dirty.tracks.extend(self.slot(*slot).map(|s| s.track));
                 }
                 Some(Birth::Slot(device)) => {
                     let id = SlotId(id);
@@ -499,10 +519,19 @@ impl Project {
                         song: self.tempo.clone(),
                         source: source.clone(),
                         cuts: [None, None],
+                        scale: None,
                     },
                 )
             }
         };
+        let stretch = if kind == TrackKind::Audio {
+            record.number(Field::STRETCH).unwrap_or(1.).clamp(0.25, 4.)
+        } else {
+            1.
+        };
+        time.scale = (stretch != 1.).then_some(stretch);
+        let reverse = kind == TrackKind::Audio && record.flag(Field::REVERSE);
+        let reversed = reverse && takes.is_none() && self.track(placement.track)?.flex.is_none();
         let (whole_start, whole_end) = takes.map_or((source.start, source.end), |(_, folder)| {
             (folder.start, folder.end)
         });
@@ -598,6 +627,23 @@ impl Project {
             colour: record.colour(),
             muted: record.flag(Field::MUTED),
             gain_db: gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB),
+            reverse,
+            reversed,
+            stretch,
+            fade_in_curve: record
+                .integer(Field::FADE_IN_CURVE)
+                .unwrap_or(0)
+                .clamp(-99, 99) as i8,
+            fade_out_curve: record
+                .integer(Field::FADE_OUT_CURVE)
+                .unwrap_or(0)
+                .clamp(-99, 99) as i8,
+            fade_type: match record.integer(Field::FADE_TYPE) {
+                Some(1) => crate::FadeType::X,
+                Some(2) => crate::FadeType::EqP,
+                Some(3) => crate::FadeType::XS,
+                _ => crate::FadeType::Out,
+            },
             fade_in_ms: fade(Field::FADE_IN),
             fade_out_ms: fade(Field::FADE_OUT),
             follow_tempo,
@@ -715,11 +761,11 @@ fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
         state: record.file(Field::STATE),
         owner: match device {
             Device::Vst3(_) => record.object(Field::OWNER).map(PersonId),
-            Device::BuiltIn(_) => None,
+            Device::BuiltIn(_) | Device::Instrument { .. } => None,
         },
         knobs: match device {
             Device::Vst3(_) => BTreeMap::new(),
-            Device::BuiltIn(_) => record.knobs(),
+            Device::BuiltIn(_) | Device::Instrument { .. } => record.knobs(),
         },
         position: *position,
         created: record.created(),

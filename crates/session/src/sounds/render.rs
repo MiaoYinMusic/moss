@@ -223,10 +223,12 @@ impl Renders {
         let is_installed = |device: &Device| match device {
             Device::Vst3(plugin) => core.plugins.is_installed(plugin),
             Device::BuiltIn(effect) => effect_of(effect).is_some(),
+            Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
         };
         let has_same_version = |device: &Device| match device {
             Device::Vst3(plugin) => core.plugins.has_same_version(plugin),
             Device::BuiltIn(effect) => effect_of(effect).is_some(),
+            Device::Instrument { number, .. } => crate::Instrument::from_number(*number).is_some(),
         };
         let is_online = |person| self.online.contains(&person);
         let asked = self.asked.iter().filter(|(_, asked)| asked.has_notes);
@@ -435,7 +437,12 @@ impl Renders {
         let of_notes = project.first_segment(track);
         let of_notes: Vec<_> = of_notes.iter().map(|slot| slot.id).collect();
         let later = project.segments(track);
-        if found.kind == TrackKind::Instrument && of_notes.is_empty() {
+        if found.kind == TrackKind::Instrument
+            && of_notes.is_empty()
+            && !project
+                .instrument(track)
+                .is_some_and(|s| s.device.has_knobs())
+        {
             return Err(SessionError::Say(format!(
                 "“{name}” has no instrument that plays. Choose one, or switch it on, and render \
                  again."
@@ -585,6 +592,7 @@ impl Render {
                 device: slot.device.clone(),
                 settings: slot.state,
                 knobs: knobs_of(slot),
+                zones: project.zones(slot.id).map(|(_, z)| *z).collect(),
             })
         };
         // There is no room for more, also while it plays.
@@ -602,7 +610,10 @@ impl Render {
             Work::Effects(job) => {
                 let slots = job.segment.through[job.segment.before..].iter();
                 (
-                    (1..MAX_SLOTS).zip(slots).map(part).collect(),
+                    (usize::from(!job.plays_instrument())..MAX_SLOTS)
+                        .zip(slots)
+                        .map(part)
+                        .collect(),
                     Step::Reading(PrintPlan::needs(project, job)),
                 )
             }
@@ -628,6 +639,15 @@ impl Render {
                 let Work::Effects(job) = &self.work.job else {
                     return Err(Problem::Failed("There is nothing to read.".to_owned()));
                 };
+                // A local bounce may omit a missing layer. Publishing that
+                // silence would keep it in the recipe even after the file arrives.
+                if job.plays_instrument()
+                    && let Some(need) = needs
+                        .iter()
+                        .find(|n| sounds.files.state(n.file) != crate::FileState::Ready)
+                {
+                    return Err(Problem::Missing(need.file));
+                }
                 let found = PrintPlan::new(core.editor.project(), sounds, job);
                 let PrintPlan { plan, range } = found.ok_or_else(|| {
                     Problem::Failed("The audio in it could not be read.".to_owned())
@@ -635,7 +655,7 @@ impl Render {
                 Step::Preparing(plan, range)
             }
             Step::Preparing(plan, range) => {
-                if !self.ensemble.prepare(core)? {
+                if !self.ensemble.prepare(core, &sounds.files)? {
                     return Ok(None);
                 }
                 let (plan, range) = (std::mem::take(plan), range.clone());

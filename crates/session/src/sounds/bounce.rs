@@ -44,6 +44,7 @@ pub(super) struct Written {
     file: TemporaryFile,
     pub recording: Option<NewRecording>,
     pub peak: f32,
+    hits: Vec<u64>,
 }
 
 impl Bouncing {
@@ -63,7 +64,10 @@ impl Bouncing {
     /// Save As can finish while the worker is still adding a recording
     /// to the original store. Restart from the same snapshot in the new one.
     pub fn store_changed(&mut self) {
-        if matches!(self.request.purpose, Purpose::Place(..)) {
+        if matches!(
+            self.request.purpose,
+            Purpose::Place(..) | Purpose::Sample(..)
+        ) {
             self.written.clear();
             self.result = BounceResult::default();
             self.step = Step::Settling;
@@ -126,6 +130,9 @@ impl Bouncing {
                             format!("{count} audio files")
                         };
                         format!("Exported {what}. {}", self.result.remarks.join(" "))
+                    }
+                    Purpose::Sample(..) => {
+                        format!("Loaded into Sampler. {}", self.result.remarks.join(" "))
                     }
                     Purpose::Place(..) => {
                         format!("Bounced in place. {}", self.result.remarks.join(" "))
@@ -191,7 +198,7 @@ impl Bouncing {
                 Step::Preparing(plan, Ensemble::new(parts), end)
             }
             Step::Preparing(plan, ensemble, end) => {
-                match ensemble.prepare(core) {
+                match ensemble.prepare(core, &sounds.files) {
                     Ok(true) => {}
                     Ok(false) => return Ok(false),
                     Err(Problem::Failed(why)) => return Err(SessionError::Say(why)),
@@ -227,6 +234,10 @@ impl Bouncing {
                 let format = self.request.format;
                 let store = core.store.clone();
                 let bpm = self.snapshot.project.tempo().bpm_at(piece.range.0 as f64);
+                let hits = matches!(
+                    self.request.purpose,
+                    Purpose::Sample(_, Some(super::SliceAt::Hits), _)
+                );
                 let mut samples = rendered.samples;
                 if !options.include_tail {
                     samples.truncate(2 * rendered.tail_start);
@@ -253,7 +264,17 @@ impl Bouncing {
                     } else {
                         None
                     };
+                    let hits = if hits {
+                        moss_stretch::transients(&samples, |p| signals.report(p))
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|h| h.frame)
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     Ok(Written {
+                        hits,
                         file,
                         recording,
                         peak,
@@ -297,6 +318,28 @@ impl Bouncing {
             self.result
                 .remarks
                 .push("Muted regions were skipped.".into());
+        }
+        if let Purpose::Sample(target, at, id) = self.request.purpose {
+            let w = &self.written[0];
+            let recording = w
+                .recording
+                .as_ref()
+                .ok_or_else(|| SessionError::say("Load the region again."))?;
+            if self.snapshot.project.clip(id) != core.editor.project().clip(id)
+                || self.snapshot.project.tempo() != core.editor.project().tempo()
+            {
+                return Err(SessionError::say(
+                    "The region or tempo changed. Convert the region again.",
+                ));
+            }
+            return super::sampler::finish(
+                core,
+                &self.request.pieces[0],
+                (target, at, id),
+                recording,
+                &w.hits,
+                &mut self.result,
+            );
         }
         if let Purpose::Place(options, tracks) = &self.request.purpose {
             return in_place::place(
@@ -460,6 +503,7 @@ mod tests {
         for _ in 0..2 {
             let file = TemporaryFile::beside(&folder.join("test")).unwrap();
             job.written.push(Written {
+                hits: vec![],
                 file,
                 recording: None,
                 peak: 0.5,

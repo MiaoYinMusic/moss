@@ -61,11 +61,23 @@ impl Slots {
         has_edits: bool,
         is_shared: bool,
         arrived: &[FileHash],
+        files: &super::Files,
     ) -> Vec<TrackId> {
         let now = Instant::now();
         if has_edits || self.look_at.is_some_and(|at| now >= at) {
             self.look_at = None;
             self.follow(core, now);
+            for live in &mut self.live {
+                if crate::effects::instrument_of(&live.device) != Some(crate::Instrument::Sampler) {
+                    continue;
+                }
+                let zones =
+                    files.samples_for(core.editor.project().zones(live.slot).map(|(_, z)| *z));
+                if !zones.iter().map(|s| s.0).eq(live.zones.iter().map(|s| s.0)) {
+                    self.leaving.extend(live.stop(Phase::Waiting));
+                    live.zones = zones;
+                }
+            }
         }
         self.start_next(core, now);
         for live in &mut self.live {
@@ -290,7 +302,10 @@ impl Slots {
 
     pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
         let live = self.live.iter().find(|live| live.slot == slot)?;
-        Some(&live.own.as_ref()?.controls)
+        match &live.own.as_ref()?.controls {
+            super::own::Controls::Effect(c) => Some(c),
+            _ => None,
+        }
     }
 
     pub fn is_in_hand(&self, slot: SlotId) -> bool {

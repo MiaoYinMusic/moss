@@ -137,9 +137,55 @@ impl FlexMap {
         let end = frames.min(i64::MAX as u64) as i64;
         let origin = target.frames_at(source.tick_at(-zero));
         let output = |f: f64| target.frames_at(source.tick_at(f - zero)) - origin;
+        let changes = source
+            .changes()
+            .chain(target.changes())
+            .map(|(t, _)| t as f64);
+        self.warp(source, zero, end, changes, output)
+    }
+
+    /// The vocoder always runs forward. For Reverse, mirror the song clock
+    /// before stretching, then read the resulting samples backwards.
+    pub(crate) fn for_region(
+        &self,
+        recording: &Recording,
+        song: &crate::TempoMap,
+        clip: &Clip,
+        pass: Ticks,
+    ) -> Self {
+        let sign = if clip.reversed { -1. } else { 1. };
+        let anchor = if clip.reversed {
+            clip.source_end
+        } else {
+            clip.source_start
+        } as f64;
+        let at = |tick: f64| pass as f64 + sign * (tick - anchor) * clip.stretch;
+        let origin = song.frames_at(at(recording.tick_of(0.)));
+        let output = |f| sign * (song.frames_at(at(recording.tick_of(f))) - origin);
+        let changes = recording.tempo.changes().map(|(t, _)| t as f64).chain(
+            song.changes()
+                .map(|(t, _)| anchor + sign * (t - pass) as f64 / clip.stretch),
+        );
+        self.warp(
+            &recording.tempo,
+            recording.beat_zero as f64,
+            recording.frames.min(i64::MAX as u64) as i64,
+            changes,
+            output,
+        )
+    }
+
+    fn warp(
+        &self,
+        source: &crate::TempoMap,
+        zero: f64,
+        end: i64,
+        changes: impl Iterator<Item = f64>,
+        output: impl Fn(f64) -> f64,
+    ) -> Self {
         let mut times = vec![0, end];
-        for (t, _) in source.changes().chain(target.changes()) {
-            let frame = (zero + source.frames_at(t as f64)).round() as i64;
+        for t in changes {
+            let frame = (zero + source.frames_at(t)).round() as i64;
             if frame > 0 && frame < end {
                 times.push(frame);
             }
@@ -284,8 +330,7 @@ impl Clip {
     /// When a frame that is heard at `heard_at` in its recording is heard on the
     /// timeline, in the first pass of a loop.
     pub fn tick_of_frame(&self, recording: &Recording, heard_at: f64) -> f64 {
-        self.time
-            .timeline(self.start, self.source_start, recording.tick_of(heard_at))
+        self.when(self.start, recording.tick_of(heard_at))
     }
 
     /// The opposite of [`Self::tick_of_frame`].
@@ -298,7 +343,9 @@ impl Clip {
     }
 
     pub fn frame_in_pass(&self, recording: &Recording, pass: Ticks, tick: f64) -> f64 {
-        if let (Some(ratio), Some(bpm)) = (self.time.ratio(), recording.tempo.constant()) {
+        if !self.reversed
+            && let (Some(ratio), Some(bpm)) = (self.time.ratio(), recording.tempo.constant())
+        {
             return recording.frame_of(self.source_start)
                 + (tick - pass as f64) / ratio * bpm.samples_per_tick(SAMPLE_RATE);
         }

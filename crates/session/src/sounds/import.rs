@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use moss_media::{Format, Sound, Store, write_wav};
 use moss_model::{FileHash, NewRecording, TrackId, TrackKind};
 
-use super::api::Import;
 use super::task::{Signals, Task};
 use super::temporary::TemporaryFile;
+use super::{SampleTarget, api::Import};
 use crate::state::{Core, extension_of, file_hash};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 
@@ -145,14 +145,42 @@ fn list_of(core: &Core) -> Option<PathBuf> {
 /// `None` for a name that does not fit into a line of text.
 fn encode(import: &Import) -> Option<String> {
     let path = import.path.to_str().filter(|path| !path.contains('\n'))?;
+    if let Some(target) = import.sample {
+        let key = match target {
+            SampleTarget::New => "new".to_owned(),
+            SampleTarget::Slot(slot) => format!("s{:032x}", slot.raw()),
+            SampleTarget::Track(track) => format!("t{:032x}", track.raw()),
+        };
+        return Some(format!("sample {key} {path}\n"));
+    }
     let track = import.track.map_or(0, TrackId::raw);
     Some(format!("{track:032x} {} {path}\n", import.at))
 }
 
 fn parse(line: &str) -> Option<Import> {
     let mut parts = line.splitn(3, ' ');
-    let track = u128::from_str_radix(parts.next()?, 16).ok()?;
+    let first = parts.next()?;
+    if first == "sample" {
+        let key = parts.next()?;
+        let number = || u128::from_str_radix(key.get(1..)?, 16).ok();
+        let target = match key {
+            "new" => SampleTarget::New,
+            _ if key.starts_with('s') => {
+                SampleTarget::Slot(moss_model::SlotId::from_raw(number()?))
+            }
+            _ if key.starts_with('t') => SampleTarget::Track(TrackId::from_raw(number()?)),
+            _ => return None,
+        };
+        return Some(Import {
+            path: parts.next()?.into(),
+            track: None,
+            at: 0,
+            sample: Some(target),
+        });
+    }
+    let track = u128::from_str_radix(first, 16).ok()?;
     Some(Import {
+        sample: None,
         track: (track != 0).then(|| TrackId::from_raw(track)),
         at: parts.next()?.parse().ok()?,
         path: parts.next()?.into(),
@@ -178,6 +206,11 @@ fn place(core: &mut Core, import: &Import, imported: &Imported) -> Result<(), Se
         bpm: None,
         follow_tempo: false,
     };
+    if let Some(target) = import.sample {
+        let z = moss_model::Zone::new(imported.file, recording.frames);
+        super::sampler::put(core, target, &name, z)?;
+        return Ok(());
+    }
     // Somebody may have deleted the track meanwhile.
     let is_there = |track: &_| core.track_kind(*track) == Some(TrackKind::Audio);
     let track = import.track.filter(is_there);

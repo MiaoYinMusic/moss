@@ -288,6 +288,11 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
         .flat_map(|track| project.slots(track.id))
         .filter_map(|slot| slot.state)
         .collect();
+    for track in project.strips_in_order() {
+        if let Some(slot) = project.instrument(track.id) {
+            files.extend(project.zones(slot.id).map(|(_, z)| z.file));
+        }
+    }
     let mut clips: Vec<_> = project.clips().collect();
     clips.sort_by_key(|clip| clip.start);
     files.extend(clips.into_iter().flat_map(|clip| {

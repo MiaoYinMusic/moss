@@ -3096,6 +3096,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "moss-instruments"
+version = "0.2.1"
+dependencies = [
+ "moss-effects",
+ "moss-engine",
+ "moss-media",
+ "moss-model",
+]
+
+[[package]]
 name = "moss-media"
 version = "0.2.1"
 dependencies = [
@@ -3131,6 +3141,7 @@ dependencies = [
  "moss-effects",
  "moss-engine",
  "moss-host",
+ "moss-instruments",
  "moss-media",
  "moss-midi",
  "moss-model",

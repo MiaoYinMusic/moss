@@ -35,6 +35,7 @@ pub(super) struct Live {
     pub is_in_files: bool,
     pub settings: Option<FileHash>,
     /// Of one of Moss's own effects.
+    pub zones: Vec<moss_instruments::Sample>,
     pub knobs: Vec<(u16, f64)>,
 
     // What there is.
@@ -120,6 +121,7 @@ impl Live {
             bypassed: false,
             is_in_files: false,
             settings: None,
+            zones: Vec::new(),
             knobs: Vec::new(),
             phase: Phase::Waiting,
             seat: Seat::Nowhere,
@@ -293,10 +295,10 @@ impl Live {
 
     /// One of Moss's own effects does not have to wait for its turn.
     pub fn start_own(&mut self) {
-        let (Phase::Waiting, Some(device)) = (&self.phase, self.device.built_in()) else {
+        if !matches!(self.phase, Phase::Waiting) || !self.device.has_knobs() {
             return;
         };
-        match own::load(device, &self.knobs) {
+        match own::load(&self.device, &self.knobs, self.zones.clone()) {
             Ok((loaded, own)) => {
                 self.run(loaded);
                 self.own = Some(own);

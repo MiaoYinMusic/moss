@@ -60,6 +60,7 @@ pub enum BounceRange {
 }
 
 pub(crate) struct Import {
+    pub sample: Option<super::SampleTarget>,
     pub path: PathBuf,
     /// `None` makes a new audio track.
     pub track: Option<TrackId>,
@@ -77,19 +78,30 @@ impl Session {
         plugin: Plugin,
         index: Option<usize>,
     ) -> Result<SlotId, SessionError> {
-        let device = Device::Vst3(plugin);
-        let old = (self.project().instrument(track)).filter(|_| device.is_instrument());
-        let old = old.map(|slot| slot.id);
-        let editor = &mut self.core.editor;
-        Ok(match old {
-            Some(old) => editor.replace_slot(old, device, None)?,
-            None => editor.add_slot(track, device, index, None)?,
-        })
+        if plugin.is_instrument
+            && let Some(slot) = self.project().instrument(track)
+        {
+            return self.replace_plugin(slot.id, plugin);
+        }
+        Ok(self
+            .core
+            .editor
+            .add_slot(track, Device::Vst3(plugin), index, None)?)
     }
 
     /// The new plugin has a slot of its own at the same place.
     pub fn replace_plugin(&mut self, slot: SlotId, plugin: Plugin) -> Result<SlotId, SessionError> {
-        Ok((self.core.editor).replace_slot(slot, Device::Vst3(plugin), None)?)
+        let shared = self.instrument(slot).is_some();
+        let new = self
+            .core
+            .editor
+            .replace_slot(slot, Device::Vst3(plugin), None)?;
+        if shared {
+            self.core.notice(
+                "Only you can edit this track’s notes now. Others hear your rendered instrument.",
+            );
+        }
+        Ok(new)
     }
 
     pub fn remove_plugin(&mut self, slot: SlotId) -> Result<(), SessionError> {
@@ -190,6 +202,7 @@ impl Session {
         at: Ticks,
     ) -> Result<(), SessionError> {
         let import = Import {
+            sample: None,
             path: path.to_owned(),
             track,
             at: at.max(0),

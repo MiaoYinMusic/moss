@@ -1,0 +1,337 @@
+use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
+use moss_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
+use moss_instruments::*;
+use moss_model::Zone;
+use std::f64::consts::TAU;
+use std::{sync::Arc, time::Instant};
+#[global_allocator]
+static ALLOCATOR: CheckedAllocator = CheckedAllocator;
+const T: Transport = Transport {
+    playing: true,
+    bpm: 120.,
+    position_beats: 0.,
+    time_signature: (4, 4),
+    bar_start_beats: 0.,
+    position_samples: 0,
+    continuous_samples: 0,
+    loop_beats: None,
+};
+const RATE: f64 = 48000.;
+fn on(offset: u32, key: u8) -> NoteEvent {
+    NoteEvent {
+        key,
+        offset,
+        kind: NoteKind::On { velocity: 1. },
+    }
+}
+fn tone(hz: f64) -> Sample {
+    let z = Zone::new(moss_model::FileHash([1; 32]), 48000);
+    (
+        z,
+        (0..48000)
+            .flat_map(|i| [(TAU * hz * i as f64 / RATE).sin() as f32; 2])
+            .collect(),
+    )
+}
+fn run(p: &mut dyn AudioProcessor, n: usize, block: usize, events: &[NoteEvent]) -> Vec<f32> {
+    render(p, n, block, events).0
+}
+
+fn render(
+    p: &mut dyn AudioProcessor,
+    n: usize,
+    block: usize,
+    events: &[NoteEvent],
+) -> (Vec<f32>, Vec<f32>) {
+    let mut result = vec![0.; n];
+    let mut events = events.iter().copied().peekable();
+    let now = Instant::now();
+    let mut buffer = [on(0, 0); 128];
+    let mut right = vec![0.; n];
+    for (i, l) in result.chunks_mut(block).enumerate() {
+        let start = i * block;
+        let mut count = 0;
+        while let Some(mut event) = events.next_if(|e| (e.offset as usize) < start + l.len()) {
+            event.offset -= start as u32;
+            buffer[count] = event;
+            count += 1;
+        }
+        let r = &mut right[start..start + l.len()];
+        let _guard = AudioThreadGuard::enter();
+        p.process(&T, &buffer[..count], now, l, r);
+        assert!(l.iter().chain(r.iter()).all(|v| v.is_finite()));
+    }
+    (result, right)
+}
+fn rms(x: &[f32]) -> f64 {
+    (x.iter().map(|v| f64::from(*v).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+}
+fn pitch(x: &[f32]) -> f64 {
+    let crossings: Vec<_> = x
+        .windows(2)
+        .enumerate()
+        .filter(|(_, v)| v[0] < 0. && v[1] >= 0.)
+        .map(|(i, v)| i as f64 + f64::from(v[0] / (v[0] - v[1])))
+        .collect();
+    RATE * (crossings.len() - 1) as f64 / (crossings.last().unwrap() - crossings[0])
+}
+#[test]
+fn every_block_and_extreme_knobs_are_realtime_safe() {
+    let before = allocation_violations();
+    for kind in Instrument::ALL {
+        let mut events = vec![on(3, 36), on(41, 42), on(210, 39), on(346, 45)];
+        for (i, p) in kind.parameters().iter().enumerate() {
+            assert!(p.id >= 2000);
+            assert_eq!(kind.parameter(p.id), Some(p));
+            for t in [0., 0.25, 0.5, 0.75, 1.] {
+                let v = p.from_unit(t);
+                assert!(
+                    v.is_finite() && p.from_unit(p.to_unit(v)) == v
+                        || (p.from_unit(p.to_unit(v)) - v).abs() < 1e-7
+                );
+            }
+            events.push(NoteEvent {
+                offset: 110 + i as u32,
+                key: 0,
+                kind: NoteKind::Parameter {
+                    id: p.id.into(),
+                    value: 1.,
+                },
+            });
+        }
+        events.sort_by_key(|e| e.offset);
+        let (mut p, c) = create(kind, RATE, &[], vec![tone(440.)]);
+        let reference = render(&mut *p, 670, 512, &events);
+        assert!(rms(&reference.0) > 0.001);
+        for block in 1..=512 {
+            {
+                let _guard = AudioThreadGuard::enter();
+                p.reset();
+            }
+            for param in kind.parameters() {
+                c.set(param.id, param.default)
+            }
+            assert!(
+                reference == render(&mut *p, 670, block, &events),
+                "{kind:?} {block}"
+            );
+        }
+        for extreme in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            p.reset();
+            for param in kind.parameters() {
+                c.set(param.id, extreme)
+            }
+            let hits: Vec<_> = (0..110).map(|k| on(k as u32, k)).collect();
+            run(&mut *p, 1600, 111, &hits);
+        }
+    }
+    assert_eq!(before, allocation_violations());
+}
+#[test]
+fn a4_level_release_and_stealing() {
+    for kind in [Instrument::Synth, Instrument::Sampler] {
+        let key = if kind == Instrument::Synth { 69 } else { 60 };
+        let knobs = [
+            (2016, 3.),
+            (2018, 0.),
+            (2022, 0.),
+            (2000, 3.),
+            (2008, 100.),
+            (2014, 0.),
+            (2006, 0.),
+            (2009, 100.),
+            (2015, 1.),
+        ];
+        let (mut p, _) = create(kind, RATE, &knobs, vec![tone(440.)]);
+        let mut off = on(20000, key);
+        off.kind = NoteKind::Off;
+        let x = run(&mut *p, 26000, 257, &[on(0, key), off]);
+        assert!((1200. * (pitch(&x[..18000]) / 440.).log2()).abs() < 1.);
+        assert!((rms(&x[..19200]) - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.001);
+        assert!((rms(&x[22100..22700]) - 0.354).abs() < 0.01);
+        assert_eq!(rms(&x[24801..]), 0.);
+        p.reset();
+        let x = run(&mut *p, 450, 128, &[on(0, key), on(298, key)]);
+        assert!((x[298] - x[297]).abs() < 0.07);
+    }
+}
+#[test]
+fn full_scale_sample_at_a_voice_steal_has_no_step() {
+    let mut sample = tone(440.);
+    sample.1 = vec![0.7; 96000].into();
+    let (mut p, _) = create(Instrument::Sampler, RATE, &[(2015, 1.)], vec![sample]);
+    let x = run(&mut *p, 600, 64, &[on(0, 60), on(300, 60)]);
+    assert!(x[299..].windows(2).all(|w| (w[1] - w[0]).abs() < 0.03));
+}
+
+#[test]
+fn fifth_semitone_has_low_images() {
+    let ratio = 2f64.powf(5. / 12.);
+    for hz in [440., 4357., 7312., 9970.] {
+        let (mut p, _) = create(Instrument::Sampler, RATE, &[], vec![tone(hz)]);
+        let x = run(&mut *p, 30000, 512, &[on(0, 65)]);
+        let error: Vec<_> = x
+            .iter()
+            .enumerate()
+            .skip(50)
+            .map(|(i, v)| v - (TAU * i as f64 * ratio * hz / RATE).sin() as f32)
+            .collect();
+        let residual = 20. * (rms(&error) / rms(&x)).log10();
+        eprintln!("{hz} Hz, all residual {residual:.1} dB");
+        assert!(residual < -70.);
+    }
+}
+#[test]
+fn loop_reverse_velocity_one_shot_and_release() {
+    let mut z = Zone::new(moss_model::FileHash([0; 32]), 8);
+    z.reverse = true;
+    z.sustain = Some((1, 7));
+    z.crossfade = 2;
+    z.velocities = (110, 127);
+    let data: Arc<[f32]> = (1..=8).flat_map(|i| [i as f32; 2]).collect();
+    let mut event = on(0, 60);
+    let (mut p, _) = create(Instrument::Sampler, RATE, &[], vec![(z, data.clone())]);
+    event.kind = NoteKind::On { velocity: 0.25 };
+    assert_eq!(rms(&run(&mut *p, 10, 1, &[event])), 0.);
+    assert_eq!(
+        run(&mut *p, 10, 4, &[on(0, 60)]),
+        [8., 7., 6., 5., 4., 3., 4., 5., 4., 3.]
+    );
+    let (mut p, _) = create(
+        Instrument::Sampler,
+        RATE,
+        &[(2040, 1.), (2009, 0.)],
+        vec![(z, data)],
+    );
+    let mut off = on(2, 60);
+    off.kind = NoteKind::Off;
+    assert_eq!(
+        run(&mut *p, 10, 4, &[on(0, 60), off]),
+        [8., 7., 6., 5., 4., 3., 2., 1., 0., 0.]
+    );
+}
+
+#[test]
+fn drum_balance_spectrum_and_choke() {
+    let mut levels = Vec::new();
+    for (key, name) in PADS {
+        let (mut p, _) = create(Instrument::Drums, RATE, &[], vec![]);
+        let x = run(&mut *p, 48000, 512, &[on(0, key)]);
+        let level = rms(&x[0..2400]);
+        let brightness = rms(&x.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()) / rms(&x);
+        eprintln!(
+            "{name} {level:.4} high {brightness:.3} late {:.4}",
+            rms(&x[24000..])
+        );
+        if key == 36 {
+            assert!(brightness < 0.22);
+            let hz = pitch(&x[10000..21000]);
+            assert!((1200. * (hz / 52.).log2()).abs() < 1., "{hz}");
+        }
+        if key == 42 {
+            assert!(brightness > 0.9)
+        }
+        assert!(rms(&x[24000..]) < level * 0.55);
+        levels.push(level);
+    }
+    assert!(levels.iter().all(|v| (0.025..0.6).contains(v)));
+    let (mut p, _) = create(Instrument::Drums, RATE, &[], vec![]);
+    let x = run(&mut *p, 16000, 512, &[on(0, 46), on(1500, 42)]);
+    assert_eq!(rms(&x[12000..]), 0.);
+}
+
+#[test]
+#[ignore = "writes offline WAV examples"]
+fn examples() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/instruments");
+    std::fs::create_dir_all(&dir).unwrap();
+    for kind in Instrument::ALL {
+        for (index, name) in kind.presets().iter().enumerate() {
+            let (mut p, _) = create(kind, RATE, &kind.preset(index).unwrap(), vec![tone(220.)]);
+            let mut notes = Vec::new();
+            for i in 0..16 {
+                let t = i * 12000;
+                if kind == Instrument::Drums {
+                    notes.push(on(
+                        t,
+                        [
+                            36, 42, 38, 46, 36, 44, 39, 42, 36, 42, 38, 54, 45, 41, 40, 49,
+                        ][i as usize],
+                    ));
+                    if i % 4 == 0 {
+                        notes.push(on(t, 42))
+                    }
+                } else if i % 2 == 0 {
+                    let key = if index == 1 || index == 2 { 36 } else { 60 }
+                        + [0, 7, 10, 14, 5, 9, 12, 7][i as usize / 2];
+                    notes.push(on(t, key));
+                    notes.push(NoteEvent {
+                        key,
+                        offset: t + 21100,
+                        kind: NoteKind::Off,
+                    });
+                }
+            }
+            let (left, right) = render(&mut *p, 240000, 512, &notes);
+            let x: Vec<_> = left
+                .into_iter()
+                .zip(right)
+                .flat_map(|(l, r)| [l, r])
+                .collect();
+            assert!(rms(&x) > 0.001);
+            moss_media::write_wav(
+                dir.join(format!("{} - {name}.wav", kind.name())),
+                &x,
+                RATE,
+                2,
+                moss_media::Format::Pcm24,
+            )
+            .unwrap();
+        }
+    }
+}
+
+/// Compare the first 50 ms in three frequency bands, then scan 10 ms
+/// windows for the last one above -40 dB relative to the loudest window.
+#[test]
+#[ignore = "writes an offline drum measurement table"]
+fn measure_pads() {
+    use std::fmt::Write;
+    let mut table = String::from(
+        "Pad,Key,Attack RMS dBFS,Peak dBFS,Decay ms,Below 250 Hz %,250 Hz to 4 kHz %,Above 4 kHz %\n",
+    );
+    for (key, name) in PADS {
+        let (mut p, _) = create(Instrument::Drums, RATE, &[], vec![]);
+        let (left, right) = render(&mut *p, 144000, 512, &[on(0, key)]);
+        let samples: Vec<_> = left.iter().zip(right).map(|(l, r)| (l + r) * 0.5).collect();
+        let peak = samples.iter().map(|v| v.abs()).fold(0f32, f32::max);
+        let levels: Vec<_> = samples.chunks(480).map(rms).collect();
+        let top = levels.iter().copied().fold(0f64, f64::max);
+        let decay = (1 + levels.iter().rposition(|v| *v > top * 0.01).unwrap()) * 10;
+        let attack = &samples[..2400];
+        let mut bands = [0.; 3];
+        for bin in 0..=1200 {
+            let hz = bin as f64 * 20.;
+            let coefficient = 2. * (TAU * hz / RATE).cos();
+            let (mut a, mut b) = (0., 0.);
+            for &v in attack {
+                (a, b) = (f64::from(v) + coefficient * a - b, a);
+            }
+            let index = usize::from(hz >= 250.) + usize::from(hz >= 4000.);
+            let weight = if bin == 0 || bin == 1200 { 0.5 } else { 1. };
+            bands[index] += weight * (a * a + b * b - coefficient * a * b);
+        }
+        let sum = bands.iter().sum::<f64>();
+        let [bass, mid, high] = bands.map(|v| 100. * v / sum);
+        writeln!(
+            table,
+            "{name},{key},{:.2},{:.2},{decay},{bass:.2},{mid:.2},{high:.2}",
+            20. * rms(attack).log10(),
+            20. * peak.log10()
+        )
+        .unwrap();
+    }
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/instruments");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Drums.csv"), table).unwrap();
+}

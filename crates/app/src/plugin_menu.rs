@@ -21,6 +21,7 @@ pub struct PluginChoice {
     pub category: String,
     pub instrument: bool,
     pub built_in: Option<Effect>,
+    pub native: Option<moss_session::Instrument>,
 }
 
 #[derive(PartialEq)]
@@ -42,7 +43,21 @@ impl Default for PluginCatalog {
                 category: "Audio FX".into(),
                 instrument: false,
                 built_in: Some(effect),
+                native: None,
             })
+            .chain(
+                moss_session::Instrument::ALL
+                    .into_iter()
+                    .map(|kind| PluginChoice {
+                        key: format!("instrument:{}", kind.number()),
+                        name: kind.name().into(),
+                        vendor: "Moss".into(),
+                        category: "Instrument".into(),
+                        instrument: true,
+                        built_in: None,
+                        native: Some(kind),
+                    }),
+            )
             .collect();
         Self {
             choices,
@@ -207,17 +222,19 @@ impl PluginMenu {
             .iter()
             .enumerate()
             .filter(|(_, p)| p.instrument == self.target.instrument);
-        if self.folder.is_none() && !self.target.instrument {
+        if self.folder.is_none() {
             let mut effects = choices
                 .clone()
-                .filter(|(_, p)| p.built_in.is_some() && matches_query(p, query))
+                .filter(|(_, p)| {
+                    (p.built_in.is_some() || p.native.is_some()) && matches_query(p, query)
+                })
                 .peekable();
             if effects.peek().is_some() {
                 rows.push(Row::Moss);
                 rows.extend(effects.map(|(i, _)| Row::Plugin(i)));
             }
         }
-        let choices = choices.filter(|(_, p)| p.built_in.is_none());
+        let choices = choices.filter(|(_, p)| p.built_in.is_none() && p.native.is_none());
         if query.is_empty() && self.folder.is_none() {
             let before = rows.len();
             for key in &self.catalog.recent {
@@ -356,7 +373,12 @@ impl PluginMenu {
         let with = with.map(|instrument| format!("with {instrument}"));
         let detail = match row {
             Row::TakeOver => with.as_deref().unwrap_or_default(),
-            Row::Plugin(i) if self.catalog.choices[*i].built_in.is_some() => "",
+            Row::Plugin(i)
+                if self.catalog.choices[*i].built_in.is_some()
+                    || self.catalog.choices[*i].native.is_some() =>
+            {
+                ""
+            }
             Row::Plugin(_)
                 if self.folder.is_none() && self.field.read(cx).text().trim().is_empty() =>
             {

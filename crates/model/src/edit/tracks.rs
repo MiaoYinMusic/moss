@@ -170,6 +170,10 @@ impl Editor {
                     editor.put(copy, Field::OWNER, Value::Object(editor.me.0));
                 }
                 editor.copy_slot_curves(slot.id, copy, old.kind)?;
+                let zones: Vec<_> = editor.project.zones(slot.id).map(|(_, z)| *z).collect();
+                for zone in zones {
+                    editor.create_zone(copy, zone);
+                }
             }
             editor.copy_sends(track, new)?;
             for of in [Automated::Volume, Automated::Pan, Automated::Mute] {

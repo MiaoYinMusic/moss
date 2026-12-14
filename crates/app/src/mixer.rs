@@ -119,6 +119,7 @@ pub(crate) mod examples {
                     category: ["Synth", "Keys", "EQ", "Modulation"][i % 4].into(),
                     instrument: i % 4 < 2,
                     built_in: None,
+                    native: None,
                 })
                 .chain(PluginCatalog::default().choices)
                 .collect(),
@@ -139,6 +140,11 @@ pub(crate) mod examples {
             gain_db: Some(-1.5),
             colour: None,
             fades_ms: None,
+            reverse: false,
+            reverse_reason: None,
+            stretch: 1.,
+            curves: (0, 0),
+            fade_type: Default::default(),
             follow_tempo: None,
             version: Some(crate::inspector::RegionVersion {
                 status: "Pinned",

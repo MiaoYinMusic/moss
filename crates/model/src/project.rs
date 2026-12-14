@@ -147,6 +147,46 @@ pub(crate) struct Events {
     pub flex: Vec<FlexMarker>,
 }
 
+/// The drag mode belongs to this window. Only the resulting edits travel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DragMode {
+    #[default]
+    Overlap,
+    NoOverlap,
+    XFade,
+}
+
+/// The numbers are part of the document format.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FadeType {
+    #[default]
+    Out = 0,
+    X = 1,
+    EqP = 2,
+    XS = 3,
+}
+
+impl FadeType {
+    /// Bend time with a rational curve. Its slope is finite at both ends.
+    /// Both sides use the same clock, even when the curve is asymmetric.
+    pub fn gain(self, x: f32, curve: i8, incoming: bool) -> f32 {
+        let x = x.clamp(0., 1.);
+        let bend = f32::from(curve.clamp(-99, 99)) / 110.;
+        let x = if curve == 0 {
+            x
+        } else {
+            x * (1. + bend) / (1. + bend * (2. * x - 1.))
+        };
+        let x = if self == Self::XS {
+            x * x * (3. - 2. * x)
+        } else {
+            x
+        };
+        let y = if incoming { x } else { 1. - x }.clamp(0., 1.);
+        if self == Self::EqP { y.sqrt() } else { y }
+    }
+}
+
 /// A region, as Logic Pro calls it: a window on a source, put on a track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
@@ -180,6 +220,14 @@ pub struct Clip {
     pub gain_db: f64,
     pub fade_in_ms: f64,
     pub fade_out_ms: f64,
+    pub fade_in_curve: i8,
+    pub fade_out_curve: i8,
+    pub fade_type: FadeType,
+    /// Stored even while Flex is on.
+    pub reverse: bool,
+    pub reversed: bool,
+    /// Duration as a multiple of the original.
+    pub stretch: f64,
     /// Whether audio is stretched when the tempo changes.
     pub follow_tempo: bool,
     /// The version that it stays with. `None`: the newest.
@@ -227,6 +275,9 @@ impl Clip {
     /// The time in the source that is heard at `tick` of the timeline, in the
     /// first pass of a loop.
     pub fn to_source(&self, tick: Ticks) -> Ticks {
+        if self.reversed {
+            return self.source_at(self.start, tick as f64).round() as Ticks;
+        }
         match self.time.ratio() {
             Some(ratio) => {
                 self.source_start + ((tick - self.start) as f64 / ratio).round() as Ticks
@@ -236,11 +287,34 @@ impl Clip {
     }
 
     pub(crate) fn source_at(&self, pass: Ticks, tick: f64) -> f64 {
-        self.time.source(pass, self.source_start, tick)
+        if self.reversed {
+            let frames = self.time.song.frames_at(tick) - self.time.song.frames_at(pass as f64);
+            let end = self.time.source.frames_at(self.source_end as f64)
+                + self.time.fraction(self.source_end);
+            self.time.source.tick_at(end - frames / self.stretch)
+        } else {
+            self.time.source(pass, self.source_start, tick)
+        }
+    }
+
+    pub(crate) fn when(&self, pass: Ticks, tick: f64) -> f64 {
+        if self.reversed {
+            let frames = self.time.source.frames_at(self.source_end as f64)
+                + self.time.fraction(self.source_end)
+                - self.time.source.frames_at(tick);
+            self.time
+                .song
+                .tick_at(self.time.song.frames_at(pass as f64) + frames * self.stretch)
+        } else {
+            self.time.timeline(pass, self.source_start, tick)
+        }
     }
 
     /// The opposite of [`Self::to_source`].
     pub fn to_timeline(&self, source_tick: Ticks) -> Ticks {
+        if self.reversed {
+            return self.edge_at(source_tick);
+        }
         match self.time.ratio() {
             Some(ratio) => {
                 self.start + ((source_tick - self.source_start) as f64 * ratio).round() as Ticks
@@ -252,7 +326,11 @@ impl Clip {
     /// Where a cut at this time of the source would lie on the timeline. What is on
     /// both sides of it ends and begins there.
     pub fn edge_at(&self, source_tick: Ticks) -> Ticks {
-        self.time.edge(self.start, self.source_start, source_tick)
+        if self.reversed {
+            self.time.edge(self.start, source_tick, self.source_end)
+        } else {
+            self.time.edge(self.start, self.source_start, source_tick)
+        }
     }
 
     /// Where it is, said with its left edge.
@@ -355,6 +433,7 @@ pub struct Project {
     /// MIDI controllers that keep their value across region boundaries.
     pub(crate) controllers: BTreeMap<TrackId, BTreeMap<ControlKind, crate::Curve>>,
     /// All that are not deleted, also those that do not play.
+    pub(crate) zones: BTreeMap<crate::ZoneId, (SlotId, crate::Zone)>,
     pub(crate) slots: BTreeMap<SlotId, Slot>,
     /// The slots that play, in order. Also of deleted tracks, because clips may
     /// still use their instrument.

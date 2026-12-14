@@ -150,7 +150,7 @@ impl Panel {
             self.turn(vec![(id, 1. - value)], true, cx);
         } else if e.click_count == 2 {
             self.edit(p, w, cx);
-        } else if matches!(p.kind, Kind::Choice(_)) && self.data.effect != Effect::Eq {
+        } else if matches!(p.kind, Kind::Choice(_)) && self.data.effect != Face::Fx(Effect::Eq) {
             self.choices = Some(id);
             cx.notify();
         } else {
@@ -435,7 +435,7 @@ impl Panel {
         let width = cols as f32 * 106. + 12.;
         let height = rows as f32 * 29. + 12.;
         // Keep the slope field under the pointer for a second click to type.
-        let (x, y) = if self.data.effect == Effect::Eq {
+        let (x, y) = if self.data.effect == Face::Fx(Effect::Eq) {
             (435., if id == 102 { 252. } else { 458. - height })
         } else {
             (
@@ -480,7 +480,7 @@ impl Panel {
                     cx.notify();
                 }),
             );
-            menu = menu.child(item);
+            menu = menu.child(ui::findable(item, format!("option-{i}"), name));
         }
         Some(menu)
     }
@@ -554,6 +554,7 @@ impl Panel {
                             .child(self.data.track.clone()),
                     ),
             )
+            .children(self.preset_button(cx))
             .child(ui::findable(close, "effect-close", "Close"))
     }
 }
@@ -578,12 +579,14 @@ impl Render for Panel {
             .text_color(theme::text())
             .line_height(px(16.))
             .child(self.title(cx))
-            .child(if self.data.effect == Effect::Eq {
+            .child(if self.data.effect == Face::Fx(Effect::Eq) {
                 self.eq(cx)
             } else {
                 self.groups(cx)
             })
+            .children(self.preset_menu(cx))
             .children(self.choices.and_then(|id| self.menu(id, cx)))
+            .children(self.sample_tracker(cx))
             .when(self.drag.is_some(), |d| d.child(self.tracker(cx)))
     }
 }

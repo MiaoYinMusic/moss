@@ -2199,6 +2199,7 @@ fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
         Popup::View.id(),
         "catch",
         "tool-scissors",
+        Popup::Drag.id(),
         Popup::Snap.id(),
         "zoom-vertical",
         "zoom-horizontal",
@@ -2400,12 +2401,21 @@ fn messages_stay_in_the_list_when_the_banner_is_gone(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn option_drag_on_a_trim_handle_never_trims(cx: &mut TestAppContext) {
+fn option_drag_on_a_trim_handle_stretches_the_same_source_window(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let end = r.project(|p| p.clip(DRUMS).unwrap().end());
+    let old = r.project(|p| p.clip(DRUMS).unwrap().clone());
+    let end = old.end();
     let edge = r.at(end - 32 * T, 1) + point(px(0.), px(36.));
     r.modified_drag(edge, edge - point(px(30.), px(0.)), Modifiers::alt());
-    assert_eq!(r.project(|p| p.clip(DRUMS).unwrap().end()), end);
+    let changed = r.project(|p| p.clip(DRUMS).unwrap().clone());
+    assert_eq!(changed.start, old.start);
+    assert!(changed.end() < end && changed.stretch < 1.);
+    assert_eq!(
+        (changed.source_start, changed.source_end),
+        (old.source_start, old.source_end)
+    );
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.clip(DRUMS).unwrap().clone()), old);
 }
 
 #[gpui::test]

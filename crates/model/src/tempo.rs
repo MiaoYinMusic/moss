@@ -297,6 +297,7 @@ impl crate::Editor {
 pub(crate) struct ClipTime {
     pub song: TempoMap,
     pub source: TempoMap,
+    pub scale: Option<f64>,
     // A timeline tick can fall between two ticks of a slower recording.
     // Keep the fraction at both ends until the corresponding edge is trimmed.
     pub cuts: [Option<(Ticks, f64)>; 2],
@@ -315,7 +316,7 @@ impl ClipTime {
         if self.cuts != [None, None] {
             return None;
         }
-        Some(self.song.constant()?.get() / self.source.constant()?.get())
+        Some(self.song.constant()?.get() / self.source.constant()?.get() * self.scale.unwrap_or(1.))
     }
 
     pub fn timeline(&self, at: Ticks, zero: Ticks, tick: f64) -> f64 {
@@ -324,7 +325,8 @@ impl ClipTime {
         }
         let frames =
             self.source.frames_at(tick) - self.source.frames_at(zero as f64) - self.fraction(zero);
-        self.song.tick_at(self.song.frames_at(at as f64) + frames)
+        self.song
+            .tick_at(self.song.frames_at(at as f64) + frames * self.scale.unwrap_or(1.))
     }
 
     pub fn source(&self, at: Ticks, zero: Ticks, tick: f64) -> f64 {
@@ -332,8 +334,11 @@ impl ClipTime {
             return zero as f64 + (tick - at as f64) / ratio;
         }
         let frames = self.song.frames_at(tick) - self.song.frames_at(at as f64);
-        self.source
-            .tick_at(self.source.frames_at(zero as f64) + self.fraction(zero) + frames)
+        self.source.tick_at(
+            self.source.frames_at(zero as f64)
+                + self.fraction(zero)
+                + frames / self.scale.unwrap_or(1.),
+        )
     }
 
     pub fn edge(&self, at: Ticks, zero: Ticks, tick: Ticks) -> Ticks {
@@ -344,7 +349,11 @@ impl ClipTime {
         if self.cuts != [None, None] {
             let frames =
                 self.source.frames_between(zero, tick) + self.fraction(tick) - self.fraction(zero);
-            return at + self.song.after_frames(at, frames).round() as Ticks;
+            return at
+                + self
+                    .song
+                    .after_frames(at, frames * self.scale.unwrap_or(1.))
+                    .round() as Ticks;
         }
         self.timeline(at, zero, tick as f64).round() as Ticks
     }

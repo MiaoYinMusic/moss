@@ -35,6 +35,7 @@ mod transport;
 
 pub use automation::{AutomationMode, Movable};
 pub use error::SessionError;
+pub use moss_instruments::{Instrument, PADS};
 pub use plan::RegionSound;
 pub use profile::Profile;
 pub use recording::{
@@ -44,8 +45,9 @@ pub use session::Session;
 pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileState,
-    FilesPerBounce, InPlaceOptions, JobId, LoadedPlugin, Normalize, PluginHost, RenderOptions,
-    Reply, SlotState, SlotStatus, SourceAction, SystemPlugins,
+    FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId, LevelResult,
+    LoadedPlugin, Normalize, PluginHost, RegionLevels, RenderOptions, Reply, SampleTarget, SliceAt,
+    SlotState, SlotStatus, SourceAction, SystemPlugins,
 };
 pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
 pub use transport::Transport;

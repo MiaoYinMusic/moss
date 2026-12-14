@@ -33,6 +33,7 @@ impl Studio {
         let samples: Arc<[f32]> = samples.into();
         let clips: Arc<[_]> = (clicks.iter())
             .map(|start| PlanClip {
+                reversed: false,
                 start: *start,
                 end: start + BEAT,
                 samples: samples.clone(),

@@ -198,6 +198,8 @@ impl Workspace {
         let changed = self.session_mut().tick();
         // Follow a replacement before refresh falls back to the first track.
         if changed.jobs {
+            // The session reports normalization limits and failures as notices.
+            drop(self.session_mut().take_levels());
             for (_, result) in self.session_mut().take_finished() {
                 if let Ok(result) = result
                     && let Some(&track) = result.tracks.first()

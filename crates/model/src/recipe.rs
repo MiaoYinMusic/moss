@@ -52,7 +52,11 @@ impl Project {
     pub fn first_segment(&self, track: TrackId) -> Vec<&Slot> {
         let mut slots = self.slots(track).iter();
         let instrument = match slots.next() {
-            Some(slot) if slot.device.is_instrument() && !slot.bypassed => slot,
+            Some(slot)
+                if slot.device.is_instrument() && !slot.device.has_knobs() && !slot.bypassed =>
+            {
+                slot
+            }
             _ => return Vec::new(),
         };
         let is_still = |slot: &Slot| {
@@ -63,6 +67,7 @@ impl Project {
         let effects = effects.take_while(|slot| match &slot.device {
             Device::Vst3(_) => slot.owner == instrument.owner,
             Device::BuiltIn(_) => is_still(slot),
+            Device::Instrument { .. } => false,
         });
         let mut segment: Vec<_> = std::iter::once(instrument).chain(effects).collect();
         while let Some(Device::BuiltIn(_)) = segment.last().map(|slot| &slot.device) {
@@ -209,6 +214,7 @@ impl Project {
             plugins: (segment.iter())
                 .map(|slot| match &slot.device {
                     Device::Vst3(plugin) => (plugin.class_id, slot.state),
+                    Device::Instrument { .. } => unreachable!("only plug-ins have versions"),
                     Device::BuiltIn(effect) => {
                         let mut id = *b"Moss effect     ";
                         id[14..].copy_from_slice(&effect.effect.to_le_bytes());

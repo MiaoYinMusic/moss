@@ -531,6 +531,11 @@ impl Renderer {
             if let (Some(i), Some(j)) = (track.place, previous) {
                 new.states[i].inherit(&new.plan.tracks[i], &mut self.plan.states[j], old);
             }
+            // The incoming side of a cross can already be audible when a
+            // plan changes just before the region's nominal start.
+            let margin = previous
+                .map_or(0, |p| self.plan.facts[p].cross_margin)
+                .max(track.place.map_or(0, |p| new.facts[p].cross_margin));
             let new = (track.place).map_or(&self.nothing, |place| &new.plan.tracks[place]);
             if self.state == State::Playing {
                 // With a new tempo playback starts a new stretch. Clips
@@ -540,7 +545,10 @@ impl Renderer {
                     (!is_new_tempo).then_some(new),
                     &self.stretch,
                     self.frame,
-                    self.fades,
+                    Fades {
+                        margin,
+                        ..self.fades
+                    },
                 );
             }
         }
@@ -562,7 +570,17 @@ impl Renderer {
         for track in &mut self.tracks {
             let plan = (track.place).map_or(&self.nothing, |place| &self.plan.plan.tracks[place]);
             if self.state == State::Playing {
-                track.fade_to(plan, None, &self.stretch, self.frame, self.fades);
+                let margin = track.place.map_or(0, |p| self.plan.facts[p].cross_margin);
+                track.fade_to(
+                    plan,
+                    None,
+                    &self.stretch,
+                    self.frame,
+                    Fades {
+                        margin,
+                        ..self.fades
+                    },
+                );
             }
             track.let_go(stop_live, tail);
         }
