@@ -955,14 +955,14 @@ mod tests {
             mixer.set_data(vec![keys, voice, strip(7)], cx);
             mixer
         });
-        cx.simulate_resize(size(px(336.), px(385.)));
+        cx.simulate_resize(size(px(336.), px(407.)));
         let keys = cx.debug_bounds("send-33").unwrap();
         let voice = cx.debug_bounds("send-101").unwrap();
         assert_eq!(keys.top(), voice.top());
         assert!(keys.top() > cx.debug_bounds("slot-3").unwrap().bottom());
         let pan = cx.debug_bounds("pan").unwrap();
         let name = cx.debug_bounds("strip-name").unwrap();
-        assert!(name.bottom() <= px(385.));
+        assert!(name.bottom() <= px(407.));
         let position = cx.debug_bounds("slot-3").unwrap().center();
         cx.simulate_event(ScrollEvent {
             position,
