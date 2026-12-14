@@ -152,6 +152,10 @@ fn write_track(
         for note in notes {
             writeln!(out, "    note {note}")?;
         }
+        for control in project.controls(clip.source).iter() {
+            let (tick, kind, amount) = (control.tick, control.kind, control.amount);
+            writeln!(out, "    control {tick} {kind:?} {amount:.4}")?;
+        }
         if let Some((folder, chosen)) = project.takes_of(clip).zip(clip.chosen) {
             writeln!(out, "    plays {:?}", folder.name_of(chosen.choice))?;
             for take in &folder.takes {
