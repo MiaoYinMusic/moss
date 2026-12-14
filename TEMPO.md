@@ -1,10 +1,10 @@
 # 速度变化、编曲段落和标记
 
-状态：设计，2026-12-14。用法以 Logic Pro 为准。和其他功能一样有两条硬要求：**两个人共享时结果一样**；**每个功能都有一个 agent 能直接调用的操作**。
+状态：已经实现，2026-12-14。两个人的检查见 `scripts/drive-arrangement.py`。用法以 Logic Pro 为准。和其他功能一样有两条硬要求：**两个人共享时结果一样**；**每个功能都有一个 agent 能直接调用的操作**。
 
 ## 1. 用户看到的
 
-- **G** 显示全局轨道，在标尺下面：Arrangement、Marker、Tempo。
+- **G** 显示全局轨道，在标尺下面，从上到下：Arrangement、Marker、Signature、Tempo。⌥G 选择显示哪几条。
 - **Tempo**：一条线。点是一次速度变化，默认直接跳到新速度，也可以设成渐变，拉成曲线。控制条里的速度显示播放头处的速度，改它就是改播放头前面的那个点。没有点时和现在一样，整首歌一个速度。
 - **Marker**：在某个位置记一个名字，比如“副歌进”。
 - **Arrangement**：把歌分成段落（Intro、Verse、Chorus），从头开始，一段接一段，中间没有空。拖动一段，这一段里所有轨道的内容一起走，后面的让开；⌥ 拖是复制；删除先清空内容，再按一次去掉这一段，后面的往前补。
@@ -83,7 +83,9 @@ impl TempoMap {
 | --- | --- |
 | `set_bpm(bpm)`，`set_tempo_at(tick, bpm)` | 开头的速度，某一处的速度 |
 | `add_points(Automated::Tempo, …)` 等 | 加、改、移、删速度点 |
-| `bend_points(of, ids, bend)` | 渐变或者跳变 |
+| `bend_points(of, ids, bend)`、`bend_tempo_start(bend)` | 渐变或者跳变，后一个管开头的速度 |
+| `write_tempo(changes)` | 一次写好一段速度，每处有时间、BPM、渐变，代替那段时间里原来的点。0 是开头的速度 |
+| `Project::tempo_points()`、`tempo_point_at(tick)` | 读速度点，包括开头 |
 | `Project::markers()`、`Project::song_sections()` | 按时间读标记和段落 |
 | `add_marker(tick, name)`、`rename_marker(id, name)`、`move_markers(ids, by)`、`delete_markers(ids)` | 标记，移动量是有正负的 tick 数 |
 | `add_song_section(name, length)`、`rename_song_section(id, name)` | 在末尾加段落、改名 |

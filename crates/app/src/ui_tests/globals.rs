@@ -246,6 +246,36 @@ fn sections_move_with_their_music(cx: &mut TestAppContext) {
     assert!(has_music(&mut rig));
 }
 
+#[gpui::test]
+fn a_section_can_be_dragged_while_others_edit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.press("g", false);
+    let plus = rig.plus(Arrangement);
+    rig.click(plus);
+    rig.click(plus);
+    let names = |rig: &mut Rig| rig.sections().into_iter().map(|s| s.1).collect::<Vec<_>>();
+    rig.document.update(rig.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let sections: Vec<_> = e.project().song_sections().iter().map(|s| s.id).collect();
+            e.resize_song_section(sections[0], 2 * BAR)?;
+            e.resize_song_section(sections[1], 3 * BAR)
+        })
+        .unwrap();
+    });
+    rig.cx.run_until_parked();
+    assert_eq!(names(&mut rig), [2 * BAR, 3 * BAR]);
+    let from = rig.global(Arrangement, 3 * BAR);
+    let to = rig.global(Arrangement, BAR / 4);
+    rig.drag_moves(from, to, Modifiers::default());
+    rig.document.update(rig.cx, |w, cx| {
+        w.edit(cx, |e| e.add_marker(BAR, "Here")).unwrap();
+    });
+    rig.cx.run_until_parked();
+    rig.cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!(names(&mut rig), [3 * BAR, 2 * BAR]);
+}
+
 /// A little to the right of the middle of a section.
 fn rig_end(at: Point<Pixels>) -> Point<Pixels> {
     at + point(px(8.0), px(0.0))

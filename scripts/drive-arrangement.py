@@ -10,6 +10,7 @@ BAR = 61_440
 # At 1600 x 960, zoomed out three times, below the ruler: the sections, the markers, the
 # signatures and the tempo, and after that the tracks, each 84 high.
 SECTIONS, MARKERS, TEMPO, TRACKS = 141, 163, (196, 262), 262
+MARGIN = 9
 
 
 def x(bar):
@@ -23,6 +24,15 @@ def at(bar, y):
 
 def both(command):
     together(command, command)
+
+
+def on_tempo(project, bpm):
+    """Where a tempo is in its track, which makes room for all that there are."""
+    all = [float(line.split()[1]) for line in starting(project, "tempo point")] + [120]
+    room = max(15, (max(all) - min(all)) * 0.2)
+    low, high = (min(all) - room) // 5 * 5, -(-(max(all) + room) // 5 * 5)
+    top, bottom = TEMPO[0] + MARGIN, TEMPO[1] - MARGIN
+    return bottom - (bpm - low) / (high - low) * (bottom - top)
 
 
 def starting(project, kind):
@@ -59,7 +69,8 @@ print("1  Anna sings two bars and divides the song into sections")
 both("size 1600,960")
 anna.do("click 359,688", "microphone 330", "key enter", "key cmd-k", "key r")
 anna.until("recording true")
-anna.do("wait 4.4", "key space", "microphone off", "key cmd-k", "key enter")
+# After a bar of count-in.
+anna.do("wait 6.8", "key space", "microphone off", "key cmd-k", "key enter")
 anna.until("recording false")
 both("key g")
 for _ in range(3):
@@ -67,7 +78,7 @@ for _ in range(3):
 anna.do("click 460,141", "click 460,141", "wait-idle",
         f"drag {at(9, SECTIONS)} {at(4, SECTIONS)}", "wait-idle")
 project = agree()
-assert starting(project, "section") == [f'0+{3 * BAR} "Section 1"', f'{3 * BAR}+{8 * BAR} "Section 2"']
+assert starting(project, "section") == [f'0+{3 * BAR} "Section 1"', f'{3 * BAR}+{13 * BAR} "Section 2"']
 anna.do(f"double {at(2, SECTIONS)}", "wait-idle", "key cmd-a", "type Verse", "key enter",
         f"double {at(6, SECTIONS)}", "wait-idle", "key cmd-a", "type Chorus", "key enter")
 project = agree()
@@ -78,11 +89,59 @@ ben.until("sound here Some(UpToDate)")
 bounce("sung.wav")
 
 print("2  Ben lets the song slow down, and Anna's voice follows")
-top, bottom = TEMPO
-middle = (top + bottom) / 2
+middle = sum(TEMPO) / 2
 anna.do(f"click {at(1.5, TRACKS + 6 * 84 + 50)}", "wait-idle", "click #follow", "wait-idle")
-# The pencil makes a point wherever one clicks.
-ben.do("key t", "key p") if False else None
-ben.do(f"double {at(1.5, middle)}", "wait-idle", f"double {at(3, middle)}", "wait-idle")
+# At 120 bpm the line is halfway up. A slower tempo lies below it, also outside of the track.
+ben.do(f"double {at(2, middle)}", "wait-idle", f"double {at(3, middle)}", "wait-idle",
+       f"drag {at(3, middle)} {at(3, middle + 60)}", "wait-idle")
 project = agree()
-print("\n".join(project.splitlines()[:12]))
+first, second = starting(project, "tempo point")
+assert first == f"{BAR} 120", first
+slow = float(second.split()[1])
+assert second.startswith(f"{2 * BAR} ") and 60 <= slow < 115, second
+ben.do(f"right {at(2, on_tempo(project, 120))}", "wait-idle", 'click "Ramp to Next Tempo"', "wait-idle", "shot ramp.png")
+assert starting(agree(), "tempo point")[0] == f"{BAR} 120 ramp 0.00"
+for player in (anna, ben):
+    player.until("sound here Some(UpToDate)")
+bounce("slower.wav")
+_, end = heard_at(anna, "slower.wav")
+_, before = heard_at(anna, "sung.wav")
+print(f"The voice ends after {end:.2f} s instead of {before:.2f} s")
+assert end > before + 0.2
+
+print("3  Ben moves the chorus to the front while Anna marks a place")
+anna.do(f"click {at(3, 115)}", "wait-idle")
+# Further left the notice of the bounce lies over the track.
+together("key alt-'", f"drag {at(11, SECTIONS)} {at(1.2, SECTIONS)} 400")
+project = agree()
+sections = starting(project, "section")
+assert [line.split('"')[1] for line in sections] == ["Chorus", "Verse"], sections
+(start, length), = regions(project)
+assert start == 13 * BAR, start
+points = starting(project, "tempo point")
+print("Sections", sections, "tempo", points, "markers", starting(project, "marker"))
+assert f"{14 * BAR} 120 ramp 0.00" in points and f"{15 * BAR} {second.split()[1]}" in points, points
+marker, = starting(project, "marker")
+for player in (anna, ben):
+    player.until("sound here Some(UpToDate)")
+bounce("moved.wav")
+start, end = heard_at(ben, "moved.wav")
+print(f"The voice is heard from {start:.2f} to {end:.2f} s")
+anna.do("shot moved.png")
+ben.do("shot moved.png")
+
+print("4  Ben takes the move back. The marker of Anna stays")
+ben.do("key cmd-z")
+project = agree()
+assert [line.split('"')[1] for line in starting(project, "section")] == ["Verse", "Chorus"]
+assert starting(project, "marker") and regions(project)[0][0] == 0
+bounce("back.wav")
+
+print("5  She moves the verse behind the chorus while he moves her voice in it")
+voice = TRACKS + 6 * 84 + 10
+together(f"drag {at(2, SECTIONS)} {at(15, SECTIONS)} 400",
+         f"drag {at(1.5, voice)} {at(2.5, voice)} 400")
+project = agree()
+print("Sections", starting(project, "section"), "the voice", regions(project))
+assert [line.split('"')[1] for line in starting(project, "section")] == ["Chorus", "Verse"]
+bounce("both.wav")
