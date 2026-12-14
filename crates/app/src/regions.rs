@@ -679,6 +679,15 @@ impl Timeline {
                     }
                     shown.start += delta;
                     shown.repeats_until += delta;
+                    // In another tempo, audio that does not follow it has another length.
+                    let length = shown.to_timeline(shown.source_end) - shown.start;
+                    if !shown.follow_tempo && length != shown.length {
+                        shown.length = length.max(1);
+                        shown.repeats_until = match shown.looped {
+                            Loop::Off => shown.end(),
+                            _ => shown.repeats_until.max(shown.end()),
+                        };
+                    }
                 }
                 Part::Left | Part::Right => {
                     if let Some(ratio) = drag.stretch {

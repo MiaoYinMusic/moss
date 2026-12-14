@@ -182,8 +182,8 @@ impl Shell {
         })
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, event, window, cx| {
-            let EditTempo(at) = *event;
-            this.open_entry(Subject::Tempo { at }, true, window, cx);
+            let EditTempo(point) = *event;
+            this.open_entry(Subject::Tempo { point }, true, window, cx);
         })
         .detach();
         cx.subscribe_in(
@@ -1262,9 +1262,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Lies over the first track. Nothing moves for it.
+    /// Lies over the first track, below the global tracks. Nothing moves for it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let notice = self.document.read(cx).notices.banner()?;
+        let globals = self.timeline.read(cx).globals.height();
         let banner = div()
             .debug_selector(|| "notice".into())
             .occlude()
@@ -1286,7 +1287,7 @@ impl Shell {
         Some(
             div()
                 .absolute()
-                .top(px(BANNER_TOP))
+                .top(px(BANNER_TOP + globals))
                 .left_0()
                 .right_0()
                 .px_4()

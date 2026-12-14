@@ -69,6 +69,9 @@ impl Timeline {
     // ---- cycle -----------------------------------------------------------
 
     pub fn set_cycle(&mut self, cycle: Cycle, cx: &mut Context<Self>) {
+        if cycle.start >= cycle.end {
+            return;
+        }
         self.cycle = cycle;
         let range = Some((cycle.start, cycle.end));
         self.document.update(cx, |w, cx| {

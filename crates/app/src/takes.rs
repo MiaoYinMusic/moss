@@ -687,8 +687,11 @@ impl Timeline {
             Kind::Choose => vec![stroke(swipe.anchor, to(swipe.now), take)],
             Kind::Part { part: (start, end) } => {
                 let moved = self.tick_under(swipe.now) - swipe.pressed_tick;
-                let moved = clip.to_source(clip.start + moved.round() as Ticks);
-                let moved = moved - clip.source_start;
+                // At the place of the part, and not at the start of the region: the
+                // tempo can be another one there.
+                let from = clip.to_timeline(start);
+                let to = clip.to_source(from + moved.round() as Ticks);
+                let moved = to - clip.to_source(from);
                 let moved = moved.clamp(clip.source_start - start, clip.source_end - end);
                 let left_over = match moved > 0 {
                     true => stroke(start, (start + moved).min(end), neighbour(start, true)),

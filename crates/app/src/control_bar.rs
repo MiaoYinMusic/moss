@@ -769,7 +769,9 @@ impl Shell {
         let subject = match number {
             Number::Bar | Number::Beat | Number::Division | Number::Tick => Subject::Position,
             Number::Hours | Number::Minutes | Number::Seconds | Number::Millis => Subject::Time,
-            Number::Tempo => Subject::Tempo { at: playhead },
+            Number::Tempo => Subject::Tempo {
+                point: (self.document.read(cx).project().tempo_point_at(playhead)).id,
+            },
             Number::SignatureBeats | Number::SignatureUnit => Subject::Signature {
                 start: self.signature_at(playhead, cx).0,
             },
@@ -812,8 +814,10 @@ impl Shell {
     fn command_of(&self, drag: NumberDrag, cx: &Context<Self>) -> Option<workspace::Command> {
         match drag.number {
             Number::Tempo => {
-                let (at, bpm) = (drag.from, self.shown_tempo(cx));
-                (drag.steps != 0).then_some(workspace::Command::SetTempo { at, bpm })
+                let project = self.document.read(cx).project();
+                let point = project.tempo_point_at(drag.from).id;
+                let bpm = self.shown_tempo(cx);
+                (drag.steps != 0).then_some(workspace::Command::SetTempo { point, bpm })
             }
             Number::SignatureBeats | Number::SignatureUnit => {
                 let (start, old) = self.signature_at(drag.from, cx);

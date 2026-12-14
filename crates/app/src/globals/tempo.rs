@@ -26,8 +26,8 @@ const RAMP_BEGINS: f64 = 0.08;
 
 const TEMPO: Automated = Automated::Tempo;
 
-/// The user wants to type the tempo at this time.
-pub struct EditTempo(pub Ticks);
+/// The user wants to type this tempo. `None` is the one at the start of the song.
+pub struct EditTempo(pub Option<PointId>);
 
 impl EventEmitter<EditTempo> for Timeline {}
 
@@ -234,8 +234,11 @@ impl Timeline {
         let made = self.globals.made.take();
         let is_double = event.click_count == 2;
         let project = self.document.read(cx).project();
-        let is_new = matches!(under, Under::Line(_) | Under::Nothing)
-            && (is_double || self.tool == Tool::Pencil);
+        let creates = match self.tool {
+            Tool::Pencil => event.click_count == 1,
+            _ => is_double,
+        };
+        let is_new = creates && matches!(under, Under::Line(_) | Under::Nothing);
         let kind = if is_new {
             let tick = self.place_under(p, cx);
             // On the line, a new point changes nothing before it is dragged.
@@ -388,7 +391,8 @@ impl Timeline {
             let up = (drag.lane.bpm_at(drag.now.y) - drag.lane.bpm_at(drag.pressed.y)) * fine;
             bpm = drag.rounded(bpm + up);
         }
-        let before = self.document.read(cx).project().tempo_point_at(tick);
+        let project = self.document.read(cx).project();
+        let before = project.tempo_point_at(tick);
         Some(TempoPoint {
             id: (tick > 0).then(|| PointId::from_raw(0)),
             tick,
@@ -396,7 +400,7 @@ impl Timeline {
             // In the middle of a ramp, the way goes on.
             bend: match before.tick == tick {
                 true => before.bend,
-                false => before.bend.map(|_| 0.0),
+                false => project.ramp_split_at(tick)[1],
             },
         })
     }
@@ -429,6 +433,12 @@ impl Timeline {
             }
             Kind::New { .. } => {
                 if let Some(new) = self.new_tempo(drag, cx) {
+                    let project = self.document.read(cx).project();
+                    if let Some(before) = points.iter_mut().rfind(|it| it.tick < new.tick)
+                        && !points_at(project, new.tick)
+                    {
+                        before.bend = project.ramp_split_at(new.tick)[0];
+                    }
                     points.retain(|it| it.tick != new.tick);
                     points.push(new);
                     grabbed = Some(new.id);
@@ -508,7 +518,7 @@ impl Timeline {
             }
             Kind::New { .. } => {
                 if let Some(new) = self.new_tempo(&drag, cx) {
-                    self.write_tempo("New Tempo Point", &[change(&new)], cx);
+                    self.put_tempo(new.tick, Some(new.bpm), cx);
                 }
             }
             Kind::Ramp { from } if drag.has_moved => {
@@ -577,6 +587,15 @@ impl Timeline {
         bend: Option<f64>,
         cx: &mut Context<Self>,
     ) {
+        // The last one leads nowhere.
+        let last = self.document.read(cx).project().tempo_points().last();
+        let points = points.iter().copied();
+        let points: Vec<_> = points
+            .filter(|id| last.map(|it| it.id) != Some(*id))
+            .collect();
+        if points.is_empty() {
+            return;
+        }
         let ids: Vec<_> = points.iter().flatten().copied().collect();
         self.document.update(cx, |w, cx| {
             w.edit(cx, |e| {
@@ -606,9 +625,15 @@ impl Timeline {
         if before.tick == at {
             return self.select_tempo([before.id], cx);
         }
-        let bpm = project.tempo().bpm_at(at as f64);
-        let bend = before.bend.map(|_| 0.0);
-        self.write_tempo("New Tempo Point", &[(at, bpm, bend)], cx);
+        self.put_tempo(at, None, cx);
+    }
+
+    fn put_tempo(&mut self, at: Ticks, bpm: Option<Bpm>, cx: &mut Context<Self>) {
+        let new = (self.document).update(cx, |w, cx| w.edit(cx, |e| e.add_tempo_point(at, bpm)));
+        if let Some(new) = new {
+            self.globals.made = new;
+            self.select_tempo([new], cx);
+        }
     }
 
     /// Returns false if no points are selected.
@@ -641,16 +666,25 @@ impl Timeline {
         let under = self
             .tempo_lane(cx)
             .map(|lane| self.tempo_under(&lane, p, cx));
-        match under {
+        let point = match under {
+            Some(Under::Point(id)) if self.is_tempo_selected(id) => id,
+            // On the way to the next tempo one means this way, and not all others
+            // that begin at a selected point.
             Some(Under::Point(id) | Under::Handle(id) | Under::Line(id)) => {
-                if !self.is_tempo_selected(id) {
-                    self.select_tempo([id], cx);
-                }
+                self.select_tempo([id], cx);
+                id
             }
-            _ => self.select_tempo([], cx),
-        }
-        Popup::Tempo { at }
+            _ => {
+                self.select_tempo([], cx);
+                self.document.read(cx).project().tempo_point_at(at).id
+            }
+        };
+        Popup::Tempo { at, point }
     }
+}
+
+fn points_at(project: &Project, tick: Ticks) -> bool {
+    project.tempo_point_at(tick).tick == tick
 }
 
 /// A point and the one after it.

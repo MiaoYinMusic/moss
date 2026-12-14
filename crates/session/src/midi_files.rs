@@ -5,8 +5,8 @@ use std::path::Path;
 
 use moss_media::midi_file::{self, Control, Note, Song, Track};
 use moss_model::{
-    Automated, Bpm, Clip, ClipId, ControlKind, EditError, Editor, MAX_TIME, NewControl, NewNote,
-    PlayControl, Project, TICKS_PER_QUARTER, Ticks, TimeSignature, TrackKind,
+    Bpm, Clip, ClipId, ControlKind, EditError, Editor, MAX_TIME, NewControl, NewNote, PlayControl,
+    Project, TICKS_PER_QUARTER, Ticks, TimeSignature, TrackKind,
 };
 use moss_sync::MAX_CHANGE;
 
@@ -190,18 +190,9 @@ fn conductor(
     }
     // What a short file does not say stays as it was set in the project.
     if !tempos.is_empty() {
-        let of = Automated::Tempo;
-        let obsolete = editor.project().points(of);
-        let obsolete = obsolete.iter().filter(|point| point.tick >= time.at);
-        let obsolete: Vec<_> = obsolete.map(|point| point.id).collect();
-        editor.delete_points(of, &obsolete)?;
-    }
-    if let Some(bpm) = tempos.remove(&0) {
-        editor.set_bpm(bpm)?;
-    }
-    if !tempos.is_empty() {
-        let points = tempos.into_iter().map(|(tick, bpm)| (tick, bpm.get()));
-        editor.add_points(Automated::Tempo, &points.collect::<Vec<_>>())?;
+        editor.clear_tempo_from(time.at)?;
+        let tempos = tempos.into_iter().map(|(tick, bpm)| (tick, bpm, None));
+        editor.write_tempo(&tempos.collect::<Vec<_>>())?;
     }
     let mut changes = BTreeMap::new();
     let mut unsupported = 0;
@@ -563,6 +554,35 @@ mod tests {
         assert_eq!(heard, [100.0, 120.0, 80.0, 150.0, 150.0]);
         r.undo(UndoScope::Edits).unwrap();
         assert_eq!(*r.project().tempo(), before);
+    }
+
+    #[test]
+    fn no_ramp_leads_into_the_tempos_of_a_file() {
+        let path = |r: &Rig| {
+            let path = r.folder().join("next.mid");
+            let song = Song {
+                tempos: vec![(0, 500_000), (7, 400_000)],
+                ..example()
+            };
+            midi_file::write(&path, &song).unwrap();
+            path
+        };
+        let ramp = [(0, 100.0, Some(0.0)), (8 * Q, 60.0, None)];
+        let ramp = ramp.map(|(tick, bpm, bend)| (tick, Bpm::new(bpm).unwrap(), bend));
+        for at in [0, 4 * Q] {
+            let mut r = Rig::new("Mo");
+            let path = path(&r);
+            r.edit(|e| e.write_tempo(&ramp)).unwrap();
+            let before = r.project().tempo().clone();
+            r.import_midi_file(&path, at).unwrap();
+            let tempo = r.project().tempo();
+            // What was there before the file sounds as it did.
+            assert_eq!(tempo.frames_at(at as f64), before.frames_at(at as f64));
+            let heard = [at, at + Q - 1, at + Q].map(|tick| tempo.bpm_at(tick as f64).get());
+            assert_eq!(heard, [120.0, 120.0, 150.0]);
+            r.undo(UndoScope::Edits).unwrap();
+            assert_eq!(*r.project().tempo(), before);
+        }
     }
 
     #[test]

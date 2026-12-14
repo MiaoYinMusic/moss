@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{keys_between, title};
+use crate::arrange::length_of;
 use crate::value::Birth;
 use crate::{
     Automated, ChangeKind, Clip, ClipId, CompId, Curve, EditError, Editor, Field, Loop, MAX_TIME,
@@ -205,13 +206,36 @@ impl Editor {
             }
             within_song(old.start + length)?;
             if let Some(next) = sections.get(i + 1) {
-                let rest = next.length + old.length - length;
+                let (next, rest) = (next.id, next.length + old.length - length);
                 check_length(rest)?;
-                e.put(next.id, Field::LENGTH, rest);
+                e.drag_border(next, Field::LEFT, rest);
             }
-            e.put(id, Field::LENGTH, length);
+            e.drag_border(id, Field::RIGHT, length);
             Ok(())
         })
+    }
+
+    /// Gives a section this length by moving one of its borders.
+    fn drag_border(&mut self, id: SongSectionId, side: Field, length: Ticks) {
+        let Some(record) = self.document.record(id.0) else {
+            return;
+        };
+        let Some(Birth::SongSection { length: first }) = record.birth() else {
+            return;
+        };
+        let more = length - length_of(record, *first);
+        let way = record.integer(side).unwrap_or_default();
+        let way = match side == Field::LEFT {
+            true => way - more,
+            false => way + more,
+        };
+        self.put(id, side, way);
+    }
+
+    /// Empty if it is only called by its number.
+    fn written_name(&self, id: ObjectId) -> String {
+        let record = self.document.record(id);
+        record.map_or_else(String::new, |r| r.text(Field::NAME).to_owned())
     }
 
     /// Split only the frame, at an absolute time on the timeline.
@@ -229,9 +253,9 @@ impl Editor {
                 ));
             }
             let left = at - s.start;
-            let (name, length) = (s.name.clone(), s.length - left);
+            let (name, length) = (e.written_name(id.0), s.length - left);
             let right = e.insert_section(i + 1, &name, length);
-            e.put(id, Field::LENGTH, left);
+            e.drag_border(id, Field::RIGHT, left);
             Ok(right)
         })
     }
@@ -346,7 +370,7 @@ impl Editor {
                         insertion = order.len();
                         for s in &picked {
                             let id = if copying {
-                                let id = e.new_section(&s.name, s.length);
+                                let id = e.new_section(&e.written_name(s.id.0), s.length);
                                 copies.push(id);
                                 id
                             } else {
@@ -400,7 +424,7 @@ impl Editor {
             for b in blocks.iter().filter(|b| (b.from..b.to).contains(&m.tick)) {
                 let tick = within_song(m.tick + b.by)?;
                 if b.copy {
-                    self.new_marker(tick, &m.name);
+                    self.new_marker(tick, &self.written_name(m.id.0));
                 } else if b.by != 0 {
                     self.put(m.id, Field::START, tick);
                 }
@@ -519,6 +543,15 @@ impl Editor {
                 };
                 let tick = within_song(p.tick + b.by)?;
                 let own = p.id.filter(|_| !b.copy);
+                if end == Some(p.tick) {
+                    // Two people have put one in the same place. The other is heard.
+                    match own {
+                        Some(id) if tick == 0 => self.put(id, Field::DELETED, true),
+                        Some(id) if b.by != 0 => self.put(id, Field::START, tick),
+                        _ => {}
+                    }
+                    continue;
+                }
                 if tick == 0 {
                     self.start_tempo(p.bpm, bend);
                     if let Some(id) = own {
@@ -528,7 +561,10 @@ impl Editor {
                 }
                 let id = match own {
                     Some(id) => {
-                        self.put(id, Field::START, tick);
+                        // Somebody else may be moving it just now.
+                        if b.by != 0 {
+                            self.put(id, Field::START, tick);
+                        }
                         id
                     }
                     // The start of the song is no point, and needs none here if
@@ -551,7 +587,8 @@ impl Editor {
         self.put(ObjectId::PROJECT, Field::BEND, bend);
     }
 
-    fn tempo_steps(
+    /// The changes between two times as points, `by` later.
+    pub(super) fn tempo_steps(
         &mut self,
         tempo: &crate::TempoMap,
         mut from: Ticks,

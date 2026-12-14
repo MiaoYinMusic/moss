@@ -7,8 +7,8 @@ use gpui::{
     Stateful, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use moss_model::{
-    Automated, Choice, ClipId, InputChannels, Loop, SendId, SlotId, TakeId, Ticks, TrackId,
-    TrackKind,
+    Automated, Choice, ClipId, InputChannels, Loop, PointId, SendId, SlotId, TakeId, Ticks,
+    TrackId, TrackKind,
 };
 
 use crate::audio_editor::AudioEvent;
@@ -97,6 +97,8 @@ pub enum Popup {
     /// A place in the tempo track.
     Tempo {
         at: Ticks,
+        /// What one has clicked on, or the tempo that is in effect there.
+        point: Option<PointId>,
     },
     /// The selected regions.
     Region,
@@ -649,7 +651,7 @@ impl Shell {
             Popup::GlobalTracks => self.global_items(cx),
             Popup::Sections => self.section_items(cx),
             Popup::Markers { at } => self.marker_items(at, cx),
-            Popup::Tempo { at } => self.tempo_items(at, cx),
+            Popup::Tempo { at, point } => self.tempo_items(at, point, cx),
             Popup::Region => self.region_items(cx),
             Popup::Takes { clip, take } => self.take_items(clip, take, cx),
             Popup::Lane(place) => self.lane_items(place, cx),

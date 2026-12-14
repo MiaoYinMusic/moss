@@ -270,7 +270,8 @@ impl Editor {
                     "audio cannot lie outside of the project",
                 ));
             }
-            let bpm = tempo.bpm_at(0.);
+            // With a pickup in another tempo, this is the one before all changes.
+            let bpm = tempo.first();
             let source = SourceId(editor.new_id());
             let birth = Birth::Recording(Box::new(RecordingBirth {
                 file: recording.file,

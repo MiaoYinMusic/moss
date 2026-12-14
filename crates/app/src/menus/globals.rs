@@ -1,9 +1,9 @@
 //! Menus of the global tracks.
 
 use gpui::Context;
-use moss_model::Ticks;
+use moss_model::{PointId, Ticks};
 
-use super::{Item, choice, command};
+use super::{Item, choice, command, renamed};
 use crate::commands::{
     ConfigureGlobalTracks, Copy, Cut, DeleteSelection, Paste, SetLocators, Split,
     ToggleGlobalTracks,
@@ -54,7 +54,7 @@ impl Shell {
                 names,
                 vec![
                     command::<SetLocators>(false),
-                    command::<Split>(false),
+                    renamed::<Split>("Split Section at Playhead Position"),
                     command::<DeleteSelection>(false),
                 ],
             ],
@@ -80,7 +80,13 @@ impl Shell {
         items
     }
 
-    pub(super) fn tempo_items(&self, at: Ticks, cx: &Context<Self>) -> Vec<Vec<Item>> {
+    /// `point` is what one has clicked on, or the tempo that is in effect there.
+    pub(super) fn tempo_items(
+        &self,
+        at: Ticks,
+        point: Option<PointId>,
+        cx: &Context<Self>,
+    ) -> Vec<Vec<Item>> {
         let t = self.timeline.read(cx);
         let project = self.document.read(cx).project();
         let selected: Vec<_> = match &t.globals.selected {
@@ -97,13 +103,8 @@ impl Shell {
         let create = choice("Create Tempo Point", false, move |shell, cx| {
             shell.timeline.update(cx, |t, cx| t.add_tempo(at, cx));
         });
-        // What one has clicked on, or the tempo that is in effect there.
-        let edited = points.iter().find(|it| selected.contains(&it.id));
-        let edited = edited.map_or(at, |point| point.tick);
         let enter = choice("Enter Tempo…", false, move |shell, cx| {
-            shell
-                .timeline
-                .update(cx, |_, cx| cx.emit(EditTempo(edited)));
+            shell.timeline.update(cx, |_, cx| cx.emit(EditTempo(point)));
         });
         let ramp = choice("Ramp to Next Tempo", is_ramp, move |shell, cx| {
             let bend = (!is_ramp).then_some(0.0);

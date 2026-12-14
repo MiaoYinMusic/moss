@@ -891,3 +891,21 @@ fn moving_a_seam_uses_the_current_neighbour(cx: &mut TestAppContext) {
         .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     assert_eq!(f.played(), [(0, 3, 2), (3, 5, 1), (5, 8, 3)]);
 }
+
+#[gpui::test]
+fn a_part_stays_under_the_pointer_in_another_tempo(cx: &mut TestAppContext) {
+    let mut f = Folder::open(cx);
+    let faster = (f.start + 2 * BEAT, f.rig.project(|p| p.bpm().get()) * 2.0);
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.add_points(moss_model::Automated::Tempo, &[faster])
+        })
+        .unwrap();
+    });
+    f.rig.cx.run_until_parked();
+    f.rig.tick();
+    f.swipe(1, 4.0, 6.0);
+    assert_eq!(f.played(), [(0, 4, 3), (4, 6, 1), (6, 14, 3)]);
+    f.swipe(1, 5.0, 7.0);
+    assert_eq!(f.played(), [(0, 6, 3), (6, 8, 1), (8, 14, 3)]);
+}

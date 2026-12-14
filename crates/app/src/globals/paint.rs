@@ -4,7 +4,7 @@ use gpui::{Bounds, Context, Hsla, Pixels, Point, point, px, size};
 use moss_model::TempoPoint;
 
 use super::tempo::{TempoLane, way};
-use super::{GlobalTrack, Selected};
+use super::{GlobalTrack, Selected, USUAL_NAMES};
 use crate::icons::Icon;
 use crate::musical_time::bpm_text;
 use crate::ruler::marker_width;
@@ -70,6 +70,12 @@ fn border_below(row: Bounds<Pixels>, p: &mut Painter) {
     p.horizontal_line(y, row.left(), row.right(), theme::border());
 }
 
+/// A section keeps its colour wherever it goes, and so do all others of its name.
+fn hue_of(name: &str) -> usize {
+    let usual = USUAL_NAMES.iter().position(|usual| *usual == name);
+    usual.unwrap_or_else(|| name.chars().map(|c| c as usize).sum())
+}
+
 fn boxes(
     t: &Timeline,
     track: GlobalTrack,
@@ -78,17 +84,10 @@ fn boxes(
     cx: &Context<Timeline>,
 ) {
     let shown = t.shown_boxes(track, cx);
-    // Sections with one name have one colour.
-    let mut names: Vec<&str> = Vec::new();
     for it in &shown {
-        let hue = names.iter().position(|name| *name == it.name);
-        let hue = hue.unwrap_or_else(|| {
-            names.push(&it.name);
-            names.len() - 1
-        });
         let colour = match (t.is_box_selected(it.id), track) {
             (true, _) => theme::accent(),
-            (false, GlobalTrack::Arrangement) => theme::track(hue).title,
+            (false, GlobalTrack::Arrangement) => theme::track(hue_of(&it.name)).title,
             (false, _) => theme::control_hover(),
         };
         let mut bounds = t.box_bounds(it, area);
