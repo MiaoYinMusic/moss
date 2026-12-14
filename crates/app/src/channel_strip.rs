@@ -24,7 +24,7 @@ pub const WIDTH: f32 = 112.;
 const MAX_FX: usize = 8;
 const ROW: f32 = 21.;
 const PAN_HEIGHT: f32 = 44.;
-const ROUTING: f32 = ROW * 2.;
+const ROUTING: f32 = ROW * 3.;
 const MIN_FADER: f32 = 120.;
 const MIN_RACK: f32 = 49.;
 const FOOT: f32 = 84.;
@@ -377,6 +377,9 @@ impl ChannelStrip {
             drag: Rc::default(),
             edit: None,
             menu: None,
+            group: Default::default(),
+            group_menu: None,
+            document: None,
         });
         cx.subscribe(&controls, |_, _, event, cx| cx.emit(event.clone()))
             .detach();
@@ -552,6 +555,9 @@ struct Controls {
     rows: RackRows,
     scroll: ScrollHandle,
     catalog: Rc<PluginCatalog>,
+    document: Option<gpui::WeakEntity<crate::workspace::Workspace>>,
+    group: crate::mixer::GroupSlot,
+    group_menu: Option<(Point<Pixels>, Entity<crate::mixer::GroupPanel>)>,
     menu: Option<(Point<Pixels>, Entity<PluginMenu>)>,
     edit: Option<(Field, ui::Editor)>,
     drag: Rc<Cell<Option<Drag>>>,
@@ -996,6 +1002,9 @@ impl Controls {
         let label = div()
             .id("strip-name")
             .debug_selector(|| "strip-name".into())
+            .when(self.group.selected == Some(true), |label| {
+                label.bg(theme::accent_soft())
+            })
             .w_full()
             .px_1()
             .h(px(25.))
@@ -1008,6 +1017,12 @@ impl Controls {
                     if event.click_count == 2 && !is_output {
                         this.edit(Field::Name, window, cx);
                     } else {
+                        if let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade()) {
+                            crate::mixer::select_strips(&doc, track, event.modifiers, cx);
+                            if event.modifiers.shift || event.modifiers.platform {
+                                return;
+                            }
+                        }
                         cx.emit(StripEvent::Select(track));
                     }
                 }),
@@ -1520,6 +1535,57 @@ impl Controls {
                 .tooltip(ui::tip(output.to_owned())),
             );
         }
+        let group = &self.group;
+        let label = group.label();
+        let slot = ui::findable(
+            div()
+                .id("group-slot")
+                .debug_selector(|| "group-slot".into()),
+            "group-slot",
+            label.clone(),
+        )
+        .relative()
+        .flex_none()
+        .h(px(19.))
+        .px_1()
+        .flex()
+        .gap_1()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .bg(theme::lcd())
+        .text_size(px(11.))
+        .text_color(if group.active {
+            theme::text()
+        } else {
+            theme::text_dim()
+        })
+        .hover(|s| s.bg(theme::lit()))
+        .cursor_pointer()
+        .tooltip(ui::tip(group.tip()))
+        .children(
+            group
+                .colours
+                .iter()
+                .take(3)
+                .map(|&c| div().flex_none().size(px(7.)).rounded_full().bg(rgb(c))),
+        )
+        .child(div().min_w_0().truncate().child(label))
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            let Some(doc) = this.document.as_ref().and_then(|d| d.upgrade()) else {
+                return;
+            };
+            let menu = cx.new(|cx| crate::mixer::GroupPanel::new(doc, track, window, cx));
+            cx.observe(&menu, |_, _, cx| cx.notify()).detach();
+            cx.subscribe(&menu, |this, _, _: &gpui::DismissEvent, cx| {
+                this.group_menu = None;
+                cx.notify();
+            })
+            .detach();
+            this.group_menu = Some((event.position(), menu));
+            cx.notify();
+        }));
+        rows = rows.child(slot);
         let (label, color) = d.automation.label();
         rows.child(
             menu_slot("automation-slot", label, cx, move |at, _| {
@@ -1713,7 +1779,29 @@ impl Moving {
 }
 
 impl Render for Controls {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.document.is_none()
+            && let Some(Some(shell)) = window.root::<crate::shell::Shell>()
+        {
+            let doc = shell.read(cx).document.clone();
+            self.document = Some(doc.downgrade());
+            cx.observe(&doc, |this, doc, cx| {
+                let w = doc.read(cx);
+                if !w.is_closed() {
+                    let next = crate::mixer::GroupSlot::read(w, this.data.track);
+                    if next != this.group {
+                        this.group = next;
+                        cx.notify();
+                    }
+                }
+            })
+            .detach();
+        }
+        if let Some(doc) = self.document.as_ref().and_then(|d| d.upgrade())
+            && !doc.read(cx).is_closed()
+        {
+            self.group = crate::mixer::GroupSlot::read(doc.read(cx), self.data.track);
+        }
         div()
             .size_full()
             .flex()
@@ -1722,7 +1810,7 @@ impl Render for Controls {
             .text_color(theme::text())
             .border_r_1()
             .border_color(theme::border())
-            .bg(if self.data.selected {
+            .bg(if self.group.selected.unwrap_or(self.data.selected) {
                 theme::control()
             } else {
                 theme::panel()
@@ -1749,6 +1837,17 @@ impl Render for Controls {
                         });
                     }
                 })
+            })
+            .when_some(self.group_menu.clone(), |d, (at, menu)| {
+                let at = if menu.read(cx).settings_open() {
+                    let size = window.viewport_size();
+                    point((size.width - px(610.)) / 2., (size.height - px(396.)) / 2.)
+                } else {
+                    at
+                };
+                d.child(ui::popup_at(at, menu.clone(), move |_, w, cx| {
+                    menu.update(cx, |menu, cx| menu.dismiss(w, cx));
+                }))
             })
             .when_some(self.menu.clone(), |d, (at, menu)| {
                 d.child(ui::popup_at(at, menu.clone(), move |_, w, cx| {

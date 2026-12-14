@@ -79,6 +79,7 @@ impl Session {
     /// Selects the live instrument unless one is explicitly armed.
     pub fn select_track(&mut self, track: Option<TrackId>) {
         if self.core.mix.selected != track {
+            self.strip_selection.clear();
             self.core.mix.selected = track;
             self.core.changed.tracks = true;
             self.recording.track_changed(&mut self.core);
@@ -93,8 +94,22 @@ impl Session {
     /// instrument or the same audio input moves only that part of the recording.
     /// Changes during a recording apply to the next one.
     pub fn arm_track(&mut self, track: TrackId, on: bool) {
+        let mut tracks = self.linked(track, moss_model::Field::GROUP_RECORD_ENABLE);
+        // When two strips use one input, the one clicked wins.
+        tracks.remove(&track);
+        let mut changed = false;
+        for other in tracks.into_iter().chain([track]) {
+            changed |= self.arm_one(other, on);
+        }
+        if changed {
+            self.core.changed.tracks = true;
+            self.recording.track_changed(&mut self.core);
+        }
+    }
+
+    fn arm_one(&mut self, track: TrackId, on: bool) -> bool {
         if self.track_state(track).armed == on {
-            return;
+            return false;
         }
         self.recording.listen_again();
         match self.core.track_kind(track) {
@@ -106,10 +121,9 @@ impl Session {
             Some(TrackKind::Audio) => {
                 self.core.mix.armed.remove(&track);
             }
-            _ => return,
+            _ => return false,
         }
-        self.core.changed.tracks = true;
-        self.recording.track_changed(&mut self.core);
+        true
     }
 
     /// The track the engine routes the keyboard to. This follows selection

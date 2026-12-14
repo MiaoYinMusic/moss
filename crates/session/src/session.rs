@@ -9,8 +9,8 @@ use std::time::Duration;
 use moss_engine::{Engine, EngineOptions, Meters, OutputInfo, Plan};
 use moss_media::Store;
 use moss_model::{
-    Dirty, EditError, Editor, FileHash, HistoryEntry, Project, TICKS_PER_WHOLE, Ticks, TrackId,
-    TrackKind, UndoScope,
+    ClipId, Dirty, EditError, Editor, Field, FileHash, HistoryEntry, Project, TICKS_PER_WHOLE,
+    Ticks, TrackId, TrackKind, UndoScope,
 };
 
 use crate::automation::Automation;
@@ -45,6 +45,8 @@ pub struct Session {
     temporary: Option<PathBuf>,
     last_agent_task: u64,
     agent_seen: Option<u64>,
+    groups_active: bool,
+    pub(crate) strip_selection: BTreeSet<TrackId>,
     is_closed: bool,
 }
 
@@ -186,6 +188,8 @@ impl Session {
             temporary,
             last_agent_task: 0,
             agent_seen: None,
+            groups_active: true,
+            strip_selection: BTreeSet::new(),
             is_closed: false,
         };
         session.recording.open(&mut session.core);
@@ -353,7 +357,9 @@ impl Session {
         &mut self,
         gesture: impl FnOnce(&mut Editor) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
-        gesture(&mut self.core.editor)
+        self.core
+            .editor
+            .with_groups(self.groups_active, &self.strip_selection, gesture)
     }
 
     /// The same for gestures that depend on the hits in recordings. The second
@@ -415,6 +421,137 @@ impl Session {
 
     // ---- mixer ------------------------------------------------------------
 
+    /// This switch never goes into the project or the local settings file.
+    pub fn groups_active(&self) -> bool {
+        self.groups_active
+    }
+
+    pub fn set_groups_active(&mut self, active: bool) {
+        self.groups_active = active;
+        self.core.changed.tracks = true;
+    }
+
+    /// The mixer can select several strips without changing the instrument
+    /// being played. The selected track is the anchor for range selections.
+    pub fn select_strips(&mut self, tracks: &[TrackId]) {
+        self.strip_selection = tracks
+            .iter()
+            .copied()
+            .filter(|id| self.project().track(*id).is_some())
+            .collect();
+        self.core.changed.tracks = true;
+    }
+
+    pub fn strip_selected(&self, track: TrackId) -> bool {
+        if self.strip_selection.is_empty() {
+            self.selected_track() == Some(track)
+        } else {
+            self.strip_selection.contains(&track)
+        }
+    }
+
+    pub fn selected_strips(&self, track: TrackId) -> Vec<TrackId> {
+        if self.strip_selection.contains(&track) {
+            self.project()
+                .strips_in_order()
+                .into_iter()
+                .map(|t| t.id)
+                .filter(|id| self.strip_selection.contains(id))
+                .collect()
+        } else {
+            vec![track]
+        }
+    }
+
+    pub(crate) fn linked(&self, track: TrackId, setting: Field) -> BTreeSet<TrackId> {
+        if !self.groups_active {
+            return BTreeSet::from([track]);
+        }
+        let mut result = self.project().linked_tracks(track, setting);
+        if self.strip_selection.contains(&track) {
+            result.extend(
+                self.strip_selection
+                    .iter()
+                    .copied()
+                    .filter(|id| self.project().track(*id).is_some()),
+            );
+        }
+        result
+    }
+
+    pub fn set_track_colour(
+        &mut self,
+        track: TrackId,
+        colour: Option<u32>,
+    ) -> Result<(), EditError> {
+        let tracks = self.linked(track, Field::GROUP_COLOUR);
+        self.edit(|e| {
+            e.group("Change Track Colour", |e| {
+                for id in tracks {
+                    e.set_track_colour(id, colour)?;
+                }
+                Ok(())
+            })
+        })
+    }
+
+    /// Regions that begin and end together. No other layer of the original
+    /// track is selected by a click.
+    pub fn grouped_regions(&self, id: ClipId) -> Vec<ClipId> {
+        let project = self.project();
+        let Some(clip) = project.clip(id) else {
+            return Vec::new();
+        };
+        let mut ids = vec![id];
+        if self.groups_active {
+            for track in project.linked_tracks(clip.track, Field::GROUP_REGION_SELECTION) {
+                if track != clip.track {
+                    ids.extend(
+                        project
+                            .clips_on(track)
+                            .filter(|c| (c.start, c.length) == (clip.start, clip.length))
+                            .map(|c| c.id),
+                    );
+                }
+            }
+        }
+        ids
+    }
+
+    /// Quantize from one reference microphone, with the same local bypass
+    /// and recording-pass rules as the region inspector.
+    pub fn quantize_audio(
+        &mut self,
+        id: ClipId,
+        grid: Ticks,
+        strength: f64,
+    ) -> Result<(), SessionError> {
+        let clip = self.project().clip(id).ok_or(EditError::NoSuchClip(id))?;
+        let track = clip.track;
+        let recording = self
+            .project()
+            .recording(clip.source)
+            .ok_or(EditError::WrongKind("select an audio region"))?;
+        let analysis = self.analysis(recording.file).ok_or_else(|| {
+            SessionError::say("Wait for the recording and its transient analysis, then try again.")
+        })?;
+        let hits: Vec<_> = analysis
+            .transients
+            .iter()
+            .map(|hit| hit.frame as i64)
+            .collect();
+        self.edit(|e| {
+            e.group("Quantize Audio", |e| {
+                e.quantize_audio(id, &hits, grid, strength)?;
+                if e.project().track(track).is_some_and(|t| t.flex.is_none()) {
+                    e.set_track_flex(track, Some(analysis.mode))?;
+                }
+                Ok(())
+            })
+        })?;
+        Ok(())
+    }
+
     pub fn track_state(&self, track: TrackId) -> TrackState {
         let mix = &self.core.mix;
         TrackState {
@@ -429,7 +566,11 @@ impl Session {
 
     /// Only for this computer, as everything that is in [`TrackState`].
     pub fn solo_tracks(&mut self, tracks: &[TrackId], on: bool) {
-        for track in tracks {
+        let tracks: BTreeSet<_> = tracks
+            .iter()
+            .flat_map(|&t| self.linked(t, Field::GROUP_SOLO))
+            .collect();
+        for track in &tracks {
             match on {
                 true => self.core.mix.soloed.insert(*track),
                 false => self.core.mix.soloed.remove(track),
@@ -686,3 +827,293 @@ fn add(to: &mut Dirty, more: &Dirty) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+    use crate::{AutomationMode, support::Rig};
+    use moss_model::{
+        Automated::*, FileHash, InputChannels, MIN_VOLUME_DB, NewRecording, ObjectId,
+        TICKS_PER_QUARTER,
+    };
+
+    fn kit() -> (Rig, ObjectId, TrackId, TrackId) {
+        let mut rig = Rig::new("Anna");
+        let [a, b] = ["Snare", "Room"].map(|name| {
+            rig.edit(|e| e.add_track(TrackKind::Audio, name, None))
+                .unwrap()
+        });
+        let g = rig.edit(|e| e.add_group("Kit", 1, &[a, b])).unwrap();
+        (rig, g, a, b)
+    }
+
+    #[test]
+    fn group_travel_is_from_the_press_even_at_the_limits() {
+        let (mut s, g, a, b) = kit();
+        s.edit(|e| e.set_volume(a, -10.)).unwrap();
+        let n = s.history().len();
+        s.hold(Volume(a), 5.);
+        assert_eq!(s.value_of(Volume(b)), Some(6.));
+        s.hold(Volume(a), f64::NEG_INFINITY);
+        assert_eq!(s.value_of(Volume(b)), Some(MIN_VOLUME_DB));
+        s.hold(Volume(a), -13.);
+        assert_eq!(s.value_of(Volume(b)), Some(-3.));
+        s.release(Volume(a)).unwrap();
+        assert_eq!(s.history().len(), n + 1);
+        s.undo(UndoScope::Everything).unwrap();
+        assert_eq!(s.value_of(Volume(b)), Some(0.));
+        assert_eq!(s.move_faders(Volume(a), -14., false, true).unwrap(), [a]);
+        assert_eq!(s.value_of(Volume(b)), Some(0.));
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_PAN, true))
+            .unwrap();
+        s.edit(|e| e.set_pan(b, 0.5)).unwrap();
+        s.hold(Pan(a), 0.9);
+        assert_eq!(s.value_of(Pan(b)), Some(1.0));
+        s.hold(Pan(a), -0.25);
+        s.release(Pan(a)).unwrap();
+        s.undo(UndoScope::Edits).unwrap();
+        assert_eq!(s.value_of(Pan(b)), Some(0.25));
+        assert_eq!(s.value_of(Pan(a)), Some(-0.25));
+        s.set_groups_active(false);
+        s.set_value(Mute(a), 1.).unwrap();
+        assert_eq!(s.value_of(Mute(b)), Some(0.));
+        s.select_strips(&[a, b]);
+        s.set_value(Pan(a), 0.).unwrap();
+        assert_eq!(s.value_of(Pan(b)), Some(0.25));
+        s.set_groups_active(true);
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_PAN, false))
+            .unwrap();
+        s.set_value(Pan(a), 0.25).unwrap();
+        assert_eq!(s.value_of(Pan(b)), Some(0.5));
+        assert!(s.move_faders(Pan(a), f64::NAN, true, true).is_err());
+    }
+
+    #[test]
+    fn group_sends_follow_the_slot_and_a_drag_keeps_its_members() {
+        let (mut s, g, a, b) = kit();
+        let c = s
+            .edit(|e| e.add_track(TrackKind::Audio, "Kick", None))
+            .unwrap();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Room", None))
+            .unwrap();
+        let [x, y, z] = [a, b, b].map(|track| s.edit(|e| e.add_send(track, bus)).unwrap());
+        for (send, level) in [(x, -12.), (y, -9.), (z, -5.)] {
+            s.edit(|e| e.set_send_level(send, level)).unwrap();
+        }
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
+            .unwrap();
+        s.set_value(Level(x), -6.).unwrap();
+        assert_eq!(s.value_of(Level(y)), Some(-3.));
+        assert_eq!(s.value_of(Level(z)), Some(-5.));
+        s.undo(UndoScope::Edits).unwrap();
+        assert_eq!(s.value_of(Level(y)), Some(-9.));
+        s.hold(Volume(a), -2.);
+        s.edit(|e| e.set_group_membership(g, &[c], true)).unwrap();
+        s.edit(|e| e.delete_group(g)).unwrap();
+        s.tick();
+        assert_eq!(s.move_faders(Volume(a), -8., true, true).unwrap(), [a, b]);
+        assert_eq!(s.value_of(Volume(b)), Some(-8.));
+        assert_eq!(s.value_of(Volume(c)), Some(0.));
+        s.set_value(Volume(a), 0.).unwrap();
+        assert_eq!(s.value_of(Volume(b)), Some(-8.));
+    }
+
+    #[test]
+    fn group_send_menu_follows_one_slot_and_rejects_feedback_atomically() {
+        let (mut s, g, a, b) = kit();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Bus", None))
+            .unwrap();
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
+            .unwrap();
+        s.edit(|e| e.set_group_membership(g, &[bus], true)).unwrap();
+        assert!(s.edit(|e| e.add_send(a, bus)).is_err());
+        assert!(s.project().sends(a).is_empty());
+        s.edit(|e| e.set_group_membership(g, &[bus], false))
+            .unwrap();
+        let x = s.edit(|e| e.add_send(a, bus)).unwrap();
+        let y = s.project().sends(b)[0].id;
+        s.edit(|e| e.set_send_tap(x, moss_model::Tap::PreFader))
+            .unwrap();
+        assert_eq!(s.project().send(y).unwrap().tap, moss_model::Tap::PreFader);
+        s.edit(|e| e.bypass_send(y, true)).unwrap();
+        assert!(s.project().send(x).unwrap().bypassed);
+        s.set_groups_active(false);
+        s.edit(|e| e.bypass_send(x, false)).unwrap();
+        assert!(s.project().send(y).unwrap().bypassed);
+        s.set_groups_active(true);
+        s.edit(|e| e.remove_send(x)).unwrap();
+        assert!(s.project().sends(b).is_empty());
+        s.undo(UndoScope::Edits).unwrap();
+        assert!(s.project().send(x).is_some() && s.project().send(y).is_some());
+    }
+
+    #[test]
+    fn group_touch_writes_separate_curves_in_one_undo() {
+        let (mut s, g, a, b) = kit();
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_AUTOMATION_MODE, true))
+            .unwrap();
+        s.set_automation_mode(&[a], AutomationMode::Touch);
+        assert_eq!(s.automation_mode(b), AutomationMode::Touch);
+        s.edit(|e| e.set_volume(b, -2.)).unwrap();
+        let before = s.history().len();
+        s.play();
+        s.play_for(Duration::from_millis(100));
+        s.hold(Volume(a), -5.);
+        s.play_for(Duration::from_millis(100));
+        s.hold(Volume(a), -8.);
+        s.play_for(Duration::from_millis(100));
+        s.release(Volume(a)).unwrap();
+        s.stop();
+        assert_eq!(s.history().len(), before + 1);
+        for (t, db) in [(a, -8.), (b, -10.)] {
+            assert!(s.project().points(Volume(t)).iter().any(|p| p.value == db));
+        }
+        s.undo(UndoScope::Edits).unwrap();
+        assert!(
+            [a, b]
+                .iter()
+                .all(|&t| s.project().curve(Volume(t)).is_none())
+        );
+        s.set_automation_mode(&[a], AutomationMode::Read);
+        s.edit(|e| e.add_points(Volume(a), &[(0, -5.)])).unwrap();
+        s.hold(Volume(a), -9.);
+        assert_eq!(s.value_of(Volume(b)), Some(-6.));
+        s.release(Volume(a)).unwrap();
+        assert_eq!(s.value_of(Volume(a)), Some(-5.));
+        assert_eq!(s.value_of(Volume(b)), Some(-6.));
+        assert!(s.project().curve(Volume(b)).is_none());
+    }
+
+    #[test]
+    fn group_latch_can_be_cancelled_after_the_group_is_gone() {
+        let (mut s, g, a, b) = kit();
+        s.set_automation_mode(&[a, b], AutomationMode::Latch);
+        s.play();
+        s.tick();
+        s.hold(Volume(a), -5.);
+        s.release(Volume(a)).unwrap();
+        s.play_for(Duration::from_millis(100));
+        s.edit(|e| e.delete_group(g)).unwrap();
+        assert!(s.is_writing(Volume(b)));
+        s.cancel_hold(Volume(a));
+        for t in [a, b] {
+            assert!(!s.is_writing(Volume(t)));
+            assert!(!s.held_tracks().contains(&t));
+            assert!(s.project().points(Volume(t)).iter().any(|p| p.value == -5.));
+        }
+    }
+
+    #[test]
+    fn group_local_controls_do_not_share_inputs_or_survive_reopening() {
+        let (mut s, g, a, b) = kit();
+        for switch in [
+            Field::GROUP_SOLO,
+            Field::GROUP_RECORD_ENABLE,
+            Field::GROUP_COLOUR,
+        ] {
+            s.edit(|e| e.set_group_setting(g, switch, true)).unwrap();
+        }
+        s.arm_track(a, true);
+        assert!(s.track_state(a).armed && !s.track_state(b).armed);
+        s.set_track_input(
+            b,
+            InputChannels {
+                first: 1,
+                stereo: false,
+            },
+        )
+        .unwrap();
+        s.arm_track(a, true);
+        assert!(s.track_state(a).armed && s.track_state(b).armed);
+        s.solo_tracks(&[a], true);
+        assert!(s.track_state(b).soloed);
+        s.edit(|e| e.set_group_colour(g, 0x123123)).unwrap();
+        assert_eq!(s.project().track(b).unwrap().colour, Some(0x123123));
+        s.set_track_colour(a, Some(0x123456)).unwrap();
+        s.set_groups_active(false);
+        s.open();
+        assert!(s.groups_active());
+        assert_eq!(s.project().group_members(g).count(), 2);
+        assert!(s.project().group(g).unwrap().links(Field::GROUP_SOLO));
+        assert!(!s.track_state(b).soloed && !s.track_state(a).armed);
+        assert_eq!(s.project().track(b).unwrap().colour, Some(0x123456));
+    }
+
+    #[test]
+    fn group_quantize_preserves_the_delay_between_microphones() {
+        let (mut s, g, a, b) = kit();
+        let mic = |e: &mut Editor, track, file| {
+            e.add_recording(
+                track,
+                NewRecording {
+                    file: FileHash([file; 32]),
+                    frames: 48000,
+                    beat_zero: 0,
+                    bpm: None,
+                    follow_tempo: false,
+                },
+                0,
+                0,
+                "",
+            )
+        };
+        let (x, y) = s
+            .edit(|e| e.group("Record", |e| Ok((mic(e, a, 1)?, mic(e, b, 2)?))))
+            .unwrap();
+        let later = s.edit(|e| mic(e, b, 3)).unwrap();
+        assert!(s.grouped_regions(x).contains(&y));
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_QUANTIZE_LOCKED, true))
+            .unwrap();
+        assert_eq!(s.editor().quantize_partners(x).unwrap(), [y]);
+        let grid = TICKS_PER_QUARTER / 4;
+        s.edit(|e| {
+            e.group("Quantize", |e| {
+                e.quantize_audio(x, &[5780, 12150], grid, 1.)?;
+                e.quantize_audio(y, &[5789, 12159], grid, 1.)
+            })
+        })
+        .unwrap();
+        let map = |id| s.project().flex(s.project().clip(id).unwrap().source);
+        let reference = map(x);
+        assert_eq!(reference, map(y));
+        assert!(map(later).is_empty());
+        assert_eq!(reference.heard_at(5780.), 6000.);
+        // Run the same warp used by the worker, with an actual nine-frame
+        // offset. Independently snapping the two impulses would erase it.
+        let render = |id, delay: usize| {
+            let points: Vec<_> = map(id)
+                .points()
+                .iter()
+                .map(|p| moss_stretch::Point {
+                    frame: p.frame,
+                    heard_at: p.heard_at,
+                })
+                .collect();
+            let mut samples = vec![0.; 96000];
+            samples[(5780 + delay) * 2] = 1.;
+            let audio =
+                moss_stretch::warp(&samples, &points, 1., moss_stretch::Method::Slicing, |_| {
+                    true
+                })
+                .unwrap();
+            audio
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .position(|pair| pair[0] > 0.9)
+                .unwrap()
+        };
+        assert_eq!(render(y, 9) - render(x, 0), 9);
+        s.undo(UndoScope::Edits).unwrap();
+        s.set_groups_active(false);
+        assert_eq!(s.grouped_regions(x), [x]);
+        s.edit(|e| e.quantize_audio(x, &[5780], grid, 1.)).unwrap();
+        assert!(
+            s.project()
+                .flex(s.project().clip(y).unwrap().source)
+                .is_empty()
+        );
+    }
+}

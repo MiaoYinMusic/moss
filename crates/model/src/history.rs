@@ -522,6 +522,13 @@ impl Editor {
                     let points = self.project.points(Automated::Level(SendId(object)));
                     points.iter().try_for_each(|point| check_all(point.id.0))?;
                 }
+                Some(Birth::Group) => {
+                    let members = self.project.groups.memberships.iter();
+                    let mut members = members.filter(|(group, _)| *group == object);
+                    members.try_for_each(|(group, track)| {
+                        check_all(ObjectId::membership(*group, *track))
+                    })?;
+                }
                 Some(Birth::Slot(_)) => {
                     for of in self.project.automated_knobs(SlotId(object)) {
                         let points = self.project.points(of);
@@ -666,6 +673,13 @@ impl Editor {
             Some(Birth::Slot(device)) => return format!("the plug-in “{}”", device.name()),
             Some(Birth::Clip) => "the region",
             Some(Birth::Zone(_)) => "the sample zone",
+            Some(Birth::Group) => "the group",
+            Some(Birth::Membership { group, .. }) => {
+                return match self.birth(*group) {
+                    Some(Birth::Group) => format!("the members of {}", self.describe(*group)),
+                    _ => "the members of a group".to_owned(),
+                };
+            }
             Some(Birth::Note { .. } | Birth::Control { .. } | Birth::Midi { .. }) => {
                 return "the notes".to_owned();
             }

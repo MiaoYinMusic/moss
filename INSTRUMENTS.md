@@ -4,6 +4,8 @@
 
 第 2 节已有六种 MIDI 效果、预设、自动化和写回操作。片段循环需先拆成独立片段。重叠片段可一起写回。第 7 节第 2 项见 `crates/model/src/midifx/tests.rs`、`crates/engine/src/renderer/tests.rs`、`crates/session/tests/prints.rs` 和 `scripts/drive-midifx.py`。
 
+第 6 节已有编组、联动和同次录音共用的量化标记。Slicing 在各文件中补找的瞬态仍可能不同。
+
 ## 1. 自带乐器
 
 第三方乐器只有主人能改音符和设置，别人听的是渲染好的文件。**自带乐器没有主人**：每台 Mac 自己算，两个人都能改音符、拧旋钮，马上听见。和搭档一起写、让 agent 编曲，都先用它们。

@@ -131,6 +131,8 @@ To fix the timing of a recording, select it and press `E`. Moss marks the hits i
 
 Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, gate, reverb, delay, limiter and gain, alongside Audio Units and VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
 
+Shift-click strip names to select a range or Command-click to add or remove a strip. The selection moves together. To keep it, click **Group** below the output, choose **New Group**, type a name and press Return. In **Group Settings…** you can change the color, members and linked controls. Volume, mute and region selection start linked. Press `⇧G` to suspend or resume groups just for yourself.
+
 Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV.
 
 Use `⌘E` for the selected track or `⇧⌘E` for every track with regions. The WAVs start together and omit sends, buses and Stereo Out. **File → Export → Regions as Audio Files** writes each selected region separately. To turn regions into editable audio inside the project, press `⌃B`. Use `⌃⌘B` for the track. One undo restores the sources.
@@ -165,7 +167,7 @@ The person who adds a VST3 plug-in owns that slot. Both people can see the notes
 | Moving, splitting or trimming regions | Either person |
 | Region gain, fades, reverse and stretch | Either person |
 | Track volume, pan and mute, and their automation | Either person |
-| Buses, sends and built-in effects | Either person |
+| Groups, buses, sends and built-in effects | Either person |
 | Built-in instruments, their notes and sample zones | Either person |
 | Audio Unit or VST3 instrument notes, quantization and transposition | The instrument owner, or whoever takes over |
 | Audio Unit or VST3 settings or replacement | The owner of that slot |

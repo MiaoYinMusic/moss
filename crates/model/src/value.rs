@@ -111,6 +111,27 @@ impl Field {
     pub const STRETCH: Self = Self(83);
 
     pub const ZONE: Self = Self(90);
+    /// Of a mixer group. Each switch is a value of its own.
+    pub const GROUP_VOLUME: Self = Self(100);
+    pub const GROUP_MUTE: Self = Self(101);
+    pub const GROUP_PAN: Self = Self(102);
+    pub const GROUP_SENDS: [Self; 8] = [
+        Self(103),
+        Self(104),
+        Self(105),
+        Self(106),
+        Self(107),
+        Self(108),
+        Self(109),
+        Self(110),
+    ];
+    pub const GROUP_COLOUR: Self = Self(111);
+    pub const GROUP_REGION_SELECTION: Self = Self(112);
+    pub const GROUP_QUANTIZE_LOCKED: Self = Self(113);
+    pub const GROUP_SOLO: Self = Self(114);
+    pub const GROUP_RECORD_ENABLE: Self = Self(115);
+    pub const GROUP_AUTOMATION_MODE: Self = Self(116);
+
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people
@@ -257,6 +278,14 @@ pub enum Birth {
         length: Ticks,
     },
     Zone(SlotId),
+    /// Of channel strips, in the mixer.
+    Group,
+    /// Its id is made of both, so that two people who add the same track to a group
+    /// add it once.
+    Membership {
+        group: ObjectId,
+        track: TrackId,
+    },
 }
 
 /// What a curve of automation moves.
