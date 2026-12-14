@@ -67,6 +67,17 @@ impl Project {
                 walk.extend(children.iter().rev().map(|&id| (Some(id), live)));
             }
         }
+        // Tracks of one change, as in a new project, go by their place.
+        let mut births: Vec<_> = self.births.0.iter().map(|(&id, &at)| (at, id)).collect();
+        births.sort_unstable();
+        for (created, (_, id)) in births.into_iter().enumerate() {
+            if let Some(track) = self.tracks.get_mut(&id)
+                && track.created != created
+            {
+                track.created = created;
+                dirty.insert(id);
+            }
+        }
         for t in self.tracks.values_mut() {
             let shown = t.kind != TrackKind::Bus
                 || t.stack.is_some()

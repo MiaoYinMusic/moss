@@ -510,7 +510,7 @@ fn lines_on_screen(timeline: &Timeline, cx: &Context<Timeline>, draw: impl FnMut
     (timeline.grid).lines(bars, viewport.ticks_per_px(), left, right, draw);
 }
 
-pub fn colors(row: usize, colour: Option<u32>, muted: bool) -> TrackColors {
+pub fn colors(created: usize, colour: Option<u32>, muted: bool) -> TrackColors {
     if muted {
         return TrackColors {
             body: theme::control(),
@@ -519,7 +519,7 @@ pub fn colors(row: usize, colour: Option<u32>, muted: bool) -> TrackColors {
         };
     }
     let Some(colour) = colour else {
-        return theme::track(row);
+        return theme::track(created);
     };
     let mut wave: Hsla = gpui::rgb(colour).into();
     let body = Hsla {
@@ -611,7 +611,7 @@ fn paint_clip(
         return;
     };
     let muted = c.muted || track.muted || w.track_state(track.id).silenced;
-    let palette = colors(row, c.colour.or(track.colour), muted);
+    let palette = colors(track.created, c.colour.or(track.colour), muted);
     let recording = project.recording(c.source);
     let peaks = recording.and_then(|r| w.peaks(r.file));
     let flex = track.flex.map(|_| project.flex(c.source));
@@ -717,7 +717,7 @@ fn paint_overview(
     p: &mut Painter,
 ) {
     let lane = t.lane_bounds(row);
-    let palette = colors(row, main.colour, false);
+    let palette = colors(main.created, main.colour, false);
     let x = |tick: Ticks| lane.left() + px(t.viewport.x_of(tick as f64));
     let bounds = |start, end| {
         Bounds::from_corners(
@@ -836,8 +836,9 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
     // What has just been recorded stays behind it, so one sees that it is kept.
     if let Some((previous, peaks)) = preview.previous.zip(preview.peaks.as_ref()) {
         let (start, end) = (previous.start, previous.end);
-        let colour = w.project().track(preview.track).and_then(|it| it.colour);
-        let palette = colors(row, colour, false);
+        let track = w.project().track(preview.track);
+        let (created, colour) = track.map_or((0, None), |t| (t.created, t.colour));
+        let palette = colors(created, colour, false);
         if let Some(body) = region(t, lane, start, end, palette, false, p) {
             let frames = previous.first_frame..previous.first_frame + previous.frames;
             let wave = Waveform::preview(
@@ -851,7 +852,7 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
             body.title([].into_iter(), format!("Take {}", take - 1), 0., p);
         }
     }
-    let palette = colors(row, Some(0xf4574c), false);
+    let palette = colors(0, Some(0xf4574c), false);
     let Some(body) = region(t, lane, preview.start, preview.end, palette, false, p) else {
         return;
     };
@@ -1215,10 +1216,14 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
     painter.horizontal_line(y, headers.left(), headers.right(), theme::border());
     globals::paint::headers(timeline, painter, cx);
     track_header::tools(timeline, painter);
-    let rows = timeline.document.read(cx).session().visible_tracks(false);
+    let session = timeline.document.read(cx).session();
+    let rows = session.visible_tracks(false);
+    // Closed stacks count their tracks, so a number means the same to everybody.
+    let mut all = session.project().tracks_in_order().into_iter().zip(1..);
     painter.clipped(headers, |painter| {
         for (i, track) in rows.iter().enumerate() {
-            track_header::paint_header(timeline, i, track, &rows, painter, cx);
+            let number = all.find(|(t, _)| t.id == track.id).map_or(i + 1, |t| t.1);
+            track_header::paint_header(timeline, i, number, track, painter, cx);
         }
     });
     track_header::insertion(timeline, painter);

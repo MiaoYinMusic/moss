@@ -34,6 +34,9 @@ pub struct Track {
     /// Sort key. Gaps between keys let a track be inserted without renumbering
     /// its neighbours; equal keys fall back to the id, so order is total.
     pub order: i64,
+    /// How many tracks were created before it, with the deleted ones. A track
+    /// without a colour gets one by this number, and keeps it wherever it goes.
+    pub created: usize,
     /// [`MIN_VOLUME_DB`] is silence.
     pub volume_db: f64,
     /// -1 is left, 1 is right.
@@ -57,6 +60,18 @@ pub struct Track {
     pub ignores_automation: bool,
     /// What somebody has chosen, and when. It may not be there any more.
     pub(crate) wanted_output: Option<(ChangeId, TrackId)>,
+}
+
+/// When each track was created and where it stands, also if it is deleted.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Births(pub BTreeMap<TrackId, (ChangeId, i64)>);
+
+/// Two projects are the same whatever was in them before. What follows from it is
+/// in [`Track::created`].
+impl PartialEq for Births {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A plug-in on a track.
@@ -487,6 +502,7 @@ pub struct Project {
     /// Without the main output.
     pub(crate) tracks: BTreeMap<TrackId, Track>,
     pub(crate) children: BTreeMap<Option<TrackId>, Vec<TrackId>>,
+    pub(crate) births: Births,
     pub(crate) main_output: MainOutput,
     pub(crate) groups: crate::mixing::Groups,
     /// All that are not deleted, also those that lead nowhere.

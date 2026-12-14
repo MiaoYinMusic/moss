@@ -81,9 +81,12 @@ fn rect(at: Pt, x: f32, y: f32, width: f32, height: f32) -> Rect {
 impl Header {
     fn indent(&mut self, depth: usize) {
         let dx = px(9. * depth.min(4) as f32);
-        self.name.origin.x += dx;
-        self.name.size.width -= dx;
         self.tile.origin.x += dx;
+        // Otherwise the name stays above the buttons.
+        if self.compact {
+            self.name.origin.x += dx;
+            self.name.size.width -= dx;
+        }
         if !self.compact && depth > 0 {
             let side = px(22.);
             self.tile.origin.x = self
@@ -668,8 +671,8 @@ pub fn tools(t: &Timeline, p: &mut Painter) {
 pub fn paint_header(
     t: &Timeline,
     index: usize,
+    number: usize,
     track: &Track,
-    rows: &[&Track],
     p: &mut Painter,
     cx: &Context<Timeline>,
 ) {
@@ -693,7 +696,7 @@ pub fn paint_header(
     let value = |of| w.session().value_of(of).unwrap_or_default();
     let muted = value(Automated::Mute(track.id)) >= 0.5;
     let selected = w.session().strip_selected(track.id);
-    let color = colors(index, track.colour, false).wave;
+    let color = colors(track.created, track.colour, false).wave;
     let visible = row.intersect(&headers);
     if selected {
         p.rect(
@@ -706,7 +709,7 @@ pub fn paint_header(
         );
     }
     let middle = layout.tile.center().y;
-    let number = (index + 1).to_string();
+    let number = number.to_string();
     // About 6 px for each digit, in the middle of what is left of the tile.
     let left = px(14. - 3.2 * number.len() as f32);
     let at = point(row.left() + left, middle - px(7.));
@@ -721,18 +724,10 @@ pub fn paint_header(
         } else {
             depth - 1 - level
         };
-        let tint = w.project().track(id).and_then(|t| t.colour).map_or_else(
-            || {
-                theme::track(
-                    rows[..=index]
-                        .iter()
-                        .rposition(|t| t.id == id)
-                        .unwrap_or(index),
-                )
-                .wave
-            },
-            |c| gpui::rgb(c).into(),
-        );
+        let Some(main) = w.project().track(id) else {
+            continue;
+        };
+        let tint = colors(main.created, main.colour, false).wave;
         p.rect(
             rect(
                 row.origin,

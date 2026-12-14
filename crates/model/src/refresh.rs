@@ -88,6 +88,10 @@ impl Project {
                 Some(Birth::Track(kind)) => {
                     let id = TrackId(id);
                     rerouted = true;
+                    if let Some(birth) = record.entry(Field::BIRTH) {
+                        let order = record.integer(Field::ORDER).unwrap_or(0);
+                        self.births.0.insert(id, (birth.origin, order));
+                    }
                     if *kind == TrackKind::Instrument
                         && self.track(id).map(|t| t.ignores_automation)
                             != (!record.is_deleted())
@@ -823,6 +827,7 @@ fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
         kind,
         colour: record.colour(),
         order: record.integer(Field::ORDER).unwrap_or(0),
+        created: 0,
         volume_db: volume.clamp(MIN_VOLUME_DB, MAX_VOLUME_DB),
         pan: record.number(Field::PAN).unwrap_or(0.0).clamp(-1.0, 1.0),
         muted: record.flag(Field::MUTED),
@@ -863,6 +868,7 @@ pub(crate) fn main_output(record: Option<&Record>) -> Track {
     Track {
         name: name.to_owned(),
         order: record.integer(Field::ORDER).unwrap_or(i64::MAX),
+        created: 0,
         wanted_output: None,
         ..track(TrackId::OUTPUT, TrackKind::Output, record)
     }

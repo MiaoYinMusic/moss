@@ -98,8 +98,13 @@ impl Mixing {
             }
         }
         if refresh && let Some(output) = self.output_strip(session) {
-            let selected = self.selected_strip().map(|s| self.with_levels(s));
-            let output = self.with_levels(output);
+            // One frame around a whole stack needs the strips next to each other.
+            let alone = |s: &StripData| StripData {
+                stack: None,
+                ..self.with_levels(s)
+            };
+            let selected = self.selected_strip().map(alone);
+            let output = alone(output);
             self.inspector.update(cx, |i, cx| {
                 i.set_data(self.regions.clone(), selected, output, None, cx)
             });
@@ -134,8 +139,7 @@ impl Mixing {
             .project()
             .strips_in_order()
             .into_iter()
-            .enumerate()
-            .map(|(i, track)| strip(session, track, i))
+            .map(|track| strip(session, track))
             .collect();
         if strips == self.strips {
             return false;
@@ -545,7 +549,7 @@ fn positions(session: &Session, track: &Track) -> Positions {
     }
 }
 
-fn strip(session: &Session, track: &Track, index: usize) -> StripData {
+fn strip(session: &Session, track: &Track) -> StripData {
     let project = session.project();
     let state = session.track_state(track.id);
     let audio = track.kind == TrackKind::Audio;
@@ -568,7 +572,7 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
     });
     let colour = match track.kind {
         TrackKind::Output => theme::text_dim(),
-        _ => theme::track(index).wave,
+        _ => theme::track(track.created).wave,
     };
     let mut strip = StripData {
         track: track.id.raw(),
