@@ -24,6 +24,7 @@ offscreen = [
 [dependencies]
 moss-model.workspace = true
 moss-engine.workspace = true
+moss-effects.workspace = true
 moss-host.workspace = true
 moss-media.workspace = true
 moss-midi.workspace = true
