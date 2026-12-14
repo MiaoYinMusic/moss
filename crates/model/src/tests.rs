@@ -8,6 +8,7 @@ mod playing;
 mod prints;
 mod random;
 mod takes;
+mod timing;
 mod together;
 mod undo;
 mod versions;

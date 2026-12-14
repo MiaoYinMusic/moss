@@ -11,6 +11,7 @@ mod routing;
 mod slots;
 mod song;
 mod takes;
+mod timing;
 mod tracks;
 
 pub use automation::AutomationPass;
@@ -19,6 +20,7 @@ pub use notes::{NewControl, NewNote};
 pub use routing::MAX_SENDS;
 pub use song::NewVersion;
 pub use takes::{NewTake, NewTakes, Stroke};
+pub use timing::{Moves, Retimed, Retiming};
 
 use crate::{
     Clip, ClipId, EditError, Editor, Field, MAX_TIME, ObjectId, PersonId, Slot, SlotId, Source,
