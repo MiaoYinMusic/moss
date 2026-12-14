@@ -1081,3 +1081,77 @@ fn undoing_a_send_level_keeps_the_send_and_skips_the_track_fader() {
     e.redo(UndoScope::Edits).unwrap();
     assert_eq!(e.project().send(send).unwrap().level_db, -12.0);
 }
+
+#[test]
+fn a_pass_spares_a_partners_moves_and_redo_but_replaces_its_own_points() {
+    for kind in [TrackKind::Audio, TrackKind::Instrument] {
+        let mut band = Band::new(2);
+        let a = &mut band.editors[0];
+        let track = a.add_track(kind, "", None).unwrap();
+        // An effect without an instrument leaves the MIDI source editable by both.
+        let slot = a
+            .add_slot(track, plugin("Echo", false), None, None)
+            .unwrap();
+        if kind == TrackKind::Instrument {
+            a.add_midi_clip(track, 0, BAR, "").unwrap();
+        }
+        let of = Automated::Parameter(slot, 7);
+        let ids = a.add_points(of, &[(10, 0.25), (30, 0.5)]).unwrap();
+        band.sync_all();
+        let b = &mut band.editors[1];
+        let restored = b.add_points(of, &[(50, 0.5)]).unwrap()[0];
+        b.undo(UndoScope::Edits).unwrap();
+        band.sync_all();
+        let pass = band.editors[0].begin_automation();
+        let b = &mut band.editors[1];
+        b.redo(UndoScope::Edits).unwrap();
+        b.change_points(
+            of,
+            &[Point {
+                id: ids[0],
+                tick: 20,
+                value: 0.75,
+            }],
+            "Move",
+        )
+        .unwrap();
+        let added = b.add_points(of, &[(40, 1.0)]).unwrap()[0];
+        band.sync_all();
+        let a = &mut band.editors[0];
+        a.write_automation_since(pass, of, 10..70, &[(25, 0.25)], 0.0)
+            .unwrap();
+        a.write_ride_since(pass, of, &[(10, 0.5), (69, 0.5)], 0.0, 1)
+            .unwrap();
+        let points = a.project().points(of);
+        for id in [ids[0], restored, added] {
+            assert!(points.iter().any(|p| p.id == id), "{points:?}");
+        }
+        assert!(points.iter().all(|p| p.id != ids[1] && p.tick != 25));
+        a.undo(UndoScope::Edits).unwrap();
+        assert!(curve(a, of).contains(&(25, 0.25)));
+        a.redo(UndoScope::Edits).unwrap();
+        assert_eq!(a.project().points(of), points);
+        band.sync_all();
+    }
+}
+
+#[test]
+fn concurrent_edits_outside_the_write_keep_their_slope() {
+    let (mut band, track) = duo();
+    let of = Automated::Pan(track);
+    band.editors[0]
+        .add_points(of, &[(0, 0.0), (100, 1.0)])
+        .unwrap();
+    band.sync_all();
+    let pass = band.editors[0].begin_automation();
+    band.editors[1].add_points(of, &[(20, -0.5)]).unwrap();
+    band.sync_all();
+    let a = &mut band.editors[0];
+    let old = a.project().curve(of).unwrap().clone();
+    a.write_automation_since(pass, of, 51..90, &[(51, -1.0)], 0.0)
+        .unwrap();
+    let new = a.project().curve(of).unwrap();
+    for tick in [20.0, 35.0, 50.0, 90.0, 95.0] {
+        assert!((old.at(tick) - new.at(tick)).abs() < 1e-9);
+    }
+}

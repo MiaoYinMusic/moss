@@ -13,6 +13,7 @@ mod song;
 mod takes;
 mod tracks;
 
+pub use automation::AutomationPass;
 pub use clips::{ClipTarget, NewRecording};
 pub use notes::{NewControl, NewNote};
 pub use routing::MAX_SENDS;

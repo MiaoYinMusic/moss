@@ -91,6 +91,7 @@ struct Move {
 
 /// A recording of notes. Times are on the timeline.
 pub(super) struct NoteTake {
+    pub rides: Option<crate::sounds::RecordedRides>,
     pub track: TrackId,
     pub track_name: String,
     pub from: Ticks,
@@ -145,6 +146,7 @@ impl NoteTake {
             Some(_) => 0,
         };
         let mut take = Self {
+            rides: None,
             track,
             track_name,
             from,

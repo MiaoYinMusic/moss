@@ -546,8 +546,13 @@ impl Waiting {
     fn brought_up_to_date(mut self, project: &Project) -> Option<Self> {
         match &mut self.job {
             Work::Notes(job) => {
-                let recipe = project.recipe(job.source, job.sound_from);
-                (recipe.as_ref() == Some(&job.recipe)).then_some(self)
+                let is_heard = project.clips().any(|clip| {
+                    clip.source == job.source
+                        && clip.sound_from == job.sound_from
+                        && clip.pinned.is_none()
+                        && project.render_job(clip).as_ref() == Some(&*job)
+                });
+                is_heard.then_some(self)
             }
             Work::Effects(job) => {
                 let segments = project.segments(job.passage.track).into_iter();
@@ -655,27 +660,14 @@ impl Render {
 /// The regions that a track plays, whether they have a file or not, without those that
 /// have got a new one since the user has asked.
 fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
-    let slots: Vec<_> = (project.first_segment(track).iter())
-        .map(|slot| slot.id)
-        .collect();
-    let mut sources = BTreeSet::new();
-    let clips = project.clips().filter(|clip| {
-        clip.kind == TrackKind::Instrument
-            && clip.sound_from == track
-            && clip.pinned.is_none()
-            && sources.insert(clip.source)
-    });
-    let jobs = clips.filter_map(|clip| {
-        let recipe = project.recipe(clip.source, track)?;
-        (!asked.done.contains(&recipe.full)).then(|| RenderJob {
-            source: clip.source,
-            sound_from: track,
-            slots: slots.clone(),
-            recipe,
-            length: project.source(clip.source).map_or(1, |source| source.end),
+    project
+        .clips()
+        .filter(|clip| {
+            clip.kind == TrackKind::Instrument && clip.sound_from == track && clip.pinned.is_none()
         })
-    });
-    jobs.collect()
+        .filter_map(|clip| project.render_job(clip))
+        .filter(|job| !asked.done.contains(&job.recipe.full))
+        .collect()
 }
 
 fn failed(error: SessionError) -> Problem {
@@ -693,7 +685,23 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
     (clip.start, clip.length, clip.repeats_until) = (0, job.length, job.length);
     (clip.source_start, clip.source_end) = (0, job.length);
     clip.looped = Loop::Off;
-    let performance = project.performance_of([&clip]);
+    let mut performance = project.performance_of([&clip]);
+    let mut controls = Vec::new();
+    for (&kind, &value) in &job.initial {
+        if matches!(kind, moss_model::ControlKind::Parameter { .. }) {
+            performance
+                .parameters
+                .insert(kind, moss_model::Curve::new(kind.motion(), [(0, value)])?);
+        } else {
+            controls.push(moss_model::PlayControl {
+                tick: 0,
+                kind,
+                amount: value as f32,
+            });
+        }
+    }
+    controls.append(&mut performance.controls);
+    performance.controls = controls;
     let mut bars = Bars::default();
     bars.set(0, Some(signature));
     Some(Plan {
@@ -759,4 +767,56 @@ pub(super) fn silence_nonsense(samples: &mut [f32]) -> f32 {
         }
         peak.max(sample.abs())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support::Rig;
+    use moss_model::{Automated, ControlKind, NewControl, TICKS_PER_WHOLE as BAR};
+
+    #[test]
+    fn a_render_starts_with_the_live_knob_and_expression_but_not_the_pedal() {
+        let mut rig = Rig::new("Anna");
+        let (track, slot) = rig.add_instrument("Organ");
+        let first = rig.edit(|e| e.add_midi_clip(track, 0, BAR, "")).unwrap();
+        let second = rig.edit(|e| e.add_midi_clip(track, BAR, BAR, "")).unwrap();
+        let source = rig.project().clip(first).unwrap().source;
+        let knob = Automated::Parameter(slot, 7);
+        rig.edit(|e| e.add_points(knob, &[(1, 0.25), (BAR / 2, 0.75)]))
+            .unwrap();
+        let cc = |number| NewControl {
+            tick: 0,
+            kind: ControlKind::Controller(number),
+            amount: 0.5,
+        };
+        rig.edit(|e| e.add_controls(source, &[cc(11), cc(64)]))
+            .unwrap();
+        let project = rig.project();
+        let job = project.render_job(project.clip(second).unwrap()).unwrap();
+        let rendered = plan(project, &job).unwrap();
+        let strip = &rendered.tracks[0];
+        assert_eq!(strip.automation.parameters.len(), 1);
+        let param = &strip.automation.parameters[0];
+        assert_eq!((param.slot, param.parameter), (0, 7));
+        assert_eq!(param.curve.points(), &[(0, 0.75)]);
+        assert_eq!(strip.controls.len(), 1);
+        assert_eq!(strip.controls[0].tick, 0);
+        assert_eq!(
+            strip.controls[0].kind,
+            moss_engine::NoteKind::Control {
+                controller: 11,
+                value: 0.5
+            }
+        );
+        let work = Waiting {
+            job: Work::Notes(job),
+            name: String::new(),
+            tracks: [track].into(),
+        };
+        assert!(work.is_current(project));
+        rig.edit(|e| e.add_points(knob, &[(BAR - 1, 0.125)]))
+            .unwrap();
+        assert!(!work.is_current(rig.project()));
+    }
 }

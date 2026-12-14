@@ -190,7 +190,24 @@ impl Sounds {
         }
     }
 
+    /// Drain edits before the take lands or is discarded. A late answer
+    /// must not start another ride after the recording has gone away.
+    pub(crate) fn end_note_rides(&mut self, core: &mut Core) {
+        if let Some(take) = &core.note_rides {
+            self.poll_parameters(core, false, Some(take.track));
+        }
+    }
+
     pub(super) fn tick_parameters(&mut self, core: &mut Core, closing: bool) {
+        self.poll_parameters(core, closing, None);
+    }
+
+    fn poll_parameters(
+        &mut self,
+        core: &mut Core,
+        closing: bool,
+        ending: Option<moss_model::TrackId>,
+    ) {
         let mut held = BTreeSet::new();
         let mut touched = None;
         let playing = &self.slots.playing;
@@ -203,6 +220,13 @@ impl Sounds {
             };
             let (slot, plugin, p) = (live.slot, &*running.plugin, &mut running.parameters);
             p.poll(plugin, core, slot);
+            let closing = closing || ending == Some(live.track);
+            if ending == Some(live.track) {
+                for request in &mut p.setting {
+                    request.gesture = None;
+                    request.release = None;
+                }
+            }
             if !closing {
                 p.hands.begin_write(core, slot, live.track);
             }

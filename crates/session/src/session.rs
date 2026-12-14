@@ -112,6 +112,7 @@ impl Session {
                 plugins: setup.plugins,
                 keyboards: setup.keyboards,
                 preferences: setup.preferences,
+                note_rides: None,
                 transport: Transport::default(),
                 mix: Mix {
                     is_new: true,
@@ -216,6 +217,7 @@ impl Session {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(());
         }
+        self.sounds.end_note_rides(&mut self.core);
         self.recording.close(&mut self.core);
         self.automation.close(&mut self.core);
         self.core.engine.stop();

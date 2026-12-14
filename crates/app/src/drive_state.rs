@@ -168,9 +168,8 @@ fn write_track(
             let state = session.file_state(recording.file);
             let [a, b, c, d, ..] = recording.file.0;
             writeln!(out, "    file {a:02x}{b:02x}{c:02x}{d:02x} here {state:?}")?;
-        } else {
-            writeln!(out, "    sound here {:?}", session.region_sound(clip.id))?;
         }
+        writeln!(out, "    sound here {:?}", session.region_sound(clip.id))?;
     }
     Ok(())
 }

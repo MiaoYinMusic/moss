@@ -534,3 +534,32 @@ fn a_curve_in_a_region_moves_an_effect_behind_a_file() {
     assert!(loudness(&sound, 2, 4) < 1e-4, "{}", loudness(&sound, 2, 4));
     assert_eq!(anna.region_sound(clip), Some(RegionSound::UpToDate));
 }
+
+#[test]
+fn who_has_the_effect_prints_for_an_owner_who_is_away() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    add_effect(&mut anna, track, effect(), 128);
+    anna.share().unwrap();
+    anna.until("Anna can copy the invitation", |anna| {
+        anna.sharing().status == SharingStatus::Connected && anna.sharing().unsent == 0
+    });
+    let mut ben = Rig::without_project("Ben");
+    ben.join(&anna.sharing().invite.clone().unwrap());
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    anna.close();
+    ben.until("he is alone", |ben| {
+        ben.sharing().status != SharingStatus::Connected
+    });
+    ben.edit(|editor| editor.set_clip_gain(&[clip], -6.0))
+        .unwrap();
+    ben.tick();
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
+    ben.until("he has printed it", |ben| {
+        ben.region_sound(clip) == Some(RegionSound::UpToDate)
+    });
+    let quieter = 10f32.powf(-6.0 / 20.0);
+    let expected: Vec<_> = sound.iter().map(|sample| sample * quieter).collect();
+    assert_same_sound(&bounce(&mut ben), &expected);
+}

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use moss_engine::{Heard, host_time_from_nanos};
 use moss_host::ParameterEdit;
-use moss_model::{Automated, EditError, MAX_TIME, SlotId, TICKS_PER_QUARTER, Ticks, TrackId};
+use moss_model::{Automated, Editor, MAX_TIME, SlotId, TICKS_PER_QUARTER, Ticks, TrackId};
 
 use crate::automation::{Pass, RAMP, TOLERANCE};
 use crate::state::Core;
@@ -17,7 +17,55 @@ pub(super) struct Hands {
     returns: Vec<(u32, f64)>,
 }
 
+/// Lives with the take, independently of the plug-in processes.
+pub(crate) struct RecordedRides {
+    pub track: TrackId,
+    finished: Vec<Ride>,
+}
+
+impl RecordedRides {
+    pub fn new(track: TrackId) -> Self {
+        Self {
+            track,
+            finished: Vec::new(),
+        }
+    }
+
+    pub fn land(&self, editor: &mut Editor) -> Vec<String> {
+        let mut notices = Vec::new();
+        let mut outside = false;
+        for ride in &self.finished {
+            let project = editor.project();
+            if project.track(self.track).is_none() || project.track_of(ride.of) != Some(self.track)
+            {
+                outside = true;
+                continue;
+            }
+            outside |= ride.passes.iter().any(|pass| {
+                pass.points.iter().any(|&(tick, _)| {
+                    !project.clips_on(self.track).any(|c| {
+                        !c.muted
+                            && c.pinned.is_none()
+                            && c.sound_from == self.track
+                            && (c.start..c.repeats_until).contains(&tick)
+                    })
+                })
+            });
+            // A removed or locked plug-in must never cost the musician the notes.
+            if let Some(message) = ride.write(editor) {
+                notices.push(message);
+            }
+        }
+        if outside {
+            notices.push("Some automation was skipped because there was no MIDI region there. Add a MIDI region or choose a time inside one.".to_owned());
+        }
+        notices
+    }
+}
+
 struct Ride {
+    cycle: Option<(Ticks, Ticks)>,
+    began: moss_model::AutomationPass,
     track: TrackId,
     of: Automated,
     mode: AutomationMode,
@@ -130,6 +178,8 @@ impl Hands {
                 .get(&id)
                 .is_none_or(|r| r.deadline.is_some() || r.latched_until.is_some());
         let ride = self.rides.entry(id).or_insert_with(|| Ride {
+            cycle: core.transport.active_cycle(),
+            began: core.editor.begin_automation(),
             track: track.id,
             of: Automated::Parameter(slot, id),
             mode: mode(core, track.id),
@@ -160,7 +210,13 @@ impl Hands {
         let end = core
             .editor
             .project()
-            .automation_end(ride.of, at.tick as Ticks, false);
+            .automation_end(ride.of, at.tick as Ticks, false)
+            .or_else(|| {
+                core.note_rides
+                    .as_ref()
+                    .filter(|r| r.track == ride.track)
+                    .map(|_| MAX_TIME)
+            });
         if let Some(value) = ride.value {
             // Rounding a release up must not start a ride in the next region.
             let mut release = at;
@@ -192,8 +248,13 @@ impl Hands {
             if let Some(curve) = project.heard_curve(ride.of) {
                 self.returns.push((id, curve.at(core.engine.playhead())));
             }
-        } else if let Err(error) = ride.write(core) {
-            core.notice(SessionError::from(error).to_string());
+        } else if let Some(take) = &mut core.note_rides
+            && take.track == ride.track
+            && !ride.passes.is_empty()
+        {
+            take.finished.push(ride);
+        } else if let Some(message) = ride.write(&mut core.editor) {
+            core.notice(message);
         }
     }
 
@@ -283,6 +344,7 @@ impl Ride {
         {
             return;
         }
+        self.cycle = core.transport.active_cycle();
         let mut tick = at.tick.round() as Ticks;
         if let Some((_, end)) = core.transport.active_cycle()
             && at.tick <= end as f64
@@ -314,26 +376,24 @@ impl Ride {
             // If a tick missed several complete cycles, they all held the
             // same value. Only the last of those complete passes matters.
             if at.pass - self.pass > 1 {
-                let mut whole = Pass::new(start, last);
+                let mut whole = Pass::new(self.began, start, last);
                 whole.note(end - 1, last);
                 self.passes.push(whole);
             }
-            self.passes.push(Pass::new(start, last));
+            self.passes.push(Pass::new(self.began, start, last));
         }
         self.pass = at.pass;
         match self.passes.last_mut() {
             Some(pass) => pass.note(tick, value),
-            None => self.passes.push(Pass::new(tick, value)),
+            None => self.passes.push(Pass::new(self.began, tick, value)),
         }
     }
 
-    fn write(self, core: &mut Core) -> Result<(), EditError> {
-        let Some(value) = self.value else {
-            return Ok(());
-        };
+    fn write(&self, editor: &mut Editor) -> Option<String> {
+        let value = self.value?;
         let mut owner = None;
-        let cycle = core.transport.active_cycle();
-        let result = core.editor.group("Write Automation", |editor| {
+        let cycle = self.cycle;
+        let result = editor.group("Write Automation", |editor| {
             let Some(first) = self.passes.first() else {
                 if let Some(tick) = self.stopped {
                     editor.write_automation_point(self.of, tick, value)?;
@@ -354,17 +414,18 @@ impl Ride {
                     _ => 1,
                 };
                 let points = self.of.thinned(&pass.points, TOLERANCE);
-                let skipped = editor.write_ride(self.of, &points, fixed, return_time)?;
+                let skipped =
+                    editor.write_ride_since(pass.began, self.of, &points, fixed, return_time)?;
                 owner = owner.or(skipped);
             }
             Ok(())
         });
-        if let Some(who) = owner {
-            let name = core.editor.name_of(who);
-            core.notice(format!(
-                "This region belongs to {name}. Choose Take Over or write automation in a region of your own."
-            ));
+        if let Err(error) = result {
+            return Some(SessionError::from(error).to_string());
         }
-        result
+        let name = editor.name_of(owner?);
+        Some(format!(
+            "This region belongs to {name}. Choose Take Over or write automation in a region of your own."
+        ))
     }
 }

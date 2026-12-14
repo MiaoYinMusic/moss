@@ -8,8 +8,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use moss_model::{
-    Automated, Bpm, ClipId, MAX_TIME, MIN_VOLUME_DB, Motion, PointId, Project, SlotId,
-    TICKS_PER_QUARTER, Ticks, TrackId, TrackKind,
+    Automated, AutomationPass, Bpm, ClipId, MAX_TIME, MIN_VOLUME_DB, Motion, PointId, Project,
+    SlotId, TICKS_PER_QUARTER, Ticks, TrackId, TrackKind,
 };
 
 use moss_host::ParameterInfo;
@@ -55,6 +55,7 @@ struct Ride {
 
 /// A ride over a part of the song, without a jump.
 pub(crate) struct Pass {
+    pub(crate) began: AutomationPass,
     pub(crate) start: Ticks,
     pub(crate) points: Vec<(Ticks, f64)>,
 }
@@ -69,8 +70,9 @@ enum End {
 }
 
 impl Pass {
-    pub(crate) fn new(tick: Ticks, value: f64) -> Self {
+    pub(crate) fn new(began: AutomationPass, tick: Ticks, value: f64) -> Self {
         Self {
+            began,
             start: tick,
             points: vec![(tick, value)],
         }
@@ -177,7 +179,7 @@ impl Automation {
             if let (None, Some(value)) = (&ride.pass, core.mix.held.get(of))
                 && core.mix.writes(project, *of)
             {
-                ride.pass = Some(Pass::new(here, *value));
+                ride.pass = Some(Pass::new(core.editor.begin_automation(), here, *value));
             }
         }
     }
@@ -199,7 +201,7 @@ impl Automation {
             let Some((start, end)) = around.filter(|_| last - here > TINY) else {
                 continue;
             };
-            let next = Pass::new(start.min(here), *value);
+            let next = Pass::new(pass.began, start.min(here), *value);
             let done = std::mem::replace(pass, next);
             pass.note(here, *value);
             finished.push((*of, done, End::OfCycle(end)));
@@ -249,7 +251,7 @@ impl Automation {
             match &mut ride.pass {
                 Some(pass) if tick >= pass.last() => pass.note(tick, value),
                 Some(_) => {} // The next tick splits the ride at the cycle boundary.
-                None => ride.pass = Some(Pass::new(tick, value)),
+                None => ride.pass = Some(Pass::new(core.editor.begin_automation(), tick, value)),
             }
         }
         core.mix.is_new |= core.mix.held.insert(of, value) != Some(value);
@@ -308,7 +310,7 @@ fn write(core: &mut Core, finished: Vec<(Automated, Pass, End)>) {
             {
                 range.end = range.end.min(end);
             }
-            editor.write_automation(of, range, &pass.points, fixed)?;
+            editor.write_automation_since(pass.began, of, range, &pass.points, fixed)?;
         }
         Ok(())
     });

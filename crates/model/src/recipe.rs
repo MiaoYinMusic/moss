@@ -10,8 +10,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Clip, ControlKind, Device, FileHash, PersonId, Project, Recipe, Slot, SlotId, SourceId,
-    SourceKind, Ticks, TrackId, TrackKind, Version, VersionId,
+    Automated, Clip, ControlKind, Device, FileHash, PersonId, Project, Recipe, Slot, SlotId,
+    SourceId, SourceKind, Ticks, TrackId, TrackKind, Version, VersionId,
 };
 
 /// Why a version is played.
@@ -35,6 +35,8 @@ pub struct RenderJob {
     pub sound_from: TrackId,
     pub slots: Vec<SlotId>,
     pub recipe: Recipe,
+    /// Lanes absent from this source that have already played on the instrument.
+    pub initial: BTreeMap<ControlKind, f64>,
     /// Of the source. The tail comes after it.
     pub length: Ticks,
 }
@@ -45,8 +47,7 @@ impl Project {
     /// instrument.
     ///
     /// Built-in effects between two of them are in it, too, unless they move by
-    /// themselves: a file is for any place on the timeline. Those at the end are
-    /// not, since every computer runs them.
+    /// themselves. Those at the end stay live on every computer.
     pub fn first_segment(&self, track: TrackId) -> Vec<&Slot> {
         let mut slots = self.slots(track).iter();
         let instrument = match slots.next() {
@@ -96,8 +97,73 @@ impl Project {
     /// Everything that decides how the notes of `source` sound through the first
     /// segment of `sound_from`, as a hash. `None` without an instrument.
     ///
+    /// Uses the earliest placement. For a particular placement use [`Self::recipe_for`].
     /// It reads all notes, so do not ask in every frame.
     pub fn recipe(&self, source: SourceId, sound_from: TrackId) -> Option<Recipe> {
+        let start = self
+            .clips()
+            .filter(|c| c.source == source && c.sound_from == sound_from)
+            .map(|c| c.start)
+            .min()
+            .unwrap_or(0);
+        self.recipe_at(source, sound_from, start)
+            .map(|(recipe, _)| recipe)
+    }
+
+    /// Includes the values left by earlier regions at this placement.
+    pub fn recipe_for(&self, clip: &Clip) -> Option<Recipe> {
+        self.recipe_at(clip.source, clip.sound_from, clip.start)
+            .map(|(recipe, _)| recipe)
+    }
+
+    fn initial_values(
+        &self,
+        source: SourceId,
+        track: TrackId,
+        start: Ticks,
+    ) -> BTreeMap<ControlKind, f64> {
+        let mut values = BTreeMap::new();
+        if let Some(lanes) = self.region_points.get(&track) {
+            for &of in lanes.keys() {
+                let Automated::Parameter(slot, parameter) = of else {
+                    continue;
+                };
+                if let Some(curve) = self.heard_curve(of)
+                    && curve.points()[0].0 < start
+                    && let Some((device, nth)) = self.parameter_device(slot)
+                {
+                    values.insert(
+                        ControlKind::Parameter {
+                            device,
+                            nth,
+                            parameter,
+                        },
+                        curve.at(start as f64),
+                    );
+                }
+            }
+        }
+        if let Some(lanes) = self.controllers.get(&track) {
+            for (&kind, curve) in lanes {
+                if curve.points()[0].0 < start {
+                    values.insert(kind, curve.at(start as f64));
+                }
+            }
+        }
+        if !values.is_empty() {
+            for event in self.controls(source).iter() {
+                values.remove(&event.kind);
+            }
+        }
+        values
+    }
+
+    fn recipe_at(
+        &self,
+        source: SourceId,
+        sound_from: TrackId,
+        start: Ticks,
+    ) -> Option<(Recipe, BTreeMap<ControlKind, f64>)> {
         let SourceKind::Midi { signature, .. } = self.source(source)?.kind else {
             return None;
         };
@@ -105,6 +171,8 @@ impl Project {
         if segment.is_empty() {
             return None;
         }
+        let initial = self.initial_values(source, sound_from, start);
+        let ignored = self.track(sound_from).is_some_and(|t| t.ignores_automation);
         let (notes, controls) = (self.notes(source), self.controls(source));
         // The ids stay out of it: an independent copy can use the same file.
         let mut notes: Vec<_> = (notes.iter())
@@ -112,6 +180,7 @@ impl Project {
             .collect();
         notes.sort_unstable();
         let mut controls: Vec<_> = (controls.iter())
+            .filter(|c| !ignored || !matches!(c.kind, ControlKind::Parameter { .. }))
             .map(|control| (control.tick, control.kind, control.amount.to_bits()))
             .collect();
         // At a simultaneous parameter edit the last event wins. Keep their
@@ -128,7 +197,10 @@ impl Project {
         // render. Include the binding without changing recipes of older songs.
         let has_parameters = controls
             .iter()
-            .any(|(_, kind, _)| matches!(kind, ControlKind::Parameter { .. }));
+            .any(|(_, kind, _)| matches!(kind, ControlKind::Parameter { .. }))
+            || initial
+                .keys()
+                .any(|kind| matches!(kind, ControlKind::Parameter { .. }));
         let ingredients = Ingredients {
             notes,
             controls,
@@ -145,6 +217,11 @@ impl Project {
                 .collect(),
         };
         let music = postcard::to_stdvec(&ingredients).ok()?;
+        let carried = if initial.is_empty() {
+            Vec::new()
+        } else {
+            postcard::to_stdvec(&initial).ok()?
+        };
         let hash = |tempo: Option<f64>| {
             let mut hash = Sha256::new();
             // Another number if renders become better, and everything is rendered again.
@@ -153,21 +230,26 @@ impl Project {
             hash.update(&music);
             if has_parameters {
                 hash.update(b"region parameters");
-                hash.update([u8::from(
-                    self.track(sound_from).is_some_and(|t| t.ignores_automation),
-                )]);
+                hash.update([0]);
                 for slot in &segment {
                     let nth = self.parameter_device(slot.id).map(|(_, nth)| nth);
                     hash.update(nth.map_or(u16::MAX, u16::from).to_le_bytes());
                 }
             }
+            if !initial.is_empty() {
+                hash.update(b"initial values");
+                hash.update(&carried);
+            }
             hash.update(tempo.map_or([0; 8], |bpm| bpm.to_bits().to_le_bytes()));
             hash.finalize().into()
         };
-        Some(Recipe {
-            full: hash(Some(self.bpm().get())),
-            without_tempo: hash(None),
-        })
+        Some((
+            Recipe {
+                full: hash(Some(self.bpm().get())),
+                without_tempo: hash(None),
+            },
+            initial,
+        ))
     }
 
     /// The version that a region of notes plays when its instrument does not run
@@ -181,7 +263,7 @@ impl Project {
         // Each step looks at the source that the one before was copied from.
         let mut source = clip.source;
         for _ in 0..20 {
-            let recipe = self.recipe(source, clip.sound_from)?;
+            let (recipe, _) = self.recipe_at(source, clip.sound_from, clip.start)?;
             let is_original = source == clip.source;
             if let Some(version) = self.by_recipe(&recipe) {
                 let fit = if is_original {
@@ -246,30 +328,42 @@ impl Project {
         clips.sort_by_key(|clip| (clip.muted, clip.start, clip.id));
 
         let mut jobs = Vec::new();
-        let mut done = HashSet::new();
-        let mut planned = HashSet::new();
+        let (mut done, mut planned) = (HashSet::new(), HashSet::new());
         for clip in clips {
-            if !done.insert((clip.source, clip.sound_from)) {
+            // Copies that begin with the same values sound the same. A recipe reads
+            // all notes, and a loop can have hundreds of copies.
+            let initial = self.initial_values(clip.source, clip.sound_from, clip.start);
+            let initial: Vec<_> = (initial.iter())
+                .map(|(kind, value)| (*kind, value.to_bits()))
+                .collect();
+            if !done.insert((clip.source, clip.sound_from, initial)) {
                 continue;
             }
-            let Some(recipe) = self.recipe(clip.source, clip.sound_from) else {
-                continue;
-            };
-            let exists = self.versions.by_recipe.contains_key(&recipe.full);
-            // Copies sound the same.
-            if exists || !planned.insert(recipe.full) {
-                continue;
+            if let Some(job) = self.render_job(clip)
+                && !self.versions.by_recipe.contains_key(&job.recipe.full)
+                && planned.insert(job.recipe.full)
+            {
+                jobs.push(job);
             }
-            let segment = self.first_segment(clip.sound_from);
-            jobs.push(RenderJob {
-                source: clip.source,
-                sound_from: clip.sound_from,
-                slots: segment.iter().map(|slot| slot.id).collect(),
-                recipe,
-                length: self.source(clip.source).map_or(1, |source| source.end),
-            });
         }
         jobs
+    }
+
+    /// Also used when the musician explicitly asks for a new render.
+    pub fn render_job(&self, clip: &Clip) -> Option<RenderJob> {
+        let (recipe, initial) = self.recipe_at(clip.source, clip.sound_from, clip.start)?;
+        Some(RenderJob {
+            source: clip.source,
+            sound_from: clip.sound_from,
+            slots: self
+                .first_segment(clip.sound_from)
+                .iter()
+                .map(|slot| slot.id)
+                .collect(),
+            recipe,
+            initial,
+            length: self.source(clip.source)?.end,
+        })
     }
 }
 

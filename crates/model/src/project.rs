@@ -303,6 +303,8 @@ pub struct Project {
     pub(crate) points: BTreeMap<Automated, Points>,
     /// First-pass events and the complete played curves, by instrument track.
     pub(crate) region_points: BTreeMap<TrackId, BTreeMap<Automated, Points>>,
+    /// MIDI controllers that keep their value across region boundaries.
+    pub(crate) controllers: BTreeMap<TrackId, BTreeMap<ControlKind, crate::Curve>>,
     /// All that are not deleted, also those that do not play.
     pub(crate) slots: BTreeMap<SlotId, Slot>,
     /// The slots that play, in order. Also of deleted tracks, because clips may

@@ -252,6 +252,7 @@ impl RegionLane {
     pub fn write(
         self,
         editor: &mut Editor,
+        pass: super::AutomationPass,
         range: Range<Ticks>,
         new: Vec<(Ticks, f64)>,
         fixed: f64,
@@ -271,7 +272,7 @@ impl RegionLane {
             let points = curve.as_ref().map_or_else(Vec::new, |c| window.points(c));
             let after = range.end.min(window.end);
             let span = window.first - window.zero..after - window.zero;
-            editor.write_controls(window.source, self.kind, span, &points, fixed)?;
+            editor.write_controls_since(pass, window.source, self.kind, span, &points, fixed)?;
         }
         Ok(locked.and_then(|source| editor.notes_locked_by(source)))
     }

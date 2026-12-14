@@ -43,6 +43,7 @@ use moss_model::{Dirty, FileHash, PersonId, Project, SlotId, TrackId};
 pub use api::{BounceRange, FileState, SlotState, SlotStatus};
 pub use files::Analysis;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
+pub(crate) use rides::RecordedRides;
 
 use crate::plan::{Material, Need, Samples, Shape};
 use crate::state::Core;

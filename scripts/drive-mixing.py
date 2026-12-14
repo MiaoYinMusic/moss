@@ -1,8 +1,6 @@
 """Run with scripts/drive-pair.sh target/mix scripts/drive-mixing.py."""
 
-import math
 import re
-import wave
 
 
 def strip(project, name):
@@ -29,38 +27,15 @@ def menu(player, target, label, marker=None):
     player.do("click " + target, f'wait-for "{marker or label}"', f'click "{label}"')
 
 
-def samples(data):
-    return [int.from_bytes(data[i:i + 3], "little", signed=True)
-            for i in range(0, len(data), 3)]
-
-
 def compare_bounces():
-    paths = [player.folder / "mix.wav" for player in (anna, ben)]
-    identical = paths[0].read_bytes() == paths[1].read_bytes()
-    with wave.open(str(paths[0])) as a, wave.open(str(paths[1])) as b:
-        assert a.getparams() == b.getparams(), (a.getparams(), b.getparams())
-        assert a.getsampwidth() == 3 and a.getnchannels() == 2, a.getparams()
-        assert a.getnframes() >= a.getframerate()
-        peak = error = stereo = 0
-        for start in range(0, a.getnframes(), 8192):
-            frames = min(8192, a.getnframes() - start)
-            left, right = a.readframes(frames), b.readframes(frames)
-            assert len(left) == len(right) == frames * 6, "Truncated bounce"
-            x, y = samples(left), samples(right)
-            if start == 0:
-                # The first 20 ms precede the reverb. Check the dry route on both sides.
-                for channel in (0, 1):
-                    direct = x[channel:2 * (a.getframerate() // 50):2]
-                    assert max(map(abs, direct)) > 0.05 * 2**23, "Missing dry signal"
-            peak = max(peak, max(map(abs, x)))
-            stereo = max(stereo, max(abs(l - r) for l, r in zip(x[::2], x[1::2])))
-            error = max(error, max(abs(l - r) for l, r in zip(x, y)))
-        db = 20 * math.log10(error / 2**23) if error else -math.inf
-        print(f"{a.getnframes()} frames, identical files {identical}, "
-              f"peak {peak / 2**23:.4f}, maximum difference {db:.2f} dBFS")
-        # The mono tone and the EQ alone would leave the channels identical.
-        assert stereo > 0.001 * 2**23, "Missing stereo reverb"
-        assert db <= -90, "Bounces differ"
+    left, right, _, db = compare("mix.wav")
+    # The first 20 ms precede the reverb. Check the dry route on both sides.
+    for channel in (left, right):
+        assert max(map(abs, channel[:48_000 // 50])) > 0.05 * 2**23, "Missing dry signal"
+    # The mono tone and the EQ alone would leave the channels identical.
+    stereo = max(abs(l - r) for l, r in zip(left, right))
+    assert stereo > 0.001 * 2**23, "Missing stereo reverb"
+    assert db <= -90, "Bounces differ"
 
 
 print("Record a 330 Hz tone on Drums")

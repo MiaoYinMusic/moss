@@ -65,6 +65,11 @@ impl History {
         self.places.get(&id).map(|place| &self.steps[*place])
     }
 
+    pub fn arrived_since(&self, id: ChangeId, start: usize) -> Option<&Change> {
+        let place = *self.places.get(&id)?;
+        (place >= start).then(|| &self.steps[place].change)
+    }
+
     pub fn set_number(&mut self, id: ChangeId, number: u64) {
         if let Some(place) = self.places.get(&id) {
             self.steps[*place].number = Some(number);

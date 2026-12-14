@@ -7,15 +7,64 @@ mod regions;
 use super::{finite, title};
 use crate::value::Birth;
 use crate::{
-    Automated, ChangeKind, Device, EditError, Editor, Field, MAX_TIME, PersonId, Point, PointId,
-    Ticks, TrackId,
+    Automated, ChangeId, ChangeKind, Curve, Device, EditError, Editor, Field, MAX_TIME, PersonId,
+    Point, PointId, Ticks, TrackId,
 };
 use regions::RegionLane;
 
 /// Two values that are as near as this are the same for a curve.
 const SAME: f64 = 1e-9;
 
+/// The local history position when a gesture began. A partner's clock may
+/// be behind ours, so comparing timestamps would miss late arrivals.
+#[derive(Clone, Copy, Debug)]
+pub struct AutomationPass(usize);
+
+impl AutomationPass {
+    fn concurrent(self, editor: &Editor, point: PointId) -> Option<ChangeId> {
+        // A partner can move or restore a point we created. Check every
+        // current field, using its last write including Undo and Redo.
+        let record = editor.document.record(point.0)?;
+        record
+            .entries()
+            .filter_map(|(_, entry)| {
+                let change = editor.history.arrived_since(entry.stamp, self.0)?;
+                (change.author.person != editor.me()).then_some(change.id)
+            })
+            .max()
+    }
+
+    /// Exclude the other ride, including its guards. Otherwise undoing
+    /// that ride can leave its value in our guard. Unrelated edits outside
+    /// the cut still determine the slope leading into it.
+    pub(super) fn before_write(
+        self,
+        editor: &Editor,
+        range: &Range<Ticks>,
+        points: impl Iterator<Item = Point> + Clone,
+    ) -> Vec<Point> {
+        let overlapping: BTreeSet<_> = points
+            .clone()
+            .filter(|p| range.contains(&p.tick))
+            .filter_map(|p| self.concurrent(editor, p.id))
+            .collect();
+        points
+            .filter(|p| {
+                overlapping.is_empty()
+                    || self
+                        .concurrent(editor, p.id)
+                        .is_none_or(|id| !overlapping.contains(&id))
+            })
+            .collect()
+    }
+}
+
 impl Editor {
+    /// Keep this until the last pass of a continuous gesture.
+    pub fn begin_automation(&self) -> AutomationPass {
+        AutomationPass(self.history.steps.len())
+    }
+
     /// Adds points to a curve, as times and values.
     pub fn add_points(
         &mut self,
@@ -118,7 +167,20 @@ impl Editor {
         points: &[(Ticks, f64)],
         fixed: f64,
     ) -> Result<(), EditError> {
-        self.write_course(of, range, points, fixed, None).map(drop)
+        self.write_automation_since(self.begin_automation(), of, range, points, fixed)
+    }
+
+    /// Like [`Self::write_automation`], preserving concurrent edits.
+    pub fn write_automation_since(
+        &mut self,
+        pass: AutomationPass,
+        of: Automated,
+        range: Range<Ticks>,
+        points: &[(Ticks, f64)],
+        fixed: f64,
+    ) -> Result<(), EditError> {
+        self.write_course(pass, of, range, points, fixed, None)
+            .map(drop)
     }
 
     /// Changes a point at the stopped playhead, or inserts one on an existing
@@ -155,15 +217,28 @@ impl Editor {
         fixed: f64,
         return_time: Ticks,
     ) -> Result<Option<PersonId>, EditError> {
+        self.write_ride_since(self.begin_automation(), of, points, fixed, return_time)
+    }
+
+    /// Like [`Self::write_ride`], preserving concurrent edits.
+    pub fn write_ride_since(
+        &mut self,
+        pass: AutomationPass,
+        of: Automated,
+        points: &[(Ticks, f64)],
+        fixed: f64,
+        return_time: Ticks,
+    ) -> Result<Option<PersonId>, EditError> {
         let (Some(first), Some(last)) = (points.first(), points.last()) else {
             return Ok(None);
         };
         let end = last.0.saturating_add(return_time.max(1));
-        self.write_course(of, first.0..end, points, fixed, Some(last.0))
+        self.write_course(pass, of, first.0..end, points, fixed, Some(last.0))
     }
 
     fn write_course(
         &mut self,
+        pass: AutomationPass,
         of: Automated,
         range: Range<Ticks>,
         points: &[(Ticks, f64)],
@@ -179,11 +254,6 @@ impl Editor {
                 ));
             }
             let fixed = of.limit(finite(fixed)?);
-            let old = editor.project.curve(of).cloned();
-            let was = |tick: Ticks| old.as_ref().map_or(fixed, |curve| curve.at(tick as f64));
-            let (before, after) = (range.start - 1, range.end);
-            let ends = [(before, was(before)), (after, was(after))];
-
             let mut new: Vec<_> = points.to_vec();
             new.sort_by_key(|(tick, _)| *tick);
             for (tick, value) in &mut new {
@@ -193,15 +263,20 @@ impl Editor {
                 *value = of.limit(finite(*value)?);
             }
             if let Some(lane) = lane {
-                return lane.write(editor, range, new, fixed, release);
+                return lane.write(editor, pass, range, new, fixed, release);
             }
-            // The old curve goes on as it was, also if it was on its way from a
-            // point in here to one outside.
             let list = editor.project.points(of);
+            let list = pass.before_write(editor, &range, list.iter().copied());
+            let old = Curve::new(of.motion(), list.iter().map(|p| (p.tick, p.value)));
+            let was = |tick: Ticks| old.as_ref().map_or(fixed, |curve| curve.at(tick as f64));
+            let (before, after) = (range.start - 1, range.end);
+            let ends = [(before, was(before)), (after, was(after))];
             let is_there = |tick| list.iter().any(|point| point.tick == tick);
             let has_earlier = list.iter().any(|point| point.tick < before);
             let has_later = list.iter().any(|point| point.tick > range.end);
-            editor.drop_points(of, |point| range.contains(&point.tick));
+            for point in list.iter().filter(|p| range.contains(&p.tick)) {
+                editor.put(point.id, Field::DELETED, true);
+            }
             let [(before, left), (after, right)] = ends;
             let first = new.first().map_or(right, |(_, value)| *value);
             if before >= 0 && !is_there(before) && (has_earlier || differs(left, first)) {
