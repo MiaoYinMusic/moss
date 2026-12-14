@@ -892,7 +892,22 @@ impl Controls {
                         }
                     })
                 })));
-            if let Some(armed) = d.armed {
+            let player = d.slots.iter().filter(|slot| slot.instrument);
+            let player = player.filter_map(|slot| slot.locked_by.as_ref()).next();
+            if let Some(player) = player.filter(|_| d.armed == Some(false)) {
+                // As in the track's header.
+                switches = switches.child(
+                    div()
+                        .id("strip-locked")
+                        .debug_selector(|| "strip-locked".into())
+                        .w(px(28.))
+                        .ml(px(4.))
+                        .flex()
+                        .justify_center()
+                        .child(icon(Icon::Lock, 13., theme::text_dim()))
+                        .tooltip(ui::tip(format!("Only {player} can play this instrument"))),
+                );
+            } else if let Some(armed) = d.armed {
                 let record = button("R", armed, theme::alarm()).ml(px(4.));
                 let record = record.when(!armed, |d| d.text_color(theme::alarm()));
                 switches = switches.child(record.on_click(cx.listener(
@@ -2530,6 +2545,7 @@ mod tests {
         let mut events = cx.events(&view);
         assert!(cx.debug_bounds("Audio FX").is_none());
         assert!(cx.debug_bounds("slot-9").is_some());
+        assert!(cx.debug_bounds("strip-locked").is_some() && cx.debug_bounds("R").is_none());
         let at = center(cx, "slot-1");
         cx.simulate_click(
             at,
