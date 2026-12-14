@@ -71,7 +71,7 @@
 | 片段、音符 | ⌫ 或 Delete / ⌥← / ⌥→ | 删除所选内容 / 向左 / 向右微移 |
 | MIDI | ⌥↑ / ⌥↓ | 升 / 降半音 |
 | 软件乐器通道条 | 点 MIDI FX | 插入效果，点名称打开面板，拖动换顺序。Arpeggiator 和 Chord 各有八个预设 |
-| MIDI 片段检查器 | Apply MIDI Effects to Region | 写入所选片段，保留控制器，旁通同轨的 MIDI 效果。⌘Z 一次还原 |
+| MIDI 片段检查器 | Apply MIDI Effects to Region | 写入所选片段，去掉琶音器用过的延音踏板事件，保留其余控制器，旁通同轨的 MIDI 效果。⌘Z 一次还原 |
 | 片段检查器的 More、钢琴卷帘工具栏 | Q-Swing、Q-Strength、Q-Range | 调整摇摆、强度和离网格的距离，再用 Quantize 量化 |
 | MIDI、音频 | Q | 量化所选片段，可以同时选中 MIDI 和音频，一步撤销。轨道区用 LCD 等份，编辑器用自己的网格（音频编辑器选 Smart 时也用 LCD 等份）。音频轨道没开 Flex 时会自动打开。音频文件还没下载到这台电脑时，只量化 MIDI |
 | 软件乐器轨道 | 双击空白处 / 双击片段中间 | 新建一小节 MIDI 片段 / 打开钢琴卷帘 |

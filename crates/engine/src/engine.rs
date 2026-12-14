@@ -68,6 +68,8 @@ struct KnownTrack {
     is_in_plan: bool,
     /// Those of the last plan.
     clips: Arc<[PlanClip]>,
+    midi_fx: Option<Arc<moss_model::MidiScore>>,
+    controls: Arc<[crate::plan::PlanControl]>,
     prints: Vec<PlanPrints>,
     curves: [Option<Curve>; 3 + MAX_SENDS],
 }
@@ -436,6 +438,24 @@ impl Engine {
                     share_curve(old, &mut Arc::make_mut(&mut track.sends)[i].curve);
                 }
             }
+            // A fader edit may rebuild the entire score. Compare it here so
+            // the audio thread only needs to check the shared pointer.
+            if let (Some(old), Some(score)) = (&known.midi_fx, &mut track.midi_fx)
+                && !Arc::ptr_eq(old, score)
+                && old == score
+            {
+                *score = old.clone();
+            }
+            known.midi_fx.clone_from(&track.midi_fx);
+            if track.midi_fx.is_some() {
+                if !Arc::ptr_eq(&known.controls, &track.controls)
+                    && known.controls == track.controls
+                {
+                    track.controls = known.controls.clone();
+                } else {
+                    known.controls.clone_from(&track.controls);
+                }
+            }
             if same_clips(&known.clips, &track.clips) {
                 // The audio thread sees this at a glance, however many there are.
                 track.clips = known.clips.clone();
@@ -481,6 +501,8 @@ impl Engine {
                     meter,
                     is_in_plan: false,
                     clips: [].into(),
+                    midi_fx: None,
+                    controls: [].into(),
                     prints: Vec::new(),
                     curves: Default::default(),
                 },

@@ -11,11 +11,28 @@ const NEVER: Ticks = Ticks::MAX;
 pub enum MidiInput {
     Key { key: u8, velocity: u8 }, // zero releases
     Sustain(bool),
+    AllNotesOff,
+    AllSoundOff,
     End,
+}
+
+// Keep the input key through transposition and fan-out. A live strike
+// can be held solely by the score after the musician lifts that key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Origin {
+    key: u8,
+    live: bool,
+}
+
+impl Keys {
+    fn keeps(&self, origin: Origin) -> bool {
+        origin.live && self.plan & !self.live & (1 << origin.key) == 0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Voice {
+    origin: Origin,
     output: u64,
     start: Ticks,
     token: u64,
@@ -28,6 +45,7 @@ struct Edge {
     stage: usize,
     // Preserve keyboard order, even when a pad strikes and releases at once.
     sequence: u64,
+    origin: Origin,
     strike: bool,
     token: u64,
     key: u8,
@@ -62,12 +80,22 @@ pub struct MidiScore {
     checkpoints: Vec<Checkpoint>,
 }
 
+// Checkpoints are derived entirely from these two inputs.
+impl PartialEq for MidiScore {
+    fn eq(&self, other: &Self) -> bool {
+        self.chain == other.chain && self.input == other.input
+    }
+}
+
 pub struct MidiPlayer {
     keys: Keys,
     voices: Vec<Voice>,
     pending: BinaryHeap<Reverse<Edge>>,
     overflow: bool,
-    chase: Option<Ticks>,
+    chase: Option<(Ticks, u128)>,
+    // Scratch for moving just the keyboard across a discontinuity.
+    saved_voices: Vec<Voice>,
+    saved_edges: BinaryHeap<Reverse<Edge>>,
 }
 
 impl MidiChain {
@@ -153,6 +181,12 @@ impl MidiScore {
     pub fn has_arp(&self) -> bool {
         self.chain.has_arp()
     }
+    pub fn latches(&self, at: Ticks) -> bool {
+        self.chain
+            .stages
+            .iter()
+            .any(|s| s.effect == MidiEffect::Arpeggiator && s.value(5, at) != 0)
+    }
     pub fn chain(&self) -> &MidiChain {
         &self.chain
     }
@@ -190,6 +224,8 @@ impl Default for MidiPlayer {
             pending: BinaryHeap::with_capacity(CAPACITY),
             overflow: false,
             chase: None,
+            saved_voices: vec![Voice::default(); 128 * (MAX_MIDI_FX + 1)],
+            saved_edges: BinaryHeap::with_capacity(CAPACITY),
         }
     }
 }
@@ -231,7 +267,75 @@ impl MidiPlayer {
             }
         }
         self.run(score, from, true, &[], |_, _, _| {});
-        self.chase = Some(from);
+        self.chase = Some((from, 0));
+    }
+
+    /// Move the song clock. With the same chain, carry live voices and
+    /// delays across the jump, including the original mapping of each Off.
+    /// With a new chain the caller supplies the held keys as fresh input.
+    pub fn position(
+        &mut self,
+        score: &MidiScore,
+        from: Ticks,
+        playing: bool,
+        previous: Option<Ticks>,
+        sounding: u128,
+    ) {
+        let old = self.keys;
+        if previous.is_some() {
+            std::mem::swap(&mut self.voices, &mut self.saved_voices);
+            std::mem::swap(&mut self.pending, &mut self.saved_edges);
+        }
+        if playing {
+            self.seek(score, from);
+        } else {
+            self.reset();
+        }
+        if let Some(until) = previous {
+            self.keys.live = old.live;
+            self.keys.pedal[1] = old.pedal[1];
+            self.keys.serial = self.keys.serial.max(old.serial);
+            for (pos, v) in self.saved_voices.iter().enumerate() {
+                if !old.keeps(v.origin) || v.velocity == 0 {
+                    continue;
+                }
+                self.voices[pos] = *v;
+                let stage = pos / 128;
+                if old.next.get(stage).is_some_and(Option::is_some) {
+                    let bit = 1u128 << (pos % 128);
+                    self.keys.down[stage] |= old.down[stage] & bit;
+                    self.keys.next[stage] = Some(score.chain.grid(stage, from).0);
+                }
+            }
+            for Reverse(mut edge) in self.saved_edges.drain() {
+                if old.keeps(edge.origin) {
+                    if self.pending.len() == CAPACITY {
+                        self.overflow = true;
+                        break;
+                    }
+                    edge.at = from + (edge.at - until).max(0);
+                    self.pending.push(Reverse(edge));
+                }
+            }
+        }
+        self.chase = Some((from, sounding));
+    }
+
+    pub fn plan_keys(&self) -> impl Iterator<Item = (u8, Ticks)> + '_ {
+        (0..128u8)
+            .filter(|key| self.keys.plan & (1 << key) != 0)
+            .map(|key| (key, self.voices[key as usize].start))
+    }
+
+    pub fn live_output(&self, score: &MidiScore) -> u128 {
+        let base = score.chain.stages.len() * 128;
+        let mut keys = 0;
+        for (key, v) in self.voices[base..base + 128].iter().enumerate() {
+            if self.keys.keeps(v.origin) && v.velocity != 0 {
+                keys |= 1 << key;
+            }
+        }
+        keys
     }
 
     fn sounding(&self, score: &MidiScore, mut emit: impl FnMut(u8, u8)) {
@@ -270,14 +374,44 @@ impl MidiPlayer {
     ) {
         // Include releases due exactly at the seek point before chasing.
         // Otherwise a jump to the end of a gate would strike it again.
-        if let Some(from) = self.chase.filter(|t| *t < until) {
+        if let Some((from, held)) = self.chase.filter(|(t, _)| *t < until) {
             self.chase = None;
             let count = live.partition_point(|e| e.0 <= from);
-            if self.next(score, playing) == from || count != 0 {
-                self.process(score, from, playing, &live[..count], &mut |_, _, _| {});
+            let mut attacks = [0; 128];
+            if self.next(score, playing) == from || count != 0 || self.overflow {
+                self.process(score, from, playing, &live[..count], &mut |_, k, v| {
+                    if v != 0 {
+                        attacks[k as usize] = v;
+                    }
+                });
                 live = &live[count..];
             }
-            self.sounding(score, |k, v| emit(from, k, v));
+            let mut gone = held;
+            let base = score.chain.stages.len() * 128;
+            self.sounding(score, |k, _| {
+                // A scheduled attack exactly at the boundary still plays.
+                // Replaying the keyboard into a new chain is a chase.
+                if attacks[k as usize] == 0 || self.voices[base + k as usize].origin.live {
+                    gone &= !(1 << k);
+                }
+                attacks[k as usize] = 0;
+            });
+            let continuing = held & !gone;
+            while gone != 0 {
+                emit(from, gone.trailing_zeros() as u8, 0);
+                gone &= gone - 1;
+            }
+            self.sounding(score, |k, v| {
+                if continuing & (1 << k) == 0 {
+                    emit(from, k, v);
+                }
+            });
+            for (key, velocity) in attacks.into_iter().enumerate() {
+                if velocity != 0 {
+                    emit(from, key as u8, velocity);
+                    emit(from, key as u8, 0);
+                }
+            }
         }
         loop {
             let tick = self
@@ -300,6 +434,20 @@ impl MidiPlayer {
         live: &[(Ticks, MidiInput)],
         emit: &mut impl FnMut(Ticks, u8, u8),
     ) -> usize {
+        // Resolve fan-out before it reaches an instrument. In particular,
+        // a one-shot drum cannot take back a strike after hearing its Off.
+        let mut attacks = [0u8; 128];
+        let mut touched = 0u128;
+        let mut release = 0u128;
+        let mut collect = |_: Ticks, key: u8, velocity: u8| {
+            let bit = 1u128 << key;
+            if velocity != 0 {
+                attacks[key as usize] = velocity;
+            } else if touched & bit == 0 {
+                release |= bit;
+            }
+            touched |= bit;
+        };
         let mut work = 1;
         if playing {
             while let Some(&(time, event)) = score.input.get(self.keys.cursor) {
@@ -307,12 +455,12 @@ impl MidiPlayer {
                     break;
                 }
                 self.keys.cursor += 1;
-                self.input(score, at, event, false, emit);
+                self.input(score, at, event, false, &mut collect);
                 work += 1;
             }
         }
         for &(_, event) in live {
-            self.input(score, at, event, true, emit);
+            self.input(score, at, event, true, &mut collect);
         }
         for index in 0..=score.chain.stages.len() {
             while self
@@ -322,7 +470,7 @@ impl MidiPlayer {
                 && !self.overflow
             {
                 if let Some(Reverse(edge)) = self.pending.pop() {
-                    self.edge(score, edge, emit);
+                    self.edge(score, edge, &mut collect);
                     work += 1;
                     if work > CAPACITY * 4 {
                         self.overflow = true;
@@ -334,7 +482,23 @@ impl MidiPlayer {
             }
         }
         if self.overflow {
-            self.release(score, at, emit);
+            self.release(score, at, &mut collect);
+        }
+        let base = score.chain.stages.len() * 128;
+        while touched != 0 {
+            let key = touched.trailing_zeros() as u8;
+            touched &= touched - 1;
+            if release & (1 << key) != 0 {
+                emit(at, key, 0);
+            }
+            let velocity = attacks[key as usize];
+            if velocity != 0 {
+                emit(at, key, velocity);
+                // A live pad can send both edges on the same tick.
+                if self.voices[base + key as usize].velocity == 0 {
+                    emit(at, key, 0);
+                }
+            }
         }
         work
     }
@@ -356,8 +520,42 @@ impl MidiPlayer {
     ) {
         match event {
             MidiInput::End => {
-                if self.keys.live == 0 && !self.keys.pedal[1] {
-                    self.release(score, at, emit);
+                // Region boundaries retire only the arrangement. An echo
+                // or a latched key may outlive the physical key press.
+                let old = self.keys;
+                self.keys.plan = 0;
+                self.keys.pedal[0] = false;
+                self.pending.retain(|e| old.keeps(e.0.origin));
+                let base = score.chain.stages.len() * 128;
+                for (pos, v) in self.voices[..base + 128].iter_mut().enumerate() {
+                    if old.keeps(v.origin) || v.velocity == 0 {
+                        continue;
+                    }
+                    v.velocity = 0;
+                    if pos >= base {
+                        emit(at, (pos - base) as u8, 0);
+                    } else {
+                        self.keys.down[pos / 128] &= !(1 << (pos % 128));
+                    }
+                }
+                for (i, next) in self.keys.next.iter_mut().enumerate() {
+                    if next.is_some()
+                        && self.voices[i * 128..(i + 1) * 128]
+                            .iter()
+                            .all(|v| v.velocity == 0)
+                    {
+                        *next = None;
+                    }
+                }
+            }
+            MidiInput::AllSoundOff => self.release(score, at, emit),
+            MidiInput::AllNotesOff => {
+                let mut lift = self.keys.live & !self.keys.plan;
+                self.keys.live = 0;
+                while lift != 0 {
+                    let key = lift.trailing_zeros() as u8;
+                    self.schedule(at, 0, key, 0, 0, Origin { key, live: true });
+                    lift &= lift - 1;
                 }
             }
             MidiInput::Sustain(on) => {
@@ -365,7 +563,7 @@ impl MidiPlayer {
                 if !self.keys.pedal.contains(&true) {
                     for (i, s) in score.chain.stages.iter().enumerate() {
                         if s.effect == MidiEffect::Arpeggiator && s.value(5, at) == 0 {
-                            self.lift(i);
+                            self.lift(i, None);
                         }
                     }
                 }
@@ -385,13 +583,25 @@ impl MidiPlayer {
                 } else {
                     *own |= bit;
                 }
-                self.schedule(at, 0, key, velocity.min(127), 0);
+                let origin = Origin {
+                    key,
+                    live: live || other & bit != 0,
+                };
+                self.schedule(at, 0, key, velocity.min(127), 0, origin);
             }
             _ => {}
         }
     }
 
-    fn schedule(&mut self, at: Ticks, stage: usize, key: u8, velocity: u8, token: u64) {
+    fn schedule(
+        &mut self,
+        at: Ticks,
+        stage: usize,
+        key: u8,
+        velocity: u8,
+        token: u64,
+        origin: Origin,
+    ) {
         if self.pending.len() == CAPACITY {
             self.overflow = true;
             return;
@@ -404,13 +614,15 @@ impl MidiPlayer {
             key,
             velocity,
             token,
+            origin,
             strike: velocity != 0,
         }));
     }
 
-    fn lift(&mut self, i: usize) {
+    fn lift(&mut self, i: usize, owner: Option<bool>) {
         for (key, v) in self.voices[128 * i..128 * (i + 1)].iter_mut().enumerate() {
-            if self.keys.down[i] & (1 << key) == 0 {
+            if self.keys.down[i] & (1 << key) == 0 && owner.is_none_or(|live| live == v.origin.live)
+            {
                 v.velocity = 0;
             }
         }
@@ -420,12 +632,15 @@ impl MidiPlayer {
         let i = e.stage;
         let pos = i * 128 + e.key as usize;
         let old = self.voices[pos];
-        if !e.strike && (old.velocity == 0 || old.token != e.token) {
+        if !e.strike
+            && (old.velocity == 0 || old.token != e.token || (i != 0 && old.origin != e.origin))
+        {
             return;
         }
         let s = score.chain.stages.get(i);
         let arp = s.is_some_and(|s| s.effect == MidiEffect::Arpeggiator);
         let mut voice = Voice {
+            origin: e.origin,
             output: 0,
             start: e.at,
             velocity: e.velocity,
@@ -435,7 +650,9 @@ impl MidiPlayer {
             let bit = 1u128 << e.key;
             if e.strike {
                 if self.keys.down[i] == 0 && !self.keys.pedal.contains(&true) {
-                    self.lift(i);
+                    // A new region at the cycle start must not replace
+                    // the chord the musician has latched.
+                    self.lift(i, Some(e.origin.live));
                 }
                 voice.output = e.sequence;
                 self.keys.down[i] |= bit;
@@ -481,7 +698,7 @@ impl MidiPlayer {
                 // Overlapping echoes of the same key have separate releases.
                 let token = v.output * 32 + copy;
                 copy += 1;
-                self.schedule(at + delay, i + 1, pitch as u8, velocity, token);
+                self.schedule(at + delay, i + 1, pitch as u8, velocity, token, v.origin);
             }
         };
         match s.effect {
@@ -546,7 +763,7 @@ impl MidiPlayer {
         let p = |n| s.value(n, at);
         self.keys.next[i] = None;
         if !self.keys.pedal.contains(&true) && p(5) == 0 {
-            self.lift(i);
+            self.lift(i, None);
         }
         let mut keys = [0u8; 128];
         let voices = &self.voices[i * 128..(i + 1) * 128];
@@ -588,12 +805,12 @@ impl MidiPlayer {
         let key = keys[position % n];
         let pitch = key as usize + 12 * (position / n);
         if pitch < 128 {
-            let velocity = voices[key as usize].velocity;
+            let voice = voices[key as usize];
             let end = at + ((next - at) * i64::from(p(3)) / 100).max(1);
             self.keys.serial += 1;
             let token = self.keys.serial;
-            self.schedule(at, i + 1, pitch as u8, velocity, token);
-            self.schedule(end, i + 1, pitch as u8, 0, token);
+            self.schedule(at, i + 1, pitch as u8, voice.velocity, token, voice.origin);
+            self.schedule(end, i + 1, pitch as u8, 0, token, voice.origin);
         }
     }
 }

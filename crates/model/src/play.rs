@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::sync::Arc;
 
 use crate::{
     Clip, ClipId, ControlKind, Curve, FileHash, FlexMap, FlexMode, Motion, Project, SAMPLE_RATE,
@@ -126,6 +127,44 @@ struct Window {
     to: Ticks,
 }
 
+#[derive(Clone)]
+struct MidiPlacement {
+    source: SourceId,
+    start: Ticks,
+    offset: Ticks,
+    length: Ticks,
+    until: Ticks,
+    notes: Arc<Vec<crate::Note>>,
+    controls: Arc<Vec<crate::Control>>,
+}
+
+impl PartialEq for MidiPlacement {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.start == other.start
+            && self.offset == other.offset
+            && self.length == other.length
+            && self.until == other.until
+            && (Arc::ptr_eq(&self.notes, &other.notes)
+                || self.notes.is_empty() && other.notes.is_empty())
+            && (Arc::ptr_eq(&self.controls, &other.controls)
+                || self.controls.is_empty() && other.controls.is_empty())
+    }
+}
+
+struct MidiParts {
+    track: (TrackId, TrackId),
+    inputs: Vec<MidiPlacement>,
+    chain: crate::MidiChain,
+    notes: BTreeMap<(SourceId, Ticks, Ticks), Vec<PlayNote>>,
+}
+
+thread_local! {
+    static MIDI_PARTS: std::cell::RefCell<Vec<MidiParts>> = const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(test)]
+    pub(crate) static MIDI_PART_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Project {
     /// What the instrument of `track` plays for the regions on this track.
     /// Muted regions are silent; the mute button of the track does not count.
@@ -151,6 +190,10 @@ impl Project {
     pub fn midi_ends<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Ticks> {
         let mut windows = Self::windows(clips);
         windows.sort_by_key(|w| w.from);
+        Self::window_ends(&windows)
+    }
+
+    fn window_ends(windows: &[Window]) -> Vec<Ticks> {
         let mut ends = Vec::<Ticks>::new();
         for w in windows {
             if let Some(last) = ends.last_mut()
@@ -175,57 +218,103 @@ impl Project {
         }
     }
 
-    /// A file covers one placement, but an arpeggiator hears the whole
-    /// chord. Process overlapping windows together and give each attack to
-    /// one file, preferring the one that can play the longest gate.
+    /// Render jobs, version checks and prints all ask for one pass at a time.
+    /// Keep the expanded performance on the requesting thread. Comparing the
+    /// unexpanded placements and their immutable event lists also works for
+    /// snapshots, undo and clips borrowed from a different instrument.
     pub(crate) fn midi_part(&self, clip: &Clip, pass: Ticks) -> Option<Vec<PlayNote>> {
         let chain = self.midi_chain(clip.sound_from)?;
         let zero = pass - clip.source_start;
-        let here = Window {
-            source: clip.source,
-            zero,
-            from: pass,
-            to: (pass + clip.length).min(clip.repeats_until),
+        if clip.muted || clip.pinned.is_some() {
+            let to = (pass + clip.length).min(clip.repeats_until);
+            let mut music = self.performance_in(&[Window {
+                source: clip.source,
+                zero,
+                from: pass,
+                to,
+            }]);
+            chain.process(&mut music, [to]);
+            return Some(music.notes);
+        }
+        let clips = || {
+            self.clips_on(clip.track)
+                .filter(|c| c.sound_from == clip.sound_from && !c.muted && c.pinned.is_none())
         };
-        let others = || {
-            self.clips_on(clip.track).filter(|c| {
-                c.id != clip.id && c.sound_from == clip.sound_from && !c.muted && c.pinned.is_none()
+        let inputs = || {
+            clips().map(|c| MidiPlacement {
+                source: c.source,
+                start: c.start,
+                offset: c.source_start,
+                length: c.length,
+                until: c.repeats_until,
+                notes: self.notes(c.source),
+                controls: self.controls(c.source),
             })
         };
-        let mut group = vec![here];
-        // Avoid expanding every repetition for each pass of an isolated loop.
-        if !clip.muted && others().any(|c| c.start <= here.to && c.repeats_until >= pass) {
-            let mut windows = Self::windows(others().chain([clip]));
-            windows.sort_by_key(|w| w.from);
-            let mut first = 0;
-            let mut end = Ticks::MIN;
-            for (i, w) in windows.iter().enumerate() {
-                if w.from >= end {
-                    first = i;
-                }
-                end = end.max(w.to);
-                if w.source == here.source && w.zero == zero && w.from <= pass && pass < w.to {
-                    let mut last = i + 1;
-                    while last < windows.len() && windows[last].from < end {
-                        end = end.max(windows[last].to);
-                        last += 1;
+        MIDI_PARTS.with_borrow_mut(|recent| {
+            let track = (clip.track, clip.sound_from);
+            let i = recent.iter().position(|p| p.track == track);
+            let cached = i.map(|i| recent.swap_remove(i));
+            let parts = cached
+                .filter(|p| p.chain == chain && inputs().eq(p.inputs.iter().cloned()))
+                .unwrap_or_else(|| {
+                    let windows = Self::windows(clips());
+                    MidiParts {
+                        track,
+                        inputs: inputs().collect(),
+                        notes: self.divide_midi(&chain, windows),
+                        chain,
                     }
-                    group = windows[first..last].to_vec();
-                    break;
+                });
+            let key = (clip.source, zero, pass);
+            let notes = parts
+                .notes
+                .range((clip.source, zero, Ticks::MIN)..=key)
+                .next_back()
+                .map(|(_, notes)| notes.clone())
+                .unwrap_or_default();
+            if recent.len() == 8 {
+                recent.remove(0);
+            }
+            recent.push(parts);
+            Some(notes)
+        })
+    }
+
+    fn divide_midi(
+        &self,
+        chain: &crate::MidiChain,
+        mut windows: Vec<Window>,
+    ) -> BTreeMap<(SourceId, Ticks, Ticks), Vec<PlayNote>> {
+        let mut music = self.performance_in(&windows);
+        windows.sort_by_key(|w| w.from);
+        #[cfg(test)]
+        MIDI_PART_RUNS.set(MIDI_PART_RUNS.get() + 1);
+        chain
+            .clone()
+            .process(&mut music, Self::window_ends(&windows));
+
+        // At each attack the window with the furthest end owns the gate.
+        // Starts are sorted, so a shorter window can never take over later.
+        let mut parts = BTreeMap::new();
+        for w in &windows {
+            parts.insert((w.source, w.zero, w.from), Vec::new());
+        }
+        let mut starts = windows.into_iter().peekable();
+        let mut owner = None::<Window>;
+        for n in music.notes {
+            while let Some(w) = starts.next_if(|w| w.from <= n.start) {
+                if owner.is_none_or(|old| old.to <= w.to) {
+                    owner = Some(w);
                 }
             }
+            if let Some(w) = owner
+                && n.start < w.to
+            {
+                parts.entry((w.source, w.zero, w.from)).or_default().push(n);
+            }
         }
-        let mut music = self.performance_in(&group);
-        let end = group.iter().map(|w| w.to).max()?;
-        chain.process(&mut music, [end]);
-        music.notes.retain(|n| {
-            group
-                .iter()
-                .filter(|w| w.from <= n.start && n.start < w.to)
-                .max_by_key(|w| w.to)
-                .is_some_and(|w| w.source == here.source && w.zero == zero)
-        });
-        Some(music.notes)
+        parts
     }
 
     /// Other tracks whose instruments regions on `track` use.

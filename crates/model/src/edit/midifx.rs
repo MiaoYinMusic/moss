@@ -97,6 +97,10 @@ impl Editor {
         self.group("Apply MIDI Effects to Region", |e| {
             for (track, mut clips) in tracks {
                 clips.sort_by_key(|c| (c.start, c.id));
+                let consumes_pedal = e
+                    .project
+                    .midi_chain(track)
+                    .is_some_and(|chain| chain.has_arp());
                 let mut music = e.project.performance_of(&clips);
                 e.project.process_midi(track, &mut music, &clips);
                 let mut parts = vec![Vec::new(); clips.len()];
@@ -131,6 +135,9 @@ impl Editor {
                 }
                 for (clip, notes) in clips.iter().zip(parts) {
                     e.write_midi_notes(clip, notes)?;
+                    if consumes_pedal {
+                        e.remove_midi_pedal(clip)?;
+                    }
                 }
                 for slot in e.project.midi_slots(track).to_vec() {
                     if !slot.bypassed {
@@ -140,6 +147,35 @@ impl Editor {
             }
             Ok(())
         })
+    }
+
+    fn remove_midi_pedal(&mut self, clip: &Clip) -> Result<(), EditError> {
+        // write_midi_notes may have given an alias its own source.
+        let source = self.find_clip(clip.id)?.source;
+        let kind = crate::ControlKind::Controller(64);
+        let controls = self.project.controls(source);
+        let pedal = controls.iter().filter(|c| c.kind == kind);
+        let carried = pedal
+            .clone()
+            .take_while(|c| c.tick < clip.source_start)
+            .last();
+        let remove: Vec<_> = pedal
+            .filter(|c| (clip.source_start..clip.source_end).contains(&c.tick))
+            .map(|c| c.id)
+            .collect();
+        self.delete_controls(source, &remove)?;
+        // A trimmed region chases the pedal from its hidden beginning.
+        if carried.is_some_and(|c| c.amount != 0.) {
+            self.add_controls(
+                source,
+                &[crate::NewControl {
+                    tick: clip.source_start,
+                    kind,
+                    amount: 0.,
+                }],
+            )?;
+        }
+        Ok(())
     }
 
     fn write_midi_notes(&mut self, c: &Clip, mut notes: Vec<NewNote>) -> Result<(), EditError> {

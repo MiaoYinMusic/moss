@@ -5,13 +5,20 @@ import struct
 
 def chord():
     body = b"\0\xff\x03\x04Line"
+    # The pedal spans three steps. After Apply they must still be detached.
+    body += bytes([0, 176, 64, 127])
     for key in (60, 64, 67):
         body += bytes([0, 144, key, 105])
-    body += b"\x83\x00\x80\x3c\x00"
+    body += bytes([72, 176, 64, 0])
+    body += b"\x82\x38\x80\x3c\x00"
     for key in (64, 67):
         body += bytes([0, 128, key, 0])
     body += b"\0\xff\x2f\0"
     return struct.pack(">4sIHHH4sI", b"MThd", 6, 0, 1, 48, b"MTrk", len(body)) + body
+
+
+def tick(file):
+    return float((anna.folder / file).read_text().split()[3])
 
 
 def bounce(name):
@@ -46,6 +53,19 @@ for command in ("click 614,121", "key space", "wait 0.2", "clock middle.txt",
 for player in (anna, ben):
     clock = (player.folder / "middle.txt").read_text().split()
     assert clock[-1] == "true" and 4 * 15360 < float(clock[3]) < 8 * 15360, clock
+assert after.count("Controller(64)") == 2, after
+# Anna rides the volume while both play the held chord. Moving the
+# keyboard to another track must leave the arrangement playing.
+together("key enter", "key enter")
+together("key space", "key space")
+anna.do("drag 425,855 415,855 350", "click 300,170")
+assert 'selected track Some("Synth")' in anna.state()
+for player in (anna, ben):
+    assert "transport playing true" in player.state()
+together("key space", "key space")
+anna.do("click 300,844")
+line = next(row for row in agree().splitlines() if '"Line" Instrument' in row)
+assert "0.0 dB" not in line, line
 original = bounce("shared.wav")
 
 anna.do("key x", "wait-idle", "shot mixer.png", "key x", "click 504,845", "click #region-more",
@@ -53,12 +73,15 @@ anna.do("key x", "wait-idle", "shot mixer.png", "key x", "click 504,845", "click
         "wait-idle", "shot inspector.png", "click #apply-midi-fx", "wait-idle", "shot applied.png")
 written = expect('slot "Arpeggiator" of "everybody" settings none bypassed')
 assert written.count("    note ") == 16, written
+assert "Controller(64)" not in written, written
 # Pendulum climbs two octaves and starts again at the second bar.
 for step, key in enumerate((60, 64, 67, 72, 76, 79, 76, 72) * 2):
     assert f"note {step * 7680}+6912 key {key} velocity 105" in written, written
 assert original == bounce("written.wav")
 anna.do("key cmd-z")
-assert agree().count("    note ") == after.count("    note ")
+restored = agree()
+assert restored.count("    note ") == after.count("    note ")
+assert restored.count("Controller(64)") == 2, restored
 anna.do("click #region-more")
 for effect in ("Chord", "Transposer", "Velocity", "Note Repeater", "Randomizer"):
     anna.do("click #midi-fx-add", "type " + effect, "key enter", "wait-idle")
@@ -75,3 +98,14 @@ for effect in ("Transposer", "Velocity"):
 anna.do("key x", "wait-idle", "move 410,130", "shot chain.png", "key x",
         'right "Chord"', 'click "No Plug-in"')
 assert 'slot "Chord"' not in agree()
+
+
+# Record MIDI into the second bar after the default one-bar count-in.
+anna.do("click 300,844", "click 614,121", "clock start.txt", "key cmd-k", "key r")
+anna.until("recording true")
+anna.do("clock counting.txt", "wait 2.6", "clock recording.txt",
+        "keydown a", "wait 0.2", "keyup a", "key space", "key cmd-k")
+anna.until("recording false")
+start = tick("start.txt")
+assert start > 4 * 15360 and tick("counting.txt") < start < tick("recording.txt")
+assert agree().count("    note ") > restored.count("    note ")
