@@ -876,7 +876,7 @@ impl<'a> Song<'a> {
         let (bridge, session, roll) = (&mut self.bridge, &mut self.session, &self.roll);
         let clip = [self.clip];
         self.cx
-            .update(|_, cx| bridge.changed(session, &changed, &clip, roll, None, cx));
+            .update(|_, cx| bridge.changed(session, &changed, &clip, roll, cx));
         self.cx.run_until_parked();
     }
 

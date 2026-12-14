@@ -516,7 +516,7 @@ pub fn paint_header(
     let w = t.document.read(cx);
     let state = w.session().track_state(track.id);
     let ready =
-        w.session().live_track() == Some(track.id) && w.project().instrument(track.id).is_some();
+        w.session().live_tracks().contains(&track.id) && w.project().instrument(track.id).is_some();
     let recording = w.session().transport().recording
         && w.recording().iter().any(|take| take.track == track.id);
     let value = |of| w.session().value_of(of).unwrap_or_default();

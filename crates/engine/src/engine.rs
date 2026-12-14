@@ -13,7 +13,7 @@ use rtrb::{Consumer, Producer, PushError, RingBuffer};
 use crate::clock::{host_time_from_nanos, nanos_from_host, now_nanos};
 use crate::devices::EngineError;
 use crate::input::{self, AudioInput, OfflineInput};
-use crate::live::{LiveInput, LiveReader};
+use crate::live::{Destinations, LiveInput, LiveReader};
 use crate::output::{self, RendererCell, Shared};
 use crate::plan::{Compiled, MAX_SENDS, Plan, PlanClip, PlanPrints, TrackKey};
 use crate::plan::{same_clips, same_curve};
@@ -54,6 +54,7 @@ pub struct Engine {
     wanted_frames: u32,
     problem: Option<String>,
     retry_at: Instant,
+    destinations: Destinations,
     /// The tracks that the audio thread knows.
     tracks: HashMap<TrackKey, KnownTrack>,
     bars: Bars,
@@ -231,6 +232,7 @@ impl Engine {
             wanted_frames: OFFLINE_FRAMES as u32,
             problem: None,
             retry_at: Instant::now(),
+            destinations: Destinations::default(),
             tracks: HashMap::new(),
             bars: plan.bars.clone(),
             last_playhead: Cell::new(0.0),
@@ -378,7 +380,7 @@ impl Engine {
 
     /// Stops where it is, and lets go of all keys, also of those played live.
     pub fn stop(&mut self) {
-        self.send(Message::Stop);
+        self.send(Message::Stop(self.shared.live.next()));
     }
 
     pub fn seek(&mut self, tick: Ticks) {
@@ -526,7 +528,15 @@ impl Engine {
         processor: Option<Box<dyn AudioProcessor>>,
     ) {
         self.know_track(track);
-        self.send(Message::Insert(track, slot, processor));
+        if slot == 0 {
+            self.send(Message::Instrument(
+                track,
+                self.shared.live.next(),
+                processor,
+            ));
+        } else {
+            self.send(Message::Insert(track, slot, processor));
+        }
     }
 
     /// Passes the sound by an effect, or silences an instrument. It stays loaded.
@@ -539,10 +549,15 @@ impl Engine {
 
     // ---- playing live -----------------------------------------------------
 
-    /// Chooses the track that [`LiveInput`] plays. The old one lets go of the keys
-    /// that were played live.
+    /// Routes new strikes to every listed instrument. Releases follow the
+    /// original strikes even if selection changes before the next callback.
+    pub fn set_live_tracks(&mut self, tracks: &[TrackKey]) {
+        self.destinations.change(&self.shared.live, tracks);
+        self.send(Message::LiveTracks(self.destinations.clone()));
+    }
+
     pub fn set_live_track(&mut self, track: Option<TrackKey>) {
-        self.send(Message::LiveTrack(track));
+        self.set_live_tracks(track.as_slice());
     }
 
     /// A handle for the thread that receives MIDI.

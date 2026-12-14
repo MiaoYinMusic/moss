@@ -189,11 +189,13 @@ fn keyboard_glissando_and_escape_pair_every_preview(cx: &mut TestAppContext) {
         r.take(),
         [
             RollEvent::PreviewOn {
+                keyboard: true,
                 key: 60,
                 velocity: 96
             },
             RollEvent::PreviewOff { key: 60 },
             RollEvent::PreviewOn {
+                keyboard: true,
                 key: 61,
                 velocity: 96
             },
@@ -280,6 +282,7 @@ fn move_copy_and_resize_apply_one_delta_to_the_chord(cx: &mut TestAppContext) {
         r.take(),
         [
             RollEvent::PreviewOn {
+                keyboard: false,
                 key: 60,
                 velocity: 65
             },
@@ -295,11 +298,13 @@ fn move_copy_and_resize_apply_one_delta_to_the_chord(cx: &mut TestAppContext) {
         r.take(),
         [
             RollEvent::PreviewOn {
+                keyboard: false,
                 key: 60,
                 velocity: 65
             },
             RollEvent::PreviewOff { key: 60 },
             RollEvent::PreviewOn {
+                keyboard: false,
                 key: 62,
                 velocity: 65
             }

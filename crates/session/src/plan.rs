@@ -201,7 +201,6 @@ pub(crate) struct ShapeKey {
 /// earlier passes of a recording with the cycle on.
 #[derive(Clone, Debug)]
 pub(crate) struct Overlay {
-    pub track: TrackId,
     pub notes: Arc<[PlanNote]>,
     pub controls: Arc<[PlanControl]>,
 }
@@ -289,7 +288,7 @@ impl Planner {
         project: &Project,
         material: &impl Material,
         mix: &Mix,
-        overlay: Option<&Overlay>,
+        overlay: Option<&BTreeMap<TrackId, Overlay>>,
         is_held: bool,
     ) -> Plan {
         if !is_held {
@@ -314,7 +313,7 @@ impl Planner {
             let planned = (self.tracks.entry(id))
                 .or_insert_with(|| Planned::new(project, material, id, kind, self.bouncing))
                 .clone();
-            let overlay = overlay.filter(|overlay| overlay.track == id);
+            let overlay = overlay.and_then(|takes| takes.get(&id));
             let (notes, controls) = match overlay {
                 Some(overlay) => overlay.onto(&planned),
                 None => (planned.notes.clone(), planned.controls.clone()),

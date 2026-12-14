@@ -385,8 +385,7 @@ impl Shell {
             let session = w.session_mut();
             let problem = self.mixing.changed(session, changed, &selected, cx).err();
             self.effects.changed(session, changed, cx);
-            let typing = self.typing.as_ref();
-            (self.notes).changed(session, changed, &selected, &self.roll, typing, cx);
+            (self.notes).changed(session, changed, &selected, &self.roll, cx);
             let redraw = self.people.changed(
                 session,
                 changed,
@@ -572,8 +571,7 @@ impl Shell {
             StripEvent::Select(track) => {
                 let track = Some(TrackId::from_raw(track));
                 self.document.update(cx, |w, cx| {
-                    let typing = self.typing.as_ref();
-                    (self.notes).select_track(w.session_mut(), track, &self.roll, typing, cx);
+                    w.session_mut().select_track(track);
                     let regions = w.selection().regions.clone();
                     w.select(track, regions, cx);
                 });

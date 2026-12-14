@@ -208,7 +208,7 @@ fn volume_uses_the_song_time_of_delayed_audio_through_loops_seek_and_stop() {
     rig.send(Message::Loop(None));
     rig.send(Message::Seek(250 * T));
     out.extend(rig.run_left(1240, 179));
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     out.extend(rig.run_left(1000, 139));
     assert_eq!(&out[..delay], vec![0.0; delay]);
     for (i, x) in out[delay..].iter().enumerate() {
@@ -274,7 +274,7 @@ fn parameters_merge_with_notes_and_chase_only_changes() {
     assert!(rig.take_events().is_empty());
     rig.send(Message::Seek(4 * T));
     rig.run(48, 48);
-    rig.send(Message::Stop);
+    rig.send(Message::Stop(0));
     rig.run(500, 100);
     assert_eq!(
         rig.take_events(),

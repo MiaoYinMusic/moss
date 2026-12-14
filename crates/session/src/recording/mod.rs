@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! keyboards ──┬──► engine (heard at once)
-//!             └──► NoteTake + plug-in rides ────────┐
+//!             └──► NoteTake per track + plug-in rides ────────┐
 //! inputs ────────► Writer per track ► file ► store ─┴─► one Record edit
 //! ```
 //!
@@ -74,11 +74,11 @@ const NO_INPUT: &str = "Nothing comes from the input. Check whether the \
 pub(crate) struct Recording {
     live: Option<LiveInput>,
     played: Option<mpsc::Receiver<Played>>,
-    /// The track that the engine plays live.
-    live_track: Option<TrackId>,
+    /// The destinations of the next key press.
+    live_tracks: Vec<TrackId>,
     /// The track of notes that somebody clicks in an editor, as long as they sound.
     auditioned: Option<TrackId>,
-    hands: Hands,
+    hands: BTreeMap<TrackId, Hands>,
     was_playing: bool,
 
     monitor: monitor::Monitoring,
@@ -113,13 +113,13 @@ pub(crate) struct Recording {
     interrupted: Vec<InterruptedRecording>,
 
     previews: Vec<RecordingPreview>,
-    repeated: Option<Repeated>,
-    overlay: Option<Option<Overlay>>,
+    repeated: BTreeMap<TrackId, Repeated>,
+    overlay: Option<BTreeMap<TrackId, Overlay>>,
 }
 
 #[derive(Default)]
 struct Takes {
-    notes: Option<NoteTake>,
+    notes: Vec<NoteTake>,
     audio: Vec<AudioTake>,
 }
 
@@ -155,7 +155,7 @@ impl Recording {
             self.arrive(
                 core,
                 Takes {
-                    notes: None,
+                    notes: Vec::new(),
                     audio: vec![take],
                 },
             );
@@ -174,24 +174,55 @@ impl Recording {
     pub fn hear(&mut self, core: &Core) {
         let was_playing = std::mem::replace(&mut self.was_playing, core.transport.playing);
         if was_playing && !core.transport.playing {
-            self.hands.let_go();
+            self.release_keys();
         }
-        if let Some(take) = &mut self.running.notes {
+        if !self.running.notes.is_empty() {
             let heard = core.engine.heard_at(core.engine.host_time());
+            let playhead = core.engine.playhead();
             let cycle = core.transport.active_cycle();
-            take.look(heard, core.engine.playhead(), cycle);
+            for take in &mut self.running.notes {
+                take.look(heard, playhead, cycle);
+            }
         }
         while let Some(played) = self.played.as_ref().and_then(|p| p.try_recv().ok()) {
             self.play(&played);
         }
-        if let Some(take) = &mut self.running.notes {
-            take.write_down(core.engine.host_time());
+        if !self.running.notes.is_empty() {
+            let now = core.engine.host_time();
+            for take in &mut self.running.notes {
+                take.write_down(now);
+            }
         }
     }
 
+    pub fn release_keys(&mut self) {
+        self.hands.values_mut().for_each(Hands::let_go);
+    }
+
     fn play(&mut self, played: &Played) {
-        self.hands.play(played);
-        if let Some(take) = &mut self.running.notes {
+        let tracks = self
+            .auditioned
+            .as_ref()
+            .map_or(self.live_tracks.as_slice(), std::slice::from_ref);
+        if matches!(
+            played.kind,
+            NoteKind::Off
+                | NoteKind::Control {
+                    controller: 64,
+                    value: 0.
+                }
+        ) {
+            // As in the renderer, the old tracks still get their releases.
+            self.hands.retain(|track, hands| {
+                hands.play(played);
+                hands.held() || self.live_tracks.binary_search(track).is_ok()
+            });
+        } else {
+            for track in tracks {
+                self.hands.entry(*track).or_default().play(played);
+            }
+        }
+        for take in &mut self.running.notes {
             take.play(played);
         }
     }
@@ -223,41 +254,60 @@ impl Recording {
     /// Plays `track` live until it is called with `None`, whatever is armed or selected.
     /// `false` while notes are recorded: they must not get there.
     pub fn audition(&mut self, core: &mut Core, track: Option<TrackId>) -> bool {
-        let is_allowed = self.running.notes.is_none();
+        let is_allowed = self.running.notes.is_empty();
         let track = track.filter(|_| is_allowed);
         if self.auditioned != track {
+            self.hear(core);
             self.auditioned = track;
-            self.track_changed(core);
+            self.route_keyboard(core);
         }
         is_allowed
     }
 
-    /// What the next recording of notes goes to.
-    fn instrument(core: &Core) -> Option<TrackId> {
-        core.mix.armed_instrument.or_else(|| {
-            let selected = core.mix.selected;
-            selected.filter(|id| core.track_kind(*id) == Some(TrackKind::Instrument))
-        })
-    }
-
-    /// What the keyboards play. A recording stays on its track, whatever is selected
-    /// meanwhile.
-    pub fn keyboard_track(&self, core: &Core) -> Option<TrackId> {
-        let recorded = self.running.notes.as_ref().map(|take| take.track);
-        recorded.or_else(|| Self::instrument(core))
-    }
-
-    /// Another track is selected, armed or gone. Release the keys held on the old one.
-    pub fn track_changed(&mut self, core: &mut Core) {
-        let track = self.auditioned.or_else(|| self.keyboard_track(core));
-        if track != self.live_track {
-            self.hear(core);
-            self.live_track = track;
-            // The engine lets go of everything that is held on the old track. Keys
-            // that are still down mean nothing to the new one.
-            self.hands = Hands::default();
-            core.engine.set_live_track(track.map(key_of));
+    /// With no instrument armed, the keyboard follows selection.
+    fn instruments(core: &Core) -> Vec<TrackId> {
+        if !core.mix.armed_instruments.is_empty() {
+            return core.mix.armed_instruments.iter().copied().collect();
         }
+        core.mix
+            .selected
+            .filter(|&id| core.track_kind(id) == Some(TrackKind::Instrument))
+            .into_iter()
+            .collect()
+    }
+
+    fn route_keyboard(&self, core: &mut Core) {
+        if let Some(track) = self.auditioned {
+            core.engine.set_live_track(Some(key_of(track)));
+        } else {
+            let keys: Vec<_> = self.live_tracks.iter().copied().map(key_of).collect();
+            core.engine.set_live_tracks(&keys);
+        }
+    }
+
+    pub fn update_keyboard(&mut self, core: &mut Core) {
+        let mut tracks = if self.running.notes.is_empty() {
+            Self::instruments(core)
+        } else {
+            self.running.notes.iter().map(|take| take.track).collect()
+        };
+        tracks.retain(|&id| {
+            let slot = core.editor.project().instrument(id);
+            core.track_kind(id) == Some(TrackKind::Instrument)
+                && slot.is_none_or(|s| core.editor.slot_locked_by(s.id).is_none())
+        });
+        if tracks != self.live_tracks {
+            self.hear(core);
+            self.hands
+                .retain(|id, hands| hands.held() || tracks.binary_search(id).is_ok());
+            self.live_tracks = tracks;
+            self.route_keyboard(core);
+            core.changed.tracks = true;
+        }
+    }
+
+    pub fn track_changed(&mut self, core: &mut Core) {
+        self.update_keyboard(core);
         // Without a device, a test brings its input after it has armed the track.
         self.check_connection(core);
         let problem = if self.lost.is_some() {
@@ -286,18 +336,23 @@ impl Recording {
         if !core.mix.armed.is_empty() {
             self.fit_input(core)?;
         }
-        let instrument = Self::instrument(core);
-        let tracks = &core.mix.armed;
-        let instrument = match instrument {
-            Some(track) => match check_instrument(core, track) {
-                Ok(()) => Some(track),
-                // Merely selecting someone else's instrument must not stop the band.
-                Err(_) if core.mix.armed_instrument.is_none() && !tracks.is_empty() => None,
-                Err(error) => return Err(error),
-            },
-            None if tracks.is_empty() => return Err(no_track(core)),
-            None => None,
-        };
+        let mut instruments = Self::instruments(core);
+        let mut problem = None;
+        instruments.retain(|&track| match check_instrument(core, track) {
+            Ok(()) => true,
+            Err(error) => {
+                problem = Some(error);
+                false
+            }
+        });
+        if instruments.is_empty() && core.mix.armed.is_empty() {
+            return Err(problem.unwrap_or_else(|| no_track(core)));
+        }
+        if !core.mix.armed_instruments.is_empty()
+            && let Some(problem) = problem
+        {
+            core.notice(problem.to_string());
+        }
         self.hear(core);
         let project = core.editor.project();
         let name = |track| {
@@ -313,6 +368,7 @@ impl Recording {
             .map_or(0, |h| h.pass);
 
         // Start the fallible writers before opening a diary or changing the mixer.
+        let tracks = &core.mix.armed;
         if !tracks.is_empty() {
             let facts = tracks.iter().map(|track| Facts {
                 track: *track,
@@ -329,7 +385,8 @@ impl Recording {
             core.mix.recorded.clone_from(tracks);
             core.mix.is_new = true;
         }
-        if let Some(track) = instrument {
+        let mut shared = notes::shared_sources(project, &instruments);
+        for track in instruments {
             let bars = project.bars().clone();
             let bar = bars.at(from).signature.bar_length();
             let beginning = Beginning {
@@ -340,11 +397,13 @@ impl Recording {
                 heard,
                 grid: core.preferences.input_quantize,
             };
-            let mut take = NoteTake::new(beginning, bars, &self.hands);
+            let mut take = NoteTake::new(beginning, bars, self.hands.entry(track).or_default());
+            take.shared = shared.remove(&track).unwrap_or_default();
             // Without its file a crash would take it along. Still record.
             let _ = take.write_to(&unfinished_folder(core));
-            core.note_rides = Some(crate::sounds::RecordedRides::new(track));
-            self.running.notes = Some(take);
+            core.note_rides
+                .insert(track, crate::sounds::RecordedRides::new(track));
+            self.running.notes.push(take);
         }
         self.track_changed(core);
         if !is_playing {
@@ -393,8 +452,8 @@ impl Recording {
                 take.stop(place_of(heard));
             }
         }
-        if let Some(notes) = &mut self.running.notes {
-            notes.rides = core.note_rides.take();
+        for notes in &mut self.running.notes {
+            notes.rides = core.note_rides.remove(&notes.track);
             // A crash while the last samples are on the way must not lose the last keys.
             if !self.running.audio.is_empty() {
                 let _ = notes.save();
@@ -420,7 +479,7 @@ impl Recording {
 
     /// Ends a recording and throws it away, including files still being closed.
     pub fn cancel(&mut self, core: &mut Core) {
-        core.note_rides = None;
+        core.note_rides.clear();
         let running = std::mem::take(&mut self.running);
         self.throw_away(running);
         let finishing = std::mem::take(&mut self.finishing);
@@ -431,7 +490,7 @@ impl Recording {
 
     fn throw_away(&mut self, takes: Takes) {
         self.retry_at = None;
-        if let Some(mut take) = takes.notes {
+        for mut take in takes.notes {
             // On a full disk the file still has nearly everything.
             let _ = take.save();
             match take.path().filter(|_| !take.is_empty()) {
@@ -471,23 +530,25 @@ impl Recording {
         }
     }
 
-    /// What others are told about: the instrument, because they could take it over,
-    /// and the first audio track. Until everything is in the project, or the disk
-    /// refuses it.
+    /// The presence protocol has room for two tracks. Show both kinds if possible.
     pub fn main_tracks(&self) -> [Option<TrackId>; 2] {
         let takes = match self.is_being_written() {
             true => &self.finishing,
             false => &self.running,
         };
         [
-            takes.notes.as_ref().map(|take| take.track),
-            takes.audio.first().map(|take| take.facts.track),
+            takes.notes.first().map(|take| take.track),
+            takes
+                .audio
+                .first()
+                .map(|take| take.facts.track)
+                .or_else(|| takes.notes.get(1).map(|take| take.track)),
         ]
     }
 
     /// A stopped recording is not in the project yet.
     pub fn is_finishing(&self) -> bool {
-        !self.finishing.audio.is_empty() || self.finishing.notes.is_some()
+        !self.finishing.audio.is_empty() || !self.finishing.notes.is_empty()
     }
 
     /// Its files are not complete yet.
@@ -559,14 +620,18 @@ impl Recording {
     /// append rolls back the entire edit, so keep all its inputs for the retry.
     fn arrive(&mut self, core: &mut Core, mut takes: Takes) {
         let together = core.editor.group("Record", |editor| {
-            let notes = takes.notes.as_ref().map(|take| {
-                take.land(editor).map(|_| {
-                    take.rides
-                        .as_ref()
-                        .map(|rides| rides.land(editor))
-                        .unwrap_or_default()
+            let notes = takes
+                .notes
+                .iter()
+                .map(|take| {
+                    take.land(editor).map(|_| {
+                        take.rides
+                            .as_ref()
+                            .map(|rides| rides.land(editor))
+                            .unwrap_or_default()
+                    })
                 })
-            });
+                .collect::<Vec<_>>();
             let audio = takes
                 .audio
                 .iter_mut()
@@ -582,12 +647,12 @@ impl Recording {
             Ok(landed) => landed,
             Err(error) => return self.refused(core, takes, error),
         };
-        if let Some((mut take, result)) = takes.notes.zip(notes) {
-            let retried = self.retry_at.take().is_some();
+        let mut retried = !takes.notes.is_empty() && self.retry_at.take().is_some();
+        for (mut take, result) in takes.notes.into_iter().zip(notes) {
             match result {
                 Err(error) => self.keep_notes(core, &mut take, &error.into()),
                 Ok(notices) => {
-                    if retried && !self.is_undone {
+                    if std::mem::take(&mut retried) && !self.is_undone {
                         core.notice("The last recording is in the project now.");
                     }
                     take.remove_file();
@@ -601,10 +666,10 @@ impl Recording {
     }
 
     fn refused(&mut self, core: &mut Core, mut takes: Takes, error: EditError) {
-        if matches!(error, EditError::Disk(_))
-            && let Some(take) = &mut takes.notes
-        {
-            let _ = take.save();
+        if matches!(error, EditError::Disk(_)) && !takes.notes.is_empty() {
+            for take in &mut takes.notes {
+                let _ = take.save();
+            }
             if self.retry_at.is_none() {
                 let error = SessionError::from(error);
                 core.notice(format!(
@@ -617,7 +682,7 @@ impl Recording {
             return;
         }
         let error = SessionError::from(error);
-        if let Some(mut take) = takes.notes {
+        for mut take in takes.notes {
             self.retry_at = None;
             self.keep_notes(core, &mut take, &error);
         }
@@ -702,42 +767,54 @@ impl Recording {
 
     /// What the plan must add during cycles and while the files are being completed.
     /// `None` unless it is different from the last time.
-    pub fn take_overlay(&mut self) -> Option<Option<Overlay>> {
+    pub fn take_overlay(&mut self) -> Option<BTreeMap<TrackId, Overlay>> {
         self.overlay.take()
     }
 
     fn update_overlay(&mut self) {
-        let (track, new) = if let Some(take) = &self.running.notes {
-            (take.track, take.repeated())
-        } else if let Some(take) = &self.finishing.notes
-            && !self.is_undone
-        {
-            (take.track, Some(take.finished()))
+        let new: BTreeMap<_, _> = if self.is_undone {
+            BTreeMap::new()
+        } else if self.is_finishing() {
+            self.finishing
+                .notes
+                .iter()
+                .map(|take| (take.track, take.finished()))
+                .collect()
         } else {
-            (TrackId::from_raw(0), None)
+            self.running
+                .notes
+                .iter()
+                .filter_map(|take| Some((take.track, take.repeated()?)))
+                .collect()
         };
         if new == self.repeated {
             return;
         }
-        self.overlay = Some(new.as_ref().map(|(notes, controls)| {
-            Overlay {
-                track,
-                notes: PlanNote::sorted(notes.iter().map(|note| PlanNote {
-                    start: note.start,
-                    end: note.start + note.length,
-                    key: note.key,
-                    velocity: f32::from(note.velocity) / 127.0,
-                })),
-                controls: (controls.iter())
-                    .filter_map(|control| {
-                        Some(PlanControl {
-                            tick: control.tick,
-                            kind: note_kind(control.kind, control.amount)?,
-                        })
-                    })
-                    .collect(),
-            }
-        }));
+        self.overlay = Some(
+            new.iter()
+                .map(|(&track, (notes, controls))| {
+                    (
+                        track,
+                        Overlay {
+                            notes: PlanNote::sorted(notes.iter().map(|note| PlanNote {
+                                start: note.start,
+                                end: note.start + note.length,
+                                key: note.key,
+                                velocity: f32::from(note.velocity) / 127.0,
+                            })),
+                            controls: (controls.iter())
+                                .filter_map(|control| {
+                                    Some(PlanControl {
+                                        tick: control.tick,
+                                        kind: note_kind(control.kind, control.amount)?,
+                                    })
+                                })
+                                .collect(),
+                        },
+                    )
+                })
+                .collect(),
+        );
         self.repeated = new;
     }
 
@@ -755,7 +832,7 @@ impl Recording {
         };
         let mut new = Vec::new();
         if !self.is_undone {
-            if let Some(notes) = &takes.notes {
+            for notes in &takes.notes {
                 new.push(preview_of_notes(core, notes));
             }
             new.extend(takes.audio.iter().map(|take| preview_of_audio(take, heard)));
@@ -1096,7 +1173,7 @@ impl Recording {
             self.arrive(
                 core,
                 Takes {
-                    notes: None,
+                    notes: Vec::new(),
                     audio: vec![take],
                 },
             );
@@ -1114,12 +1191,15 @@ impl Recording {
     /// What the disk has refused until the end, with the names of the tracks. It is
     /// offered after the next start if at least its file could be written.
     pub fn lost(&mut self) -> Vec<String> {
-        if let Some(take) = &mut self.finishing.notes
-            && take.save().is_err()
-        {
-            return vec![format!("the recording on “{}”", take.track_name)];
-        }
-        Vec::new()
+        self.finishing
+            .notes
+            .iter_mut()
+            .filter_map(|take| {
+                take.save()
+                    .err()
+                    .map(|_| format!("the recording on “{}”", take.track_name))
+            })
+            .collect()
     }
 }
 

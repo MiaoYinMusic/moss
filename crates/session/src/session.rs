@@ -1,6 +1,6 @@
 //! The open project: its life, its edits, and the order in which the parts work.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,7 +36,7 @@ pub struct Session {
     pub(crate) planner: Planner,
     /// See [`Planner::needs`], and the playhead for which it was computed.
     needs: (Vec<Need>, Ticks),
-    overlay: Option<Overlay>,
+    overlay: Option<BTreeMap<TrackId, Overlay>>,
     /// Edits that `sounds` has not seen: it makes some itself.
     unseen: Dirty,
     /// What the plan does not contain yet. Grows during a recording.
@@ -166,7 +166,7 @@ impl Session {
                 plugins: setup.plugins,
                 keyboards: setup.keyboards,
                 preferences: setup.preferences,
-                note_rides: None,
+                note_rides: Default::default(),
                 transport: Transport::default(),
                 mix: Mix {
                     is_new: true,
@@ -562,7 +562,7 @@ impl Session {
             input_monitoring: self.recording.monitoring(&self.core, track),
             selected: mix.selected == Some(track),
             soloed: mix.soloed.contains(&track),
-            armed: mix.armed_instrument == Some(track) || mix.armed.contains(&track),
+            armed: mix.armed_instruments.contains(&track) || mix.armed.contains(&track),
             silenced_by_solo: mix.solo.silences(track),
         }
     }
@@ -699,6 +699,8 @@ impl Session {
         let changed = core.tidy_up(&dirty);
         if self.recording.tidy_monitors(core) || changed {
             self.recording.track_changed(core);
+        } else if !dirty.tracks.is_empty() {
+            self.recording.update_keyboard(core);
         }
         add(&mut self.unplanned.0, &dirty);
         self.unplanned.1.files.extend(&news.files);
@@ -728,7 +730,7 @@ impl Session {
             return;
         }
         if let Some(overlay) = overlay {
-            self.overlay = overlay;
+            self.overlay = (!overlay.is_empty()).then_some(overlay);
         }
         if !is_held {
             self.planner.forget(dirty, &news.files, &news.tracks);
@@ -773,7 +775,8 @@ impl Core {
         };
         let armed: BTreeSet<_> = mix.armed.iter().copied().filter(is_audio).collect();
         // Somebody else can take the instrument over. Then it cannot be played here.
-        let instrument = mix.armed_instrument.filter(|id| {
+        let before = mix.armed_instruments.len();
+        mix.armed_instruments.retain(|id| {
             let slot = project.instrument(*id);
             let is_mine = slot.is_none_or(|slot| self.editor.slot_locked_by(slot.id).is_none());
             let track = project.track(*id);
@@ -781,9 +784,8 @@ impl Core {
         });
         let selected = mix.selected.filter(is_there);
         mix.modes.retain(|track, _| is_there(track));
-        let is_same = (&soloed, &armed, selected, instrument)
-            == (&mix.soloed, &mix.armed, mix.selected, mix.armed_instrument);
-        mix.armed_instrument = instrument;
+        let is_same = before == mix.armed_instruments.len()
+            && (&soloed, &armed, selected) == (&mix.soloed, &mix.armed, mix.selected);
         (mix.soloed, mix.armed, mix.selected) = (soloed, armed, selected);
         if !dirty.tracks.is_empty() {
             mix.update_solo(project);

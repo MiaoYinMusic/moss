@@ -298,9 +298,10 @@ impl Mixing {
                 exclusive,
             } => {
                 if exclusive {
-                    session.disarm_tracks();
+                    session.arm_track_exclusively(track_id(track), armed);
+                } else {
+                    session.arm_track(track_id(track), armed);
                 }
-                session.arm_track(track_id(track), armed);
             }
             // The window opens them.
             SideChain { .. }

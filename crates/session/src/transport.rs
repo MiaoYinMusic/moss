@@ -127,6 +127,9 @@ impl Session {
         if self.core.transport.recording {
             self.punch_out();
         } else if !self.core.transport.playing {
+            self.recording.hear(&self.core);
+            self.recording.release_keys();
+            self.core.engine.stop();
             let cycle = self.core.transport.active_cycle();
             return self.seek(cycle.map_or(0, |(start, _)| start));
         }

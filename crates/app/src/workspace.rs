@@ -518,8 +518,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Any number of audio tracks and one instrument are armed. Without one, the
-    /// selected instrument records. `exclusive` disarms all other tracks.
+    /// Without an armed instrument, the selected instrument records.
     pub fn toggle_arm(&mut self, track: TrackId, exclusive: bool, cx: &mut Context<Self>) {
         let kind = self.project().track(track).map(|track| track.kind);
         let Some(kind) = kind.filter(|kind| kind.has_clips()) else {
@@ -537,9 +536,10 @@ impl Workspace {
         let arm = move |this: &mut Self, cx: &mut Context<Self>| {
             let session = this.session_mut();
             if exclusive {
-                session.disarm_tracks();
+                session.arm_track_exclusively(track, on);
+            } else {
+                session.arm_track(track, on);
             }
-            session.arm_track(track, on);
             // Now it is the choice of the user, also to record both together.
             this.armed_by_key = this
                 .armed_by_key
