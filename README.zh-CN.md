@@ -111,7 +111,11 @@ Moss 的窗口布局和快捷键沿用 Logic Pro 的习惯。双击 MIDI 片段�
 
 ### 混音和并轨
 
-按 `⇧⌘I` 导入音频，修剪片段，加上渐强和渐弱。打开 **Follow Tempo**，改工程速度时音频也会跟着变。按 `X` 打开混音器，在 **Audio FX** 槽里加效果器，调音量和声像。按 `⌘B` 把循环范围或整首歌并轨成 WAV 文件。
+按 `⇧⌘I` 导入音频，修剪片段，加上渐强和渐弱。打开 **Follow Tempo**，改工程速度时音频也会跟着变。
+
+录音的节奏不准时，选中它，按 `E`。Moss 会在波形上标出它听到的每一下。按 `⌃F` 打开 Flex，把某一下拖到该在的地方，或者按 `Q` 让它们全部对齐网格。**Functions** 菜单里的 **Slice at Transient Markers** 把一段 loop 按每一下切开。录音文件始终不变，和你分享工程的人听到的也是同样的结果。
+
+按 `X` 打开混音器，在 **Audio FX** 槽里加效果器，调音量和声像。按 `⌘B` 把循环范围或整首歌并轨成 WAV 文件。
 
 ![混音器通道条上的插件槽、声像旋钮和音量推子](docs/images/mixer.png)
 
@@ -168,7 +172,7 @@ Moss 用 Rust 编写，界面用 GPUI。每个 VST3 插件实例都在独立的�
 | `moss-host` | VST3 扫描、插件进程、编辑器窗口和设置的保存 |
 | `moss-media` | 读写音频文件、生成波形数据、按内容哈希存储文件 |
 | `moss-midi` | 通过 CoreMIDI 接收键盘和控制器输入 |
-| `moss-stretch` | 变速不变调 |
+| `moss-stretch` | 变速不变调，Flex 标记，找瞬态 |
 | `moss-sync` | 通过 TCP 同步工程修改、文件、在线状态和播放进度 |
 
 详见 [Logic Pro 快捷键对照和差异](LOGIC.md)、[协作设计](COLLABORATION.md)和[程序架构](ARCHITECTURE.md)。

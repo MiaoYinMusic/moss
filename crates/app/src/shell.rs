@@ -11,15 +11,18 @@ use gpui::{
     StyleRefinement, Task, Window, div, prelude::*, px,
 };
 use moss_model::{SlotId, Ticks, TrackId, TrackKind};
-use moss_session::{Changed, Job, Meters, Session, SharingStatus};
+use moss_session::{Changed, Meters, Session, SharingStatus};
 
+use crate::audio_editor::{AudioEditor, AudioEvent};
 use crate::bench::Bench;
 use crate::bounce_dialog::BounceDialog;
+use crate::bridge::audio::Audio;
 use crate::bridge::library::Library;
 use crate::bridge::mixing::Mixing;
 use crate::bridge::notes::Notes;
 use crate::bridge::people::People;
 use crate::bridge::projects;
+use crate::busy::Busy;
 use crate::channel_strip::StripEvent;
 use crate::commands::{self, plain_command};
 use crate::control_bar::NumberDrag;
@@ -33,7 +36,7 @@ use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::people_panel::{PeopleEvent, PeoplePanel};
 use crate::piano_roll::{PianoRoll, RollEvent};
 use crate::share_dialog::{ShareDialog, ShareEvent};
-use crate::timeline::{EditSignature, OpenPianoRoll, Timeline};
+use crate::timeline::{EditSignature, OpenEditor, Timeline};
 use crate::ui::Floating;
 use crate::workspace::{Command, Workspace};
 use crate::{panels, program, theme, ui};
@@ -62,6 +65,8 @@ pub struct Shell {
     notes: Notes,
     pub people: People,
     pub roll: Entity<PianoRoll>,
+    pub audio: Entity<AudioEditor>,
+    pub sounds: Audio,
     /// Made when it is first wanted.
     typing: Option<Entity<MusicalTyping>>,
     pub people_panel: Entity<PeoplePanel>,
@@ -77,7 +82,7 @@ pub struct Shell {
     /// What else the control bar shows about the engine.
     pub status: Status,
     /// What takes time now.
-    pub jobs: Vec<Job>,
+    pub jobs: Busy,
     /// A number in the LCD is being dragged.
     pub number_drag: Option<NumberDrag>,
     /// Something is being typed in the LCD or a dialog.
@@ -128,24 +133,34 @@ impl Shell {
         });
         let mixing = Mixing::new(library, cx);
         let roll = cx.new(PianoRoll::new);
+        let audio = cx.new(AudioEditor::new);
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
 
         cx.observe(&document, |_, _, cx| cx.notify()).detach();
         // Everything that the timeline changes by itself also shows in the bars.
-        cx.observe(&timeline, |_, _, cx| cx.notify()).detach();
+        cx.observe(&timeline, |this, timeline, cx| {
+            let division = timeline.read(cx).grid.division;
+            (this.audio).update(cx, |audio, cx| audio.set_division(division, cx));
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(&timeline, window, |this, _, event, window, cx| {
             let EditSignature(start) = *event;
             this.open_entry(Subject::Signature { start }, true, window, cx);
         })
         .detach();
-        cx.subscribe_in(
-            &timeline,
-            window,
-            |this, _, _: &OpenPianoRoll, window, cx| {
-                this.open_lower(Lower::PianoRoll, window, cx);
-            },
-        )
+        cx.subscribe_in(&timeline, window, |this, _, _: &OpenEditor, window, cx| {
+            this.open_lower(Lower::Editor, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&audio, window, |this, _, menu: &OpenMenu, window, cx| {
+            this.open_menu(menu, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&audio, window, |this, _, event: &AudioEvent, window, cx| {
+            this.audio_event(event, window, cx);
+        })
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, menu: &OpenMenu, window, cx| {
             this.open_menu(menu, window, cx);
@@ -209,6 +224,8 @@ impl Shell {
             notes: Notes::default(),
             people: People::default(),
             roll,
+            audio,
+            sounds: Audio::default(),
             typing: None,
             people_panel,
             history,
@@ -218,7 +235,7 @@ impl Shell {
             last_dropout: None,
             has_dropouts: false,
             status: Status::default(),
-            jobs: w.session().jobs(),
+            jobs: Busy::new(w.session().jobs()),
             number_drag: None,
             entry: None,
             open_popup: None,
@@ -249,6 +266,7 @@ impl Shell {
         }
         let changed = self.document.update(cx, Workspace::tick);
         self.tell_views(&changed, cx);
+        self.keep_focus(window, cx);
         for key in &changed.keys {
             if let Some(command) = commands::from_plugin_window(key) {
                 let (focus, action) = (self.focus.clone(), (command.action)());
@@ -262,7 +280,7 @@ impl Shell {
             cx.defer(program::quit);
         }
         if changed.jobs {
-            self.jobs = self.document.read(cx).session().jobs();
+            self.jobs.set(self.document.read(cx).session().jobs());
             cx.notify();
         }
         self.intervals += 1;
@@ -271,7 +289,7 @@ impl Shell {
             self.read_meters(cx);
             let sharing = self.document.read(cx).session().sharing();
             let is_busy =
-                playing || !self.jobs.is_empty() || sharing.status != SharingStatus::NotShared;
+                playing || !self.jobs.is_idle() || sharing.status != SharingStatus::NotShared;
             if is_busy != self.awake.is_some() {
                 self.awake = is_busy.then(Awake::new);
             }
@@ -302,6 +320,7 @@ impl Shell {
 
     fn tell_views(&mut self, changed: &Changed, cx: &mut Context<Self>) {
         let side = self.layout.side;
+        let editor_is_open = self.layout.lower == Some(Lower::Editor);
         let selected = self.document.read(cx).selection().regions.clone();
         let (problem, redraw) = self.document.update(cx, |w, cx| {
             let session = w.session_mut();
@@ -316,6 +335,9 @@ impl Shell {
                 self.share_dialog.as_ref(),
                 cx,
             );
+            if editor_is_open {
+                self.sounds.changed(w, changed, &self.audio, cx);
+            }
             (problem, redraw)
         });
         if let Some(problem) = problem {
@@ -361,9 +383,11 @@ impl Shell {
         if self.document.read(cx).is_closed() {
             return;
         }
-        if self.layout.lower == Some(Lower::PianoRoll) {
-            self.document.update(cx, |w, cx| {
-                self.notes.frame(w.session(), &self.roll, cx);
+        if self.layout.lower == Some(Lower::Editor) {
+            let is_audio = self.edits_audio(cx);
+            self.document.update(cx, |w, cx| match is_audio {
+                true => self.sounds.frame(w.session(), &self.audio, cx),
+                false => self.notes.frame(w.session(), &self.roll, cx),
             });
         }
         self.status.playhead = self.document.read(cx).playhead();
@@ -486,10 +510,11 @@ impl Shell {
         });
     }
 
-    /// Moves the notes of the selected regions to the grid of the LCD.
+    /// Moves the notes and the hits of the selected regions to the grid of the LCD.
     pub fn quantize(&mut self, cx: &mut Context<Self>) {
         let quantize = Quantize::of_division(self.timeline.read(cx).grid.division);
-        let regions = self.selected_midi(cx);
+        let regions = self.document.read(cx).selected_regions();
+        let regions = regions.map(|clip| clip.id.raw()).collect();
         self.region_event(&RegionEvent::SetQuantize { regions, quantize }, cx);
     }
 
@@ -522,7 +547,7 @@ impl Shell {
                 w.bridge(cx, |session, cx| notes.roll_event(session, event, roll, cx));
             }
         });
-        if matches!(event, RollEvent::Close) && self.layout.lower == Some(Lower::PianoRoll) {
+        if matches!(event, RollEvent::Close) && self.layout.lower == Some(Lower::Editor) {
             self.layout.lower = None;
             self.focus_tracks(window, cx);
         }
@@ -808,11 +833,15 @@ impl Shell {
 
     pub fn open_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
         self.layout.lower = Some(lower);
-        if lower == Lower::PianoRoll {
-            self.roll.focus_handle(cx).focus(window, cx);
-        } else {
-            self.mixer_focus.focus(window, cx);
-        }
+        let focus = match lower {
+            Lower::Editor if self.edits_audio(cx) => {
+                self.show_audio(cx);
+                self.audio.focus_handle(cx)
+            }
+            Lower::Editor => self.roll.focus_handle(cx),
+            Lower::Mixer => self.mixer_focus.clone(),
+        };
+        focus.focus(window, cx);
         cx.notify();
     }
 
@@ -933,6 +962,7 @@ impl Shell {
                 }),
             );
         let full = StyleRefinement::default().size_full();
+        let is_audio = self.edits_audio(cx);
         div()
             .relative()
             .flex_none()
@@ -940,9 +970,13 @@ impl Shell {
             .border_t_1()
             .border_color(theme::border())
             .map(|part| match lower {
-                Lower::PianoRoll => part
-                    .debug_selector(|| "region-editor".into())
-                    .child(self.roll.clone().cached(full)),
+                Lower::Editor => {
+                    let part = part.debug_selector(|| "region-editor".into());
+                    match is_audio {
+                        true => part.child(self.audio.clone().cached(full)),
+                        false => part.child(self.roll.clone().cached(full)),
+                    }
+                }
                 Lower::Mixer => part
                     .track_focus(&self.mixer_focus)
                     .focus(|s| s.border_color(theme::focus()))

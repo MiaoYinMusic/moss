@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashSet};
 use super::*;
 use crate::demo::SplitMix64;
 use crate::{
-    Agent, Bpm, ChangeId, ChangeKind, ClipTarget, ControlKind, EditError, Loop, NewControl,
-    TimeSignature, UndoScope,
+    Agent, Bpm, ChangeId, ChangeKind, ClipTarget, ControlKind, EditError, FlexMode, FlexPoint,
+    Loop, NewControl, TimeSignature, UndoScope,
 };
 
 struct Session {
@@ -62,7 +62,7 @@ impl Session {
             .flat_map(|track| project.slots(*track))
             .map(|slot| slot.id)
             .collect();
-        let action = self.below(42);
+        let action = self.below(47);
         let tick = self.rng.below(40) as Ticks * BEAT + self.rng.below(3) as Ticks * 77;
         let (clip, track) = (self.pick(&clips), self.pick(&tracks));
         let few = self.some(&clips);
@@ -178,6 +178,30 @@ impl Session {
                     amount: 1.0,
                 };
                 e.record_midi(track, into, tick, tick + 2 * BAR, &played, &[pedal])?;
+            }
+            (42, _, Some(track), ..) => {
+                let modes = [None, Some(FlexMode::Slicing), Some(FlexMode::Polyphonic)];
+                e.set_track_flex(track, modes[number % 3])?;
+            }
+            (43 | 44, Some(clip), _, _, Some(source)) => {
+                let frame = number as i64 * 190;
+                let heard = e.project().flex(source).heard_at(frame as f64) as i64;
+                let point = FlexPoint::new(frame, heard + tick / 100 - 3_000);
+                e.flex(clip, &[point], "Move Flex Marker")?;
+            }
+            (45, Some(clip), _, _, Some(source)) => {
+                let map = e.project().flex(source);
+                let frames = map.points().iter().map(|point| point.frame);
+                let frames: Vec<_> = frames.skip(number % 3).step_by(2).collect();
+                match number % 4 {
+                    0 => e.reset_flex(&few)?,
+                    1 => drop(e.slice_clip(clip, &frames)?),
+                    _ => e.delete_flex_markers(clip, &frames)?,
+                }
+            }
+            (46, Some(clip), ..) => {
+                let hits: Vec<_> = (0..8).map(|i| i * 24_000 + number as i64 * i).collect();
+                e.quantize_audio(clip, &hits, BEAT / 2, (number % 3) as f64 / 2.0)?;
             }
             (39, ..) => {
                 e.set_agent(Some(Agent {

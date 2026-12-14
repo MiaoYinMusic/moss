@@ -1,0 +1,301 @@
+//! Flex Time: markers that say when a place of a recording is heard. The file
+//! never changes. Everything between two markers is stretched evenly.
+//!
+//! Both sides of a marker are frames, not ticks: what nobody has moved is then
+//! heard exactly where it was recorded, and plays sample by sample as it is.
+
+use std::sync::Arc;
+
+use crate::{Clip, FlexId, Project, Recording, SAMPLE_RATE, SourceId, Ticks, Track};
+
+/// Two markers are never heard closer together than this: one millisecond.
+pub(crate) const CLOSEST: i64 = SAMPLE_RATE as i64 / 1000;
+
+/// How the sound between the markers is made to fit. A setting of the track.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum FlexMode {
+    /// Cut at the transients. The pieces move and keep their sound.
+    Slicing,
+    /// Stretched without a change of pitch.
+    Polyphonic,
+}
+
+impl FlexMode {
+    /// As it is written in the file, which must never change. The negative number is
+    /// a mode that is switched off.
+    pub(crate) fn number(self) -> i64 {
+        match self {
+            Self::Slicing => 1,
+            Self::Polyphonic => 2,
+        }
+    }
+
+    /// A mode that only a newer Moss knows is stretched, which suits most.
+    pub(crate) fn from_number(number: i64) -> Option<Self> {
+        match number {
+            i64::MIN..=0 => None,
+            1 => Some(Self::Slicing),
+            2.. => Some(Self::Polyphonic),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FlexMarker {
+    pub id: FlexId,
+    pub frame: i64,
+    pub heard_at: i64,
+}
+
+/// A place in a file, and where it is heard. No two markers of a recording have
+/// the same `frame`, so it also says which marker is meant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FlexPoint {
+    /// In the file, counted at [`SAMPLE_RATE`].
+    pub frame: i64,
+    /// The frame that would be heard at that time without Flex.
+    pub heard_at: i64,
+}
+
+/// Which frame of a file is heard when, as its markers say. Straight lines lie
+/// between them. Before the first and behind the last one the sound is only
+/// shifted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FlexMap(Arc<[FlexPoint]>);
+
+impl FlexPoint {
+    pub fn new(frame: i64, heard_at: i64) -> Self {
+        Self { frame, heard_at }
+    }
+
+    pub(crate) fn follows(&self, before: &Self) -> bool {
+        self.frame > before.frame && self.heard_at.saturating_sub(before.heard_at) >= CLOSEST
+    }
+}
+
+impl FlexMap {
+    /// Leaves out what cannot be: after a merge, markers may lie on the same
+    /// frame or have passed each other. `markers` are sorted by frame and id.
+    pub(crate) fn new(frames: u64, markers: &[FlexMarker]) -> Self {
+        let frames = i64::try_from(frames).unwrap_or(i64::MAX);
+        let mut points: Vec<FlexPoint> = Vec::with_capacity(markers.len());
+        for (i, marker) in markers.iter().enumerate() {
+            // Of two on one frame, the one with the later id stays.
+            let is_last = markers.get(i + 1).is_none_or(|m| m.frame != marker.frame);
+            let inside = |frame| (0..=frames).contains(&frame);
+            let fits = is_last && inside(marker.frame) && inside(marker.heard_at);
+            let fits_behind = |p: &FlexPoint| marker.heard_at - p.heard_at >= CLOSEST;
+            if fits && points.last().is_none_or(fits_behind) {
+                points.push(FlexPoint::new(marker.frame, marker.heard_at));
+            }
+        }
+        Self(points.into())
+    }
+
+    /// This map after markers have been put on these places or moved there. What
+    /// lies behind the next marker stays where it is, and what lies behind the
+    /// `edges` of the region, too: they get markers if nothing else holds it.
+    /// `None` if markers would pass each other.
+    pub fn with(&self, edges: (FlexPoint, FlexPoint), points: &[FlexPoint]) -> Option<Self> {
+        let (first, last) = edges;
+        let mut all = self.0.to_vec();
+        let moves =
+            |point: &&FlexPoint| self.heard_at(point.frame as f64).round() as i64 != point.heard_at;
+        let moved: Vec<_> = points.iter().filter(moves).map(|p| p.frame).collect();
+        for point in points {
+            match all.binary_search_by_key(&point.frame, |p| p.frame) {
+                Ok(index) => all[index] = *point,
+                Err(index) => all.insert(index, *point),
+            }
+        }
+        if let (Some(low), Some(high)) = (moved.iter().min(), moved.iter().max()) {
+            let left = all.iter().any(|p| first.frame <= p.frame && p.frame < *low);
+            let right = all.iter().any(|p| *high < p.frame && p.frame <= last.frame);
+            let edges = [
+                (first, first.frame < *low && !left),
+                (last, last.frame > *high && !right),
+            ];
+            for (edge, _) in edges.iter().filter(|(_, is_missing)| *is_missing) {
+                let index = all.partition_point(|p| p.frame < edge.frame);
+                all.insert(index, *edge);
+            }
+        }
+        let is_in_order = all.windows(2).all(|pair| pair[1].follows(&pair[0]));
+        is_in_order.then(|| Self(all.into()))
+    }
+
+    /// Growing in both values.
+    pub fn points(&self) -> &[FlexPoint] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Where this frame of the file is heard.
+    pub fn heard_at(&self, frame: f64) -> f64 {
+        along(&self.0, frame, |point| (point.frame, point.heard_at))
+    }
+
+    /// The frame of the file that is heard there.
+    pub fn frame_at(&self, heard_at: f64) -> f64 {
+        along(&self.0, heard_at, |point| (point.heard_at, point.frame))
+    }
+}
+
+/// Follows the lines from the first value of a pair to the second.
+fn along(points: &[FlexPoint], x: f64, pair: impl Fn(&FlexPoint) -> (i64, i64)) -> f64 {
+    let next = points.partition_point(|point| pair(point).0 as f64 <= x);
+    let at = |index: usize| {
+        let (x, y) = pair(&points[index]);
+        (x as f64, y as f64)
+    };
+    let shifted = |(x0, y0): (f64, f64)| x - x0 + y0;
+    match next {
+        _ if points.is_empty() => x,
+        0 => shifted(at(0)),
+        end if end == points.len() => shifted(at(end - 1)),
+        _ => {
+            let ((x0, y0), (x1, y1)) = (at(next - 1), at(next));
+            y0 + (x - x0) * (y1 - y0) / (x1 - x0)
+        }
+    }
+}
+
+/// From where to where a marker on `frame` can be dragged while these two stay.
+/// Nothing is squeezed to less than an eighth. `None` if there is no room.
+pub fn flex_room(frame: i64, before: FlexPoint, after: FlexPoint) -> Option<(i64, i64)> {
+    let least = |frames: i64| (frames / 8).max(CLOSEST);
+    let low = before
+        .heard_at
+        .checked_add(least(frame.checked_sub(before.frame)?))?;
+    let high = after
+        .heard_at
+        .checked_sub(least(after.frame.checked_sub(frame)?))?;
+    (low <= high).then_some((low, high))
+}
+
+impl Recording {
+    /// The frame at this time of the source if nothing is flexed.
+    pub fn frame_of(&self, tick: Ticks) -> f64 {
+        self.beat_zero as f64 + tick as f64 * self.bpm.samples_per_tick(SAMPLE_RATE)
+    }
+
+    /// The opposite of [`Self::frame_of`], with a fraction.
+    pub fn tick_of(&self, frame: f64) -> f64 {
+        (frame - self.beat_zero as f64) / self.bpm.samples_per_tick(SAMPLE_RATE)
+    }
+}
+
+impl Clip {
+    /// When a frame that is heard at `heard_at` in its recording is heard on the
+    /// timeline, in the first pass of a loop.
+    pub fn tick_of_frame(&self, recording: &Recording, heard_at: f64) -> f64 {
+        let tick = recording.tick_of(heard_at) - self.source_start as f64;
+        self.start as f64 + tick * self.ratio
+    }
+
+    /// The opposite of [`Self::tick_of_frame`].
+    pub fn frame_of_tick(&self, recording: &Recording, tick: f64) -> f64 {
+        let tick = (tick - self.start as f64) / self.ratio;
+        let per_tick = recording.bpm.samples_per_tick(SAMPLE_RATE);
+        recording.frame_of(self.source_start) + tick * per_tick
+    }
+}
+
+impl Track {
+    /// How a recording with this map sounds on this track. `None`: as without
+    /// Flex.
+    pub(crate) fn bend(&self, map: &FlexMap, speed: f64) -> Option<(FlexMode, FlexMap)> {
+        let mode = self.flex?;
+        let is_natural = (speed - 1.0).abs() <= 1e-9;
+        // Polyphonic is also what stretches a track without Flex.
+        let does_nothing = if is_natural {
+            map.points().iter().all(|p| p.frame == p.heard_at)
+        } else {
+            map.is_empty() && mode == FlexMode::Polyphonic
+        };
+        (!does_nothing).then(|| (mode, map.clone()))
+    }
+}
+
+impl Project {
+    /// The flex markers of a recording, also if the track has Flex switched off.
+    pub fn flex(&self, source: SourceId) -> FlexMap {
+        self.flexes.get(&source).cloned().unwrap_or_default()
+    }
+
+    /// Where a region of audio begins and ends in its file. Flex does not move
+    /// these points.
+    pub fn flex_edges(&self, clip: &Clip) -> Option<(FlexPoint, FlexPoint)> {
+        let recording = self.recording(clip.source)?;
+        let map = self.flex(clip.source);
+        let frames = recording.frames as f64;
+        let edge = |tick| {
+            let heard = recording.frame_of(tick).round().clamp(0.0, frames);
+            let frame = map.frame_at(heard).round().clamp(0.0, frames);
+            FlexPoint::new(frame as i64, heard as i64)
+        };
+        Some((edge(clip.source_start), edge(clip.source_end)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn marker(id: u128, frame: i64, heard_at: i64) -> FlexMarker {
+        FlexMarker {
+            id: FlexId::from_raw(id),
+            frame,
+            heard_at,
+        }
+    }
+
+    #[test]
+    fn the_map_goes_both_ways() {
+        let markers = [marker(1, 24_000, 24_000), marker(2, 48_000, 72_000)];
+        let map = FlexMap::new(96_000, &markers);
+        for (frame, heard) in [
+            (-100.0, -100.0),
+            (24_000.0, 24_000.0),
+            (36_000.0, 48_000.0),
+            (48_000.0, 72_000.0),
+            (50_000.0, 74_000.0),
+        ] {
+            assert_eq!(map.heard_at(frame), heard);
+            assert_eq!(map.frame_at(heard), frame);
+        }
+        assert_eq!(FlexMap::default().heard_at(5.5), 5.5);
+    }
+
+    #[test]
+    fn markers_that_two_people_have_put_across_each_other_are_left_out() {
+        let markers = [
+            marker(9, -5, 500),
+            marker(1, 1_000, 1_000),
+            marker(2, 2_000, 1_047),
+            marker(3, 3_000, 5_000),
+            marker(4, 3_000, 6_000),
+            marker(5, 4_000, 6_001),
+            marker(6, 5_000, 99_000),
+            marker(7, 99_000, 50_000),
+        ];
+        let map = FlexMap::new(96_000, &markers);
+        let expected = [FlexPoint::new(1_000, 1_000), FlexPoint::new(3_000, 6_000)];
+        assert_eq!(map.points(), expected);
+    }
+
+    #[test]
+    fn marker_bounds_can_reach_the_largest_frame() {
+        let start = FlexPoint::new(0, 0);
+        let end = FlexPoint::new(i64::MAX, i64::MAX);
+        let map = FlexMap::default()
+            .with((start, end), &[FlexPoint::new(1000, 1050)])
+            .unwrap();
+        assert_eq!(map.points().last(), Some(&end));
+        let near = FlexPoint::new(i64::MAX - 2, i64::MAX - 2);
+        assert_eq!(flex_room(i64::MAX - 1, near, end), None);
+    }
+}

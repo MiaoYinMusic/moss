@@ -9,15 +9,14 @@ use gpui::{
     Stateful, Window, div, prelude::*, px,
 };
 use moss_model::{Bars, Bpm, MAX_TIME, Ticks, TimeSignature};
-use moss_session::JobKind;
 use serde::{Deserialize, Serialize};
 
 use crate::bridge::people::TOGETHER;
+use crate::busy;
 use crate::channel_strip::{StripEvent, db_text, decibels, fraction};
 use crate::commands::{
-    Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleInspector,
-    ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, TogglePianoRoll, ToggleUndoHistory,
-    hint,
+    Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleEditor, ToggleInspector,
+    ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, ToggleUndoHistory, hint,
 };
 use crate::entry::Subject;
 use crate::icons::Icon;
@@ -51,7 +50,7 @@ struct Room {
     volume: bool,
     /// How hard the computer works.
     load: bool,
-    /// What takes time at the moment.
+    /// What must be said in words.
     status: bool,
 }
 
@@ -81,7 +80,8 @@ impl Room {
             skip: take(SKIP),
             volume: take(VOLUME),
             load: take(LOAD),
-            status: take(STATUS),
+            // It takes the place of the ring.
+            status: take(STATUS - busy::RING),
         }
     }
 }
@@ -157,10 +157,10 @@ impl Shell {
         // These must be seen in every window: why there is no sound, and the only
         // job that was asked for and can be cancelled. They take the place of the
         // master volume, which is also in the inspector.
-        let is_urgent = !has_audio || self.jobs.iter().any(|job| job.kind == JobKind::Bouncing);
-        let status = (room.status || is_urgent)
-            .then(|| self.render_status(cx))
-            .flatten();
+        // Everything else that takes time is only a ring, which says more when asked.
+        let is_urgent = !has_audio || self.jobs.bounce().is_some();
+        let status = is_urgent.then(|| self.render_status(cx)).flatten();
+        let ring = (!is_urgent).then(|| busy::ring(&self.jobs, cx));
         let needs_place = is_urgent && !room.status;
         let has_volume = room.volume && has_audio && !needs_place;
         let lcd = Lcd {
@@ -230,9 +230,17 @@ impl Shell {
                     .items_center()
                     .gap(px(10.0))
                     .child(click)
-                    .child(div().flex_1().min_w_0().flex().justify_center().children(
-                        status.map(|status| status.flex_1().min_w_0().max_w(px(STATUS + 50.0))),
-                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .justify_center()
+                            .children(
+                                status.map(|it| it.flex_1().min_w_0().max_w(px(STATUS + 50.0))),
+                            )
+                            .children(ring),
+                    )
                     .children(volume)
                     .child(ui::capsule().children(together).child(share))
                     .child(self.render_panels(cx)),
@@ -271,11 +279,11 @@ impl Shell {
                     "editor-toggle",
                     "Editor",
                     Icon::PianoRoll,
-                    lit(lower == Some(Lower::PianoRoll)),
+                    lit(lower == Some(Lower::Editor)),
                 )
-                .tooltip(ui::tip(hint::<TogglePianoRoll>()))
+                .tooltip(ui::tip(hint::<ToggleEditor>()))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_lower(Lower::PianoRoll, window, cx);
+                    this.toggle_lower(Lower::Editor, window, cx);
                 })),
             )
     }
@@ -421,9 +429,10 @@ impl Shell {
             .map(|volume| div().flex_none().child(volume))
     }
 
-    /// Why there is no sound, or else what takes time now.
-    fn render_status(&self, cx: &mut Context<Self>) -> Option<Div> {
+    /// Why there is no sound, or else how far the bounce is.
+    fn render_status(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let small = div()
+            .id("status")
             .debug_selector(|| "status".to_owned())
             .text_size(px(11.0))
             .line_height(px(14.0))
@@ -433,45 +442,25 @@ impl Shell {
             let problem = div().line_clamp(3).child(problem.to_owned());
             return Some(small.text_color(theme::alarm()).child(problem));
         }
-        // A bounce was asked for, and the rest happens by itself.
-        let jobs = &self.jobs;
-        let is_bounce = |kind| kind == JobKind::Bouncing;
-        let job = jobs
-            .iter()
-            .find(|job| is_bounce(job.kind))
-            .or(jobs.first())?;
-        let verb = match job.kind {
-            JobKind::Loading => "Loading",
-            JobKind::Importing => "Importing",
-            JobKind::Rendering => "Rendering",
-            JobKind::Bouncing => "Bouncing",
-            JobKind::Sending => "Sending",
-            JobKind::Receiving => "Receiving",
-        };
-        let more = match jobs.len() - 1 {
-            0 => String::new(),
-            more => format!(" and {more} more"),
-        };
-        let done = job.fraction.unwrap_or(0.0).clamp(0.0, 1.0);
-        let name = ui::text("job", format!("{verb} {}{more}", job.name));
-        let cancel = is_bounce(job.kind).then(|| {
+        let job = self.jobs.bounce()?;
+        let cancel =
             ui::button("cancel-bounce", "Cancel").on_click(cx.listener(|this, _, _, cx| {
                 this.document.update(cx, |w, cx| {
                     w.with_session(cx, |session| session.cancel_bounce());
                 });
-            }))
-        });
+            }));
+        let words = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(ui::text("job", busy::title(job)).flex_1().truncate())
+            .child(cancel);
         Some(
             small
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(name.flex_1().truncate())
-                        .children(cancel),
-                )
-                .child(ui::progress(done).mt(px(5.0))),
+                .child(words)
+                .child(ui::progress(busy::done(job)).mt(px(5.0)))
+                // The bounce may wait for something else.
+                .tooltip(busy::list(&cx.entity())),
         )
     }
 

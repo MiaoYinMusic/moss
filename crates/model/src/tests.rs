@@ -1,6 +1,7 @@
 //! What people do with projects, alone and together.
 
 mod editing;
+mod flex;
 mod folder;
 mod playing;
 mod random;
@@ -169,5 +170,8 @@ fn check(editor: &Editor) {
         assert!(clip.start >= 0 && clip.length > 0 && clip.end() <= crate::MAX_TIME);
         assert!(clip.source_start < clip.source_end);
         assert!(clip.repeats_until >= clip.end());
+        for pair in project.flex(clip.source).points().windows(2) {
+            assert!(pair[0].frame < pair[1].frame && pair[0].heard_at < pair[1].heard_at);
+        }
     }
 }

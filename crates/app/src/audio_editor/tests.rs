@@ -1,0 +1,514 @@
+use super::*;
+use crate::commands::{DeleteSelection, SliceAtTransients, ZoomIn};
+use gpui::{Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
+use moss_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
+use moss_session::Transient;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+const DRUMS: ClipId = ClipId::from_raw(0x1001);
+const ALT: Modifiers = Modifiers {
+    alt: true,
+    control: false,
+    shift: false,
+    platform: false,
+    function: false,
+};
+/// Switches the grid off for one drag, but for what can be told apart.
+const FINE: Modifiers = Modifiers {
+    control: true,
+    shift: true,
+    ..ALT
+};
+
+/// What the focused editor does not use reaches the window.
+struct Parent(Entity<AudioEditor>, Rc<RefCell<Vec<&'static str>>>);
+impl Render for Parent {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (deleted, zoomed) = (self.1.clone(), self.1.clone());
+        div()
+            .size_full()
+            .key_context("Daw")
+            .child(self.0.clone())
+            .on_action(move |_: &DeleteSelection, _, _| deleted.borrow_mut().push("delete"))
+            .on_action(move |_: &ZoomIn, _, _| zoomed.borrow_mut().push("zoom"))
+            .on_action(|_: &SliceAtTransients, _, _| {})
+    }
+}
+
+/// The editor next to a project that does what it asks for.
+struct Rig<'a> {
+    editor: Entity<AudioEditor>,
+    project: Editor,
+    cx: &'a mut VisualTestContext,
+    events: Rc<RefCell<Vec<AudioEvent>>>,
+    /// Reached the window.
+    passed_on: Rc<RefCell<Vec<&'static str>>>,
+    hits: Vec<i64>,
+}
+
+impl<'a> Rig<'a> {
+    fn new(cx: &'a mut TestAppContext) -> Self {
+        cx.update(crate::commands::bind_keys);
+        let editor = cx.new(AudioEditor::new);
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let queue = events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&editor, move |_, e: &AudioEvent, _| {
+                queue.borrow_mut().push(e.clone())
+            })
+            .detach()
+        });
+        let passed_on = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view(|_, _| Parent(editor.clone(), passed_on.clone()));
+        cx.simulate_resize(size(px(1040.0), px(320.0)));
+        let mut project = demo::editor(2, 7);
+        let clip = project.project().clip(DRUMS).unwrap().clone();
+        project
+            .set_track_flex(clip.track, Some(FlexMode::Slicing))
+            .unwrap();
+        let mut rig = Self {
+            editor,
+            project,
+            cx,
+            events,
+            passed_on,
+            // At 120 BPM, an eighth note is 12 000 frames.
+            hits: (1..8).map(|i| i * 12_000).collect(),
+        };
+        rig.show(&[DRUMS]);
+        rig
+    }
+
+    fn show(&mut self, selected: &[ClipId]) {
+        let project = self.project.project();
+        let track = project.clip(DRUMS).unwrap().track;
+        let hits = self.hits.iter().map(|frame| Transient {
+            frame: *frame as u64,
+            strength: 1.0,
+        });
+        let analysis = Arc::new(Analysis {
+            transients: hits.collect(),
+            mode: FlexMode::Slicing,
+        });
+        let mut regions: Vec<_> = (project.clips_on(track))
+            .map(|clip| AudioRegion {
+                clip: clip.clone(),
+                recording: *project.recording(clip.source).unwrap(),
+                flex: project.flex(clip.source),
+                edges: project.flex_edges(clip).unwrap(),
+                analysis: Some(analysis.clone()),
+                peaks: None,
+                frames: None,
+                name: clip.name.clone(),
+                colors: crate::theme::track(0),
+            })
+            .collect();
+        regions.sort_by_key(|region| region.clip.start);
+        let content = AudioContent {
+            track,
+            name: "Drums".into(),
+            mode: project.track(track).unwrap().flex,
+            regions,
+            bars: project.bars().clone(),
+            bpm: project.bpm(),
+        };
+        let selected = selected.to_vec();
+        self.editor
+            .update(self.cx, |e, cx| e.set_content(Some(content), selected, cx));
+        self.cx.run_until_parked();
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&AudioEditor) -> T) -> T {
+        self.cx.read(|cx| f(self.editor.read(cx)))
+    }
+
+    /// Where this frame of the drums is heard now, in the upper or lower half.
+    fn at(&self, frame: i64, part: f32) -> Pt {
+        self.read(|e| {
+            let region = e.region(DRUMS).unwrap();
+            let waves = e.waves();
+            let y = waves.top() + waves.size.height * part;
+            point(e.x(region.tick_of(&region.flex, frame)), y)
+        })
+    }
+
+    fn click(&mut self, at: Pt, count: usize) {
+        let down = MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: count,
+            ..Default::default()
+        };
+        let up = MouseUpEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: count,
+            ..Default::default()
+        };
+        self.cx.simulate_event(down);
+        self.cx.simulate_event(up);
+    }
+
+    fn double_click(&mut self, at: Pt) {
+        self.click(at, 1);
+        self.click(at, 2);
+    }
+
+    /// The same drums on their own track, three beats later.
+    fn copy(&mut self) -> ClipId {
+        let clip = self.project.project().clip(DRUMS).unwrap().clone();
+        let target = ClipTarget {
+            clip: DRUMS,
+            track: clip.track,
+            start: clip.start + 3 * TICKS_PER_QUARTER,
+        };
+        self.project.copy_clips(&[target], false).unwrap()[0]
+    }
+
+    fn drag(&mut self, from: Pt, to: Pt, modifiers: Modifiers) {
+        let button = MouseButton::Left;
+        self.cx.simulate_mouse_down(from, button, NONE);
+        let middle = from + (to - from) / 2.0;
+        self.cx.simulate_mouse_move(middle, button, modifiers);
+        self.cx.simulate_mouse_move(to, button, modifiers);
+        self.cx.simulate_mouse_up(to, button, modifiers);
+    }
+
+    fn take(&self) -> Vec<AudioEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+
+    /// Carries out the only edit that was asked for, and returns the markers.
+    fn apply(&mut self) -> Vec<(i64, i64)> {
+        match &self.take()[..] {
+            [
+                AudioEvent::Flex {
+                    clip,
+                    points,
+                    label,
+                },
+            ] => {
+                self.project.flex(*clip, points, label).unwrap();
+            }
+            [AudioEvent::DeleteMarker { clip, frame }] => {
+                self.project.delete_flex_markers(*clip, &[*frame]).unwrap();
+            }
+            other => panic!("{other:?}"),
+        }
+        self.show(&[DRUMS]);
+        let project = self.project.project();
+        let source = project.clip(DRUMS).unwrap().source;
+        let map = project.flex(source);
+        map.points().iter().map(|p| (p.frame, p.heard_at)).collect()
+    }
+}
+
+const NONE: Modifiers = Modifiers { alt: false, ..ALT };
+
+#[gpui::test]
+fn the_upper_half_makes_one_marker_and_the_lower_half_three(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    // Next to a hit, the marker goes right onto it.
+    let near = rig.at(36_000, 0.25) + point(px(3.0), px(0.0));
+    rig.click(near, 1);
+    assert_eq!(rig.apply(), [(36_000, 36_000)]);
+    let low = rig.at(72_000, 0.75);
+    rig.click(low, 1);
+    let all = [
+        (36_000, 36_000),
+        (60_000, 60_000),
+        (72_000, 72_000),
+        (84_000, 84_000),
+    ];
+    assert_eq!(rig.apply(), all);
+    // A click on a marker only chooses it.
+    let marker = rig.at(60_000, 0.75);
+    rig.click(marker, 1);
+    assert_eq!(rig.take(), []);
+    assert_eq!(rig.read(|e| e.marker), Some((DRUMS, 60_000)));
+}
+
+#[gpui::test]
+fn a_dragged_hit_snaps_to_the_grid_and_the_others_stay(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    // To the third beat, from a sixteenth after it.
+    rig.hits[3] = 54_000;
+    rig.show(&[DRUMS]);
+    let (from, to) = (rig.at(54_000, 0.75), rig.at(48_000, 0.75));
+    rig.drag(from, to + point(px(2.0), px(0.0)), NONE);
+    let points = [(36_000, 36_000), (54_000, 48_000), (60_000, 60_000)];
+    assert_eq!(rig.apply(), points);
+    // Without the grid, it goes where the pointer is.
+    let from = rig.at(54_000, 0.25);
+    rig.drag(from, from + point(px(11.0), px(0.0)), FINE);
+    let heard = rig.apply()[1].1;
+    let frames_per_px = rig.read(|e| e.viewport.ticks_per_px()) * 1.5625;
+    let wanted = 48_000.0 + 11.0 * frames_per_px;
+    let tick = TICKS_PER_SHOWN_TICK as f64 * 1.5625;
+    assert!((heard as f64 - wanted).abs() <= tick, "{heard} {wanted}");
+}
+
+#[gpui::test]
+fn a_marker_stays_between_its_neighbours(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let (from, to) = (rig.at(48_000, 0.75), rig.at(84_000, 0.75));
+    rig.drag(from, to, NONE);
+    let heard = rig.apply()[1];
+    // An eighth of what lay between them is left.
+    assert_eq!(heard, (48_000, 60_000 - 1_500));
+}
+
+#[gpui::test]
+fn a_marker_goes_away_by_a_double_click_or_the_delete_key(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    for frame in [24_000, 60_000] {
+        let at = rig.at(frame, 0.25);
+        rig.click(at, 1);
+        rig.apply();
+    }
+    let at = rig.at(24_000, 0.75);
+    rig.double_click(at);
+    assert_eq!(rig.apply(), [(60_000, 60_000)]);
+    let at = rig.at(60_000, 0.75);
+    rig.click(at, 1);
+    rig.cx.simulate_keystrokes("backspace");
+    assert_eq!(rig.apply(), []);
+    assert!(rig.passed_on.borrow().is_empty());
+    // Without a marker, the key is about the region again.
+    rig.cx.simulate_keystrokes("backspace cmd-right");
+    assert_eq!(*rig.passed_on.borrow(), ["delete"]);
+}
+
+#[gpui::test]
+fn without_flex_a_press_changes_nothing(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    rig.project.set_track_flex(track, None).unwrap();
+    rig.show(&[DRUMS]);
+    let (from, to) = (rig.at(24_000, 0.75), rig.at(36_000, 0.75));
+    rig.drag(from, to, NONE);
+    assert_eq!(rig.take(), []);
+    // A region that is not selected is selected first, also with Flex.
+    let mode = Some(FlexMode::Polyphonic);
+    rig.project.set_track_flex(track, mode).unwrap();
+    rig.show(&[]);
+    let select = AudioEvent::Select {
+        clip: DRUMS,
+        extend: false,
+    };
+    rig.click(from, 1);
+    assert_eq!(rig.take(), [select]);
+}
+
+#[gpui::test]
+fn somebody_elses_edit_does_not_end_a_drag_but_a_deletion_does(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let (from, to) = (rig.at(48_000, 0.75), rig.at(54_000, 0.75));
+    let button = MouseButton::Left;
+    rig.cx.simulate_mouse_down(from, button, NONE);
+    rig.cx.simulate_mouse_move(to, button, NONE);
+    let other = FlexPoint::new(12_000, 13_000);
+    rig.project.flex(DRUMS, &[other], "Somebody").unwrap();
+    rig.show(&[DRUMS]);
+    rig.cx.simulate_mouse_up(to, button, NONE);
+    let points = rig.apply();
+    assert!(points.contains(&(12_000, 13_000)), "{points:?}");
+    assert!(points.contains(&(48_000, 54_000)), "{points:?}");
+    let at = rig.at(48_000, 0.75);
+    rig.cx.simulate_mouse_down(at, button, NONE);
+    rig.project.delete_flex_markers(DRUMS, &[48_000]).unwrap();
+    rig.show(&[DRUMS]);
+    rig.cx.simulate_mouse_move(to, button, NONE);
+    rig.cx.simulate_mouse_up(to, button, NONE);
+    assert_eq!(rig.take(), []);
+}
+
+#[gpui::test]
+fn the_ruler_moves_the_playhead_on_the_grid(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let at = rig.at(48_000, 0.5);
+    let in_ruler = point(at.x + px(2.0), rig.read(|e| e.areas.ruler.center().y));
+    rig.click(in_ruler, 1);
+    let start = rig.project.project().clip(DRUMS).unwrap().start;
+    let half_a_bar = moss_model::TICKS_PER_WHOLE / 2;
+    assert_eq!(rig.take(), [AudioEvent::GoTo(start + half_a_bar)]);
+}
+
+#[gpui::test]
+fn a_close_look_reads_the_file_itself(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let mut region = rig.read(|e| e.region(DRUMS).unwrap().clone());
+    let mut samples = vec![0.0; 2_000];
+    (samples[2 * 500], samples[2 * 501 + 1]) = (0.75, -0.5);
+    region.frames = Some(samples.into());
+    assert_eq!(region.range(490.0, 500.0), (0.0, 0.75));
+    assert_eq!(region.range(500.2, 501.0), (-0.5, 0.75));
+    assert_eq!(region.range(502.0, 600.0), (0.0, 0.0));
+    // Behind the end, there is silence.
+    assert_eq!(region.range(5_000.0, 5_010.0), (0.0, 0.0));
+}
+
+#[gpui::test]
+fn a_piece_of_a_region_shows_only_what_is_in_it(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let held = |frame: i64| FlexPoint::new(frame, frame);
+    let points: Vec<_> = rig.hits.iter().copied().map(held).collect();
+    rig.project
+        .flex(DRUMS, &points, "Add Flex Markers")
+        .unwrap();
+    // Between the hits, so that each piece has one of them.
+    let cuts: Vec<_> = rig.hits.iter().map(|hit| hit - 6_000).collect();
+    let pieces = rig.project.slice_clip(DRUMS, &cuts).unwrap();
+    rig.show(&pieces);
+    let hits = rig.hits.clone();
+    rig.editor.read_with(rig.cx, |editor, _| {
+        let shown = editor
+            .regions()
+            .iter()
+            .filter(|r| pieces.contains(&r.clip.id));
+        let mut seen = Vec::new();
+        for region in shown {
+            let map = editor.map(region);
+            let markers = region.markers(&map, region.whole());
+            let markers: Vec<_> = markers.iter().map(|point| point.frame).collect();
+            let there: Vec<_> = region.hits(&map, region.whole()).collect();
+            assert_eq!(markers, there);
+            assert!(there.len() <= 1, "{there:?}");
+            seen.extend(there);
+        }
+        assert_eq!(seen, hits);
+    });
+}
+
+#[gpui::test]
+fn of_two_regions_the_one_that_is_heard_is_taken(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let copy = rig.copy();
+    rig.show(&[DRUMS, copy]);
+    rig.editor.update(rig.cx, |editor, _| editor.fit());
+    rig.cx.run_until_parked();
+    let before = rig.at(60_000, 0.5);
+    let shared = rig.at(84_000, 0.5);
+    let chosen = |editor: &AudioEditor, p| editor.region_at(p).map(|r| r.clip.id);
+    assert_eq!(rig.read(|e| chosen(e, before)), Some(DRUMS));
+    assert_eq!(rig.read(|e| chosen(e, shared)), Some(copy));
+}
+
+#[gpui::test]
+fn a_click_on_one_of_several_regions_chooses_it(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let marker = rig.at(24_000, 0.25);
+    rig.click(marker, 1);
+    rig.apply();
+    let pieces = rig.project.slice_clip(DRUMS, &[42_000]).unwrap();
+    rig.show(&pieces);
+    let select = AudioEvent::Select {
+        clip: DRUMS,
+        extend: false,
+    };
+    let at = rig.at(12_000, 0.75);
+    rig.click(at, 1);
+    assert_eq!(rig.take(), [select]);
+    // A marker that is there can be taken at once.
+    rig.drag(marker, marker + point(px(20.0), px(0.0)), FINE);
+    let events = rig.take();
+    assert!(
+        matches!(events[..], [AudioEvent::Flex { .. }]),
+        "{events:?}"
+    );
+}
+
+#[gpui::test]
+fn a_double_click_next_to_a_marker_makes_no_more_than_a_click(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let low = rig.at(48_000, 0.75);
+    rig.click(low, 1);
+    let three = [(36_000, 36_000), (48_000, 48_000), (60_000, 60_000)];
+    assert_eq!(rig.apply(), three);
+    rig.click(low, 2);
+    assert_eq!(rig.take(), []);
+    // The first click chooses the region, and the second one adds nothing.
+    rig.show(&[]);
+    let at = rig.at(84_000, 0.75);
+    rig.click(at, 1);
+    assert_eq!(rig.take().len(), 1);
+    rig.show(&[DRUMS]);
+    rig.click(at, 2);
+    assert_eq!(rig.take(), []);
+}
+
+#[gpui::test]
+fn the_delete_key_is_only_about_a_marker_that_can_be_seen(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let track = rig.project.project().clip(DRUMS).unwrap().track;
+    let copy = rig.copy();
+    let at = rig.at(24_000, 0.25);
+    // Something else changes before the button is released.
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    rig.show(&[DRUMS]);
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, NONE);
+    rig.apply();
+    assert_eq!(rig.read(|e| e.marker), Some((DRUMS, 24_000)));
+    rig.show(&[copy]);
+    assert_eq!(rig.read(|e| e.marker), None);
+
+    rig.show(&[DRUMS]);
+    rig.click(at, 1);
+    assert_eq!(rig.read(|e| e.marker), Some((DRUMS, 24_000)));
+    rig.project.set_track_flex(track, None).unwrap();
+    rig.show(&[DRUMS]);
+    rig.cx.simulate_keystrokes("backspace");
+    assert_eq!(rig.take(), []);
+    assert_eq!(*rig.passed_on.borrow(), ["delete"]);
+}
+
+#[gpui::test]
+fn a_drag_goes_along_when_somebody_else_moves_the_region(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let (from, to) = (rig.at(48_000, 0.25), rig.at(51_000, 0.25));
+    let button = MouseButton::Left;
+    rig.cx.simulate_mouse_down(from, button, NONE);
+    rig.cx.simulate_mouse_move(to, button, FINE);
+    let clip = rig.project.project().clip(DRUMS).unwrap().clone();
+    let target = ClipTarget {
+        clip: DRUMS,
+        track: clip.track,
+        start: clip.start + TICKS_PER_QUARTER,
+    };
+    rig.project.move_clips(&[target]).unwrap();
+    rig.show(&[DRUMS]);
+    rig.cx
+        .simulate_mouse_move(to + point(px(1.0), px(0.0)), button, FINE);
+    rig.cx.simulate_mouse_up(to, button, FINE);
+    let points = rig.apply();
+    let heard = points.iter().find(|(frame, _)| *frame == 48_000).unwrap().1;
+    assert!((50_500..51_700).contains(&heard), "{points:?}");
+
+    // Without Flex, there is nothing left to drag.
+    let at = rig.at(48_000, 0.25);
+    rig.cx.simulate_mouse_down(at, button, NONE);
+    rig.cx.simulate_mouse_move(to, button, FINE);
+    rig.project.set_track_flex(clip.track, None).unwrap();
+    rig.show(&[DRUMS]);
+    rig.cx.simulate_mouse_up(to, button, FINE);
+    assert_eq!(rig.take(), []);
+}
+
+#[gpui::test]
+fn q_takes_the_grid_that_was_chosen(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.editor.update(rig.cx, |editor, cx| {
+        editor.set_division(12, cx);
+    });
+    let at = rig.at(48_000, 0.25);
+    rig.click(at, 1);
+    rig.apply();
+    rig.cx.dispatch_action(crate::commands::Quantize);
+    let division = moss_model::TICKS_PER_WHOLE / 12;
+    assert_eq!(rig.take(), [AudioEvent::Quantize(division)]);
+    rig.editor
+        .update(rig.cx, |editor, _| editor.grid.snap = Snap::Beat);
+    rig.cx.dispatch_action(crate::commands::Quantize);
+    assert_eq!(rig.take(), [AudioEvent::Quantize(TICKS_PER_QUARTER)]);
+}

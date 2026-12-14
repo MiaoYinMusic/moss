@@ -1,0 +1,485 @@
+//! Markers in recordings. At 120 BPM, a beat has 24,000 frames.
+
+use super::*;
+use crate::{Bpm, ClipTarget, EditError, FlexMode, FlexPoint, Loop, NewRecording, UndoScope};
+
+const FRAMES: i64 = 24_000;
+
+fn at(frame: i64, heard_at: i64) -> FlexPoint {
+    FlexPoint::new(frame, heard_at)
+}
+
+/// Two bars of audio at the start of a track with Flex.
+fn rig() -> (Editor, TrackId, ClipId) {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.set_track_flex(track, Some(FlexMode::Slicing)).unwrap();
+    let clip = e.add_recording(track, two_bars(1), 0, 0, "Beat").unwrap();
+    (e, track, clip)
+}
+
+impl Editor {
+    fn points(&self, clip: ClipId) -> Vec<FlexPoint> {
+        let source = self.project().clip(clip).unwrap().source;
+        self.project().flex(source).points().to_vec()
+    }
+
+    /// Drags one hit. The beats around it stay.
+    fn drag(&mut self, clip: ClipId, beat: i64, by: i64) -> Result<(), EditError> {
+        let here = beat * FRAMES;
+        let stay = |frame| at(frame, frame);
+        let points = [
+            stay(here - FRAMES),
+            at(here, here + by),
+            stay(here + FRAMES),
+        ];
+        self.flex(clip, &points, "Move Flex Marker")
+    }
+}
+
+#[test]
+fn a_dragged_hit_moves_alone_and_undo_brings_it_back() {
+    let (mut e, track, clip) = rig();
+    e.drag(clip, 2, 1_000).unwrap();
+    let expected = [at(24_000, 24_000), at(48_000, 49_000), at(72_000, 72_000)];
+    assert_eq!(e.points(clip), expected);
+    assert_eq!(e.span(clip), (0, 2 * BAR), "the region stays");
+    let span = e.project().audio_spans(track).remove(0);
+    let (mode, map) = span.flex.unwrap();
+    assert_eq!((mode, map.points()), (FlexMode::Slicing, &expected[..]));
+    assert_eq!((span.first_frame, span.frames), (0, 192_000));
+
+    e.drag(clip, 2, -500).unwrap();
+    assert_eq!(e.points(clip)[1], at(48_000, 47_500));
+    e.undo(UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.points(clip), []);
+    assert_eq!(e.project().audio_spans(track)[0].flex, None);
+    check(&e);
+}
+
+#[test]
+fn a_single_marker_holds_on_to_the_edges_of_the_region() {
+    let (mut e, _, clip) = rig();
+    e.flex(clip, &[at(48_000, 48_000)], "Add Flex Marker")
+        .unwrap();
+    assert_eq!(e.points(clip), [at(48_000, 48_000)], "it moves nothing");
+    e.flex(clip, &[at(48_000, 60_000)], "Move Flex Marker")
+        .unwrap();
+    let expected = [at(0, 0), at(48_000, 60_000), at(192_000, 192_000)];
+    assert_eq!(e.points(clip), expected);
+    // The right edge of a shorter region takes over.
+    e.trim_right(&[(clip, BAR)]).unwrap();
+    e.flex(clip, &[at(48_000, 50_000)], "Move Flex Marker")
+        .unwrap();
+    let points = e.points(clip);
+    assert_eq!(points.len(), 4);
+    let edge = points[2];
+    assert_eq!(edge.heard_at, 96_000);
+    assert_eq!(
+        e.project()
+            .flex(e.project().clip(clip).unwrap().source)
+            .points()[3],
+        expected[2]
+    );
+}
+
+#[test]
+fn markers_stay_in_order_and_inside() {
+    let (mut e, _, clip) = rig();
+    e.drag(clip, 2, 0).unwrap();
+    let before = e.points(clip);
+    assert!(e.drag(clip, 2, FRAMES).is_err(), "onto the next");
+    assert!(e.drag(clip, 2, FRAMES + 5).is_err(), "behind the next");
+    assert!(e.flex(clip, &[at(192_001, 5)], "").is_err());
+    assert!(e.flex(clip, &[at(96_000, -5)], "").is_err());
+    assert_eq!(e.points(clip), before);
+    let track = e.synth_track("Serum");
+    let notes = e.chords(track, 0, BAR);
+    assert!(e.flex(notes, &[at(0, 0)], "").is_err());
+    assert!(e.set_track_flex(track, Some(FlexMode::Slicing)).is_err());
+}
+
+#[test]
+fn copies_and_halves_go_their_own_way_after_an_edit() {
+    let (mut e, track, clip) = rig();
+    e.drag(clip, 2, 1_000).unwrap();
+    let target = ClipTarget {
+        clip,
+        track,
+        start: 4 * BAR,
+    };
+    let copy = e.copy_clips(&[target], false).unwrap()[0];
+    assert_eq!(e.points(copy), e.points(clip), "a copy sounds the same");
+    e.drag(copy, 2, 2_000).unwrap();
+    assert_eq!(e.points(clip)[1], at(48_000, 49_000));
+    assert_eq!(e.points(copy)[1], at(48_000, 50_000));
+
+    let right = e.split_clips(&[clip], BAR).unwrap()[0];
+    e.drag(right, 6, 3_000).unwrap();
+    assert_eq!(e.points(clip).len(), 3, "the left half has not changed");
+    assert_eq!(e.points(right).len(), 6);
+    let project = e.project();
+    let file = |clip: ClipId| {
+        project
+            .recording(project.clip(clip).unwrap().source)
+            .unwrap()
+            .file
+    };
+    assert_eq!(file(right), file(clip), "nothing is recorded twice");
+    e.reset_flex(&[clip, right]).unwrap();
+    assert!(e.points(clip).is_empty() && e.points(right).is_empty());
+    assert_eq!(e.points(copy).len(), 3);
+    check(&e);
+}
+
+#[test]
+fn flexed_audio_follows_the_tempo_if_that_changes_nothing_now() {
+    let (mut e, track, clip) = rig();
+    e.drag(clip, 2, 1_000).unwrap();
+    assert!(e.project().clip(clip).unwrap().follow_tempo);
+    e.set_bpm(Bpm::new(60.0).unwrap()).unwrap();
+    assert_eq!(e.span(clip), (0, 2 * BAR));
+    assert_eq!(e.project().audio_spans(track)[0].speed, 0.5);
+
+    let other = NewRecording {
+        bpm: Bpm::new(100.0),
+        ..two_bars(2)
+    };
+    let other = e.add_recording(track, other, 4 * BAR, 4 * BAR, "").unwrap();
+    let before = e.span(other);
+    e.drag(other, 2, 1_000).unwrap();
+    assert!(!e.project().clip(other).unwrap().follow_tempo);
+    assert_eq!(e.span(other), before);
+}
+
+#[test]
+fn quantizing_moves_hits_to_the_grid_of_the_song() {
+    let (mut e, _, clip) = rig();
+    // Late, early, a ghost note near the early one, on the grid, and at the end.
+    let hits = [24_700, 47_000, 48_900, 72_000, 191_900];
+    e.quantize_audio(clip, &hits, BEAT, 1.0).unwrap();
+    let expected = [
+        at(0, 0),
+        at(24_700, 24_000),
+        at(48_900, 48_000),
+        at(72_000, 72_000),
+        at(192_000, 192_000),
+    ];
+    assert_eq!(e.points(clip), expected);
+    e.quantize_audio(clip, &hits, BEAT, 1.0).unwrap();
+    assert_eq!(e.points(clip), expected, "again makes no difference");
+    e.undo(UndoScope::Edits).unwrap();
+    e.quantize_audio(clip, &[24_700], BEAT, 0.5).unwrap();
+    assert_eq!(e.points(clip)[1], at(24_700, 24_350));
+}
+
+#[test]
+fn quantizing_counts_from_the_timeline_also_at_another_tempo() {
+    let (mut e, track, _) = rig();
+    // Recorded at 100 BPM and does not follow: a beat of the project has 24,000
+    // frames all the same. The region begins 4,000 frames before a beat.
+    let recording = NewRecording {
+        bpm: Bpm::new(100.0),
+        ..two_bars(2)
+    };
+    let start = 4 * BAR - BEAT / 6;
+    let clip = e.add_recording(track, recording, start, start, "").unwrap();
+    e.quantize_audio(clip, &[4_500, 27_000], BEAT, 1.0).unwrap();
+    let heard: Vec<_> = e.points(clip).iter().map(|p| p.heard_at).collect();
+    assert_eq!(heard[0], 0);
+    for (heard, wanted) in heard[1..3].iter().zip([4_000, 28_000]) {
+        assert!((heard - wanted).abs() <= 2, "{heard} {wanted}");
+    }
+}
+
+#[test]
+fn a_late_first_hit_comes_to_the_start_of_the_region() {
+    let (mut e, _, clip) = rig();
+    e.quantize_audio(clip, &[400, 24_100], BEAT, 1.0).unwrap();
+    let points = e.points(clip);
+    assert_eq!(points[..2], [at(400, 0), at(24_100, 24_000)]);
+    let project = e.project();
+    let (first, _) = project.flex_edges(project.clip(clip).unwrap()).unwrap();
+    assert_eq!(first, at(400, 0), "what was before it is cut off");
+}
+
+#[test]
+fn slices_lie_where_the_region_was_and_join_again() {
+    let (mut e, track, clip) = rig();
+    let parts = e
+        .slice_clip(clip, &[48_000, 24_000, 24_001, 191_999])
+        .unwrap();
+    let spans: Vec<_> = parts.iter().map(|part| e.span(*part)).collect();
+    assert_eq!(spans, [(0, BEAT), (BEAT, 2 * BEAT), (2 * BEAT, 2 * BAR)]);
+    assert_eq!(
+        e.project().audio_spans(track).len(),
+        1,
+        "it sounds the same"
+    );
+    e.join_clips(&parts).unwrap();
+    assert_eq!(e.span(clip), (0, 2 * BAR));
+    assert!(e.slice_clip(clip, &[]).is_err());
+    e.undo(UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().clips().count(), 1);
+}
+
+#[test]
+fn slicing_cuts_where_the_hit_is_heard() {
+    let (mut e, _, clip) = rig();
+    e.drag(clip, 2, 4_000).unwrap();
+    let parts = e.slice_clip(clip, &[48_000]).unwrap();
+    assert_eq!(e.span(parts[0]).1, 2 * BEAT + BEAT / 6);
+}
+
+#[test]
+fn two_people_move_different_hits() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    let clip = band.editors[0]
+        .add_recording(track, two_bars(1), 0, 0, "")
+        .unwrap();
+    band.editors[0].drag(clip, 1, 0).unwrap();
+    band.sync_all();
+    band.editors[0].drag(clip, 2, 1_000).unwrap();
+    band.editors[1].drag(clip, 6, -1_000).unwrap();
+    band.sync_all();
+    let points = band.editors[0].points(clip);
+    assert!(points.contains(&at(48_000, 49_000)) && points.contains(&at(144_000, 143_000)));
+    // Both go for the same place: one wins, and everybody sees the same.
+    band.editors[0]
+        .flex(clip, &[at(100_000, 101_000)], "")
+        .unwrap();
+    band.editors[1]
+        .flex(clip, &[at(100_000, 99_000)], "")
+        .unwrap();
+    band.editors[1]
+        .flex(clip, &[at(100_500, 100_500)], "")
+        .unwrap();
+    band.sync_all();
+    let points = band.editors[1].points(clip);
+    assert_eq!(points.iter().filter(|p| p.frame == 100_000).count(), 1);
+}
+
+/// Five seconds that do not follow the tempo of the project, 120 BPM.
+fn recorded_at(bpm: f64) -> (Editor, TrackId, ClipId) {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.set_track_flex(track, Some(FlexMode::Slicing)).unwrap();
+    let take = NewRecording {
+        frames: 240_000,
+        bpm: Bpm::new(bpm),
+        follow_tempo: false,
+        ..two_bars(1)
+    };
+    let clip = e.add_recording(track, take, 0, 0, "").unwrap();
+    (e, track, clip)
+}
+
+#[test]
+fn slicing_with_flex_off_cuts_at_the_recorded_hit() {
+    let (mut e, track, clip) = recorded_at(120.);
+    e.flex(clip, &[at(24_000, 30_000)], "Move").unwrap();
+    e.set_track_flex(track, None).unwrap();
+    let parts = e.slice_clip(clip, &[24_000]).unwrap();
+    assert_eq!(e.project().clip(parts[1]).unwrap().start, BEAT);
+}
+
+#[test]
+fn slicing_ignores_hits_outside_the_file() {
+    let (mut e, _, clip) = recorded_at(400.);
+    e.trim_left(&[(clip, BEAT)]).unwrap();
+    let parts = e.slice_clip(clip, &[i64::MIN, 48_000, i64::MAX]).unwrap();
+    assert_eq!(parts.len(), 2);
+}
+
+#[test]
+fn many_slices_stay_on_the_original_clock() {
+    let (mut e, track, clip) = recorded_at(100.);
+    e.flex(clip, &[at(220_000, 221_000), at(210_000, 210_000)], "Move")
+        .unwrap();
+    let before = e.project().audio_spans(track);
+    let hits: Vec<_> = (1..=2000).map(|i| i * 105).collect();
+    let parts = e.slice_clip(clip, &hits).unwrap();
+    assert_eq!(parts.len(), 2001);
+    assert_eq!(e.project().clip(parts[2000]).unwrap().start, 134_400);
+    let after = e.project().audio_spans(track);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after, before);
+    e.join_clips(&parts).unwrap();
+    assert_eq!(e.project().audio_spans(track), before);
+}
+
+#[test]
+fn zero_strength_leaves_the_recording_alone() {
+    let (mut e, _, clip) = recorded_at(120.);
+    let before = e.project().clone();
+    e.quantize_audio(clip, &[23_000, 24_700], BEAT, 0.).unwrap();
+    assert_eq!(*e.project(), before);
+}
+
+#[test]
+fn two_hits_can_move_halfway_to_the_same_line() {
+    let (mut e, _, clip) = recorded_at(120.);
+    e.quantize_audio(clip, &[23_000, 24_700], BEAT, 0.5)
+        .unwrap();
+    let map = e.project().flex(e.project().clip(clip).unwrap().source);
+    assert_eq!(map.heard_at(23_000.), 23_500.);
+    assert_eq!(map.heard_at(24_700.), 24_350.);
+}
+
+#[test]
+fn moved_copies_trimmed_beyond_the_markers_use_the_shifted_file() {
+    let (mut e, track, clip) = recorded_at(120.);
+    let points = [at(48_000, 48_000), at(72_000, 74_000), at(96_000, 96_000)];
+    e.flex(clip, &points, "Move").unwrap();
+    e.delete_flex_markers(clip, &[96_000]).unwrap();
+    let other = e.duplicate_track(track, |_| true).unwrap();
+    let target = ClipTarget {
+        clip,
+        track: other,
+        start: 0,
+    };
+    let copy = e.copy_clips(&[target], false).unwrap()[0];
+    e.trim_right(&[(clip, BEAT)]).unwrap();
+    e.trim_left(&[(copy, 5 * BEAT)]).unwrap();
+    e.move_clips(&[ClipTarget {
+        clip: copy,
+        start: BEAT,
+        ..target
+    }])
+    .unwrap();
+    let project = e.project();
+    let span = project.audio_spans(other).remove(0);
+    assert_eq!((span.start, span.first_frame), (BEAT, 120_000));
+    let (_, map) = span.flex.unwrap();
+    assert_eq!(map.frame_at(span.first_frame as f64), 118_000.);
+    let edges = |id| project.flex_edges(project.clip(id).unwrap()).unwrap();
+    assert_eq!(edges(copy).0, at(118_000, 120_000));
+    assert_eq!(edges(clip).1, at(24_000, 24_000));
+}
+
+#[test]
+fn stationary_markers_do_not_require_a_render() {
+    let (mut e, track, clip) = recorded_at(120.);
+    let points: Vec<_> = (1..=2000).map(|i| at(i * 100, i * 100)).collect();
+    e.flex(clip, &points, "Hold").unwrap();
+    assert!(e.project().audio_spans(track)[0].flex.is_none());
+    let hits: Vec<_> = points.iter().map(|p| p.frame + 4).collect();
+    e.quantize_audio(clip, &hits, 64, 1.).unwrap();
+    let map = e.project().flex(e.project().clip(clip).unwrap().source);
+    assert_eq!(&map.points()[1..=2000], points);
+}
+
+#[test]
+fn each_pass_of_a_one_frame_loop_starts_over() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.set_track_flex(track, Some(FlexMode::Slicing)).unwrap();
+    let take = NewRecording {
+        frames: 1,
+        bpm: None,
+        ..two_bars(1)
+    };
+    let clip = e.add_recording(track, take, 0, 0, "").unwrap();
+    e.loop_clips(&[clip], Loop::Until(4)).unwrap();
+    let spans = e.project().audio_spans(track);
+    assert_eq!(spans.len(), 4);
+    assert!(spans.iter().all(|s| s.first_frame == 0 && s.frames == 1));
+}
+
+/// A recording that both see, with Flex on its track.
+fn band() -> (Band, TrackId, ClipId) {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.audio_track();
+    anna.set_track_flex(track, Some(FlexMode::Slicing)).unwrap();
+    let clip = anna.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+    band.sync_all();
+    (band, track, clip)
+}
+
+#[test]
+fn undo_does_not_take_away_what_somebody_else_has_flexed_since() {
+    let (mut band, _, clip) = band();
+    // From the first marker on, each half of a split region has its own.
+    band.editors[0].split_clips(&[clip], BAR).unwrap();
+    band.editors[0].drag(clip, 1, 1_000).unwrap();
+    band.sync_all();
+    let theirs = at(72_000, 73_000);
+    band.editors[1].flex(clip, &[theirs], "").unwrap();
+    band.sync_all();
+    let blocked = band.editors[0].undo(UndoScope::Edits).unwrap_err();
+    assert!(blocked.to_string().contains("flex markers"), "{blocked}");
+    assert!(band.editors[0].points(clip).contains(&theirs));
+}
+
+#[test]
+fn a_deleted_copy_that_comes_back_has_its_own_markers() {
+    let (mut band, track, clip) = band();
+    let target = ClipTarget {
+        clip,
+        track,
+        start: 3 * BAR,
+    };
+    let copy = band.editors[0].copy_clips(&[target], false).unwrap()[0];
+    band.editors[0].delete_clips(&[copy]).unwrap();
+    band.sync_all();
+    band.editors[1].drag(clip, 1, 1_000).unwrap();
+    band.sync_all();
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    assert_eq!(band.editors[0].points(copy), []);
+    assert_ne!(band.editors[0].points(clip), []);
+}
+
+#[test]
+fn hits_that_pass_each_other_after_a_merge_are_the_same_for_everybody() {
+    for target in [35_000, 40_000] {
+        let (mut band, track, clip) = band();
+        // Else both switch it on, and neither can undo that alone.
+        band.editors[0].set_follow_tempo(&[clip], true).unwrap();
+        band.sync_all();
+        band.editors[0]
+            .flex(clip, &[at(24_000, 40_000)], "")
+            .unwrap();
+        band.editors[1]
+            .flex(clip, &[at(48_000, target)], "")
+            .unwrap();
+        let theirs = band.editors[1].points(clip);
+        band.sync_all();
+        let [anna, ben] = &mut band.editors[..] else {
+            unreachable!()
+        };
+        assert_eq!(
+            anna.project().audio_spans(track),
+            ben.project().audio_spans(track)
+        );
+        assert_eq!(anna.points(clip).len(), 3);
+        anna.undo(UndoScope::Edits).unwrap();
+        assert_eq!(anna.points(clip), theirs);
+    }
+}
+
+#[test]
+fn flex_remembers_how_it_was_while_it_is_off() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let modes = |e: &Editor| {
+        let track = e.project().track(track).unwrap();
+        (track.flex, track.flex_before)
+    };
+    assert_eq!(modes(&e), (None, None));
+    // Off already, and nothing to remember.
+    e.set_track_flex(track, None).unwrap();
+    assert_eq!(modes(&e), (None, None));
+    for mode in [FlexMode::Slicing, FlexMode::Polyphonic] {
+        e.set_track_flex(track, Some(mode)).unwrap();
+        assert_eq!(modes(&e), (Some(mode), None));
+        e.set_track_flex(track, None).unwrap();
+        e.set_track_flex(track, None).unwrap();
+        assert_eq!(modes(&e), (None, Some(mode)));
+    }
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(modes(&e), (Some(FlexMode::Polyphonic), None));
+}

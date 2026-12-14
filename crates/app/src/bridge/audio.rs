@@ -1,0 +1,326 @@
+//! One audio editor per window, and what else moves the hits of recordings.
+
+use std::sync::Arc;
+
+use gpui::{App, Entity};
+use moss_model::{Clip, ClipId, EditError, Editor, FlexMode, Project, Ticks, TrackId, TrackKind};
+use moss_session::{Analysis, Changed, FileState, Session, SessionError};
+
+use crate::audio_editor::{AudioContent, AudioEditor, AudioEvent, AudioRegion};
+use crate::timeline_paint::colors;
+use crate::workspace::Workspace;
+
+const STILL_LISTENING: &str =
+    "Moss is still looking for the hits in this recording. Try again in a moment.";
+const NOT_HERE: &str = "The sound file of this recording is not on this Mac yet, so Moss cannot look for the hits in it.";
+
+/// Where a region can be cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cuts {
+    Transients,
+    FlexMarkers,
+}
+
+/// What the audio editor shows was last made from this.
+#[derive(Default)]
+pub struct Audio {
+    track: Option<TrackId>,
+    selected: Vec<ClipId>,
+}
+
+/// The audio track that the editor shows. It is the selected one, unless regions
+/// are selected only on others.
+pub fn track_of(w: &Workspace) -> Option<TrackId> {
+    let selected = w.selection().track;
+    let is_on_it = |clip: &Clip| Some(clip.track) == selected;
+    let track = match w.selected_regions().next() {
+        Some(first) if !w.selected_regions().any(is_on_it) => Some(first.track),
+        _ => selected,
+    };
+    audio_track(w, track?)
+}
+
+/// The track whose Flex the key switches.
+pub fn flex_track(w: &Workspace) -> Option<TrackId> {
+    let selected = w.selection().track.and_then(|track| audio_track(w, track));
+    selected.or_else(|| track_of(w))
+}
+
+fn audio_track(w: &Workspace, track: TrackId) -> Option<TrackId> {
+    let track = w.project().track(track)?;
+    (track.kind == TrackKind::Audio).then_some(track.id)
+}
+
+impl Audio {
+    /// Also call when the selection has changed, even if nothing else has.
+    pub fn changed(
+        &mut self,
+        w: &Workspace,
+        changed: &Changed,
+        editor: &Entity<AudioEditor>,
+        cx: &mut App,
+    ) {
+        let track = track_of(w);
+        let selected = &w.selection().regions;
+        let is_same = self.track == track && self.selected == *selected;
+        // Of nothing, nothing can change.
+        let is_quiet = changed.project.is_empty() && changed.files.is_empty();
+        if !is_same || (track.is_some() && !is_quiet) {
+            self.refresh(w, editor, cx);
+        }
+        // While it plays, every frame of the window asks for this.
+        if !w.session().transport().playing {
+            self.frame(w.session(), editor, cx);
+        }
+    }
+
+    pub fn refresh(&mut self, w: &Workspace, editor: &Entity<AudioEditor>, cx: &mut App) {
+        self.track = track_of(w);
+        self.selected = w.selection().regions.clone();
+        let content = self.track.and_then(|track| content(w, track));
+        let selected = self.selected.clone();
+        editor.update(cx, |editor, cx| editor.set_content(content, selected, cx));
+    }
+
+    pub fn frame(&self, session: &Session, editor: &Entity<AudioEditor>, cx: &mut App) {
+        editor.update(cx, |editor, cx| {
+            if editor.set_playhead(session.playhead()) {
+                cx.notify();
+            }
+        });
+    }
+}
+
+fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
+    let (project, session) = (w.project(), w.session());
+    // The colours are those of the tracks area.
+    let row = (project.tracks_in_order().iter()).position(|t| t.id == track)?;
+    let track = project.track(track)?;
+    let region = |clip: &Clip| {
+        let recording = *project.recording(clip.source)?;
+        let named = [&clip.name, &track.name];
+        let colour = clip.colour.or(track.colour);
+        Some(AudioRegion {
+            flex: project.flex(clip.source),
+            edges: project.flex_edges(clip)?,
+            analysis: session.analysis(recording.file),
+            peaks: w.peaks(recording.file),
+            frames: session.frames(recording.file),
+            name: (named.into_iter().find(|name| !name.is_empty()))
+                .cloned()
+                .unwrap_or_default(),
+            colors: colors(row, colour, clip.muted || track.muted),
+            clip: clip.clone(),
+            recording,
+        })
+    };
+    let mut regions: Vec<_> = project.clips_on(track.id).filter_map(region).collect();
+    // The one that is heard where several overlap comes last.
+    regions.sort_by_key(|region| region.clip.height());
+    Some(AudioContent {
+        track: track.id,
+        name: track.name.clone(),
+        mode: track.flex,
+        regions,
+        bars: project.bars().clone(),
+        bpm: project.bpm(),
+    })
+}
+
+// ---- edits -------------------------------------------------------------------
+
+/// What the editor asks for, if it is an edit.
+pub fn edit(
+    session: &mut Session,
+    track: TrackId,
+    selected: &[ClipId],
+    event: &AudioEvent,
+) -> Result<(), SessionError> {
+    match event {
+        AudioEvent::Flex {
+            clip,
+            points,
+            label,
+        } => session.edit(|e| e.flex(*clip, points, label)),
+        AudioEvent::DeleteMarker { clip, frame } => {
+            session.edit(|e| e.delete_flex_markers(*clip, &[*frame]))
+        }
+        AudioEvent::ToggleFlex => {
+            let now = session.project().track(track);
+            let now = now.map(|track| (track.flex, track.flex_before));
+            let mode = match now {
+                Some((Some(_), _)) => None,
+                Some((None, Some(before))) => Some(before),
+                _ => Some(suggested(session, track, selected)?),
+            };
+            session.edit(|e| e.set_track_flex(track, mode))
+        }
+        AudioEvent::SetMode(mode) => session.edit(|e| e.set_track_flex(track, Some(*mode))),
+        AudioEvent::Select { .. }
+        | AudioEvent::SelectAll
+        | AudioEvent::Quantize(_)
+        | AudioEvent::GoTo(_)
+        | AudioEvent::Close => return Ok(()),
+    }
+    .map_err(Into::into)
+}
+
+fn analysis(session: &Session, clip: &Clip) -> Option<Arc<Analysis>> {
+    let recording = session.project().recording(clip.source)?;
+    session.analysis(recording.file)
+}
+
+/// Whether Moss will know the hits of this region in a moment.
+fn is_listening(session: &Session, clip: &Clip) -> bool {
+    let recording = session.project().recording(clip.source);
+    let state = recording.map(|recording| session.file_state(recording.file));
+    matches!(state, Some(FileState::Ready | FileState::Loading(_)))
+        && analysis(session, clip).is_none()
+}
+
+/// Drums are cut into slices. Everything else is stretched.
+fn suggested(
+    session: &Session,
+    track: TrackId,
+    first: &[ClipId],
+) -> Result<FlexMode, SessionError> {
+    let project = session.project();
+    let mut clips: Vec<_> = project.clips_on(track).collect();
+    clips.sort_by_key(|clip| (!first.contains(&clip.id), clip.start));
+    if let Some(analysis) = clips.iter().find_map(|clip| analysis(session, clip)) {
+        return Ok(analysis.mode);
+    }
+    // The others would hear a guess, too.
+    match clips.iter().any(|clip| is_listening(session, clip)) {
+        _ if clips.is_empty() => Ok(FlexMode::Polyphonic),
+        true => Err(SessionError::Say(STILL_LISTENING.into())),
+        false => Err(SessionError::Say(NOT_HERE.into())),
+    }
+}
+
+fn hits(analysis: &Analysis) -> Vec<i64> {
+    let hits = analysis.transients.iter();
+    hits.map(|hit| hit.frame as i64).collect()
+}
+
+/// The audio regions among these, with the places where something is struck. Leaves
+/// out those whose file is not here.
+fn struck(session: &Session, clips: &[ClipId]) -> Result<Vec<(Clip, Arc<Analysis>)>, SessionError> {
+    let project = session.project();
+    let clips = clips.iter().filter_map(|id| project.clip(*id));
+    let audio: Vec<_> = (clips.filter(|clip| clip.kind == TrackKind::Audio)).collect();
+    if audio.iter().any(|clip| is_listening(session, clip)) {
+        return Err(SessionError::Say(STILL_LISTENING.into()));
+    }
+    let known = audio.iter();
+    let known: Vec<_> = known
+        .filter_map(|clip| Some(((*clip).clone(), analysis(session, clip)?)))
+        .collect();
+    match known.is_empty() && !audio.is_empty() {
+        true => Err(SessionError::Edit(EditError::Impossible(NOT_HERE))),
+        false => Ok(known),
+    }
+}
+
+/// What quantizing the audio regions among these will do. It says now if that is
+/// not possible yet.
+pub fn quantizing(
+    session: &Session,
+    clips: &[ClipId],
+    grid: Ticks,
+) -> Result<impl Fn(&mut Editor) -> Result<(), EditError> + use<>, SessionError> {
+    let struck = struck(session, clips)?;
+    Ok(move |e: &mut Editor| {
+        at_least_one(&struck, |(clip, analysis)| {
+            e.quantize_audio(clip.id, &hits(analysis), grid, 1.0)?;
+            let track = e.project().track(clip.track);
+            match track.is_some_and(|track| track.flex.is_none()) {
+                true => e.set_track_flex(clip.track, Some(analysis.mode)),
+                false => Ok(()),
+            }
+        })
+    })
+}
+
+/// Cuts the audio regions among these into pieces, and returns all pieces.
+pub fn slice(
+    session: &mut Session,
+    clips: &[ClipId],
+    cuts: Cuts,
+) -> Result<Vec<ClipId>, SessionError> {
+    let struck = match cuts {
+        Cuts::Transients => (struck(session, clips)?.into_iter())
+            .map(|(clip, analysis)| (clip.id, hits(&analysis)))
+            .collect(),
+        Cuts::FlexMarkers => flexed(session.project(), clips),
+    };
+    let mut pieces = Vec::new();
+    session.edit(|e| {
+        e.group("Slice Regions", |e| {
+            at_least_one(&struck, |(clip, frames)| {
+                pieces.extend(e.slice_clip(*clip, frames)?);
+                Ok(())
+            })
+        })
+    })?;
+    Ok(pieces)
+}
+
+/// Cuts one region in two.
+pub fn split_at(session: &mut Session, clip: ClipId, frame: i64) -> Result<(), SessionError> {
+    session.edit(|e| e.slice_clip(clip, &[frame]).map(drop))?;
+    Ok(())
+}
+
+/// Those of these regions that have flex markers inside of them.
+pub fn flexed(project: &Project, clips: &[ClipId]) -> Vec<(ClipId, Vec<i64>)> {
+    let markers = |id: &ClipId| {
+        let markers = markers(project, *id)?;
+        (!markers.is_empty()).then_some((*id, markers))
+    };
+    clips.iter().filter_map(markers).collect()
+}
+
+/// Whether a region differs from how it was recorded. A piece that was cut out
+/// between two markers has none, and is still squeezed or stretched.
+pub fn is_flexed(project: &Project, clip: ClipId) -> bool {
+    let edges = project.clip(clip).and_then(|clip| project.flex_edges(clip));
+    edges.is_some_and(|(first, last)| {
+        first.frame != first.heard_at || last.frame != last.heard_at || has_markers(project, clip)
+    })
+}
+
+pub fn has_markers(project: &Project, clip: ClipId) -> bool {
+    markers(project, clip).is_some_and(|markers| !markers.is_empty())
+}
+
+fn markers(project: &Project, clip: ClipId) -> Option<Vec<i64>> {
+    let clip = project.clip(clip)?;
+    let (first, last) = project.flex_edges(clip)?;
+    let map = project.flex(clip.source);
+    let all = map.points();
+    let start = all.partition_point(|point| point.frame <= first.frame);
+    let end = all.partition_point(|point| point.frame < last.frame);
+    Some(all[start.min(end)..end].iter().map(|p| p.frame).collect())
+}
+
+/// Of several regions, some may have nothing to do. That is only a problem if it
+/// is so for all of them.
+fn at_least_one<T>(
+    all: &[T],
+    mut change: impl FnMut(&T) -> Result<(), EditError>,
+) -> Result<(), EditError> {
+    let mut problem = None;
+    let mut is_done = all.is_empty();
+    for one in all {
+        match change(one) {
+            Ok(()) => is_done = true,
+            Err(EditError::Impossible(why)) => problem = Some(EditError::Impossible(why)),
+            Err(other) => return Err(other),
+        }
+    }
+    match problem {
+        Some(problem) if !is_done => Err(problem),
+        _ => Ok(()),
+    }
+}

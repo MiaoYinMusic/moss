@@ -22,6 +22,7 @@ mod change;
 pub mod demo;
 mod edit;
 mod editor;
+mod flex;
 mod folder;
 mod history;
 mod id;
@@ -37,11 +38,12 @@ pub use bars::{Bar, Bars, Beat};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use edit::{ClipTarget, NewControl, NewNote, NewRecording, NewVersion};
 pub use editor::{Clock, EditError, Editor};
+pub use flex::{FlexMap, FlexMode, FlexPoint, flex_room};
 pub use folder::{FolderError, Local, ProjectFolder};
 pub use history::{HistoryEntry, UndoScope};
 pub use id::{
-    ChangeId, ClipId, ControlId, FileHash, NoteId, ObjectId, ParseHashError, PersonId, SlotId,
-    SourceId, TrackId, VersionId,
+    ChangeId, ClipId, ControlId, FileHash, FlexId, NoteId, ObjectId, ParseHashError, PersonId,
+    SlotId, SourceId, TrackId, VersionId,
 };
 pub use play::{AudioSpan, Performance, PlayControl, PlayNote};
 pub use project::{

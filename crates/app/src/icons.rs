@@ -56,6 +56,7 @@ icons! {
     Snap = r##"<path d="M5 4.5h4.2v7.3a2.8 2.8 0 0 0 5.6 0V4.5H19v7.3a7 7 0 0 1-14 0zM5 8.3h4.2M14.8 8.3H19"/>"##;
     Keys = r##"<rect x="3.5" y="5" width="17" height="14" rx="2.6"/><path d="M9.2 13v6M14.8 13v6"/><path fill="#000" stroke-width="1.2" d="M7.9 5h2.6v7.4H7.9zM13.5 5h2.6v7.4h-2.6z"/>"##;
     Wave = r##"<path stroke-width="2" d="M3.5 11v2M7.75 8v8M12 4.5v15M16.25 8v8M20.5 11v2"/>"##;
+    Flex = r##"<path d="M4 5v14M20 5v14M12 9.5V19M4 12h4.6M15.4 12H20"/><path fill="#000" stroke-width="1.4" d="M9.6 4.5h4.8v2.6L12 9.6 9.6 7.1z"/>"##;
     ZoomVertical = r##"<path d="M12 4v16M8.8 7.2L12 4l3.2 3.2M8.8 16.8L12 20l3.2-3.2"/>"##;
     ZoomHorizontal = r##"<path d="M4 12h16M7.2 8.8L4 12l3.2 3.2M16.8 8.8L20 12l-3.2 3.2"/>"##;
     Velocity = r##"<path d="M5.5 20v-6M12 20V9.5M18.5 20V6.5"/><circle fill="#000" cx="5.5" cy="12.5" r="1.2"/><circle fill="#000" cx="12" cy="8" r="1.2"/><circle fill="#000" cx="18.5" cy="5" r="1.2"/>"##;
