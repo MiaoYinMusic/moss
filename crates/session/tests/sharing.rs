@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use moss_media::{Store, write_wav};
 use moss_model::demo::SplitMix64;
 use moss_model::{
-    Bpm, Choice, FileHash, NewNote, NewRecording, NewTake, NewTakes, Section, Stroke,
-    TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
+    Bpm, Choice, Control, ControlKind, FileHash, NewControl, NewNote, NewRecording, NewTake,
+    NewTakes, Section, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_session::{
     FileState, Format, JobKind, PersonState, RegionSound, Session, SharingStatus, SlotStatus,
@@ -181,6 +181,85 @@ fn a_project_is_the_same_for_those_who_join() {
     b.undo(UndoScope::Edits).unwrap();
     agree(&mut a, &mut b);
     assert_eq!(track_names(&a), ["Piano"]);
+}
+
+#[test]
+fn two_people_shape_one_controller_at_the_same_time() {
+    const BEAT: i64 = TICKS_PER_QUARTER;
+    let bend = ControlKind::PitchBend;
+    let (mut a, mut b) = together();
+    let source = a
+        .edit(|editor| {
+            let track = editor.add_track(TrackKind::Instrument, "Keys", None)?;
+            let clip = editor.add_midi_clip(track, 0, 2 * BAR, "")?;
+            let source = editor.project().clip(clip).unwrap().source;
+            let events = [(0, 0.5), (BEAT, -0.5), (2 * BEAT, 0.25), (BAR, 0.0)];
+            let events = events.map(|(tick, amount)| NewControl {
+                tick,
+                kind: bend,
+                amount,
+            });
+            editor.add_controls(source, &events)?;
+            Ok(source)
+        })
+        .unwrap();
+    agree(&mut a, &mut b);
+    let lane = |rig: &Rig| -> Vec<(i64, f32)> {
+        let controls = rig.project().controls(source);
+        controls.iter().map(|c| (c.tick, c.amount)).collect()
+    };
+    let before = lane(&a);
+    // Neither has heard of the other one yet. Anna drags the second event, and Ben
+    // draws behind it and moves the last one.
+    let list = a.project().controls(source);
+    let dragged = Control {
+        tick: BEAT + 100,
+        amount: -1.0,
+        ..list[1]
+    };
+    a.edit(|editor| editor.place_controls(source, &[dragged], "Change Pitch Bend"))
+        .unwrap();
+    let last = Control {
+        tick: BAR + BEAT,
+        ..list[3]
+    };
+    b.edit(|editor| {
+        editor.group("Draw Pitch Bend", |editor| {
+            let steps = [(3 * BEAT, 0.75), (3 * BEAT + 50, 1.0)];
+            editor.draw_controls(source, bend, 3 * BEAT..BAR, &steps)?;
+            editor.place_controls(source, &[last], "Move Pitch Bend")
+        })
+    })
+    .unwrap();
+    agree(&mut a, &mut b);
+    let both = [
+        (0, 0.5),
+        (BEAT + 100, -1.0),
+        (2 * BEAT, 0.25),
+        (3 * BEAT, 0.75),
+        (3 * BEAT + 50, 1.0),
+        (BAR + BEAT, 0.0),
+    ];
+    assert_eq!(lane(&a), both);
+    // Each takes back only what is one's own.
+    a.undo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    let mut bens = both;
+    bens[1] = before[1];
+    assert_eq!(lane(&b), bens);
+    b.undo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!(lane(&a), before);
+    // Both take hold of one event. Nobody can win everywhere, but they agree.
+    let list = a.project().controls(source);
+    for (rig, amount) in [(&mut a, 0.1), (&mut b, 0.2)] {
+        let mine = Control { amount, ..list[2] };
+        rig.edit(|editor| editor.place_controls(source, &[mine], "Change Pitch Bend"))
+            .unwrap();
+    }
+    agree(&mut a, &mut b);
+    assert!([0.1, 0.2].contains(&lane(&a)[2].1));
+    assert_eq!(lane(&a).len(), 4);
 }
 
 #[test]

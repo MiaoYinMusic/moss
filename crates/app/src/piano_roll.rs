@@ -1,13 +1,17 @@
 //! The Piano Roll owns the selection and previews. The bridge applies
 //! edits to the shared source and supplies a fresh snapshot with `set_content`.
 
+pub mod controllers;
 #[path = "piano_roll_paint.rs"]
 mod paint;
+mod pedal;
+mod strip;
+mod strip_paint;
 #[cfg(test)]
 #[path = "piano_roll/tests.rs"]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,14 +20,18 @@ use gpui::{
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, TouchPhase,
     Window, point, prelude::*, px, size,
 };
-use moss_model::{Bars, MAX_TIME, NewNote, TICKS_PER_SHOWN_TICK, Ticks};
+use moss_model::{
+    Bars, Control, ControlId, ControlKind, MAX_TIME, NewNote, TICKS_PER_SHOWN_TICK, Ticks,
+};
 
 pub use paint::key_name;
+pub use strip::ControlEdit;
 
 use crate::grid::Grid;
 use crate::menus::{OpenMenu, Popup};
 use crate::ui;
 use crate::viewport::{Extent, Viewport};
+use strip::{Strip, StripDrag, Way};
 
 type Pt = Point<Pixels>;
 type Rect = Bounds<Pixels>;
@@ -48,6 +56,11 @@ pub struct RollContent {
     /// Project position of source tick zero.
     pub offset: Ticks,
     pub notes: Arc<[RollNote]>,
+    /// All controller events of the source, in order.
+    pub controls: Arc<Vec<Control>>,
+    /// Where controllers stand when the region begins; see
+    /// [`Project::controllers_before`](moss_model::Project::controllers_before).
+    pub before: BTreeMap<ControlKind, f32>,
     pub bars: Bars,
     pub locked_by: Option<String>,
 }
@@ -89,7 +102,7 @@ pub fn placement_end(
 
 /// Time and pitch changes are signed deltas. Only GoTo is an absolute
 /// project position. Preview events are paired, including on cancellation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RollEvent {
     Add {
         start: Ticks,
@@ -151,6 +164,12 @@ pub enum RollEvent {
         ids: Vec<u128>,
         semitones: i8,
     },
+    /// For the events of one controller. The verb names the gesture in the history.
+    Controls {
+        verb: &'static str,
+        kind: ControlKind,
+        edit: ControlEdit,
+    },
     GoTo(Ticks),
     PreviewOn {
         key: u8,
@@ -173,7 +192,6 @@ impl Focusable for PianoRoll {
 
 const KEY_WIDTH: f32 = 76.0;
 const RULER: f32 = 32.0;
-const VELOCITY: f32 = 60.0;
 const KEY_HEIGHTS: std::ops::Range<f32> = 1.0..36.0;
 const STEM: f32 = 6.0;
 
@@ -182,15 +200,17 @@ struct Areas {
     ruler: Rect,
     keys: Rect,
     lanes: Rect,
-    velocity: Rect,
+    /// Velocities and controllers. Without height if it is hidden.
+    strip: Rect,
 }
 
 impl Areas {
-    fn split(bounds: Rect, velocity: bool) -> Self {
+    fn split(bounds: Rect, strip: f32) -> Self {
         let left = bounds.left() + px(KEY_WIDTH);
         let width = (bounds.right() - left).max(px(1.0));
         let ruler = Rect::new(point(left, bounds.top()), size(width, px(RULER)));
-        let height = px(if velocity { VELOCITY } else { 0.0 });
+        // However low the window is, some of the notes can be seen.
+        let height = px(strip).min((bounds.bottom() - ruler.bottom()).max(px(0.0)) * 0.75);
         let lanes = Rect::new(
             point(left, ruler.bottom()),
             size(
@@ -205,7 +225,7 @@ impl Areas {
                 point(bounds.left(), lanes.top()),
                 size(px(KEY_WIDTH), lanes.size.height),
             ),
-            velocity: Rect::new(point(left, lanes.bottom()), size(width, height)),
+            strip: Rect::new(point(left, lanes.bottom()), size(width, height)),
         }
     }
 }
@@ -368,8 +388,14 @@ enum Drag {
     Seek(Ticks),
     Draw(RollNote),
     Notes(Edit),
-    Band { extend: bool },
+    Band {
+        extend: bool,
+    },
     Velocity(BTreeMap<u128, u8>),
+    /// In the events of a controller.
+    Strip(StripDrag),
+    /// Makes the strip higher or lower than this.
+    Height(f32),
 }
 
 struct Gesture {
@@ -378,6 +404,7 @@ struct Gesture {
     moved: bool,
     shift_click: bool,
     before: Vec<u128>,
+    controls_before: BTreeSet<ControlId>,
     drag: Drag,
 }
 
@@ -407,7 +434,9 @@ pub struct PianoRoll {
     fit_pending: bool,
     grid: Grid,
     snap_menu: bool,
-    velocity_lane: bool,
+    strip: Strip,
+    /// Whether a press draws instead of selecting. Command gives the other tool.
+    pencil: bool,
     playhead: f64,
     playing: bool,
     preview: Option<u8>,
@@ -438,7 +467,8 @@ impl PianoRoll {
             fit_pending: true,
             grid: Grid::default(),
             snap_menu: false,
-            velocity_lane: true,
+            strip: Strip::default(),
+            pencil: false,
             playhead: 0.0,
             playing: false,
             preview: None,
@@ -453,11 +483,15 @@ impl PianoRoll {
     }
 
     pub fn set_content(&mut self, content: Option<RollContent>, cx: &mut Context<Self>) {
-        self.cancel(cx);
+        if !self.gesture_goes_on(content.as_ref()) {
+            self.cancel(cx);
+        }
         let pair = self.content.as_ref().zip(content.as_ref());
         if !pair.is_some_and(|(a, b)| a.id == b.id) {
             self.recording.clear();
             self.selected.clear();
+            self.strip.selected.clear();
+            self.strip.field = None;
             self.fit_pending = true;
         } else if !pair.is_some_and(|(a, b)| a.region.0 == b.region.0 && a.offset == b.offset) {
             self.fit_pending = true;
@@ -471,7 +505,24 @@ impl PianoRoll {
         }
         self.selected.retain(|id| self.notes.by_id.contains_key(id));
         self.content = content;
+        self.refresh_strip();
         cx.notify();
+    }
+
+    /// Whether what somebody holds is still there in the new content. A partner who
+    /// works on the same region must not take it out of one's hand.
+    fn gesture_goes_on(&self, new: Option<&RollContent>) -> bool {
+        let Some(g) = &self.gesture else { return true };
+        let Some((old, new)) = self.content.as_ref().zip(new) else {
+            return false;
+        };
+        let place = |c: &RollContent| (c.id, c.region, c.offset, c.locked_by.is_some());
+        place(old) == place(new)
+            && match &g.drag {
+                Drag::Strip(drag) => self.strip_goes_on(drag, &new.controls),
+                Drag::Keyboard | Drag::Seek(_) | Drag::Height(_) => true,
+                _ => Arc::ptr_eq(&old.notes, &new.notes),
+            }
     }
 
     pub fn content(&self) -> Option<&RollContent> {
@@ -505,6 +556,8 @@ impl PianoRoll {
             .collect();
         self.selected.sort_unstable();
         self.selected.dedup();
+        self.strip.selected.clear();
+        self.strip.is_active = false;
         cx.notify();
     }
 
@@ -535,12 +588,13 @@ impl PianoRoll {
     }
 
     pub fn has_clipboard(&self) -> bool {
-        !self.clipboard.is_empty()
+        !self.clipboard.is_empty() || !self.strip.clipboard.is_empty()
     }
 
     pub fn clear_clipboard(&mut self, cx: &mut Context<Self>) {
         self.clipboard = Arc::default();
         self.clipboard_length = 0;
+        self.strip.clipboard = Arc::default();
         cx.notify();
     }
 
@@ -550,6 +604,7 @@ impl PianoRoll {
             return;
         }
         let limits = self.limits();
+        self.strip.clipboard = Arc::default();
         self.clipboard_length = limits.latest - limits.earliest;
         self.clipboard = self
             .selected
@@ -565,6 +620,12 @@ impl PianoRoll {
             })
             .collect();
         cx.notify();
+    }
+
+    /// From now on, keys mean the notes.
+    fn leave_strip(&mut self) {
+        self.strip.is_active = false;
+        self.strip.selected.clear();
     }
 
     fn editable(&self) -> bool {
@@ -587,7 +648,12 @@ impl PianoRoll {
     }
 
     fn prepare(&mut self, bounds: Rect) {
-        self.areas = Areas::split(bounds, self.velocity_lane);
+        let strip = if self.strip.is_open {
+            self.strip.height
+        } else {
+            0.0
+        };
+        self.areas = Areas::split(bounds, strip);
         let extent = self.extent();
         self.viewport.clamp(extent);
         if !self.fit_pending || extent.width <= 1.0 || extent.height <= 1.0 {
@@ -731,14 +797,19 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) -> bool {
         let at = event.position;
-        if !ui::wants_menu(event)
-            || self.gesture.is_some()
-            || self.content.is_none()
-            || !self.areas.lanes.contains(&at)
-        {
+        if !ui::wants_menu(event) || self.gesture.is_some() || self.content.is_none() {
+            return false;
+        }
+        if let Some(kind) = self.strip.kind.filter(|_| self.areas.strip.contains(&at)) {
+            self.focus.focus(window, cx);
+            self.open_strip_commands(kind, at, cx);
+            return true;
+        }
+        if !self.areas.lanes.contains(&at) {
             return false;
         }
         self.focus.focus(window, cx);
+        self.leave_strip();
         // Beside the notes, the selection stays: they are easy to miss.
         if let Some((note, _)) = self.hit(at)
             && !self.selected(note.id)
@@ -757,19 +828,37 @@ impl PianoRoll {
         }
         self.focus.focus(window, cx);
         self.cancel(cx);
-        let Some(c) = &self.content else { return };
+        if self.content.is_none() {
+            return;
+        }
         let p = event.position;
         let m = event.modifiers;
         let before = self.selected.clone();
-        let drag = if self.areas.keys.contains(&p) {
+        let controls_before = self.strip.selected.clone();
+        if !self.areas.strip.contains(&p) {
+            self.leave_strip();
+        }
+        let drag = if self.on_strip_edge(p) {
+            Drag::Height(self.areas.strip.size.height.into())
+        } else if self.areas.keys.contains(&p) {
             self.audition(self.key_at(p), self.last_velocity, cx);
             Drag::Keyboard
         } else if self.areas.ruler.contains(&p) && p.y >= self.areas.ruler.center().y {
             Drag::Seek(self.snap(self.tick(p.x), m))
-        } else if self.velocity_lane && self.areas.velocity.contains(&p) && self.editable() {
-            let mut values = BTreeMap::new();
-            self.stroke(p, p, &mut values);
-            Drag::Velocity(values)
+        } else if self.areas.strip.contains(&p) {
+            if let Some(kind) = self.strip.kind {
+                cx.notify();
+                match self.press_strip(kind, event, window, cx) {
+                    Some(drag) => Drag::Strip(drag),
+                    None => return,
+                }
+            } else if self.editable() {
+                let mut values = BTreeMap::new();
+                self.stroke(p, p, &mut values);
+                Drag::Velocity(values)
+            } else {
+                return;
+            }
         } else if self.areas.lanes.contains(&p) {
             if let Some((note, part)) = self.hit(p) {
                 self.last_velocity = note.velocity;
@@ -791,9 +880,9 @@ impl PianoRoll {
                     vertical: None,
                     limits: self.limits(),
                 })
-            } else if (m.platform || event.click_count == 2) && self.editable() {
+            } else if (self.draws(m) || event.click_count == 2) && self.editable() {
                 let Some(key) = self.key_at(p) else { return };
-                let start = self.snap(self.tick(p.x), m) - c.offset;
+                let start = self.snap(self.tick(p.x), m) - self.offset();
                 if !(0..MAX_TIME).contains(&start) {
                     return;
                 }
@@ -822,6 +911,7 @@ impl PianoRoll {
             moved: false,
             shift_click: m.shift,
             before,
+            controls_before,
             drag,
         });
         cx.notify();
@@ -872,7 +962,7 @@ impl PianoRoll {
     }
 
     fn stroke(&self, from: Pt, to: Pt, values: &mut BTreeMap<u128, u8>) {
-        let area = self.areas.velocity;
+        let area = self.areas.strip;
         let radius = self.stem_spacing() / 2.0;
         let (left, right) = (from.x.min(to.x) - radius, from.x.max(to.x) + radius);
         let start = self.tick(left - px(STEM * self.notes.max_slot as f32)) - self.offset() as f64;
@@ -906,7 +996,7 @@ impl PianoRoll {
         let Some(mut g) = self.gesture.take() else {
             let inside = self.areas.keys.contains(&event.position)
                 || self.areas.lanes.contains(&event.position)
-                || self.areas.velocity.contains(&event.position);
+                || self.areas.strip.contains(&event.position);
             if self.content.is_some() && (inside || self.pointer_inside) {
                 cx.notify();
             }
@@ -948,6 +1038,19 @@ impl PianoRoll {
                 self.selected.dedup();
             }
             Drag::Velocity(values) => self.stroke(prev, p, values),
+            // What the pencil makes does not wait for the pointer to go far.
+            Drag::Strip(drag) if g.moved || matches!(drag, StripDrag::Course(_)) => {
+                if let Some(kind) = self.strip.kind {
+                    let way = Way {
+                        pressed: g.pressed,
+                        from: prev,
+                        to: p,
+                        modifiers: m,
+                    };
+                    self.move_strip(kind, drag, way);
+                }
+            }
+            Drag::Height(was) => self.set_strip_height(*was + f32::from(g.pressed.y - p.y)),
             _ => {}
         }
         self.gesture = Some(g);
@@ -957,9 +1060,14 @@ impl PianoRoll {
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(g) = self.gesture.take() {
             self.selected = g.before;
+            self.strip.selected = g.controls_before;
+            if let Drag::Height(was) = g.drag {
+                self.strip.height = was;
+            }
             self.audition(None, 0, cx);
         }
         self.snap_menu = false;
+        self.strip.menu = None;
         cx.notify();
     }
 
@@ -967,6 +1075,9 @@ impl PianoRoll {
         let Some(g) = self.gesture.take() else { return };
         self.audition(None, 0, cx);
         cx.notify();
+        if let (Some(kind), Drag::Strip(drag)) = (self.strip.kind, &g.drag) {
+            return self.release_strip(kind, drag, &g, cx);
+        }
         match g.drag {
             Drag::Seek(at) => cx.emit(RollEvent::GoTo(at)),
             Drag::Draw(RollNote {
@@ -1090,12 +1201,19 @@ impl PianoRoll {
     }
 
     fn command(&mut self, key: &str, m: Modifiers, cx: &mut Context<Self>) -> bool {
-        if key == "escape" && (self.gesture.is_some() || self.snap_menu) {
+        let has_menu = self.snap_menu || self.strip.menu.is_some();
+        if key == "escape" && (self.gesture.is_some() || has_menu) {
             self.cancel(cx);
             return true;
         }
         if m.control {
             return false;
+        }
+        if let Some(kind) = self.strip.active()
+            && self.strip_command(kind, key, m, cx).is_some()
+        {
+            cx.notify();
+            return true;
         }
         let idle = self.gesture.is_none();
         let edit = idle && self.editable() && !self.selected.is_empty();
@@ -1108,6 +1226,11 @@ impl PianoRoll {
             }
             (true, false, false, "c") if idle => self.copy_selection(cx),
             (true, false, false, "x") if edit => cx.emit(RollEvent::Cut { ids: ids() }),
+            (true, false, false, "v")
+                if idle && self.editable() && !self.strip.clipboard.is_empty() =>
+            {
+                self.paste_controls(cx);
+            }
             (true, false, false, "v") if idle && self.editable() && self.has_clipboard() => {
                 cx.emit(RollEvent::Paste {
                     notes: self.clipboard.clone(),

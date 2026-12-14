@@ -142,6 +142,30 @@ impl Project {
         performance
     }
 
+    /// Where MIDI controllers stand when a region begins, before its own events:
+    /// from a part that has been cut off, or from regions before it. Those that are
+    /// not here are at rest if their kind [is held](ControlKind::is_held), and
+    /// nobody can know the others.
+    pub fn controllers_before(&self, clip: &Clip) -> BTreeMap<ControlKind, f32> {
+        let earlier = self.clips_on(clip.sound_from).filter(|c| {
+            c.start < clip.start && !c.muted && c.sound_from == c.track && c.pinned.is_none()
+        });
+        // Between two ticks, because an event at the start belongs to this region.
+        let before = clip.start as f64 - 0.5;
+        let mut values: BTreeMap<_, _> = (self.persistent_controllers(earlier).into_iter())
+            .filter(|(_, curve)| (curve.points()[0].0 as f64) < before)
+            .map(|(kind, curve)| (kind, curve.at(before) as f32))
+            .collect();
+        let controls = self.controls(clip.source);
+        let cut_off = (controls.iter()).take_while(|c| c.tick < clip.source_start);
+        values.extend(
+            cut_off
+                .filter(|c| c.kind.motion() == Motion::Step)
+                .map(|c| (c.kind, c.amount)),
+        );
+        values
+    }
+
     pub(crate) fn persistent_controllers<'a>(
         &self,
         clips: impl Iterator<Item = &'a Clip>,
@@ -453,8 +477,12 @@ impl AudioSpan {
 }
 
 impl ControlKind {
-    /// Whether it would go on sounding after its region if nobody let go.
-    fn is_held(self) -> bool {
+    /// A pedal that is pressed at least this far is down.
+    pub const PEDAL_DOWN: f32 = 64.0 / 127.0;
+
+    /// Whether it would go on sounding after its region if nobody let go. Moss lets
+    /// go of it there, so each region begins with it at rest.
+    pub fn is_held(self) -> bool {
         match self {
             Self::Parameter { .. } => false,
             Self::PitchBend | Self::Pressure => true,
