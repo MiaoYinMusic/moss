@@ -107,7 +107,10 @@ anna.do("key cmd-z")
 assert "_bip" not in agree()
 
 print("5  Arm two instruments at once and record both with one keyboard")
-anna.do("key enter", "click 267,159", "key cmd-d", "wait-idle",
+anna.do("key enter", "click 267,159", "click #instrument-slot", "type Synth", "key enter",
+        "wait-idle", "click #effect-close")
+expect('slot "Synth" of "everybody"')
+anna.do("click 267,159", "key cmd-d", "wait-idle",
         "click 267,159", "click 267,243 shift", "key ctrl-r", "shot armed.png")
 silent = agree()
 assert len(re.findall(r'^track \d+ "Synth" Instrument', silent, re.M)) == 2, silent

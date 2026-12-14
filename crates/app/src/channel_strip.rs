@@ -1894,9 +1894,9 @@ impl Render for Controls {
             .border_r_1()
             .border_color(theme::border())
             .bg(if self.data.selected {
-                theme::control_hover()
-            } else if self.group.selected == Some(true) {
                 theme::control()
+            } else if self.group.selected == Some(true) {
+                theme::also_selected()
             } else {
                 theme::panel()
             })

@@ -631,9 +631,9 @@ pub fn paint_header(
         p.rect(
             row,
             if state.selected {
-                theme::control_hover()
-            } else {
                 theme::control()
+            } else {
+                theme::also_selected()
             },
         );
     }
