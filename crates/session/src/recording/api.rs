@@ -96,10 +96,11 @@ impl Session {
         if self.track_state(track).armed == on {
             return;
         }
+        self.recording.listen_again();
         match self.core.track_kind(track) {
             Some(TrackKind::Instrument) => self.core.mix.armed_instrument = on.then_some(track),
             Some(TrackKind::Audio) if on => {
-                self.recording.disconnected = false;
+                self.recording.lost = None;
                 self.arm_alone(track);
             }
             Some(TrackKind::Audio) => {

@@ -30,7 +30,7 @@ pub use clock::{host_time, host_time_from_nanos};
 pub use devices::{DeviceInfo, EngineError, input_devices, output_devices};
 pub use engine::{Engine, EngineOptions, Meters, OutputInfo};
 pub use input::{AudioInput, InputInfo, OfflineInput, Segment, Take, TakeHandle, TakeStatus};
-pub use latency::input_delay;
+pub use latency::{has_input, input_delay};
 pub use live::LiveInput;
 pub use plan::{
     Fade, MAX_SENDS, MAX_TRACKS, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote,

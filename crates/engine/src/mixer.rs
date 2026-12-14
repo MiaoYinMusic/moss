@@ -166,15 +166,22 @@ impl DelayLine {
         self.filled = (self.filled + left.len()).min(Self::LENGTH);
     }
 
+    /// Without a delay, what is in `left` and `right` is the sound: it can be more
+    /// than what was stored.
     pub fn tap(&self, delay: usize, old_delay: usize, left: &mut [f32], right: &mut [f32]) {
         let per_frame = 1.0 / left.len() as f32;
         let start = self.write + Self::LENGTH - left.len();
         let filled = self.filled.saturating_sub(left.len());
         for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
-            let new = self.read(start + i, filled + i, delay);
+            let now = [*l, *r];
+            let read = |delay| match delay {
+                0 => now,
+                _ => self.read(start + i, filled + i, delay),
+            };
+            let new = read(delay);
             (*l, *r) = (new[0], new[1]);
             if delay != old_delay {
-                let old = self.read(start + i, filled + i, old_delay);
+                let old = read(old_delay);
                 let mix = (i + 1) as f32 * per_frame;
                 *l = old[0] + (new[0] - old[0]) * mix;
                 *r = old[1] + (new[1] - old[1]) * mix;

@@ -87,8 +87,9 @@ pub(crate) struct Recording {
     input_is_fed: bool,
     /// Why there is none, as the user was told.
     input_problem: Option<String>,
-    /// A selection change must never open a replacement microphone.
-    disconnected: bool,
+    /// Unplugged while it was needed. It is opened again when it comes back, but a
+    /// selection change must never open a replacement microphone.
+    lost: Option<Lost>,
     is_testing: bool,
     /// The highest levels of the armed tracks, until somebody asks for them.
     levels: RefCell<BTreeMap<TrackId, [f32; 2]>>,
@@ -163,6 +164,7 @@ impl Recording {
         self.unwanted.retain_mut(|take| !take.is_put_away());
         self.look_at_input(core);
         self.check_monitor(core);
+        self.tell_what_is_missing(core);
         self.update_overlay();
         self.update_previews(core);
     }
@@ -258,7 +260,7 @@ impl Recording {
         }
         // Without a device, a test brings its input after it has armed the track.
         self.check_connection(core);
-        let problem = if self.disconnected {
+        let problem = if self.lost.is_some() {
             None
         } else {
             self.fit_input(core).err().filter(|_| !core.is_offline)
@@ -280,6 +282,7 @@ impl Recording {
     /// `core.transport` and tells the engine.
     pub fn start(&mut self, core: &mut Core, from: Ticks) -> Result<(), SessionError> {
         self.audition(core, None);
+        self.remind_of_overload();
         if !core.mix.armed.is_empty() {
             self.fit_input(core)?;
         }
@@ -934,30 +937,57 @@ impl Recording {
         if self.check_connection(core) {
             self.route(core);
         }
+        let is_due = (self.lost.as_ref()).is_some_and(|lost| lost.looked.elapsed() >= LOOK_AGAIN);
+        if is_due && self.needs_input(core) && !self.is_recording_audio() {
+            self.bring_back(core, find_input);
+        }
+    }
+
+    /// Opens the input that was lost, if it is there. It can have changed its rate.
+    fn bring_back(
+        &mut self,
+        core: &mut Core,
+        find: impl FnOnce(&Core, &str) -> Option<AudioInput>,
+    ) -> bool {
+        let Some(lost) = &mut self.lost else {
+            return false;
+        };
+        lost.looked = Instant::now();
+        let Some(input) = find(core, &lost.id) else {
+            return false;
+        };
+        self.use_input(core, input);
+        self.input_problem = None;
+        self.route(core);
+        core.changed.devices = true;
+        true
     }
 
     fn check_connection(&mut self, core: &mut Core) -> bool {
-        let is_lost = self
-            .input
-            .as_ref()
-            .is_some_and(|input| !input.is_connected());
-        if !is_lost {
+        let lost = self.input.take_if(|input| !input.is_connected());
+        let Some(lost) = lost else {
             return false;
+        };
+        self.clear_levels();
+        self.lost = Some(Lost {
+            id: lost.info().id.clone(),
+            looked: Instant::now(),
+        });
+        drop(lost);
+        core.changed.devices = true;
+        let is_recording = !self.running.audio.is_empty() || !self.finishing.audio.is_empty();
+        let is_needed = self.is_testing || self.has_monitors() || !core.mix.armed.is_empty();
+        self.is_testing = false;
+        // With another sample rate, a device is lost for a moment only.
+        if is_recording || (is_needed && self.bring_back(core, find_input)) {
+            // The writer says it if something was being recorded.
+            return true;
         }
-        // The writer says it if something was being recorded.
-        if self.running.audio.is_empty()
-            && self.finishing.audio.is_empty()
-            && (self.is_testing || self.has_monitors() || !core.mix.armed.is_empty())
-        {
+        if is_needed {
             core.notice(
                 "The input was disconnected. Reconnect it or choose another input in the settings.",
             );
         }
-        self.clear_levels();
-        self.disconnected = true;
-        self.input = None;
-        self.is_testing = false;
-        core.changed.devices = true;
         true
     }
 
@@ -978,7 +1008,7 @@ impl Recording {
     }
 
     fn use_input(&mut self, core: &mut Core, mut input: AudioInput) {
-        self.disconnected = false;
+        self.lost = None;
         core.engine.listen_to(&mut input);
         self.forget_routes();
         self.clear_levels();
@@ -1145,6 +1175,22 @@ fn unfinished_folder(core: &Core) -> PathBuf {
 }
 
 /// Opens the one from the settings. The window has asked for the permission.
+/// An input that was unplugged.
+struct Lost {
+    id: String,
+    /// The last time that somebody looked whether it is back.
+    looked: Instant,
+}
+
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+
+/// Only this one. Tests never open a device.
+fn find_input(core: &Core, id: &str) -> Option<AudioInput> {
+    let is_there = !core.is_offline && moss_engine::has_input(id);
+    let input = is_there.then(|| core.engine.open_input(Some(id)))?;
+    input.ok()
+}
+
 fn open_input(core: &Core) -> Result<AudioInput, SessionError> {
     let mut input = (core.engine).open_input(core.preferences.input.as_deref())?;
     correct(&mut input, &core.preferences);

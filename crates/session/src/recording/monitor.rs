@@ -12,8 +12,13 @@ pub(super) struct Monitoring {
     routed: BTreeMap<TrackId, (InputChannels, bool)>,
     risk: bool,
     checked: Option<Instant>,
+    /// The user was told that it is too loud.
     tripped: bool,
+    /// What the user knows to be missing on a track that is heard live.
+    told: BTreeMap<TrackId, Vec<String>>,
 }
+
+const TOO_LOUD: &str = "Input monitoring was muted after a second at full level. Turn down the gain, then switch I or R of the track off and on again.";
 
 impl Session {
     /// The I button. It works independently of record enable.
@@ -23,9 +28,10 @@ impl Session {
                 "Select an audio track to monitor its input.",
             ));
         }
+        self.recording.listen_again();
         let explicit = &mut self.recording.monitor.explicit;
         if on {
-            self.recording.disconnected = false;
+            self.recording.lost = None;
             explicit.insert(track);
         } else {
             explicit.remove(&track);
@@ -96,6 +102,48 @@ impl Recording {
 
     pub(super) fn missing_monitored(&self, core: &Core) -> Option<SessionError> {
         self.missing_channel(core, &self.monitor.explicit)
+    }
+
+    /// Somebody has done something about the level, also during a recording. If it was
+    /// not enough, it takes another second.
+    pub(super) fn listen_again(&mut self) {
+        if let Some(input) = &self.input {
+            input.reset_monitoring_guard();
+        }
+    }
+
+    /// Whoever starts a recording should know why nothing is heard.
+    pub(super) fn remind_of_overload(&mut self) {
+        self.monitor.tripped = false;
+    }
+
+    /// Effects of somebody else are on their computer. One has to be told once, when
+    /// one begins to hear oneself without them.
+    pub(super) fn tell_what_is_missing(&mut self, core: &mut Core) {
+        let routed = &self.monitor.routed;
+        self.monitor
+            .told
+            .retain(|track, _| routed.contains_key(track));
+        let heard = (self.monitor.routed.keys().copied())
+            .filter(|track| self.monitoring(core, *track) == InputMonitoring::Input);
+        for track in heard.collect::<Vec<_>>() {
+            let me = core.editor.me();
+            let names: Vec<_> = (core.editor.project().slots(track).iter())
+                .filter(|slot| !slot.bypassed && slot.owner.is_some_and(|owner| owner != me))
+                .map(|slot| slot.device.name().to_owned())
+                .collect();
+            let told = self.monitor.told.entry(track).or_default();
+            if names == *told {
+                continue;
+            }
+            if !names.is_empty() {
+                core.notice(format!(
+                    "You monitor this input without {}. Only recorded regions can use another person’s plug-ins.",
+                    names.join(", ")
+                ));
+            }
+            *told = names;
+        }
     }
 
     pub(super) fn forget_routes(&mut self) {
@@ -191,7 +239,7 @@ impl Recording {
         }
         let tripped = input.is_some_and(AudioInput::monitoring_tripped);
         if tripped && !self.monitor.tripped {
-            core.notice("Input monitoring was muted after a second at full level. Turn down the gain and switch monitoring and record enable off before trying again.");
+            core.notice(TOO_LOUD);
         }
         self.monitor.tripped = tripped;
         let mut routes = BTreeMap::new();
@@ -212,17 +260,6 @@ impl Recording {
             if self.monitor.routed.get(&track) != Some(&(channels, auto)) {
                 core.engine
                     .monitor(key_of(track), input.map(|i| (i, channels)), auto);
-                let project = core.editor.project();
-                let missing = project
-                    .slots(track)
-                    .iter()
-                    .filter(|s| !s.bypassed && s.owner.is_some_and(|o| o != core.editor.me()));
-                let names = missing
-                    .map(|s| s.device.name().to_string())
-                    .collect::<Vec<_>>();
-                if !names.is_empty() {
-                    core.notice(format!("You monitor this input without {}. Only recorded regions can use another person’s plug-ins.", names.join(", ")));
-                }
             }
         }
         if routes != self.monitor.routed || core.mix.listening.len() != routes.len() {
@@ -307,6 +344,43 @@ mod tests {
     }
 
     #[test]
+    fn an_input_that_comes_back_is_heard_again_and_no_other_takes_its_place() {
+        let (mut rig, track, mut mic) = setup();
+        rig.set_monitoring(track, true).unwrap();
+        assert!(listen(&mut rig, &mut mic, 0.3, 8) > 0.1);
+        let id = rig.recording.input.as_ref().unwrap().info().id.clone();
+        mic.disconnect();
+        rig.tick();
+        let told = |rig: &Rig| {
+            let is_it = |text: &&String| text.contains("was disconnected");
+            rig.notices().iter().filter(is_it).count()
+        };
+        assert_eq!(told(&rig), 1);
+        assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+        let come_back = |rig: &mut Rig, is_there: bool| {
+            let mut new = None;
+            let session = &mut **rig;
+            let came = session
+                .recording
+                .bring_back(&mut session.core, |core, wanted| {
+                    assert_eq!(wanted, id);
+                    let open = || core.engine.open_offline_input(44_100., 1, Duration::ZERO);
+                    let (input, feed) = is_there.then(open)?;
+                    new = Some(feed);
+                    Some(input)
+                });
+            assert_eq!(came, is_there);
+            new
+        };
+        assert!(come_back(&mut rig, false).is_none());
+        assert_eq!(rig.track_state(track).input_monitoring, Disconnected);
+        let mut mic = come_back(&mut rig, true).unwrap();
+        assert_eq!(rig.track_state(track).input_monitoring, Input);
+        assert!(listen(&mut rig, &mut mic, 0.3, 12) > 0.1);
+        assert_eq!(told(&rig), 1);
+    }
+
+    #[test]
     fn speakers_need_permission_and_full_level_still_trips() {
         let (mut rig, track, mut mic) = setup();
         rig.set_monitoring(track, true).unwrap();
@@ -324,6 +398,26 @@ mod tests {
         rig.set_monitoring(track, false).unwrap();
         rig.set_monitoring(track, true).unwrap();
         assert!(listen(&mut rig, &mut mic, 0.3, 10) > 0.1);
+        // During a take the way back is the same.
+        rig.arm_track(track, true);
+        rig.set_monitoring(track, false).unwrap();
+        rig.record().unwrap();
+        assert_eq!(listen(&mut rig, &mut mic, 2., 220), 0.);
+        rig.arm_track(track, false);
+        assert!(listen(&mut rig, &mut mic, 0.3, 10) > 0.1);
+        // Nobody does anything about it, so the next take says it again.
+        rig.stop();
+        listen(&mut rig, &mut mic, 0., 40);
+        rig.until("it is complete", |session| session.recording().is_empty());
+        rig.arm_track(track, true);
+        assert_eq!(listen(&mut rig, &mut mic, 2., 220), 0.);
+        let told = |rig: &Rig| rig.notices().iter().filter(|t| **t == TOO_LOUD).count();
+        let before = told(&rig);
+        rig.record().unwrap();
+        rig.tick();
+        assert_eq!(told(&rig), before + 1);
+        assert_eq!(listen(&mut rig, &mut mic, 0.3, 10), 0.);
+        rig.stop();
         rig.open();
         assert!(!rig.track_state(track).monitoring);
         assert!(rig.profile.monitor_anyway.get());

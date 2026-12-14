@@ -345,3 +345,165 @@ fn a_channel_change_and_a_stall_fade_without_replaying_the_queue() {
     engine.monitor(1, None, false);
     assert_eq!(run(&mut engine, 1, 4), 0.);
 }
+
+/// Lead (1) and Backing (5) go through a bus (2), Drums (4) are slow, and with
+/// `send` Lead also goes to an effect (6) that is slow itself.
+fn band(send: bool, has_lead: bool) -> (Engine, crate::AudioInput, crate::OfflineInput) {
+    let clip = |start: i64, hz: f32| crate::PlanClip {
+        start,
+        end: 40 * moss_model::TICKS_PER_QUARTER,
+        // It begins at full level, like a drum.
+        samples: (0..48_000 * 20)
+            .flat_map(|i| [0.25 * (i as f32 * hz / RATE as f32 * std::f32::consts::TAU).cos(); 2])
+            .collect::<Vec<_>>()
+            .into(),
+        first_frame: 0,
+        gain: 1.,
+        fade_in: Default::default(),
+        fade_out: Default::default(),
+    };
+    let track = |key, to, clips: Vec<crate::PlanClip>| PlanTrack {
+        key,
+        output: to,
+        clips: clips.into(),
+        ..Default::default()
+    };
+    let lead = PlanTrack {
+        sends: if send {
+            vec![PlanSend {
+                to: 6,
+                gain: 1.,
+                curve: None,
+                tap: Tap::PreFader,
+                is_off: false,
+            }]
+            .into()
+        } else {
+            Default::default()
+        },
+        ..track(1, Some(2), Vec::from_iter(has_lead.then(|| clip(0, 110.))))
+    };
+    let tracks = vec![
+        lead,
+        track(2, Some(3), vec![]),
+        track(3, None, vec![]),
+        track(4, Some(3), vec![]),
+        track(5, Some(2), vec![clip(0, 70.)]),
+        track(6, Some(3), vec![]),
+    ];
+    let mut engine = Engine::offline(
+        Plan {
+            tracks,
+            ..Default::default()
+        },
+        RATE,
+    );
+    let (mut input, feed) = engine.open_offline_input(RATE, 2, Duration::ZERO);
+    engine.listen_to(&mut input);
+    engine.set_processor(4, 1, Some(Box::new(Effect(1., SLOW as u32))));
+    if send {
+        engine.set_processor(6, 1, Some(Box::new(Effect(0., 1000))));
+    }
+    (engine, input, feed)
+}
+
+const SLOW: usize = 4096;
+
+fn left(audio: &[f32]) -> impl Iterator<Item = f32> {
+    audio.iter().step_by(2).copied()
+}
+
+/// What the band plays if nobody ever touches an input.
+fn undisturbed(blocks: usize, has_lead: bool) -> Vec<f32> {
+    let (mut engine, _input, mut feed) = band(false, has_lead);
+    engine.play();
+    (0..blocks)
+        .flat_map(|_| left(&send(&mut engine, &mut feed, 0.)).collect::<Vec<_>>())
+        .collect()
+}
+
+#[test]
+fn the_others_on_a_bus_play_on_while_an_input_comes_and_goes() {
+    const N: usize = 120;
+    let expected = undisturbed(N, true);
+    let backing = undisturbed(N, false);
+    for send_to_effect in [false, true] {
+        let (mut engine, input, mut feed) = band(send_to_effect, true);
+        engine.play();
+        let source = Some((&input, InputChannels::default()));
+        let mut heard = Vec::new();
+        for i in 0..N {
+            match i {
+                30 => engine.monitor(1, source, false),
+                60 => engine.monitor(1, source, true),
+                80 => engine.monitor(1, source, false),
+                90 => engine.monitor(1, None, false),
+                _ => {}
+            }
+            heard.extend(left(&send(&mut engine, &mut feed, 0.)));
+        }
+        // With a slow effect on the way, the lead itself may leave a gap when it
+        // comes back, but nobody else.
+        let gap = if send_to_effect { 1000 } else { 0 };
+        for (i, sample) in heard.iter().enumerate() {
+            let block = i / 256;
+            let is_settled = ![30, 31, 60, 61, 80, 81, 90, 91].contains(&block)
+                && !(60..60 + gap / 256 + 2).contains(&block)
+                && !(90..90 + gap / 256 + 2).contains(&block);
+            let muted = (30..60).contains(&block) || (80..90).contains(&block);
+            let aim = if muted { backing[i] } else { expected[i] };
+            if is_settled {
+                assert!((sample - aim).abs() < 1e-4, "{i}: {sample} for {aim}");
+            }
+            if send_to_effect {
+                // Only the lead may be elsewhere, and without a click.
+                assert!((sample - backing[i]).abs() < 0.2501, "{i}: {sample}");
+                let step = sample - heard[i.saturating_sub(1)];
+                assert!(step.abs() < 0.02 || i == SLOW, "{i}: a step of {step}");
+            } else {
+                let (low, high) = (backing[i].min(expected[i]), backing[i].max(expected[i]));
+                assert!(
+                    (low - 1e-3..high + 1e-3).contains(sample),
+                    "{i} in block {block}: {sample} for {low} to {high}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_region_begins_complete_when_the_input_steps_aside() {
+    let expected = undisturbed(40, true);
+    for (latency, inserts) in [(SLOW, false), (0, false), (SLOW, true)] {
+        let (mut engine, input, mut feed) = band(false, true);
+        engine.set_processor(4, 1, Some(Box::new(Effect(1., latency as u32))));
+        if inserts {
+            engine.set_processor(1, 1, Some(Box::new(Effect(1., 0))));
+        }
+        engine.monitor(1, Some((&input, InputChannels::default())), true);
+        for _ in 0..40 {
+            send(&mut engine, &mut feed, 0.5);
+        }
+        engine.play();
+        let heard: Vec<_> = (0..40)
+            .flat_map(|_| left(&send(&mut engine, &mut feed, 0.5)).collect::<Vec<_>>())
+            .collect();
+        let fade = (0.005 * RATE) as usize;
+        for (i, sample) in heard.iter().enumerate().take(expected.len() - SLOW) {
+            let aim = expected[i + SLOW - latency];
+            if i >= fade + 2 {
+                assert!(
+                    (sample - aim).abs() < 1e-5,
+                    "{latency} {i}: {sample} for {aim}"
+                );
+            } else {
+                let tail = 0.5 * (1. - i as f32 / fade as f32);
+                let off = sample - aim - tail;
+                assert!(
+                    off.abs() < 0.01,
+                    "{latency} {i}: {sample} for {aim} and {tail}"
+                );
+            }
+        }
+    }
+}

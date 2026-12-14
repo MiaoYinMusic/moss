@@ -181,6 +181,8 @@ pub(crate) struct Renderer {
     due_at: Option<u64>,
 
     latency: usize,
+    /// For how many frames all tracks have kept their sound.
+    remembered: usize,
     fades: Fades,
     metronome: Metronome,
     metronome_on: bool,
@@ -274,6 +276,7 @@ impl Renderer {
             run_is_new: true,
             due_at: None,
             latency: 0,
+            remembered: 0,
             fades: Fades::new(sample_rate),
             metronome: Metronome::new(sample_rate),
             metronome_on: false,
@@ -627,8 +630,10 @@ impl Renderer {
                     .monitor
                     .selection
                     .is_some_and(|s| !s.stopped_only || self.state != State::Playing);
-            // Keep the fade out of the compensation history too. Otherwise
-            // it can sound again when the playback delay comes back.
+            if !track.monitor.on && self.state == State::Playing && self.frame == 0 {
+                // The regions begin here too, and must keep their first attack.
+                track.monitor.release_regions();
+            }
             track.carries_input = track.monitor.active();
             listening |= track.carries_input;
             track.measure_latency(frames);
@@ -663,15 +668,24 @@ impl Renderer {
             }
         }
 
-        if listening {
-            // Move the common wait of a bus back to its playback inputs.
+        // An input must not wait for the slowest plug-in of the song, so what it
+        // goes through waits before it instead of behind it. It stays that way:
+        // playback sounds the same, and moving the wait back would repeat a part.
+        let can_wait = self.state != State::Playing || self.remembered >= latency;
+        let mut waits = false;
+        for track in &mut self.tracks {
+            track.moved = 0;
+            waits |= track.waits_first || track.carries_input;
+        }
+        if waits {
             // Work backwards so a chain of buses can pass all of it back.
             for &place in self.plan.graph.order.iter().rev() {
                 let i = self.indices[place];
-                if i == usize::MAX
-                    || !self.tracks[i].carries_input
-                    || self.tracks[i].monitor.active()
-                {
+                let Some(track) = self.tracks.get(i) else {
+                    continue;
+                };
+                let is_new = !track.waits_first;
+                if is_new && !(track.carries_input && (can_wait || track.monitor.active())) {
                     continue;
                 }
                 let latest = self.plan.graph.nodes[place]
@@ -688,7 +702,22 @@ impl Renderer {
                 let slack = latest.saturating_sub(track.latency);
                 track.arrival += slack;
                 track.latency += slack;
+                track.waits_first = true;
+                if is_new {
+                    track.moved = slack;
+                }
             }
+        }
+        // With an input at hand, every track keeps its sound, to be able to change
+        // its place in the mix without a gap.
+        let remember = latency > 0 && self.input.is_some();
+        self.remembered = if remember {
+            self.remembered.saturating_add(frames)
+        } else {
+            0
+        };
+        for track in &mut self.tracks {
+            track.needs_history |= remember;
         }
         self.link_inputs(latency);
         if latency != self.latency {
@@ -711,13 +740,17 @@ impl Renderer {
                 if j == usize::MAX || j == i {
                     continue;
                 }
-                let arrival = if j == final_mix {
-                    latency
-                } else if j < i {
-                    before[j].input_time()
-                } else {
-                    after[j - i - 1].input_time()
+                let target = match j {
+                    _ if j == final_mix => None,
+                    _ if j < i => Some(&before[j]),
+                    _ => Some(&after[j - i - 1]),
                 };
+                let arrival = target.map_or(latency, |target| target.input_time());
+                // Until now this waited behind the target. If it still waits as
+                // long, it is the same sound, and there is nothing to fade.
+                let moved = target.map_or(0, |target| target.moved);
+                route.old_delay = route.old_delay.map(|old| (old + moved).min(DelayLine::MAX));
+                // The way to an effect can take longer than the one past it.
                 route.delay = if source.monitor.active() {
                     0
                 } else {

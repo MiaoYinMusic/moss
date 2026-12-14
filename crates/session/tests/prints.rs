@@ -237,14 +237,31 @@ fn only_i_hear_my_input_and_only_through_my_own_inserts() {
     }
     let expected = 0.25 * left(64);
     assert!((heard[0] - expected).abs() < 0.001, "{}", heard[0]);
-    assert!(
-        ben.notices()
-            .iter()
-            .any(|n| n.contains("monitor this input without"))
-    );
+    let told = |ben: &Rig| {
+        let is_it = |text: &&String| text.contains("monitor this input without");
+        ben.notices().iter().filter(is_it).count()
+    };
+    assert_eq!(told(&ben), 1);
     assert!(!anna.track_state(track).monitoring);
     assert_eq!(ben.history().len(), edits);
     assert!(have_the_same(&anna, &ben));
+
+    // Once is enough. While the regions are heard, their prints are, too.
+    ben.set_monitoring(track, false).unwrap();
+    ben.tick();
+    ben.play();
+    ben.tick();
+    ben.arm_track(track, true);
+    ben.tick();
+    assert_eq!(told(&ben), 1);
+    ben.stop();
+    ben.tick();
+    assert_eq!(told(&ben), 2);
+    ben.play();
+    ben.tick();
+    ben.stop();
+    ben.tick();
+    assert_eq!(told(&ben), 2);
 }
 
 #[test]

@@ -233,7 +233,10 @@ pub(crate) struct Selection {
 pub(crate) struct Switch {
     pub selection: Option<Selection>,
     pub on: bool,
+    /// How far the input is faded in.
     level: f32,
+    /// How far the regions are faded out. The same, except where they begin.
+    muted: f32,
     last: [f32; 2],
     tail: [f32; 2],
     remaining: f32,
@@ -266,10 +269,18 @@ impl Switch {
         });
     }
 
+    /// They start now, with fades of their own.
+    pub fn release_regions(&mut self) {
+        self.muted = 0.;
+    }
+
+    /// Adds the input to the regions, and also to `own`. `gains` is what has become
+    /// of the regions.
     pub fn mix(
         &mut self,
         input: Option<&Reader>,
         clips: &mut Stereo,
+        own: &mut Stereo,
         gains: &mut [f32],
         step: f32,
     ) {
@@ -287,10 +298,12 @@ impl Switch {
             self.tail = self.last;
         }
         for (i, gain) in gains.iter_mut().enumerate() {
-            self.level = (self.level + if self.on { step } else { -step }).clamp(0., 1.);
-            *gain = 1. - self.level;
+            let step_up = if self.on { step } else { -step };
+            self.level = (self.level + step_up).clamp(0., 1.);
+            self.muted = (self.muted + step_up).clamp(0., 1.);
+            *gain = 1. - self.muted;
             self.remaining = (self.remaining - step).max(0.);
-            for (side, channel) in clips.iter_mut().enumerate() {
+            for (side, (channel, own)) in clips.iter_mut().zip(&mut *own).enumerate() {
                 let sample = source.map_or(0., |(input, s)| {
                     let c = usize::from(s.channels.first) + side * usize::from(s.channels.stereo);
                     let value = input.block[i * input.channels + c];
@@ -298,6 +311,7 @@ impl Switch {
                 });
                 self.last[side] = self.remaining * self.tail[side] + (1. - self.remaining) * sample;
                 channel[i] = channel[i] * *gain + self.last[side];
+                own[i] += self.last[side];
             }
         }
     }

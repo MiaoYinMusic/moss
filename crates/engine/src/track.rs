@@ -236,6 +236,11 @@ pub(crate) struct Track {
     pub performance: Performance,
     pub monitor: crate::monitor::Switch,
     pub carries_input: bool,
+    /// The wait for slower tracks is in front of this one, because an input comes
+    /// or came through here.
+    pub waits_first: bool,
+    /// How much of the wait has come from behind it in this callback.
+    pub moved: usize,
     monitored: Box<Stereo>,
     before_inserts: Option<[f32; 2]>,
     clip_gain: [f32; MAX_BLOCK],
@@ -284,6 +289,8 @@ impl Track {
             performance: Performance::new(),
             monitor: Default::default(),
             carries_input: false,
+            waits_first: false,
+            moved: 0,
             monitored: silence(),
             before_inserts: None,
             clip_gain: [1.; MAX_BLOCK],
@@ -460,23 +467,23 @@ impl Track {
         };
         self.input
             .render(&track.clips, facts.longest_clip, block, delay, clips);
+        if self.carries_input {
+            for channel in &mut *self.monitored {
+                channel[..block.frames].fill(0.);
+            }
+        }
         if self.monitor.active() {
             self.monitor.mix(
                 input,
                 clips,
+                &mut self.monitored,
                 &mut self.clip_gain[..block.frames],
                 self.bypass_step,
             );
         } else if !self.prints.is_empty() {
             self.clip_gain[..block.frames].fill(1.);
         }
-        let monitored = self.carries_input.then(|| {
-            for channel in &mut *self.monitored {
-                channel[..block.frames].fill(0.);
-            }
-            &mut *self.monitored
-        });
-        (clips, monitored)
+        (clips, self.carries_input.then_some(&mut *self.monitored))
     }
 
     pub fn start(
@@ -490,11 +497,10 @@ impl Track {
     ) {
         self.is_unheard = false;
         if self.carries_input {
-            // If this bus only hears the microphone, we know its exact
+            // If this strip only hears the microphone, we know its exact
             // contribution even after a compressor or a stereo effect.
-            let shared = !self.monitor.on
-                && (0..2)
-                    .any(|i| self.signal[i][..block.frames] != self.monitored[i][..block.frames]);
+            let shared =
+                (0..2).any(|i| self.signal[i][..block.frames] != self.monitored[i][..block.frames]);
             self.before_inserts = shared.then(|| peaks(&self.signal, block.frames));
         }
         let extra = std::mem::take(&mut automation.state.residual);
@@ -696,11 +702,24 @@ impl Track {
                 }
             }
         }
-        self.delay.store(
-            self.needs_history,
-            &self.signal[0][..n],
-            &self.signal[1][..n],
-        );
+        if self.needs_history && self.monitor.active() {
+            // The input has been heard by the time that this comes back, so only
+            // the regions are kept. After inserts the two are one sound.
+            let is_clean = !self.slots.iter().any(Slot::is_active);
+            let rising = self.clip_gain[..n].iter();
+            for (side, kept) in self.dry.iter_mut().enumerate() {
+                let sound = self.signal[side].iter().zip(&self.monitored[side]);
+                for ((kept, (all, input)), gain) in kept.iter_mut().zip(sound).zip(rising.clone()) {
+                    *kept = if is_clean { all - input } else { all * gain };
+                }
+            }
+        }
+        let kept = match self.monitor.active() {
+            true => &self.dry,
+            false => &self.signal,
+        };
+        self.delay
+            .store(self.needs_history, &kept[0][..n], &kept[1][..n]);
         // Reuse the output samples when they are exactly what the strip
         // meter needs. Rerouting and compensation must not move the meter.
         self.meter_on_output = !automation.track.output_is_off
@@ -774,7 +793,7 @@ impl Track {
         let buffer = if single {
             &mut self.signal
         } else {
-            if !delayed {
+            if old == 0 || route.delay == 0 {
                 for (dry, signal) in self.dry.iter_mut().zip(&*self.signal) {
                     dry[..frames].copy_from_slice(&signal[..frames]);
                 }

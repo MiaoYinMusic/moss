@@ -227,6 +227,11 @@ pub(crate) fn feedback_risk(input: &str, output: &str) -> bool {
     )
 }
 
+/// Whether the device with this id can be opened now.
+pub fn has_input(id: &str) -> bool {
+    of_device(Some(id), Direction::Input).is_some()
+}
+
 /// Estimate before an input is open, without starting it.
 pub fn input_delay(id: Option<&str>, frames: u32) -> Option<Duration> {
     let device = of_device(id, Direction::Input)?;
