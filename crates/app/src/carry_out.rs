@@ -8,6 +8,8 @@ use crate::automation_lanes::Extent;
 use crate::bridge::audio::{self, Cuts};
 use crate::commands::*;
 use crate::entry::Subject;
+use crate::globals::GlobalTrack;
+use crate::grid::Snap;
 use crate::layout::{Lower, Side};
 use crate::shell::Shell;
 use crate::timeline::Timeline;
@@ -25,6 +27,7 @@ impl Shell {
         }
         let root = self.with_transport(root, cx);
         let root = self.with_window(root, cx);
+        let root = self.with_markers(root, cx);
         let root = self.with_regions(root, window, cx);
         self.with_tracks(root, cx)
     }
@@ -55,7 +58,8 @@ impl Shell {
             .on_action(in_timeline::<Forward>(cx, Timeline::go_to_next_bar))
             .on_action(in_timeline::<ToggleCycle>(cx, Timeline::toggle_cycle))
             .when(
-                !self.document.read(cx).selection().regions.is_empty(),
+                !self.document.read(cx).selection().regions.is_empty()
+                    || self.timeline.read(cx).globals.has_boxes_selected(),
                 |root| {
                     root.on_action(in_timeline::<SetRoundedLocators>(cx, |t, cx| {
                         t.set_locators(true, cx);
@@ -65,6 +69,48 @@ impl Shell {
                     }))
                 },
             )
+    }
+
+    fn with_markers(&self, root: Div, cx: &Context<Self>) -> Div {
+        let w = self.document.read(cx);
+        let root = root
+            .on_action(in_timeline::<CreateMarker>(cx, |t, cx| {
+                t.new_marker(Some(Snap::Bar), cx);
+            }))
+            .on_action(in_timeline::<CreateMarkerWithoutRounding>(cx, |t, cx| {
+                t.new_marker(None, cx);
+            }))
+            .when(!w.selection().regions.is_empty(), |root| {
+                root.on_action(in_timeline::<CreateMarkerForRegions>(
+                    cx,
+                    Timeline::new_marker_for_regions,
+                ))
+            });
+        if w.project().markers().is_empty() {
+            return root;
+        }
+        root.on_action(in_timeline::<DeleteMarker>(
+            cx,
+            Timeline::delete_marker_at_playhead,
+        ))
+        .on_action(in_window::<RenameMarker>(cx, |this, window, cx| {
+            (this.timeline).update(cx, |t, cx| t.rename_marker(window, cx));
+        }))
+        .on_action(in_timeline::<GoToPreviousMarker>(cx, |t, cx| {
+            t.go_to_marker(-1, cx);
+        }))
+        .on_action(in_timeline::<GoToNextMarker>(cx, |t, cx| {
+            t.go_to_marker(1, cx);
+        }))
+        .on_action(in_timeline::<CycleMarker>(cx, |t, cx| {
+            t.cycle_marker(0, cx)
+        }))
+        .on_action(in_timeline::<CyclePreviousMarker>(cx, |t, cx| {
+            t.cycle_marker(-1, cx);
+        }))
+        .on_action(in_timeline::<CycleNextMarker>(cx, |t, cx| {
+            t.cycle_marker(1, cx);
+        }))
     }
 
     /// Files, panels and the view. What works without a project is in `program`.
@@ -105,6 +151,19 @@ impl Shell {
                 cx,
                 Timeline::toggle_globals,
             ))
+            .on_action(in_timeline::<ConfigureGlobalTracks>(
+                cx,
+                Timeline::configure_globals,
+            ))
+            .on_action(in_timeline::<ToggleArrangementTrack>(cx, |t, cx| {
+                t.toggle_global_track(GlobalTrack::Arrangement, cx);
+            }))
+            .on_action(in_timeline::<ToggleMarkerTrack>(cx, |t, cx| {
+                t.toggle_global_track(GlobalTrack::Marker, cx);
+            }))
+            .on_action(in_timeline::<ToggleTempoTrack>(cx, |t, cx| {
+                t.toggle_global_track(GlobalTrack::Tempo, cx);
+            }))
             .on_action(in_timeline::<ZoomToFit>(cx, Timeline::zoom_to_fit))
             .on_action(in_timeline::<ZoomIn>(cx, |t, cx| t.zoom_by(ZOOM_STEP, cx)))
             .on_action(in_timeline::<ZoomOut>(cx, |t, cx| {
@@ -149,11 +208,11 @@ impl Shell {
         let ids = &w.selection().regions;
         // Each view owns its snapshot. A note copy supersedes any saved regions.
         let can_paste = !self.roll.read(cx).has_clipboard()
-            && !(t.clipboard.is_empty() && t.automation.copied.is_empty())
-            && w.selection().track.is_some();
-        let has_points = t.automation.has_selection();
-        let can_delete =
-            !ids.is_empty() || has_points || t.selected_signature.is_some_and(|at| at > 0);
+            && (!t.globals.copied.is_empty()
+                || !(t.clipboard.is_empty() && t.automation.copied.is_empty())
+                    && w.selection().track.is_some());
+        let has_points = t.automation.has_selection() || t.globals.has_tempo_selected();
+        let can_delete = !ids.is_empty() || has_points || t.globals.has_selection();
         let root = root
             .when(can_paste, |root| {
                 root.on_action(in_timeline::<Paste>(cx, |t, cx| t.paste(cx)))
@@ -168,6 +227,11 @@ impl Shell {
                 root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
                     .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
             });
+        // The frame of a section, and not what is in it.
+        let splits_section = t.can_split_section(cx);
+        let root = root.when(splits_section, |root| {
+            root.on_action(in_timeline::<Split>(cx, Timeline::split_section))
+        });
         if w.project().clips().len() == 0 {
             return root;
         }
@@ -177,7 +241,7 @@ impl Shell {
                 t.neighbor(false, cx)
             }))
             .on_action(in_timeline::<NextRegion>(cx, |t, cx| t.neighbor(true, cx)))
-            .when(w.can_split(), |root| {
+            .when(w.can_split() && !splits_section, |root| {
                 root.on_action(in_timeline::<Split>(cx, |t, cx| {
                     t.split(t.playhead(cx), cx)
                 }))
@@ -271,7 +335,8 @@ impl Shell {
     }
 
     fn copy_regions(&mut self, cut: bool, cx: &mut Context<Self>) {
-        let has_points = self.timeline.read(cx).automation.has_selection();
+        let t = self.timeline.read(cx);
+        let has_points = t.automation.has_selection() || t.globals.has_tempo_selected();
         if has_points || !self.document.read(cx).selection().regions.is_empty() {
             self.timeline.update(cx, |t, cx| t.copy(cut, cx));
             self.roll

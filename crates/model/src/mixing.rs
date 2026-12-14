@@ -109,6 +109,7 @@ impl Project {
 
     fn lane(&self, of: Automated) -> Option<&Points> {
         match of {
+            Automated::Tempo => self.points.get(&of),
             Automated::Parameter(slot, _) => self.lanes(slot)?.get(&of),
             Automated::Knob(slot, _) => {
                 self.slot(slot)?.device.built_in()?;
@@ -186,6 +187,9 @@ impl Project {
 
     /// The same, if it is heard: not while the track ignores its automation.
     pub fn heard_curve(&self, of: Automated) -> Option<&Curve> {
+        if of == Automated::Tempo {
+            return self.curve(of);
+        }
         let track = self.track(self.track_of(of)?)?;
         self.curve(of).filter(|_| !track.ignores_automation)
     }
@@ -196,6 +200,7 @@ impl Project {
             Automated::Volume(track) | Automated::Pan(track) | Automated::Mute(track) => {
                 Some(track)
             }
+            Automated::Tempo => None,
             Automated::Level(send) => self.sends.get(&send).map(|send| send.track),
             Automated::Knob(slot, _) | Automated::Parameter(slot, _) => {
                 self.slots.get(&slot).map(|slot| slot.track)
@@ -237,6 +242,7 @@ impl Project {
     /// effects, which `moss-effects` knows, and for what is not there.
     pub fn fixed_value(&self, of: Automated) -> Option<f64> {
         match of {
+            Automated::Tempo => Some(self.bpm.get()),
             Automated::Volume(track) => Some(self.track(track)?.volume_db),
             Automated::Pan(track) => Some(self.track(track)?.pan),
             Automated::Mute(track) => Some(f64::from(self.track(track)?.muted)),
@@ -467,6 +473,7 @@ impl From<Automated> for ObjectId {
     fn from(of: Automated) -> Self {
         match of {
             Automated::Volume(track) | Automated::Pan(track) | Automated::Mute(track) => track.0,
+            Automated::Tempo => ObjectId::PROJECT,
             Automated::Level(send) => send.0,
             Automated::Knob(slot, _) | Automated::Parameter(slot, _) => slot.0,
         }

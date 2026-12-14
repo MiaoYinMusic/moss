@@ -100,7 +100,7 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
     let row = (project.tracks_in_order().iter()).position(|t| t.id == track)?;
     let track = project.track(track)?;
     let region = |clip: Clip, take: Option<&Take>, period| {
-        let recording = *project.recording(clip.source)?;
+        let recording = project.recording(clip.source)?.clone();
         let mut name = match clip.name.is_empty() {
             true => track.name.clone(),
             false => clip.name.clone(),
@@ -147,7 +147,7 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
         mode: track.flex,
         regions,
         bars: project.bars().clone(),
-        bpm: project.bpm(),
+        tempo: project.tempo().clone(),
     })
 }
 

@@ -35,10 +35,17 @@ impl Busy {
 
     pub fn set(&mut self, jobs: Vec<Job>) {
         let is_same = |a: &Job, b: &Job| (a.kind, &a.name) == (b.kind, &b.name);
-        let is_over = |old: &&Job| !jobs.iter().any(|new| is_same(old, new));
+        let is_over =
+            |old: &&Job| old.kind != JobKind::Bouncing && !jobs.iter().any(|new| is_same(old, new));
+        // A single bounce changes its name at each file.
+        let bounces = |list: &[Job]| list.iter().filter(|j| j.kind == JobKind::Bouncing).count();
         self.finished = match jobs.is_empty() {
             true => 0,
-            false => self.finished + self.jobs.iter().filter(is_over).count(),
+            false => {
+                self.finished
+                    + self.jobs.iter().filter(is_over).count()
+                    + bounces(&self.jobs).saturating_sub(bounces(&jobs))
+            }
         };
         self.jobs = jobs;
     }
@@ -201,6 +208,24 @@ mod tests {
             name: name.to_owned(),
             fraction,
         }
+    }
+
+    #[test]
+    fn changing_files_does_not_finish_a_bounce() {
+        let jobs = |name| {
+            vec![
+                Job {
+                    kind: JobKind::Bouncing,
+                    ..job(name, None)
+                },
+                job("Waiting", None),
+            ]
+        };
+        let mut busy = Busy::new(jobs("Drums"));
+        busy.set(jobs("Bass"));
+        assert_eq!(busy.finished, 0);
+        busy.set(vec![job("Waiting", None)]);
+        assert_eq!(busy.done(), 0.5);
     }
 
     #[test]

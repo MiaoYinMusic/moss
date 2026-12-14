@@ -23,6 +23,7 @@ pub struct TakeFolder {
     /// Of its clock. Takes that were recorded at another tempo are stretched if
     /// the region does not follow the tempo of the project.
     pub bpm: Bpm,
+    pub tempo: crate::TempoMap,
     /// At least one, the oldest first.
     pub takes: Vec<Take>,
     /// The oldest first.
@@ -299,7 +300,7 @@ impl Project {
         };
         let take = |t: &Take| (t.id, t.source, t.start, t.end);
         let renamed = self.take_folder(id).is_some_and(|old| {
-            old.bpm == folder.bpm
+            old.tempo == folder.tempo
                 && old.takes.iter().map(take).eq(folder.takes.iter().map(take))
                 && old.comps.len() == folder.comps.len()
                 && old
@@ -357,6 +358,7 @@ impl Project {
         Some(TakeFolder {
             id,
             bpm: Bpm::new(*bpm).unwrap_or_default(),
+            tempo: document.record(id.0)?.tempo(*bpm),
             comps: comps.collect(),
             takes,
             start,

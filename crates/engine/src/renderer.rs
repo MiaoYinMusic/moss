@@ -37,7 +37,7 @@ use crate::live::LiveReader;
 use crate::metronome::Metronome;
 use crate::mixer::{DelayLine, Fader};
 use crate::performance::{Scratch, Window};
-use crate::plan::{Compiled, Facts, MAX_TRACKS, Plan, PlanTrack, TrackKey};
+use crate::plan::{Compiled, Facts, MAX_TRACKS, PlanTrack, TrackKey};
 use crate::playhead::{Anchor, Playhead, Run};
 use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, Transport};
 use crate::track::{Block, Stereo, Track};
@@ -262,7 +262,8 @@ impl Renderer {
             state: State::Stopped,
             stretch: Stretch {
                 origin: 0.0,
-                ticks_per_frame: ticks_per_frame(&plan.plan, sample_rate),
+                tempo: plan.plan.tempo.clone(),
+                rate: sample_rate,
             },
             frame: 0,
             notes_from: 0.0,
@@ -508,8 +509,7 @@ impl Renderer {
 
     fn replace_plan(&mut self, mut new: Box<Compiled>) {
         new.timeline.inherit(&mut self.plan.timeline);
-        let ticks_per_frame = ticks_per_frame(&new.plan, self.sample_rate);
-        let is_new_tempo = ticks_per_frame != self.stretch.ticks_per_frame;
+        let is_new_tempo = self.plan.plan.tempo != new.plan.tempo;
         for track in &mut self.tracks {
             let old = (track.place).map_or(&self.nothing, |place| &self.plan.plan.tracks[place]);
             let previous = track.place;
@@ -541,14 +541,16 @@ impl Renderer {
                 );
             }
         }
+        let position = self.position();
+        self.master.glide([new.plan.master_gain; 2]);
+        let old = std::mem::replace(&mut self.plan, new);
+        // Even equal maps can have different owners. Release the old reference
+        // while the outgoing plan still holds it.
+        self.set_clock();
         if is_new_tempo {
-            let position = self.position();
-            self.stretch.ticks_per_frame = ticks_per_frame;
             self.go_to(position, self.notes_from);
             self.start_run();
         }
-        self.master.glide([new.plan.master_gain; 2]);
-        let old = std::mem::replace(&mut self.plan, new);
         self.retire(Garbage::Plan(old));
     }
 
@@ -563,7 +565,16 @@ impl Renderer {
         }
     }
 
+    fn set_clock(&mut self) {
+        let tempo = &self.plan.plan.tempo;
+        self.stretch.tempo = match self.state {
+            State::CountIn(start) => tempo.bpm_at(start as f64).into(),
+            _ => tempo.clone(),
+        };
+    }
+
     fn go_to(&mut self, position: f64, notes_from: f64) {
+        self.set_clock();
         self.stretch.origin = position;
         self.frame = 0;
         self.notes_from = notes_from;
@@ -588,8 +599,8 @@ impl Renderer {
             State::CountIn(tick) => (tick as f64, tick as f64),
             _ => (self.position(), self.notes_from),
         };
-        self.go_to(position, notes_from);
         self.state = State::Stopped;
+        self.go_to(position, notes_from);
         self.start_run();
     }
 
@@ -722,11 +733,16 @@ impl Renderer {
     /// Publishes that the next frame is heard at `nanos`.
     fn publish(&mut self, nanos: u64, playhead: &Playhead) {
         let position = self.position();
+        // Publish each constant part as its own run. The playhead ring and
+        // input segments need only numbers, even after this plan is retired.
+        let ticks_per_second = match self.state {
+            State::Stopped => 0.0,
+            _ => self.stretch.per_frame(self.first_tick()) * self.sample_rate,
+        };
+        if self.run.ticks_per_second != ticks_per_second && !self.run_is_new {
+            self.start_run();
+        }
         if std::mem::take(&mut self.run_is_new) {
-            let ticks_per_second = match self.state {
-                State::Stopped => 0.0,
-                _ => self.stretch.ticks_per_frame * self.sample_rate,
-            };
             // After a loop, the position can be a fraction of a frame early.
             let tick = position.max(self.notes_from);
             let early = match ticks_per_second {
@@ -756,8 +772,15 @@ impl Renderer {
         heard_at: u64,
         deadlines: Deadlines,
     ) -> usize {
-        let per_frame = self.stretch.ticks_per_frame;
         let position = self.position();
+        let per_frame = self.stretch.per_frame(position);
+        let mut max_frames = max_frames;
+        if self.state == State::Playing
+            && let Some(tick) = self.stretch.tempo.next_change(self.first_tick())
+        {
+            let left = self.stretch.frame_of(tick as f64) - self.frame as i64;
+            max_frames = max_frames.min(left.max(1) as usize);
+        }
         // Where playback turns, and where it goes on. Only a playhead that is
         // before the loop end wraps. One placed after it plays on.
         let turn = match (self.state, self.looping) {
@@ -768,17 +791,32 @@ impl Renderer {
         let turn = turn.map(|(end, start)| (end as f64, start as f64));
         let frames = match turn {
             Some((end, _)) => {
-                let until_end = (end - position) / per_frame + FRAME_EPSILON;
+                let until_end = if self.stretch.tempo.constant().is_some() {
+                    (end - position) / per_frame
+                } else {
+                    self.stretch.frames(end) - self.frame as f64
+                } + FRAME_EPSILON;
                 (until_end as usize).clamp(1, max_frames)
             }
             None => max_frames,
         };
         let next = self.stretch.tick_at(self.frame + frames as u64);
         // It turns within the frame after this block.
-        let turn = turn.filter(|(end, _)| *end < next + per_frame * (1.0 - FRAME_EPSILON));
+        let turn = turn.filter(|(end, _)| {
+            let after = if self.stretch.tempo.constant().is_some() {
+                next + per_frame * (1.0 - FRAME_EPSILON)
+            } else {
+                self.stretch
+                    .at((self.frame + frames as u64) as f64 + 1. - FRAME_EPSILON)
+            };
+            *end < after
+        });
         let until = match turn {
             Some((end, _)) => end,
-            None => next - FRAME_EPSILON * per_frame,
+            None if self.stretch.tempo.constant().is_some() => next - FRAME_EPSILON * per_frame,
+            None => self
+                .stretch
+                .at((self.frame + frames as u64) as f64 - FRAME_EPSILON),
         };
 
         let deadline = deadlines.of_block(rendered + frames);
@@ -797,15 +835,27 @@ impl Renderer {
                     self.start_run();
                 }
                 self.state = State::Playing;
-                self.go_to(start + (next - end), start);
+                let tempo = &self.plan.plan.tempo;
+                let resume = if tempo.constant().is_some() {
+                    start + (next - end)
+                } else {
+                    let early = self.stretch.frames(end) - self.frame as f64;
+                    tempo.tick_at(
+                        tempo.frames_at(start) - early * moss_model::SAMPLE_RATE / self.sample_rate,
+                    )
+                };
+                self.go_to(resume, start);
             }
         }
         frames
     }
 
+    fn first_tick(&self) -> f64 {
+        self.stretch.at(self.frame as f64 + 1. - FRAME_EPSILON)
+    }
+
     /// What plugins are told about the block.
     fn transport(&self) -> Transport {
-        let per_frame = self.stretch.ticks_per_frame;
         let position = match self.state {
             // They are not meant to play yet, and some cannot count below zero.
             State::CountIn(start) => start as f64,
@@ -813,17 +863,27 @@ impl Renderer {
         };
         // The bar that begins within the first frame counts already, as it does
         // for notes and clicks. After a loop, the position can be that early.
-        let first = position + per_frame * (1.0 - FRAME_EPSILON);
+        let per_frame = self.stretch.per_frame(position);
+        let first = if self.stretch.tempo.constant().is_some() {
+            position + per_frame * (1.0 - FRAME_EPSILON)
+        } else {
+            self.first_tick()
+        };
         let bar = self.plan.plan.bars.at(first as Ticks);
         let position = position.max(bar.start as f64);
         let beats = |ticks: f64| ticks / TICKS_PER_QUARTER as f64;
         Transport {
             playing: self.state == State::Playing,
-            bpm: self.plan.plan.bpm.get(),
+            bpm: self.stretch.tempo.bpm_at(first).get(),
             position_beats: beats(position),
             time_signature: (bar.signature.beats(), bar.signature.unit()),
             bar_start_beats: beats(bar.start as f64),
-            position_samples: (position / per_frame).round() as i64,
+            position_samples: match self.plan.plan.tempo.constant() {
+                Some(_) => (position / per_frame).round() as i64,
+                None => (self.plan.plan.tempo.frames_at(position) * self.sample_rate
+                    / moss_model::SAMPLE_RATE)
+                    .round() as i64,
+            },
             continuous_samples: self.continuous_samples,
             loop_beats: (self.looping).map(|(start, end)| (beats(start as f64), beats(end as f64))),
         }
@@ -852,7 +912,7 @@ impl Renderer {
             fades: self.fades,
         };
         let live = (self.live).take(callback.0, self.sample_rate, callback.1, frames);
-        let (stretch, frame) = (self.stretch, self.frame as i64);
+        let (stretch, frame) = (&self.stretch, self.frame as i64);
         self.plan
             .timeline
             .push(self.frame, frames, |at| match self.state {
@@ -887,7 +947,7 @@ impl Renderer {
                 let window = playing.then_some(Window {
                     from: self.notes_from,
                     until,
-                    offset_of: |tick| frame_in_block(&stretch, tick, frame, frames) as u32,
+                    offset_of: |tick| frame_in_block(stretch, tick, frame, frames) as u32,
                 });
                 let is_live = self.live_track == Some(track.key) && !track.is_leaving;
                 let live = if is_live { live } else { &[] };
@@ -1045,10 +1105,6 @@ impl Renderer {
             .flat_map(|track| track.into_processors())
             .collect()
     }
-}
-
-fn ticks_per_frame(plan: &Plan, sample_rate: f64) -> f64 {
-    plan.bpm.samples_per_tick(sample_rate).recip()
 }
 
 /// The frame of a block in which `tick` is due. The block has `frames` frames, and

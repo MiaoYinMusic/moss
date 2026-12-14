@@ -302,14 +302,14 @@ impl NoteTake {
     }
 
     /// How much time has been recorded, with all passes.
-    pub fn length(&self) -> Ticks {
-        let mut length = 0;
+    pub fn seconds(&self, tempo: &moss_model::TempoMap) -> f64 {
+        let mut length = 0.;
         let mut start = self.from;
         for (end, next) in &self.jumps {
-            length += end - start;
+            length += tempo.frames_between(start, *end);
             start = *next;
         }
-        length + (self.now.tick - start).max(0)
+        (length + tempo.frames_between(start, self.now.tick.max(start))) / crate::SAMPLE_RATE
     }
 
     /// Whether nothing was played.

@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use moss_media::Peaks;
 use moss_model::{
-    Clip, FileHash, FlexMap, Recording, SAMPLE_RATE, TICKS_PER_QUARTER, Ticks, demo::SplitMix64,
+    Clip, FileHash, FlexMap, Recording, TICKS_PER_QUARTER, TempoMap, Ticks, demo::SplitMix64,
 };
 
 #[derive(Clone, Copy)]
@@ -17,11 +17,19 @@ pub enum Waveform<'a> {
         scale: f64,
         width: f64,
     },
+    Preview {
+        peaks: &'a Peaks,
+        tempo: &'a TempoMap,
+        start: Ticks,
+        offset: f64,
+        rate: f64,
+    },
     Flex {
         peaks: &'a Peaks,
         recording: &'a Recording,
         clip: &'a Clip,
-        map: &'a FlexMap,
+        map: Option<&'a FlexMap>,
+        pass: Ticks,
         rate: f64,
     },
 }
@@ -35,29 +43,52 @@ impl<'a> Waveform<'a> {
         ticks_per_column: f64,
     ) -> Self {
         let rate = peaks.frames() as f64 / r.frames.max(1) as f64;
-        if let Some(map) = flex.filter(|map| !map.is_empty()) {
+        if flex.is_some_and(|map| !map.is_empty())
+            || c.variable_time()
+            || r.tempo.constant().is_none()
+        {
             return Self::Flex {
                 peaks,
                 recording: r,
                 clip: c,
-                map,
+                map: flex,
+                pass: c.start,
                 rate,
             };
         }
-        let step = r.bpm.samples_per_tick(SAMPLE_RATE);
+        let frames = r.tempo.frames_between(c.source_start, c.source_end);
         let offset = r.frame_of(c.source_start) * rate;
-        let scale = (c.source_end - c.source_start) as f64 * step * rate / c.length as f64;
+        let scale = frames * rate / c.length as f64;
         Self::new(peaks, offset, scale, ticks_per_column)
+    }
+
+    pub fn at_pass(mut self, start: Ticks) -> Self {
+        if let Self::Flex { pass, .. } = &mut self {
+            *pass = start;
+        }
+        self
     }
 
     /// The part of a growing file that lies under a region of this length.
     pub fn preview(
         peaks: &'a Peaks,
         frames: Range<u64>,
-        length: Ticks,
+        time: Range<Ticks>,
+        tempo: &'a TempoMap,
         ticks_per_column: f64,
     ) -> Self {
-        let scale = (frames.end - frames.start) as f64 / length.max(1) as f64;
+        let length = (time.end - time.start).max(1);
+        let count = (frames.end - frames.start) as f64;
+        if tempo.steady(time.start, time.end).is_none() {
+            return Self::Preview {
+                peaks,
+                tempo,
+                start: time.start,
+                offset: frames.start as f64,
+                rate: count / tempo.frames_between(time.start, time.end),
+            };
+        }
+        let scale = count / length as f64;
         Self::new(peaks, frames.start as f64, scale, ticks_per_column)
     }
 
@@ -85,21 +116,42 @@ impl<'a> Waveform<'a> {
                 let from = offset + ticks.start * scale;
                 peaks.range(level, from as usize..(from + width).ceil() as usize)
             }
+            Self::Preview {
+                peaks,
+                tempo,
+                start,
+                offset,
+                rate,
+            } => {
+                let origin = tempo.frames_at(start as f64);
+                let frame = |t| offset + (tempo.frames_at(start as f64 + t) - origin) * rate;
+                let (from, to) = (frame(ticks.start), frame(ticks.end));
+                peaks.range(
+                    peaks.level_for((to - from) as usize),
+                    from as usize..to.ceil() as usize,
+                )
+            }
             Self::Flex {
                 peaks,
                 recording,
                 clip,
                 map,
+                pass,
                 rate,
             } => {
                 // A column can straddle a marker. Look up both edges in recording
                 // frames before converting to the sample rate of the peak cache.
                 let frame = |tick| {
-                    let heard = clip.frame_of_tick(recording, clip.start as f64 + tick);
-                    map.frame_at(heard) * rate
+                    let heard = clip.frame_in_pass(recording, pass, pass as f64 + tick);
+                    let end = recording.frame_of(clip.source_end);
+                    let heard = heard.min(end);
+                    map.map_or(heard, |map| map.frame_at(heard)) * rate
                 };
                 let from = frame(ticks.start);
                 let to = frame(ticks.end.min(clip.length as f64));
+                if to <= from {
+                    return (0., 0.);
+                }
                 let level = peaks.level_for((to - from) as usize);
                 peaks.range(level, from as usize..to.ceil() as usize)
             }
@@ -136,6 +188,23 @@ pub fn synthetic(file: FileHash, length: Ticks) -> Peaks {
 mod tests {
     use super::*;
     use moss_model::{Bpm, FlexPoint, NewRecording, TrackId, demo};
+
+    #[test]
+    fn a_recording_preview_uses_the_elapsed_time_of_each_beat() {
+        let q = TICKS_PER_QUARTER;
+        let tempo = TempoMap::new(Bpm::default(), [(2 * q, Bpm::new(60.).unwrap(), None)]);
+        let mut peaks = Peaks::new();
+        for n in 0..4 {
+            peaks.append(&[n as f32 / 4.; 512]).unwrap();
+        }
+        // The first beat lasts one block, the next one lasts two.
+        let wave = Waveform::preview(&peaks, 256..1024, q..3 * q, &tempo, 1.);
+        assert_eq!(wave.column(0.0..q as f64), peaks.range(0, 256..512));
+        assert_eq!(
+            wave.column(q as f64..1.5 * q as f64),
+            peaks.range(0, 512..768)
+        );
+    }
 
     #[test]
     fn flex_maps_both_column_edges_before_resampling() {
@@ -193,7 +262,7 @@ mod tests {
     fn a_trim_reads_the_window_at_the_native_file_rate() {
         let project = moss_model::demo::project(2, 7);
         let mut c = project.clips().nth(1).unwrap().clone();
-        let mut r = *project.recording(c.source).unwrap();
+        let mut r = project.recording(c.source).unwrap().clone();
         let mut peaks = Peaks::new();
         for value in [0.0, 0.25, 0.5, 1.] {
             peaks.append(&[value; 512]).unwrap();

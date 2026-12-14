@@ -144,6 +144,10 @@ impl Session {
             };
             let clip = e.record_takes(track, &new, "Voice").unwrap()[0];
             e.new_comp(clip).unwrap();
+            for name in ["Intro", "Verse", "Chorus"] {
+                e.add_song_section(name, BAR).unwrap();
+            }
+            e.add_marker(BAR, "Start").unwrap();
             session.send(0);
             for who in 1..count {
                 session.deliver(who, true);
@@ -190,7 +194,10 @@ impl Session {
         let curves: Vec<_> = (strips.iter())
             .flat_map(|strip| project.automated(*strip))
             .collect();
-        let action = self.below(76);
+        let action = self.below(90);
+        if action >= 76 {
+            return self.arrange(who, action);
+        }
         let tick = self.rng.below(40) as Ticks * BEAT + self.rng.below(3) as Ticks * 77;
         let (clip, track) = (self.pick(&clips), self.pick(&tracks));
         let few = self.some(&clips);
@@ -469,6 +476,40 @@ impl Session {
                 done?;
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn arrange(&mut self, who: usize, action: usize) -> Result<(), EditError> {
+        let project = self.editors[who].project();
+        let markers: Vec<_> = project.markers().iter().map(|m| m.id).collect();
+        let sections: Vec<_> = project.song_sections().iter().map(|s| s.id).collect();
+        let chosen = self.some(&sections);
+        let group = self.some(&markers);
+        let before = sections.get(self.below(sections.len() + 1)).copied();
+        let tick = self.below(32) as Ticks * BEAT;
+        let e = &mut self.editors[who];
+        match (action, group.first(), chosen.first()) {
+            (76..=77, ..) | (78..=80, None, _) => drop(e.add_marker(tick, "")?),
+            (78, Some(id), _) => e.rename_marker(*id, "Bridge")?,
+            (79, ..) => e.move_markers(&group, tick - 4 * BEAT)?,
+            (80, ..) => e.delete_markers(&group)?,
+            (81..=82, ..) | (_, _, None) => drop(e.add_song_section("", BAR + tick / 8)?),
+            (83, _, Some(id)) => e.rename_song_section(*id, "Verse")?,
+            (84, _, Some(id)) => e.resize_song_section(*id, BEAT + tick / 4)?,
+            (85, _, Some(id)) => {
+                let s = e
+                    .project()
+                    .song_sections()
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .unwrap();
+                e.split_song_section(*id, s.start + s.length / 2)?;
+            }
+            (86, ..) => e.move_song_sections(&chosen, before)?,
+            (87, ..) => drop(e.copy_song_sections(&chosen, before)?),
+            (88, ..) => e.clear_song_sections(&chosen)?,
+            _ => e.remove_song_sections(&chosen)?,
         }
         Ok(())
     }
@@ -922,7 +963,12 @@ fn of_audio_regions_the_one_that_starts_last_is_heard() {
             let expected = top.map(|clip| {
                 let recording = project.recording(clip.source).unwrap();
                 let into_pass = (tick - clip.start) % clip.length;
-                let source_tick = clip.source_start as f64 + into_pass as f64 / clip.ratio;
+                let ratio = if clip.follow_tempo {
+                    1.
+                } else {
+                    project.bpm().get() / recording.bpm.get()
+                };
+                let source_tick = clip.source_start as f64 + into_pass as f64 / ratio;
                 let per_tick = recording.bpm.samples_per_tick(crate::SAMPLE_RATE);
                 let frame = recording.beat_zero as f64 + source_tick * per_tick;
                 (recording.file, frame)

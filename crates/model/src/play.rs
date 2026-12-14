@@ -396,8 +396,31 @@ impl Project {
     /// What an audio track plays. Only one region sounds at a time: the one that
     /// starts last, as in Logic Pro. Muted regions are left out.
     pub fn audio_spans(&self, track: TrackId) -> Vec<AudioSpan> {
+        self.audio_spans_of(track, |_| true)
+    }
+
+    /// The same as if only some regions were there. What others cover is heard then.
+    pub fn audio_spans_of(
+        &self,
+        track: TrackId,
+        is_there: impl Fn(&Clip) -> bool,
+    ) -> Vec<AudioSpan> {
+        self.spans(track, is_there, |_| true)
+    }
+
+    /// Only the parts of the selected regions that can be heard in the song.
+    pub fn heard_spans(&self, track: TrackId, selected: impl Fn(&Clip) -> bool) -> Vec<AudioSpan> {
+        self.spans(track, |_| true, selected)
+    }
+
+    fn spans(
+        &self,
+        track: TrackId,
+        is_there: impl Fn(&Clip) -> bool,
+        selected: impl Fn(&Clip) -> bool,
+    ) -> Vec<AudioSpan> {
         let clips: Vec<_> = (self.clips_on(track))
-            .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio)
+            .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio && is_there(clip))
             .map(|clip| (clip, self.sections(clip)))
             .collect();
         let mut passes: Vec<_> = clips
@@ -429,17 +452,88 @@ impl Project {
             let until = upcoming
                 .peek()
                 .map_or(to, |(_, ((next, _), _))| to.min(*next));
-            if until > now {
+            // Filter before joining adjacent regions, which loses the second id.
+            if until > now && selected(clip) {
                 let parts = sections.iter();
                 for span in parts.filter_map(|s| self.audio_span(clip, s, from, (now, until))) {
-                    match spans.last_mut() {
-                        Some(last) if last.continues_with(&span) => last.extend(&span),
-                        _ => spans.push(span),
+                    if let Some(last) = spans.last_mut()
+                        && last.adjoins(&span)
+                    {
+                        if (last.speed, &last.flex) == (span.speed, &span.flex) {
+                            last.extend(&span);
+                            continue;
+                        }
+                        // A cut right at a tempo change can leave two steady
+                        // halves. Stretch the continuous recording in one go.
+                        let zero = from - clip.source_start;
+                        if clip.follow_tempo
+                            && last.source == span.source
+                            && self
+                                .clip(last.clip)
+                                .is_some_and(|c| c.follow_tempo && c.start - c.source_start == zero)
+                            && let Some(shape) = self.audio_shape(
+                                clip,
+                                from,
+                                span.source,
+                                last.start - zero,
+                                span.end - zero,
+                            )
+                        {
+                            (last.speed, last.flex) = shape;
+                            last.extend(&span);
+                            continue;
+                        }
                     }
+                    spans.push(span);
                 }
             }
             now = until;
         }
+    }
+
+    fn audio_shape(
+        &self,
+        clip: &Clip,
+        pass: Ticks,
+        source: SourceId,
+        start: Ticks,
+        end: Ticks,
+    ) -> Option<(f64, Option<(FlexMode, FlexMap)>)> {
+        let recording = self.recording(source)?;
+        let track = self.track(clip.track)?;
+        let map = self.flex(source);
+        let target = if clip.follow_tempo {
+            let zero = pass - clip.source_start;
+            let source = self.source(source)?;
+            self.tempo
+                .recording(zero, zero + source.start, zero + source.end)
+        } else {
+            clip.time.source.clone()
+        };
+        let a = recording.tempo.steady(start, end);
+        let b = target.steady(start, end);
+        Some(if let (Some(a), Some(b)) = (a, b) {
+            let speed = b.get() / a.get();
+            (speed, track.bend(&map, speed))
+        } else if recording.tempo.same_between(&target, start, end) {
+            (1., track.bend(&map, 1.))
+        } else {
+            let map = if track.flex.is_some() {
+                map
+            } else {
+                crate::FlexMap::default()
+            };
+            let map = map.retimed(
+                &recording.tempo,
+                &target,
+                recording.beat_zero,
+                recording.frames,
+            );
+            (
+                1.,
+                Some((track.flex.unwrap_or(crate::FlexMode::Polyphonic), map)),
+            )
+        })
     }
 
     /// What a section plays between two times, in the pass of a clip that starts at
@@ -452,18 +546,20 @@ impl Project {
         (from, until): (Ticks, Ticks),
     ) -> Option<AudioSpan> {
         let recording = self.recording(section.source)?;
-        let pass_end = pass + clip.length;
-        // Sections that touch must round their common edge in the same way.
-        let edge = |source_tick: Ticks| match source_tick == clip.source_end {
-            true => pass_end,
-            false => pass + clip.edge_at(source_tick) - clip.start,
+        let edge = |tick| clip.time.edge(pass, clip.source_start, tick);
+        let pass_end = edge(clip.source_end).min(pass + clip.length);
+        let edge = |tick| {
+            if tick == clip.source_end && pass == clip.start && !clip.fixed_pass {
+                clip.end()
+            } else {
+                edge(tick)
+            }
         };
         let (first, last) = (edge(section.start), edge(section.end));
         let (start, end) = (from.max(first), until.min(last));
         if end <= start {
             return None;
         }
-        let per_tick = recording.bpm.samples_per_tick(SAMPLE_RATE);
         let frame = |tick: Ticks| {
             // The edges are known. Converting their rounded time on the timeline
             // back to the file can miss them by frames.
@@ -472,31 +568,39 @@ impl Project {
             } else if tick == first {
                 section.start as f64
             } else {
-                clip.source_start as f64 + (tick - pass) as f64 / clip.ratio
+                clip.source_at(pass, tick as f64)
             };
-            let frame = recording.beat_zero as f64 + source_tick * per_tick;
+            let fraction = if tick == last {
+                clip.time.fraction(section.end)
+            } else if tick == first {
+                clip.time.fraction(section.start)
+            } else {
+                0.
+            };
+            let frame =
+                recording.beat_zero as f64 + recording.tempo.frames_at(source_tick) + fraction;
             (frame.round().max(0.0) as u64).min(recording.frames)
         };
         let first_frame = frame(start);
-        let speed = match (clip.follow_tempo, self.takes_of(clip)) {
-            (true, _) => self.bpm().get() / recording.bpm.get(),
-            // A take in another tempo than the others still fits their bars.
-            (false, Some(folder)) => folder.bpm.get() / recording.bpm.get(),
-            (false, None) => 1.0,
-        };
-        let ms = |ticks: Ticks| {
-            ticks as f64 * self.bpm().samples_per_tick(SAMPLE_RATE) / SAMPLE_RATE * 1000.0
-        };
+        let (speed, flex) =
+            self.audio_shape(clip, pass, section.source, section.start, section.end)?;
+        let ms = |a, b| self.tempo.frames_between(a, b) / SAMPLE_RATE * 1000.0;
         // The length of a fade, and how much of it is over at this distance from the
         // edge of the region.
-        let fade = |is_edge: bool, length: f64, distance: Ticks| match ms(distance) {
+        let fade = |is_edge: bool, length: f64, over: f64| match over {
             over if is_edge && over < length => (length, over),
             _ => (0.0, 0.0),
         };
-        let (fade_in_ms, fade_in_before_ms) = fade(from == pass, clip.fade_in_ms, start - pass);
-        let (fade_out_ms, fade_out_after_ms) =
-            fade(until == pass_end, clip.fade_out_ms, pass_end - end);
-        let track = self.track(clip.track)?;
+        let (fade_in_ms, fade_in_before_ms) = fade(
+            from == pass,
+            clip.fade_in_ms,
+            clip.fade_in_before_ms + ms(pass, start),
+        );
+        let (fade_out_ms, fade_out_after_ms) = fade(
+            until >= pass_end,
+            clip.fade_out_ms,
+            clip.fade_out_after_ms + ms(end, pass_end),
+        );
         Some(AudioSpan {
             clip: clip.id,
             take: section.take,
@@ -514,22 +618,21 @@ impl Project {
             seam_before: start == first && first > pass,
             seam_after: end == last && last < pass_end,
             speed,
-            flex: track.bend(&self.flex(section.source), speed),
+            flex,
         })
     }
 }
 
 impl AudioSpan {
     /// Whether `next` is the same sound going on, so that no seam may be heard.
-    fn continues_with(&self, next: &Self) -> bool {
+    fn adjoins(&self, next: &Self) -> bool {
         let end = self.first_frame + self.frames;
         self.file == next.file
             && self.end == next.start
             // The rounding allowance must not swallow a one-frame repeat.
             && (end == next.first_frame
                 || (next.first_frame > self.first_frame && end.abs_diff(next.first_frame) == 1))
-            && (self.gain_db, self.speed) == (next.gain_db, next.speed)
-            && self.flex == next.flex
+            && self.gain_db == next.gain_db
             && (self.fade_out_ms, next.fade_in_ms) == (0.0, 0.0)
     }
 

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use moss_media::{Format, Peaks};
+use moss_media::Peaks;
 use moss_model::{ClipId, Device, FileHash, Plugin, SlotId, Ticks, TrackId};
 
 use super::Analysis;
@@ -64,13 +64,6 @@ pub(crate) struct Import {
     /// `None` makes a new audio track.
     pub track: Option<TrackId>,
     pub at: Ticks,
-}
-
-pub(crate) struct Bounce {
-    pub path: PathBuf,
-    /// Not empty.
-    pub range: (Ticks, Ticks),
-    pub format: Format,
 }
 
 impl Session {
@@ -202,38 +195,6 @@ impl Session {
             at: at.max(0),
         };
         self.sounds.import(&mut self.core, import)
-    }
-
-    /// Starts to write a mix to `path`. [`Session::jobs`] has the progress, and a
-    /// notice says when it is done and whether it was too loud for 24 bits.
-    pub fn bounce(
-        &mut self,
-        path: &Path,
-        range: BounceRange,
-        format: Format,
-    ) -> Result<(), SessionError> {
-        let range = match range {
-            BounceRange::Song => (0, self.project().end()),
-            BounceRange::Cycle => self.core.transport.cycle.ok_or_else(|| {
-                SessionError::say("There is no cycle range. Drag one in the ruler first.")
-            })?,
-            BounceRange::Ticks(start, end) => (start, end),
-        };
-        if range.0 >= range.1 {
-            return Err(SessionError::say(
-                "There is nothing to bounce. Add a region, or choose a longer range.",
-            ));
-        }
-        let bounce = Bounce {
-            path: path.to_owned(),
-            range,
-            format,
-        };
-        self.sounds.bounce(&mut self.core, bounce)
-    }
-
-    pub fn cancel_bounce(&mut self) {
-        self.sounds.cancel_bounce();
     }
 
     /// Everything that takes time now: loading, importing, rendering, bouncing,

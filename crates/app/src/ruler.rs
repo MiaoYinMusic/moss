@@ -1,8 +1,10 @@
-//! Input above the lanes: the cycle range, the playhead and time signatures.
+//! Input in the ruler: the cycle range and the playhead. Also the time signatures
+//! among the global tracks.
 
 use gpui::{Context, CursorStyle, MouseDownEvent, MouseMoveEvent, Pixels, Point};
 use moss_model::{Ticks, TimeSignature};
 
+use crate::globals::Selected;
 use crate::grid::{Grid, Snap};
 use crate::timeline::{EditSignature, Gesture, Timeline, passed_threshold};
 use crate::workspace::Command;
@@ -86,10 +88,11 @@ impl Timeline {
         );
     }
 
-    /// Cycles over the selected clip, or over the nearest whole bars.
+    /// Cycles over what is selected, or over the nearest whole bars.
     pub fn set_locators(&mut self, rounded: bool, cx: &mut Context<Self>) {
         let bars = self.document.read(cx).project().bars();
-        let Some((mut start, mut end)) = self.selection_range(cx) else {
+        let range = self.selected_boxes_range(cx);
+        let Some((mut start, mut end)) = range.or_else(|| self.selection_range(cx)) else {
             return;
         };
 
@@ -216,8 +219,7 @@ impl Timeline {
 
     pub fn press_signature(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let found = self.signature_under(event.position, cx);
-        self.select(self.document.read(cx).selection().track, vec![], cx);
-        self.selected_signature = found;
+        self.select_global(found.map_or(Selected::Nothing, Selected::Signature), cx);
         let tick = self.tick_under(event.position);
         if event.click_count == 2 {
             let bars = self.document.read(cx).project().bars();
@@ -258,9 +260,17 @@ impl Timeline {
         if drag.shown == drag.start {
             return;
         }
-        self.selected_signature = Some(drag.shown);
+        self.globals.selected = Selected::Signature(drag.shown);
         let (from, to) = (drag.start, drag.shown);
         self.perform(Command::MoveSignature { from, to }, cx);
+    }
+
+    pub fn delete_signature(&mut self, start: Ticks, cx: &mut Context<Self>) {
+        // The one at the start can only be replaced.
+        if start > 0 {
+            let signature = None;
+            self.perform(Command::SetSignature { start, signature }, cx);
+        }
     }
 }
 

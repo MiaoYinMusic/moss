@@ -253,13 +253,14 @@ impl Sharing {
         for (_, change) in &readable {
             core.changed.sharing |= self.unsent.remove(&change.id);
         }
-        let bpm = core.editor.project().bpm();
+        let tempo = core.editor.project().tempo().clone();
         let mine = Belongings::of_me(core);
         let received = core.editor.receive(readable);
         mine.tell_what_is_gone(core);
-        let new_bpm = core.editor.project().bpm();
-        if new_bpm != bpm {
-            self.room.others_have_set(new_bpm);
+        let new_tempo = core.editor.project().tempo();
+        if *new_tempo != tempo {
+            let now = self.client.as_ref().map(Client::server_time_us);
+            self.room.others_have_set(&tempo, new_tempo.clone(), now);
         }
         self.files.look_again();
         if let Err(error) = received {

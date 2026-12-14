@@ -75,7 +75,7 @@ fn wave(
         ink,
         ..*body
     }
-    .wave(wave, start, end, p);
+    .wave(wave.at_pass(start), start, end, p);
 }
 
 /// The waveforms of all parts in one pass of a region, with the seams between them.

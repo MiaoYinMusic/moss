@@ -12,7 +12,6 @@ use moss_model::{EditError, FileHash, SlotId, TrackId};
 
 use super::keeper::Keeper;
 use super::live::{Event, Leaving, Live, Phase};
-use super::offline::Part;
 use super::own::Places;
 use super::seat::{Seat, places};
 use super::{SlotState, SlotStatus};
@@ -308,12 +307,6 @@ impl Slots {
         self.playing.contains(&track)
     }
 
-    /// Whether the plugin of this slot is heard.
-    pub fn is_playing(&self, slot: SlotId) -> bool {
-        let mut live = self.live.iter().filter(|live| live.is_playing());
-        live.any(|live| live.slot == slot)
-    }
-
     /// Settings that the project has and the store has not.
     pub fn missing(&self) -> impl Iterator<Item = FileHash> {
         self.live.iter().filter_map(Live::missing)
@@ -326,22 +319,6 @@ impl Slots {
             live.keeper().is_some_and(Keeper::is_unsaved)
                 || live.running().is_some_and(|r| r.parameters.is_setting())
         })
-    }
-
-    /// The plugins that are heard, with the settings of the project.
-    pub fn parts(&self) -> Vec<Part> {
-        let heard = self.live.iter().filter(|live| live.is_playing());
-        let heard = heard.filter(|live| !is_passed_by(live, &self.playing));
-        let part = |live: &Live| {
-            Some(Part {
-                track: key_of(live.track),
-                place: live.place?,
-                device: live.device.clone(),
-                settings: live.settings,
-                knobs: live.knobs.clone(),
-            })
-        };
-        heard.filter_map(part).collect()
     }
 
     // ---- settings -------------------------------------------------------------

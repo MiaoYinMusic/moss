@@ -947,6 +947,7 @@ impl Timeline {
             .into_iter()
             .map(|(tick, height)| (tick - first, height));
         self.automation.copied = points.collect();
+        self.globals.copied.clear();
         true
     }
 

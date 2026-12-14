@@ -15,9 +15,9 @@ use moss_engine::{
     PlanPrints, PlanSend, PlanTrack, Tap,
 };
 use moss_model::{
-    AudioSpan, Automated, Bars, Bpm, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap,
-    FlexMode, Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind,
-    Version, VersionId, gain_of,
+    AudioSpan, Automated, Bars, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
+    Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
+    VersionId, gain_of,
 };
 
 pub(crate) use prints::{Behind, PrintPlan};
@@ -31,6 +31,22 @@ use crate::state::{Mix, key_of};
 /// What the sounds of a project are made of. [`Sounds`](crate::sounds::Sounds) has
 /// it.
 pub(crate) trait Material {
+    fn is_selection(&self) -> bool {
+        false
+    }
+    fn includes_track(&self, _: TrackId) -> bool {
+        true
+    }
+    fn includes_clip(&self, _: ClipId) -> bool {
+        true
+    }
+    fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<AudioSpan> {
+        project.audio_spans_of(track, |clip| self.includes_clip(clip.id))
+    }
+    fn bypass_effects(&self) -> bool {
+        false
+    }
+
     /// The samples of a file in this shape, or in the nearest one that is there.
     /// `None` while the file is not there.
     fn samples(&self, file: FileHash, shape: &Shape) -> Option<Samples>;
@@ -53,6 +69,7 @@ pub(crate) trait Material {
 
 #[derive(Clone)]
 pub(crate) struct Samples {
+    pub map: Option<FlexMap>,
     /// Interleaved stereo at [`SAMPLE_RATE`].
     pub data: Arc<[f32]>,
     /// Where the first pair comes from, on the file clock before changing speed.
@@ -67,8 +84,13 @@ impl Samples {
         // Round both absolute positions on the output clock. Subtracting
         // before rounding can lose a frame at a fractional tempo.
         let output = |frame: f64| (frame / self.speed).round() as u64;
+        let start = self.start as f64;
+        let (frame, start) = match &self.map {
+            Some(map) if map.changes_tempo() => (map.output_frame(frame), map.output_frame(start)),
+            _ => (frame, start),
+        };
         output(frame)
-            .saturating_sub(output(self.start as f64))
+            .saturating_sub(output(start))
             .min((self.data.len() / 2) as u64)
     }
 }
@@ -201,6 +223,7 @@ pub enum RegionSound {
 
 #[derive(Default)]
 pub(crate) struct Planner {
+    bouncing: bool,
     tracks: HashMap<TrackId, Planned>,
     song: Song,
 }
@@ -208,7 +231,7 @@ pub(crate) struct Planner {
 /// What stays the same during a recording, whatever others do.
 #[derive(Clone, Default)]
 struct Song {
-    bpm: Bpm,
+    tempo: moss_model::TempoMap,
     bars: Bars,
     tracks: Vec<(TrackId, TrackKind)>,
 }
@@ -228,6 +251,13 @@ struct Planned {
 }
 
 impl Planner {
+    pub fn for_bounce() -> Self {
+        Self {
+            bouncing: true,
+            ..Self::default()
+        }
+    }
+
     /// Computes these again in the next plan: what an edit has changed, tracks
     /// that use `files`, and `tracks` whose instrument has come or gone.
     pub fn forget(&mut self, dirty: &Dirty, files: &[FileHash], tracks: &[TrackId]) {
@@ -258,21 +288,24 @@ impl Planner {
         if !is_held {
             let tracks = project.strips_in_order();
             self.song = Song {
-                bpm: project.bpm(),
+                tempo: project.tempo().clone(),
                 bars: project.bars().clone(),
-                tracks: (tracks.iter().filter(|track| track.kind.has_clips()))
-                    .map(|track| (track.id, track.kind))
-                    .collect(),
+                tracks: (tracks
+                    .iter()
+                    .filter(|track| track.kind.has_clips() && material.includes_track(track.id)))
+                .map(|track| (track.id, track.kind))
+                .collect(),
             };
             self.tracks.retain(|id, _| project.track(*id).is_some());
         }
         let buses = project.strips_in_order().into_iter();
-        let buses = buses.filter(|strip| !strip.kind.has_clips());
+        let buses =
+            buses.filter(|strip| !strip.kind.has_clips() && material.includes_track(strip.id));
         let buses = buses.map(|bus| mix.strip(project, material, bus.id, &[]));
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
             let planned = (self.tracks.entry(id))
-                .or_insert_with(|| Planned::new(project, material, id, kind))
+                .or_insert_with(|| Planned::new(project, material, id, kind, self.bouncing))
                 .clone();
             let overlay = overlay.filter(|overlay| overlay.track == id);
             let (notes, controls) = match overlay {
@@ -295,7 +328,7 @@ impl Planner {
         });
         Plan {
             tracks: tracks.chain(buses).collect(),
-            bpm: self.song.bpm,
+            tempo: self.song.tempo.clone(),
             bars: self.song.bars.clone(),
             master_gain: gain_of(mix.master_db),
         }
@@ -449,9 +482,15 @@ impl Overlay {
 }
 
 impl Planned {
-    fn new(project: &Project, material: &impl Material, track: TrackId, kind: TrackKind) -> Self {
+    fn new(
+        project: &Project,
+        material: &impl Material,
+        track: TrackId,
+        kind: TrackKind,
+        bouncing: bool,
+    ) -> Self {
         match kind {
-            TrackKind::Instrument => Self::of_notes(project, material, track),
+            TrackKind::Instrument => Self::of_notes(project, material, track, bouncing),
             _ => Self::of_audio(project, material, track),
         }
     }
@@ -460,19 +499,24 @@ impl Planned {
         let prints = Prints::new(project, material, track);
         let spans = match &prints {
             Some(prints) => prints.unprinted_spans(),
-            None => project.audio_spans(track),
+            None => material.audio_spans(project, track),
         };
         let mut needs: Vec<_> = spans.iter().map(|span| need_of(project, span)).collect();
         // Regions that are muted or covered show a waveform, too.
-        needs.extend(project.clips_on(track).flat_map(|clip| {
-            let files = project.files_of(clip).into_iter();
-            files.map(|file| Need {
-                file,
-                shape: Shape::faster(1.0),
-                start: clip.start,
-                end: clip.repeats_until,
-            })
-        }));
+        needs.extend(
+            project
+                .clips_on(track)
+                .filter(|c| material.includes_clip(c.id))
+                .flat_map(|clip| {
+                    let files = project.files_of(clip).into_iter();
+                    files.map(|file| Need {
+                        file,
+                        shape: Shape::faster(1.0),
+                        start: clip.start,
+                        end: clip.repeats_until,
+                    })
+                }),
+        );
         let clips = spans.iter().zip(&needs);
         let clips = clips.filter_map(|(span, need)| audio_clip(project, material, span, need));
         let clips = vec![(Vec::new(), clips.collect())];
@@ -489,35 +533,75 @@ impl Planned {
         .with(prints)
     }
 
-    fn of_notes(project: &Project, material: &impl Material, track: TrackId) -> Self {
-        let is_live = material.plays_live(track);
+    fn of_notes(
+        project: &Project,
+        material: &impl Material,
+        track: TrackId,
+        bouncing: bool,
+    ) -> Self {
+        // At a fractional pass boundary the live instrument and a render
+        // rounded from beat zero can differ by one sample. Share the exact
+        // files for the bounce when the whole instrument is available.
+        let use_files = || {
+            bouncing
+                && project.tempo().constant().is_none()
+                && project
+                    .first_segment(track)
+                    .iter()
+                    .all(|s| !material.is_in_hand(s.id))
+                && project
+                    .clips_on(track)
+                    .filter(|c| !c.muted && plays_here(c))
+                    .all(|clip| {
+                        project.render_passes(clip).all(|pass| {
+                            project.version_at(clip, pass).is_some_and(|(v, fit)| {
+                                fit == Fit::Exact && material.is_here(v.file)
+                            })
+                        })
+                    })
+        };
+        let is_live = material.plays_live(track) && !use_files();
         let prints = Prints::new(project, material, track);
         let is_printed = |clip: &Clip| {
             let prints = prints.as_ref();
             prints.is_some_and(|prints| prints.have(clip.id))
         };
-        let performance = match is_live {
-            true => project.performance_of(
-                project
-                    .clips_on(track)
-                    .filter(|c| !c.muted && plays_here(c) && !is_printed(c)),
-            ),
-            false => Performance::default(),
+        let performance = if is_live {
+            let clips = project.clips_on(track).filter(|c| {
+                material.includes_clip(c.id) && !c.muted && plays_here(c) && !is_printed(c)
+            });
+            if material.is_selection() {
+                project.performance_alone(&clips.collect::<Vec<_>>())
+            } else {
+                project.performance_of(clips)
+            }
+        } else {
+            Performance::default()
         };
-        let from_files = project
-            .clips_on(track)
-            .filter(|clip| !clip.muted && !(is_live && plays_here(clip)) && !is_printed(clip));
+        let from_files = project.clips_on(track).filter(|clip| {
+            material.includes_clip(clip.id)
+                && !clip.muted
+                && !(is_live && plays_here(clip))
+                && !is_printed(clip)
+        });
         let (mut windows, mut needs) = (Vec::new(), Vec::new());
         for clip in from_files {
-            let Some((right, _)) = project.version_for(clip) else {
-                continue;
-            };
-            let right_ones = FileWindow::of(project, clip, right);
-            needs.extend(right_ones.iter().map(|window| window.need.clone()));
-            windows.extend(match stand_in(project, material, clip, right) {
-                Some(older) => FileWindow::of(project, clip, older),
-                None => right_ones,
-            });
+            let known = project
+                .tempo()
+                .constant()
+                .map(|_| project.version_for(clip));
+            for pass in clip.passes() {
+                let zero = pass.0 - clip.source_start;
+                let Some((right, _)) = known.unwrap_or_else(|| project.version_at(clip, pass.0))
+                else {
+                    continue;
+                };
+                let window = |v| FileWindow::new(project, v, zero, pass, clip.gain_db);
+                let current = window(right);
+                needs.push(current.need.clone());
+                let older = stand_in(project, material, clip, right, zero);
+                windows.push(older.map_or(current, window));
+            }
         }
         merge(&mut windows);
         needs.extend(windows.iter().map(|window| window.need.clone()));
@@ -602,8 +686,8 @@ fn audio_clip(
         // repeat if another region covered the start of that pass.
         let clip = project.clip(span.clip)?;
         let recording = project.recording(span.source)?;
-        let offset = (span.start - clip.start) % clip.length;
-        clip.frame_of_tick(recording, (clip.start + offset) as f64)
+        let pass = span.start - (span.start - clip.start) % clip.length;
+        clip.frame_in_pass(recording, pass, span.start as f64)
     };
     let fade = |ms, beyond, is_seam| Fade {
         frames: fade_frames(ms),
@@ -638,9 +722,10 @@ fn stand_in<'a>(
     material: &impl Material,
     clip: &Clip,
     right: &Version,
+    zero: Ticks,
 ) -> Option<&'a Version> {
     let is_loaded = |version: &Version| {
-        let shape = Shape::faster(speed_of(project, version));
+        let shape = version_shape(project, version, zero);
         material.samples(version.file, &shape).is_some()
     };
     if is_loaded(right) {
@@ -678,23 +763,43 @@ fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
             end: last.frame.max(last.heard_at) as usize,
         };
         if end > last.heard_at as u64 {
-            part.end = part
-                .end
-                .max(end as usize)
-                .max(map.frame_at(end as f64).round() as usize);
+            let frame = if map.changes_tempo() {
+                project.flex(span.source).frame_at(end as f64)
+            } else {
+                map.frame_at(end as f64)
+            };
+            part.end = part.end.max(end as usize).max(frame.round() as usize);
         }
         part
     });
+    let map = if map.changes_tempo()
+        && let Some(recording) = project.recording(span.source)
+    {
+        let frames = recording.frames as usize;
+        let range = part.padded(frames).surroundings(frames);
+        map.for_render(range.start as i64, range.end as i64)
+    } else {
+        map.clone()
+    };
     Shape {
         speed: span.speed,
-        flex: Some((*mode, map.clone())),
+        flex: Some((*mode, map)),
         part,
     }
 }
 
-/// How much faster than its file a version plays.
-fn speed_of(project: &Project, version: &Version) -> f64 {
-    project.bpm().get() / version.bpm.get()
+fn version_shape(project: &Project, version: &Version, zero: Ticks) -> Shape {
+    let target = project.tempo().from(zero, zero + version.length);
+    if let (Some(from), Some(to)) = (version.tempo.constant(), target.constant()) {
+        return Shape::faster(to.get() / from.get());
+    }
+    let mut shape = Shape::faster(1.);
+    if target != version.tempo {
+        let map =
+            FlexMap::default().retimed(&version.tempo, &target, version.beat_zero, version.frames);
+        shape.flex = Some((FlexMode::Polyphonic, map));
+    }
+    shape
 }
 
 /// A part of the file that stands for some notes, on the timeline.
@@ -711,22 +816,10 @@ struct FileWindow {
     /// tick of the project. `None` if the window ends in the middle of the source,
     /// and the sound with it.
     tail: Option<(f64, f64)>,
+    tempo: moss_model::TempoMap,
 }
 
 impl FileWindow {
-    fn of(project: &Project, clip: &Clip, version: &Version) -> Vec<Self> {
-        let window = |pass: (Ticks, Ticks)| {
-            Self::new(
-                project,
-                version,
-                pass.0 - clip.source_start,
-                pass,
-                clip.gain_db,
-            )
-        };
-        clip.passes().map(window).collect()
-    }
-
     /// `zero` is where beat zero of the source lies.
     fn new(
         project: &Project,
@@ -738,19 +831,21 @@ impl FileWindow {
         // Of the file. `samples_per_tick` counts at the rate of the model, as the
         // frames of a version do.
         let per_tick = version.bpm.samples_per_tick(moss_model::SAMPLE_RATE);
-        let speed = speed_of(project, version);
+        let shape = version_shape(project, version, zero);
+        let speed = shape.speed;
         let length = version.frames as f64 - version.beat_zero as f64;
         Self {
             need: Need {
                 file: version.file,
-                shape: Shape::faster(speed),
+                shape,
                 start,
                 end,
             },
             version: version.id,
             zero,
             gain: version.gain * 10f64.powf(gain_db / 20.0),
-            first_frame: version.beat_zero as f64 + (start - zero) as f64 * per_tick,
+            tempo: project.tempo().clone(),
+            first_frame: version.beat_zero as f64 + version.tempo.frames_at((start - zero) as f64),
             tail: (end - zero >= version.length).then_some((length, per_tick / speed)),
         }
     }
@@ -759,7 +854,12 @@ impl FileWindow {
         let samples = material.samples(self.need.file, &self.need.shape)?;
         // After the notes, the sound dies away.
         let tail = self.tail.map_or(0, |(frames, per_tick)| {
-            self.zero + (frames / samples.speed / per_tick).ceil() as Ticks
+            if self.tempo.constant().is_some() && self.need.shape.flex.is_none() {
+                return self.zero + (frames / samples.speed / per_tick).ceil() as Ticks;
+            }
+            let from = samples.first_frame(self.first_frame);
+            let left = (samples.data.len() / 2).saturating_sub(from as usize);
+            self.need.start + self.tempo.after_frames(self.need.start, left as f64).ceil() as Ticks
         });
         Some(PlanClip {
             start: self.need.start,
@@ -831,10 +931,27 @@ fn sound_before_effects(project: &Project, material: &impl Material, clip: &Clip
     if plays_here(clip) && material.plays_live(clip.track) {
         return RegionSound::UpToDate;
     }
-    match project.version_for(clip) {
+    let mut state = RegionSound::UpToDate;
+    for pass in project.render_passes(clip) {
+        match pass_sound(project, material, clip, pass) {
+            RegionSound::UpToDate => (),
+            RegionSound::Older => state = RegionSound::Older,
+            other => return other,
+        }
+    }
+    state
+}
+
+fn pass_sound(
+    project: &Project,
+    material: &impl Material,
+    clip: &Clip,
+    pass: Ticks,
+) -> RegionSound {
+    match project.version_at(clip, pass) {
         None => RegionSound::NoSound,
         Some((right, _)) if material.file_state(right.file) != FileState::Ready => {
-            let older = stand_in(project, material, clip, right);
+            let older = stand_in(project, material, clip, right, pass - clip.source_start);
             match older.map(|version| material.file_state(version.file)) {
                 Some(FileState::Ready) => RegionSound::Older,
                 _ => RegionSound::Loading,
@@ -914,3 +1031,196 @@ pub(crate) fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
 /// The lowest volume of a fader is silence.
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tempo_tests {
+    use super::*;
+    use crate::support::{Rig, effect};
+    use moss_model::{
+        Bpm, ClipTarget, Device, Loop, NewPrint, NewRecording, NewTake, NewTakes, Stroke,
+        TICKS_PER_QUARTER as Q,
+    };
+
+    struct Audio(usize);
+    impl Material for Audio {
+        fn samples(&self, _: FileHash, shape: &Shape) -> Option<Samples> {
+            Some(Samples {
+                map: None,
+                data: vec![0.; 2 * self.0].into(),
+                start: 0,
+                speed: shape.speed,
+            })
+        }
+        fn plays_live(&self, _: TrackId) -> bool {
+            false
+        }
+        fn file_state(&self, _: FileHash) -> FileState {
+            FileState::Ready
+        }
+        fn is_here(&self, _: FileHash) -> bool {
+            true
+        }
+        fn place_of(&self, _: SlotId) -> Option<usize> {
+            None
+        }
+        fn is_in_hand(&self, _: SlotId) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_short_loop_only_stretches_its_part_of_a_long_recording() {
+        let mut rig = Rig::new("Mo");
+        let e = &mut rig.core.editor;
+        let track = e.add_track(TrackKind::Audio, "", None).unwrap();
+        let recording = NewRecording {
+            file: FileHash([1; 32]),
+            frames: 11_520_000,
+            beat_zero: 0,
+            bpm: Some(Bpm::default()),
+            follow_tempo: true,
+        };
+        let clip = e.add_recording(track, recording, 0, 0, "").unwrap();
+        e.trim_right(&[(clip, 8 * Q)]).unwrap();
+        e.trim_left(&[(clip, 4 * Q)]).unwrap();
+        e.loop_clips(&[clip], Loop::Until(12 * Q)).unwrap();
+        e.add_points(
+            Automated::Tempo,
+            &[(5 * Q, 60.), (8 * Q, 120.), (9 * Q, 90.)],
+        )
+        .unwrap();
+        let p = e.project();
+        let spans = p.audio_spans(track);
+        assert_eq!(spans.len(), 2);
+        for span in spans {
+            let shape = shape_of(p, &span);
+            assert_eq!(
+                shape.part,
+                Part {
+                    start: 96_000,
+                    end: 192_000
+                }
+            );
+            let map = shape.flex.unwrap().1;
+            let samples = Samples {
+                map: Some(map),
+                data: vec![0.; 2 * 192_000].into(),
+                start: 96_000,
+                speed: 1.,
+            };
+            assert_eq!(samples.first_frame(96_000.), 0);
+            assert_eq!(samples.first_frame(120_000.), 24_000);
+        }
+        let first = |p: &Project| {
+            let span = &p.audio_spans(track)[0];
+            shape_of(p, span).key(span.file)
+        };
+        let key = first(p);
+        e.add_points(Automated::Tempo, &[(236 * Q, 140.)]).unwrap();
+        assert_eq!(key, first(e.project()), "same tempo throughout the stretch");
+    }
+
+    #[test]
+    fn a_print_keeps_the_whole_release_of_notes_and_earlier_prints() {
+        let mut rig = Rig::new("Mo");
+        let e = &mut rig.core.editor;
+        let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+        e.add_slot(track, Device::Vst3(effect()), None, None)
+            .unwrap();
+        let clip = e.add_midi_clip(track, 4 * Q, 16 * Q, "").unwrap();
+        let frames = 384_000 + 6 * 48_000;
+        let version = e
+            .publish_version(moss_model::NewVersion {
+                source: e.project().clip(clip).unwrap().source,
+                slots: vec![],
+                recipe: moss_model::Recipe {
+                    full: [1; 32],
+                    without_tempo: [2; 32],
+                },
+                file: FileHash([1; 32]),
+                gain: 1.,
+                bpm: Bpm::default(),
+                beat_zero: 0,
+                frames,
+                length: 16 * Q,
+            })
+            .unwrap();
+        e.pin_version(clip, Some(version)).unwrap();
+        e.add_points(Automated::Tempo, &[(20 * Q, 60.)]).unwrap();
+        let mut job = e
+            .project()
+            .print_jobs(e.me(), |_| true, |_| true, |_, _| false)
+            .remove(0);
+        let input = e
+            .publish_print(&NewPrint {
+                job: job.clone(),
+                file: FileHash([2; 32]),
+                gain: 1.,
+                bpm: Bpm::default(),
+                frames,
+            })
+            .unwrap();
+        for previous in [None, Some(input)] {
+            job.input = previous;
+            let print = PrintPlan::new(e.project(), &Audio(frames as usize), &job).unwrap();
+            let clip = &print.plan.tracks[0].clips[0];
+            assert_eq!(
+                print.plan.tempo.frames_between(clip.start, clip.end),
+                frames as f64
+            );
+            assert!(print.range.end > clip.end);
+        }
+    }
+
+    #[test]
+    fn a_stretched_take_starts_at_the_same_word_in_a_slower_repeat() {
+        let mut rig = Rig::new("Mo");
+        let e = &mut rig.core.editor;
+        let track = e.add_track(TrackKind::Audio, "", None).unwrap();
+        let takes = |file, start, bpm| NewTakes {
+            file: FileHash([file; 32]),
+            frames: 240_000,
+            bpm: Bpm::new(bpm).unwrap(),
+            takes: vec![NewTake {
+                start,
+                end: start + 8 * Q,
+                frame: 0.,
+            }],
+        };
+        let clip = e.record_takes(track, &takes(1, 0, 120.), "").unwrap()[0];
+        e.record_takes(track, &takes(2, 0, 120.), "").unwrap();
+        let copy = e
+            .copy_clips(
+                &[ClipTarget {
+                    clip,
+                    track,
+                    start: 16 * Q,
+                }],
+                false,
+            )
+            .unwrap()[0];
+        e.set_follow_tempo(&[copy], true).unwrap();
+        e.add_points(Automated::Tempo, &[(8 * Q, 60.), (16 * Q, 100.)])
+            .unwrap();
+        e.record_takes(track, &takes(3, 16 * Q, 100.), "").unwrap();
+        let p = e.project();
+        let folder = p.takes_of(p.clip(clip).unwrap()).unwrap();
+        let take = folder.takes.last().unwrap().id;
+        e.comp(
+            clip,
+            &[Stroke {
+                start: 4 * Q,
+                end: 8 * Q,
+                take: Some(take),
+            }],
+        )
+        .unwrap();
+        e.loop_clips(&[clip], Loop::Until(16 * Q)).unwrap();
+        let p = e.project();
+        let spans = p.audio_spans(track);
+        let span = spans.iter().find(|s| s.start == 10 * Q).unwrap();
+        assert_eq!((span.first_frame, span.speed), (115_200, 1.2));
+        let clip = audio_clip(p, &Audio(192_000), span, &need_of(p, span)).unwrap();
+        assert_eq!(clip.first_frame, 96_000);
+    }
+}

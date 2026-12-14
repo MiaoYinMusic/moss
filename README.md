@@ -113,13 +113,15 @@ Moss follows Logic Pro's layout and key commands. Double-click a MIDI region to 
 
 ### Mix and bounce
 
-Import audio with `⇧⌘I`, trim regions and add fades. Turn on **Follow Tempo** to keep audio in time when you change the project tempo.
+Import audio with `⇧⌘I`, trim regions and add fades. Turn on **Follow Tempo** to keep audio on the beat through tempo changes. An empty project imports all tempo events from a MIDI file. Export writes ramps as steps every sixteenth note.
 
 To fix the timing of a recording, select it and press `E`. Moss marks the hits it hears in the waveform. Press `⌃F` to turn on Flex, then drag a hit to where it belongs, or press `Q` to move all of them to the grid. **Slice at Transient Markers** in the **Functions** menu cuts a loop into its hits. The recording itself never changes, and the person you share the project with hears the same result.
 
 Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, reverb, delay, limiter and gain, next to your VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
 
 Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV.
+
+Use `⌘E` for the selected track or `⇧⌘E` for every track with regions. The WAVs start together and omit sends, buses and Stereo Out. **File → Export → Regions as Audio Files** writes each selected region separately. To turn regions into editable audio inside the project, press `⌃B`. Use `⌃⌘B` for the track. One undo restores the sources.
 
 ![Mixer channel strips with plug-in slots, pan controls and volume faders](docs/images/mixer.png)
 
@@ -157,10 +159,8 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, VST3, arranging, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce and sharing between two local copies |
-| Current limits | One tempo per song |
+| Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, VST3, arranging, tempo changes, markers and song sections, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
 | Next | Sharing across Macs |
-| Planned | Stem export, tempo changes |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
 

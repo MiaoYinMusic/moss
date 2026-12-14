@@ -43,8 +43,9 @@ pub use recording::{
 pub use session::Session;
 pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
 pub use sounds::{
-    Analysis, BounceRange, FileState, LoadedPlugin, PluginHost, Reply, SlotState, SlotStatus,
-    SystemPlugins,
+    Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileState,
+    FilesPerBounce, InPlaceOptions, JobId, LoadedPlugin, Normalize, PluginHost, RenderOptions,
+    Reply, SlotState, SlotStatus, SourceAction, SystemPlugins,
 };
 pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
 pub use transport::Transport;

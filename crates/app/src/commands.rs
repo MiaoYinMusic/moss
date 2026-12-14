@@ -42,6 +42,11 @@ actions!(
         ImportAudio,
         ImportMidi,
         ExportMidi,
+        ExportTrack,
+        ExportAllTracks,
+        ExportRegions,
+        BounceRegions,
+        BounceTrack,
         Bounce,
         Minimize,
         ToggleSnap,
@@ -52,6 +57,20 @@ actions!(
         ZoomVerticalIn,
         ZoomVerticalOut,
         ToggleGlobalTracks,
+        ConfigureGlobalTracks,
+        ToggleTempoTrack,
+        ToggleArrangementTrack,
+        ToggleMarkerTrack,
+        CreateMarker,
+        CreateMarkerWithoutRounding,
+        CreateMarkerForRegions,
+        DeleteMarker,
+        RenameMarker,
+        GoToPreviousMarker,
+        GoToNextMarker,
+        CycleMarker,
+        CyclePreviousMarker,
+        CycleNextMarker,
         ToggleInspector,
         ToggleMixer,
         TogglePeople,
@@ -175,7 +194,12 @@ pub const COMMANDS: &[Command] = &[
     command::<ImportAudio>("Import Audio File…", "cmd-shift-i"),
     command::<ImportMidi>("MIDI File…", "cmd-i"),
     command::<ExportMidi>("Selection as MIDI File…", "alt-cmd-e"),
-    command::<Bounce>("Bounce…", "cmd-b"),
+    command::<ExportTrack>("1 Track as Audio File…", "cmd-e"),
+    command::<ExportAllTracks>("All Tracks as Audio Files…", "cmd-shift-e"),
+    command::<ExportRegions>("Regions as Audio Files…", ""),
+    command::<Bounce>("Project or Section…", "cmd-b"),
+    command::<BounceRegions>("Regions in Place…", "ctrl-b"),
+    command::<BounceTrack>("Track in Place…", "ctrl-cmd-b"),
     command::<Minimize>("Minimize", "cmd-m"),
     command::<ToggleSnap>("Snap to Grid", "cmd-g"),
     command::<ToggleCatch>("Catch Playhead Position", "`"),
@@ -185,6 +209,23 @@ pub const COMMANDS: &[Command] = &[
     command::<ZoomVerticalIn>("Zoom Vertical In", "cmd-down"),
     command::<ZoomVerticalOut>("Zoom Vertical Out", "cmd-up"),
     command::<ToggleGlobalTracks>("Global Tracks", "g"),
+    command::<ConfigureGlobalTracks>("Configure Global Tracks…", "alt-g"),
+    command::<ToggleArrangementTrack>("Show/Hide Arrangement Track", "shift-cmd-a"),
+    command::<ToggleMarkerTrack>("Show/Hide Marker Track", "shift-cmd-k"),
+    command::<ToggleTempoTrack>("Show/Hide Tempo Track", "shift-cmd-t"),
+    command::<CreateMarker>("Create Marker", "alt-'"),
+    command::<CreateMarkerWithoutRounding>("Create Marker Without Rounding", "ctrl-alt-'"),
+    command::<CreateMarkerForRegions>("Create Marker for Region Selection", "alt-shift-'"),
+    command::<DeleteMarker>("Delete Marker", "alt-backspace"),
+    command::<RenameMarker>("Rename Marker…", "shift-'"),
+    command::<GoToPreviousMarker>("Go to Previous Marker and Set Locators", "alt-,"),
+    command::<GoToNextMarker>("Go to Next Marker and Set Locators", "alt-."),
+    command::<CycleMarker>("Set Locators by Marker and Enable Cycle", "ctrl-alt-c"),
+    command::<CyclePreviousMarker>(
+        "Set Locators by Previous Marker and Enable Cycle",
+        "ctrl-alt-,",
+    ),
+    command::<CycleNextMarker>("Set Locators by Next Marker and Enable Cycle", "ctrl-alt-."),
     command::<TogglePianoRoll>("Show/Hide Piano Roll", "p"),
     command::<ToggleEditor>("Show/Hide Editor", "e"),
     command::<ToggleInspector>("Show/Hide Inspector", "i"),
@@ -519,8 +560,18 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
                 MenuItem::action("Audio File…", ImportAudio),
                 item::<ImportMidi>(),
             ])),
-            MenuItem::submenu(Menu::new("Export").items([item::<ExportMidi>()])),
-            item::<Bounce>(),
+            MenuItem::submenu(Menu::new("Export").items([
+                item::<ExportTrack>(),
+                item::<ExportAllTracks>(),
+                item::<ExportRegions>(),
+                line(),
+                item::<ExportMidi>(),
+            ])),
+            MenuItem::submenu(Menu::new("Bounce").items([
+                item::<Bounce>(),
+                item::<BounceRegions>(),
+                item::<BounceTrack>(),
+            ])),
         ]),
         Menu::new("Edit").items([
             item::<Undo>(),
@@ -573,6 +624,18 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<ToggleCycle>(),
             item::<SetRoundedLocators>(),
             item::<SetLocators>(),
+            line(),
+            item::<CreateMarker>(),
+            item::<CreateMarkerWithoutRounding>(),
+            item::<CreateMarkerForRegions>(),
+            item::<RenameMarker>(),
+            item::<DeleteMarker>(),
+            line(),
+            item::<GoToPreviousMarker>(),
+            item::<GoToNextMarker>(),
+            item::<CycleMarker>(),
+            item::<CyclePreviousMarker>(),
+            item::<CycleNextMarker>(),
         ]),
         Menu::new("Record").items([
             item::<Record>(),
@@ -639,6 +702,10 @@ pub fn app_menus(recent: &[PathBuf], update: Option<Version>) -> Vec<Menu> {
             item::<ToggleMessages>(),
             line(),
             item::<ToggleGlobalTracks>(),
+            item::<ToggleArrangementTrack>(),
+            item::<ToggleMarkerTrack>(),
+            item::<ToggleTempoTrack>(),
+            item::<ConfigureGlobalTracks>(),
             item::<ToggleCatch>(),
             item::<ToggleSnap>(),
             line(),
@@ -679,6 +746,23 @@ mod tests {
         };
         assert!(contains("Import", "MIDI File…", &ImportMidi));
         assert!(contains("Export", "Selection as MIDI File…", &ExportMidi));
+        assert!(contains("Export", "1 Track as Audio File…", &ExportTrack));
+        assert!(contains(
+            "Export",
+            "All Tracks as Audio Files…",
+            &ExportAllTracks
+        ));
+        assert!(contains(
+            "Export",
+            "Regions as Audio Files…",
+            &ExportRegions
+        ));
+        assert!(contains("Bounce", "Regions in Place…", &BounceRegions));
+        assert!(contains("Bounce", "Track in Place…", &BounceTrack));
+        assert_eq!(Command::of::<ExportTrack>().key_hint(), "⌘E");
+        assert_eq!(Command::of::<ExportAllTracks>().key_hint(), "⇧⌘E");
+        assert_eq!(Command::of::<BounceRegions>().key_hint(), "⌃B");
+        assert_eq!(Command::of::<BounceTrack>().key_hint(), "⌃⌘B");
         assert_eq!(Command::of::<ExportMidi>().key_hint(), "⌥⌘E");
     }
 

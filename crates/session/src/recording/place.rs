@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use moss_engine::Segment;
-use moss_model::{Bars, Bpm, SAMPLE_RATE, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TrackId};
+use moss_model::{Bars, Bpm, SAMPLE_RATE, TICKS_PER_SHOWN_TICK, TempoMap, Ticks, TrackId};
 
 /// Jumps that are shorter than this many seconds do not make a new region.
 const INAUDIBLE: f64 = 0.001;
@@ -19,7 +19,7 @@ pub(super) struct Facts {
     pub track_name: String,
     pub from: Ticks,
     /// The tempo at which it was recorded.
-    pub bpm: Bpm,
+    pub tempo: TempoMap,
     pub cycle: Option<(Ticks, Ticks)>,
     /// How the engine counts the pass in which it began.
     pub first_pass: u32,
@@ -76,6 +76,9 @@ impl Facts {
                 let seconds = shift.abs() / segment.ticks_per_frame / self.rate;
                 if seconds < INAUDIBLE {
                     last.end = end;
+                    if segment.ticks_per_frame != guide.ticks_per_frame {
+                        guide = *segment;
+                    }
                     continue;
                 }
             }
@@ -139,7 +142,11 @@ impl Facts {
         let beginning = Segment {
             frame: 0,
             tick: self.from as f64,
-            ticks_per_frame: 1.0 / self.bpm.samples_per_tick(self.rate),
+            ticks_per_frame: 1.0
+                / self
+                    .tempo
+                    .bpm_at(self.from as f64)
+                    .samples_per_tick(self.rate),
             pass: self.first_pass,
         };
         Some(Self {
@@ -190,7 +197,7 @@ impl Facts {
             "track = {:032x}\nfrom = {}\nbpm = {}\npass = {}\nrate = {}\n",
             self.track.raw(),
             self.from,
-            self.bpm.get(),
+            self.tempo.bpm_at(0.).get(),
             self.first_pass,
             self.rate,
         );
@@ -201,6 +208,9 @@ impl Facts {
         let _ = writeln!(text, "name = {name}");
         if let Some((start, end)) = self.cycle {
             let _ = writeln!(text, "cycle = {start} {end}");
+        }
+        for (tick, bpm) in self.tempo.changes() {
+            let _ = writeln!(text, "tempo = {tick} {}", bpm.get());
         }
         for segment in &self.segments {
             let Segment {
@@ -217,6 +227,7 @@ impl Facts {
     /// `None` if something is missing or damaged.
     pub fn parse(text: &str) -> Option<Self> {
         let mut facts = Self::unknown();
+        let mut changes = Vec::new();
         let mut missing = vec!["track", "from", "bpm", "pass", "rate", "name"];
         for line in text.lines() {
             let (key, value) = line.split_once(" = ")?;
@@ -227,7 +238,12 @@ impl Facts {
                     facts.track = TrackId::from_raw(u128::from_str_radix(value, 16).ok()?);
                 }
                 "from" => facts.from = value.parse().ok()?,
-                "bpm" => facts.bpm = Bpm::new(value.parse().ok()?)?,
+                "bpm" => facts.tempo = Bpm::new(value.parse().ok()?)?.into(),
+                "tempo" => changes.push((
+                    numbers.next()?.parse().ok()?,
+                    Bpm::new(numbers.next()?.parse().ok()?)?,
+                    None,
+                )),
                 "pass" => facts.first_pass = value.parse().ok()?,
                 "rate" => facts.rate = value.parse().ok()?,
                 "name" => facts.track_name = value.into(),
@@ -245,6 +261,7 @@ impl Facts {
                 _ => {}
             }
         }
+        facts.tempo = TempoMap::new(facts.tempo.bpm_at(0.), changes);
         let is_usable = missing.is_empty() && facts.rate >= 1.0 && facts.from >= 0;
         is_usable.then_some(facts)
     }
@@ -253,7 +270,7 @@ impl Facts {
     pub fn of_lost_file(rate: f64, bpm: Bpm) -> Self {
         Self {
             rate,
-            bpm,
+            tempo: bpm.into(),
             segments: vec![Segment {
                 frame: 0,
                 tick: 0.0,
@@ -269,7 +286,7 @@ impl Facts {
             track: TrackId::from_raw(0),
             track_name: "Recovered".into(),
             from: 0,
-            bpm: Bpm::default(),
+            tempo: TempoMap::default(),
             cycle: None,
             first_pass: 0,
             rate: SAMPLE_RATE,
@@ -279,16 +296,11 @@ impl Facts {
     }
 }
 
-/// How long some ticks last, in seconds.
-pub(super) fn seconds(ticks: f64, bpm: Bpm) -> f64 {
-    ticks / TICKS_PER_QUARTER as f64 * 60.0 / bpm.get()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const BAR: Ticks = 4 * TICKS_PER_QUARTER;
+    const BAR: Ticks = 4 * moss_model::TICKS_PER_QUARTER;
     /// Frames of a bar at 120 bpm and 48 kHz.
     const BAR_FRAMES: u64 = 96_000;
     const PER_FRAME: f64 = BAR as f64 / BAR_FRAMES as f64;
@@ -451,7 +463,7 @@ mod tests {
         let mut facts = facts(&[segment(12, -1.25e-7, 0), segment(99, 1.0 / 3.0, 1)]);
         facts.cycle = Some((BAR, 2 * BAR));
         facts.rate = 44_100.0;
-        facts.bpm = Bpm::new(123.456).unwrap();
+        facts.tempo = TempoMap::new(Bpm::new(123.456).unwrap(), [(BAR, Bpm::default(), None)]);
         let text = facts.encode();
         assert_eq!(Facts::parse(&text), Some(facts));
         assert!(Facts::parse(&format!("{text}mood = good\n")).is_some());

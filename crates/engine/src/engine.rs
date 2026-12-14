@@ -203,7 +203,7 @@ impl Engine {
         let live = LiveReader::new(shared.live.clone());
         let nothing = Compiled::new(
             Plan {
-                bpm: plan.bpm,
+                tempo: plan.tempo.clone(),
                 bars: plan.bars.clone(),
                 master_gain: plan.master_gain,
                 tracks: Vec::new(),

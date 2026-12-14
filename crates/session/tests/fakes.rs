@@ -57,7 +57,7 @@ fn render(start: i64, key: u8, knob: u8, gain: u8) -> Vec<f32> {
     let processors = vec![(1, 0, organ), (1, 1, gain)];
     let range = 0..4 * TICKS_PER_QUARTER;
     let rendered = render_offline(&plan, processors, range, SAMPLE_RATE, |_| true);
-    let from = (start as f64 * plan.bpm.samples_per_tick(SAMPLE_RATE)) as usize;
+    let from = plan.tempo.frames_at(start as f64) as usize;
     rendered.samples[2 * from..][..48_000].to_vec()
 }
 

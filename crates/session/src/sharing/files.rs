@@ -293,9 +293,13 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
     files.extend(clips.into_iter().flat_map(|clip| {
         // Takes that nobody has chosen too: somebody may want to hear them.
         let recordings = project.files_of(clip);
-        let render = || project.version_for(clip).map(|(version, ..)| version.file);
+        let renders = project.render_passes(clip).filter_map(|pass| {
+            project
+                .version_at(clip, pass)
+                .map(|(version, ..)| version.file)
+        });
         match recordings.is_empty() {
-            true => render().into_iter().collect(),
+            true => renders.collect(),
             false => recordings,
         }
     }));

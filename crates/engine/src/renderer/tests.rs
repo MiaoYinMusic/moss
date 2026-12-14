@@ -5,7 +5,7 @@ use rtrb::RingBuffer;
 
 use super::*;
 use crate::live::LiveQueue;
-use crate::plan::{Fade, PlanClip, PlanControl, PlanNote};
+use crate::plan::{Fade, Plan, PlanClip, PlanControl, PlanNote};
 use crate::processor::{NoteEvent, NoteKind};
 use crate::test_synth::TestSynth;
 use crate::track::PeakMeter;
@@ -252,7 +252,7 @@ impl Rig {
 
 fn plan(bpm: f64, tracks: Vec<PlanTrack>) -> Plan {
     Plan {
-        bpm: Bpm::new(bpm).unwrap(),
+        tempo: Bpm::new(bpm).unwrap().into(),
         tracks,
         ..Plan::default()
     }
@@ -1751,7 +1751,7 @@ fn the_audio_thread_never_allocates() {
             let mut song = rig.renderer.plan.plan.clone();
             song.tracks[n].clips = [].into();
             song.tracks[20].notes = [].into();
-            song.bpm = Bpm::new(120.0 + n as f64 / 2.0).unwrap();
+            song.tempo = Bpm::new(120.0 + n as f64 / 2.0).unwrap().into();
             Compiled::new(song, RATE)
         })
         .collect();
@@ -1906,3 +1906,58 @@ fn bus_cost() {
 
 mod prints;
 mod routing;
+
+#[test]
+fn count_in_and_plugin_clock_use_the_tempo_at_the_punch() {
+    let from = 4 * BEAT;
+    let mut song = notes_plan(&[(from, from + BEAT, 60)]);
+    song.tempo = moss_model::TempoMap::new(
+        Bpm::new(60.).unwrap(),
+        [
+            (from, Bpm::default(), None),
+            (from + BEAT, Bpm::new(80.).unwrap(), None),
+        ],
+    );
+    let mut rig = Rig::new(song);
+    let seen = Arc::default();
+    rig.insert(0, Some(Box::new(TransportRecorder(Arc::clone(&seen)))));
+    rig.send(Message::Record(from, 1));
+    rig.run(120_100, 367);
+    let log = seen.lock().unwrap();
+    let first = log.iter().find(|t| t.playing).unwrap();
+    assert_eq!(first.continuous_samples, 96_000);
+    assert_eq!(first.position_samples, 192_000);
+    assert_eq!(first.bpm, 120.);
+    let change = log.iter().find(|t| t.bpm == 80.).unwrap();
+    assert_eq!(change.continuous_samples, 120_000);
+    assert_eq!(change.position_samples, 216_000);
+}
+
+#[test]
+fn changing_tempo_keeps_the_note_and_retires_maps_off_the_audio_thread() {
+    let mut rig = Rig::new(notes_plan(&[(0, 2 * BEAT, 60)]));
+    let song = || {
+        let mut plan = notes_plan(&[(0, 2 * BEAT, 60)]);
+        plan.tempo =
+            moss_model::TempoMap::new(Bpm::default(), [(BEAT, Bpm::new(60.).unwrap(), None)]);
+        Compiled::new(plan, RATE)
+    };
+    let mut out = [0.; 960];
+    let before = crate::realtime::violations_on_this_thread();
+    for _ in 0..3 {
+        rig.send(Message::Plan(song()));
+        {
+            let _guard = crate::realtime::AudioThreadGuard::enter();
+            rig.render(&mut out, 2);
+        }
+        while rig.garbage.pop().is_ok() {}
+    }
+    assert_eq!(crate::realtime::violations_on_this_thread(), before);
+    rig.insert(0, Some(rig.recorder()));
+    rig.send(Message::Play);
+    rig.run(73000, 337);
+    let events = rig.log.lock().unwrap();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[1].0 - events[0].0, 72000);
+    assert_eq!(events[1].2, NoteKind::Off);
+}

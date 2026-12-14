@@ -71,19 +71,28 @@ impl Field {
     pub const TAKE: Self = Self(53);
 
     // Sources, notes, controller events and points of automation. A note is
-    // created with all its values in one; these replace single ones later. 65 is
-    // kept for how a curve bends between two points.
+    // created with all its values in one; these replace single ones later.
     pub const LENGTH: Self = Self(60);
     pub const START: Self = Self(61);
     pub const KEY: Self = Self(62);
     pub const VELOCITY: Self = Self(63);
     pub const AMOUNT: Self = Self(64);
+    pub const BEND: Self = Self(65);
+    pub const TEMPO: Self = Self(66);
 
     // Sends. [`Self::BYPASSED`] is the fourth.
     /// Not set: the bus that it was created with.
     pub const SEND_TO: Self = Self(70);
     pub const LEVEL: Self = Self(71);
     pub const TAP: Self = Self(72);
+
+    // A cut can leave part of a fade, and a stack of overlapping clips.
+    pub const FADE_IN_BEFORE: Self = Self(73);
+    pub const FADE_OUT_AFTER: Self = Self(74);
+    pub const LAYER_OFFSET: Self = Self(75);
+    pub const LEFT_FRACTION: Self = Self(76);
+    pub const RIGHT_FRACTION: Self = Self(77);
+    pub const PASS_LENGTH: Self = Self(78);
 
     const PARAMETERS: u16 = 1000;
 
@@ -115,6 +124,15 @@ pub enum Value {
     Placement(Placement),
     Loop(Loop),
     Birth(Birth),
+    Tempo(Vec<(Ticks, f64)>),
+    /// The source edge this belongs to, and the remaining fraction in frames.
+    Cut(Ticks, f64),
+    /// Repeat spacing for this pair of source edges, until the next trim.
+    PassLength {
+        left: Ticks,
+        right: Ticks,
+        ticks: Ticks,
+    },
     /// Bytes of a newer version of Moss.
     #[serde(skip)]
     Raw(Box<[u8]>),
@@ -213,6 +231,13 @@ pub enum Birth {
     },
     /// A part of a track behind effects that not everybody has.
     Print(Box<PrintBirth>),
+    Marker {
+        tick: Ticks,
+        author: PersonId,
+    },
+    SongSection {
+        length: Ticks,
+    },
 }
 
 /// What a curve of automation moves.
@@ -230,6 +255,7 @@ pub enum Automated {
     Knob(SlotId, u16),
     /// Normalized VST3 parameter. On instrument tracks its points live in regions.
     Parameter(SlotId, u32),
+    Tempo,
 }
 
 impl Automated {
@@ -238,7 +264,7 @@ impl Automated {
         match self {
             Self::Volume(_) | Self::Level(_) => Motion::Fader,
             Self::Pan(_) | Self::Knob(..) | Self::Parameter(..) => Motion::Straight,
-            Self::Mute(_) => Motion::Step,
+            Self::Mute(_) | Self::Tempo => Motion::Step,
         }
     }
 
@@ -246,6 +272,7 @@ impl Automated {
     pub fn limit(self, value: f64) -> f64 {
         match self {
             Self::Volume(_) | Self::Level(_) => value.clamp(MIN_VOLUME_DB, MAX_VOLUME_DB),
+            Self::Tempo => value.clamp(crate::Bpm::MIN, crate::Bpm::MAX),
             Self::Pan(_) => value.clamp(-1.0, 1.0),
             Self::Mute(_) => f64::from(value >= 0.5),
             Self::Knob(..) | Self::Parameter(..) => value.clamp(0.0, 1.0),
@@ -262,6 +289,7 @@ impl Automated {
     pub fn height(self, value: f64) -> f64 {
         match self {
             Self::Volume(_) | Self::Level(_) => fader_position(value),
+            Self::Tempo => (value - crate::Bpm::MIN) / (crate::Bpm::MAX - crate::Bpm::MIN),
             Self::Pan(_) => (value + 1.0) / 2.0,
             Self::Mute(_) | Self::Knob(..) | Self::Parameter(..) => value,
         }
@@ -272,6 +300,7 @@ impl Automated {
         let height = height.clamp(0.0, 1.0);
         match self {
             Self::Volume(_) | Self::Level(_) => fader_decibels(height),
+            Self::Tempo => crate::Bpm::MIN + height * (crate::Bpm::MAX - crate::Bpm::MIN),
             Self::Pan(_) => height * 2.0 - 1.0,
             Self::Mute(_) => f64::from(height >= 0.5),
             Self::Knob(..) | Self::Parameter(..) => height,
@@ -467,11 +496,21 @@ pub struct PrintPiece {
 }
 
 impl Value {
-    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+    pub(crate) fn append_to(&self, mut bytes: Vec<u8>) -> Vec<u8> {
         match self {
-            Self::Raw(bytes) => bytes.to_vec(),
-            known => postcard::to_stdvec(known).expect("values have no types that postcard lacks"),
+            Self::Raw(raw) => {
+                bytes.extend_from_slice(raw);
+                bytes
+            }
+            known => {
+                postcard::to_extend(known, bytes).expect("values have no types that postcard lacks")
+            }
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        self.append_to(Vec::new())
     }
 
     pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
