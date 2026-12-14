@@ -1,13 +1,14 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 
+use moss_media::{Format, write_wav};
 use moss_model::{
-    ClipTarget, Clock, Device, Editor, NewNote, NewRecording, NewVersion, Person, PersonId,
-    TICKS_PER_QUARTER,
+    ClipTarget, Clock, Device, Editor, FlexPoint, Loop, NewNote, NewRecording, NewVersion, Person,
+    PersonId, TICKS_PER_QUARTER,
 };
 
 use super::*;
-use crate::support;
+use crate::support::{self, Rig};
 
 const BAR: Ticks = 4 * TICKS_PER_QUARTER;
 /// At 120 BPM.
@@ -34,10 +35,14 @@ impl Fake {
 }
 
 impl Material for Fake {
-    fn samples(&self, file: FileHash, _: f64) -> Option<Samples> {
+    fn samples(&self, file: FileHash, _: &Shape) -> Option<Samples> {
         self.asked.set(self.asked.get() + 1);
         let data = self.files.get(&file)?.clone();
-        Some(Samples { data, speed: 1.0 })
+        Some(Samples {
+            data,
+            start: 0,
+            speed: 1.0,
+        })
     }
 
     fn plays_live(&self, track: TrackId) -> bool {
@@ -380,4 +385,194 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
     assert_eq!(after.tracks.len(), 2);
     assert_eq!(after.bpm.get(), 90.0);
     assert!(after.tracks[0].notes.is_empty());
+}
+
+#[test]
+fn a_trimmed_loop_rounds_its_start_only_after_the_tempo_change() {
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Hit.wav");
+    let mut mono = vec![0.; 48_000];
+    mono[24_000] = 1.;
+    write_wav(&path, &mono, SAMPLE_RATE, 1, Format::Float32).unwrap();
+    rig.import_audio(&path, None, 0).unwrap();
+    rig.until("import", |s| s.project().clips().next().is_some());
+    let clip = rig.project().clips().next().unwrap().clone();
+    rig.edit(|e| {
+        e.set_track_flex(clip.track, Some(FlexMode::Slicing))?;
+        e.flex(clip.id, &[FlexPoint::new(24_000, 25_500)], "Move")?;
+        e.trim_left(&[(clip.id, 17)])?;
+        e.loop_clips(&[clip.id], Loop::Until(5 * TICKS_PER_QUARTER))
+    })
+    .unwrap();
+    rig.play_from(TICKS_PER_QUARTER);
+    rig.tick();
+    rig.edit(|e| e.set_bpm(Bpm::new(90.).unwrap())).unwrap();
+    let span = rig.project().audio_spans(clip.track).remove(0);
+    let shape = shape_of(rig.project(), &span);
+    rig.until("stretch", |s| {
+        s.sounds
+            .samples(span.file, &shape)
+            .is_some_and(|samples| samples.speed == 0.75)
+    });
+    let plan = Planned::of_audio(rig.project(), &rig.sounds, clip.track);
+    assert_eq!(plan.clips.len(), 3);
+    for pass in plan.clips.iter() {
+        // 17 ticks at 90 BPM is 35.42 frames. Rounding at 120 first gives 36.
+        assert_eq!(pass.first_frame, 35);
+        assert_eq!(pass.samples[2 * 34_000], 1.);
+    }
+}
+
+#[test]
+fn a_trimmed_flex_loop_keeps_its_offset_and_fades_through_a_bounce() {
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Loop.wav");
+    let mut mono = vec![0.; 8 * 44_100];
+    mono[4 * 44_100] = 1.;
+    write_wav(&path, &mono, 44_100., 1, Format::Float32).unwrap();
+    rig.import_audio(&path, None, 0).unwrap();
+    rig.until("import", |s| s.project().clips().next().is_some());
+    let clip = rig.project().clips().next().unwrap().clone();
+    let beat = TICKS_PER_QUARTER;
+    rig.edit(|e| {
+        e.set_track_flex(clip.track, Some(FlexMode::Slicing))?;
+        e.trim_left(&[(clip.id, 6 * beat)])?;
+        e.trim_right(&[(clip.id, 10 * beat)])?;
+        e.flex(clip.id, &[FlexPoint::new(192_000, 195_000)], "Move")?;
+        e.set_clip_fades(&[clip.id], 10., 20.)?;
+        e.loop_clips(&[clip.id], Loop::Until(14 * beat))?;
+        e.set_bpm(Bpm::new(90.).unwrap())
+    })
+    .unwrap();
+    let path = rig.folder().join("Bounce.wav");
+    rig.bounce(&path, crate::BounceRange::Song, Format::Float32)
+        .unwrap();
+    rig.until("bounce", |s| s.jobs().is_empty());
+    let heard = moss_media::Sound::load(path, SAMPLE_RATE, |_| true)
+        .unwrap()
+        .samples;
+    let plan = Planned::of_audio(rig.project(), &rig.sounds, clip.track);
+    assert_eq!(plan.clips.len(), 2);
+    for (i, pass) in plan.clips.iter().enumerate() {
+        assert_eq!(pass.first_frame, 16_000);
+        assert_eq!(pass.samples.len(), 2 * 160_000);
+        assert_eq!((pass.fade_in, pass.fade_out), (480, 960));
+        assert!(Arc::ptr_eq(&pass.samples, &plan.clips[0].samples));
+        let at = 260_000 + 128_000 * i;
+        assert!(heard[2 * at] > 0.2, "pass {i}");
+    }
+}
+
+#[test]
+fn a_split_and_a_copy_on_another_track_need_one_continuous_warp() {
+    let mut editor = editor();
+    let track = editor.add_track(TrackKind::Audio, "", None).unwrap();
+    let other = editor.add_track(TrackKind::Audio, "", None).unwrap();
+    let recording = NewRecording {
+        file: file(1),
+        frames: 6 * FRAMES_PER_BAR,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: true,
+    };
+    let id = editor.add_recording(track, recording, 0, 0, "").unwrap();
+    for t in [track, other] {
+        editor
+            .set_track_flex(t, Some(FlexMode::Polyphonic))
+            .unwrap();
+    }
+    editor
+        .flex(id, &[FlexPoint::new(192_000, 200_000)], "Move")
+        .unwrap();
+    let copy = editor
+        .copy_clips(
+            &[ClipTarget {
+                clip: id,
+                track: other,
+                start: 0,
+            }],
+            false,
+        )
+        .unwrap()[0];
+    editor.trim_left(&[(copy, 5 * BAR), (id, BAR)]).unwrap();
+    editor.trim_right(&[(id, 4 * BAR)]).unwrap();
+    editor.split_clips(&[id], 2 * BAR).unwrap();
+    editor.set_bpm(Bpm::new(90.).unwrap()).unwrap();
+    let mut planner = Planner::default();
+    plan(&mut planner, &editor, &Fake::default());
+    let spans = editor.project().audio_spans(track);
+    assert_eq!(spans.len(), 1);
+    let shape = shape_of(editor.project(), &spans[0]);
+    // The first trim crosses a slope. Include the file position as well as
+    // the time at which it sounds, through the end of the second half.
+    assert_eq!(
+        shape.part,
+        Part {
+            start: 92_160,
+            end: 384_000
+        }
+    );
+    for head in [0, 5 * BAR] {
+        let needs = planner.needs(head);
+        let flexed: Vec<_> = needs.iter().filter(|n| n.shape.flex.is_some()).collect();
+        assert_eq!(flexed.len(), 1);
+        assert_eq!(
+            flexed[0].shape.part,
+            Part {
+                start: 92_160,
+                end: 576_000
+            }
+        );
+    }
+}
+
+#[test]
+fn a_region_starting_past_the_available_audio_is_silent() {
+    let mut editor = editor();
+    let track = recording(&mut editor, 0, file(1));
+    let id = editor.project().clips_on(track).next().unwrap().id;
+    editor.trim_left(&[(id, BAR / 2)]).unwrap();
+    let material = Fake::default().with_file(file(1), 37);
+    let plan = Planned::of_audio(editor.project(), &material, track);
+    assert_eq!(plan.clips[0].first_frame, 37);
+}
+
+#[test]
+fn a_plain_split_through_a_flexed_tone_reuses_the_vocoder_run() {
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Tone.wav");
+    let samples: Vec<_> = (0..8 * 48_000).map(|i| (i as f32 * 0.03).sin()).collect();
+    write_wav(&path, &samples, SAMPLE_RATE, 1, Format::Float32).unwrap();
+    rig.import_audio(&path, None, 0).unwrap();
+    rig.until("import", |s| s.project().clips().next().is_some());
+    let clip = rig.project().clips().next().unwrap().clone();
+    rig.edit(|e| {
+        e.set_track_flex(clip.track, Some(FlexMode::Polyphonic))?;
+        e.trim_left(&[(clip.id, BAR)])?;
+        e.trim_right(&[(clip.id, 3 * BAR)])?;
+        e.flex(clip.id, &[FlexPoint::new(180_000, 190_000)], "Move")?;
+        e.set_bpm(Bpm::new(90.).unwrap())
+    })
+    .unwrap();
+    let plan = |s: &crate::Session| Planned::of_audio(s.project(), &s.sounds, clip.track);
+    rig.until("stretch", |s| plan(s).clips[0].first_frame == 16_000);
+    let before = plan(&rig);
+    assert_eq!(before.clips[0].samples.len(), 2 * 288_000);
+    rig.edit(|e| e.split_clips(&[clip.id], 2 * BAR)).unwrap();
+    rig.tick();
+    let after = plan(&rig);
+    assert_eq!(after.clips.len(), 1);
+    let pass = &after.clips[0];
+    assert!(Arc::ptr_eq(&before.clips[0].samples, &pass.samples));
+    assert_eq!(pass.first_frame, before.clips[0].first_frame);
+    // No discontinuity where either trim or the split falls.
+    for i in [16_000, 144_000, 272_000] {
+        let around = &pass.samples[2 * (i - 300)..2 * (i + 300)];
+        assert!(
+            around
+                .windows(3)
+                .step_by(2)
+                .all(|x| (x[2] - x[0]).abs() < 0.08)
+        );
+    }
 }

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use moss_media::{Format, Peaks};
 use moss_model::{ClipId, Device, FileHash, Plugin, SlotId, Ticks, TrackId};
 
-use crate::plan::{self, Material, RegionSound};
+use super::Analysis;
+use crate::plan::{self, Material, RegionSound, Shape};
 use crate::{Job, Session, SessionError};
 
 /// A plugin slot, as a channel strip shows it.
@@ -139,6 +140,18 @@ impl Session {
     /// The waveform of a file, once it is there. The same `Arc` each time.
     pub fn peaks(&self, file: FileHash) -> Option<Arc<Peaks>> {
         self.sounds.peaks(file)
+    }
+
+    /// A file as it is, in interleaved stereo at [`SAMPLE_RATE`](crate::SAMPLE_RATE),
+    /// for a waveform that shows single frames.
+    pub fn frames(&self, file: FileHash) -> Option<Arc<[f32]>> {
+        let samples = self.sounds.samples(file, &Shape::faster(1.0))?;
+        Some(samples.data)
+    }
+
+    /// Where something is struck in a file. Shortly after the waveform.
+    pub fn analysis(&self, file: FileHash) -> Option<Arc<Analysis>> {
+        self.sounds.analysis(file)
     }
 
     pub fn file_state(&self, file: FileHash) -> FileState {

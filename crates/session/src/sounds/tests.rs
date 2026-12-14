@@ -388,7 +388,7 @@ fn six_files(stage: &Stage) -> [Need; 6] {
         write_wav(&path, &samples, SAMPLE_RATE, 2, Format::Pcm24).unwrap();
         Need {
             file: file_hash(stage.rig.core.store.put_file(&path).unwrap()),
-            speed: 1.0,
+            shape: Shape::faster(1.0),
             start: 0,
             end: BAR,
         }
@@ -399,7 +399,7 @@ fn six_files(stage: &Stage) -> [Need; 6] {
 fn files_come_in_the_order_in_which_they_are_heard() {
     let mut stage = Stage::new();
     let needs = six_files(&stage);
-    stage.needs = needs.into();
+    stage.needs = needs.to_vec();
     let mut count = 0;
     while count < 6 {
         let news = stage.tick(&[]).files;
@@ -417,8 +417,8 @@ fn files_come_in_the_order_in_which_they_are_heard() {
 fn what_is_not_needed_any_more_makes_room() {
     let mut stage = Stage::new();
     let needs = six_files(&stage);
-    stage.needs = needs.into();
-    let files = needs.map(|need| need.file);
+    stage.needs = needs.to_vec();
+    let files = needs.each_ref().map(|need| need.file);
     stage.tick(&[]);
     let state = |stage: &Stage, i: usize| stage.rig.sounds.file_state(files[i]);
     let jobs = |stage: &Stage| stage.rig.sounds.files.jobs().count();
@@ -426,7 +426,7 @@ fn what_is_not_needed_any_more_makes_room() {
     assert_eq!(state(&stage, 5), FileState::Loading(0.0), "it waits");
 
     // The playhead jumps to the end.
-    stage.needs = [5, 4, 5].map(|i| needs[i]).into();
+    stage.needs = [5, 4, 5].map(|i| needs[i].clone()).into();
     stage.tick(&[]);
     assert_eq!(jobs(&stage), 2, "the others can wait");
     let news = Cell::new(0);
@@ -435,7 +435,11 @@ fn what_is_not_needed_any_more_makes_room() {
         thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(state(&stage, 5), FileState::Ready);
-    let samples = stage.rig.sounds.samples(files[5], 1.0).unwrap();
+    let samples = stage
+        .rig
+        .sounds
+        .samples(files[5], &Shape::faster(1.0))
+        .unwrap();
     assert!((samples.data[0] - 0.5).abs() < 1e-5);
 
     // What is not needed any more stays for a while: undo may bring it back.
@@ -459,7 +463,7 @@ fn what_is_missing_is_asked_for_and_comes() {
     let (file, file_path, file_hidden) = stage.hide(&std::fs::read(path).unwrap(), "wav");
     stage.needs = vec![Need {
         file,
-        speed: 1.0,
+        shape: Shape::faster(1.0),
         start: 0,
         end: BAR,
     }];
@@ -726,6 +730,7 @@ fn a_plugin_that_cannot_save_says_so_once() {
     assert!(jobs.iter().all(|job| job.kind != JobKind::Bouncing));
 }
 
+mod flex;
 mod tempo;
 
 // ---- imports ------------------------------------------------------------------------

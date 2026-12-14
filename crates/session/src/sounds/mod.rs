@@ -37,9 +37,10 @@ use moss_media::Peaks;
 use moss_model::{Dirty, FileHash, PersonId, Project, SlotId, TrackId};
 
 pub use api::{BounceRange, FileState, SlotState, SlotStatus};
+pub use files::Analysis;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
 
-use crate::plan::{Material, Need, Samples};
+use crate::plan::{Material, Need, Samples, Shape};
 use crate::state::Core;
 use crate::{Job, SessionError};
 use api::{Bounce, Import};
@@ -107,7 +108,7 @@ impl Sounds {
             files.push(file);
         }
         let urgent = self.bouncing.as_ref().map_or(&[][..], Bouncing::needs);
-        let needs = urgent.iter().chain(around.needs).copied();
+        let needs = urgent.iter().chain(around.needs).cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
 
         // A recording gets all the power that there is.
@@ -142,6 +143,10 @@ impl Sounds {
 
     pub fn peaks(&self, file: FileHash) -> Option<Arc<Peaks>> {
         self.files.peaks(file)
+    }
+
+    pub fn analysis(&self, file: FileHash) -> Option<Arc<Analysis>> {
+        self.files.analysis(file)
     }
 
     pub fn slot_state(&self, core: &Core, slot: SlotId) -> SlotState {
@@ -228,8 +233,8 @@ impl Sounds {
 }
 
 impl Material for Sounds {
-    fn samples(&self, file: FileHash, speed: f64) -> Option<Samples> {
-        self.files.samples(file, speed)
+    fn samples(&self, file: FileHash, shape: &Shape) -> Option<Samples> {
+        self.files.samples(file, shape)
     }
 
     fn plays_live(&self, track: TrackId) -> bool {

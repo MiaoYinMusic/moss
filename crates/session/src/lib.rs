@@ -37,7 +37,8 @@ pub use recording::{InterruptedRecording, Keyboards, LiveEvent, RecordingPreview
 pub use session::Session;
 pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
 pub use sounds::{
-    BounceRange, FileState, LoadedPlugin, PluginHost, Reply, SlotState, SlotStatus, SystemPlugins,
+    Analysis, BounceRange, FileState, LoadedPlugin, PluginHost, Reply, SlotState, SlotStatus,
+    SystemPlugins,
 };
 pub use state::{Changed, Job, JobKind, Output, Preferences, Setup, TrackState};
 pub use transport::Transport;
@@ -49,6 +50,7 @@ pub use moss_engine::{
 pub use moss_host::{AudioConfig, Health, KeyPress, PluginError, PluginInfo};
 pub use moss_media::{Format, Peaks};
 pub use moss_midi::{InputId, InputInfo, MidiEvent};
+pub use moss_stretch::Transient;
 
 /// The rate at which everything is played, rendered and bounced: that of the
 /// project. The device may have another one.

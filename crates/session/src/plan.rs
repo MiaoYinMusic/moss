@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use moss_engine::{NoteKind, Plan, PlanClip, PlanControl, PlanNote, PlanTrack};
 use moss_model::{
-    Bars, Bpm, Clip, ControlKind, Dirty, FileHash, Fit, MIN_VOLUME_DB, Performance, Project,
-    SourceId, SourceKind, Ticks, TrackId, TrackKind, Version, VersionId,
+    AudioSpan, Bars, Bpm, Clip, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
+    MIN_VOLUME_DB, Performance, Project, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
+    VersionId,
 };
 
 use crate::SAMPLE_RATE;
@@ -20,9 +21,9 @@ use crate::state::{Mix, key_of};
 /// What the sounds of a project are made of. [`Sounds`](crate::sounds::Sounds) has
 /// it.
 pub(crate) trait Material {
-    /// The samples of a file, `speed` times faster without a change of pitch.
-    /// `None` while they are not there.
-    fn samples(&self, file: FileHash, speed: f64) -> Option<Samples>;
+    /// The samples of a file in this shape, or in the nearest one that is there.
+    /// `None` while the file is not there.
+    fn samples(&self, file: FileHash, shape: &Shape) -> Option<Samples>;
 
     /// Whether the instrument of this track runs here and is ready to play.
     fn plays_live(&self, track: TrackId) -> bool;
@@ -37,18 +38,117 @@ pub(crate) trait Material {
 pub(crate) struct Samples {
     /// Interleaved stereo at [`SAMPLE_RATE`].
     pub data: Arc<[f32]>,
+    /// Where the first pair comes from, on the file clock before changing speed.
+    pub start: usize,
     /// How much faster than the file it is. 1 if it could not be stretched, so
     /// that it runs at its own speed.
     pub speed: f64,
 }
 
+impl Samples {
+    fn first_frame(&self, frame: f64) -> u64 {
+        // Round both absolute positions on the output clock. Subtracting
+        // before rounding can lose a frame at a fractional tempo.
+        let output = |frame: f64| (frame / self.speed).round() as u64;
+        output(frame)
+            .saturating_sub(output(self.start as f64))
+            .min((self.data.len() / 2) as u64)
+    }
+}
+
+/// What is made of a file before it plays.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Shape {
+    /// How much faster it runs, without a change of pitch.
+    pub speed: f64,
+    /// How its flex markers move what is in it. That comes before `speed`.
+    pub flex: Option<(FlexMode, FlexMap)>,
+    /// File frames, deliberately left out of the key. A split must use the
+    /// same vocoder run on both sides of the cut.
+    pub part: Part,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Part {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Part {
+    pub const WHOLE: Self = Self {
+        start: 0,
+        end: usize::MAX,
+    };
+
+    pub fn include(&mut self, other: Self) {
+        self.start = self.start.min(other.start);
+        self.end = self.end.max(other.end);
+    }
+
+    pub fn covers(self, other: Self) -> bool {
+        self.start <= other.start && self.end >= other.end
+    }
+
+    /// What is kept of a file with this many frames. Both clocks are at the project
+    /// rate, including for imported files. In steps, so that not every pixel by
+    /// which somebody trims a region needs a new one, and with a little more than
+    /// is played, for what is rounded later.
+    pub fn padded(self, frames: usize) -> Self {
+        const STEP: usize = SAMPLE_RATE as usize / 4;
+        const SPARE: usize = SAMPLE_RATE as usize / 100;
+        let start = self.start.min(frames).saturating_sub(SPARE) / STEP * STEP;
+        let end = (self.end.min(frames) + SPARE).next_multiple_of(STEP);
+        Self {
+            start,
+            end: end.min(frames),
+        }
+    }
+
+    /// What has to be looked at for that: where a hit rings on into this part, it
+    /// must be found, too.
+    pub fn surroundings(self, frames: usize) -> Self {
+        let second = SAMPLE_RATE as usize;
+        Self {
+            start: self.start.saturating_sub(second),
+            end: self.end.saturating_add(second).min(frames),
+        }
+    }
+}
+
 /// A part of the timeline needs this file.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Need {
     pub file: FileHash,
-    pub speed: f64,
+    pub shape: Shape,
     pub start: Ticks,
     pub end: Ticks,
+}
+
+impl Shape {
+    pub fn faster(speed: f64) -> Self {
+        Self {
+            speed,
+            flex: None,
+            part: Part::WHOLE,
+        }
+    }
+
+    /// A change of trim can reuse a render of the same key.
+    pub fn key(&self, file: FileHash) -> ShapeKey {
+        ShapeKey {
+            file,
+            flex: self.flex.clone(),
+            speed: self.speed.to_bits(),
+        }
+    }
+}
+
+/// Keep all speeds of a map together for lookup during a tempo change.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct ShapeKey {
+    pub file: FileHash,
+    pub flex: Option<(FlexMode, FlexMap)>,
+    pub speed: u64,
 }
 
 /// Notes that are heard already, but are not in the project yet: those of the
@@ -176,9 +276,26 @@ impl Planner {
             true => (0, (need.start - playhead).max(0), need.file),
             false => (1, playhead - need.end, need.file),
         });
-        let mut known = std::collections::HashSet::new();
-        needs.retain(|need| known.insert((need.file, need.speed.to_bits())));
-        needs.into_iter().copied().collect()
+        Need::together(needs.into_iter().cloned())
+    }
+}
+
+impl Need {
+    /// Keep the first use in play order and include the other tracks and copies.
+    fn together(needs: impl Iterator<Item = Need>) -> Vec<Need> {
+        let mut known = HashMap::new();
+        let mut merged: Vec<Need> = Vec::new();
+        for need in needs {
+            let index = *known
+                .entry(need.shape.key(need.file))
+                .or_insert(merged.len());
+            if let Some(first) = merged.get_mut(index) {
+                first.shape.part.include(need.shape.part);
+            } else {
+                merged.push(need);
+            }
+        }
+        merged
     }
 }
 
@@ -227,7 +344,7 @@ impl Planned {
         let mut needs: Vec<_> = (spans.iter())
             .map(|span| Need {
                 file: span.file,
-                speed: span.speed,
+                shape: shape_of(project, span),
                 start: span.start,
                 end: span.end,
             })
@@ -236,18 +353,28 @@ impl Planned {
         needs.extend(project.clips_on(track).filter_map(|clip| {
             Some(Need {
                 file: project.recording(clip.source)?.file,
-                speed: 1.0,
+                shape: Shape::faster(1.0),
                 start: clip.start,
                 end: clip.repeats_until,
             })
         }));
-        let clips = spans.iter().filter_map(|span| {
-            let samples = material.samples(span.file, span.speed)?;
+        let clips = spans.iter().zip(&needs).filter_map(|(span, need)| {
+            let samples = material.samples(span.file, &need.shape)?;
+            let frame = if samples.speed == 1.0 {
+                span.first_frame as f64
+            } else {
+                // Scale before rounding. A span can start midway through a
+                // repeat if another region covered the start of that pass.
+                let clip = project.clip(span.clip)?;
+                let recording = project.recording(clip.source)?;
+                let offset = (span.start - clip.start) % clip.length;
+                clip.frame_of_tick(recording, (clip.start + offset) as f64)
+            };
             let frames = |ms: f64| (ms / 1000.0 * SAMPLE_RATE).round() as u32;
             Some(PlanClip {
                 start: span.start,
                 end: span.end,
-                first_frame: (span.first_frame as f64 / samples.speed).round() as u64,
+                first_frame: samples.first_frame(frame),
                 samples: samples.data,
                 gain: 10f32.powf(span.gain_db as f32 / 20.0),
                 fade_in: frames(span.fade_in_ms),
@@ -278,14 +405,14 @@ impl Planned {
                 continue;
             };
             let right_ones = FileWindow::of(project, clip, right);
-            needs.extend(right_ones.iter().map(|window| window.need));
+            needs.extend(right_ones.iter().map(|window| window.need.clone()));
             windows.extend(match stand_in(project, material, clip, right) {
                 Some(older) => FileWindow::of(project, clip, older),
                 None => right_ones,
             });
         }
         merge(&mut windows);
-        needs.extend(windows.iter().map(|window| window.need));
+        needs.extend(windows.iter().map(|window| window.need.clone()));
         let clips = windows.iter().filter_map(|window| window.clip(material));
         let mut clips: Vec<_> = clips.collect();
         clips.sort_by_key(|clip| clip.start);
@@ -315,8 +442,8 @@ fn stand_in<'a>(
     right: &Version,
 ) -> Option<&'a Version> {
     let is_loaded = |version: &Version| {
-        let speed = speed_of(project, version);
-        material.samples(version.file, speed).is_some()
+        let shape = Shape::faster(speed_of(project, version));
+        material.samples(version.file, &shape).is_some()
     };
     if is_loaded(right) {
         return None;
@@ -339,13 +466,43 @@ fn stand_in<'a>(
     })
 }
 
+fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
+    let Some((mode, map)) = &span.flex else {
+        return Shape::faster(span.speed);
+    };
+    let edges = project
+        .clip(span.clip)
+        .and_then(|clip| project.flex_edges(clip));
+    let part = edges.map_or(Part::WHOLE, |(first, last)| {
+        // audio_spans can join several contiguous regions. Its clip is the
+        // first one, so include the far edge of the joined span as well.
+        let end = span.first_frame.saturating_add(span.frames);
+        let mut part = Part {
+            start: first.frame.min(first.heard_at) as usize,
+            end: last.frame.max(last.heard_at) as usize,
+        };
+        if end > last.heard_at as u64 {
+            part.end = part
+                .end
+                .max(end as usize)
+                .max(map.frame_at(end as f64).round() as usize);
+        }
+        part
+    });
+    Shape {
+        speed: span.speed,
+        flex: Some((*mode, map.clone())),
+        part,
+    }
+}
+
 /// How much faster than its file a version plays.
 fn speed_of(project: &Project, version: &Version) -> f64 {
     project.bpm().get() / version.bpm.get()
 }
 
 /// A part of the file that stands for some notes, on the timeline.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct FileWindow {
     need: Need,
     version: VersionId,
@@ -372,7 +529,7 @@ impl FileWindow {
             Self {
                 need: Need {
                     file: version.file,
-                    speed,
+                    shape: Shape::faster(speed),
                     start,
                     end,
                 },
@@ -387,7 +544,7 @@ impl FileWindow {
     }
 
     fn clip(&self, material: &impl Material) -> Option<PlanClip> {
-        let samples = material.samples(self.need.file, self.need.speed)?;
+        let samples = material.samples(self.need.file, &self.need.shape)?;
         // After the notes, the sound dies away.
         let tail = self.tail.map_or(0, |(frames, per_tick)| {
             self.zero + (frames / samples.speed / per_tick).ceil() as Ticks
@@ -395,7 +552,7 @@ impl FileWindow {
         Some(PlanClip {
             start: self.need.start,
             end: self.need.end.max(tail),
-            first_frame: (self.first_frame.max(0.0) / samples.speed).round() as u64,
+            first_frame: samples.first_frame(self.first_frame),
             samples: samples.data,
             gain: self.gain as f32,
             fade_in: 0,
