@@ -47,6 +47,8 @@ pub struct Shared {
     /// How long the plugin took for the newest block.
     pub plugin_nanos: AtomicU64,
     pub latency: AtomicU32,
+    pub tail: AtomicU32,
+    pub silence: std::sync::atomic::AtomicBool,
     pub keys: KeyQueue,
     pub edits: crate::gestures::EditQueue,
     pub parameter_revision: AtomicU32,

@@ -221,7 +221,7 @@ impl KindText {
             ControlKind::Controller(n) => Some(Self::Controller(n)),
             ControlKind::PitchBend => Some(Self::PitchBend),
             ControlKind::Pressure => Some(Self::Pressure),
-            ControlKind::Parameter { .. } => None,
+            ControlKind::Parameter { .. } | ControlKind::AudioUnitParameter { .. } => None,
         }
     }
 }

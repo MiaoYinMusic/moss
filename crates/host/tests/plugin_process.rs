@@ -1,7 +1,7 @@
-//! Loads a real VST3 bundle into real plugin processes and lets it misbehave.
+//! Loads our own test components and selected Apple units into real plug-in processes.
 //!
 //! Not a normal test binary: it starts itself as a plugin process, which must
-//! happen first in `main`. Every test runs on a thread of its own.
+//! happen first in `main`. The timing tests run before the other children start.
 
 use std::io::{BufRead, BufReader};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -48,7 +48,12 @@ const UPDATED_APP_FLAG: &str = "--app-that-gets-updated";
 /// A name, and what to run.
 type Test = (&'static str, fn(&Plugins));
 
+mod audio_units;
+
 fn main() -> ExitCode {
+    if env::var_os("MOSS_PLUGIN_PROCESS").as_deref() == Some(std::ffi::OsStr::new("au")) {
+        audio_units::register();
+    }
     moss_host::run_child_if_requested();
     let mut arguments = env::args().skip(1);
     match arguments.next().as_deref() {
@@ -76,17 +81,23 @@ fn main() -> ExitCode {
         log,
     });
 
-    let tests: [Test; 23] = [
-        ("parameter requests and edits", parameter_requests),
-        ("sample accurate automation", automation),
-        ("window gestures", gestures),
-        ("mapped controllers and reset", controllers_and_reset),
-        ("offline rendering and failure", offline_rendering),
+    // These two tests infer background loading from the child's CPU
+    // time. Starting all other children at once can starve its worker.
+    let first: [Test; 2] = [
         ("a render waits for sounds", a_render_waits_for_sounds),
         (
             "settings wait until sounds are loaded",
             settings_wait_until_sounds_are_loaded,
         ),
+    ];
+    let tests: [Test; 23] = [
+        ("in-process AU registration", audio_units::fixture),
+        ("Apple Audio Units", audio_units::apple),
+        ("parameter requests and edits", parameter_requests),
+        ("sample accurate automation", automation),
+        ("window gestures", gestures),
+        ("mapped controllers and reset", controllers_and_reset),
+        ("offline rendering and failure", offline_rendering),
         (
             "settings do not wait for ever",
             settings_do_not_wait_for_ever,
@@ -122,16 +133,24 @@ fn main() -> ExitCode {
         ("plugins end with the app", plugins_end_with_the_app),
         ("an updated app is refused", an_updated_app_is_refused),
     ];
+    let mut all_passed = true;
+    let mut report = |name: &str, passed: bool| {
+        println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
+        all_passed &= passed;
+    };
+    for (name, test) in first {
+        report(
+            name,
+            catch_unwind(AssertUnwindSafe(|| test(&plugins))).is_ok(),
+        );
+    }
     let running = tests.map(|(name, test)| {
         let plugins = plugins.clone();
         let run = move || catch_unwind(AssertUnwindSafe(|| test(&plugins))).is_ok();
         (name, thread::Builder::new().name(name.into()).spawn(run))
     });
-    let mut all_passed = true;
     for (name, thread) in running {
-        let passed = thread.unwrap().join().unwrap();
-        println!("test {name} ... {}", if passed { "ok" } else { "FAILED" });
-        all_passed &= passed;
+        report(name, thread.unwrap().join().unwrap());
     }
     assert_eq!(allocation_violations(), 0);
     if all_passed {

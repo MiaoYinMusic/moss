@@ -190,8 +190,11 @@ impl Act for DuplicateTrack {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let id = s.track(&self.track)?.id;
         let installed = |d: &moss_model::Device| {
-            d.vst3()
-                .is_none_or(|p| s.catalog.plugins.iter().any(|i| i.class_id == p.class_id))
+            d.class().is_none()
+                || s.catalog
+                    .plugins
+                    .iter()
+                    .any(|known| known.class() == d.class())
         };
         for slot in s.editor.project().slots(id) {
             if !installed(&slot.device) {

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use moss_media::Peaks;
-use moss_model::{ClipId, Device, FileHash, Plugin, SlotId, Ticks, TrackId};
+use moss_model::{ClipId, Device, FileHash, SlotId, Ticks, TrackId};
 
 use super::Analysis;
 use crate::plan::{self, Material, RegionSound, Shape};
@@ -69,19 +69,21 @@ pub(crate) struct Import {
 
 impl Session {
     /// The local catalog, including installed devices known to the open project.
-    pub fn installed_plugins(&self) -> Vec<Plugin> {
+    pub fn installed_plugins(&self) -> Vec<Device> {
         let mut list = self.core.plugins.installed();
         for track in self.project().strips_in_order() {
             for slot in self.project().slots(track.id) {
-                if let Some(plugin) = slot.device.vst3()
-                    && !list.iter().any(|p| p.class_id == plugin.class_id)
-                    && self.core.plugins.is_installed(plugin)
+                if slot.device.class().is_some()
+                    && !list
+                        .iter()
+                        .any(|known| known.class() == slot.device.class())
+                    && self.core.plugins.is_installed(&slot.device)
                 {
-                    list.push(plugin.clone());
+                    list.push(slot.device.clone());
                 }
             }
         }
-        list.sort_by_key(|p| (p.name.clone(), p.class_id));
+        list.sort_by_cached_key(|device| (device.name().to_owned(), device.class()));
         list
     }
 
@@ -92,27 +94,26 @@ impl Session {
     pub fn insert_plugin(
         &mut self,
         track: TrackId,
-        plugin: Plugin,
+        plugin: impl Into<Device>,
         index: Option<usize>,
     ) -> Result<SlotId, SessionError> {
-        if plugin.is_instrument
+        let device = plugin.into();
+        if device.is_instrument()
             && let Some(slot) = self.project().instrument(track)
         {
-            return self.replace_plugin(slot.id, plugin);
+            return self.replace_plugin(slot.id, device);
         }
-        Ok(self
-            .core
-            .editor
-            .add_slot(track, Device::Vst3(plugin), index, None)?)
+        Ok((self.core.editor).add_slot(track, device, index, None)?)
     }
 
     /// The new plugin has a slot of its own at the same place.
-    pub fn replace_plugin(&mut self, slot: SlotId, plugin: Plugin) -> Result<SlotId, SessionError> {
+    pub fn replace_plugin(
+        &mut self,
+        slot: SlotId,
+        plugin: impl Into<Device>,
+    ) -> Result<SlotId, SessionError> {
         let shared = self.instrument(slot).is_some();
-        let new = self
-            .core
-            .editor
-            .replace_slot(slot, Device::Vst3(plugin), None)?;
+        let new = (self.core.editor).replace_slot(slot, plugin.into(), None)?;
         if shared {
             self.core.notice(
                 "Only you can edit this track’s notes now. Others hear your rendered instrument.",

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::table::Record;
 use crate::value::Birth;
 use crate::{
-    Automated, ChangeId, Clip, ControlKind, Curve, Document, Field, MIN_VOLUME_DB, ObjectId,
-    PointId, Project, SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
+    Automated, ChangeId, Clip, Curve, Document, Field, MIN_VOLUME_DB, ObjectId, PointId, Project,
+    SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
 };
 
 /// A copy of the signal of a track that goes into a bus.
@@ -98,7 +98,7 @@ impl Project {
 
     fn lanes(&self, slot: SlotId) -> Option<&BTreeMap<Automated, Points>> {
         let found = self.slot(slot)?;
-        found.device.vst3()?;
+        found.device.plugin()?;
         let track = found.track;
         if self.track(track)?.kind == TrackKind::Instrument {
             self.region_points.get(&track)
@@ -155,12 +155,7 @@ impl Project {
         {
             let clip = self.parameter_region(track.id, tick)?;
             if existing_only {
-                let (device, nth) = self.parameter_device(slot)?;
-                let kind = ControlKind::Parameter {
-                    device,
-                    nth,
-                    parameter,
-                };
+                let kind = self.parameter_kind(slot, parameter)?;
                 if clip.sound_from != track.id
                     || !self.controls(clip.source).iter().any(|c| c.kind == kind)
                 {
@@ -324,7 +319,10 @@ impl Project {
         if self
             .track(track)
             .is_none_or(|t| t.kind != TrackKind::Instrument)
-            || !self.slots(track).iter().any(|s| s.device.vst3().is_some())
+            || !self
+                .slots(track)
+                .iter()
+                .any(|s| s.device.plugin().is_some())
         {
             return;
         }
@@ -339,9 +337,7 @@ impl Project {
         let mut visible = BTreeMap::<_, Vec<_>>::new();
         for clip in clips() {
             for c in self.controls(clip.source).iter() {
-                if matches!(c.kind, ControlKind::Parameter { .. })
-                    && (clip.source_start..clip.source_end).contains(&c.tick)
-                {
+                if c.kind.is_parameter() && (clip.source_start..clip.source_end).contains(&c.tick) {
                     visible.entry(c.kind).or_default().push(Point {
                         id: PointId(c.id.0),
                         tick: clip.to_timeline(c.tick),
@@ -352,15 +348,7 @@ impl Project {
         }
         let mut lanes = BTreeMap::new();
         for (kind, curve) in self.parameters_of(clips()) {
-            let ControlKind::Parameter {
-                device,
-                nth,
-                parameter,
-            } = kind
-            else {
-                continue;
-            };
-            let Some(slot) = self.parameter_slot(track, device, nth) else {
+            let Some((slot, parameter)) = self.resolve_parameter(track, kind) else {
                 continue;
             };
             // A trimmed window can have a slope without a single visible point.

@@ -1,0 +1,212 @@
+use super::*;
+
+mod component;
+pub(super) use component::register;
+
+fn load(info: &PluginInfo, offline: bool) -> Rig {
+    assert!(matches!(info.id(), moss_host::PluginId::AudioUnit(_)));
+    if &info.class_id[8..12] != b"appl" {
+        assert_eq!(
+            info.class_id,
+            component::id(info.class_id[4..8].try_into().unwrap()),
+            "never instantiate a third-party unit"
+        );
+    }
+    let (process, processor) = if offline {
+        wait_for(PluginProcess::load_offline(info, CONFIG), LONG)
+    } else {
+        wait_for(PluginProcess::load(info, CONFIG), LONG)
+    }
+    .unwrap()
+    .unwrap();
+    Rig {
+        process,
+        processor,
+        input: 0.,
+    }
+}
+
+pub(super) fn apple(_: &Plugins) {
+    let units = moss_host::audio_units();
+    for code in [b"aumudls ", b"aufxdely", b"aufxdcmp", b"aufxnbeq"] {
+        let info = units
+            .iter()
+            .find(|p| &p.class_id[..8] == code && &p.class_id[8..12] == b"appl")
+            .expect("required Apple unit");
+        let mut live = load(info, false);
+        let list = wait_for(live.process.parameters(), LONG).unwrap().unwrap();
+        assert!(!list.is_empty());
+        let id = list[0].id;
+        let text = wait_for(live.process.text_of(id, list[0].default_normalized), LONG)
+            .unwrap()
+            .unwrap();
+        assert!(!text.trim().is_empty());
+
+        let set = if info.is_instrument() { 0.55 } else { 0.25 };
+        wait_for(live.process.set_parameter(id, set), LONG)
+            .unwrap()
+            .unwrap();
+        let value = wait_for(live.process.parameter_values(&[id]), LONG)
+            .unwrap()
+            .unwrap();
+        assert!((value[0] - set).abs() < 0.001, "{} {:?}", info.name, value);
+        let state = wait_for(live.process.save_state(), LONG).unwrap().unwrap();
+        assert!(state.windows(8).any(|s| s == b"bplist00"));
+        let mut offline = load(info, true);
+        wait_for(offline.process.load_state(state), LONG)
+            .unwrap()
+            .unwrap();
+        let after = wait_for(offline.process.parameter_values(&[id]), LONG)
+            .unwrap()
+            .unwrap();
+        assert!(
+            (value[0] - after[0]).abs() < 0.001,
+            "{} {:?}",
+            info.name,
+            after
+        );
+        let mut on = note(60, true);
+        on.offset = 71;
+        let mut blocks = Vec::new();
+        for rig in [&mut live, &mut offline] {
+            rig.input = if info.is_instrument() { 0. } else { 0.25 };
+            let mut signal = Vec::new();
+            for i in 0..16 {
+                let events = if i == 0 {
+                    vec![on]
+                } else if i == 8 && code == b"aufxdely" {
+                    vec![point(71, id, 1.)]
+                } else {
+                    vec![]
+                };
+                let (left, _) = rig.block(Instant::now() + LONG, &events);
+                signal.extend(left);
+            }
+            let first = signal.iter().position(|s| s.abs() > 0.000001).unwrap();
+            if info.is_instrument() {
+                // The attack of the sampled piano starts a few frames after note-on.
+                assert!((71..90).contains(&first));
+            } else {
+                assert_eq!(first, rig.process.latency() as usize);
+            }
+            if code == b"aufxdely" {
+                let change = 8 * FRAMES + 71;
+                assert!(signal[change - 1] > 0.1);
+                assert_eq!(signal[change], 0.);
+            }
+            blocks.push(signal);
+        }
+        assert!(blocks[0].iter().any(|s| s.abs() > 0.00001));
+        if !info.is_instrument() {
+            assert!(blocks[0] == blocks[1]);
+        }
+    }
+}
+
+fn fixture_unit(code: [u8; 4]) -> PluginInfo {
+    PluginInfo {
+        class_id: component::id(code),
+        path: "au:fixture".into(),
+        name: "Fixture".into(),
+        vendor: "Moss".into(),
+        version: "1".into(),
+        categories: if &code == b"tone" { "Instrument" } else { "Fx" }.into(),
+    }
+}
+
+pub(super) fn fixture(_: &Plugins) {
+    use component::LEVEL;
+    let mut rig = load(&fixture_unit(*b"gain"), false);
+    assert_eq!(rig.process.latency(), 48);
+    assert_eq!(rig.process.tail_frames(), 1200);
+    assert!(wait_for(rig.process.open_editor(), LONG).unwrap().is_err());
+    assert!(!rig.process.is_editor_open());
+    let list = wait_for(rig.process.parameters(), LONG).unwrap().unwrap();
+    assert_eq!((list[0].id, list[0].title.as_str()), (LEVEL, "Gain"));
+    wait_for(rig.process.set_parameter(LEVEL, 0.75), LONG)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rig.process.latency(), 96);
+    assert_eq!(
+        wait_for(rig.process.value_of(LEVEL, "1.5"), LONG)
+            .unwrap()
+            .unwrap(),
+        0.75
+    );
+    assert!(
+        wait_for(rig.process.parameter_values(&[LEVEL + 1]), LONG)
+            .unwrap()
+            .is_err()
+    );
+    let state = wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    assert!(matches!(
+        wait_for(rig.process.load_state(state), LONG).unwrap(),
+        Err(PluginError::Refused(_))
+    ));
+    rig.input = 0.5;
+    let points = [
+        point(20, LEVEL, 1.),
+        point(4, LEVEL, 0.),
+        point(4, LEVEL, 0.5),
+    ];
+    let (left, right) = rig.block(Instant::now() + LONG, &points);
+    assert_eq!(left, right);
+    assert_eq!(
+        (left[3], left[4], left[12], left[20]),
+        (0.75, 0.5, 0.75, 1.)
+    );
+    assert_eq!(rig.block(Instant::now() + LONG, &[]).0, [1.; FRAMES]);
+    use moss_host::ParameterEdit::*;
+    rig.process.take_edits();
+    wait_for(rig.process.set_parameter(LEVEL, 0.125), LONG)
+        .unwrap()
+        .unwrap();
+    let mut gestures = Vec::new();
+    wait_until("AU gesture", || {
+        gestures.extend(rig.process.take_edits().into_iter().map(|e| e.edit));
+        gestures.contains(&Released(LEVEL))
+    });
+    assert_eq!(
+        gestures,
+        [Touched(LEVEL), Moved(LEVEL, 0.125), Released(LEVEL)]
+    );
+    let before = rig.process.parameter_revision();
+    wait_for(rig.process.set_parameter(LEVEL, 0.375), LONG)
+        .unwrap()
+        .unwrap();
+    wait_until("AU list changed", || {
+        rig.process.parameter_revision() != before
+    });
+    let mut mono = load(&fixture_unit(*b"mono"), true);
+    mono.input = 0.25;
+    assert_eq!(
+        mono.block(Instant::now() + LONG, &[]),
+        ([0.25; FRAMES], [0.25; FRAMES])
+    );
+    for code in [*b"tone", *b"midi"] {
+        let mut rig = load(&fixture_unit(code), false);
+        let mut on = note(69, true);
+        on.offset = 21;
+        let mut off = note(69, false);
+        off.offset = 89;
+        let (left, _) = rig.block(Instant::now() + LONG, &[on, off]);
+        assert_eq!(left.iter().position(|s| *s != 0.), Some(21));
+        assert_eq!(left[89..], [0.; FRAMES - 89]);
+        rig.block(Instant::now() + LONG, &[on]);
+        rig.processor.reset();
+        assert_eq!(rig.block(Instant::now() + LONG, &[]).0, [0.; FRAMES]);
+    }
+    let mut crashed = load(&fixture_unit(*b"exit"), false);
+    assert_eq!(
+        crashed.play_within(Duration::from_millis(100), &[]).0,
+        (0., 0.)
+    );
+    crashed.wait_for_health(|h| matches!(h, Health::Ended(_)));
+    let mut hung = load(&fixture_unit(*b"hang"), false);
+    hung.input = 0.5;
+    assert_eq!(hung.play_within(Duration::from_millis(50), &[]).0, (0., 0.));
+    assert_eq!(hung.process.timing().late, 1);
+    hung.wait_for_health(|h| *h == Health::NotResponding);
+    hung.process.kill();
+    hung.wait_for_health(|h| matches!(h, Health::Ended(_)));
+}

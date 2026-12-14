@@ -34,7 +34,7 @@ pub struct Performance {
     /// Sorted by time. They include what a region needs when it starts in the
     /// middle of its source, and pedals going up at the end of a region.
     pub controls: Vec<PlayControl>,
-    /// VST3 parameters in project time. Only Parameter keys occur here.
+    /// Plug-in parameters in project time. Keys include the plug-in format.
     pub parameters: BTreeMap<ControlKind, Curve>,
 }
 
@@ -285,12 +285,9 @@ impl Project {
     ) -> BTreeMap<ControlKind, Curve> {
         // A track without parameter events need not expand its loops.
         let clips = clips.filter(|c| {
-            self.events.get(&c.source).is_some_and(|events| {
-                events
-                    .controls
-                    .iter()
-                    .any(|c| matches!(c.kind, ControlKind::Parameter { .. }))
-            })
+            self.events
+                .get(&c.source)
+                .is_some_and(|events| events.controls.iter().any(|c| c.kind.is_parameter()))
         });
         self.play_parameters(&Self::windows(clips))
     }
@@ -337,7 +334,7 @@ impl Project {
         for group in windows.chunk_by(|a, b| a.source == b.source) {
             let mut source = BTreeMap::<_, Vec<_>>::new();
             for c in self.controls(group[0].source).iter() {
-                if matches!(c.kind, ControlKind::Parameter { .. }) {
+                if c.kind.is_parameter() {
                     source
                         .entry(c.kind)
                         .or_default()
@@ -851,7 +848,7 @@ impl ControlKind {
     /// go of it there, so each region begins with it at rest.
     pub fn is_held(self) -> bool {
         match self {
-            Self::Parameter { .. } => false,
+            Self::Parameter { .. } | Self::AudioUnitParameter { .. } => false,
             Self::PitchBend | Self::Pressure => true,
             // Modulation wheel and pedals.
             Self::Controller(number) => number == 1 || (64..=69).contains(&number),

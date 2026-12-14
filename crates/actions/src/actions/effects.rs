@@ -10,8 +10,8 @@ use crate::{
     words::check,
 };
 use moss_effects::{Effect, Kind, Parameter, Unit};
-use moss_model::{BuiltIn, Device, Plugin, SlotId, TrackId};
-use moss_session::{ParameterInfo, Session};
+use moss_model::{BuiltIn, Device, SlotId, TrackId};
+use moss_session::{Instrument, ParameterInfo, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,7 +41,7 @@ pub(super) const ACTIONS: &[Action] = &[
 /// Metadata captured before the editor is borrowed for a request.
 #[derive(Default)]
 pub(crate) struct Catalog {
-    pub plugins: Vec<Plugin>,
+    pub plugins: Vec<Device>,
     pub values: BTreeMap<(SlotId, u32), f64>,
     pub parameters: BTreeMap<SlotId, Rc<[ParameterInfo]>>,
 }
@@ -78,21 +78,34 @@ impl Catalog {
                 name: e.name().into(),
             }));
         }
+        if let Some(i) = (Instrument::ALL.iter()).find(|i| i.name().eq_ignore_ascii_case(name)) {
+            return Ok(Device::Instrument {
+                number: i.number(),
+                name: i.name().into(),
+            });
+        }
         let found: Vec<_> = self
             .plugins
             .iter()
-            .filter(|p| {
-                p.name.eq_ignore_ascii_case(name)
-                    || format!("{} {}", p.vendor, p.name).eq_ignore_ascii_case(name)
+            .filter(|device| {
+                let Some(p) = device.plugin() else {
+                    return false;
+                };
+                let format = if device.is_audio_unit() { "AU" } else { "VST3" };
+                let full = format!("{} {}", p.vendor, p.name);
+                [&p.name, &full].into_iter().any(|known| {
+                    known.eq_ignore_ascii_case(name)
+                        || format!("{known} ({format})").eq_ignore_ascii_case(name)
+                })
             })
             .collect();
         match found.as_slice() {
-            [plugin] => Ok(Device::Vst3((*plugin).clone())),
+            [device] => Ok((*device).clone()),
             [] => Err(Problem::new(
-                "choose Gain, EQ, Compressor, Reverb, Delay, Limiter or an installed VST3 name from read plugins",
+                "choose Gain, EQ, Compressor, Reverb, Delay, Limiter, Synth, Drums, Sampler or the name of an installed plug-in from read plugins",
             )),
             _ => Err(Problem::new(
-                "several plug-ins have this name. Include the vendor before the name",
+                "several plug-ins have this name. Put the vendor before it or the format behind it, as in Maker Name (AU)",
             )),
         }
     }
@@ -220,7 +233,7 @@ fn index(
     }
 }
 
-/// Insert Gain, EQ, Compressor, Reverb, Delay, Limiter or an installed VST3 by name.
+/// Insert Gain, EQ, Compressor, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name.
 /// An instrument takes the place of the current instrument.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

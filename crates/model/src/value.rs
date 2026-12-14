@@ -262,7 +262,7 @@ pub enum Automated {
     Level(SendId),
     /// A knob of a built-in effect, from 0 to 1 of its travel.
     Knob(SlotId, u16),
-    /// Normalized VST3 parameter. On instrument tracks its points live in regions.
+    /// Normalized plug-in parameter. On instrument tracks its points live in regions.
     Parameter(SlotId, u32),
     Tempo,
 }
@@ -375,12 +375,30 @@ pub enum Device {
         number: u16,
         name: String,
     },
+    AudioUnit(Plugin),
+}
+
+impl From<Plugin> for Device {
+    fn from(plugin: Plugin) -> Self {
+        Self::Vst3(plugin)
+    }
 }
 
 impl Device {
+    pub fn is_audio_unit(&self) -> bool {
+        matches!(self, Self::AudioUnit(_))
+    }
+
+    pub fn vst3(&self) -> Option<&Plugin> {
+        if let Self::Vst3(plugin) = self {
+            Some(plugin)
+        } else {
+            None
+        }
+    }
     pub fn is_instrument(&self) -> bool {
         match self {
-            Self::Vst3(plugin) => plugin.is_instrument,
+            Self::Vst3(plugin) | Self::AudioUnit(plugin) => plugin.is_instrument,
             Self::BuiltIn(_) => false,
             Self::Instrument { .. } => true,
         }
@@ -388,7 +406,7 @@ impl Device {
 
     pub fn name(&self) -> &str {
         match self {
-            Self::Vst3(plugin) => &plugin.name,
+            Self::Vst3(plugin) | Self::AudioUnit(plugin) => &plugin.name,
             Self::BuiltIn(effect) => &effect.name,
             Self::Instrument { name, .. } => name,
         }
@@ -401,13 +419,18 @@ impl Device {
     pub fn built_in(&self) -> Option<&BuiltIn> {
         match self {
             Self::BuiltIn(effect) => Some(effect),
-            Self::Vst3(_) | Self::Instrument { .. } => None,
+            Self::Vst3(_) | Self::AudioUnit(_) | Self::Instrument { .. } => None,
         }
     }
 
-    pub fn vst3(&self) -> Option<&Plugin> {
+    /// Which plug-in it is, whatever its version. The formats count apart.
+    pub fn class(&self) -> Option<(bool, [u8; 16])> {
+        Some((self.is_audio_unit(), self.plugin()?.class_id))
+    }
+
+    pub fn plugin(&self) -> Option<&Plugin> {
         match self {
-            Self::Vst3(plugin) => Some(plugin),
+            Self::Vst3(plugin) | Self::AudioUnit(plugin) => Some(plugin),
             Self::BuiltIn(_) | Self::Instrument { .. } => None,
         }
     }
@@ -424,8 +447,8 @@ pub struct BuiltIn {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Plugin {
-    /// The class id of the VST3 component. It identifies the plug-in on every
-    /// computer; the path does not.
+    /// Raw VST3 class or AU type, subtype and manufacturer in byte order as
+    /// written, followed by four zero bytes. The device supplies the format.
     pub class_id: [u8; 16],
     pub name: String,
     pub vendor: String,
@@ -449,12 +472,25 @@ pub enum ControlKind {
         nth: u8,
         parameter: u32,
     },
+    /// The same address in the Audio Units namespace. Class bytes can coincide.
+    AudioUnitParameter {
+        device: [u8; 16],
+        nth: u8,
+        parameter: u32,
+    },
 }
 
 impl ControlKind {
+    pub fn is_parameter(self) -> bool {
+        matches!(
+            self,
+            Self::Parameter { .. } | Self::AudioUnitParameter { .. }
+        )
+    }
+
     pub fn motion(self) -> Motion {
         match self {
-            Self::Parameter { .. } => Motion::Straight,
+            Self::Parameter { .. } | Self::AudioUnitParameter { .. } => Motion::Straight,
             Self::Controller(_) | Self::PitchBend | Self::Pressure => Motion::Step,
         }
     }
@@ -616,6 +652,26 @@ mod tests {
         new[index] += 1;
         assert_eq!(Value::from_bytes(&new), Value::Raw(new.clone().into()));
         assert_eq!(Value::from_bytes(&new).to_bytes(), new);
+    }
+
+    #[test]
+    fn audio_unit_is_appended_and_unknown_slot_formats_round_trip() {
+        let plugin = Plugin {
+            class_id: *b"aumidls appl\0\0\0\0",
+            name: "Keys".into(),
+            vendor: "Maker".into(),
+            version: "1".into(),
+            is_instrument: true,
+        };
+        let bytes = |d| Value::Birth(Birth::Slot(Box::new(d))).to_bytes();
+        let mut au = bytes(Device::AudioUnit(plugin.clone()));
+        let vst = bytes(Device::Vst3(plugin));
+        let tag = au.iter().zip(&vst).position(|(a, b)| a != b).unwrap();
+        assert_eq!((vst[tag], au[tag]), (0, 3));
+        assert_eq!(Value::from_bytes(&au).to_bytes(), au);
+        au[tag] += 1;
+        assert_eq!(Value::from_bytes(&au), Value::Raw(au.clone().into()));
+        assert_eq!(Value::from_bytes(&au).to_bytes(), au);
     }
 
     #[test]

@@ -163,7 +163,7 @@ impl Automation {
                 continue;
             }
             for of in project.automated(*track) {
-                // VST3 gestures use the host clock in sounds::rides.
+                // Plug-in gestures use the host clock in sounds::rides.
                 if matches!(of, Automated::Parameter(..))
                     || project.heard_curve(of).is_none()
                     || self.rides.contains_key(&of)
@@ -364,7 +364,7 @@ fn movables(session: &Session, track: TrackId) -> Vec<Movable> {
     ];
     let automated = project.automated(track);
     for (index, slot) in project.slots(track).iter().enumerate() {
-        if let Some(plugin) = slot.device.vst3() {
+        if let Some(plugin) = slot.device.plugin() {
             let items = plugin_items(session, slot.id, &automated);
             found.push(Movable {
                 group: format!("{} {}", index + 1, plugin.name),
@@ -463,7 +463,7 @@ impl Session {
         // A plug-in can have thousands, and lanes ask for each frame.
         if let Automated::Parameter(slot, id) = of {
             let place = project.slots(track).iter().position(|it| it.id == slot)?;
-            let plugin = project.slot(slot)?.device.vst3()?;
+            let plugin = project.slot(slot)?.device.plugin()?;
             let list = self.plugin_parameters(slot);
             let info = (list.as_ref()).and_then(|list| list.iter().find(|info| info.id == id));
             let name = info.map_or_else(|| format!("Parameter {id}"), title);
@@ -607,7 +607,7 @@ impl Session {
     pub fn value_of(&self, of: Automated) -> Option<f64> {
         if let Automated::Parameter(slot, id) = of {
             let project = self.project();
-            project.slot(slot)?.device.vst3()?;
+            project.slot(slot)?.device.plugin()?;
             if !self.parameter_overridden(slot, id)
                 && let Some(value) = self.moved_to(of)
             {

@@ -897,6 +897,36 @@ fn the_old_sound_plays_until_the_new_one_has_arrived() {
     hear_the_same(&mut anna, &mut ben);
 }
 
+#[test]
+fn an_audio_unit_owned_by_anna_reaches_ben_as_audio() {
+    let mut anna = Rig::new("Anna");
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let device = moss_model::Device::AudioUnit(Plugin {
+        class_id: *b"aumudls appl\0\0\0\0",
+        ..instrument()
+    });
+    let slot = anna.insert_plugin(track, device.clone(), None).unwrap();
+    anna.until("Audio Unit ready", |s| is_ready(s, slot));
+    let clip = add_region(&mut anna, track, 0, BAR, "Keys", &[(0, 69), (2, 72)]);
+    let (mut ben, _cable) = share(&mut anna);
+    ben.plugins.uninstall(device.plugin().unwrap());
+    hear_the_same(&mut anna, &mut ben);
+    assert!(ben.plugins.running().is_empty());
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::UpToDate));
+    assert!(matches!(
+        ben.slot_state(slot).status,
+        SlotStatus::SomebodyElses(_)
+    ));
+    assert!(
+        ben.take_over_plugins(&[slot])
+            .unwrap_err()
+            .to_string()
+            .contains("not installed")
+    );
+}
+
 /// Two copies of Moss on one Mac: Ben has every plug-in that Anna has.
 #[test]
 fn both_have_the_same_plugins() {
@@ -1574,13 +1604,13 @@ struct SlowPlugins {
 }
 
 impl PluginHost for SlowPlugins {
-    fn is_installed(&self, plugin: &Plugin) -> bool {
+    fn is_installed(&self, plugin: &moss_model::Device) -> bool {
         self.fakes.is_installed(plugin)
     }
 
     fn load(
         &self,
-        plugin: &Plugin,
+        plugin: &moss_model::Device,
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {

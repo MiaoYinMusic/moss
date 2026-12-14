@@ -304,17 +304,24 @@ impl FakePlugins {
 }
 
 impl PluginHost for FakePlugins {
-    fn is_installed(&self, plugin: &Plugin) -> bool {
-        !self.removed.borrow().contains(&plugin.class_id)
+    fn is_installed(&self, plugin: &moss_model::Device) -> bool {
+        !self
+            .removed
+            .borrow()
+            .contains(&plugin.plugin().unwrap().class_id)
     }
 
-    fn has_same_version(&self, plugin: &Plugin) -> bool {
-        self.is_installed(plugin) && !self.updated.borrow().contains(&plugin.class_id)
+    fn has_same_version(&self, plugin: &moss_model::Device) -> bool {
+        self.is_installed(plugin)
+            && !self
+                .updated
+                .borrow()
+                .contains(&plugin.plugin().unwrap().class_id)
     }
 
     fn load(
         &self,
-        plugin: &Plugin,
+        plugin: &moss_model::Device,
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
@@ -322,6 +329,7 @@ impl PluginHost for FakePlugins {
             let error = PluginError::NotStarted("it is broken".into());
             return Box::pin(future::ready(Err(error)));
         }
+        let plugin = plugin.plugin().unwrap();
         self.loads.set(self.loads.get() + 1);
         let settings = Arc::new(Settings::default());
         let fake = Rc::new(FakePlugin {

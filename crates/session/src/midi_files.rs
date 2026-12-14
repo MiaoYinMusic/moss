@@ -132,7 +132,7 @@ impl Session {
             project
                 .controls(c.source)
                 .iter()
-                .any(|p| matches!(p.kind, ControlKind::Parameter { .. }))
+                .any(|p| p.kind.is_parameter())
         }) {
             self.core.notice("The MIDI file leaves out plug-in parameter automation. Bounce to audio to keep its sound.");
         }
@@ -380,7 +380,7 @@ fn control(event: PlayControl) -> Option<Control> {
             let scale = if event.amount < 0.0 { 8192.0 } else { 8191.0 };
             Control::PitchBend((event.amount * scale).round() as i16)
         }
-        ControlKind::Parameter { .. } => return None,
+        ControlKind::Parameter { .. } | ControlKind::AudioUnitParameter { .. } => return None,
     })
 }
 

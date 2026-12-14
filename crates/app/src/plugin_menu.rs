@@ -430,7 +430,20 @@ fn matches_query(choice: &PluginChoice, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
-    let text = format!("{} {} {}", choice.name, vendor(choice), category(choice)).to_lowercase();
+    let format = if choice.built_in.is_some() {
+        ""
+    } else if choice.key.starts_with("au:") {
+        "Audio Units AU"
+    } else {
+        "VST3"
+    };
+    let text = format!(
+        "{} {} {} {format}",
+        choice.name,
+        vendor(choice),
+        category(choice)
+    )
+    .to_lowercase();
     query.split_whitespace().all(|part| text.contains(part))
 }
 

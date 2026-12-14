@@ -3,11 +3,13 @@
 //! An effect that moves keeps its plugin, its window and its settings. So the
 //! engine only borrows the processors.
 
-use std::sync::mpsc;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use moss_engine::{AudioProcessor, Engine, NoteEvent, Transport};
-use moss_model::TrackId;
+use moss_engine::{AudioProcessor, Engine, MAX_EVENTS, NoteEvent, NoteKind, TrackKey, Transport};
+use moss_model::{Device, TrackId};
 
 use crate::state::key_of;
 
@@ -74,13 +76,14 @@ impl Seat {
     }
 
     /// Lends the processor to the engine, if it is here. The place must be free.
-    pub fn take(&mut self, place: Place, engine: &mut Engine) {
+    pub fn take(&mut self, place: Place, engine: &mut Engine, midi: Midi) {
         *self = match std::mem::replace(self, Self::Nowhere) {
             Self::Waiting(processor) => {
                 let (owner, back) = mpsc::channel();
                 let lent = Lent {
                     processor: Some(processor),
-                    owner,
+                    owner: Some(owner),
+                    midi,
                 };
                 // The bypass belongs to the place. The one before has left it on.
                 engine.set_bypass(key_of(place.track), place.index, false);
@@ -107,18 +110,149 @@ impl Seat {
     }
 }
 
+// Engine slots after the instrument receive only their own parameter
+// events. Music effects also need the notes sent to the instrument, on
+// the same strip and in the same block. Each offline ensemble is separate.
+#[derive(Default)]
+pub(super) struct MidiTracks(BTreeMap<TrackKey, Weak<Notes>>);
+
+impl MidiTracks {
+    pub fn connect(&mut self, track: TrackKey, device: &Device) -> Midi {
+        let instrument = device.is_instrument();
+        if !instrument && !matches!(device,Device::AudioUnit(p) if &p.class_id[..4]==b"aumf") {
+            return Midi::None;
+        }
+        self.0.retain(|_, bus| bus.strong_count() != 0);
+        let weak = self.0.entry(track).or_default();
+        let bus = weak.upgrade().unwrap_or_else(|| {
+            let bus = Arc::new(Notes {
+                sample: AtomicI64::new(-1),
+                count: AtomicUsize::default(),
+                events: (0..MAX_EVENTS).map(|_| AtomicU64::default()).collect(),
+            });
+            *weak = Arc::downgrade(&bus);
+            bus
+        });
+        if instrument {
+            Midi::Send(bus)
+        } else {
+            Midi::Receive(bus, Vec::with_capacity(MAX_EVENTS))
+        }
+    }
+}
+
+pub(super) struct Notes {
+    sample: AtomicI64,
+    count: AtomicUsize,
+    events: Box<[AtomicU64]>,
+}
+
+pub(super) enum Midi {
+    None,
+    Send(Arc<Notes>),
+    Receive(Arc<Notes>, Vec<NoteEvent>),
+}
+
+impl Midi {
+    pub fn offline(self, processor: Box<dyn AudioProcessor>) -> Box<dyn AudioProcessor> {
+        if matches!(self, Self::None) {
+            return processor;
+        }
+        Box::new(Lent {
+            processor: Some(processor),
+            owner: None,
+            midi: self,
+        })
+    }
+
+    fn events<'a>(&'a mut self, t: &Transport, notes: &'a [NoteEvent]) -> &'a [NoteEvent] {
+        // The engine calls these slots serially on one thread. Atomics let
+        // the handles move independently without sharing mutable references.
+        match self {
+            Self::None => notes,
+            Self::Send(bus) => {
+                if Arc::strong_count(bus) > 1 {
+                    let mut n = 0;
+                    for note in notes.iter().take(MAX_EVENTS) {
+                        let (status, key, value) = match note.kind {
+                            NoteKind::On { velocity } => (0x90u8, note.key, velocity),
+                            NoteKind::Off => (0x80, note.key, 0.),
+                            NoteKind::Pressure(v) => (0xd0, 0, v),
+                            NoteKind::PitchBend(v) => (0xe0, 0, v),
+                            NoteKind::Control { controller, value } => (0xb0, controller, value),
+                            NoteKind::Parameter { .. } => continue,
+                        };
+                        let word = (u64::from(note.offset) << 48)
+                            | (u64::from(status) << 40)
+                            | (u64::from(key) << 32)
+                            | u64::from(value.to_bits());
+                        bus.events[n].store(word, Relaxed);
+                        n += 1;
+                    }
+                    bus.count.store(n, Relaxed);
+                    bus.sample.store(t.continuous_samples, Relaxed);
+                }
+                notes
+            }
+            Self::Receive(bus, merged) => {
+                if bus.sample.load(Relaxed) != t.continuous_samples {
+                    return notes;
+                }
+                merged.clear();
+                // Keep releases even when automation fills this block. Both
+                // sources are sorted. Preserve the order of notes at the same sample.
+                let count = bus.count.load(Relaxed);
+                let mut points = notes.iter().take(MAX_EVENTS - count).peekable();
+                for event in &bus.events[..count] {
+                    let word = event.load(Relaxed);
+                    let value = f32::from_bits(word as u32);
+                    let key = (word >> 32) as u8;
+                    let kind = match (word >> 40) as u8 {
+                        0x90 => NoteKind::On { velocity: value },
+                        0x80 => NoteKind::Off,
+                        0xd0 => NoteKind::Pressure(value),
+                        0xe0 => NoteKind::PitchBend(value),
+                        _ => NoteKind::Control {
+                            controller: key,
+                            value,
+                        },
+                    };
+                    let offset = (word >> 48) as u32;
+                    while let Some(point) = points.next_if(|p| p.offset <= offset) {
+                        merged.push(*point);
+                    }
+                    merged.push(NoteEvent {
+                        offset,
+                        key: if matches!(kind, NoteKind::Control { .. }) {
+                            0
+                        } else {
+                            key
+                        },
+                        kind,
+                    });
+                }
+                merged.extend(points.copied());
+                merged
+            }
+        }
+    }
+}
+
 /// Sends the processor back to its owner when the engine's user drops it, which
 /// happens on the main thread. Without an owner, it is dropped there.
 struct Lent {
     /// Until it is dropped.
     processor: Option<Box<dyn AudioProcessor>>,
-    owner: mpsc::Sender<Box<dyn AudioProcessor>>,
+    owner: Option<mpsc::Sender<Box<dyn AudioProcessor>>>,
+    midi: Midi,
 }
 
 impl Drop for Lent {
     fn drop(&mut self) {
-        if let Some(processor) = self.processor.take() {
-            let _ = self.owner.send(processor);
+        if let Some(owner) = &self.owner
+            && let Some(processor) = self.processor.take()
+        {
+            let _ = owner.send(processor);
         }
     }
 }
@@ -162,6 +296,7 @@ impl AudioProcessor for Lent {
         right: &mut [f32],
     ) {
         if let Some(processor) = &mut self.processor {
+            let notes = self.midi.events(transport, notes);
             processor.process(transport, notes, deadline, left, right);
         }
     }
@@ -174,6 +309,7 @@ impl AudioProcessor for Lent {
         left: &[f32],
         right: &[f32],
     ) -> bool {
+        let notes = self.midi.events(transport, notes);
         let processor = self.processor.as_mut();
         processor.is_some_and(|processor| processor.begin(transport, notes, deadline, left, right))
     }
@@ -212,6 +348,60 @@ pub(super) fn places(now: &[Option<usize>], last: usize) -> Vec<Option<usize>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn music_effects_hear_only_this_strips_midi_and_their_own_automation() {
+        let mut tracks = MidiTracks::default();
+        let mut plugin = moss_model::Plugin {
+            class_id: *b"aumftestMssT\0\0\0\0",
+            name: "Test".into(),
+            vendor: "Moss".into(),
+            version: "1".into(),
+            is_instrument: false,
+        };
+        let effect = Device::AudioUnit(plugin.clone());
+        let mut receive = tracks.connect(1, &effect);
+        let mut other = tracks.connect(2, &effect);
+        plugin.is_instrument = true;
+        let mut send = tracks.connect(1, &Device::Vst3(plugin));
+        let mut t = Transport {
+            playing: true,
+            bpm: 120.,
+            position_beats: 0.,
+            time_signature: (4, 4),
+            bar_start_beats: 0.,
+            position_samples: 0,
+            continuous_samples: 0,
+            loop_beats: None,
+        };
+        let off = NoteEvent {
+            offset: 41,
+            key: 61,
+            kind: NoteKind::Off,
+        };
+        let on = NoteEvent {
+            kind: NoteKind::On { velocity: 0.82 },
+            ..off
+        };
+        let point = NoteEvent {
+            offset: 23,
+            key: 0,
+            kind: NoteKind::Parameter { id: 3, value: 0.1 },
+        };
+        let control = NoteEvent {
+            offset: 3,
+            key: 0,
+            kind: NoteKind::Control {
+                controller: 64,
+                value: 1.,
+            },
+        };
+        send.events(&t, &[control, point, off, on]);
+        assert_eq!(receive.events(&t, &[point]), [control, point, off, on]);
+        assert!(other.events(&t, &[]).is_empty());
+        t.continuous_samples += 128;
+        assert!(receive.events(&t, &[]).is_empty());
+    }
+
     struct Echo(bool);
 
     impl AudioProcessor for Echo {
@@ -238,7 +428,11 @@ mod tests {
     fn an_effect_that_is_switched_off_forgets_its_echo() {
         let (owner, _back) = mpsc::channel();
         let processor: Option<Box<dyn AudioProcessor>> = Some(Box::new(Echo(true)));
-        let mut lent = Lent { processor, owner };
+        let mut lent = Lent {
+            processor,
+            owner: Some(owner),
+            midi: Midi::None,
+        };
         assert!(lent.has_pending_echo());
         lent.silence();
         assert!(!lent.has_pending_echo());

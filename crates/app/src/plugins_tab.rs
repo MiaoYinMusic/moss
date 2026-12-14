@@ -41,7 +41,19 @@ pub fn install(args: &crate::args::Args, folder: &Path, cx: &mut App) {
     } else {
         folders
     };
-    match PluginLibrary::open(&file, folders) {
+    #[cfg(feature = "drive")]
+    let opening = if cx.has_global::<crate::drive::Script>() {
+        PluginLibrary::open_for_script(
+            &file,
+            folders,
+            std::env::var_os("MOSS_DRIVE_APPLE_AU").as_deref() == Some(std::ffi::OsStr::new("1")),
+        )
+    } else {
+        PluginLibrary::open(&file, folders)
+    };
+    #[cfg(not(feature = "drive"))]
+    let opening = PluginLibrary::open(&file, folders);
+    match opening {
         Ok(library) => share(library, cx),
         Err(e) => cx.set_global(Installed(Err(format!(
             "Cannot open the plug-in library. Check permissions on {} and reopen Moss. {e}",
@@ -112,7 +124,8 @@ fn rows(library: &PluginLibrary, query: &str) -> Vec<Row> {
                 Some(_) => "Audio FX",
                 None => "—",
             };
-            let text = format!("{name} {maker} {file} {kind} {state}").to_lowercase();
+            let format = class.map_or("VST3", |p| p.format_name());
+            let text = format!("{name} {maker} {file} {kind} {state} {format}").to_lowercase();
             if !query.split_whitespace().all(|word| text.contains(word)) {
                 continue;
             }
@@ -121,6 +134,9 @@ fn rows(library: &PluginLibrary, query: &str) -> Vec<Row> {
                     reason: ScanError::TimedOut,
                 } => "Timed out. Check the licence and choose Scan Again.".into(),
                 NeedsAttention { reason } => reason.to_string(),
+                _ if format == "Audio Units" => {
+                    "Audio Units · Updated automatically by macOS".into()
+                }
                 _ if classes.len() > 1 => format!(
                     "{file}.vst3   ·   Switching affects all {} plug-ins in this bundle.",
                     classes.len()
@@ -136,7 +152,7 @@ fn rows(library: &PluginLibrary, query: &str) -> Vec<Row> {
                 detail,
                 enabled: bundle.state() != &SwitchedOff,
                 warning: matches!(bundle.state(), NeedsAttention { .. }),
-                can_retry: !matches!(bundle.state(), Scanning | SwitchedOff),
+                can_retry: format == "VST3" && !matches!(bundle.state(), Scanning | SwitchedOff),
             });
         }
     }
@@ -396,7 +412,7 @@ impl Render for PluginsTab {
                             .justify_center()
                             .debug_selector(|| "empty-plugins".into())
                             .child(if progress.total == 0 {
-                                "No VST3 plug-ins installed."
+                                "No plug-ins installed."
                             } else {
                                 "No matching plug-ins."
                             })

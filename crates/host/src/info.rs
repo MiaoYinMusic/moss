@@ -32,7 +32,37 @@ pub struct PluginInfo {
     pub categories: String,
 }
 
+/// A class id is unique only within its format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PluginId {
+    Vst3([u8; 16]),
+    AudioUnit([u8; 16]),
+}
+
+impl From<[u8; 16]> for PluginId {
+    fn from(id: [u8; 16]) -> Self {
+        Self::Vst3(id)
+    }
+}
+
 impl PluginInfo {
+    /// Audio Units have no bundle path in the registry. The reserved URI
+    /// also gives Settings a stable key and travels in the existing load message.
+    pub fn id(&self) -> PluginId {
+        if self.path.as_os_str().as_encoded_bytes().starts_with(b"au:") {
+            PluginId::AudioUnit(self.class_id)
+        } else {
+            PluginId::Vst3(self.class_id)
+        }
+    }
+
+    pub fn format_name(&self) -> &'static str {
+        match self.id() {
+            PluginId::AudioUnit(_) => "Audio Units",
+            PluginId::Vst3(_) => "VST3",
+        }
+    }
+
     pub fn is_instrument(&self) -> bool {
         self.categories.split('|').any(|c| c == "Instrument")
     }

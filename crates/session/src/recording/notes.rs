@@ -70,7 +70,10 @@ impl Hands {
         self.keys.clear();
         self.controls.retain(|kind, _| match kind {
             ControlKind::Controller(number) => !(64..=69).contains(number),
-            ControlKind::PitchBend | ControlKind::Pressure | ControlKind::Parameter { .. } => false,
+            ControlKind::PitchBend
+            | ControlKind::Pressure
+            | ControlKind::Parameter { .. }
+            | ControlKind::AudioUnitParameter { .. } => false,
         });
     }
 }
@@ -636,7 +639,7 @@ fn seam(editor: &Editor, clip: ClipId, end: Ticks) -> Option<Ticks> {
 /// The same that the model does not let sound on after the end of a region.
 fn is_held(kind: ControlKind) -> bool {
     match kind {
-        ControlKind::Parameter { .. } => false,
+        ControlKind::Parameter { .. } | ControlKind::AudioUnitParameter { .. } => false,
         ControlKind::PitchBend | ControlKind::Pressure => true,
         ControlKind::Controller(number) => number == 1 || (64..=69).contains(&number),
     }

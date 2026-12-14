@@ -348,7 +348,10 @@ fn controller(kind: ControlKind) -> String {
         ControlKind::Controller(1) => "modulation".into(),
         ControlKind::Controller(64) => "sustain pedal".into(),
         ControlKind::Controller(number) => format!("controller {number}"),
-        ControlKind::Parameter { parameter, .. } => format!("plug-in parameter {parameter}"),
+        ControlKind::Parameter { parameter, .. }
+        | ControlKind::AudioUnitParameter { parameter, .. } => {
+            format!("plug-in parameter {parameter}")
+        }
     }
 }
 
@@ -477,8 +480,10 @@ impl Desk {
                     "undone": h.is_undone, "unix_ms": h.unix_ms
                 })
             })),
-            "plugins" => page(skip,s.installed_plugins().iter().map(|v| {
-                json!({"name":v.name,"vendor":v.vendor,"instrument":v.is_instrument,"version":v.version})
+            "plugins" => page(skip,s.installed_plugins().iter().filter_map(|device| {
+                let v = device.plugin()?;
+                let format = if device.is_audio_unit() { "AU" } else { "VST3" };
+                Some(json!({"name":v.name,"vendor":v.vendor,"format":format,"instrument":v.is_instrument,"version":v.version}))
             })),
             "strip" => {
                 let track=track(self.names())?;

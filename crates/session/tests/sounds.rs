@@ -444,21 +444,21 @@ impl LoadedPlugin for Late {
 }
 
 impl PluginHost for StrangeHost {
-    fn is_installed(&self, plugin: &Plugin) -> bool {
+    fn is_installed(&self, plugin: &moss_model::Device) -> bool {
         !self.is_hidden.get() && self.fakes.is_installed(plugin)
     }
 
     fn load(
         &self,
-        plugin: &Plugin,
+        plugin: &moss_model::Device,
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
-        (self.loaded.borrow_mut()).push((plugin.name.clone(), offline));
+        (self.loaded.borrow_mut()).push((plugin.name().to_owned(), offline));
         let mut reply = self.fakes.load(plugin, config, offline);
         let is_stuck = self.is_stuck.clone();
         let is_late = self.is_late.get();
-        let name = plugin.name.clone();
+        let name = plugin.name().to_owned();
         Box::pin(poll_fn(move |context| {
             if is_stuck.get() {
                 return Poll::Pending;

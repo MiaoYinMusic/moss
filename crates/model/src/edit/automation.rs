@@ -381,7 +381,7 @@ impl Editor {
             Automated::Knob(slot, _) => {
                 if !self.find_slot(slot)?.device.has_knobs() {
                     return Err(EditError::WrongKind(
-                        "choose a VST3 parameter for this plug-in. Knobs belong to built-in effects",
+                        "choose an Audio Unit or VST3 parameter for this plug-in. Knobs belong to built-in effects",
                     ));
                 }
             }
