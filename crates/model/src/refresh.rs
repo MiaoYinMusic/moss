@@ -231,7 +231,8 @@ impl Project {
             let list = Arc::make_mut(&mut self.events.entry(source).or_default().controls);
             list.retain(|control| ids.binary_search(&control.id).is_err());
             list.extend(ids.iter().filter_map(|id| control(*id, document)));
-            list.sort_by_key(|control| (control.tick, control.kind, control.id));
+            // Data Entry must follow the RPN selection, even at the same tick.
+            list.sort_by_key(|control| (control.tick, control.id));
             sources.insert(source);
         }
         for (source, mut ids) in markers {

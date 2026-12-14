@@ -158,6 +158,12 @@ impl Session {
         // The plan stands still during a recording, so it must be up to date.
         self.core.changed = self.tick();
         self.recording.forget_undone();
+        if self.recording.is_refused() {
+            return Err(SessionError::say(
+                "The disk is full, so the last recording is not in the project yet. Free some \
+                 disk space, or save the project on another disk.",
+            ));
+        }
         if self.recording.is_finishing() {
             return Err(SessionError::say(
                 "The last recording is still being written. Try again in a moment.",

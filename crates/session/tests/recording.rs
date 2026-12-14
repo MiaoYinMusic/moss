@@ -1474,9 +1474,13 @@ fn deleting_either_track_during_a_duet_keeps_both_parts() {
 }
 
 #[test]
-fn a_locked_selection_never_blocks_the_singer_but_an_explicit_arm_explains_why() {
+fn an_instrument_that_somebody_takes_over_never_blocks_the_singer() {
     let (mut singer, keys) = duet();
     let slot = singer.rig.project().instrument(keys).unwrap().id;
+    let (bass, _) = singer.rig.add_instrument("Bass");
+    singer.rig.arm_track(keys, true);
+    singer.rig.select_track(Some(bass));
+    assert_eq!(singer.rig.live_track(), Some(keys));
     let ben = Person {
         id: PersonId::generate(),
         name: "Ben".into(),
@@ -1489,6 +1493,11 @@ fn a_locked_selection_never_blocks_the_singer_but_an_explicit_arm_explains_why()
             e.hand_over_slot(slot, ben.id)
         })
         .unwrap();
+    singer.rig.tick();
+    assert!(!singer.rig.track_state(keys).armed);
+    assert_eq!(singer.rig.live_track(), Some(bass));
+    // Its selection is no reason to stop the band either.
+    singer.rig.select_track(Some(keys));
     singer.rig.record().unwrap();
     assert_eq!(singer.rig.recording().len(), 1);
     assert_eq!(singer.rig.recording()[0].track, singer.track);
@@ -1498,9 +1507,46 @@ fn a_locked_selection_never_blocks_the_singer_but_an_explicit_arm_explains_why()
     singer.wait();
     assert!(played(&singer.rig, keys).is_empty());
     assert_eq!(singer.clips().len(), 1);
-    singer.rig.arm_track(keys, true);
+    singer.rig.disarm_tracks();
     assert!(singer.rig.record().unwrap_err().to_string().contains("Ben"));
     assert!(!singer.rig.transport().recording);
+}
+
+#[test]
+fn a_clicked_note_sounds_with_its_own_instrument_and_gets_into_no_recording() {
+    let (mut rig, keys) = pianist();
+    let (bass, _) = rig.add_instrument("Bass");
+    // Only the bass can be heard.
+    rig.edit(|e| e.mute_tracks(&[keys], true)).unwrap();
+    rig.set_preferences(Preferences {
+        metronome_while_recording: false,
+        ..Preferences::default()
+    })
+    .unwrap();
+    rig.arm_track(keys, true);
+    rig.play_for(BEAT_TIME);
+    let play = |rig: &mut Rig, key| {
+        press(rig, key);
+        let sound = support::peak(&rig.play_for(BEAT_TIME));
+        release(rig, key);
+        rig.play_for(BEAT_TIME);
+        sound
+    };
+    assert_eq!(play(&mut rig, 60), 0.0);
+    assert!(rig.audition(Some(bass)));
+    assert_eq!(rig.live_track(), Some(keys), "the keyboards stay there");
+    assert!(play(&mut rig, 60) > 0.01);
+    rig.audition(None);
+    assert_eq!(play(&mut rig, 60), 0.0);
+
+    rig.record().unwrap();
+    rig.play_for(BAR_TIME);
+    assert!(!rig.audition(Some(bass)));
+    rig.play_for(BAR_TIME);
+    assert_eq!(play(&mut rig, 60), 0.0);
+    rig.stop();
+    let recorded: Vec<_> = played(&rig, keys).iter().map(|note| note.2).collect();
+    assert_eq!(recorded, [60]);
 }
 
 #[test]
@@ -1594,7 +1640,7 @@ fn two_people_each_record_a_duet_and_receive_the_other_performance() {
     b.rig.record().unwrap();
     a.listen(BAR_TIME);
     b.listen(BAR_TIME);
-    // Not the voice, which nobody could take over.
+    let voices = [a.track, b.track];
     support::until(
         [&mut a.rig, &mut b.rig],
         "both see where the other records",
@@ -1602,9 +1648,9 @@ fn two_people_each_record_a_duet_and_receive_the_other_performance() {
             let on = |rig: &Rig, name: &str| {
                 let people = rig.people();
                 let person = people.into_iter().find(|person| person.name == name);
-                person.and_then(|person| person.recording)
+                person.and_then(|person| person.recording.zip(person.also_recording))
             };
-            on(a, "Ben") == Some(piano) && on(b, "Anna") == Some(organ)
+            on(a, "Ben") == Some((piano, voices[1])) && on(b, "Anna") == Some((organ, voices[0]))
         },
     );
     verse(&mut a, 60);
@@ -1615,7 +1661,6 @@ fn two_people_each_record_a_duet_and_receive_the_other_performance() {
     b.rig.stop();
     a.listen(4 * TICK);
     b.listen(4 * TICK);
-    let voices = [a.track, b.track];
     support::until(
         [&mut a.rig, &mut b.rig],
         "both edits and files arrived",

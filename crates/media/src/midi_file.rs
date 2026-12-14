@@ -1,10 +1,12 @@
 //! Standard MIDI files. All positions are absolute ticks at the file's division.
-//! Type 0 is separated by channel here, type 1 keeps its track boundaries.
+//! Each track is separated by MIDI channel in both formats.
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
+
+use objc2_core_foundation::{CFString, CFStringEncodings};
 
 use crate::{MediaError, Pending};
 
@@ -27,6 +29,8 @@ pub struct Song {
     pub program_changes: usize,
     pub key_pressures: usize,
     pub sysex_packets: usize,
+    /// Announced by the file, but not in it. Part of it may have been lost.
+    pub missing_tracks: usize,
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -119,7 +123,7 @@ pub fn parse(bytes: &[u8]) -> Result<Song> {
         return Err(DAMAGED);
     }
     let format = header.word()?;
-    let count = header.word()?;
+    let announced = header.word()?;
     let division = header.word()?;
     if format > 1 {
         return Err(MediaError::Invalid(
@@ -131,7 +135,7 @@ pub fn parse(bytes: &[u8]) -> Result<Song> {
             "Moss cannot read SMPTE timing. Export with ticks per quarter note.",
         ));
     }
-    if division == 0 || count == 0 || (format == 0 && count != 1) {
+    if division == 0 {
         return Err(DAMAGED);
     }
 
@@ -141,30 +145,85 @@ pub fn parse(bytes: &[u8]) -> Result<Song> {
     };
     // Bound decoded work too. Never reserve space based on a declared length.
     let mut remaining = 1_000_000_usize;
-    for _ in 0..count {
-        loop {
-            let (tag, track) = input.chunk()?;
-            if tag == b"MTrk" {
-                parse_track(track, format == 0, &mut song, &mut remaining)?;
-                break;
-            }
+    let mut names_left = MAX_BYTES as usize;
+    let mut found = 0;
+    // Writers sometimes forget the conductor in the count. Trust the chunks.
+    while !input.0.is_empty() {
+        let track = input.0.starts_with(b"MTrk") || b"MTrk".starts_with(input.0);
+        let (tag, data) = match input.chunk() {
+            Ok(chunk) => chunk,
+            // Allow trailing junk, but never a truncated track.
+            Err(_) if found > 0 && !track => break,
+            Err(error) => return Err(error),
+        };
+        if tag == b"MTrk" {
+            found += 1;
+            parse_track(data, &mut song, &mut remaining, &mut names_left)?;
         }
     }
+    if found == 0 {
+        return Err(DAMAGED);
+    }
+    song.missing_tracks = usize::from(announced).saturating_sub(found);
     song.tempos.sort_by_key(|t| t.0);
     song.signatures.sort_by_key(|s| s.0);
     Ok(song)
 }
 
+fn track_name(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.trim_matches('\0').to_owned();
+    }
+    let decode = |encoding: CFStringEncodings| {
+        // SAFETY: None selects the default allocator. CF copies the bounded slice.
+        unsafe {
+            CFString::with_bytes(
+                None,
+                bytes.as_ptr(),
+                bytes.len() as isize,
+                encoding.0 as u32,
+                false,
+            )
+        }
+        .map(|s| s.to_string())
+    };
+    // Most Shift-JIS pairs also decode as GB18030. Prefer Japanese for
+    // its common lead bytes, Chinese over a string of half-width kana.
+    let japanese = CFStringEncodings::ShiftJIS;
+    let chinese = CFStringEncodings::GB_18030_2000;
+    let legacy = if bytes.iter().any(|b| (0x81..=0x9f).contains(b)) {
+        decode(japanese).or_else(|| decode(chinese))
+    } else if bytes
+        .windows(2)
+        .any(|pair| pair[0] >= 0x80 && pair[1] >= 0x80)
+    {
+        decode(chinese).or_else(|| decode(japanese))
+    } else {
+        // An isolated accented letter can otherwise swallow the next letter.
+        None
+    };
+    legacy
+        .unwrap_or_else(|| bytes.iter().copied().map(char::from).collect())
+        .trim_matches('\0')
+        .to_owned()
+}
+
 // True only at End of Track. All lengths have already been checked against
 // the remaining bytes of this chunk.
-fn meta(tick: u64, kind: u8, data: &[u8], name: &mut String, song: &mut Song) -> Result<bool> {
+fn meta(
+    tick: u64,
+    kind: u8,
+    data: &[u8],
+    name: &mut Option<String>,
+    song: &mut Song,
+) -> Result<bool> {
     match (kind, data) {
         (0x2f, []) => return Ok(true),
-        (0x03, text) => {
+        (0x03, text) if name.is_none() => {
             if text.len() > 65535 {
                 return Err(LARGE);
             }
-            *name = String::from_utf8_lossy(text).trim_matches('\0').to_owned();
+            *name = Some(track_name(text));
         }
         (0x51, [a, b, c]) => {
             let tempo = u32::from_be_bytes([0, *a, *b, *c]);
@@ -182,23 +241,22 @@ fn meta(tick: u64, kind: u8, data: &[u8], name: &mut String, song: &mut Song) ->
 
 fn parse_track(
     mut input: Input<'_>,
-    split: bool,
     song: &mut Song,
     remaining: &mut usize,
+    names_left: &mut usize,
 ) -> Result<()> {
-    let mut name = String::new();
+    let mut name = None;
     let mut tracks = BTreeMap::<u8, Track>::new();
-    let mut down = BTreeMap::<(u8, u8), usize>::new();
+    let mut down = BTreeMap::<(u8, u8), (usize, bool)>::new();
     let mut running = None;
     let mut tick = 0_u64;
-    loop {
+    while !input.0.is_empty() {
         *remaining = remaining.checked_sub(1).ok_or(LARGE)?;
         tick += u64::from(input.variable()?);
         let status = match input.0.first() {
             Some(0..=127) => running.ok_or(DAMAGED)?,
             _ => input.byte()?,
         };
-        running = (status < 0xf0).then_some(status);
         match status {
             0xff => {
                 let kind = input.data()?;
@@ -208,22 +266,33 @@ fn parse_track(
                 }
             }
             0xf0 | 0xf7 => {
+                running = None;
                 input.payload()?;
                 song.sysex_packets += 1;
             }
             0x80..=0xef => {
+                running = Some(status);
                 let channel = status & 15;
-                let track = tracks.entry(if split { channel } else { 0 }).or_default();
+                let track = tracks.entry(channel).or_default();
                 let a = input.data()?;
                 match status >> 4 {
                     8 | 9 => {
                         let velocity = input.data()?;
-                        // Like recording, a second strike first releases the key.
-                        if let Some(i) = down.remove(&(channel, a)) {
-                            track.notes[i].end = tick;
+                        let strike = status >> 4 == 9 && velocity > 0;
+                        let mut retrigger = false;
+                        if let Some((i, replaced)) = down.remove(&(channel, a)) {
+                            let note = &mut track.notes[i];
+                            // Some writers put the old release just after the new
+                            // strike. Consume that release once, on this tick only.
+                            if !strike && replaced && note.start == tick {
+                                down.insert((channel, a), (i, false));
+                                continue;
+                            }
+                            note.end = tick;
+                            retrigger = note.start < tick;
                         }
-                        if status >> 4 == 9 && velocity > 0 {
-                            down.insert((channel, a), track.notes.len());
+                        if strike {
+                            down.insert((channel, a), (track.notes.len(), retrigger));
                             track.notes.push(Note {
                                 start: tick,
                                 end: tick,
@@ -250,23 +319,32 @@ fn parse_track(
             _ => return Err(DAMAGED),
         }
     }
-    for ((channel, _), i) in down {
-        if let Some(track) = tracks.get_mut(&if split { channel } else { 0 }) {
+    for ((channel, _), (i, _)) in down {
+        if let Some(track) = tracks.get_mut(&channel) {
             track.notes[i].end = tick;
         }
     }
-    for mut track in tracks.into_values() {
-        if !track.notes.is_empty() || !track.controls.is_empty() {
-            track.name.clone_from(&name);
-            track.end = tick;
-            song.tracks.push(track);
+    tracks.retain(|_, track| !track.notes.is_empty() || !track.controls.is_empty());
+    let split = tracks.values().filter(|t| !t.notes.is_empty()).count() > 1;
+    let name = name.unwrap_or_default();
+    for (channel, mut track) in tracks {
+        track.name.clone_from(&name);
+        if split {
+            if !name.is_empty() {
+                track.name.push(' ');
+            }
+            track.name.push_str(&format!("Ch {}", channel + 1));
         }
+        // A long name can be copied onto as many as sixteen parts.
+        *names_left = names_left.checked_sub(track.name.len()).ok_or(LARGE)?;
+        track.end = tick;
+        song.tracks.push(track);
     }
     Ok(())
 }
 
 /// Format 1, with a conductor track and one MIDI channel per musical track
-/// (reused after sixteen). Publish only once the entire file is on disk.
+/// (reused after fifteen). Publish only once the entire file is on disk.
 pub fn write(path: &Path, song: &Song) -> Result<()> {
     let mut pending = Pending::new(path.parent().unwrap_or(Path::new(".")))?;
     encode(&mut pending.file, song)?;
@@ -302,7 +380,9 @@ fn encode(mut out: impl Write, song: &Song) -> Result<()> {
     }
     conductor.finish(&mut out, 0)?;
     for (index, track) in song.tracks.iter().enumerate() {
-        encode_track(&mut out, track, (index % 16) as u8)?;
+        // General MIDI players use channel 10 for drums.
+        let channel = (index % 15) as u8;
+        encode_track(&mut out, track, channel + u8::from(channel >= 9))?;
     }
     Ok(())
 }
@@ -433,13 +513,133 @@ mod tests {
     }
 
     #[test]
-    fn one_keeps_channels_together_and_reads_the_conductor() {
+    fn one_separates_channels_and_reads_the_conductor() {
         let song = parse(&file(1, &[TIME, MELODY])).unwrap();
-        assert_eq!(song.tracks.len(), 1);
-        assert_eq!(song.tracks[0].notes.len(), 3);
-        assert_eq!(song.tracks[0].name, "Key");
+        assert_eq!(song.tracks.len(), 2);
+        assert_eq!(song.tracks[0].notes.len(), 2);
+        assert!(song.tracks[0].controls.is_empty());
+        assert_eq!(song.tracks[1].notes.len(), 1);
+        assert_eq!(song.tracks[1].controls.len(), 2);
+        assert_eq!(song.tracks[0].name, "Key Ch 1");
         assert_eq!(song.tempos, [(0, 500_000)]);
         assert_eq!(song.signatures, [(0, 7, 3)]);
+    }
+
+    const LEGATO: &[u8] = &[
+        0, 0x90, 60, 90, 7, 60, 91, 0, 0x80, 60, 0, 7, 0x90, 60, 92, 0, 60, 0, 7, 60, 0, 0, 61, 99,
+        0, 61, 0, 7, 0xff, 47, 0,
+    ];
+    const LYRIC: &[u8] = &[0, 0x90, 60, 100, 0, 0xff, 5, 1, b'a', 7, 60, 0];
+    const NAMED: &[u8] = &[
+        0, 0xff, 3, 4, b'S', b'o', b'n', b'g', 0, 0xff, 3, 3, b'K', b'i', b't', 0, 0x90, 60, 90, 0,
+        0x99, 40, 90, 7, 0xff, 47, 0,
+    ];
+
+    #[test]
+    fn a_late_release_belongs_to_the_previous_strike_only_once() {
+        let song = parse(&file(0, &[LEGATO])).unwrap();
+        let times: Vec<_> = song.tracks[0]
+            .notes
+            .iter()
+            .map(|n| (n.start, n.end))
+            .collect();
+        assert_eq!(times, [(0, 7), (7, 14), (14, 21), (21, 21)]);
+    }
+
+    #[test]
+    fn running_status_survives_lyrics_and_a_chunk_can_end_between_events() {
+        let mut bytes = file(1, &[&[], LYRIC]);
+        bytes[11] = 5;
+        let song = parse(&bytes).unwrap();
+        assert_eq!(song.tracks[0].notes[0].end, 7);
+        assert_eq!(song.tracks[0].end, 7);
+        bytes.pop();
+        assert!(parse(&bytes).is_err());
+        assert!(parse(&file(1, &[TIME, &LYRIC[..LYRIC.len() - 1]])).is_err());
+    }
+
+    #[test]
+    fn track_chunks_count_even_when_the_header_disagrees() {
+        for format in [0, 1] {
+            let mut bytes = file(format, &[TIME, LEGATO]);
+            for count in [2, 1, 0] {
+                bytes[11] = count;
+                assert_eq!(parse(&bytes).unwrap().tracks[0].notes.len(), 4);
+            }
+            bytes.extend(b"trailing garbage");
+            assert_eq!(parse(&bytes).unwrap().tracks.len(), 1);
+            check_mutations(bytes);
+        }
+        assert!(parse(&file(1, &[])).is_err());
+    }
+
+    #[test]
+    fn split_channels_use_the_first_name_and_the_actual_channel() {
+        for format in [0, 1] {
+            let song = parse(&file(format, &[NAMED])).unwrap();
+            assert_eq!(song.tracks[0].name, "Song Ch 1");
+            assert_eq!(song.tracks[1].name, "Song Ch 10");
+        }
+    }
+
+    fn named_track(name: &[u8]) -> Vec<u8> {
+        let mut track = vec![0, 0xff, 3, name.len() as u8];
+        track.extend(name);
+        track.extend(LEGATO);
+        file(0, &[&track])
+    }
+
+    const NAMES: &[(&[u8], &str)] = &[
+        ("键盘".as_bytes(), "键盘"),
+        (b"\xb8\xd6\xc7\xd9", "钢琴"),
+        (b"\xbc\xfc\xc5\xcc", "键盘"),
+        (b"\x95\x32\x82\x36", "𠀀"),
+        (b"\x83\x73\x83\x41\x83\x6d", "ピアノ"),
+        (b"\x8c\xae\x94\xd5", "鍵盤"),
+        (b"Caf\xe9", "Café"),
+        (b"M\xe9lodie", "Mélodie"),
+    ];
+
+    #[test]
+    fn legacy_track_names() {
+        for &(bytes, expected) in NAMES {
+            assert_eq!(parse(&named_track(bytes)).unwrap().tracks[0].name, expected);
+        }
+    }
+
+    fn sixteen_tracks() -> Vec<u8> {
+        let mut song = Song {
+            division: 480,
+            ..Song::default()
+        };
+        for _ in 0..16 {
+            song.tracks.push(Track {
+                notes: vec![Note {
+                    start: 0,
+                    end: 480,
+                    key: 60,
+                    velocity: 90,
+                }],
+                end: 480,
+                ..Track::default()
+            });
+        }
+        let mut bytes = Vec::new();
+        encode(&mut bytes, &song).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn melodic_channels_wrap_without_using_the_drum_channel() {
+        let channels: Vec<_> = sixteen_tracks()
+            .windows(2)
+            .filter(|w| w[0] & 0xf0 == 0x90 && w[1] == 60)
+            .map(|w| w[0] & 15)
+            .collect();
+        assert_eq!(
+            channels,
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 0]
+        );
     }
 
     #[test]
@@ -448,13 +648,14 @@ mod tests {
             &[0, 60, 100][..],
             &[0, 0x90, 60, 128],
             &[0, 0xf0, 0xff, 0xff, 0xff, 127],
-            &[0, 0x90, 60, 100, 0, 0xff, 1, 0, 0, 60, 0, 0, 0xff, 47, 0],
             &[0x80, 0x80, 0x80, 0x80, 0, 0xff, 47, 0],
             &[0, 0xff, 81, 1, 1],
-            &[0, 0x90, 60, 100],
+            &[0, 0x90, 60],
             &[0, 0xff, 47, 1, 0],
         ] {
-            assert!(parse(&file(0, &[bad])).is_err(), "{bad:?}");
+            let bytes = file(0, &[bad]);
+            assert!(parse(&bytes).is_err(), "{bad:?}");
+            check_mutations(bytes);
         }
         assert!(
             parse(&file(2, &[TIME]))
@@ -462,18 +663,69 @@ mod tests {
                 .to_string()
                 .contains("format 2")
         );
+        check_mutations(file(2, &[TIME]));
         let mut bytes = file(0, &[MELODY]);
         bytes[12] = 0xe7;
         assert!(parse(&bytes).unwrap_err().to_string().contains("SMPTE"));
+        check_mutations(bytes.clone());
         bytes[12..14].fill(0);
         assert!(parse(&bytes).is_err());
+        check_mutations(bytes);
+    }
+
+    fn check_mutations(mut bytes: Vec<u8>) {
+        let check = |data: &[u8]| {
+            if let Ok(song) = parse(data) {
+                let events: usize = song
+                    .tracks
+                    .iter()
+                    .map(|t| t.notes.len() + t.controls.len())
+                    .sum();
+                assert!(song.tracks.len() <= events && events <= data.len());
+                assert!(song.tempos.len() + song.signatures.len() <= data.len());
+                // No vector should have been sized from a corrupt count or length.
+                assert!(song.tracks.capacity() <= data.len());
+                assert!(song.tempos.capacity() + song.signatures.capacity() <= data.len());
+                for track in song.tracks {
+                    assert!(track.controls.capacity() + track.notes.capacity() <= data.len());
+                    assert!(track.name.capacity() <= 4 * data.len());
+                }
+            }
+        };
+        for i in 0..bytes.len() {
+            check(&bytes[..i]);
+            let original = bytes[i];
+            for value in [0, 0x7f, 0x80, 0xff] {
+                bytes[i] = value;
+                check(&bytes);
+            }
+            bytes[i] = original;
+        }
+    }
+
+    #[test]
+    fn cut_and_replace_each_byte_of_the_corpus() {
+        for format in [0, 1] {
+            for track in [MELODY, TIME, LEGATO, NAMED, LYRIC] {
+                check_mutations(file(format, &[track]));
+                check_mutations(file(format, &[TIME, track]));
+            }
+            let mut irregular = file(format, &[&[], LYRIC]);
+            irregular[11] = 5;
+            check_mutations(irregular);
+        }
+        for &(name, _) in NAMES {
+            check_mutations(named_track(name));
+        }
+        check_mutations(sixteen_tracks());
     }
 
     #[test]
     fn every_truncation_and_ten_thousand_mutations() {
         let good = file(1, &[TIME, MELODY]);
+        let boundary = file(1, &[TIME]).len();
         for i in 0..good.len() {
-            assert!(parse(&good[..i]).is_err(), "{i}");
+            assert_eq!(parse(&good[..i]).is_ok(), i == boundary, "{i}");
         }
         let mut seed = 0x13249f51_u32;
         let mut next = || {
@@ -511,6 +763,7 @@ mod tests {
         write(&path, &song).unwrap();
         let good = std::fs::read(&path).unwrap();
         assert_eq!(parse(&good).unwrap(), song);
+        check_mutations(good.clone());
         song.tracks[0].end = MAX_DELTA * 3;
         assert!(write(&path, &song).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), good);

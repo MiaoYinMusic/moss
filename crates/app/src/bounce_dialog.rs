@@ -103,7 +103,7 @@ impl BounceDialog {
             let _ = this.update(cx, |this, cx| match result {
                 Ok(Some(path)) => {
                     let range = BounceRange::Ticks(start, end);
-                    this.bounce(&with_extension(path), range, format, cx);
+                    this.bounce(&with_extension(&path, "wav", &[]), range, format, cx);
                 }
                 Ok(None) => {}
                 Err(problem) => {
@@ -130,16 +130,17 @@ impl BounceDialog {
     }
 }
 
-fn with_extension(path: PathBuf) -> PathBuf {
-    let is_wav = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-    if is_wav {
-        return path;
+pub(crate) fn with_extension(path: &Path, extension: &str, aliases: &[&str]) -> PathBuf {
+    if path.extension().is_some_and(|e| {
+        e.eq_ignore_ascii_case(extension)
+            || aliases.iter().any(|alias| e.eq_ignore_ascii_case(alias))
+    }) {
+        return path.to_owned();
     }
-    // "Song 1.2" is a name, not a file of type "2".
-    let mut name = path.into_os_string();
-    name.push(".wav");
+    // Keep the whole name, including a version such as "Song 1.2".
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(extension);
     name.into()
 }
 
@@ -263,7 +264,7 @@ mod tests {
 
     #[test]
     fn names_with_a_dot_still_become_wav_files() {
-        let name = |path: &str| with_extension(path.into());
+        let name = |path: &str| with_extension(Path::new(path), "wav", &[]);
         assert_eq!(name("/a/Song.WAV"), PathBuf::from("/a/Song.WAV"));
         assert_eq!(name("/a/Song 1.2"), PathBuf::from("/a/Song 1.2.wav"));
         assert_eq!(name("/a/青苔"), PathBuf::from("/a/青苔.wav"));
