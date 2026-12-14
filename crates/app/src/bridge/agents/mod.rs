@@ -389,7 +389,6 @@ impl Status {
         use gpui::{Anchor, FontWeight, anchored, deferred, div, prelude::*, px};
         let panel = div()
             .floating()
-            .occlude()
             .flex()
             .flex_col()
             .gap_3()
@@ -410,6 +409,7 @@ impl Status {
                 access(cx, id, true);
             });
             panel
+                .occlude()
                 .w(px(360.))
                 .child(ui::text("agent-question", title).font_weight(FontWeight::SEMIBOLD))
                 .child(div().text_color(crate::theme::text_dim()).child(note))
@@ -435,7 +435,9 @@ impl Status {
         Some(
             div()
                 .absolute()
-                .top(px(42.))
+                // What it does comes up again and again. Show it over the lanes,
+                // where it hides no buttons and clicks go through it.
+                .top(px(if self.asking.is_some() { 42. } else { 118. }))
                 .right_0()
                 .child(deferred(at).priority(3)),
         )
