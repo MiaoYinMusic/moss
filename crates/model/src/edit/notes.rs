@@ -1,10 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use super::title;
 use crate::value::Birth;
 use crate::{
-    ChangeKind, ControlId, ControlKind, EditError, Editor, Field, MAX_TIME, Note, NoteId, SourceId,
-    Ticks,
+    ChangeKind, Control, ControlId, ControlKind, EditError, Editor, Field, MAX_TIME, Motion, Note,
+    NoteId, SourceId, Ticks,
 };
 
 /// A note to be added. Times are in time of the source; only
@@ -275,6 +276,13 @@ impl Editor {
                 "a controller event must lie inside of its region",
             ));
         }
+        // MIDI input has always been clipped to its physical limits.
+        if matches!(
+            control.kind,
+            ControlKind::Parameter { .. } | ControlKind::Controller(128..)
+        ) {
+            check_amount(control.kind, f64::from(control.amount))?;
+        }
         let id = ControlId(self.new_id());
         let birth = Birth::Control {
             source,
@@ -300,4 +308,238 @@ impl Editor {
             Ok(())
         })
     }
+
+    /// Set explicit source times and amounts without changing event identities.
+    pub fn change_controls(
+        &mut self,
+        source: SourceId,
+        controls: &[Control],
+        label: &str,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, label, |editor| {
+            editor.find_notes(source)?;
+            let old = editor.project.controls(source);
+            let known: BTreeMap<_, _> = old.iter().map(|c| (c.id, c)).collect();
+            let mut seen = BTreeSet::new();
+            for c in controls {
+                let Some(before) = known.get(&c.id) else {
+                    return Err(EditError::Impossible(
+                        "this controller event is missing from the source. Refresh the selection",
+                    ));
+                };
+                if !seen.insert(c.id) || before.kind != c.kind {
+                    return Err(EditError::WrongKind(
+                        "give each event once, with its original controller kind",
+                    ));
+                }
+                if !(0..=MAX_TIME).contains(&c.tick) {
+                    return Err(EditError::OutOfRange(
+                        "choose a controller time within the source time limits",
+                    ));
+                }
+                check_amount(c.kind, f64::from(c.amount))?;
+                if before.tick != c.tick {
+                    editor.put(c.id, Field::START, c.tick);
+                }
+                if before.amount != c.amount {
+                    editor.put(c.id, Field::AMOUNT, f64::from(c.amount));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Move a selection together until the first event reaches a limit.
+    pub fn move_controls(
+        &mut self,
+        source: SourceId,
+        ids: &[ControlId],
+        ticks: Ticks,
+        amount: f32,
+    ) -> Result<(), EditError> {
+        self.find_notes(source)?;
+        if !amount.is_finite() {
+            return Err(EditError::OutOfRange(
+                "choose a finite controller adjustment",
+            ));
+        }
+        let ids: BTreeSet<_> = ids.iter().copied().collect();
+        let list = self.project.controls(source);
+        let mut moving: Vec<_> = list
+            .iter()
+            .filter(|c| ids.contains(&c.id))
+            .copied()
+            .collect();
+        if ids.len() != moving.len() {
+            return Err(EditError::Impossible(
+                "a selected controller event is missing from the source. Refresh the selection",
+            ));
+        }
+        let (mut by, mut delta) = (ticks, amount);
+        for c in &moving {
+            by = by.clamp(-c.tick, MAX_TIME - c.tick);
+            delta = delta.clamp(c.kind.limit(-1.0) - c.amount, 1.0 - c.amount);
+        }
+        for c in &mut moving {
+            c.tick += by;
+            c.amount = c.kind.limit(c.amount + delta);
+        }
+        self.change_controls(
+            source,
+            &moving,
+            &title("Move", moving.len(), "Controller Event"),
+        )
+    }
+
+    /// Replace one lane over a half-open range in source time. For a MIDI
+    /// controller, fixed is also the value before the first event.
+    pub fn write_controls(
+        &mut self,
+        source: SourceId,
+        kind: ControlKind,
+        range: Range<Ticks>,
+        points: &[(Ticks, f64)],
+        fixed: f64,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Write Automation", |editor| {
+            editor.find_notes(source)?;
+            check_amount(kind, fixed)?;
+            if range.is_empty() || range.start < 0 || range.end > MAX_TIME {
+                return Err(EditError::OutOfRange(
+                    "choose an increasing range within the source time limits",
+                ));
+            }
+            for &(tick, value) in points {
+                if !range.contains(&tick) {
+                    return Err(EditError::OutOfRange(
+                        "put every controller event inside the write range",
+                    ));
+                }
+                check_amount(kind, value)?;
+            }
+            let old = editor.project.parameter_curve(source, kind);
+            if old.is_none() && points.is_empty() {
+                return Ok(());
+            }
+            let step = kind.motion() == Motion::Step;
+            let was = |tick: Ticks| {
+                old.as_ref()
+                    .filter(|curve| !step || tick >= curve.points()[0].0)
+                    .map_or(fixed, |curve| curve.at(tick as f64))
+            };
+            let list = editor.project.controls(source);
+            let lane = list.iter().filter(|c| c.kind == kind);
+            let (left, right) = (range.start - 1, range.end);
+            let mut new: BTreeMap<_, _> = points.iter().copied().collect();
+            // Guard both slopes, even when the new point has the same height
+            // as the cut. Steps have no incoming slope.
+            if !step && left >= 0 && !lane.clone().any(|c| c.tick == left) {
+                new.insert(left, was(left));
+            }
+            if !lane.clone().any(|c| c.tick == right) {
+                new.insert(right, was(right));
+            }
+            for c in lane.filter(|c| range.contains(&c.tick)) {
+                editor.put(c.id, Field::DELETED, true);
+            }
+            for (tick, value) in new {
+                editor.put_control(
+                    source,
+                    &NewControl {
+                        tick,
+                        kind,
+                        amount: value as f32,
+                    },
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn delete_control_kind(
+        &mut self,
+        source: SourceId,
+        kind: ControlKind,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Delete Controller Events", |editor| {
+            editor.find_notes(source)?;
+            check_amount(kind, 0.0)?;
+            for c in editor
+                .project
+                .controls(source)
+                .iter()
+                .filter(|c| c.kind == kind)
+            {
+                editor.put(c.id, Field::DELETED, true);
+            }
+            Ok(())
+        })
+    }
+
+    /// Tolerance is a fraction of the full travel. Returns the number removed.
+    pub fn thin_controls(
+        &mut self,
+        source: SourceId,
+        kind: ControlKind,
+        tolerance: f64,
+    ) -> Result<usize, EditError> {
+        self.edit(ChangeKind::Edit, "Thin Out Controller Events", |editor| {
+            editor.find_notes(source)?;
+            check_amount(kind, 0.0)?;
+            if !(0.0..=1.0).contains(&tolerance) {
+                return Err(EditError::OutOfRange(
+                    "choose a thinning tolerance from 0 to 1",
+                ));
+            }
+            let list = editor.project.controls(source);
+            let lane = list.iter().filter(|c| c.kind == kind);
+            let point = |c: &Control| (c.tick, f64::from(c.amount));
+            let points: Vec<_> = lane.clone().map(point).collect();
+            let kept = if kind.motion() == Motion::Step {
+                // Compare against the last step that stayed. Comparing adjacent
+                // steps could erase a slow sweep altogether.
+                let scale = if kind == ControlKind::PitchBend {
+                    2.0
+                } else {
+                    1.0
+                };
+                let mut kept = Vec::new();
+                for &(tick, value) in &points {
+                    if kept.last().is_none_or(|&(_, last): &(Ticks, f64)| {
+                        (value - last).abs() > tolerance * scale
+                    }) {
+                        kept.push((tick, value));
+                    }
+                }
+                kept
+            } else {
+                crate::thinned(&points, kind.motion(), |v| v, tolerance)
+            };
+            let count = points.len() - kept.len();
+            let mut kept = kept.into_iter().peekable();
+            for c in lane {
+                if kept.next_if(|p| *p == point(c)).is_none() {
+                    editor.put(c.id, Field::DELETED, true);
+                }
+            }
+            Ok(count)
+        })
+    }
+}
+
+fn check_amount(kind: ControlKind, amount: f64) -> Result<(), EditError> {
+    if matches!(kind, ControlKind::Controller(128..)) {
+        return Err(EditError::OutOfRange(
+            "choose a MIDI controller from 0 to 127",
+        ));
+    }
+    let low = f64::from(kind.limit(-1.0));
+    if !(low..=1.0).contains(&amount) {
+        return Err(EditError::OutOfRange(if low < 0.0 {
+            "set pitch bend between -1 and 1"
+        } else {
+            "set the controller value between 0 and 1"
+        }));
+    }
+    Ok(())
 }

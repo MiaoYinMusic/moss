@@ -7,6 +7,7 @@ use std::task::{Context, Poll, Waker};
 
 use moss_engine::AudioProcessor;
 use moss_host::{AudioConfig, Health, KeyPress, PluginError, PluginInfo, PluginProcess, Timing};
+use moss_host::{ParameterInfo, TimedEdit};
 use moss_model::Plugin;
 
 /// What a plugin will answer. The request is under way already or starts with the
@@ -66,9 +67,53 @@ pub trait LoadedPlugin {
     /// In samples. Can be any number.
     fn latency(&self) -> u32;
     fn timing(&self) -> Timing;
+
+    fn take_edits(&self) -> Vec<TimedEdit> {
+        Vec::new()
+    }
+    fn parameter_revision(&self) -> u32 {
+        0
+    }
+    fn parameters(&self) -> Reply<Vec<ParameterInfo>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+    fn parameter_values(&self, _ids: &[u32]) -> Reply<Vec<f64>> {
+        unavailable()
+    }
+    fn text_of(&self, _id: u32, _value: f64) -> Reply<String> {
+        unavailable()
+    }
+    fn set_parameter(&self, _id: u32, _value: f64) -> Reply<()> {
+        unavailable()
+    }
+}
+
+fn unavailable<T: 'static>() -> Reply<T> {
+    Box::pin(std::future::ready(Err(PluginError::Refused(
+        "This plug-in has no parameters.".into(),
+    ))))
 }
 
 impl LoadedPlugin for PluginProcess {
+    fn take_edits(&self) -> Vec<TimedEdit> {
+        self.take_edits()
+    }
+    fn parameter_revision(&self) -> u32 {
+        self.parameter_revision()
+    }
+    fn parameters(&self) -> Reply<Vec<ParameterInfo>> {
+        Box::pin(self.parameters())
+    }
+    fn parameter_values(&self, ids: &[u32]) -> Reply<Vec<f64>> {
+        Box::pin(self.parameter_values(ids))
+    }
+    fn text_of(&self, id: u32, value: f64) -> Reply<String> {
+        Box::pin(self.text_of(id, value))
+    }
+    fn set_parameter(&self, id: u32, value: f64) -> Reply<()> {
+        Box::pin(self.set_parameter(id, value))
+    }
+
     fn health(&self) -> Health {
         self.health()
     }

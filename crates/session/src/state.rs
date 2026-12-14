@@ -84,6 +84,8 @@ pub struct Changed {
     pub files: BTreeSet<FileHash>,
     /// The status or the window of their plugins.
     pub slots: BTreeSet<SlotId>,
+    /// A parameter list, value, display string or gesture changed.
+    pub parameters: BTreeSet<SlotId>,
     /// What [`Session::jobs`](crate::Session::jobs) returns.
     pub jobs: bool,
     /// The connection, the people, or who leads when listening together.
@@ -177,6 +179,7 @@ pub(crate) struct Mix {
     /// while automation is written. Counts instead of their curve and of what is in
     /// the project.
     pub held: BTreeMap<Automated, f64>,
+    pub held_parameters: BTreeSet<(SlotId, u32)>,
     /// Those that are not Read.
     pub modes: BTreeMap<TrackId, AutomationMode>,
     /// The engine does not know the newest state yet.

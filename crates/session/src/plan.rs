@@ -201,6 +201,7 @@ struct Song {
 struct Planned {
     notes: Arc<[PlanNote]>,
     controls: Arc<[PlanControl]>,
+    parameters: Arc<[(SlotId, u32, moss_model::Curve)]>,
     clips: Arc<[PlanClip]>,
     needs: Vec<Need>,
     /// Tracks whose instruments have made some of the sound.
@@ -249,7 +250,7 @@ impl Planner {
         }
         let buses = project.strips_in_order().into_iter();
         let buses = buses.filter(|strip| !strip.kind.has_clips());
-        let buses = buses.map(|bus| mix.strip(project, material, bus.id));
+        let buses = buses.map(|bus| mix.strip(project, material, bus.id, &[]));
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
             let planned = (self.tracks.entry(id))
@@ -265,7 +266,7 @@ impl Planner {
                 notes,
                 controls,
                 clips: planned.clips,
-                ..mix.strip(project, material, id)
+                ..mix.strip(project, material, id, &planned.parameters)
             }
         });
         Plan {
@@ -310,7 +311,13 @@ impl Need {
 
 impl Mix {
     /// Everything about a strip that is not on the timeline.
-    fn strip(&self, project: &Project, material: &impl Material, id: TrackId) -> PlanTrack {
+    fn strip(
+        &self,
+        project: &Project,
+        material: &impl Material,
+        id: TrackId,
+        region: &[(SlotId, u32, moss_model::Curve)],
+    ) -> PlanTrack {
         let key = key_of(id);
         // Deleted by somebody during a recording.
         let Some(track) = project.track(id) else {
@@ -358,6 +365,16 @@ impl Mix {
             })
         });
         let mut parameters: Vec<_> = knobs.collect();
+        parameters.extend(region.iter().filter_map(|(slot, parameter, curve)| {
+            if self.held_parameters.contains(&(*slot, *parameter)) {
+                return None;
+            }
+            Some(PlanParameter {
+                slot: material.place_of(*slot)?,
+                parameter: *parameter,
+                curve: curve.clone(),
+            })
+        }));
         parameters.sort_by_key(|knob| (knob.slot, knob.parameter));
         PlanTrack {
             key,
@@ -451,6 +468,7 @@ impl Planned {
         Self {
             notes: [].into(),
             controls: [].into(),
+            parameters: [].into(),
             clips: clips.collect(),
             needs,
             borrowed: Vec::new(),
@@ -461,7 +479,11 @@ impl Planned {
     fn of_notes(project: &Project, material: &impl Material, track: TrackId) -> Self {
         let is_live = material.plays_live(track);
         let performance = match is_live {
-            true => project.performance(track),
+            true => project.performance_of(
+                project
+                    .clips_on(track)
+                    .filter(|c| !c.muted && plays_here(c)),
+            ),
             false => Performance::default(),
         };
         let from_files =
@@ -486,6 +508,7 @@ impl Planned {
         Self {
             notes: plan_notes(&performance),
             controls: plan_controls(&performance),
+            parameters: region_parameters(project, track, performance).collect(),
             clips: clips.into(),
             needs,
             borrowed: project.borrowed_instruments(track),
@@ -686,6 +709,31 @@ pub(crate) fn region_sound(
     }
 }
 
+/// Resolve against the complete strip before looking up the smaller set of
+/// processors that actually play here or in a render.
+pub(crate) fn region_parameters(
+    project: &Project,
+    track: TrackId,
+    performance: Performance,
+) -> impl Iterator<Item = (SlotId, u32, moss_model::Curve)> {
+    let ignored = project.track(track).is_none_or(|t| t.ignores_automation);
+    performance
+        .parameters
+        .into_iter()
+        .filter_map(move |(kind, curve)| {
+            let ControlKind::Parameter {
+                device,
+                nth,
+                parameter,
+            } = kind
+            else {
+                return None;
+            };
+            let slot = project.parameter_slot(track, device, nth)?;
+            (!ignored).then_some((slot, parameter, curve))
+        })
+}
+
 pub(crate) fn plan_notes(performance: &Performance) -> Arc<[PlanNote]> {
     PlanNote::sorted(performance.notes.iter().map(|note| PlanNote {
         start: note.start,
@@ -696,20 +744,23 @@ pub(crate) fn plan_notes(performance: &Performance) -> Arc<[PlanNote]> {
 }
 
 pub(crate) fn plan_controls(performance: &Performance) -> Arc<[PlanControl]> {
-    let controls = performance.controls.iter().map(|control| PlanControl {
-        tick: control.tick,
-        kind: note_kind(control.kind, control.amount),
+    let controls = performance.controls.iter().filter_map(|control| {
+        Some(PlanControl {
+            tick: control.tick,
+            kind: note_kind(control.kind, control.amount)?,
+        })
     });
     controls.collect()
 }
 
 /// As the engine and plugins get it.
-pub(crate) fn note_kind(kind: ControlKind, value: f32) -> NoteKind {
-    match kind {
+pub(crate) fn note_kind(kind: ControlKind, value: f32) -> Option<NoteKind> {
+    Some(match kind {
+        ControlKind::Parameter { .. } => return None,
         ControlKind::Controller(controller) => NoteKind::Control { controller, value },
         ControlKind::PitchBend => NoteKind::PitchBend(value),
         ControlKind::Pressure => NoteKind::Pressure(value),
-    }
+    })
 }
 
 /// The lowest volume of a fader is silence.

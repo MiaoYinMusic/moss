@@ -390,6 +390,22 @@ pub enum ControlKind {
     PitchBend,
     /// Channel pressure, 0 to 1.
     Pressure,
+    /// Normalized VST3 value, 0 to 1. Count matching classes from zero,
+    /// including bypassed slots, so that a copy can use its own plug-ins.
+    Parameter {
+        device: [u8; 16],
+        nth: u8,
+        parameter: u32,
+    },
+}
+
+impl ControlKind {
+    pub fn motion(self) -> Motion {
+        match self {
+            Self::Parameter { .. } => Motion::Straight,
+            Self::Controller(_) | Self::PitchBend | Self::Pressure => Motion::Step,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -117,7 +117,21 @@ impl Project {
         let mut controls: Vec<_> = (controls.iter())
             .map(|control| (control.tick, control.kind, control.amount.to_bits()))
             .collect();
-        controls.sort_unstable();
+        // At a simultaneous parameter edit the last event wins. Keep their
+        // source order (by id) without hashing the ids of independent copies.
+        controls.sort_by_key(|&(tick, kind, bits)| {
+            let order = if matches!(kind, ControlKind::Parameter { .. }) {
+                0
+            } else {
+                bits
+            };
+            (tick, kind, order)
+        });
+        // Bypassed instances count for addressing but are absent from the
+        // render. Include the binding without changing recipes of older songs.
+        let has_parameters = controls
+            .iter()
+            .any(|(_, kind, _)| matches!(kind, ControlKind::Parameter { .. }));
         let ingredients = Ingredients {
             notes,
             controls,
@@ -140,6 +154,16 @@ impl Project {
             // Number 1 did not wait for the sounds of a plug-in, and could be silent.
             hash.update(b"moss recipe 2\0");
             hash.update(&music);
+            if has_parameters {
+                hash.update(b"region parameters");
+                hash.update([u8::from(
+                    self.track(sound_from).is_some_and(|t| t.ignores_automation),
+                )]);
+                for slot in &segment {
+                    let nth = self.parameter_device(slot.id).map(|(_, nth)| nth);
+                    hash.update(nth.map_or(u16::MAX, u16::from).to_le_bytes());
+                }
+            }
             hash.update(tempo.map_or([0; 8], |bpm| bpm.to_bits().to_le_bytes()));
             hash.finalize().into()
         };

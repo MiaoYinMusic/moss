@@ -650,6 +650,16 @@ impl Editor {
                 };
                 editor.put_control(source, &control)?;
             }
+            for (kind, curve) in played.parameters {
+                for &(tick, value) in curve.points() {
+                    let control = NewControl {
+                        tick: tick - bar.start,
+                        kind,
+                        amount: value as f32,
+                    };
+                    editor.put_control(source, &control)?;
+                }
+            }
             let joined = ClipId(editor.new_id());
             editor.put(joined, Field::BIRTH, Birth::Clip);
             editor.put(joined, Field::SOURCE, Value::Object(source.0));

@@ -396,6 +396,27 @@ impl Project {
         self.slots.get(&id)
     }
 
+    /// The nth instance of this VST3 class, including bypassed slots.
+    pub fn parameter_slot(&self, track: TrackId, device: [u8; 16], nth: u8) -> Option<SlotId> {
+        self.instances(track, device).nth(usize::from(nth))
+    }
+
+    /// The address used by region automation. Built-in effects have none.
+    pub fn parameter_device(&self, slot: SlotId) -> Option<([u8; 16], u8)> {
+        let found = self.slot(slot)?;
+        let device = found.device.vst3()?.class_id;
+        let nth = self
+            .instances(found.track, device)
+            .position(|id| id == slot)?;
+        Some((device, nth.try_into().ok()?))
+    }
+
+    fn instances(&self, track: TrackId, device: [u8; 16]) -> impl Iterator<Item = SlotId> {
+        self.slots(track)
+            .iter()
+            .filter_map(move |slot| (slot.device.vst3()?.class_id == device).then_some(slot.id))
+    }
+
     pub fn instrument(&self, track: TrackId) -> Option<&Slot> {
         let first = self.slots(track).first();
         first.filter(|slot| slot.device.is_instrument())

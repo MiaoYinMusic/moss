@@ -104,6 +104,7 @@ impl Bouncing {
         let mix = Mix {
             recorded: Default::default(),
             held: Default::default(),
+            held_parameters: Default::default(),
             master_db: 0.0,
             ..core.mix.clone()
         };

@@ -58,6 +58,7 @@ pub(super) type Leaving = (Seat, Box<dyn LoadedPlugin>);
 
 pub(super) struct Running {
     pub plugin: Box<dyn LoadedPlugin>,
+    pub parameters: super::parameters::Parameters,
     /// The settings of the project that it has.
     settings: Option<FileHash>,
     restore: Option<Restore>,
@@ -134,7 +135,7 @@ impl Live {
         }
     }
 
-    fn running(&self) -> Option<&Running> {
+    pub fn running(&self) -> Option<&Running> {
         match &self.phase {
             Phase::Running(running) => Some(running),
             _ => None,
@@ -277,6 +278,7 @@ impl Live {
         self.seat = Seat::Waiting(processor);
         self.phase = Phase::Running(Box::new(Running {
             plugin,
+            parameters: Default::default(),
             settings: None,
             restore: None,
             keeper: None,
@@ -344,6 +346,7 @@ impl Live {
         if let Phase::Running(running) = &mut self.phase
             && let Some(keeper) = &mut running.keeper
         {
+            running.parameters.hurry_when_set = running.parameters.is_setting();
             keeper.hurry(&*running.plugin, now);
         }
     }
