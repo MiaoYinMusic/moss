@@ -15,6 +15,9 @@ use moss_model::{
 
 type Pt = Point<Pixels>;
 
+const NO_REGIONS: &str =
+    "This channel cannot hold regions. Choose an audio or software instrument track.";
+
 #[derive(Clone, Copy, Debug)]
 pub struct Band {
     pressed: Pt,
@@ -265,8 +268,16 @@ impl Timeline {
             return self.paste_points(at, cx);
         }
         self.document.update(cx, |w, cx| {
-            if let Some(track) = w.selection().track
-                && let Some(ids) = w.edit(cx, |e| self.clipboard.paste(e, track, at))
+            let Some(track) = w.selection().track else {
+                return;
+            };
+            if w.project()
+                .track(track)
+                .is_some_and(|t| !t.kind.has_clips())
+            {
+                return w.complain(NO_REGIONS, cx);
+            }
+            if let Some(ids) = w.edit(cx, |e| self.clipboard.paste(e, track, at))
                 && !ids.is_empty()
             {
                 w.select(Some(track), ids, cx);
@@ -406,10 +417,12 @@ impl Timeline {
             }));
         } else if (event.click_count == 2 || self.tool == Tool::Pencil)
             && let Some(id) = self.track_under(p, cx)
-            && w.project()
-                .track(id)
-                .is_some_and(|t| t.kind == TrackKind::Instrument)
+            && let Some(kind) = w.project().track(id).map(|t| t.kind)
+            && kind != TrackKind::Audio
         {
+            if !kind.has_clips() {
+                return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
+            }
             let start = self.snapped_tick_under(p, m, cx);
             self.add_region(id, start, cx);
         } else {
@@ -571,6 +584,19 @@ impl Timeline {
 
     pub fn release_region(&mut self, drag: RegionDrag, cx: &mut Context<Self>) {
         let preview = std::mem::take(&mut self.preview);
+        // Dropping on a bus must not move the region along its original track.
+        if drag.part == Part::Move
+            && !preview.is_empty()
+            && let Some(id) = self.track_under(drag.now, cx)
+            && self
+                .document
+                .read(cx)
+                .project()
+                .track(id)
+                .is_some_and(|t| !t.kind.has_clips())
+        {
+            return self.document.update(cx, |w, cx| w.complain(NO_REGIONS, cx));
+        }
         self.document.update(cx, |w, cx| {
             let Some(c) = w.project().clip(drag.id) else {
                 return;

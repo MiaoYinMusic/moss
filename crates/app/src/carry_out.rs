@@ -32,7 +32,26 @@ impl Shell {
     fn with_transport(&self, root: Div, cx: &Context<Self>) -> Div {
         root.on_action(in_shell::<PlayOrStop>(cx, Self::play_or_stop))
             .on_action(in_shell::<PlayFromSelection>(cx, Self::play_from_selection))
-            .on_action(in_shell::<Record>(cx, Self::record))
+            .on_action(in_shell::<Record>(cx, |this, cx| {
+                let w = this.document.read(cx);
+                let selected = w.selection().track.and_then(|id| w.project().track(id));
+                // R can still stop a pass or start one on armed audio tracks.
+                if selected.is_some_and(|track| !track.kind.has_clips())
+                    && !w.session().transport().recording
+                    && !w
+                        .project()
+                        .tracks_in_order()
+                        .iter()
+                        .any(|t| w.track_state(t.id).armed)
+                {
+                    this.complain(
+                        "Select an audio or software instrument track to record.",
+                        cx,
+                    );
+                } else {
+                    this.record(cx);
+                }
+            }))
             .when(
                 self.document.read(cx).session().transport().recording,
                 |root| root.on_action(in_shell::<DiscardRecording>(cx, Self::discard_recording)),
@@ -125,13 +144,13 @@ impl Shell {
         let root = root
             .when(can_undo, |root| {
                 root.on_action(in_shell::<Undo>(cx, |this, cx| {
-                    this.timeline.update(cx, Timeline::cancel_swipe);
+                    this.timeline.update(cx, Timeline::cancel_before_history);
                     this.document.update(cx, |document, cx| document.undo(cx));
                 }))
             })
             .when(can_redo, |root| {
                 root.on_action(in_shell::<Redo>(cx, |this, cx| {
-                    this.timeline.update(cx, Timeline::cancel_swipe);
+                    this.timeline.update(cx, Timeline::cancel_before_history);
                     this.document.update(cx, |document, cx| document.redo(cx));
                 }))
             });
@@ -347,7 +366,9 @@ impl Shell {
         .on_action(in_timeline::<NextTrack>(cx, |t, cx| t.step_track(1, cx)))
         .on_action(in_timeline::<MuteTrack>(cx, |t, cx| t.mute_track(cx)))
         .on_action(in_timeline::<SoloTrack>(cx, |t, cx| t.solo_track(cx)))
-        .on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx)))
+        .when(track.kind.has_clips(), |root| {
+            root.on_action(in_timeline::<ArmTrack>(cx, |t, cx| t.arm_track(cx)))
+        })
     }
 }
 

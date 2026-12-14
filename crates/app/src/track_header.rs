@@ -27,7 +27,7 @@ enum Control {
 
 #[derive(Clone, Copy, Debug)]
 pub struct HeaderDrag {
-    track: TrackId,
+    pub(crate) track: TrackId,
     pressed: Pt,
     control: Control,
     moved: bool,
@@ -351,7 +351,11 @@ impl Timeline {
         }
         let layout = Header::new(self, row);
         let alt = event.modifiers.alt;
-        if let Some(i) = layout.buttons.iter().position(|b| b.contains(&p)) {
+        let track = self.document.read(cx).project().track(id);
+        let has_regions = track.is_some_and(|track| track.kind.has_clips());
+        if let Some(i) = layout.buttons.iter().position(|b| b.contains(&p))
+            && (i != 2 || has_regions)
+        {
             match i {
                 0 => self.mute(id, cx),
                 1 => self.document.update(cx, |w, cx| w.toggle_solo(id, alt, cx)),
@@ -535,6 +539,9 @@ pub fn paint_header(
     .enumerate()
     {
         let b = layout.buttons[i];
+        if i == 2 && !track.kind.has_clips() {
+            continue;
+        }
         if i == 2 && locked {
             // Nobody else can play it.
             p.icon(Icon::Lock, b.center(), 13., visible, theme::text_dim());

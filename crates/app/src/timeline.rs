@@ -248,7 +248,7 @@ impl Timeline {
         cx.notify();
     }
 
-    fn sync_with_document(&mut self, cx: &Context<Self>) {
+    fn sync_with_document(&mut self, cx: &mut Context<Self>) {
         let document = self.document.read(cx);
         if document.is_closed() {
             return;
@@ -267,22 +267,29 @@ impl Timeline {
         }
         let is_gone = |gesture: &Gesture| match gesture {
             Gesture::Region(drag) => project.clip(drag.id).is_none(),
+            Gesture::Header(drag) => project.track(drag.track).is_none(),
             Gesture::Swipe(swipe) => !swipe.is_current(project),
-            Gesture::Curve(drag) => project.track_of(drag.lane.of).is_none(),
+            Gesture::Curve(drag) => {
+                project.track(drag.lane.track).is_none()
+                    || project.track_of(drag.lane.of) != Some(drag.lane.track)
+            }
             _ => false,
         };
-        if self.gesture.as_ref().is_some_and(is_gone) {
-            self.gesture = None;
-            self.preview.clear();
-        }
-        if !self.document.read(cx).selection().regions.is_empty() {
+        self.automation.follow_selection(document);
+        if !document.selection().regions.is_empty() {
             self.selected_signature = None;
-            self.automation.deselect();
         }
         self.selected_signature = self.selected_signature.filter(|selected| {
             let mut signatures = project.bars().signatures();
             signatures.any(|(start, _)| start == *selected)
         });
+        if self.gesture.as_ref().is_some_and(is_gone) {
+            if let Some(Gesture::Header(drag)) = self.gesture {
+                self.cancel_header(drag, cx);
+            }
+            self.gesture = None;
+            self.preview.clear();
+        }
     }
 
     pub fn selected_clip<'a>(&self, cx: &'a Context<Self>) -> Option<&'a Clip> {
@@ -616,6 +623,19 @@ impl Timeline {
         cx.emit(OpenMenu { popup, at });
         cx.notify();
         true
+    }
+
+    // A release after undo must not write the old preview over the restored curve.
+    pub(crate) fn cancel_before_history(&mut self, cx: &mut Context<Self>) {
+        match self.gesture {
+            Some(Gesture::Curve(_) | Gesture::Header(_)) => {
+                if let Some(Gesture::Header(drag)) = self.gesture.take() {
+                    self.cancel_header(drag, cx);
+                }
+                cx.notify();
+            }
+            _ => self.cancel_swipe(cx),
+        }
     }
 
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
