@@ -1957,6 +1957,8 @@ fn bounced_regions_hear_all_of_the_track_that_steers_them() {
         let gate = rig.insert_effect(voice, Effect::Gate, None).unwrap();
         rig.edit(|e| {
             e.copy_clips(&[to(first, key, BAR)], false)?;
+            // It goes on long after what is bounced.
+            e.copy_clips(&[to(first, key, 20 * BAR)], false)?;
             let mut source = key;
             if through_a_bus {
                 source = e.add_track(TrackKind::Bus, "Keys", None)?;
@@ -1981,7 +1983,33 @@ fn bounced_regions_hear_all_of_the_track_that_steers_them() {
         // region of the key that was not chosen keeps the gate open.
         assert_loud(&sound, 1, 3, 0.8);
         assert_loud(&sound, 5, 7, 0.4);
+        let frames = sound.len() as f64 / 2.;
+        let bars = frames / rig.project().tempo().frames_at(BAR as f64);
+        assert!(bars < 4., "{through_a_bus}: {bars} bars");
     }
+}
+
+#[test]
+fn arming_a_group_leaves_out_the_instrument_of_somebody_else() {
+    let mut anna = Rig::new("Anna");
+    let (organ, _) = anna.add_instrument("Organ");
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let (keys, _) = ben.add_instrument("Keys");
+    let voice = ben
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let group = ben
+        .edit(|e| e.add_group("All", 1, &[voice, organ]))
+        .unwrap();
+    ben.edit(|e| e.set_group_setting(group, moss_model::Field::GROUP_RECORD_ENABLE, true))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    ben.arm_track(keys, true);
+    ben.arm_track(voice, true);
+    ben.tick();
+    assert!(ben.track_state(voice).armed && ben.track_state(keys).armed);
+    assert!(!ben.track_state(organ).armed);
 }
 
 #[test]

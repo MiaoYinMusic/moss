@@ -11,6 +11,10 @@ use crate::{AudioSpan, Clip, FlexId, Project, Recording, SAMPLE_RATE, SourceId, 
 /// Two markers are never heard closer together than this: one millisecond.
 pub(crate) const CLOSEST: i64 = SAMPLE_RATE as i64 / 1000;
 
+/// A hit this close to a marker is the one that the marker holds. In another
+/// microphone it is a little earlier or later. Slicing keeps that distance.
+const SAME_HIT: i64 = 20 * CLOSEST;
+
 /// How the sound between the markers is made to fit. A setting of the track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum FlexMode {
@@ -279,6 +283,13 @@ impl FlexMap {
             Arc::from(part)
         };
         Self(slice(&self.0), Some(slice(clock)))
+    }
+
+    /// Whether a marker holds the hit at this frame already.
+    pub(crate) fn holds(&self, frame: i64) -> bool {
+        let next = self.0.partition_point(|point| point.frame < frame);
+        let near = &self.0[next.saturating_sub(1)..self.0.len().min(next + 1)];
+        (near.iter()).any(|point| (point.frame - frame).abs() <= SAME_HIT)
     }
 
     pub fn changes_tempo(&self) -> bool {

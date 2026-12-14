@@ -8,7 +8,7 @@ use crate::SAMPLE_RATE;
 use crate::effects::knobs_of;
 use crate::plan::{Material, Need, Planner, RegionSound, Samples, Shape, region_sound};
 use crate::state::{Core, Mix, key_of};
-use moss_engine::{MAX_SLOTS, Plan, TrackKey};
+use moss_engine::{MAX_SLOTS, Plan, PlanTrack, TrackKey};
 use moss_model::{Automated, Clip, ClipId, FileHash, Project, SlotId, TempoMap, Ticks, TrackId};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -221,6 +221,7 @@ impl Snapshot {
                 }
             }
         }
+        let own = plan.tracks.len();
         for mut track in plans.flat_map(|plan| plan.tracks) {
             track.output_is_off |= !track.output.is_some_and(is_key);
             for send in std::sync::Arc::make_mut(&mut track.sends) {
@@ -296,7 +297,8 @@ impl Snapshot {
                         .iter()
                         .all(|&id| self.project.clip(id).is_none_or(|c| c.repeats_until <= end))))
         {
-            end = with_file_tails(&plan, self.project.tempo(), end);
+            // What only steers an effect can go on for much longer.
+            end = with_file_tails(&plan.tracks[..own], self.project.tempo(), end);
         }
         self.missing.extend(missing);
         (plan, parts, end)
@@ -305,15 +307,12 @@ impl Snapshot {
 
 /// A live effect dies away after the range. The engine stops reading files
 /// there, so leave room for releases and short fades already in a print.
-fn with_file_tails(plan: &Plan, tempo: &TempoMap, end: Ticks) -> Ticks {
-    let clips = plan
-        .tracks
-        .iter()
-        .filter(|t| !t.output_is_off)
-        .flat_map(|track| {
-            let prints = track.prints.iter().flat_map(|prints| &*prints.clips);
-            track.clips.iter().chain(prints)
-        });
+fn with_file_tails(tracks: &[PlanTrack], tempo: &TempoMap, end: Ticks) -> Ticks {
+    let heard = tracks.iter().filter(|t| !t.output_is_off);
+    let clips = heard.flat_map(|track| {
+        let prints = track.prints.iter().flat_map(|prints| &*prints.clips);
+        track.clips.iter().chain(prints)
+    });
     clips.fold(end, |end, clip| {
         let available = if clip.reversed {
             clip.first_frame as f64

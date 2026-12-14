@@ -660,6 +660,9 @@ impl Session {
         let Some(&(_, start)) = starts.first() else {
             return Err(SessionError::say("This control has been removed."));
         };
+        let is_silent = |value: f64| {
+            matches!(of, Automated::Volume(_) | Automated::Level(_)) && value <= MIN_VOLUME_DB
+        };
         let mut tracks = Vec::new();
         let mut fixed = Vec::new();
         for &(target, initial) in &starts {
@@ -668,9 +671,13 @@ impl Session {
             }
             let next = if target == of
                 || matches!(of, Automated::Mute(_))
-                || value == MIN_VOLUME_DB && start > MIN_VOLUME_DB
+                || is_silent(value) && !is_silent(start)
+                || is_silent(start) && is_silent(initial)
             {
                 value
+            } else if is_silent(start) || is_silent(initial) {
+                // Silence is no number that a way could be measured from.
+                initial
             } else {
                 target.limit(initial + (value - start))
             };

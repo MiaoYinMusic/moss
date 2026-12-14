@@ -1,5 +1,7 @@
 //! Flex Time: moving what is heard inside of a recording.
 
+use std::collections::HashMap;
+
 use super::clips::SHORTEST;
 use super::title;
 use crate::flex::CLOSEST;
@@ -7,8 +9,9 @@ use crate::table::Record;
 use crate::takes::folder_of;
 use crate::value::Birth;
 use crate::{
-    ChangeKind, Choice, Clip, ClipId, EditError, Editor, Field, FlexId, FlexMap, FlexMode,
-    FlexPoint, MAX_TIME, Recording, SourceId, SwingGrid, Ticks, TrackId, TrackKind, Value,
+    ChangeId, ChangeKind, Choice, Clip, ClipId, EditError, Editor, Field, FileHash, FlexId,
+    FlexMap, FlexMode, FlexPoint, MAX_TIME, Recording, SourceId, SwingGrid, Ticks, TrackId,
+    TrackKind, Value,
 };
 
 /// Quantizing stretches sound at most this much, and leaves out hits that would
@@ -139,15 +142,16 @@ impl Editor {
         })
     }
 
-    /// A recording makes every source of one pass in the same change. A
-    /// separate performance at the same location must keep its own timing.
+    /// The regions that other microphones of a Quantize Locked group have recorded
+    /// in the same pass as this one. A separate performance at the same location
+    /// must keep its own timing.
     pub fn quantize_partners(&self, id: ClipId) -> Result<Vec<ClipId>, EditError> {
         let clip = self.find_clip(id)?;
         let project = self.project();
-        let source = self
-            .document
-            .record(clip.source.0)
-            .ok_or(EditError::NoSuchSource(clip.source))?;
+        let created = |source: SourceId| self.document.record(source.0).map(Record::created);
+        if created(clip.source).is_none() {
+            return Err(EditError::NoSuchSource(clip.source));
+        }
         let Some(reference) = project.recording(clip.source) else {
             return Ok(Vec::new());
         };
@@ -165,18 +169,54 @@ impl Editor {
                     continue;
                 }
                 if let Some(r) = project.recording(c.source)
-                    && self
-                        .document
-                        .record(c.source.0)
-                        .is_some_and(|s| s.created() == source.created())
                     && (r.frames, r.beat_zero, &r.tempo)
                         == (reference.frames, reference.beat_zero, &reference.tempo)
                 {
-                    others.push(c.id);
+                    others.push((c.id, c.source, r.file));
                 }
             }
         }
-        Ok(others)
+        if others.is_empty() {
+            return Ok(Vec::new());
+        }
+        // One pass creates its sources in the same change. A region that became
+        // different from its copies has a source of its own since then, so look
+        // for the oldest one with the same file, also if nothing plays it now.
+        let mut passes: HashMap<FileHash, ChangeId> = HashMap::new();
+        for (_, record) in self.document.objects() {
+            if let Some(Birth::Recording(birth)) = record.birth() {
+                let pass = passes.entry(birth.file).or_insert(record.created());
+                *pass = record.created().min(*pass);
+            }
+        }
+        let (pass, now) = (passes.get(&reference.file), created(clip.source));
+        others.retain(|(_, source, file)| created(*source) == now || passes.get(file) == pass);
+        Ok(others.into_iter().map(|(id, ..)| id).collect())
+    }
+
+    /// Gives all these regions the markers of the first one, with the very same
+    /// frames of the file. Moving the hits of each microphone by itself would
+    /// change the delay between them.
+    pub(super) fn put_flex_together(
+        &mut self,
+        regions: &[ClipId],
+        points: &[FlexPoint],
+    ) -> Result<(), EditError> {
+        for &id in regions {
+            let part = self.flexing(id)?;
+            let track = part.clip.track;
+            if FlexMode::allows_reverse(self.find_track(track)?.flex)
+                && self.project.check_timing(track).is_err()
+            {
+                return Err(EditError::Impossible(
+                    "Quantize Locked moves all tracks of this group. Turn off Reverse on each of \
+                     them first.",
+                ));
+            }
+            self.put_flex(&part, points)?;
+            self.set_track_flex(track, Some(FlexMode::Slicing))?;
+        }
+        Ok(())
     }
 
     /// Moves hits towards the nearest multiple of `grid` on the timeline, counted
@@ -223,17 +263,10 @@ impl Editor {
             if others.is_empty() {
                 return editor.put_flex(&flexing, &points);
             }
-            let points = protect_attacks(&points, flexing.edges);
-            // Use the very same file-frame coordinates, including edges and
-            // old markers. Re-snapping each microphone would change the delay.
-            for id in std::iter::once(clip).chain(others.iter().copied()) {
-                let part = editor.flexing(id)?;
-                editor.put_flex(&part, &points)?;
-                editor.set_track_flex(part.clip.track, Some(FlexMode::Slicing))?;
-            }
+            let regions: Vec<_> = std::iter::once(clip).chain(others).collect();
+            editor.put_flex_together(&regions, &points)?;
             if let Some(scope) = &mut editor.gesture {
-                scope.done.insert(clip);
-                scope.done.extend(others);
+                scope.done.extend(regions);
             }
             Ok(())
         })
@@ -391,7 +424,9 @@ impl Editor {
     ) -> Vec<(FlexPoint, f64)> {
         let (first, last) = flexing.edges;
         let markers = flexing.map.points().iter().map(|point| point.frame);
-        let mut frames: Vec<_> = (markers.chain(transients.iter().copied()))
+        let free = transients.iter().copied();
+        let free = free.filter(|frame| !flexing.map.holds(*frame));
+        let mut frames: Vec<_> = (markers.chain(free))
             .filter(|frame| (first.frame..last.frame).contains(frame))
             .collect();
         frames.sort_unstable();
@@ -418,37 +453,6 @@ impl Editor {
         }
         hits
     }
-}
-
-/// Keep a short interval on either side of a hit at exactly the original
-/// speed. Otherwise the slicer can pick up a slightly later attack in a
-/// second mic and shift it a second time. Take the time from between hits.
-fn protect_attacks(points: &[FlexPoint], (first, last): (FlexPoint, FlexPoint)) -> Vec<FlexPoint> {
-    let mut locked: Vec<FlexPoint> = Vec::with_capacity(points.len());
-    for &point in points {
-        if let Some(&before) = locked.last() {
-            let recorded = point.frame - before.frame;
-            let heard = point.heard_at - before.heard_at;
-            let guard = (recorded.min(heard) / 4).min(20 * CLOSEST);
-            if recorded != heard
-                && guard >= CLOSEST
-                && before.frame >= first.frame
-                && point.frame <= last.frame
-            {
-                if before.frame != first.frame {
-                    locked.push(FlexPoint::new(
-                        before.frame + guard,
-                        before.heard_at + guard,
-                    ));
-                }
-                if point.frame != last.frame {
-                    locked.push(FlexPoint::new(point.frame - guard, point.heard_at - guard));
-                }
-            }
-        }
-        locked.push(point);
-    }
-    locked
 }
 
 /// A comp has parts of several.

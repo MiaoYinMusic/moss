@@ -892,6 +892,49 @@ mod group_tests {
     }
 
     #[test]
+    fn silence_is_no_level_that_a_group_could_travel_from() {
+        let (mut s, g, a, b) = kit();
+        let bus = s
+            .edit(|e| e.add_track(TrackKind::Bus, "Room", None))
+            .unwrap();
+        let [x, y] = [a, b].map(|track| s.edit(|e| e.add_send(track, bus)).unwrap());
+        s.edit(|e| e.set_group_setting(g, Field::GROUP_SENDS[0], true))
+            .unwrap();
+        for (lead, other) in [(Volume(a), Volume(b)), (Level(x), Level(y))] {
+            let mut put = |of, value| {
+                s.set_groups_active(false);
+                s.set_value(of, value).unwrap();
+                s.set_groups_active(true);
+            };
+            put(lead, MIN_VOLUME_DB);
+            put(other, -10.);
+            s.hold(lead, -70.);
+            s.hold(lead, 3.);
+            s.release(lead).unwrap();
+            assert_eq!(s.value_of(other), Some(-10.));
+            let mut put = |of, value| {
+                s.set_groups_active(false);
+                s.set_value(of, value).unwrap();
+                s.set_groups_active(true);
+            };
+            put(lead, MIN_VOLUME_DB);
+            s.set_value(lead, 0.).unwrap();
+            assert_eq!(s.value_of(other), Some(-10.));
+            // The other way round: a silent one stays silent.
+            s.set_groups_active(false);
+            s.set_value(lead, -40.).unwrap();
+            s.set_value(other, MIN_VOLUME_DB).unwrap();
+            s.set_groups_active(true);
+            s.set_value(lead, 6.).unwrap();
+            assert_eq!(s.value_of(other), Some(MIN_VOLUME_DB));
+            // All together come out of silence together.
+            s.set_value(lead, MIN_VOLUME_DB).unwrap();
+            s.set_value(lead, -12.).unwrap();
+            assert_eq!(s.value_of(other), Some(-12.));
+        }
+    }
+
+    #[test]
     fn group_sends_follow_the_slot_and_a_drag_keeps_its_members() {
         let (mut s, g, a, b) = kit();
         let c = s

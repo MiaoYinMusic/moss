@@ -7,6 +7,8 @@ use super::{
 struct Knot {
     frame: usize,
     out: f64,
+    /// Not merely an edge of the file.
+    marked: bool,
 }
 
 // Include the intersections with the file edges, even if both markers are
@@ -30,6 +32,7 @@ fn edge(points: &[Point], frame: usize, output: impl Fn(f64) -> f64) -> Knot {
     Knot {
         frame,
         out: output(position),
+        marked: false,
     }
 }
 
@@ -46,6 +49,36 @@ impl Span {
     fn out_at(self, frame: usize) -> f64 {
         let fraction = (frame - self.a.frame) as f64 / (self.b.frame - self.a.frame) as f64;
         self.a.out + (self.b.out - self.a.out) * fraction
+    }
+
+    // Where the slicer puts an attack. Close to a marker it is the one that
+    // the marker holds, as another microphone has heard it, or one of a flam.
+    // It keeps its distance there. Further away the map holds exactly, and
+    // what lies between stays in its order.
+    fn cut_at(self, frame: usize) -> f64 {
+        let recorded = (self.b.frame - self.a.frame) as f64;
+        let heard = self.b.out - self.a.out;
+        let near = (recorded.min(heard) / 4.).min(EDGE as f64);
+        let ratio = heard / recorded;
+        let far = 2. * near / ratio.min(1.);
+        let at = |distance: f64| {
+            if distance <= near {
+                distance
+            } else if distance < far {
+                near + (distance - near) / (far - near) * (far * ratio - near)
+            } else {
+                distance * ratio
+            }
+        };
+        let from_a = (frame - self.a.frame) as f64;
+        let to_b = (self.b.frame - frame) as f64;
+        if self.a.marked && from_a < far {
+            self.a.out + at(from_a)
+        } else if self.b.marked && to_b < far {
+            self.b.out - at(to_b)
+        } else {
+            self.out_at(frame)
+        }
     }
 
     fn dry(self) -> bool {
@@ -128,6 +161,7 @@ pub fn warp_at(
             .map(|p| Knot {
                 frame: p.frame as usize,
                 out: output(p.heard_at as f64),
+                marked: true,
             })
             .chain([last])
             .map(move |b| {
@@ -441,7 +475,7 @@ fn slice(
         let at = if end == b {
             span.b.out
         } else {
-            span.out_at(end)
+            span.cut_at(end)
         };
         let to = (at.round() - span.origin) as i128;
         let len = (out.len() / 2) as i128;

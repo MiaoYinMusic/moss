@@ -97,6 +97,12 @@ impl Session {
         let mut tracks = self.linked(track, moss_model::Field::GROUP_RECORD_ENABLE);
         // When two strips use one input, the one clicked wins.
         tracks.remove(&track);
+        // An instrument that cannot be played here must not take the place of
+        // the one that is armed.
+        tracks.retain(|&other| {
+            let instrument = self.project().instrument(other);
+            !on || instrument.is_none_or(|s| self.core.editor.slot_locked_by(s.id).is_none())
+        });
         let mut changed = false;
         for other in tracks.into_iter().chain([track]) {
             changed |= self.arm_one(other, on);

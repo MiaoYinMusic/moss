@@ -32,12 +32,15 @@ pub enum Moves {
 }
 
 /// How many beginnings have gone somewhere else.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Retimed {
     pub notes: usize,
     pub hits: usize,
     /// Those that would have left their region, or could not pass others.
     pub stayed: usize,
+    /// What other microphones of a Quantize Locked group have recorded. Their
+    /// regions always move in the same way as the first one of them.
+    pub together: Vec<ClipId>,
 }
 
 #[derive(Default)]
@@ -46,6 +49,7 @@ struct Handled {
     controls: BTreeSet<ControlId>,
     hits: BTreeSet<(crate::SourceId, i64)>,
     changed: BTreeSet<crate::SourceId>,
+    together: BTreeSet<ClipId>,
 }
 
 impl Project {
@@ -81,8 +85,7 @@ impl Project {
         let found = |frame: i64| transients.iter().find(|t| t.0 == frame).map(|t| t.1);
         let markers = map.points().iter().map(|point| point.frame);
         let mut hits: Vec<(i64, f64)> = markers.map(|f| (f, found(f).unwrap_or(1.0))).collect();
-        let is_new = |hit: &&(i64, f64)| map.points().iter().all(|point| point.frame != hit.0);
-        hits.extend(transients.iter().filter(is_new));
+        hits.extend(transients.iter().filter(|hit| !map.holds(hit.0)));
         hits.retain(|hit| (first.frame..last.frame).contains(&hit.0));
         hits.sort_unstable_by_key(|hit| hit.0);
         let onsets = hits.into_iter().map(|(frame, strength)| Onset {
@@ -221,6 +224,10 @@ impl Editor {
         done: &mut Handled,
         all: &mut Retimed,
     ) -> Result<(), EditError> {
+        if done.together.contains(&region.clip) {
+            return Ok(());
+        }
+        let others = self.quantize_partners(region.clip)?;
         let flexing = self.flexing(region.clip)?;
         let place = |frame, at: f64| {
             if done.hits.contains(&(clip.source, frame)) {
@@ -239,7 +246,15 @@ impl Editor {
             moved = hits.iter().filter(goes_far).filter(is_there).count();
             all.hits += moved;
             all.stayed += wanted - moved;
-            self.put_flex(&flexing, &points)?;
+            if others.is_empty() {
+                self.put_flex(&flexing, &points)?;
+            } else {
+                let regions: Vec<_> = (std::iter::once(region.clip))
+                    .chain(others.iter().copied())
+                    .collect();
+                self.put_flex_together(&regions, &points)?;
+                all.together.extend(&others);
+            }
             self.settle();
         }
         // Ordinary copies get their own source. Copies of a take can still
@@ -250,6 +265,15 @@ impl Editor {
         }
         done.hits
             .extend(hits.iter().map(|(p, _)| (source, p.frame)));
+        // In silence there is nothing that the others could follow.
+        if !hits.is_empty() {
+            for other in &others {
+                let source = self.find_clip(*other)?.source;
+                done.hits
+                    .extend(hits.iter().map(|(p, _)| (source, p.frame)));
+            }
+            done.together.extend(others);
+        }
         Ok(())
     }
 }

@@ -507,7 +507,9 @@ fn quantize_with(
             result => result,
         }
     };
-    (session.edit(|e| e.group("Quantize", quantize))).map_err(sentence)
+    // What is too large for the others must not change this copy alone.
+    (session.edit(|e| e.group_within(moss_session::MAX_CHANGE, "Quantize", quantize)))
+        .map_err(sentence)
 }
 
 fn sentence(e: impl Into<SessionError>) -> String {

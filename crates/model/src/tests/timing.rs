@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::{
-    Anchors, ClipTarget, ControlKind, EditError, Groove, Moves, NewControl, Onset, Retimed,
-    Retiming, SwingGrid, UndoScope,
+    Anchors, ClipTarget, ControlKind, EditError, Field, FlexMode, Groove, Moves, NewControl, Onset,
+    Retimed, Retiming, SwingGrid, UndoScope,
 };
 
 const FRAMES: i64 = 24_000;
@@ -72,6 +72,7 @@ fn notes_and_recordings_swing_together() {
         notes: 8,
         hits: 4,
         stayed: 0,
+        together: Vec::new(),
     };
     // The notes on the beat stay, but end sooner or later.
     assert_eq!(done, expected);
@@ -297,4 +298,133 @@ fn notes_of_somebody_else_stay_and_nothing_else_moves() {
     let heard = band.editors[0].begins(mine, &[]);
     assert_eq!(heard, band.editors[1].begins(mine, &[]));
     assert_ne!(heard, before);
+}
+
+/// Two microphones of one pass, in a group with Quantize Locked. The second one
+/// hears every hit 90 frames later.
+fn kit() -> (Editor, ClipId, ClipId) {
+    let mut e = editor(0);
+    let tracks = [e.audio_track(), e.audio_track()];
+    let [x, y] = e
+        .group("Record", |e| {
+            let mut mic = |i: usize| e.add_recording(tracks[i], two_bars(1 + i as u8), 0, 0, "");
+            Ok([mic(0)?, mic(1)?])
+        })
+        .unwrap();
+    let group = e.add_group("Kit", 1, &tracks).unwrap();
+    e.set_group_setting(group, Field::GROUP_QUANTIZE_LOCKED, true)
+        .unwrap();
+    (e, x, y)
+}
+
+const HITS: [i64; 4] = [17_800, 41_500, 66_000, 90_400];
+
+fn mic(clip: ClipId, delay: i64) -> Retiming {
+    Retiming {
+        clip,
+        transients: HITS.map(|hit| hit + delay).to_vec(),
+        mode: Some(FlexMode::Polyphonic),
+    }
+}
+
+fn map(e: &Editor, clip: ClipId) -> crate::FlexMap {
+    let p = e.project();
+    p.flex(p.clip(clip).unwrap().source)
+}
+
+fn to_the_beat(onset: Onset) -> Onset {
+    Onset {
+        at: (onset.at / BEAT as f64).round() * BEAT as f64,
+        ..onset
+    }
+}
+
+#[test]
+fn microphones_of_a_locked_group_move_together() {
+    for named in [&[0, 1][..], &[1, 0], &[0], &[1]] {
+        let (mut e, x, y) = kit();
+        let mics = [mic(x, 0), mic(y, 90)];
+        let regions: Vec<_> = named.iter().map(|&i| mics[i].clone()).collect();
+        let done = e
+            .retime(&regions, Moves::Beginnings, "Quantize", &to_the_beat)
+            .unwrap();
+        let other = [y, x][named[0]];
+        assert_eq!((done.hits, done.together), (4, vec![other]));
+        assert_eq!(map(&e, x), map(&e, y));
+        let delay = [0, 90][named[0]];
+        assert_eq!(map(&e, x).heard_at((17_800 + delay) as f64), 24_000.);
+        for clip in [x, y] {
+            let track = e.project().clip(clip).unwrap().track;
+            let flex = e.project().track(track).unwrap().flex;
+            assert_eq!(flex, Some(FlexMode::Slicing));
+        }
+        // Whichever is asked for next: all hits are there already.
+        let markers = map(&e, x);
+        for region in &mics {
+            let again = e.retime(
+                std::slice::from_ref(region),
+                Moves::Beginnings,
+                "Quantize",
+                &to_the_beat,
+            );
+            assert_eq!(again.unwrap(), Retimed::default());
+        }
+        assert_eq!((map(&e, x), map(&e, y)), (markers.clone(), markers));
+    }
+}
+
+#[test]
+fn a_second_quantize_moves_the_same_hits_again() {
+    let (mut e, x, y) = kit();
+    e.quantize_audio(x, &HITS, BEAT, 1.).unwrap();
+    let first = map(&e, x);
+    // One marker for each hit, and the edges of the region.
+    assert_eq!(first.points().len(), HITS.len() + 2);
+    let clip = e.project().clip(y).unwrap().clone();
+    let heard: Vec<_> = HITS.iter().map(|hit| (hit + 90, 1.)).collect();
+    assert_eq!(e.project().onsets(&clip, &heard).len(), HITS.len() + 1);
+    // Its markers hold what the second microphone has heard.
+    e.quantize_audio(y, &HITS.map(|hit| hit + 90), BEAT, 1.)
+        .unwrap();
+    assert_eq!((map(&e, x), map(&e, y)), (first.clone(), first));
+}
+
+#[test]
+fn partners_stay_partners_after_one_was_copied() {
+    for undone in [false, true] {
+        let (mut e, x, y) = kit();
+        let track = e.project().clip(x).unwrap().track;
+        let copy = ClipTarget {
+            clip: x,
+            track,
+            start: 8 * BAR,
+        };
+        e.copy_clips(&[copy], false).unwrap();
+        if undone {
+            e.undo(crate::UndoScope::Edits).unwrap();
+        }
+        for _ in 0..2 {
+            assert_eq!(e.quantize_partners(x).unwrap(), [y]);
+            assert_eq!(e.quantize_partners(y).unwrap(), [x]);
+            e.quantize_audio(x, &HITS, BEAT, 1.).unwrap();
+            assert_eq!(map(&e, x), map(&e, y));
+        }
+    }
+}
+
+#[test]
+fn a_locked_quantize_turns_no_reversed_region_round() {
+    let (mut e, x, y) = kit();
+    let track = e.project().clip(y).unwrap().track;
+    let reversed = e.add_recording(track, two_bars(9), 8 * BAR, 0, "").unwrap();
+    e.set_region_reverse(&[reversed], true).unwrap();
+    let before = e.document().clone();
+    let error = e.quantize_audio(x, &HITS, BEAT, 1.).unwrap_err();
+    assert!(error.to_string().contains("Turn off Reverse"), "{error}");
+    let regions = [mic(x, 0)];
+    let error = e.retime(&regions, Moves::Beginnings, "Quantize", &to_the_beat);
+    assert!(error.is_err());
+    assert_eq!(*e.document(), before);
+    e.set_region_reverse(&[reversed], false).unwrap();
+    e.quantize_audio(x, &HITS, BEAT, 1.).unwrap();
 }

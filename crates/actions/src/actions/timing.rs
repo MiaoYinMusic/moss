@@ -319,7 +319,11 @@ fn move_regions(
         }
     }
     let done = stage.editor.retime(regions, moves, label, to)?;
+    let moved_with: Vec<_> = (done.together.iter())
+        .map(|&clip| stage.name_of(crate::names::Thing::Region(clip)))
+        .collect();
     Ok(json!({
+        "moved_with": moved_with,
         "shared_or_looped":shared,
         "regions": regions.len(),
         "notes_moved": done.notes,
