@@ -877,8 +877,10 @@ impl Timeline {
                     let point = [(tick, value)];
                     let new = self
                         .document
-                        .update(cx, |w, cx| w.edit(cx, |e| e.add_points(of, &point)));
-                    self.automation.select(of, new.into_iter().flatten());
+                        .update(cx, |w, cx| w.edit(cx, |e| e.add_points(of, &point)))
+                        .unwrap_or_default();
+                    self.automation.made = new.first().copied();
+                    self.automation.select(of, new);
                 }
             }
         }
