@@ -4,7 +4,10 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -205,7 +208,7 @@ impl AudioTake {
     /// [`recovery::discard`] puts it. Keep this until it
     /// [is there](Self::is_put_away).
     pub fn throw_away(&self) {
-        self.is_unwanted.store(true, Relaxed);
+        self.is_unwanted.store(true, Release);
         if let Some(handle) = &self.handle {
             handle.stop();
         }
@@ -279,7 +282,9 @@ impl Writer {
         let mut frames = 0;
         let mut shown = (0, Instant::now());
         loop {
-            let is_over = handle.status() != TakeStatus::Recording;
+            // Before reading: what comes after that is not read any more.
+            let is_over =
+                self.is_unwanted.load(Acquire) || handle.status() != TakeStatus::Recording;
             let count = self.take.read(&mut samples);
             self.follow_transport()?;
             if count > 0 {
@@ -290,7 +295,7 @@ impl Writer {
                 }
                 self.recorder.append(samples)?;
                 frames += (count / channels) as u64;
-            } else if is_over || self.is_unwanted.load(Relaxed) {
+            } else if is_over {
                 return Ok(frames);
             } else {
                 std::thread::sleep(PAUSE);
