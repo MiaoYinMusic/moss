@@ -51,6 +51,37 @@ struct Draft {
     dirty: Dirty,
 }
 
+impl Draft {
+    /// An undo writes one deletion per new object, each with the change that it
+    /// came from. For many short notes that can be more than the edit itself.
+    fn size_of_undo(&self) -> usize {
+        let of = self.change.id;
+        let latest = ChangeId {
+            time: crate::change::LATEST,
+            ..of
+        };
+        let label = format!("Undo {}", self.change.label);
+        let kind = ChangeKind::Undo(vec![of]);
+        let mut undo = Change::new(latest, self.change.author.clone(), kind, &label);
+        undo.seen = u64::MAX;
+        let writes = self.change.writes.iter().zip(&self.before);
+        undo.writes.extend(writes.map(|(write, before)| {
+            let (field, value, origin) = match (write.field, before) {
+                (Field::BIRTH, _) => (Field::DELETED, Value::Flag(true), of),
+                (field, Some(entry)) => (field, entry.value.clone(), entry.origin),
+                (field, None) => (field, Value::Unset, ChangeId::NOBODY),
+            };
+            Write {
+                object: write.object,
+                field,
+                value,
+                origin: Some(origin),
+            }
+        }));
+        undo.to_bytes().len()
+    }
+}
+
 /// Gives times for changes that are never smaller than one that was seen.
 ///
 /// So a change always wins over what its author knew, even if the clock of
@@ -318,6 +349,31 @@ impl Editor {
         edits: impl FnOnce(&mut Self) -> Result<R, EditError>,
     ) -> Result<R, EditError> {
         self.edit(ChangeKind::Plugin, label, edits)
+    }
+
+    /// A [`group`](Self::group) that is refused if somebody else could not get it,
+    /// or its undo, because it has more than `limit` bytes. That also holds while
+    /// nobody shares the project, because it can be shared later.
+    pub fn group_within<R>(
+        &mut self,
+        limit: usize,
+        label: &str,
+        edits: impl FnOnce(&mut Self) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        self.edit(ChangeKind::Edit, label, |editor| {
+            let result = edits(editor)?;
+            let seen = editor.seen;
+            let size = editor.draft.as_mut().map_or(0, |draft| {
+                draft.change.seen = seen;
+                draft.change.to_bytes().len().max(draft.size_of_undo())
+            });
+            if size > limit {
+                return Err(EditError::Impossible(
+                    "this is too large to share as one change. Do it in several parts",
+                ));
+            }
+            Ok(result)
+        })
     }
 
     /// Marks the state in the history, as Cmd-S does. Everything is on disk

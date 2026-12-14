@@ -2,6 +2,7 @@
 //! threads. The audio callback can read the shared samples in a loaded Sound.
 
 mod decode;
+pub mod midi_file;
 mod peaks;
 mod store;
 mod write;
