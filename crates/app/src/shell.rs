@@ -456,10 +456,20 @@ impl Shell {
 
     fn strip_asks(&mut self, event: &StripEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.strip_event(event, cx);
-        if let StripEvent::OpenMenu { at, .. } = *event {
-            let popup = Popup::Track;
-            self.open_menu(&OpenMenu { popup, at }, window, cx);
-        }
+        let (popup, at) = match *event {
+            StripEvent::OpenMenu { at, .. } => (Popup::Track, at),
+            StripEvent::OpenInputs { track, at } => {
+                let track = TrackId::from_raw(track);
+                let channels = self.document.read(cx).session().input_channels();
+                if channels == 0 {
+                    let problem = "No input device is connected. Choose one in the settings.";
+                    return self.document.update(cx, |w, cx| w.complain(problem, cx));
+                }
+                (Popup::Inputs { track, channels }, at)
+            }
+            _ => return,
+        };
+        self.open_menu(&OpenMenu { popup, at }, window, cx);
     }
 
     pub fn strip_event(&mut self, event: &StripEvent, cx: &mut Context<Self>) {

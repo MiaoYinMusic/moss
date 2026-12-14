@@ -81,7 +81,12 @@ impl Timeline {
         for (track, values, _) in levels {
             if let Some(track) = track {
                 let id = TrackId::from_raw(*track);
-                let value = values.map(|level| level.clamp(0., 1.));
+                let old = self.levels.get(&id).copied().unwrap_or_default();
+                // Falls slowly: a device may deliver less often than this is drawn.
+                let value = [0, 1].map(|side| {
+                    let level = values[side].clamp(0., 1.).max(old[side] * 0.83);
+                    if level < 0.001 { 0. } else { level }
+                });
                 changed |= self.levels.insert(id, value) != Some(value);
             }
         }

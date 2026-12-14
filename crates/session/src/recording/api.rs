@@ -111,6 +111,11 @@ impl Session {
         self.core.input_of(track)
     }
 
+    /// How many channels the input device has, and 0 if there is none. Does not open it.
+    pub fn input_channels(&self) -> u16 {
+        self.recording.input_channels(&self.core)
+    }
+
     /// Is kept with the project, and only on this computer: the others have other
     /// devices. If it cannot be written, it holds until the project is closed.
     pub fn set_track_input(
@@ -175,10 +180,10 @@ impl Session {
         self.recording.input_levels()
     }
 
-    /// What an armed track gets from its input, left and right, since the last tick.
-    /// `None` if it is not armed.
-    pub fn input_level(&self, track: TrackId) -> Option<[f32; 2]> {
-        self.recording.input_level_of(&self.core, track)
+    /// The highest level that an armed track got from its input since the last call, left
+    /// and right. `None` if it is not armed.
+    pub fn take_input_level(&self, track: TrackId) -> Option<[f32; 2]> {
+        self.recording.take_input_level(&self.core, track)
     }
 
     /// For tests. Also with a sound card, no microphone is opened after this.

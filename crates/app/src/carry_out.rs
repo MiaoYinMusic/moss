@@ -118,7 +118,7 @@ impl Shell {
         let session = w.session();
         let editor = session.editor();
         let can_undo =
-            session.recording().is_some() || editor.undo_label(UndoScope::Edits).is_some();
+            !session.recording().is_empty() || editor.undo_label(UndoScope::Edits).is_some();
         let root = root
             .when(can_undo, |root| {
                 root.on_action(in_shell::<Undo>(cx, |this, cx| {

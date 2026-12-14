@@ -127,7 +127,7 @@ fn a_band_is_recorded_at_the_same_time() {
         assert_eq!((clip.start, clip.name.as_str()), (0, name));
         assert_eq!(clip.length, clips[0].length);
         // To the sample, or microphones around one instrument would sound hollow.
-        let recording = |clip: &Clip| band.rig.project().recording(clip.source).unwrap().clone();
+        let recording = |clip: &Clip| *band.rig.project().recording(clip.source).unwrap();
         assert_eq!(recording(clip).beat_zero, recording(&clips[0]).beat_zero);
         assert_eq!(recording(clip).frames, recording(&clips[0]).frames);
     }
@@ -222,7 +222,7 @@ fn tracks_show_what_comes_from_their_input() {
     let mut band = Band::new();
     let [bass, voice, piano] = band.tracks();
     band.play(TICK);
-    let level = |band: &Band, track| band.rig.input_level(track);
+    let level = |band: &Band, track| band.rig.take_input_level(track);
     assert_eq!(level(&band, bass), Some([0.1; 2]));
     assert_eq!(level(&band, voice), Some([0.7; 2]));
     assert_eq!(level(&band, piano), Some([0.4, 0.5]));
@@ -233,8 +233,12 @@ fn tracks_show_what_comes_from_their_input() {
     assert_eq!(levels.len(), 8);
     assert_eq!((levels[0], levels[3]), (0.0, 0.3));
     assert_eq!(band.rig.input_levels(), [0.0; 8]);
-    band.rig.tick();
     assert_eq!(level(&band, bass), Some([0.0; 2]), "nothing has come since");
+    // Nothing is lost between two looks.
+    band.play(TICK);
+    band.rig.tick();
+    band.rig.tick();
+    assert_eq!(level(&band, bass), Some([0.1; 2]));
 }
 
 #[test]

@@ -66,7 +66,7 @@ pub struct Workspace {
 
 /// What is being recorded.
 struct Take {
-    track: TrackId,
+    tracks: Vec<TrackId>,
     range: (Ticks, Ticks),
     /// All that were there when it began.
     regions: HashSet<ClipId>,
@@ -224,14 +224,16 @@ impl Workspace {
     /// As in Logic, a take is selected when it is done, so that it can be quantized
     /// or opened at once.
     fn follow_recording(&mut self, cx: &mut Context<Self>) {
-        if let Some(recording) = self.session().recording() {
-            let (track, range) = (recording.track, (recording.start, recording.end));
+        let recording = self.session().recording();
+        if let [first, ..] = recording {
+            let range = (first.start, first.end);
+            let tracks = recording.iter().map(|it| it.track).collect();
             match &mut self.take {
-                Some(take) if take.track == track => take.range = range,
+                Some(take) if take.tracks == tracks => take.range = range,
                 _ => {
                     let regions = self.project().clips().map(|clip| clip.id).collect();
                     self.take = Some(Take {
-                        track,
+                        tracks,
                         range,
                         regions,
                     });
@@ -243,16 +245,19 @@ impl Workspace {
             return;
         };
         let (start, end) = take.range;
-        let on_track: Vec<_> = (self.project().clips_on(take.track))
+        let clips = (take.tracks.iter()).flat_map(|track| self.project().clips_on(*track));
+        let on_tracks: Vec<_> = clips
             .filter(|clip| !clip.muted && clip.start < end && clip.end() > start)
             .map(|clip| clip.id)
             .collect();
         let is_new = |id: &ClipId| !take.regions.contains(id);
-        let new: Vec<_> = on_track.iter().copied().filter(is_new).collect();
+        let new: Vec<_> = on_tracks.iter().copied().filter(is_new).collect();
         // Notes also go into a region that is there already.
-        let regions = if new.is_empty() { on_track } else { new };
+        let regions = if new.is_empty() { on_tracks } else { new };
         if !regions.is_empty() {
-            self.select(Some(take.track), regions, cx);
+            let selected = self.selection.track.filter(|id| take.tracks.contains(id));
+            let track = selected.or(take.tracks.first().copied());
+            self.select(track, regions, cx);
         }
     }
 
@@ -288,9 +293,7 @@ impl Workspace {
             && !self.session().transport().recording
         {
             self.armed_by_key = None;
-            if self.session().track_state(id).armed {
-                self.session_mut().arm_track(None);
-            }
+            self.session_mut().arm_track(id, false);
         }
         // This also makes it the track that is played live.
         self.session_mut().select_track(track);
@@ -333,10 +336,11 @@ impl Workspace {
         run(self.session_mut())
     }
 
-    pub fn recording(&self) -> Option<&RecordingPreview> {
+    /// One for each track that records.
+    pub fn recording(&self) -> &[RecordingPreview] {
         #[cfg(any(test, feature = "capture"))]
-        if self.example_recording.is_some() {
-            return self.example_recording.as_ref();
+        if let Some(example) = &self.example_recording {
+            return std::slice::from_ref(example);
         }
         self.session().recording()
     }
@@ -346,22 +350,30 @@ impl Workspace {
         TrackState {
             soloed: state.soloed,
             silenced: state.silenced_by_solo,
-            armed: self.records_on() == Some(track),
+            armed: self.records_on(track),
         }
     }
 
-    /// The track on which the key R records: the armed audio track, or else the
-    /// selected instrument track.
-    fn records_on(&self) -> Option<TrackId> {
+    /// Whether the key R records on this track: on all armed audio tracks, or else on
+    /// the selected instrument track.
+    fn records_on(&self, track: TrackId) -> bool {
         let (session, project) = (self.session(), self.project());
-        let armed = |id: &TrackId| session.track_state(*id).armed;
-        let mut tracks = project.tracks_in_order().into_iter().map(|track| track.id);
-        tracks.find(armed).or_else(|| {
-            let track = project.track(self.selection.track?)?;
-            let is_locked = (project.instrument(track.id))
-                .is_some_and(|slot| session.editor().slot_locked_by(slot.id).is_some());
-            (track.kind == TrackKind::Instrument && !is_locked).then_some(track.id)
-        })
+        if session.track_state(track).armed {
+            return true;
+        }
+        let is_mine = || {
+            let slot = project.instrument(track);
+            slot.is_none_or(|slot| session.editor().slot_locked_by(slot.id).is_none())
+        };
+        self.selection.track == Some(track)
+            && (project.track(track)).is_some_and(|track| track.kind == TrackKind::Instrument)
+            && !self.has_armed_track()
+            && is_mine()
+    }
+
+    fn has_armed_track(&self) -> bool {
+        let tracks = self.project().tracks_in_order();
+        (tracks.iter()).any(|track| self.session().track_state(track.id).armed)
     }
 
     /// The record button and the key R.
@@ -370,17 +382,17 @@ impl Workspace {
             self.before_recording = self.playhead() as Ticks;
         }
         // As in Logic, an audio track need not be armed if it is selected.
-        let selected = self.selection.track;
-        let is_audio = selected
+        let selected = (self.selection.track)
             .and_then(|id| self.project().track(id))
-            .is_some_and(|track| track.kind == TrackKind::Audio);
-        if !is_audio || self.records_on().is_some() {
+            .filter(|track| track.kind == TrackKind::Audio)
+            .map(|track| track.id);
+        let Some(selected) = selected.filter(|_| !self.has_armed_track()) else {
             self.change(cx, Session::record);
             return;
-        }
+        };
         self.with_microphone(cx, move |this, cx| {
-            this.session_mut().arm_track(selected);
-            this.armed_by_key = selected;
+            this.session_mut().arm_track(selected, true);
+            this.armed_by_key = Some(selected);
             this.change(cx, Session::record);
         });
     }
@@ -433,8 +445,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Only audio tracks are armed, one at a time. An instrument track records
-    /// when it is selected and no audio track is armed.
+    /// Only audio tracks are armed, as many as there are inputs. An instrument track
+    /// records when it is selected and no audio track is armed.
     pub fn toggle_arm(&mut self, track: TrackId, cx: &mut Context<Self>) {
         let project = self.project();
         let Some(kind) = project.track(track).map(|track| track.kind) else {
@@ -449,16 +461,17 @@ impl Workspace {
                     .complain("Choose an instrument of your own to record MIDI.");
                 return cx.notify();
             }
-            self.session_mut().arm_track(None);
+            self.session_mut().disarm_tracks();
             return self.select_track(track, cx);
         }
         if self.session().track_state(track).armed {
-            self.session_mut().arm_track(None);
+            self.session_mut().arm_track(track, false);
             return cx.notify();
         }
         self.with_microphone(cx, move |this, cx| {
-            this.session_mut().arm_track(Some(track));
-            this.armed_by_key = None;
+            this.session_mut().arm_track(track, true);
+            // Now it is the choice of the user.
+            this.armed_by_key = this.armed_by_key.filter(|id| *id != track);
             cx.notify();
         });
     }

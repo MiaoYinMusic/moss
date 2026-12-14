@@ -17,6 +17,7 @@ use gpui::{
     point, px, relative, size,
 };
 use moss_model::{Clip, Loop, NewNote, Note, TICKS_PER_SHOWN_TICK, Ticks, TrackKind};
+use moss_session::RecordingPreview;
 
 use crate::grid::{Line, bars_between};
 use crate::icons::Icon;
@@ -411,7 +412,9 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
                 paint_clip(timeline, w, clip, row, true, painter);
             }
         }
-        paint_recording(timeline, w, painter);
+        for preview in w.recording() {
+            paint_recording(timeline, w, preview, painter);
+        }
     });
     if let Some(Gesture::Band(band)) = timeline.gesture {
         painter.rect(band.bounds().intersect(&lanes), theme::text().opacity(0.16));
@@ -538,8 +541,7 @@ fn paint_clip(t: &Timeline, w: &Workspace, c: &Clip, row: usize, selected: bool,
     }
 }
 
-fn paint_recording(t: &Timeline, w: &Workspace, p: &mut Painter) {
-    let Some(preview) = w.recording() else { return };
+fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &mut Painter) {
     let Some(row) = w
         .project()
         .tracks_in_order()

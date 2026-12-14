@@ -26,7 +26,7 @@ mod recovery;
 mod take;
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{BitAnd, BitOr};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -79,9 +79,9 @@ pub(crate) struct Recording {
     /// Why there is none, as the user was told.
     input_problem: Option<String>,
     is_testing: bool,
-    /// Of each channel of the input, as of the last tick.
-    levels: Vec<f32>,
-    /// The highest ones since somebody has asked for them.
+    /// The highest levels of the armed tracks, until somebody asks for them.
+    levels: RefCell<BTreeMap<TrackId, [f32; 2]>>,
+    /// The same for each channel of the input.
     tested: RefCell<Vec<f32>>,
 
     /// Runs while `transport.recording` is true.
@@ -109,7 +109,7 @@ pub(crate) struct Recording {
 }
 
 enum Running {
-    Notes(NoteTake),
+    Notes(Box<NoteTake>),
     /// One for each track, all started at the same time.
     Audio(Vec<AudioTake>),
 }
@@ -279,7 +279,7 @@ impl Recording {
                 // Without its file, a crash would take it along. That is no reason not
                 // to record.
                 let _ = take.write_to(&unfinished_folder(core));
-                Running::Notes(take)
+                Running::Notes(Box::new(take))
             }
         };
         self.take = Some(take);
@@ -322,7 +322,7 @@ impl Recording {
         self.hear(core);
         let heard = core.engine.heard_at(core.engine.host_time());
         match self.take.take() {
-            Some(Running::Notes(take)) => self.arrive_with_notes(core, take),
+            Some(Running::Notes(take)) => self.arrive_with_notes(core, *take),
             Some(Running::Audio(mut takes)) => {
                 for take in &mut takes {
                     take.stop(place_of(heard));
@@ -670,6 +670,18 @@ impl Recording {
         core: &mut Core,
         old: &Preferences,
     ) -> Result<(), SessionError> {
+        if old.default_input != core.preferences.default_input {
+            // Now two armed tracks may have the same input.
+            let mut taken = Vec::new();
+            for track in std::mem::take(&mut core.mix.armed) {
+                let input = core.input_of(track);
+                if !taken.contains(&input) {
+                    taken.push(input);
+                    core.mix.armed.insert(track);
+                }
+            }
+            core.changed.tracks = true;
+        }
         let is_other = old.input != core.preferences.input;
         if let Some(input) = &mut self.input {
             correct(input, &core.preferences);
@@ -695,6 +707,19 @@ impl Recording {
         result
     }
 
+    pub fn input_channels(&self, core: &Core) -> u16 {
+        if let Some(input) = &self.input {
+            return input.info().channels;
+        }
+        let wanted = core.preferences.input.as_ref();
+        let devices = moss_engine::input_devices();
+        let found = devices.iter().find(|device| match wanted {
+            Some(id) => device.id == *id,
+            None => device.is_default,
+        });
+        found.map_or(0, |device| device.channels)
+    }
+
     /// The highest level of each channel of the input since the last call. Empty while
     /// none is open.
     pub fn input_levels(&self) -> Vec<f32> {
@@ -703,22 +728,29 @@ impl Recording {
         std::mem::replace(&mut tested, silence)
     }
 
-    /// What an armed track gets from its input, left and right, as of the last tick.
-    pub fn input_level_of(&self, core: &Core, track: TrackId) -> Option<[f32; 2]> {
-        if !core.mix.armed.contains(&track) {
-            return None;
-        }
-        let InputChannels { first, stereo } = core.input_of(track);
-        let left = usize::from(first);
-        let level = |place| self.levels.get(place).copied();
-        Some([level(left)?, level(left + usize::from(stereo))?])
+    /// The highest level that an armed track got from its input since the last call, left
+    /// and right.
+    pub fn take_input_level(&self, core: &Core, track: TrackId) -> Option<[f32; 2]> {
+        let is_armed = core.mix.armed.contains(&track);
+        let level = self.levels.borrow_mut().remove(&track);
+        is_armed.then(|| level.unwrap_or_default())
     }
 
-    fn measure_input(&mut self) {
-        self.levels = (self.input.as_ref()).map_or(Vec::new(), AudioInput::take_levels);
+    fn measure_input(&mut self, core: &Core) {
+        let levels = (self.input.as_ref()).map_or(Vec::new(), AudioInput::take_levels);
+        let of_tracks = self.levels.get_mut();
+        of_tracks.retain(|track, _| core.mix.armed.contains(track));
+        for track in &core.mix.armed {
+            let InputChannels { first, stereo } = core.input_of(*track);
+            let left = usize::from(first);
+            let highest = of_tracks.entry(*track).or_default();
+            for (highest, place) in highest.iter_mut().zip([left, left + usize::from(stereo)]) {
+                *highest = highest.max(levels.get(place).copied().unwrap_or_default());
+            }
+        }
         let tested = self.tested.get_mut();
-        tested.resize(self.levels.len(), 0.0);
-        for (highest, level) in tested.iter_mut().zip(&self.levels) {
+        tested.resize(levels.len(), 0.0);
+        for (highest, level) in tested.iter_mut().zip(&levels) {
             *highest = highest.max(*level);
         }
     }
@@ -773,7 +805,7 @@ impl Recording {
 
     /// An input that was unplugged is opened again for the next recording.
     fn look_at_input(&mut self, core: &mut Core) {
-        self.measure_input();
+        self.measure_input(core);
         let is_lost = self
             .input
             .as_ref()

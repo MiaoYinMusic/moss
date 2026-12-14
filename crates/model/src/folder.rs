@@ -14,6 +14,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -53,6 +54,24 @@ impl InputChannels {
     /// 1 or 2.
     pub fn count(self) -> u16 {
         1 + u16::from(self.stereo)
+    }
+
+    /// Everything that a device with so many channels offers: first each channel by
+    /// itself, then the pairs.
+    pub fn choices(channels: u16) -> (Vec<Self>, Vec<Self>) {
+        let choice = |stereo| move |first| Self { first, stereo };
+        let pairs = (0..channels / 2).map(|pair| 2 * pair).map(choice(true));
+        ((0..channels).map(choice(false)).collect(), pairs.collect())
+    }
+}
+
+impl fmt::Display for InputChannels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let number = u32::from(self.first) + 1;
+        match self.stereo {
+            false => write!(f, "Input {number}"),
+            true => write!(f, "Input {number}–{}", number + 1),
+        }
     }
 }
 
@@ -334,10 +353,18 @@ fn lock(path: &Path) -> Result<File, FolderError> {
     let file = (OpenOptions::new().write(true).create(true).truncate(false))
         .open(path.join(LOCK))
         .map_err(error)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(FolderError::InUse(path.to_owned())),
-        Err(TryLockError::Error(io)) => Err(error(io)),
+    // Who closes a project and opens it again may still find it locked for a moment:
+    // a program that is just being started has copies of all open files.
+    let until = Instant::now() + Duration::from_millis(100);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(TryLockError::WouldBlock) => return Err(FolderError::InUse(path.to_owned())),
+            Err(TryLockError::Error(io)) => return Err(error(io)),
+        }
     }
 }
 

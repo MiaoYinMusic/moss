@@ -331,13 +331,14 @@ impl Timeline {
 
     pub fn extent(&self, cx: &Context<Self>) -> Extent {
         let project = self.document.read(cx).project();
+        let recording = self.document.read(cx).recording();
         Extent {
             width: self.areas.lanes.size.width.into(),
             height: self.areas.lanes.size.height.into(),
             end: project
                 .end()
                 .max(self.reached)
-                .max(self.document.read(cx).recording().map_or(0, |r| r.end)),
+                .max(recording.iter().map(|r| r.end).max().unwrap_or(0)),
             tracks: project.track_count(),
         }
     }

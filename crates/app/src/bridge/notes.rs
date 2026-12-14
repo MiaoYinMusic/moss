@@ -49,7 +49,7 @@ impl Notes {
         if (switched || changed.recording || !changed.project.is_empty())
             && let Some(clip) = clip
         {
-            let notes = recording_notes(clip, session.recording());
+            let notes = recording_notes(clip, session.recording().first());
             roll.update(cx, |roll, cx| roll.set_recording(notes, cx));
         }
         if switched || changed.transport || changed.recording {
