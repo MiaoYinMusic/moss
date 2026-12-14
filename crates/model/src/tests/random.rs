@@ -330,12 +330,23 @@ impl Session {
                     parameter: 3,
                 };
                 let ids: Vec<_> = e.project().controls(source).iter().map(|c| c.id).collect();
-                match number % 5 {
+                match number % 7 {
                     0 => e.delete_control_kind(source, kind)?,
                     1 => {
                         e.thin_controls(source, kind, 0.002)?;
                     }
                     2 => e.move_controls(source, &ids, BEAT, -0.2)?,
+                    3 => e.draw_controls(
+                        source,
+                        ControlKind::PitchBend,
+                        tick..tick + BAR,
+                        &[(tick, 0.5), (tick + BEAT, -0.5)],
+                    )?,
+                    4 => {
+                        let first = e.project().controls(source).first().copied();
+                        let moved = first.map(|c| crate::Control { tick, ..c });
+                        e.place_controls(source, moved.as_slice(), "Move")?;
+                    }
                     _ => e.write_controls(
                         source,
                         kind,

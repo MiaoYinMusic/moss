@@ -117,7 +117,21 @@ _, _, peak, db = bounce("lead.wav")
 assert peak > 0.01, "Silence"
 assert db <= -50, "Ben hears something else"
 
-print("4  She plays, with a bend and the pedal, and sings at the same time")
+print("4  She draws a longer bend over it, and Ben hears that")
+# The region begins where the tracks area does, and shows up in the Piano Roll.
+anna.do("double 490,860", "wait-idle", "click #roll-strip", "wait-idle",
+        "click #roll-show-pitch-bend", "wait-idle", "click #roll-pencil",
+        "drag #roll-strip+90,30 #roll-strip+260,10", "click #roll-pointer", "wait-idle",
+        "shot bend.png", "key p", "key enter")
+project = agree()
+bends = [line for line in lines(strip(project, "Lead"), "control") if "PitchBend" in line]
+assert len(bends) > 3, bends
+heard(ben, "Lead")
+together("click " + LEAD, "click " + LEAD)
+_, _, peak, db = bounce("bend.wav")
+assert peak > 0.01 and db <= -50, "Ben hears something else"
+
+print("5  She plays, with a bend and the pedal, and sings at the same time")
 anna.do("click 359,688", "microphone 330", "key enter", "key .", "key .", "key cmd-k", "key r")
 anna.until("recording true")
 ben.until('recording ["Lead", "Vocals"]')

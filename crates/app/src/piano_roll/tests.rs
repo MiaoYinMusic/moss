@@ -1,4 +1,6 @@
 use super::*;
+#[path = "strip_tests.rs"]
+mod strip;
 use gpui::{
     Entity, Keystroke, MouseUpEvent, PinchEvent, Render, ScrollDelta, TestAppContext,
     VisualTestContext, div,
@@ -42,6 +44,8 @@ fn content() -> RollContent {
             note(1, 960 * T, 60, 65),
             note(2, 1920 * T, 62, 90),
         ]),
+        controls: Arc::default(),
+        before: BTreeMap::new(),
         bars: Bars::default(),
         locked_by: None,
     }
@@ -451,7 +455,7 @@ fn lower_ruler_seeks_in_project_time_once_and_respects_snap_menu(cx: &mut TestAp
 #[gpui::test]
 fn velocity_interpolates_over_skipped_notes_and_cancels(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let area = r.read(|v| v.areas.velocity);
+    let area = r.read(|v| v.areas.strip);
     let a = point(r.at(960 * T, 60).x, area.bottom() - px(10.0));
     let b = point(r.at(2880 * T, 60).x, area.bottom() - px(50.0));
     r.drag(a, b, NONE);
@@ -723,7 +727,7 @@ fn chords_keep_separate_velocity_stems_and_the_shortest_note_limits_a_trim(
     r.set(Some(c));
     let a = point(
         r.at(960 * T, 60).x + px(STEM),
-        r.read(|v| v.areas.velocity.center().y),
+        r.read(|v| v.areas.strip.center().y),
     );
     r.cx.simulate_click(a, NONE);
     assert_eq!(
@@ -770,7 +774,7 @@ fn fits_the_full_midi_range_and_refuses_out_of_range_group_edits(cx: &mut TestAp
 fn a_velocity_edit_sets_the_next_pencil_velocity(cx: &mut TestAppContext) {
     let r = Rig::new(cx);
     let x = r.at(960 * T, 60).x;
-    let y = r.read(|v| v.areas.velocity.center().y);
+    let y = r.read(|v| v.areas.strip.center().y);
     r.cx.simulate_click(point(x, y), NONE);
     r.cx.simulate_click(r.at(4800 * T, 63), CMD);
     assert_eq!(
