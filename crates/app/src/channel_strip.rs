@@ -1378,21 +1378,7 @@ impl Controls {
 
 impl AutomationData {
     fn label(self) -> (&'static str, Hsla) {
-        let (name, color) = match self.mode {
-            AutomationMode::Read if self.has_curves => ("Read", theme::accent()),
-            AutomationMode::Read => ("Read", theme::text_dim()),
-            AutomationMode::Touch => ("Touch", theme::cycle()),
-            AutomationMode::Latch => ("Latch", theme::cycle()),
-            AutomationMode::Write => ("Write", theme::alarm()),
-        };
-        (
-            name,
-            if self.is_ignored {
-                theme::text_dim()
-            } else {
-                color
-            },
-        )
+        crate::track_header::mode(self.mode, self.is_ignored, self.has_curves)
     }
 }
 
@@ -2393,7 +2379,9 @@ mod tests {
             let mut automation = strip(i).automation;
             assert_eq!(automation.label(), (label, color));
             automation.is_ignored = true;
-            assert_eq!(automation.label(), (label, theme::text_dim()));
+            assert_eq!(automation.label(), ("Off", theme::text_dim()));
+            automation.is_ignored = false;
+            assert_eq!(automation.label(), (label, color));
         }
     }
 

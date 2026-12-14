@@ -190,6 +190,9 @@ fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
     )?;
     let name = |id| project.track(id).map(|track: &Track| track.name.as_str());
     for track in project.strips_in_order() {
+        if session.track_state(track.id).soloed {
+            writeln!(out, "solo {:?}", track.name)?;
+        }
         let mode = session.automation_mode(track.id);
         if mode != AutomationMode::Read {
             writeln!(out, "mode {:?} {mode:?}", track.name)?;
@@ -242,4 +245,27 @@ fn write_people(out: &mut String, session: &Session) -> std::fmt::Result {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::support::Rig;
+
+    #[test]
+    fn solo_is_visible_only_in_the_local_part_of_the_state() {
+        let rig = Rig::without_project("solo");
+        let session = Session::with_editor(moss_model::demo::editor(0, 7), rig.setup()).unwrap();
+        let drums = session.project().tracks_in_order()[1].id;
+        let mut workspace = Workspace::demo(session);
+        let mut before = String::new();
+        write_all(&mut before, &workspace).unwrap();
+        workspace.session_mut().solo_tracks(&[drums], true);
+        let mut after = String::new();
+        write_all(&mut after, &workspace).unwrap();
+        let (shared, local) = after.split_once("\ntransport ").unwrap();
+        assert_eq!(shared, before.split_once("\ntransport ").unwrap().0);
+        assert!(!before.contains("\nsolo "));
+        assert!(local.lines().any(|line| line == "solo \"Drums\""));
+    }
 }

@@ -70,3 +70,15 @@ cargo run --offline -p moss-midi --example virtual_keyboard -- "Keys A" --patter
 0 0x90 60 96
 500 0x80 60 0
 ```
+
+## 两个人
+
+在仓库根目录运行，需有 Python 3，只用标准库。
+
+```sh
+scripts/drive-pair.sh target/mix scripts/drive-mixing.py
+```
+
+只编译一次，启动两个隐藏、静音的 Moss。Anna 把空的演示工程另存后分享，Ben 在本机加入。每次运行都会在输出目录中新建一个文件夹，路径印在第一行。里面的 `anna/` 和 `ben/` 各有自己的设置、命令、日志、截图和并轨文件。脚本结束或出错时两个进程都会退出。
+
+自己写故事时，用 `anna.do("key x")` 操作窗口，`ben.state()` 读本机状态，`together(左边的命令, 右边的命令)` 同时操作。每步用 `agree()` 等两边工程一致，忽略 `here` 和从 `transport` 开始的本机状态（包括 `solo`），15 秒后仍不一致就列出差异。`expect(文字)` 还会检查两边的工程都含有这段文字。

@@ -1,0 +1,196 @@
+#!/bin/bash
+# scripts/drive-pair.sh OUTPUT_DIR STORY.py
+set -euo pipefail
+export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
+if [[ $# != 2 || ! -f "$2" ]]; then
+    echo "Usage: scripts/drive-pair.sh OUTPUT_DIR STORY.py" >&2
+    exit 2
+fi
+mkdir -p "$1"
+folder=$(cd "$1" && pwd)
+story=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+cd "$(dirname "$0")/.."
+if [[ ${MOSS_DRIVE_BUILD:-1} != 0 ]]; then
+    cargo build --offline -j 4 --release -p moss --features drive
+fi
+umask 077
+exec python3 -I -u - "${CARGO_TARGET_DIR:-target}/release/moss" "$folder" "$story" <<'PY'
+import difflib
+import os
+from pathlib import Path
+import re
+import runpy
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+binary, folder, story = sys.argv[1:]
+# Never reopen the last project or compare yesterday's bounces.
+root = Path(tempfile.mkdtemp(prefix="pair-", dir=folder))
+print(root)
+children = []
+
+
+def stop(signum, frame):
+    if signum == signal.SIGALRM:
+        raise TimeoutError("Pair timed out. Check the logs or set MOSS_DRIVE_TIMEOUT.")
+    raise SystemExit(128 + signum)
+
+
+for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
+    signal.signal(sig, stop)
+signal.setitimer(signal.ITIMER_REAL, float(os.getenv("MOSS_DRIVE_TIMEOUT", "120")))
+
+
+class Player:
+    def __init__(self, name, *options):
+        self.name = name
+        self.folder = root / name
+        self.folder.mkdir()
+        self.script = self.folder / "commands.txt"
+        self.script.touch()
+        self.number = 0
+        env = dict(os.environ, HOME=str(self.folder),
+                   MOSS_DRIVE_SETTINGS=str(self.folder / "settings"))
+        env.pop("MOSS_DRIVE_PLUGINS", None)
+        args = [os.path.abspath(binary), "--mute", "--drive-hidden", "--drive-strict",
+                "--drive", self.script, *options]
+        with (self.folder / "stderr.log").open("wb") as err:
+            self.child = subprocess.Popen(args, cwd=self.folder, env=env,
+                                          stdout=subprocess.PIPE, stderr=err)
+        children.append(self.child)
+
+    def send(self, command):
+        if not command.strip() or command.lstrip().startswith("#") or "\n" in command or "\r" in command:
+            raise ValueError("Send one drive command at a time.")
+        self.number += 1
+        with self.script.open("a", encoding="utf8") as out:
+            out.write(command + "\n")
+
+    def wait(self, deadline=None):
+        if deadline is None:
+            deadline = time.monotonic() + 20
+        pipe = self.child.stdout
+        if not select.select([pipe], [], [], max(0, deadline - time.monotonic()))[0]:
+            raise TimeoutError(f"{self.name} timed out on command {self.number}")
+        line = pipe.readline().decode("utf8").rstrip()
+        # The driver echoes even the text typed in the invitation field.
+        line = re.sub(r"moss://\S+", "[private]", line)
+        with (self.folder / "stdout.log").open("a", encoding="utf8") as log:
+            print(line, file=log)
+        if not line.startswith(f"ok {self.number} "):
+            raise RuntimeError(f"{self.name} {line or 'stopped. Check stderr.log'}")
+
+    def do(self, *commands):
+        for command in commands:
+            self.send(command)
+            self.wait()
+
+    def state(self, deadline=None):
+        self.send("state state.txt")
+        self.wait(deadline)
+        path = self.folder / "state.txt"
+        raw = path.read_text(encoding="utf8")
+        self._invite = next((x[7:] for x in raw.splitlines() if x.startswith("invite ")), "")
+        state = re.sub(r"^invite .*\n", "", raw, flags=re.M)
+        path.write_text(state, encoding="utf8")
+        return state
+
+    def until(self, text):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            state = self.state(deadline)
+            if text in state:
+                return state
+            time.sleep(.05)
+        raise AssertionError(f"{self.name} never showed {text!r}. Check state.txt")
+
+
+def together(first, second):
+    anna.send(first)
+    ben.send(second)
+    anna.wait()
+    ben.wait()
+
+
+def shared(state):
+    project, _, _ = state.partition("\ntransport ")
+    # Keep the file hash before 'here'. Ignore slot status and local render readiness.
+    return "\n".join(line.partition(" here ")[0] if line.startswith("    file ") else line
+                     for line in project.splitlines()
+                     if not line.startswith(("    here ", "    sound here ")))
+
+
+def agree():
+    deadline = time.monotonic() + 15
+    a = b = ""
+    while time.monotonic() < deadline:
+        try:
+            a, b = shared(anna.state(deadline)), shared(ben.state(deadline))
+        except TimeoutError:
+            if not a:
+                raise
+            break
+        if a == b and a.startswith("project "):
+            return a
+        time.sleep(.05)
+    diff = difflib.unified_diff(a.splitlines(), b.splitlines(), "anna", "ben", lineterm="")
+    raise AssertionError("No agreement within 15 s\n" + "\n".join(diff))
+
+
+def expect(text):
+    project = agree()
+    if text not in project:
+        raise AssertionError(f"Missing {text!r}\n{project}")
+    return project
+
+
+def join():
+    anna.do("window main", "choose Song.moss", "key cmd-shift-s")
+    anna.until('project "Song"')
+    anna.do("click #show-share", "click #share")
+    anna.until("sharing Connected host true unsent 0")
+    invite = anna._invite
+    if not re.fullmatch(r"moss://127\.0\.0\.1:\d+/\S+", invite):
+        raise RuntimeError("Expected a local invitation.")
+    anna.do("click #share-close")
+    ben.do("window start", "click #join-invite", "click #text-field")
+    # Overwrite just the secret in place. Moss is still reading at EOF.
+    offset = ben.script.stat().st_size
+    try:
+        ben.do("type " + invite)
+    finally:
+        with ben.script.open("r+b") as script:
+            script.seek(offset + len("type "))
+            script.write(b"*" * len(invite.encode()))
+    ben.do("click #choose-project", 'wait-for "Back"', "click #choose-project")
+    ben.until("sharing Connected host false")
+    ben.do("window main")
+    agree()
+
+
+try:
+    anna = Player("anna", "--demo", "--clips", "0")
+    ben = Player("ben")
+    join()
+    runpy.run_path(story, dict(anna=anna, ben=ben, agree=agree, expect=expect, together=together),
+                   run_name="__main__")
+    together("quit", "quit")
+    for child in children:
+        if child.wait(3) != 0:
+            raise RuntimeError("Moss failed on exit. Check stderr.log.")
+finally:
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    for child in reversed(children):
+        if child.poll() is None:
+            child.terminate()
+    for child in children:
+        try:
+            child.wait(3)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+PY
