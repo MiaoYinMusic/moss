@@ -93,6 +93,7 @@ impl<'a> Rig<'a> {
         });
         let mut regions: Vec<_> = (project.clips_on(track))
             .map(|clip| AudioRegion {
+                period: clip.length,
                 clip: clip.clone(),
                 recording: *project.recording(clip.source).unwrap(),
                 flex: project.flex(clip.source),

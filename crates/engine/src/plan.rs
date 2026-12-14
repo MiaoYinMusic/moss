@@ -135,9 +135,34 @@ pub struct PlanClip {
     pub first_frame: u64,
     /// As a factor.
     pub gain: f32,
-    /// In frames. Both are straight lines.
-    pub fade_in: u32,
-    pub fade_out: u32,
+    pub fade_in: Fade,
+    pub fade_out: Fade,
+}
+
+/// How a clip begins or ends: along a straight line, or at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fade {
+    /// Zero: at once.
+    pub frames: u32,
+    /// How many of them lie outside of the clip, so that it begins louder than
+    /// silence, or ends so. What is before or after it has the rest of the line.
+    pub beyond: u32,
+    /// Another take of the same music goes on here. They are mixed for a moment.
+    pub is_seam: bool,
+}
+
+impl Fade {
+    pub fn over(frames: u32) -> Self {
+        Self {
+            frames,
+            ..Self::default()
+        }
+    }
+
+    /// Whether silence is not reached at the edge.
+    pub(crate) fn is_cut(self) -> bool {
+        self.frames == 0 || self.beyond > 0
+    }
 }
 
 impl PlanClip {

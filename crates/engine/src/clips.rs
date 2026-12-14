@@ -7,7 +7,7 @@
 use moss_model::Ticks;
 
 use crate::mixer::ramp;
-use crate::plan::PlanClip;
+use crate::plan::{Fade, PlanClip};
 
 /// Tolerance for comparing times, in frames. Positions are rounded numbers;
 /// without this, something that is due exactly on a frame could come one early.
@@ -15,6 +15,9 @@ pub(crate) const FRAME_EPSILON: f64 = 1e-3;
 
 /// How long the edge of a cut takes. Longer would soften an attack.
 const CUT_SECONDS: f64 = 0.002;
+/// How long one take becomes the next. They are different sounds at the same pitch,
+/// where a cut would be heard.
+const SEAM_SECONDS: f64 = 0.01;
 /// How long the old sound fades when playback stops or jumps.
 const JUMP_SECONDS: f64 = 0.005;
 
@@ -42,6 +45,7 @@ impl Stretch {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Fades {
     pub cut: i64,
+    pub seam: i64,
     pub jump: i64,
 }
 
@@ -49,8 +53,14 @@ impl Fades {
     pub fn new(sample_rate: f64) -> Self {
         Self {
             cut: (CUT_SECONDS * sample_rate) as i64,
+            seam: (SEAM_SECONDS * sample_rate) as i64,
             jump: (JUMP_SECONDS * sample_rate) as i64,
         }
+    }
+
+    /// For an edge that is no silence.
+    fn at(self, edge: Fade) -> i64 {
+        if edge.is_seam { self.seam } else { self.cut }
     }
 }
 
@@ -58,6 +68,8 @@ impl Fades {
 struct Placed<'a> {
     clip: &'a PlanClip,
     fades: Fades,
+    mix_in: i64,
+    mix_out: i64,
     start: i64,
     end: i64,
     /// Where the sound has faded out or run out: `end`, or a moment later if a
@@ -73,14 +85,16 @@ impl<'a> Placed<'a> {
         let runs_out = start.saturating_add(length.saturating_sub(clip.first_frame) as i64);
         let silent_from = if end <= start {
             start
-        } else if clip.fade_out == 0 {
-            runs_out.min(end.saturating_add(fades.cut))
+        } else if clip.fade_out.is_cut() {
+            runs_out.min(end.saturating_add(fades.at(clip.fade_out)))
         } else {
             runs_out.min(end)
         };
         Self {
             clip,
             fades,
+            mix_in: fades.at(clip.fade_in),
+            mix_out: fades.at(clip.fade_out),
             start,
             end,
             silent_from,
@@ -89,40 +103,55 @@ impl<'a> Placed<'a> {
 
     /// The first frame at which nothing fades in any more.
     fn faded_in(&self) -> i64 {
-        let from = self.start + i64::from(self.clip.fade_in);
+        let from = self.fades_in_until();
         if self.start < 0 {
             from.max(self.fades.jump)
         } else if self.is_cut_at_start() {
-            from.max(self.start + self.fades.cut)
+            from.max(self.start + self.mix_in)
         } else {
             from
         }
     }
 
-    /// The first frame of a fade at the end.
+    /// The last frame of the line at the start.
+    fn fades_in_until(&self) -> i64 {
+        let fade = self.clip.fade_in;
+        self.start + i64::from(fade.frames) - i64::from(fade.beyond)
+    }
+
+    /// The first frame of the line at the end.
     fn fades_out_from(&self) -> i64 {
-        self.end - i64::from(self.clip.fade_out)
+        self.silence() - i64::from(self.clip.fade_out.frames)
+    }
+
+    /// Where the line at the end comes down to nothing.
+    fn silence(&self) -> i64 {
+        self.end + i64::from(self.clip.fade_out.beyond)
     }
 
     fn is_cut_at_start(&self) -> bool {
-        self.clip.first_frame > 0 && self.clip.fade_in == 0
+        (self.clip.first_frame > 0 || self.clip.fade_in.is_seam) && self.clip.fade_in.is_cut()
     }
 
     fn fade_at(&self, frame: i64) -> f32 {
         let mut gain = 1.0;
+        let (fade_in, fade_out) = (self.clip.fade_in, self.clip.fade_out);
         if self.start < 0 {
             // Playback started in the middle of the clip.
             gain *= ramp(frame, self.fades.jump);
         } else if self.is_cut_at_start() {
-            gain *= ramp(frame - self.start, self.fades.cut);
+            gain *= ramp(frame - self.start, self.mix_in);
         }
-        if frame < self.start + i64::from(self.clip.fade_in) {
-            gain *= (frame - self.start) as f32 / self.clip.fade_in as f32;
+        if frame < self.fades_in_until() {
+            let into = frame - self.start + i64::from(fade_in.beyond);
+            gain *= into as f32 / fade_in.frames as f32;
         }
         if frame >= self.end {
-            gain *= 1.0 - ramp(frame - self.end, self.fades.cut);
-        } else if frame > self.fades_out_from() {
-            gain *= (self.end - frame) as f32 / self.clip.fade_out as f32;
+            gain *= 1.0 - ramp(frame - self.end, self.mix_out);
+        }
+        if frame > self.fades_out_from() && fade_out.frames > 0 {
+            let left = (self.silence() - frame).max(0);
+            gain *= left as f32 / fade_out.frames as f32;
         }
         gain
     }
@@ -172,7 +201,7 @@ pub(crate) fn skip_past<'a>(
     fades: Fades,
 ) -> &'a [PlanClip] {
     // With the fade after a cut, and a frame for rounding.
-    let margin = (fades.cut + 1) as f64 * stretch.ticks_per_frame;
+    let margin = (fades.cut.max(fades.seam) + 1) as f64 * stretch.ticks_per_frame;
     let earliest = stretch.tick_at(from) - margin - longest as f64;
     let past = clips.partition_point(|clip| (clip.start as f64) < earliest);
     &clips[past..]
@@ -202,10 +231,26 @@ pub(crate) fn add_started_clips(
 ) {
     let from = from as i64;
     let until = from + left.len() as i64;
-    for clip in clips {
-        let clip = Placed::new(clip, stretch, fades);
+    let mut seam = None;
+    for (i, current) in clips.iter().enumerate() {
+        let mut clip = Placed::new(current, stretch, fades);
         if clip.start >= until.min(before) {
             break;
+        }
+        if let Some(length) = seam.take() {
+            clip.mix_in = length;
+        }
+        // Both ramps need the same number of frames. The old file can
+        // run out, or the next stroke can end before the ten ms are up.
+        if current.fade_out.is_seam
+            && let Some(next) = clips.get(i + 1)
+            && next.fade_in.is_seam
+            && current.end == next.start
+        {
+            let until = stretch.frame_of(next.end as f64);
+            clip.silent_from = clip.silent_from.min(until);
+            clip.mix_out = clip.silent_from.saturating_sub(clip.end).max(0);
+            seam = Some(clip.mix_out);
         }
         let (first, last) = (clip.start.max(from), clip.silent_from.min(until));
         if first < last {
@@ -226,7 +271,11 @@ mod tests {
 
     use super::*;
 
-    const FADES: Fades = Fades { cut: 10, jump: 20 };
+    const FADES: Fades = Fades {
+        cut: 10,
+        seam: 40,
+        jump: 20,
+    };
     /// One tick for each frame.
     const STRETCH: Stretch = Stretch {
         origin: 0.0,
@@ -243,8 +292,8 @@ mod tests {
             samples,
             first_frame,
             gain: 1.0,
-            fade_in: 0,
-            fade_out: 0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
         }
     }
 
@@ -292,7 +341,7 @@ mod tests {
     #[test]
     fn fades_are_straight_lines_within_the_clip() {
         let mut clip = clip(100, 300, 50);
-        (clip.fade_in, clip.fade_out, clip.gain) = (100, 50, 0.5);
+        (clip.fade_in, clip.fade_out, clip.gain) = (Fade::over(100), Fade::over(50), 0.5);
         let out = play(&[clip], &STRETCH, 400, 37);
         let close = |frame: usize, value: f32| (out[frame] - value).abs() < 1e-6;
         assert!(
@@ -303,6 +352,95 @@ mod tests {
             close(250, 0.5) && close(275, 0.25) && close(300, 0.0),
             "{out:?}"
         );
+    }
+
+    #[test]
+    fn a_fade_goes_on_through_a_seam() {
+        let mut whole = clip(100, 900, 50);
+        (whole.fade_in, whole.fade_out) = (Fade::over(300), Fade::over(400));
+        // The seams are in the middle of both fades.
+        let seams = [100, 250, 700, 900];
+        let parts: Vec<_> = (seams.windows(2))
+            .map(|edges| {
+                let (start, end) = (edges[0], edges[1]);
+                let fade = |beyond: i64, frames: u32| match beyond < i64::from(frames) {
+                    true => Fade {
+                        frames,
+                        beyond: beyond as u32,
+                        is_seam: beyond > 0,
+                    },
+                    false => Fade {
+                        is_seam: true,
+                        ..Fade::default()
+                    },
+                };
+                PlanClip {
+                    fade_in: fade(start - 100, 300),
+                    fade_out: fade(900 - end, 400),
+                    ..clip(start, end, (start - 50) as u64)
+                }
+            })
+            .collect();
+        let whole = play(&[whole], &STRETCH, 1_000, 64);
+        let parts = play(&parts, &STRETCH, 1_000, 37);
+        for (frame, (a, b)) in whole.iter().zip(&parts).enumerate() {
+            assert!((a - b).abs() < 1e-3, "{frame}: {a}, {b}");
+        }
+    }
+
+    #[test]
+    fn a_punch_beginning_at_frame_zero_does_not_double_the_level() {
+        let mut before = clip(100, 300, 0);
+        let mut after = clip(300, 500, 0);
+        before.fade_out.is_seam = true;
+        after.fade_in.is_seam = true;
+        let clips = [before, after];
+        let mut left = [0.0; 480];
+        let mut right = [0.0; 480];
+        let violations = crate::realtime::violations_on_this_thread();
+        {
+            let _guard = crate::realtime::AudioThreadGuard::enter();
+            add_clips(&clips, &STRETCH, 0, FADES, &mut left, &mut right);
+        }
+        assert_eq!(crate::realtime::violations_on_this_thread(), violations);
+        assert!(left[100..].iter().all(|s| (s - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_short_tail_or_a_short_stroke_does_not_change_the_level() {
+        for (first_frame, length) in [(800, 100), (790, 100), (0, 10)] {
+            let mut clips = [
+                clip(100, 300, first_frame),
+                clip(300, 300 + length, 50),
+                clip(300 + length, 600, 50),
+            ];
+            clips[0].fade_out.is_seam = true;
+            clips[1].fade_in.is_seam = true;
+            clips[1].fade_out.is_seam = true;
+            clips[2].fade_in.is_seam = true;
+            let out = play(&clips, &STRETCH, 600, 7);
+            assert!(
+                out[250..550].iter().all(|s| (s - 1.0).abs() < 1e-6),
+                "{first_frame}, {length}"
+            );
+        }
+    }
+
+    #[test]
+    fn takes_are_mixed_for_a_moment_where_they_meet() {
+        let seam = Fade {
+            is_seam: true,
+            ..Fade::default()
+        };
+        let mut before = clip(100, 300, 50);
+        before.fade_out = seam;
+        let mut after = clip(300, 500, 500);
+        (after.fade_in, after.gain) = (seam, 0.0);
+        let out = play(&[before.clone(), after.clone()], &STRETCH, 600, 64);
+        assert!(out[299] == 1.0 && (out[320] - 0.5).abs() < 0.05 && out[341] == 0.0);
+        after.gain = 1.0;
+        let out = play(&[before, after], &STRETCH, 600, 64);
+        assert!(out[150..480].iter().all(|s| (s - 1.0).abs() < 1e-6));
     }
 
     #[test]
@@ -323,7 +461,7 @@ mod tests {
         let mut strange = clip(i64::MIN, i64::MAX, u64::MAX);
         assert_eq!(play(&[strange.clone()], &STRETCH, 10, 10), [0.0; 10]);
         (strange.start, strange.first_frame) = (5, 999);
-        (strange.fade_in, strange.fade_out) = (u32::MAX, u32::MAX);
+        (strange.fade_in, strange.fade_out) = (Fade::over(u32::MAX), Fade::over(u32::MAX));
         play(&[strange.clone()], &STRETCH, 10, 10);
         (strange.start, strange.end) = (9, 3);
         assert_eq!(play(&[strange], &STRETCH, 20, 10), [0.0; 20]);

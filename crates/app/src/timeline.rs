@@ -18,12 +18,13 @@ use crate::menus::{OpenMenu, Popup};
 use crate::region_clipboard::Clipboard;
 use crate::regions::{Band, RegionDrag};
 use crate::ruler::{Cycle, CycleDrag, SignatureDrag};
+use crate::takes::{Swipe, Takes};
 use crate::timeline_paint::TimelineElement;
 use crate::track_dialogs::Dialog;
 use crate::track_header::HeaderDrag;
 use crate::ui;
 use crate::viewport::{Extent, Viewport, ZoomLevels};
-use crate::workspace::{Command, Selection, Workspace};
+use crate::workspace::{Command, ProjectChanged, Recorded, Selection, Workspace};
 
 pub const HEADER_WIDTH: f32 = 250.0;
 /// The upper part of the ruler, for the cycle range.
@@ -48,6 +49,7 @@ pub struct Timeline {
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
     pub scissors: bool,
+    pub takes: Takes,
     pub hover: Option<(ClipId, Point<Pixels>)>,
     pub gesture: Option<Gesture>,
     /// For what is under the pointer.
@@ -153,6 +155,7 @@ pub enum Gesture {
     Header(HeaderDrag),
     Cycle(CycleDrag),
     Signature(SignatureDrag),
+    Swipe(Swipe),
     Playhead { at: Ticks },
 }
 
@@ -161,6 +164,16 @@ impl Timeline {
         cx.observe(&document, |this, _, cx| {
             this.sync_with_document(cx);
             cx.notify();
+        })
+        .detach();
+        // Only edits and opening or closing a folder can change the lane count.
+        cx.subscribe(&document, |this, _, _: &ProjectChanged, cx| {
+            this.layout_takes(cx);
+        })
+        .detach();
+        // As in Logic, one sees at once what there is to choose from.
+        cx.subscribe(&document, |this, _, Recorded(regions), cx| {
+            this.show_takes(regions, true, cx);
         })
         .detach();
         let mut this = Self {
@@ -174,6 +187,7 @@ impl Timeline {
             focus: cx.focus_handle(),
             dialog: None,
             scissors: false,
+            takes: Takes::default(),
             hover: None,
             gesture: None,
             cursor: None,
@@ -229,10 +243,12 @@ impl Timeline {
         if matches!(self.dialog,Some(Dialog::Delete(id)) if project.track(id).is_none()) {
             self.dialog = None;
         }
-        if self
-            .gesture
-            .is_some_and(|g| matches!(g, Gesture::Region(d) if project.clip(d.id).is_none()))
-        {
+        let is_gone = |gesture: &Gesture| match gesture {
+            Gesture::Region(drag) => project.clip(drag.id).is_none(),
+            Gesture::Swipe(swipe) => !swipe.is_current(project),
+            _ => false,
+        };
+        if self.gesture.as_ref().is_some_and(is_gone) {
             self.gesture = None;
             self.preview.clear();
         }
@@ -331,14 +347,16 @@ impl Timeline {
 
     pub fn extent(&self, cx: &Context<Self>) -> Extent {
         let project = self.document.read(cx).project();
+        let recording = self.document.read(cx).recording();
         Extent {
             width: self.areas.lanes.size.width.into(),
             height: self.areas.lanes.size.height.into(),
             end: project
                 .end()
                 .max(self.reached)
-                .max(self.document.read(cx).recording().map_or(0, |r| r.end)),
+                .max(recording.iter().map(|r| r.end).max().unwrap_or(0)),
             tracks: project.track_count(),
+            between: self.takes_above(project.track_count()),
         }
     }
 
@@ -432,11 +450,16 @@ impl Timeline {
         let y = self
             .selected_clip(cx)
             .and_then(|clip| self.row_of(clip.track, cx))
-            .map(|row| self.viewport.y_of_track(row))
+            .map(|row| self.y_of_row(row))
             .filter(|y| (0.0..=height).contains(y))
             .unwrap_or(height / 2.0);
+        // The lanes of takes keep their height.
+        let takes = self.row_at(y).map_or(0.0, |row| {
+            let below = y - self.y_of_row(row) - self.viewport.track_height();
+            self.takes_above(row) + below.clamp(0.0, self.takes_below(row))
+        });
         let extent = self.extent(cx);
-        self.viewport.zoom_tracks_at(y, factor, extent);
+        (self.viewport).zoom_tracks_at(y - takes, factor, extent);
         cx.notify();
     }
 
@@ -474,7 +497,8 @@ impl Timeline {
             (0..project.end().max(1), 0..project.track_count())
         };
         let extent = self.extent(cx);
-        self.viewport.fit(time, rows, extent);
+        let between = self.takes_above(rows.start)..self.takes_above(rows.end);
+        self.viewport.fit(time, rows, between, extent);
         self.fitted = Some((before, self.viewport));
         // Otherwise the view would go back to the playhead at once.
         let playhead = self.document.read(cx).playhead();
@@ -543,6 +567,14 @@ impl Timeline {
                 self.select(track, vec![clip.id], cx);
             }
             Popup::Region
+        } else if let Some(under) = self.take_under(at, cx) {
+            if !w.is_selected(under.clip) {
+                self.select(track, vec![under.clip], cx);
+            }
+            Popup::Takes {
+                clip: under.clip,
+                take: Some(under.take),
+            }
         } else {
             self.select(track.or(w.selection().track), vec![], cx);
             let start = self.snapped_tick_under(at, Modifiers::default(), cx);
@@ -559,7 +591,7 @@ impl Timeline {
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if matches!(
             self.gesture.take(),
-            Some(Gesture::Region(_) | Gesture::Band(_))
+            Some(Gesture::Region(_) | Gesture::Band(_) | Gesture::Swipe(_))
         ) {
             let before = std::mem::take(&mut self.before_drag);
             self.select(before.track, before.regions, cx);
@@ -594,6 +626,7 @@ impl Timeline {
             Gesture::Header(drag) => Gesture::Header(self.move_header(drag, event.position, cx)),
             Gesture::Cycle(drag) => Gesture::Cycle(self.move_cycle(drag, event, cx)),
             Gesture::Signature(drag) => Gesture::Signature(self.move_signature(drag, event, cx)),
+            Gesture::Swipe(swipe) => Gesture::Swipe(self.move_swipe(swipe, event)),
             Gesture::Playhead { at } => {
                 let to = self.snapped_tick_under(event.position, event.modifiers, cx);
                 if to != at {
@@ -611,7 +644,7 @@ impl Timeline {
         } else if self.areas.globals.contains(&position) {
             self.signature_cursor(position, cx)
         } else {
-            self.region_cursor(position, cx)
+            (self.take_cursor(position, cx)).or_else(|| self.region_cursor(position, cx))
         }
     }
 
@@ -622,6 +655,7 @@ impl Timeline {
             Some(Gesture::Header(drag)) => self.release_header(drag, cx),
             Some(Gesture::Cycle(drag)) => self.release_cycle(drag, cx),
             Some(Gesture::Signature(drag)) => self.release_signature(drag, cx),
+            Some(Gesture::Swipe(swipe)) => self.release_swipe(swipe, cx),
             Some(Gesture::Playhead { .. }) => {}
             None => return,
         }

@@ -3,8 +3,8 @@
 
 use crate::workspace::Workspace;
 use moss_model::{
-    Clip, ClipId, ClipTarget, Control, EditError, Editor, FlexMap, Loop, NewControl, NewNote,
-    NewRecording, Note, Project, Recording, Ticks, TrackId,
+    Clip, ClipId, ClipTarget, CompPart, Control, EditError, Editor, FlexMap, Loop, NewControl,
+    NewNote, NewRecording, Note, Project, Recording, Ticks, TrackId,
 };
 use std::sync::Arc;
 
@@ -19,6 +19,13 @@ struct Saved {
     notes: Arc<Vec<Note>>,
     controls: Arc<Vec<Control>>,
     length: Ticks,
+    /// What it played if it had takes.
+    takes: Vec<CompPart>,
+}
+
+fn played(project: &Project, clip: &Clip) -> Vec<CompPart> {
+    let folder = project.takes_of(clip).zip(clip.chosen);
+    folder.map_or(Vec::new(), |(folder, chosen)| folder.parts(chosen.choice))
 }
 
 impl Clipboard {
@@ -42,6 +49,7 @@ impl Clipboard {
                     notes: project.notes(clip.source),
                     controls: project.controls(clip.source),
                     length: project.source(clip.source)?.end,
+                    takes: played(project, clip),
                 })
             })
             .collect();
@@ -96,12 +104,15 @@ impl Saved {
             && project.flex(self.clip.source) == self.flex
             && project.notes(self.clip.source) == self.notes
             && project.controls(self.clip.source) == self.controls
+            && played(project, &self.clip) == self.takes
     }
 
     fn restore(&self, editor: &mut Editor, target: ClipTarget) -> Result<ClipId, EditError> {
         let c = &self.clip;
         let track = target.track;
-        let id = if let Some(r) = self.recording {
+        let id = if c.chosen.is_some() {
+            editor.paste_takes(c, &self.takes, track, target.start)?
+        } else if let Some(r) = self.recording {
             let recording = NewRecording {
                 file: r.file,
                 frames: r.frames,

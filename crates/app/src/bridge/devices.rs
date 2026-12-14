@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{App, Entity, WeakEntity};
+use moss_model::InputChannels;
 use moss_session::{InputId, InputInfo, Keyboards, Preferences, Profile};
 
 use crate::macos::MicrophoneAccess;
@@ -31,8 +32,8 @@ impl Settings {
             output: preferences.output.clone(),
             input: preferences.input.clone(),
             buffer_frames: preferences.buffer_frames,
-            input_channel: preferences.input_channel,
-            input_is_stereo: preferences.input_is_stereo,
+            input_channel: preferences.default_input.first,
+            input_is_stereo: preferences.default_input.stereo,
         };
         self.count_in_bars = preferences.count_in_bars.min(2) as u8;
         self.metronome_while_recording = preferences.metronome_while_recording;
@@ -42,12 +43,19 @@ impl Settings {
 }
 
 impl AudioSettings {
+    /// Of the tracks that have not chosen one.
+    pub fn default_input(&self) -> InputChannels {
+        InputChannels {
+            first: self.input_channel,
+            stereo: self.input_is_stereo,
+        }
+    }
+
     fn apply_to(&self, p: &mut Preferences) {
         p.output.clone_from(&self.output);
         p.input.clone_from(&self.input);
         p.buffer_frames = self.buffer_frames;
-        p.input_channel = self.input_channel;
-        p.input_is_stereo = self.input_is_stereo;
+        p.default_input = self.default_input();
     }
 }
 
@@ -166,10 +174,10 @@ impl Devices for SessionDevices {
         }
     }
 
-    fn input_level(&self, cx: &App) -> f32 {
-        self.project(cx).map_or(0., |project| {
-            let [left, right] = project.read(cx).session().input_level();
-            left.max(right)
+    fn input_levels(&self, cx: &App) -> Vec<f32> {
+        let project = self.project(cx);
+        project.map_or_else(Vec::new, |project| {
+            project.read(cx).session().input_levels()
         })
     }
 
@@ -205,8 +213,10 @@ mod tests {
         settings.disabled_midi.insert(-7, "Keyboard".into());
         let preferences = Preferences {
             input: Some("Interface".into()),
-            input_channel: 2,
-            input_is_stereo: true,
+            default_input: InputChannels {
+                first: 2,
+                stereo: true,
+            },
             output: Some("Headphones".into()),
             buffer_frames: 64,
             recording_delay: -120,
@@ -249,7 +259,7 @@ mod tests {
             assert!(devices.output_latency_ms(cx).is_some());
             project.update(cx, |w, _| w.close()).unwrap();
             assert_eq!(devices.output_latency_ms(cx), None);
-            assert_eq!(devices.input_level(cx), 0.);
+            assert!(devices.input_levels(cx).is_empty());
             assert!(
                 devices
                     .test_input(true, cx)

@@ -1,0 +1,85 @@
+# scripts/drive.sh target/takes scripts/drive-takes.txt --demo --clips 0
+window main
+size 1440,900
+wait-idle
+click 303,663
+drag 953,100 715,100
+wait-idle
+key c
+microphone 330
+key r
+wait 6.9
+microphone 440
+shot during.png
+wait 4
+microphone 220
+wait 3.5
+key space
+wait 2
+state takes.txt
+key space
+drag 515,825 600,825
+drag 630,776 680,776
+wait 0.7
+state live.txt
+key space
+wait 0.5
+right 540,825
+wait 0.5
+text menu.txt
+shot menu.png
+click "Rename “Take 1”…"
+wait 0.4
+key cmd-a
+type Soft verse
+key enter
+wait 0.4
+right 540,775
+wait 0.4
+click "Delete “Take 2”"
+wait 0.4
+state deleted.txt
+key cmd-z
+key cmd-z
+key cmd-z
+key cmd-z
+state undone.txt
+key cmd-shift-z
+key cmd-shift-z
+key cmd-shift-z
+wait 0.4
+drag 500,675 530,675 alt
+key alt-f
+wait 0.4
+# The front folder must cover the names behind it.
+shot overlap.png
+state overlap.txt
+key cmd-z
+wait 0.4
+click 302,423
+microphone 550
+key r
+wait 10.35
+key space
+wait 2
+shot two.png
+state two.txt
+# The waveform must stop at the end of the partial repeat.
+drag 712,393 798,393
+wait 0.4
+shot loop.png
+state loop.txt
+key cmd-z
+wait 0.4
+key c
+click 482,117
+microphone 660
+key r
+wait 3.6
+key space
+wait 2
+shot punched.png
+state punched.txt
+key cmd-s
+wait 0.4
+quit

@@ -2,7 +2,7 @@ use moss_model::{TICKS_PER_QUARTER as BEAT, Ticks};
 
 use super::*;
 use crate::clock::host_time_from_nanos;
-use crate::{Engine, Plan, PlanClip, PlanTrack};
+use crate::{Engine, Fade, Plan, PlanClip, PlanTrack};
 
 const RATE: f64 = 48_000.0;
 /// At 120 bpm.
@@ -38,8 +38,8 @@ impl Studio {
                 samples: samples.clone(),
                 first_frame: 0,
                 gain: 1.0,
-                fade_in: 0,
-                fade_out: 0,
+                fade_in: Fade::default(),
+                fade_out: Fade::default(),
             })
             .collect();
         let track = PlanTrack {
@@ -54,7 +54,7 @@ impl Studio {
         let engine = Engine::offline(plan, RATE);
         engine.set_output_latency(nanos(output_latency));
         let latency = Duration::from_nanos(nanos(input_latency));
-        let (input, feed) = engine.open_offline_input(input_rate, false, latency);
+        let (input, feed) = engine.open_offline_input(input_rate, 1, latency);
         Self {
             engine,
             input,
@@ -132,7 +132,7 @@ fn a_recording_lands_where_it_was_heard_over_the_cycle_jump() {
             studio.engine.set_loop(Some((4 * BEAT, 8 * BEAT)));
             studio.engine.seek(4 * BEAT);
             studio.run(100);
-            let mut take = studio.input.start_take();
+            let mut take = studio.input.start_take(MONO);
             studio.run(50);
             studio.engine.play();
             studio.run(6_500);
@@ -156,7 +156,7 @@ fn a_recording_lands_where_it_was_heard_over_the_cycle_jump() {
 #[test]
 fn a_recording_can_be_put_into_the_plan_exactly_under_the_original() {
     let mut studio = Studio::new(&[5 * BEAT], (12.0, 3.0), RATE);
-    let mut take = studio.input.start_take();
+    let mut take = studio.input.start_take(MONO);
     studio.engine.record(4 * BEAT, 1);
     studio.run(8_000);
     let samples = read_all(&mut take);
@@ -176,7 +176,7 @@ fn a_recording_can_be_put_into_the_plan_exactly_under_the_original() {
 fn a_dropout_while_counting_in_does_not_move_the_recording() {
     let from = 4 * BEAT;
     let mut studio = Studio::new(&[5 * BEAT], (12.0, 3.0), RATE);
-    let mut take = studio.input.start_take();
+    let mut take = studio.input.start_take(MONO);
     studio.engine.record(from, 1);
     studio.run(1_000);
     // From now on, everything is heard 30 ms later.
@@ -227,7 +227,7 @@ fn the_correction_moves_a_recording() {
     // The device needs 6 ms that it does not talk about.
     studio.input_latency = 6_000_000;
     studio.input.set_correction(0.006);
-    let mut take = studio.input.start_take();
+    let mut take = studio.input.start_take(MONO);
     studio.engine.play();
     studio.run(2_000);
     let recorded = clicks_in(&mut take);
@@ -240,7 +240,7 @@ fn the_correction_moves_a_recording() {
 #[test]
 fn unplugging_ends_a_take_with_all_that_was_recorded() {
     let mut studio = Studio::new(&[BEAT], (1.0, 1.0), RATE);
-    let mut take = studio.input.start_take();
+    let mut take = studio.input.start_take(MONO);
     let handle = take.handle();
     studio.engine.play();
     studio.run(1_000);
@@ -259,15 +259,30 @@ fn unplugging_ends_a_take_with_all_that_was_recorded() {
 #[test]
 fn closing_the_input_ends_its_takes() {
     let mut studio = Studio::new(&[], (1.0, 1.0), RATE);
-    let take = studio.input.start_take();
+    let take = studio.input.start_take(MONO);
     studio.run(100);
     drop(studio.input);
     assert_eq!(take.handle().status(), TakeStatus::Stopped);
 }
 
 /// An input by itself, with buffers of 100 frames at 10 kHz, which take 10 ms.
-fn bare_input(stereo: bool) -> (AudioInput, OfflineInput) {
-    Engine::offline(Plan::default(), RATE).open_offline_input(10_000.0, stereo, Duration::ZERO)
+fn bare_input(channels: u16) -> (AudioInput, OfflineInput) {
+    Engine::offline(Plan::default(), RATE).open_offline_input(10_000.0, channels, Duration::ZERO)
+}
+
+const MONO: InputChannels = InputChannels {
+    first: 0,
+    stereo: false,
+};
+const STEREO: InputChannels = InputChannels {
+    first: 0,
+    stereo: true,
+};
+
+impl AudioInput {
+    fn start_take(&mut self, channels: InputChannels) -> Take {
+        self.start_takes(&[channels]).unwrap().remove(0)
+    }
 }
 
 fn ms(millis: u64) -> u64 {
@@ -276,8 +291,8 @@ fn ms(millis: u64) -> u64 {
 
 #[test]
 fn lost_buffers_become_silence_of_the_same_length() {
-    let (mut input, mut feed) = bare_input(false);
-    let mut take = input.start_take();
+    let (mut input, mut feed) = bare_input(1);
+    let mut take = input.start_take(MONO);
     feed.feed(&[1.0; 100], ms(1_000));
     // A bit of jitter is no gap.
     feed.feed(&[2.0; 100], ms(1_012));
@@ -294,8 +309,8 @@ fn lost_buffers_become_silence_of_the_same_length() {
 
 #[test]
 fn a_reader_that_is_too_slow_loses_sound_but_not_its_place() {
-    let (mut input, mut feed) = bare_input(true);
-    let mut take = input.start_take();
+    let (mut input, mut feed) = bare_input(2);
+    let mut take = input.start_take(STEREO);
     // 12 seconds, and the ring has room for 10.
     for n in 0..1_200 {
         feed.feed(&[n as f32; 200], ms(10 * n));
@@ -319,12 +334,12 @@ fn a_reader_that_is_too_slow_loses_sound_but_not_its_place() {
 
 #[test]
 fn several_takes_overlap_and_stop_where_they_were_told_to() {
-    let (mut input, mut feed) = bare_input(true);
-    let mut first = input.start_take();
+    let (mut input, mut feed) = bare_input(2);
+    let mut first = input.start_take(STEREO);
     feed.feed(&[0.25, -0.5].repeat(100), ms(0));
-    assert_eq!(input.take_level(), [0.25, 0.5]);
-    assert_eq!(input.take_level(), [0.0, 0.0]);
-    let mut second = input.start_take();
+    assert_eq!(input.take_levels(), [0.25, 0.5]);
+    assert_eq!(input.take_levels(), [0.0, 0.0]);
+    let mut second = input.start_take(STEREO);
     first.handle().stop();
     feed.feed(&[2.0; 200], ms(10));
     feed.feed(&[3.0; 200], ms(20));
@@ -334,23 +349,23 @@ fn several_takes_overlap_and_stop_where_they_were_told_to() {
     assert_eq!(first.handle().status(), TakeStatus::Stopped);
     assert_eq!(second.handle().status(), TakeStatus::Recording);
     // Too many at once.
-    let takes: Vec<_> = (0..20).map(|_| input.start_take()).collect();
-    assert_eq!(takes[19].handle().status(), TakeStatus::Stopped);
+    let takes: Vec<_> = (0..70).map(|_| input.start_take(STEREO)).collect();
+    assert_eq!(takes[69].handle().status(), TakeStatus::Stopped);
 }
 
 #[test]
 fn a_take_that_nobody_has_any_more_makes_room_for_another() {
-    let (mut input, mut feed) = bare_input(false);
-    for n in 0..20 {
-        drop(input.start_take());
+    let (mut input, mut feed) = bare_input(1);
+    for n in 0..100 {
+        drop(input.start_take(MONO));
         feed.feed(&[1.0; 100], ms(10 * n));
     }
-    let mut takes: Vec<_> = (0..8).map(|_| input.start_take()).collect();
-    feed.feed(&[2.0; 100], ms(200));
+    let mut takes: Vec<_> = (0..64).map(|_| input.start_take(MONO)).collect();
+    feed.feed(&[2.0; 100], ms(1_000));
     // It says that there are too many, instead of recording nothing.
-    let ninth = input.start_take();
-    feed.feed(&[3.0; 100], ms(210));
-    assert_eq!(ninth.handle().status(), TakeStatus::Stopped);
+    let last = input.start_take(MONO);
+    feed.feed(&[3.0; 100], ms(1_010));
+    assert_eq!(last.handle().status(), TakeStatus::Stopped);
     for take in &mut takes {
         assert_eq!(take.handle().status(), TakeStatus::Recording);
         assert_eq!(read_all(take).len(), 200);
@@ -359,8 +374,8 @@ fn a_take_that_nobody_has_any_more_makes_room_for_another() {
 
 #[test]
 fn the_true_rate_is_measured() {
-    let (mut input, mut feed) = bare_input(false);
-    let mut take = input.start_take();
+    let (mut input, mut feed) = bare_input(1);
+    let mut take = input.start_take(MONO);
     for n in 0..1_500u64 {
         // One part in a thousand too slow.
         feed.feed(&[0.0; 100], host_time_from_nanos(n * 10_010_000));
@@ -375,24 +390,68 @@ fn the_true_rate_is_measured() {
 }
 
 #[test]
-fn channels_are_chosen_and_checked() {
-    assert_eq!(chosen_channels(0, false, 1).unwrap(), [0, 0]);
-    assert_eq!(chosen_channels(6, true, 8).unwrap(), [6, 7]);
-    assert!(chosen_channels(7, true, 8).is_err());
-    assert!(chosen_channels(1, false, 1).is_err());
-    let buffer = Buffer {
-        samples: &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
-        channels: 3,
-        chosen: [1, 2],
-    };
-    assert!(buffer.samples(2).eq([2.0, 3.0, 5.0, 6.0]));
-    assert!(buffer.samples(1).eq([2.0, 5.0]));
+fn each_take_has_channels_of_its_own() {
+    let (mut input, mut feed) = bare_input(4);
+    assert_eq!(input.info().channels, 4);
+    let channels = |first, stereo| InputChannels { first, stereo };
+    let wanted = [channels(2, false), channels(0, true), channels(3, false)];
+    let mut takes = input.start_takes(&wanted).unwrap();
+    feed.feed(&[0.1, -0.2, 0.3, 0.4].repeat(100), ms(0));
+    assert_eq!(input.take_levels(), [0.1, 0.2, 0.3, 0.4]);
+    let read: Vec<_> = takes.iter_mut().map(read_all).collect();
+    assert_eq!(read[0], [0.3; 100]);
+    assert_eq!(read[1], [0.1, -0.2].repeat(100));
+    assert_eq!(read[2], [0.4; 100]);
+    assert_eq!((takes[0].channels(), takes[1].channels()), (1, 2));
+    // Each ends by itself.
+    takes[1].handle().stop();
+    feed.feed(&[0.5; 400], ms(10));
+    feed.feed(&[0.5; 400], ms(20));
+    let status = |take: &Take| take.handle().status();
+    assert_eq!(status(&takes[1]), TakeStatus::Stopped);
+    assert_eq!(status(&takes[0]), TakeStatus::Recording);
+}
+
+#[test]
+fn a_channel_that_is_not_there_starts_nothing() {
+    let (mut input, mut feed) = bare_input(8);
+    let channels = |first, stereo| InputChannels { first, stereo };
+    for missing in [
+        channels(8, false),
+        channels(7, true),
+        channels(u16::MAX, true),
+    ] {
+        let error = input.start_takes(&[MONO, missing]).err().unwrap();
+        assert!(matches!(error, EngineError::NoSuchChannel { channels: 8 }));
+    }
+    let mut takes = input
+        .start_takes(&[channels(7, false), channels(6, true)])
+        .unwrap();
+    feed.feed(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], ms(0));
+    assert_eq!(read_all(&mut takes[0]), [7.0]);
+    assert_eq!(read_all(&mut takes[1]), [6.0, 7.0]);
+}
+
+#[test]
+fn takes_that_start_together_agree_about_the_music() {
+    let mut studio = Studio::new(&[BEAT], (5.0, 5.0), 44_100.0);
+    studio.engine.set_loop(Some((0, BEAT / 4)));
+    studio.engine.play();
+    // In the middle of the music, where the clocks decide.
+    studio.run(700);
+    let mut takes = studio.input.start_takes(&[MONO; 12]).unwrap();
+    studio.run(2_000);
+    let first = (read_all(&mut takes[0]), takes[0].segments().to_vec());
+    assert!(first.1.len() > 2, "{:?}", first.1);
+    for take in &mut takes[1..] {
+        assert_eq!((read_all(take), take.segments().to_vec()), first);
+    }
 }
 
 #[test]
 fn an_offline_engine_never_opens_a_microphone() {
     let engine = Engine::offline(Plan::default(), RATE);
-    assert!(engine.open_input(None, 0, false).is_err());
+    assert!(engine.open_input(None).is_err());
 }
 
 #[test]
@@ -400,7 +459,7 @@ fn the_callback_does_not_allocate() {
     let before = crate::realtime::violations_on_this_thread();
     let mut studio = Studio::new(&[BEAT], (5.0, 5.0), RATE);
     studio.engine.set_loop(Some((0, BEAT / 16)));
-    let take = studio.input.start_take();
+    let take = studio.input.start_take(MONO);
     studio.engine.play();
     studio.run(500);
     take.handle().stop();

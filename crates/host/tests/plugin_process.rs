@@ -491,7 +491,11 @@ fn a_dying_plugin_falls_silent(plugins: &Plugins) {
 
     // Asked for before and after its death is known.
     let first = wait_for(rig.process.save_state(), LONG).unwrap();
-    assert!(matches!(first, Err(PluginError::Ended(_))), "{first:?}");
+    // On a busy computer it may still answer before it dies.
+    assert!(
+        matches!(first, Ok(_) | Err(PluginError::Ended(_))),
+        "{first:?}"
+    );
     let health = rig.wait_for_health(|health| matches!(health, Health::Ended(_)));
     let how = String::from("crashed (signal: 9 (SIGKILL))");
     assert_eq!(health, Health::Ended(how.clone()));

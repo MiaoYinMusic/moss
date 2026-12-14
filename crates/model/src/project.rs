@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::flex::FlexMarker;
+use crate::takes::Members;
 use crate::{
-    Bars, Bpm, ChangeId, ClipId, ControlId, ControlKind, Device, FileHash, FlexMap, FlexMode, Loop,
-    NoteId, PersonId, Placement, SlotId, SourceId, Ticks, TimeSignature, TrackId, TrackKind,
-    VersionId,
+    Bars, Bpm, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind, Device, FileHash, FlexMap,
+    FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, SlotId, SourceId, TakeFolder,
+    TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind, VersionId,
 };
 
 /// The loudest setting of a track, as in Logic Pro.
@@ -142,7 +143,12 @@ pub struct Clip {
     pub length: Ticks,
     /// Whether it holds notes or audio.
     pub kind: TrackKind,
+    /// Of a take folder: that of the take that it plays, or of the first one in
+    /// its comp. [`Project::sections`] has them all.
     pub source: SourceId,
+    /// Set if it is a take folder. The time of the source is that of the folder
+    /// then.
+    pub chosen: Option<Chosen>,
     /// The part of the source that it shows, in time of the source.
     pub source_start: Ticks,
     pub source_end: Ticks,
@@ -179,6 +185,12 @@ impl Clip {
         self.start + self.length
     }
 
+    /// Both halves must have length on the timeline and in the source.
+    pub fn can_split_at(&self, at: Ticks) -> bool {
+        let cut = self.to_source(at);
+        self.start < at && at < self.end() && self.source_start < cut && cut < self.source_end
+    }
+
     /// The time in the source that is heard at `tick` of the timeline, in the
     /// first pass of a loop.
     pub fn to_source(&self, tick: Ticks) -> Ticks {
@@ -188,6 +200,13 @@ impl Clip {
     /// The opposite of [`Self::to_source`].
     pub fn to_timeline(&self, source_tick: Ticks) -> Ticks {
         self.start + ((source_tick - self.source_start) as f64 * self.ratio).round() as Ticks
+    }
+
+    /// Where a cut at this time of the source would lie on the timeline. What is on
+    /// both sides of it ends and begins there.
+    pub fn edge_at(&self, source_tick: Ticks) -> Ticks {
+        let scale = |ticks: Ticks| (ticks as f64 * self.ratio).round() as Ticks;
+        self.start + scale(source_tick) - scale(self.source_start)
     }
 
     /// Where it is, said with its left edge.
@@ -270,6 +289,12 @@ pub struct Project {
     pub(crate) events: BTreeMap<SourceId, Events>,
     /// Only of recordings that have markers.
     pub(crate) flexes: BTreeMap<SourceId, FlexMap>,
+    /// Those with at least one take.
+    pub(crate) take_folders: BTreeMap<TakeFolderId, TakeFolder>,
+    /// Also of folders that have not arrived yet, and what is deleted.
+    pub(crate) members: BTreeMap<TakeFolderId, Members>,
+    /// What has been chosen for each comp, one thing over the other.
+    pub(crate) comp_parts: BTreeMap<CompId, BTreeSet<ObjectId>>,
     pub(crate) clips: BTreeMap<ClipId, Clip>,
     /// Clips whose track is deleted, or whose track or source has not arrived.
     pub(crate) hidden: BTreeSet<ClipId>,

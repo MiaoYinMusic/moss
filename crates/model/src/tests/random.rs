@@ -8,7 +8,7 @@ use super::*;
 use crate::demo::SplitMix64;
 use crate::{
     Agent, Bpm, ChangeId, ChangeKind, ClipTarget, ControlKind, EditError, FlexMode, FlexPoint,
-    Loop, NewControl, TimeSignature, UndoScope,
+    Loop, NewControl, NewTake, NewTakes, Stroke, TimeSignature, UndoScope,
 };
 
 struct Session {
@@ -24,13 +24,37 @@ impl Session {
     fn new(seed: u64) -> Self {
         let mut rng = SplitMix64(seed);
         let count = 2 + rng.below(3) as usize;
-        Self {
+        let mut session = Self {
             rng,
             editors: (0..count).map(editor).collect(),
             changes: Vec::new(),
             missing: vec![Vec::new(); count],
             is_online: vec![true; count],
+        };
+        // Start some sessions with a shared comp. Otherwise most edits of
+        // takes miss because the chosen region has no folder yet.
+        if seed.is_multiple_of(3) {
+            let e = &mut session.editors[0];
+            let track = e.audio_track();
+            let passes = [0.0, 384_000.0].map(|frame| NewTake {
+                start: 0,
+                end: 4 * BAR,
+                frame,
+            });
+            let new = NewTakes {
+                file: hash(42),
+                frames: 768_000,
+                bpm: e.project().bpm(),
+                takes: passes.into(),
+            };
+            let clip = e.record_takes(track, &new, "Voice").unwrap()[0];
+            e.new_comp(clip).unwrap();
+            session.send(0);
+            for who in 1..count {
+                session.deliver(who, true);
+            }
         }
+        session
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -62,7 +86,7 @@ impl Session {
             .flat_map(|track| project.slots(*track))
             .map(|slot| slot.id)
             .collect();
-        let action = self.below(47);
+        let action = self.below(59);
         let tick = self.rng.below(40) as Ticks * BEAT + self.rng.below(3) as Ticks * 77;
         let (clip, track) = (self.pick(&clips), self.pick(&tracks));
         let few = self.some(&clips);
@@ -203,6 +227,79 @@ impl Session {
                 let hits: Vec<_> = (0..8).map(|i| i * 24_000 + number as i64 * i).collect();
                 e.quantize_audio(clip, &hits, BEAT / 2, (number % 3) as f64 / 2.0)?;
             }
+            (47..=49, _, Some(track), ..) => {
+                // Passes of a cycle of two bars, or one take that goes over its end.
+                let start = tick / BAR * BAR;
+                let cycle = |pass: i64| NewTake {
+                    start,
+                    end: start + 2 * BAR - (pass / 2) * BEAT,
+                    frame: pass as f64 * 192_000.0,
+                };
+                let single = NewTake {
+                    start: tick,
+                    end: tick + BAR + number as Ticks * 40,
+                    frame: number as f64 - 400.0,
+                };
+                let takes = match number % 4 {
+                    0 => vec![single],
+                    passes => (0..passes as i64).map(cycle).collect(),
+                };
+                let new = NewTakes {
+                    file: hash(number as u8),
+                    frames: 600_000,
+                    bpm: match number.is_multiple_of(5) {
+                        true => Bpm::new(100.0).unwrap(),
+                        false => e.project().bpm(),
+                    },
+                    takes,
+                };
+                e.record_takes(track, &new, name)?;
+            }
+            (50..=52 | 57 | 58, Some(clip), ..) => {
+                let Some(folder) = e.project().takes_of(e.project().clip(clip).unwrap()) else {
+                    return Ok(());
+                };
+                let choices: Vec<_> = folder.choices().collect();
+                let choice = choices[number % choices.len()];
+                let take = folder.takes[number % folder.takes.len()].id;
+                let start = folder.start + tick / 4;
+                match action {
+                    50 => e.choose_take(clip, choice)?,
+                    51 => e.delete_take(choice)?,
+                    57 => e.rename_take(choice, name)?,
+                    58 => {
+                        let start = e.span(clip).0;
+                        let new = NewTakes {
+                            file: hash(number as u8),
+                            frames: 600_000,
+                            bpm: e.project().bpm(),
+                            takes: vec![NewTake {
+                                start,
+                                end: start + BAR,
+                                frame: 0.0,
+                            }],
+                        };
+                        let track = e.project().clip(clip).unwrap().track;
+                        e.record_takes(track, &new, name)?;
+                    }
+                    _ => {
+                        let stroke = |start, take| Stroke {
+                            start,
+                            end: start + BAR,
+                            take,
+                        };
+                        let silence = stroke(start + BAR / 2, None);
+                        let strokes = [stroke(start, Some(take)), silence];
+                        e.comp(clip, &strokes[..1 + number / 2 % 2])?;
+                    }
+                }
+            }
+            (53, Some(clip), ..) => match number % 3 {
+                0 => drop(e.new_comp(clip)?),
+                1 => drop(e.unpack_takes(clip, number.is_multiple_of(2))?),
+                _ => drop(e.flatten_takes(&few)?),
+            },
+            (54..=56, ..) => drop(e.pack_takes(&few)?),
             (39, ..) => {
                 e.set_agent(Some(Agent {
                     task: 1,
@@ -442,6 +539,10 @@ fn heard_on(project: &Project, track: TrackId) -> String {
             project.performance(track),
             borrowed.collect::<Vec<_>>(),
             project.audio_spans(track),
+            project
+                .clips_on(track)
+                .map(|clip| project.files_of(clip))
+                .collect::<Vec<_>>(),
         )
     )
 }
@@ -508,6 +609,36 @@ fn of_audio_regions_the_one_that_starts_last_is_heard() {
                 _ => false,
             };
             assert!(agrees, "seed {seed}, {tick}: {expected:?}, {played:?}");
+        }
+    }
+}
+
+#[test]
+fn the_last_stroke_at_each_tick_wins() {
+    for seed in 0..100 {
+        let mut rng = SplitMix64(seed);
+        let mut parts = Vec::new();
+        let mut expected = [None; 128];
+        for _ in 0..100 {
+            let start = rng.below(128) as usize;
+            let end = (start + rng.below(20) as usize).min(expected.len());
+            let take = match rng.below(4) {
+                0 => None,
+                id => Some(crate::TakeId::from_raw(id.into())),
+            };
+            crate::takes::cover(&mut parts, start as Ticks, end as Ticks, take);
+            expected[start..end].fill(take);
+            assert!(
+                parts
+                    .windows(2)
+                    .all(|p| p[0].end < p[1].start
+                        || p[0].end == p[1].start && p[0].take != p[1].take)
+            );
+            let mut heard = [None; 128];
+            for part in &parts {
+                heard[part.start as usize..part.end as usize].fill(Some(part.take));
+            }
+            assert_eq!(heard, expected, "seed {seed}");
         }
     }
 }

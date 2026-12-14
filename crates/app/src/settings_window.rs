@@ -6,10 +6,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, Div, Entity, FocusHandle, Focusable, Global, KeyDownEvent, Render, Task,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, relative, size,
+    App, Bounds, Context, Div, Entity, FocusHandle, Focusable, Global, KeyDownEvent, Render,
+    Stateful, Task, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
+    relative, size,
 };
 use moss_midi::{InputId, InputInfo, Message, MidiInput};
+use moss_model::InputChannels;
 
 use crate::macos::{self, MicrophoneAccess};
 use crate::piano_roll::key_name;
@@ -19,6 +21,8 @@ use crate::text_field::{TextField, TextFieldEvent};
 use crate::{theme, ui};
 
 const WIDTH: f32 = 640.0;
+/// Two rows. More inputs than that are reached by scrolling.
+const INPUT_METERS: f32 = 72.0;
 
 const POLL: Duration = Duration::from_millis(50);
 const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone";
@@ -49,7 +53,8 @@ pub trait Devices {
     fn apply_audio(&self, audio: &AudioSettings, cx: &mut App) -> Result<(), String>;
     /// Only stop the test. A recording track may still need the microphone.
     fn test_input(&self, on: bool, cx: &mut App) -> Result<(), String>;
-    fn input_level(&self, cx: &App) -> f32;
+    /// The highest level of each input since the last call.
+    fn input_levels(&self, cx: &App) -> Vec<f32>;
     fn microphone(&self) -> MicrophoneAccess;
     fn midi_inputs(&self) -> Vec<InputInfo>;
     fn set_midi_disabled(&self, ids: &[InputId]);
@@ -85,8 +90,8 @@ impl Devices for SystemDevices {
         }
     }
 
-    fn input_level(&self, _: &App) -> f32 {
-        0.0
+    fn input_levels(&self, _: &App) -> Vec<f32> {
+        Vec::new()
     }
 
     fn microphone(&self) -> MicrophoneAccess {
@@ -246,7 +251,7 @@ pub(crate) struct SettingsWindow {
     output_problem: Option<String>,
     access: MicrophoneAccess,
     testing: bool,
-    level: f32,
+    levels: Vec<f32>,
     midi: Vec<InputInfo>,
     flashes: BTreeMap<InputId, u8>,
     _poll: Task<()>,
@@ -311,7 +316,7 @@ impl SettingsWindow {
             output_problem: None,
             access: MicrophoneAccess::Unknown,
             testing: false,
-            level: 0.0,
+            levels: Vec::new(),
             midi: Vec::new(),
             flashes: BTreeMap::new(),
             _poll: poll,
@@ -379,7 +384,7 @@ impl SettingsWindow {
         match self.devices.clone().test_input(on, cx) {
             Ok(()) => {
                 self.testing = on;
-                self.level = 0.0;
+                self.levels.clear();
                 self.message = None;
             }
             Err(error) => self.message = Some(error),
@@ -424,14 +429,16 @@ impl SettingsWindow {
                     self.refresh_devices(cx);
                 }
                 if self.testing {
-                    let level = self
-                        .devices
-                        .input_level(cx)
-                        .clamp(0.0, 1.0)
-                        .max(self.level * 0.85);
-                    let level = if level < 0.001 { 0.0 } else { level };
-                    if self.level != level {
-                        self.level = level;
+                    let mut levels = self.devices.input_levels(cx);
+                    for (index, level) in levels.iter_mut().enumerate() {
+                        let before = self.levels.get(index).copied().unwrap_or_default();
+                        *level = level.clamp(0.0, 1.0).max(before * 0.85);
+                        if *level < 0.001 {
+                            *level = 0.0;
+                        }
+                    }
+                    if self.levels != levels {
+                        self.levels = levels;
                         cx.notify();
                     }
                 }
@@ -708,24 +715,67 @@ impl SettingsWindow {
                         cx.notify();
                     })),
             )
-            .child(
-                div()
-                    .w(px(210.0))
-                    .h(px(8.0))
-                    .rounded_sm()
-                    .bg(theme::lcd())
-                    .child(
-                        div()
-                            .h_full()
-                            .rounded_sm()
-                            .w(relative(self.level.sqrt()))
-                            .bg(if self.level >= 0.99 {
-                                theme::alarm()
-                            } else {
-                                theme::accent()
-                            }),
-                    ),
-            )
+            .child(self.input_meters(cx))
+    }
+
+    /// One for each input, so that everybody finds the number of theirs.
+    fn input_meters(&self, cx: &Context<Self>) -> Stateful<Div> {
+        let meter = |index: u16| {
+            let level = self.levels.get(usize::from(index)).copied();
+            let level = level.unwrap_or_default();
+            let color = match level >= 0.99 {
+                true => theme::alarm(),
+                false => theme::accent(),
+            };
+            let bar = div()
+                .relative()
+                .w(px(6.0))
+                .h(px(22.0))
+                .rounded_sm()
+                .overflow_hidden()
+                .bg(theme::lcd())
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .w_full()
+                        .h(relative(level.sqrt()))
+                        .bg(color),
+                );
+            div()
+                .w(px(18.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(bar)
+                .child(
+                    div()
+                        .text_size(px(10.0))
+                        .line_height(px(13.0))
+                        .text_color(theme::text_dim())
+                        .child((index + 1).to_string()),
+                )
+        };
+        div()
+            .id("input-meters")
+            .debug_selector(|| "input-meters".into())
+            .w(px(324.0))
+            .max_h(px(INPUT_METERS))
+            .overflow_y_scroll()
+            .flex()
+            .flex_wrap()
+            .gap_y(px(2.0))
+            .children((0..self.input_channels(cx)).map(meter))
+    }
+
+    /// Of the chosen device, and 1 if it is not there now.
+    fn input_channels(&self, cx: &Context<Self>) -> u16 {
+        let chosen = &self.current.read(cx).audio.input;
+        let device = self.inputs.iter().find(|device| match chosen {
+            Some(id) => device.id == *id,
+            None => device.is_default,
+        });
+        device.map_or(1, |device| device.channels.try_into().unwrap_or(u16::MAX))
     }
 
     fn audio(&self, cx: &Context<Self>) -> Div {
@@ -742,33 +792,17 @@ impl SettingsWindow {
                 this.apply(audio, cx);
             },
         );
-        let channels = self
-            .inputs
-            .iter()
-            .find(|d| {
-                settings
-                    .audio
-                    .input
-                    .as_ref()
-                    .map_or(d.is_default, |id| *id == d.id)
-            })
-            .map_or(1, |d| d.channels);
-        let mut choices = Vec::new();
-        for n in 0..channels {
-            choices.push(((n as u16, false), format!("Input {}", n + 1)));
-            if n % 2 == 0 && n + 1 < channels {
-                choices.push(((n as u16, true), format!("Stereo {}–{}", n + 1, n + 2)));
-            }
-        }
-        let channel = self.menu(
-            "input-channel",
-            choices,
-            &(settings.audio.input_channel, settings.audio.input_is_stereo),
+        let (single, pairs) = InputChannels::choices(self.input_channels(cx));
+        let inputs = single.into_iter().chain(pairs);
+        let input = self.menu(
+            "default-input",
+            inputs.map(|input| (input, input.to_string())).collect(),
+            &settings.audio.default_input(),
             cx,
-            |this, (channel, stereo), cx| {
+            |this, input, cx| {
                 let mut audio = this.current.read(cx).audio.clone();
-                audio.input_channel = channel;
-                audio.input_is_stereo = stereo;
+                audio.input_channel = input.first;
+                audio.input_is_stereo = input.stereo;
                 this.apply(audio, cx);
             },
         );
@@ -828,8 +862,12 @@ impl SettingsWindow {
                 section("Devices")
                     .child(self.device_row(true, cx))
                     .child(self.device_row(false, cx))
-                    .child(row("Input Channel").child(div().w(px(150.)).child(channel)))
                     .child(self.input_test(cx))
+                    .child(
+                        row("Default Input")
+                            .child(div().w(px(150.)).child(input))
+                            .child(hint("Tracks choose their own in the channel strip.")),
+                    )
                     .child(row("I/O Buffer Size").child(div().w(px(150.0)).child(buffer))),
             )
             .child(
@@ -1031,8 +1069,8 @@ mod fixtures {
             Ok(())
         }
 
-        fn input_level(&self, _: &App) -> f32 {
-            0.64
+        fn input_levels(&self, _: &App) -> Vec<f32> {
+            vec![0.64]
         }
 
         fn microphone(&self) -> MicrophoneAccess {
@@ -1254,8 +1292,8 @@ mod tests {
         rig.click("metronome");
         rig.click("count-in");
         rig.click("count-in-2");
-        rig.click("input-channel");
-        rig.click("input-channel-1");
+        rig.click("default-input");
+        rig.click("default-input-2");
         rig.click("input-quantize");
         rig.click("input-quantize-3");
         rig.click("text-field");
@@ -1316,7 +1354,7 @@ mod tests {
         assert!(rig.devices.tests.borrow().is_empty());
         rig.click("test-input");
         rig.tick();
-        assert_eq!(rig.cx.read(|cx| rig.view.read(cx).level), 0.64);
+        assert_eq!(rig.cx.read(|cx| rig.view.read(cx).levels.clone()), [0.64]);
         rig.click("General");
         assert_eq!(*rig.devices.tests.borrow(), [true, false]);
         rig.devices.denied.set(true);
@@ -1346,7 +1384,7 @@ mod tests {
             rig.tick();
         }
         assert_eq!(*rig.devices.tests.borrow(), [true, false]);
-        assert_eq!(rig.cx.read(|cx| rig.view.read(cx).level), 0.0);
+        assert!(rig.cx.read(|cx| rig.view.read(cx).levels.is_empty()));
         assert!(rig.cx.debug_bounds("privacy").is_some());
     }
 

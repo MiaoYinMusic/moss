@@ -582,6 +582,7 @@ impl PianoRoll {
             height: self.areas.lanes.size.height.into(),
             end: self.content.as_ref().map_or(0, |c| c.region.1).max(end),
             tracks: 128,
+            between: 0.0,
         }
     }
 
@@ -601,7 +602,7 @@ impl PianoRoll {
             .map(|n| row(n.note.key));
         let first = rows.next().unwrap_or(row(60));
         let (top, bottom) = rows.fold((first, first), |(lo, hi), n| (lo.min(n), hi.max(n)));
-        self.viewport.fit(start..end, top..bottom + 1, extent);
+        (self.viewport).fit(start..end, top..bottom + 1, 0.0..0.0, extent);
         let height = (extent.height / (bottom - top + 3) as f32).clamp(KEY_HEIGHTS.start, 16.0);
         self.viewport.zoom_rows_at(
             0.0,

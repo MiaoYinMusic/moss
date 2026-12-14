@@ -7,7 +7,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{FileHash, ObjectId, PersonId, SlotId, SourceId, Ticks, TrackId};
+use crate::{
+    CompId, FileHash, ObjectId, PersonId, SlotId, SourceId, TakeFolderId, TakeId, Ticks, TrackId,
+};
 
 /// Which value of an object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -55,7 +57,12 @@ impl Field {
     pub const FOLLOW_TEMPO: Self = Self(47);
     /// Not set: the newest one.
     pub const VERSION: Self = Self(48);
+    /// Of clips and of takes. Of a clip that plays something from a take folder,
+    /// what a Moss without take folders plays instead.
     pub const SOURCE: Self = Self(49);
+    /// The take or the comp that the clip plays. Not set: the clip is no take
+    /// folder, and plays its source.
+    pub const TAKE: Self = Self(53);
 
     // Sources, notes and controller events. A note is created with all its
     // values in one; these replace single ones later.
@@ -145,6 +152,27 @@ pub enum Birth {
         source: SourceId,
         frame: i64,
         heard_at: i64,
+    },
+    /// Takes and comps of one part of the song belong to it. It has a clock like
+    /// a source, with this tempo.
+    TakeFolder {
+        bpm: f64,
+    },
+    /// [`Field::SOURCE`] is its recording, whose beat zero is that of the folder.
+    /// [`Field::LEFT`] and [`Field::RIGHT`] say which part of it.
+    Take {
+        folder: TakeFolderId,
+    },
+    Comp {
+        folder: TakeFolderId,
+    },
+    /// Covers what was chosen for this part of the comp before, also with
+    /// silence.
+    CompPart {
+        comp: CompId,
+        start: Ticks,
+        end: Ticks,
+        take: Option<TakeId>,
     },
 }
 

@@ -12,6 +12,8 @@ use gpui::{
     prelude::*, px, relative, rgb, size,
 };
 
+use moss_model::InputChannels;
+
 use crate::icons::{Icon, icon};
 pub use crate::plugin_menu::PluginChoice;
 use crate::plugin_menu::{Dismiss, PluginCatalog, PluginMenu, Target};
@@ -37,6 +39,8 @@ pub struct StripData {
     pub soloed: bool,
     pub silenced_by_solo: bool,
     pub armed: Option<bool>,
+    /// What an audio track records from.
+    pub input: Option<InputChannels>,
     /// Linear amplitudes, with 1.0 at 0 dBFS.
     pub levels: [f32; 2],
     pub peak_db: f32,
@@ -141,6 +145,15 @@ pub enum StripEvent {
     },
     ResetPeak {
         track: Option<u128>,
+    },
+    /// The menu of the input slot.
+    OpenInputs {
+        track: u128,
+        at: Point<Pixels>,
+    },
+    SetInput {
+        track: u128,
+        input: InputChannels,
     },
     /// The right button, on no slot. Also selects the track.
     OpenMenu {
@@ -1018,13 +1031,49 @@ impl Controls {
         rack = if d.kind == StripKind::Instrument {
             rack.child(self.slot(track, true, 0, d.slots.iter().find(|s| s.instrument), cx))
         } else {
-            rack.child(strip_caption("Audio"))
+            rack.children(d.input.map(|input| input_slot(track, input, cx)))
         };
         for (position, slot) in d.effects().map(Some).chain([None]).take(MAX_FX).enumerate() {
             rack = rack.child(self.slot(track, false, position, slot, cx));
         }
         rack
     }
+}
+
+/// Where the sound of an audio track comes from. The others in a shared project have
+/// their own devices, so everybody chooses for themselves.
+fn input_slot(track: u128, input: InputChannels, cx: &Context<Controls>) -> Stateful<Div> {
+    let label = input.to_string();
+    let open = move |at, cx: &mut Context<Controls>| cx.emit(StripEvent::OpenInputs { track, at });
+    let slot = div()
+        .id("input-slot")
+        .debug_selector(|| "input-slot".into())
+        .relative()
+        .flex_none()
+        .w_full()
+        .h(px(19.))
+        .px_1()
+        .rounded(px(5.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(4.))
+        .text_size(px(11.))
+        .line_height(px(18.))
+        .cursor_pointer()
+        .bg(theme::control_hover())
+        .hover(|d| d.bg(theme::lit()))
+        .tooltip(ui::tip("What this track records from"))
+        .on_any_mouse_down(cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+            if ui::wants_menu(event) {
+                cx.stop_propagation();
+                open(event.position, cx);
+            }
+        }))
+        .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| open(event.position(), cx)));
+    ui::findable(slot, "input-slot", label.clone())
+        .child(div().min_w_0().truncate().child(label))
+        .child(icon(Icon::Chevron, 9.0, theme::text_dim()))
 }
 
 fn strip_caption(text: &'static str) -> Div {

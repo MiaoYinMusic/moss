@@ -2,6 +2,7 @@
 //! real plugin involved.
 
 mod audio;
+mod takes;
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -114,7 +115,7 @@ impl<'a> Rig<'a> {
             timeline.areas.lanes.origin
                 + point(
                     px(timeline.viewport.x_of(tick as f64)),
-                    px(timeline.viewport.y_of_track(row) + 40.0),
+                    px(timeline.y_of_row(row) + 40.0),
                 )
         })
     }
@@ -1188,7 +1189,7 @@ fn dragging_the_lcd_beat_follows_a_new_signature_across_the_bar_line(cx: &mut Te
 
 impl Rig<'_> {
     fn header(&mut self, row: usize, x: f32, y: f32) -> Point<Pixels> {
-        self.timeline(|t| t.areas.headers.origin + point(px(x), px(t.viewport.y_of_track(row) + y)))
+        self.timeline(|t| t.areas.headers.origin + point(px(x), px(t.y_of_row(row) + y)))
     }
 
     fn selected_track(&self) -> TrackId {
@@ -1435,6 +1436,7 @@ fn mute_solo_arm_and_header_drags(cx: &mut TestAppContext) {
         },
     );
     assert!(!r.state(b).silenced);
+    // Both have the same input.
     let arm = r.header(2, 134., 52.);
     r.click(arm);
     assert!(!r.state(a).armed && r.state(b).armed);
@@ -1465,8 +1467,8 @@ fn the_record_button_of_a_strip_arms_and_disarms(cx: &mut TestAppContext) {
     for (track, armed) in [
         (first, true),
         (second, true),
-        (first, false),
         (second, false),
+        (first, false),
     ] {
         let shell = r.shell.clone();
         let event = crate::channel_strip::StripEvent::SetArmed {
@@ -1475,21 +1477,137 @@ fn the_record_button_of_a_strip_arms_and_disarms(cx: &mut TestAppContext) {
         };
         r.cx.update(|_, cx| shell.update(cx, |shell, cx| shell.strip_event(&event, cx)));
         r.cx.run_until_parked();
-        let expected = if track == first && !armed {
-            second
-        } else {
-            track
-        };
-        let is_one_armed = armed || track == first;
-        assert_eq!(r.state(expected).armed, is_one_armed, "{event:?}");
+        assert_eq!(r.state(track).armed, armed, "{event:?}");
     }
+}
+
+#[gpui::test]
+fn each_audio_track_chooses_its_input_in_its_strip(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let mut interface = None;
+    r.document.update(r.cx, |w, _| {
+        interface = Some(w.session_mut().use_offline_input(4));
+    });
+    let mut interface = interface.unwrap();
+    let (first, second) = (TrackId::from_raw(2), TrackId::from_raw(3));
+    let select = |r: &mut Rig, track| {
+        r.document.update(r.cx, |w, cx| w.select_track(track, cx));
+        r.tick();
+    };
+    let input = |r: &Rig, track| {
+        let document = r
+            .document
+            .read_with(r.cx, |w, _| w.session().track_input(track));
+        document.to_string()
+    };
+    // An instrument has none.
+    assert!(r.cx.debug_bounds("input-slot").is_none());
+    select(&mut r, first);
+    r.click_widget("input-slot");
+    r.frames();
+    assert_eq!(
+        r.shell(|s| s.open_popup.map(Popup::id)),
+        Some("menu-inputs")
+    );
+    assert!(r.cx.debug_bounds("Input 4").is_some() && r.cx.debug_bounds("Input 3–4").is_some());
+    assert!(r.cx.debug_bounds("Input 5").is_none());
+    r.click_widget("Input 3–4");
+    r.tick();
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    assert_eq!(
+        [first, second].map(|id| input(&r, id)),
+        ["Input 3–4", "Input 1"]
+    );
+
+    // Both at once. The second stays armed although another one is selected.
+    for track in [first, second] {
+        r.document.update(r.cx, |w, cx| w.toggle_arm(track, cx));
+    }
+    assert!(r.state(first).armed && r.state(second).armed);
+    let before: Vec<_> = r.project(|p| p.clips().map(|clip| clip.id).collect());
+    let end = r.project(|p| p.end());
+    r.document.update(r.cx, |w, _| w.session_mut().seek(end));
+    r.press("r", false);
+    for _ in 0..300 {
+        let host_time = r.document.read_with(r.cx, |w, _| w.session().host_time());
+        r.advance(10);
+        interface.feed(&[0.1, 0.0, 0.3, 0.4].repeat(480), host_time);
+    }
+    r.document.read_with(r.cx, |w, _| {
+        let tracks: Vec<_> = w.recording().iter().map(|it| it.track).collect();
+        assert_eq!(tracks, [first, second]);
+        assert!(w.recording()[0].end > end);
+    });
+    // The meters of their strips show what comes in, although nobody hears it.
+    let level = r.shell(|s| {
+        s.mixing
+            .levels()
+            .iter()
+            .find(|it| it.0 == Some(2))
+            .unwrap()
+            .1
+    });
+    assert_eq!(level, [0.3, 0.4]);
+    r.press("space", false);
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !r.document.read_with(r.cx, |w, _| w.recording().is_empty()) {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+        let host_time = r.document.read_with(r.cx, |w, _| w.session().host_time());
+        r.advance(10);
+        interface.feed(&[0.0; 4 * 480], host_time);
+    }
+    r.tick();
+    let selected = r.selected();
+    assert_eq!(selected.len(), 2);
+    assert!(selected.iter().all(|id| !before.contains(id)));
+    let tracks: Vec<_> = selected.iter().map(|id| r.clip(*id).0).collect();
+    assert_eq!(tracks, [first, second]);
+    assert_eq!(r.selected_track(), first);
+    // A loud old region must not hide the level of a quiet microphone.
+    while !r.document.read_with(r.cx, |w, _| {
+        selected
+            .iter()
+            .all(|id| w.session().region_sound(*id) == Some(moss_session::RegionSound::UpToDate))
+    }) {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(2));
+        r.tick();
+    }
+    r.document
+        .update(r.cx, |w, _| w.session_mut().play_from(end));
+    for _ in 0..6 {
+        let at = r.document.read_with(r.cx, |w, _| w.session().host_time());
+        interface.feed(&[0.01; 4 * 480], at);
+        let audio = r.advance(10);
+        assert!(support::peak(&audio) > 0.1);
+    }
+    let level = r.shell(|s| {
+        s.mixing
+            .levels()
+            .iter()
+            .find(|it| it.0 == Some(2))
+            .unwrap()
+            .1
+    });
+    assert_eq!(level, [0.01; 2]);
+    r.press("space", false);
+    r.press("cmd-z", false);
+    assert!(r.project(|p| p.clips().count()) == before.len());
+
+    // The same input can only be recorded once.
+    select(&mut r, second);
+    r.click_widget("input-slot");
+    r.frames();
+    r.click_widget("Input 3–4");
+    assert!(!r.state(first).armed && r.state(second).armed);
 }
 
 #[gpui::test]
 fn the_key_r_records_on_the_selected_audio_track(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     r.document.update(r.cx, |w, _| {
-        w.session_mut().use_offline_input(false);
+        w.session_mut().use_offline_input(1);
     });
     let (first, second) = (TrackId::from_raw(2), TrackId::from_raw(3));
     let select = |r: &mut Rig, track| {
@@ -1499,7 +1617,7 @@ fn the_key_r_records_on_the_selected_audio_track(cx: &mut TestAppContext) {
         select(&mut r, track);
         r.press("r", false);
         let recorded = r.document.read_with(r.cx, |w, _| {
-            w.session().recording().map(|recording| recording.track)
+            w.session().recording().first().map(|it| it.track)
         });
         assert_eq!(recorded, Some(track));
         // No file to wait for.
@@ -1800,6 +1918,7 @@ fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestApp
             first_frame: 0,
             frames: 48_000,
             pass: 0,
+            previous: None,
         });
         cx.notify();
         assert_eq!(w.project().end(), end);
@@ -2548,4 +2667,74 @@ fn take_over_is_in_the_menus_and_in_the_piano_roll(cx: &mut TestAppContext) {
     let drums = r.header(1, 90., 29.);
     r.right_click(drums);
     assert!(r.cx.debug_bounds(TAKE_OVER).is_none());
+}
+
+#[gpui::test]
+fn an_open_input_menu_follows_a_smaller_interface(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(18);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.tick();
+    r.click_widget("input-slot");
+    r.frames();
+    assert!(r.cx.debug_bounds("Input 17–18").is_some());
+    r.document.update(r.cx, |w, _| {
+        w.session_mut().use_offline_input(1);
+    });
+    r.tick();
+    r.frames();
+    assert!(r.cx.debug_bounds("Input 17–18").is_none());
+    assert!(r.cx.debug_bounds("Input 1").is_some());
+}
+
+#[gpui::test]
+fn redo_works_while_the_recording_is_still_being_written(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(2);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.tick();
+    r.press("r", false);
+    r.press("space", false);
+    let previews = |r: &Rig| r.document.read_with(r.cx, |w, _| w.recording().len());
+    assert_eq!(previews(&r), 1);
+    r.press("cmd-z", false);
+    r.frames();
+    assert_eq!(previews(&r), 0);
+    r.press("cmd-shift-z", false);
+    assert_eq!(previews(&r), 1);
+    r.document
+        .update(r.cx, |w, _| w.session_mut().cancel_recording());
+}
+
+#[gpui::test]
+fn the_last_pair_of_a_64_channel_interface_is_reachable(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let track = TrackId::from_raw(2);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(64);
+        w.select_track(track, cx);
+    });
+    r.tick();
+    r.click_widget("input-slot");
+    r.frames();
+    let list = r.cx.debug_bounds("menu-inputs-list").unwrap();
+    r.scroll(
+        list.center(),
+        point(px(0.), px(-3000.)),
+        Modifiers::default(),
+    );
+    r.frames();
+    let last = r.cx.debug_bounds("Input 63–64").unwrap();
+    assert!(list.contains(&last.center()), "{last:?} in {list:?}");
+    assert_eq!(last.size.height, px(24.));
+    r.click_widget("Input 63–64");
+    r.tick();
+    let chosen = r
+        .document
+        .read_with(r.cx, |w, _| w.session().track_input(track));
+    assert_eq!(chosen.to_string(), "Input 63–64");
 }

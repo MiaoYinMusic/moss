@@ -11,14 +11,14 @@ use std::sync::atomic::{
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use moss_engine::{Segment, Take, TakeHandle, TakeStatus, host_time_from_nanos};
+use moss_engine::{EngineError, Segment, Take, TakeHandle, TakeStatus, host_time_from_nanos};
 use moss_media::{MediaError, Peaks, Recorder, Store};
 use moss_model::{
-    ClipId, EditError, Editor, FileHash, Loop, NewRecording, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE,
+    EditError, Editor, FileHash, NewTake, NewTakes, SAMPLE_RATE, TICKS_PER_SHOWN_TICK, Ticks,
     TrackId, TrackKind,
 };
 
-use super::place::{Facts, Stretch};
+use super::place::Facts;
 use super::recovery;
 use crate::SessionError;
 use crate::state::file_hash;
@@ -61,6 +61,8 @@ pub(super) struct AudioTake {
     preview: Arc<Preview>,
     /// Says once that the file is in the store, or why not.
     done: mpsc::Receiver<Result<Written, MediaError>>,
+    /// What it has said, until [`Self::take_result`].
+    result: Option<Result<Written, MediaError>>,
     /// `None` for a file that was complete before.
     handle: Option<TakeHandle>,
     is_unwanted: Arc<AtomicBool>,
@@ -71,21 +73,45 @@ pub(super) struct AudioTake {
 }
 
 impl AudioTake {
-    /// Makes the file and the thread that writes it. Start the transport afterwards.
+    /// Makes a file for each of these, and the threads that write them. `start_takes`
+    /// starts as many takes, which begin at the same time. Start the transport
+    /// afterwards.
     pub fn start(
         folder: &Path,
-        facts: Facts,
-        store: Store,
-        start_take: impl FnOnce() -> Take,
-    ) -> Result<Self, SessionError> {
-        let failed = |error| SessionError::Io("The recording could not be written", error);
-        fs::create_dir_all(folder).map_err(failed)?;
-        let path = folder.join(new_name("caf"));
-        // The note first: a file without one has no place in the project.
-        write_note(&path, &facts).map_err(failed)?;
-        let take = start_take();
-        let recorder = Recorder::create(&path, take.sample_rate(), take.channels().into())
-            .inspect_err(|_| remove(&path))?;
+        facts: Vec<Facts>,
+        store: &Store,
+        start_takes: impl FnOnce() -> Result<Vec<Take>, EngineError>,
+    ) -> Result<Vec<Self>, SessionError> {
+        fs::create_dir_all(folder).map_err(not_written)?;
+        let files: Vec<_> = (facts.into_iter())
+            .map(|facts| (folder.join(new_name("caf")), facts))
+            .collect();
+        let mut started = Vec::with_capacity(files.len());
+        let start_all = || {
+            // The notes first: a file without one has no place in the project.
+            for (path, facts) in &files {
+                write_note(path, facts).map_err(not_written)?;
+            }
+            for ((path, facts), take) in files.iter().zip(start_takes()?) {
+                started.push(Self::write(path, facts, store.clone(), take)?);
+            }
+            Ok(())
+        };
+        let result: Result<(), SessionError> = start_all();
+        if let Err(error) = result {
+            // A part of them is of no use.
+            started.iter().for_each(Self::throw_away);
+            for (path, _) in &files[started.len()..] {
+                // create_new may have refused a file that was already there.
+                let _ = fs::remove_file(note_of(path));
+            }
+            return Err(error);
+        }
+        Ok(started)
+    }
+
+    fn write(path: &Path, facts: &Facts, store: Store, take: Take) -> Result<Self, SessionError> {
+        let recorder = Recorder::create(path, take.sample_rate(), take.channels().into())?;
         let handle = take.handle();
         let (done_in, done) = mpsc::channel();
         let is_unwanted = Arc::<AtomicBool>::default();
@@ -93,7 +119,7 @@ impl AudioTake {
         let writer = Writer {
             take,
             recorder,
-            path: path.clone(),
+            path: path.to_owned(),
             facts: facts.clone(),
             store,
             preview: preview.clone(),
@@ -103,14 +129,15 @@ impl AudioTake {
         std::thread::Builder::new()
             .name("moss recording".into())
             .spawn(move || writer.run())
-            .inspect_err(|_| remove(&path))
-            .map_err(failed)?;
+            .inspect_err(|_| remove(path))
+            .map_err(not_written)?;
         Ok(Self {
-            path,
-            facts,
+            path: path.to_owned(),
+            facts: facts.clone(),
             peaks: None,
             preview,
             done,
+            result: None,
             handle: Some(handle),
             is_unwanted,
             heard: None,
@@ -146,6 +173,7 @@ impl AudioTake {
             peaks: None,
             preview: Arc::default(),
             done,
+            result: None,
             handle: None,
             is_unwanted: Arc::default(),
             heard: None,
@@ -153,29 +181,53 @@ impl AudioTake {
         })
     }
 
-    /// Takes what the writer has said. Returns the file when it is complete.
-    pub fn look(&mut self) -> Option<Result<Written, MediaError>> {
+    /// Takes what the writer has said. Returns whether it is done.
+    pub fn look(&mut self) -> bool {
         let preview = lock(&self.preview).take();
         if let Some((peaks, segments)) = preview {
             self.peaks = Some(peaks);
             self.facts.segments = segments;
         }
-        let done = self.done.try_recv().ok()?;
-        Some(self.with_end(done))
+        self.receive(Duration::ZERO)
     }
 
-    /// Waits for the file, at most for `time`.
-    pub fn wait(&mut self, time: Duration) -> Option<Result<Written, MediaError>> {
-        let done = self.done.recv_timeout(time).ok()?;
-        Some(self.with_end(done))
+    /// Waits for the file, at most until `end`. Returns whether the writer is done.
+    pub fn wait(&mut self, end: Instant) -> bool {
+        self.receive(end.saturating_duration_since(Instant::now()))
     }
 
-    /// Only this side knows when it was stopped.
-    fn with_end(&self, mut done: Result<Written, MediaError>) -> Result<Written, MediaError> {
-        if let Ok(written) = &mut done {
+    fn receive(&mut self, time: Duration) -> bool {
+        if self.result.is_none() {
+            self.result = match self.done.recv_timeout(time) {
+                Ok(result) => Some(result),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => Some(Err(MediaError::Invalid(
+                    "The recording writer stopped unexpectedly. Check the unfinished recordings.",
+                ))),
+            };
+        }
+        self.result.is_some()
+    }
+
+    /// The file, or why there is none, once the writer is done.
+    pub fn take_result(&mut self) -> Option<Result<Written, MediaError>> {
+        let mut result = self.result.take()?;
+        if let Ok(written) = &mut result {
+            // Only this side knows when it was stopped.
             written.facts.until = self.facts.until;
         }
-        done
+        Some(result)
+    }
+
+    /// Whether the file is complete and has nothing in it.
+    pub fn is_empty(&self) -> bool {
+        matches!(&self.result, Some(Ok(written)) if written.frames == 0)
+    }
+
+    /// Whether the device is gone or has failed.
+    pub fn is_unplugged(&self) -> bool {
+        let status = self.handle.as_ref().map(TakeHandle::status);
+        status == Some(TakeStatus::Disconnected)
     }
 
     /// How much the input has delivered, in frames.
@@ -200,7 +252,7 @@ impl AudioTake {
     pub fn stop(&mut self, until: Option<(f64, u32)>) {
         self.facts.until = until;
         if let Some(handle) = &self.handle {
-            handle.stop();
+            handle.stop_pass();
         }
     }
 
@@ -214,19 +266,22 @@ impl AudioTake {
         }
     }
 
-    pub fn is_put_away(&self) -> bool {
+    pub fn is_put_away(&mut self) -> bool {
         match self.done.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Empty) if self.result.is_none() => return false,
             // The writer has done it.
-            Err(mpsc::TryRecvError::Disconnected) => true,
-            // The writer was just completing it. If this fails, it is offered after
-            // the next start.
-            Ok(_) => {
-                let _ = recovery::discard(&self.path);
-                true
-            }
+            Err(mpsc::TryRecvError::Disconnected) if self.result.is_none() => return true,
+            // The writer was just completing it, or had done so already.
+            _ => {}
         }
+        // If this fails, it is offered after the next start.
+        let _ = recovery::discard(&self.path);
+        true
     }
+}
+
+fn not_written(error: io::Error) -> SessionError {
+    SessionError::Io("The recording could not be written", error)
 }
 
 /// On a thread of its own, because disks can be slow.
@@ -372,47 +427,43 @@ pub(super) fn remove(path: &Path) {
     let _ = fs::remove_file(note_of(path));
 }
 
-/// Makes regions of a complete file, as one step. `false` if it has no music.
+/// Puts a complete file into the project, as one step. Each pass of the cycle is a
+/// take, and so is what was recorded over something. `false` if it has no music.
 pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<bool, EditError> {
-    let Written {
-        file,
-        frames,
-        facts,
-        ..
-    } = written;
-    let stretches = facts.stretches(*frames);
+    let facts = &written.facts;
+    let stretches = facts.stretches(written.frames);
     let stretches = facts.without_remains(stretches, editor.project().bars());
-    let (Some(first), Some(last)) = (stretches.first(), stretches.last()) else {
+    if stretches.is_empty() {
         return Ok(false);
+    }
+    // If somebody has changed the tempo, it still begins where it was sung, and lasts
+    // as long, which is another number of beats now.
+    let ratio = editor.project().bpm().get() / facts.bpm.get();
+    let takes = stretches.iter().enumerate().map(|(i, stretch)| {
+        // After a dropout, the same pass goes on.
+        let next = stretches.get(i + 1).filter(|s| s.pass == stretch.pass);
+        let end = next.map_or(stretch.end, |next| next.start.min(stretch.end));
+        let length = (end - stretch.start) as f64 * ratio;
+        NewTake {
+            start: stretch.start,
+            end: stretch.start + length.round() as Ticks,
+            frame: stretch.frame * SAMPLE_RATE / facts.rate,
+        }
+    });
+    let takes = takes.filter(|take| take.end - take.start >= TICKS_PER_SHOWN_TICK);
+    let new = NewTakes {
+        file: written.file,
+        frames: facts.model_frames(written.frames),
+        bpm: facts.bpm,
+        takes: takes.collect(),
     };
-    let (first_pass, last_pass) = (first.pass, last.pass);
+    if new.takes.is_empty() {
+        return Ok(false);
+    }
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());
-        let start = (stretches.iter().find(|s| s.pass == last_pass)).map_or(0, |s| s.start);
-        let end = last.end;
-        // If the last pass was stopped on the way, the one before is heard in the
-        // rest of the cycle.
-        let fills = |s: &Stretch| s.pass + 1 == last_pass && s.end > end;
-        let rest = stretches.iter().filter(|s| fills(s)).map(|s| s.end).max();
-        make_room(editor, track, start, rest.unwrap_or(end))?;
-        for stretch in &stretches {
-            let name = match first_pass == last_pass {
-                true => name.clone(),
-                false => format!("{name} #{}", stretch.pass + 1),
-            };
-            let clip = add(editor, track, stretch, (*file, *frames), facts, &name)?;
-            if stretch.pass == last_pass {
-                continue;
-            }
-            if !fills(stretch) {
-                editor.mute_clips(&[clip], true)?;
-            } else if stretch.start > start {
-                // A region that starts later would be on top.
-                editor.trim_left(&[(clip, end)])?;
-            }
-        }
-        Ok(())
+        editor.record_takes(track, &new, &name)
     })?;
     Ok(true)
 }
@@ -423,62 +474,6 @@ fn usable_track(editor: &mut Editor, facts: &Facts) -> Result<TrackId, EditError
         Some(track) if track.kind == TrackKind::Audio => Ok(track.id),
         _ => editor.add_track(TrackKind::Audio, &facts.track_name, None),
     }
-}
-
-fn add(
-    editor: &mut Editor,
-    track: TrackId,
-    stretch: &Stretch,
-    (file, frames): (FileHash, u64),
-    facts: &Facts,
-    name: &str,
-) -> Result<ClipId, EditError> {
-    let project = editor.project();
-    let has_old_tempo = project.bpm() == facts.bpm;
-    let (at, end) = match has_old_tempo {
-        true => (project.bars().at(stretch.start).start, stretch.end),
-        // Somebody has changed the tempo. It still begins where it was sung, and
-        // lasts as long, which is another number of beats now.
-        false => {
-            let ratio = project.bpm().get() / facts.bpm.get();
-            let length = (stretch.end - stretch.start) as f64 * ratio;
-            (stretch.start, stretch.start + length.round() as i64)
-        }
-    };
-    let recording = NewRecording {
-        file,
-        frames: facts.model_frames(frames),
-        beat_zero: facts.beat_zero(stretch, at),
-        bpm: Some(facts.bpm),
-        follow_tempo: false,
-    };
-    let clip = editor.add_recording(track, recording, at, stretch.start, name)?;
-    editor.trim_right(&[(clip, end)])?;
-    Ok(clip)
-}
-
-/// Regions that begin inside of the new one would be heard instead of it. What lies
-/// under it is muted, and what comes after it stays.
-fn make_room(editor: &mut Editor, track: TrackId, start: i64, end: i64) -> Result<(), EditError> {
-    let covered: Vec<_> = (editor.project().clips_on(track))
-        .filter(|clip| start < clip.start && clip.start < end && !clip.muted)
-        .cloned()
-        .collect();
-    for clip in covered {
-        if clip.repeats_until - end > TICKS_PER_SHOWN_TICK {
-            // Somebody who stops shortly after the next region has begun does not
-            // want to lose its beginning.
-            if end - clip.start < TICKS_PER_WHOLE {
-                continue;
-            }
-            // There is no half of a loop that would go on as before.
-            if clip.looped == Loop::Off {
-                editor.split_clips(&[clip.id], end)?;
-            }
-        }
-        editor.mute_clips(&[clip.id], true)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

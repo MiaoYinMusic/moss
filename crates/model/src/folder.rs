@@ -4,19 +4,22 @@
 //! Song.moss/
 //!   changes.log   every change ever made, only ever appended to
 //!   files/        recordings, renders and plug-in settings, named by content
-//!   local         what concerns only this copy: who works here, the window
+//!   local         what concerns only this copy: who works here, the window, the
+//!                 inputs of the tracks
 //!   lock          held while the project is open
 //! ```
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{Change, ChangeError, ChangeId, EditError, PersonId};
+use crate::{Change, ChangeError, ChangeId, EditError, PersonId, TrackId};
 
 const LOG: &str = "changes.log";
 const FILES: &str = "files";
@@ -39,6 +42,39 @@ pub struct ProjectFolder {
     _lock: File,
 }
 
+/// One channel of the input device, or two that lie next to each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputChannels {
+    /// Counts from 0.
+    pub first: u16,
+    pub stereo: bool,
+}
+
+impl InputChannels {
+    /// 1 or 2.
+    pub fn count(self) -> u16 {
+        1 + u16::from(self.stereo)
+    }
+
+    /// Everything that a device with so many channels offers: first each channel by
+    /// itself, then the pairs.
+    pub fn choices(channels: u16) -> (Vec<Self>, Vec<Self>) {
+        let choice = |stereo| move |first| Self { first, stereo };
+        let pairs = (0..channels / 2).map(|pair| 2 * pair).map(choice(true));
+        ((0..channels).map(choice(false)).collect(), pairs.collect())
+    }
+}
+
+impl fmt::Display for InputChannels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let number = u32::from(self.first) + 1;
+        match self.stereo {
+            false => write!(f, "Input {number}"),
+            true => write!(f, "Input {number}–{}", number + 1),
+        }
+    }
+}
+
 /// What is not shared with others.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Local {
@@ -50,6 +86,10 @@ pub struct Local {
     pub window: Vec<u8>,
     /// How to reach the shared project, if it is one.
     pub invite: Option<String>,
+    /// What the audio tracks record from. The others have other devices. Written
+    /// behind the rest, where versions before 0.2.2 do not look.
+    #[serde(skip)]
+    pub inputs: BTreeMap<TrackId, InputChannels>,
 }
 
 #[derive(Debug)]
@@ -133,6 +173,7 @@ impl ProjectFolder {
                 sessions: 0,
                 window: Vec::new(),
                 invite: None,
+                inputs: BTreeMap::new(),
             },
             _lock: lock,
         };
@@ -182,6 +223,7 @@ impl ProjectFolder {
             sessions: 0,
             window: Vec::new(),
             invite: None,
+            inputs: BTreeMap::new(),
         });
         let mut folder = Self {
             path: path.to_owned(),
@@ -207,9 +249,10 @@ impl ProjectFolder {
         changes: impl Iterator<Item = &'a Change>,
     ) -> Result<Self, FolderError> {
         let mut copy = Self::create(path, self.local.person)?;
-        let window = self.local.window.clone();
+        let (window, inputs) = (self.local.window.clone(), self.local.inputs.clone());
+        let change = |local: &mut Local| (local.window, local.inputs) = (window, inputs);
         let copied = copy_files(&self.files(), &copy.files())
-            .and_then(|()| copy.update_local(|local| local.window = window))
+            .and_then(|()| copy.update_local(change))
             .map_err(|error| FolderError::Io(path.to_owned(), error))
             .and_then(|()| copy.with_changes(changes));
         if copied.is_err() {
@@ -250,6 +293,7 @@ impl ProjectFolder {
         let mut local = self.local.clone();
         change(&mut local);
         let bytes = postcard::to_extend(&local, LOCAL_HEADER.to_vec())
+            .and_then(|bytes| postcard::to_extend(&local.inputs, bytes))
             .map_err(|error| io::Error::other(error.to_string()))?;
         // In two steps, so that a crash leaves the old one or the new one.
         let new = self.path.join("local.new");
@@ -309,10 +353,18 @@ fn lock(path: &Path) -> Result<File, FolderError> {
     let file = (OpenOptions::new().write(true).create(true).truncate(false))
         .open(path.join(LOCK))
         .map_err(error)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(FolderError::InUse(path.to_owned())),
-        Err(TryLockError::Error(io)) => Err(error(io)),
+    // Who closes a project and opens it again may still find it locked for a moment:
+    // a program that is just being started has copies of all open files.
+    let until = Instant::now() + Duration::from_millis(100);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(TryLockError::WouldBlock) => return Err(FolderError::InUse(path.to_owned())),
+            Err(TryLockError::Error(io)) => return Err(error(io)),
+        }
     }
 }
 
@@ -381,6 +433,8 @@ fn checksum(bytes: &[u8]) -> [u8; 4] {
 
 fn read_local(path: &Path) -> Option<Local> {
     let bytes = fs::read(path).ok()?;
-    let (local, _) = postcard::take_from_bytes(bytes.strip_prefix(LOCAL_HEADER)?).ok()?;
+    let bytes = bytes.strip_prefix(LOCAL_HEADER)?;
+    let (mut local, rest) = postcard::take_from_bytes::<Local>(bytes).ok()?;
+    local.inputs = postcard::from_bytes(rest).unwrap_or_default();
     Some(local)
 }

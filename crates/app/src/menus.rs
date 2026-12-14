@@ -6,9 +6,10 @@ use gpui::{
     Action, Context, Div, Focusable, MouseButton, Pixels, Point, SharedString, Stateful, Window,
     anchored, deferred, div, point, prelude::*, px,
 };
-use moss_model::{ClipId, Loop, Ticks, TrackId, TrackKind};
+use moss_model::{Choice, ClipId, InputChannels, Loop, TakeId, Ticks, TrackId, TrackKind};
 
 use crate::audio_editor::AudioEvent;
+use crate::channel_strip::StripEvent;
 use crate::commands::*;
 use crate::control_bar::Display;
 use crate::grid::{DIVISIONS, Snap};
@@ -35,8 +36,18 @@ pub enum Popup {
     // What the right button opens, at the pointer. Each is about what is selected.
     /// The selected track.
     Track,
+    /// What an audio track records from, and how many inputs there are.
+    Inputs {
+        track: TrackId,
+        channels: u16,
+    },
     /// The selected regions.
     Region,
+    /// The takes of a region, and the one under the pointer.
+    Takes {
+        clip: ClipId,
+        take: Option<TakeId>,
+    },
     /// An empty place in the tracks area, with its track and the time there.
     Lane(Option<(TrackId, Ticks)>),
     /// The selected notes.
@@ -56,6 +67,20 @@ pub struct OpenMenu {
 }
 
 impl Popup {
+    /// The others are below their buttons.
+    fn is_at_pointer(self) -> bool {
+        matches!(
+            self,
+            Self::Track
+                | Self::Inputs { .. }
+                | Self::Region
+                | Self::Takes { .. }
+                | Self::Lane(_)
+                | Self::Notes
+                | Self::Audio { .. }
+        )
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Edit => "menu-edit",
@@ -65,7 +90,9 @@ impl Popup {
             Self::Division => "menu-division",
             Self::Display => "menu-display",
             Self::Track => "menu-track",
+            Self::Inputs { .. } => "menu-inputs",
             Self::Region => "menu-region",
+            Self::Takes { .. } => "menu-takes",
             Self::Lane(_) => "menu-lane",
             Self::Notes => "menu-notes",
             Self::Audio { .. } => "menu-audio",
@@ -316,12 +343,7 @@ impl Shell {
         cx: &Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let popup = self.open_popup?;
-        match popup {
-            Popup::Track | Popup::Region | Popup::Lane(_) | Popup::Notes | Popup::Audio { .. } => {
-                Some(self.render_popup(popup, window, cx))
-            }
-            _ => None,
-        }
+        (popup.is_at_pointer()).then(|| self.render_popup(popup, window, cx))
     }
 
     fn render_popup(
@@ -333,9 +355,14 @@ impl Shell {
         let mut sections = self.popup_items(popup, window, cx);
         sections.retain(|items| !items.is_empty());
         let sections = sections.into_iter().enumerate();
+        // An interface may have more inputs than fit into a window.
+        let most = window.viewport_size().height - px(16.0);
         let list = div()
+            .id(format!("{}-list", popup.id()))
             .debug_selector(|| format!("{}-list", popup.id()))
             .occlude()
+            .max_h(most)
+            .overflow_y_scroll()
             .py_1()
             .flex()
             .flex_col()
@@ -377,14 +404,12 @@ impl Shell {
                         }
                     })),
             );
-        let list = match popup {
-            Popup::Track | Popup::Region | Popup::Lane(_) | Popup::Notes | Popup::Audio { .. } => {
-                anchored()
-                    .position(self.popup_at)
-                    .snap_to_window()
-                    .child(list)
-            }
-            _ => anchored().child(list),
+        let list = match popup.is_at_pointer() {
+            true => anchored()
+                .position(self.popup_at)
+                .snap_to_window()
+                .child(list),
+            false => anchored().child(list),
         };
         div()
             .child(deferred(backdrop).priority(1))
@@ -472,7 +497,9 @@ impl Shell {
                 ],
             ],
             Popup::Track => self.track_items(cx),
+            Popup::Inputs { track, channels } => self.input_items(track, channels, cx),
             Popup::Region => self.region_items(cx),
+            Popup::Takes { clip, take } => self.take_items(clip, take, cx),
             Popup::Lane(place) => self.lane_items(place, cx),
             Popup::Audio { marker, hit } => self.audio_items(marker, hit),
             Popup::Notes => vec![
@@ -604,6 +631,19 @@ impl Shell {
         ]
     }
 
+    fn input_items(&self, track: TrackId, channels: u16, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let chosen = self.document.read(cx).session().track_input(track);
+        let item = |input: InputChannels| {
+            let track = track.raw();
+            choice(input.to_string(), input == chosen, move |shell, cx| {
+                shell.strip_event(&StripEvent::SetInput { track, input }, cx);
+            })
+        };
+        let (single, pairs) = InputChannels::choices(channels);
+        let items = |inputs: Vec<InputChannels>| inputs.into_iter().map(item).collect();
+        vec![items(single), items(pairs)]
+    }
+
     fn region_items(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
         let w = self.document.read(cx);
         let is_midi = !self.edits_audio(cx);
@@ -636,8 +676,24 @@ impl Shell {
                 command::<ResetFlex>(false),
             ],
         };
+        let takes = match w.selected_regions().any(|clip| clip.chosen.is_some()) {
+            true => vec![
+                command::<ToggleTakes>(false),
+                command::<PreviousTake>(false),
+                command::<NextTake>(false),
+                command::<NewComp>(false),
+                command::<FlattenTakes>(false),
+                command::<UnpackTakes>(false),
+                command::<UnpackTakesToTracks>(false),
+            ],
+            false if !is_midi && w.selection().regions.len() > 1 => {
+                vec![command::<PackTakes>(false)]
+            }
+            false => Vec::new(),
+        };
         vec![
             self.take_over_item(cx),
+            takes,
             vec![
                 command::<Cut>(false),
                 command::<Copy>(false),
@@ -653,6 +709,57 @@ impl Shell {
             ],
             more,
             inside,
+        ]
+    }
+
+    /// What can be chosen, and what can be done with the one that is meant: the take
+    /// under the pointer, or else what the region plays.
+    fn take_items(&self, clip: ClipId, take: Option<TakeId>, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let w = self.document.read(cx);
+        let region = w.project().clip(clip);
+        let found = region.and_then(|region| {
+            let folder = w.project().takes_of(region)?;
+            Some((folder, region.chosen?.choice))
+        });
+        let Some((folder, chosen)) = found else {
+            return Vec::new();
+        };
+        let item = |id: Choice| {
+            let label = folder.name_of(id).to_owned();
+            choice(label, id == chosen, move |shell, cx| {
+                (shell.timeline).update(cx, |t, cx| t.choose_take(clip, id, cx));
+            })
+        };
+        let comps = folder.comps.iter().rev().map(|comp| Choice::Comp(comp.id));
+        let takes = folder.takes.iter().rev().map(|take| Choice::Take(take.id));
+        let meant = take.map_or(chosen, Choice::Take);
+        let name = folder.name_of(meant).to_owned();
+        let rename = {
+            let folder = folder.clone();
+            Item {
+                run: Rc::new(move |shell, window, cx| {
+                    (shell.timeline).update(cx, |t, cx| t.rename_take(&folder, meant, window, cx));
+                }),
+                ..choice(format!("Rename “{name}”…"), false, |_, _| {})
+            }
+        };
+        let delete = choice(format!("Delete “{name}”"), false, move |shell, cx| {
+            (shell.timeline).update(cx, |t, cx| t.delete_take(meant, cx));
+        });
+        let quick_swipe = self.timeline.read(cx).takes.quick_swipe;
+        vec![
+            comps.map(item).collect(),
+            takes.map(item).collect(),
+            vec![command::<NewComp>(false), rename, delete],
+            vec![
+                command::<FlattenTakes>(false),
+                command::<UnpackTakes>(false),
+                command::<UnpackTakesToTracks>(false),
+            ],
+            vec![
+                command::<ToggleTakes>(false),
+                command::<ToggleQuickSwipe>(quick_swipe),
+            ],
         ]
     }
 

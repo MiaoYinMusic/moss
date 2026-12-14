@@ -456,11 +456,74 @@ fn a_trimmed_flex_loop_keeps_its_offset_and_fades_through_a_bounce() {
     for (i, pass) in plan.clips.iter().enumerate() {
         assert_eq!(pass.first_frame, 16_000);
         assert_eq!(pass.samples.len(), 2 * 160_000);
-        assert_eq!((pass.fade_in, pass.fade_out), (480, 960));
+        assert_eq!(
+            (pass.fade_in, pass.fade_out),
+            (Fade::over(480), Fade::over(960))
+        );
         assert!(Arc::ptr_eq(&pass.samples, &plan.clips[0].samples));
         let at = 260_000 + 128_000 * i;
         assert!(heard[2 * at] > 0.2, "pass {i}");
     }
+}
+
+#[test]
+fn a_comp_plays_parts_of_several_files_that_fade_into_each_other() {
+    let mut editor = editor();
+    let track = editor.add_track(TrackKind::Audio, "", None).unwrap();
+    let bar = 4 * TICKS_PER_QUARTER;
+    let takes = |number: u8, start: f64| moss_model::NewTakes {
+        file: file(number),
+        frames: 8 * FRAMES_PER_BAR,
+        bpm: editor.project().bpm(),
+        takes: vec![moss_model::NewTake {
+            start: 0,
+            end: 4 * bar,
+            frame: start,
+        }],
+    };
+    let (first, second) = (takes(1, 0.0), takes(2, 1_000.0));
+    let clip = editor.record_takes(track, &first, "Voice").unwrap()[0];
+    editor.record_takes(track, &second, "Voice").unwrap();
+    // The new one is heard from the second bar on.
+    let project = editor.project();
+    let folder = project.takes_of(project.clip(clip).unwrap()).unwrap();
+    let stroke = moss_model::Stroke {
+        start: 0,
+        end: bar,
+        take: Some(folder.takes[0].id),
+    };
+    editor.comp(clip, &[stroke]).unwrap();
+    editor.set_clip_fades(&[clip], 10.0, 3_000.0).unwrap();
+
+    let mut fake = Fake::default().with_file(file(2), 8 * FRAMES_PER_BAR);
+    let region = editor.project().clip(clip).unwrap();
+    let only_first = Fake::default().with_file(file(1), FRAMES_PER_BAR);
+    assert_eq!(
+        region_sound(editor.project(), &only_first, region),
+        RegionSound::Loading
+    );
+    let needs = Planned::of_audio(editor.project(), &fake, track).needs;
+    for number in [1, 2] {
+        assert!(needs.iter().any(|need| need.file == file(number)));
+    }
+    fake.add(file(1), 8 * FRAMES_PER_BAR);
+    let clips = Planned::of_audio(editor.project(), &fake, track).clips;
+    let places: Vec<_> = (clips.iter())
+        .map(|clip| (clip.start, clip.end, clip.first_frame))
+        .collect();
+    assert_eq!(places, [(0, bar, 0), (bar, 4 * bar, 97_000)]);
+    assert!(Arc::ptr_eq(&clips[0].samples, &fake.files[&file(1)]));
+    assert!(Arc::ptr_eq(&clips[1].samples, &fake.files[&file(2)]));
+    let seam = Fade {
+        is_seam: true,
+        ..Fade::default()
+    };
+    assert_eq!(
+        (clips[0].fade_in, clips[0].fade_out),
+        (Fade::over(480), seam)
+    );
+    let fades = (clips[1].fade_in, clips[1].fade_out);
+    assert_eq!(fades, (seam, Fade::over(144_000)));
 }
 
 #[test]
@@ -575,4 +638,42 @@ fn a_plain_split_through_a_flexed_tone_reuses_the_vocoder_run() {
                 .all(|x| (x[2] - x[0]).abs() < 0.08)
         );
     }
+}
+
+#[test]
+fn renaming_a_take_reuses_the_plan_of_a_large_comp() {
+    let mut e = editor();
+    let track = e.add_track(TrackKind::Audio, "Voice", None).unwrap();
+    let takes = (0..200).map(|index| moss_model::NewTake {
+        start: 0,
+        end: BAR,
+        frame: (index * FRAMES_PER_BAR) as f64,
+    });
+    let new = moss_model::NewTakes {
+        file: file(1),
+        frames: 200 * FRAMES_PER_BAR,
+        bpm: e.project().bpm(),
+        takes: takes.collect(),
+    };
+    let id = e.record_takes(track, &new, "Voice").unwrap()[0];
+    let folder = e.project().takes_of(e.project().clip(id).unwrap()).unwrap();
+    let first = folder.takes[0].id;
+    let strokes = (0..500)
+        .map(|i| moss_model::Stroke {
+            start: i * BAR / 500,
+            end: (i + 1) * BAR / 500,
+            take: Some(folder.takes[i as usize % 200].id),
+        })
+        .collect::<Vec<_>>();
+    e.comp(id, &strokes).unwrap();
+    let mut planner = Planner::default();
+    let material = Fake::default().with_file(file(1), 1);
+    let before = plan(&mut planner, &e, &material);
+    assert_eq!(before.tracks[0].clips.len(), 500);
+    e.take_dirty();
+    e.rename_take(moss_model::Choice::Take(first), "Warm up")
+        .unwrap();
+    planner.forget(&e.take_dirty(), &[], &[]);
+    let after = plan(&mut planner, &e, &material);
+    assert!(Arc::ptr_eq(&before.tracks[0].clips, &after.tracks[0].clips));
 }

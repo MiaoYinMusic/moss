@@ -36,6 +36,8 @@ type Rect = Bounds<Pixels>;
 #[derive(Clone)]
 pub struct AudioRegion {
     pub clip: Clip,
+    /// Sections repeat together, once per pass of their folder.
+    pub period: Ticks,
     pub recording: Recording,
     /// Also while Flex is off.
     pub flex: FlexMap,
@@ -117,6 +119,12 @@ impl AudioRegion {
     /// Where it ends, with what its loop repeats.
     fn until(&self) -> Ticks {
         self.clip.repeats_until.max(self.clip.end())
+    }
+
+    pub fn plays_at(&self, tick: f64) -> bool {
+        let start = self.clip.start as f64;
+        (start..self.until() as f64).contains(&tick)
+            && (tick - start) % (self.period as f64) < self.clip.length as f64
     }
 
     /// All of it, as [`Self::heard_at`] counts.
@@ -369,7 +377,7 @@ impl AudioEditor {
         Some(point(x, self.waves().center().y))
     }
 
-    fn regions(&self) -> &[AudioRegion] {
+    pub fn regions(&self) -> &[AudioRegion] {
         self.content.as_ref().map_or(&[], |c| &c.regions)
     }
 
@@ -409,6 +417,7 @@ impl AudioEditor {
             height: self.areas.lane.size.height.into(),
             end: ends.map(AudioRegion::until).max().unwrap_or(0),
             tracks: 1,
+            between: 0.0,
         }
     }
 
@@ -437,7 +446,7 @@ impl AudioEditor {
         };
         self.fit_pending = false;
         let extent = self.extent();
-        self.viewport.fit(start..end, 0..1, extent);
+        self.viewport.fit(start..end, 0..1, 0.0..0.0, extent);
     }
 
     fn tick(&self, x: Pixels) -> f64 {
@@ -463,9 +472,7 @@ impl AudioEditor {
             return None;
         }
         let tick = self.tick(p.x);
-        self.regions()
-            .iter()
-            .rfind(|r| (r.clip.start as f64..r.until() as f64).contains(&tick))
+        self.regions().iter().rfind(|r| r.plays_at(tick))
     }
 
     /// The closest of these frames that is heard right at the pointer.

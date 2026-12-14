@@ -97,7 +97,11 @@ pub fn panel_answer(cx: &App) -> Option<Task<String>> {
     }))
 }
 
-/// What a script records instead of somebody in the room: a tone, or silence.
+/// As many as many audio interfaces have.
+const INPUTS: usize = 8;
+
+/// What a script records instead of somebody in the room: a tone, or silence. Each
+/// input gets it a little softer than the one before.
 #[derive(Clone)]
 struct Microphone {
     /// In Hz. 0 is silence, and without a pitch nothing is delivered at all.
@@ -110,8 +114,7 @@ impl Global for Microphone {}
 /// Before a project is shown, so that a script can never open the real one.
 pub fn without_microphone(mut session: Session, cx: &App) -> Session {
     if let Some(microphone) = cx.try_global::<Microphone>() {
-        let is_stereo = false;
-        *microphone.feed.borrow_mut() = Some(session.use_offline_input(is_stereo));
+        *microphone.feed.borrow_mut() = Some(session.use_offline_input(INPUTS as u16));
     }
     session
 }
@@ -132,10 +135,12 @@ async fn feed(microphone: Microphone, cx: &AsyncApp) {
                 continue;
             };
             let step = pitch / RATE as f32;
+            let loudness = if step > 0.0 { 0.25 } else { 0.0 };
             let samples: Vec<f32> = (0..FRAMES)
-                .map(|_| {
+                .flat_map(|_| {
                     phase = (phase + step).fract();
-                    (phase * std::f32::consts::TAU).sin() * if step > 0.0 { 0.25 } else { 0.0 }
+                    let sample = (phase * std::f32::consts::TAU).sin() * loudness;
+                    (0..INPUTS).map(move |input| sample * 0.8_f32.powi(input as i32))
                 })
                 .collect();
             if let Some(input) = &mut *microphone.feed.borrow_mut() {

@@ -3,10 +3,13 @@
 use std::sync::Arc;
 
 use gpui::{App, Entity};
-use moss_model::{Clip, ClipId, EditError, Editor, FlexMode, Project, Ticks, TrackId, TrackKind};
+use moss_model::{
+    Clip, ClipId, EditError, Editor, FlexMode, Project, Take, Ticks, TrackId, TrackKind,
+};
 use moss_session::{Analysis, Changed, FileState, Session, SessionError};
 
 use crate::audio_editor::{AudioContent, AudioEditor, AudioEvent, AudioRegion};
+use crate::takes::piece;
 use crate::timeline_paint::colors;
 use crate::workspace::Workspace;
 
@@ -96,27 +99,48 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
     // The colours are those of the tracks area.
     let row = (project.tracks_in_order().iter()).position(|t| t.id == track)?;
     let track = project.track(track)?;
-    let region = |clip: &Clip| {
+    let region = |clip: Clip, take: Option<&Take>, period| {
         let recording = *project.recording(clip.source)?;
-        let named = [&clip.name, &track.name];
+        let mut name = match clip.name.is_empty() {
+            true => track.name.clone(),
+            false => clip.name.clone(),
+        };
+        if let Some(take) = take {
+            name = format!("{name}: {}", take.name);
+        }
         let colour = clip.colour.or(track.colour);
         Some(AudioRegion {
+            period,
             flex: project.flex(clip.source),
-            edges: project.flex_edges(clip)?,
+            edges: project.flex_edges(&clip)?,
             analysis: session.analysis(recording.file),
             peaks: w.peaks(recording.file),
             frames: session.frames(recording.file),
-            name: (named.into_iter().find(|name| !name.is_empty()))
-                .cloned()
-                .unwrap_or_default(),
+            name,
             colors: colors(row, colour, clip.muted || track.muted),
-            clip: clip.clone(),
+            clip,
             recording,
         })
     };
-    let mut regions: Vec<_> = project.clips_on(track.id).filter_map(region).collect();
-    // The one that is heard where several overlap comes last.
-    regions.sort_by_key(|region| region.clip.height());
+    // Layering is decided by the folder's start, even for later sections.
+    let mut clips: Vec<_> = project.clips_on(track.id).collect();
+    clips.sort_by_key(|clip| clip.height());
+    let mut regions = Vec::new();
+    for clip in clips {
+        let Some(folder) = project.takes_of(clip) else {
+            regions.extend(region(clip.clone(), None, clip.length));
+            continue;
+        };
+        // A comp shows what it is made of. The model says why it cannot be flexed.
+        for section in project.sections(clip) {
+            let take = section.take.and_then(|id| folder.take(id));
+            let mut piece = piece(clip, &section);
+            if clip.repeats_until > clip.end() {
+                piece.repeats_until = clip.repeats_until;
+            }
+            regions.extend(region(piece, take, clip.length));
+        }
+    }
     Some(AudioContent {
         track: track.id,
         name: track.name.clone(),

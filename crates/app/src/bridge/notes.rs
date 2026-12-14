@@ -49,7 +49,7 @@ impl Notes {
         if (switched || changed.recording || !changed.project.is_empty())
             && let Some(clip) = clip
         {
-            let notes = recording_notes(clip, session.recording());
+            let notes = recording_notes(clip, session.recording().first());
             roll.update(cx, |roll, cx| roll.set_recording(notes, cx));
         }
         if switched || changed.transport || changed.recording {
@@ -1213,6 +1213,7 @@ mod tests {
             first_frame: 0,
             frames: 0,
             pass: 0,
+            previous: None,
         };
         assert_eq!(recording_notes(clip, Some(&take))[0].start, 2 * Q);
         take.track = TrackId::from_raw(3);

@@ -6,8 +6,8 @@ use crate::editor::{EditError, Editor};
 use crate::table::{Entry, Record};
 use crate::value::Birth;
 use crate::{
-    Author, Change, ChangeId, ChangeKind, ClipId, Document, Field, ObjectId, PersonId, SourceId,
-    TrackId, Value,
+    Author, Change, ChangeId, ChangeKind, ClipId, CompId, Document, Field, ObjectId, PersonId,
+    SourceId, Take, TakeFolderId, TrackId, Value,
 };
 
 #[derive(Default)]
@@ -318,6 +318,7 @@ impl Editor {
         born: &HashSet<ObjectId>,
     ) -> Result<(), EditError> {
         let visible: Vec<_> = self.project.clips().map(|c| (c.id, c.track)).collect();
+        let used = self.takes_in_comps(born);
         let placed: Vec<_> = (values.iter())
             .filter(|v| matches!(v.field, Field::DELETED | Field::PLACEMENT | Field::SOURCE))
             .map(|value| ClipId(value.object))
@@ -342,6 +343,27 @@ impl Editor {
             if born.contains(&track.0) || is_later {
                 let what = format!("has put {} on that track", self.describe(clip.0));
                 return Err(self.blocked(self.creator(clip.0), what));
+            }
+        }
+        for (comp, stroke) in used {
+            if self
+                .document
+                .record(comp.0)
+                .is_some_and(|r| !r.is_deleted())
+            {
+                let what = format!("uses its take in {}", self.describe(comp.0));
+                return Err(self.blocked(self.creator(stroke), what));
+            }
+        }
+        let clips = self.project.clips().map(|clip| clip.id);
+        for clip in clips.chain(self.project.hidden.iter().copied()) {
+            if let Some(entry) = self.document.entry(clip.0, Field::TAKE)
+                && let Value::Object(take) = entry.value
+                && born.contains(&take)
+                && !is_deleted(clip)
+            {
+                let what = format!("uses its take in {}", self.describe(clip.0));
+                return Err(self.blocked(Some(entry.origin), what));
             }
         }
         for clip in self.project.clips() {
@@ -376,6 +398,28 @@ impl Editor {
         Ok(())
     }
 
+    /// Where comps play takes that are about to go away, with the stroke that chose
+    /// them. Not in comps that go away themselves.
+    fn takes_in_comps(&self, born: &HashSet<ObjectId>) -> Vec<(CompId, ObjectId)> {
+        let mut used = Vec::new();
+        let folders = self.project.take_folders.values();
+        for comp in folders.flat_map(|folder| &folder.comps) {
+            let strokes = self.project.comp_parts.get(&comp.id);
+            for part in &comp.parts {
+                if !born.contains(&part.take.0) || born.contains(&comp.id.0) {
+                    continue;
+                }
+                let chose = |stroke: &&ObjectId| match self.birth(**stroke) {
+                    Some(Birth::CompPart { take, .. }) => *take == Some(part.take),
+                    _ => false,
+                };
+                let stroke = strokes.into_iter().flatten().rev().find(chose);
+                used.extend(stroke.map(|stroke| (comp.id, *stroke)));
+            }
+        }
+        used
+    }
+
     /// Fails if somebody else has changed later what step `id` wrote, or
     /// something about the objects that it created or split. With `with_agent`,
     /// agents that work for me do not count as somebody else.
@@ -383,13 +427,11 @@ impl Editor {
         let Some(step) = self.history.step(id) else {
             return Ok(());
         };
-        let theirs = |origin: ChangeId| {
-            let is_mine = match with_agent {
-                true => self.is_mine(origin) || self.is_my_agent(origin),
-                false => self.is_mine(origin),
-            };
-            origin > id && !is_mine
+        let is_mine = |origin: ChangeId| match with_agent {
+            true => self.is_mine(origin) || self.is_my_agent(origin),
+            false => self.is_mine(origin),
         };
+        let theirs = |origin: ChangeId| origin > id && !is_mine(origin);
         let check = |object: ObjectId, entry: &Entry| {
             if !theirs(entry.origin) {
                 return Ok(());
@@ -433,6 +475,29 @@ impl Editor {
                     markers
                         .into_iter()
                         .try_for_each(|marker| check_all(marker.id.0))?;
+                }
+                Some(Birth::TakeFolder { .. }) => {
+                    // Also what was recorded over the same region at the same time.
+                    let folder = self.project.take_folder(TakeFolderId(object));
+                    let takes = folder.into_iter().flat_map(|folder| &folder.takes);
+                    let created = |take: &Take| {
+                        let record = self.document.record(take.id.0)?;
+                        Some(record.created())
+                    };
+                    let mut others = takes.filter_map(created).filter(|it| !is_mine(*it));
+                    if let Some(other) = others.next() {
+                        let what = "has recorded another take".to_owned();
+                        return Err(self.blocked(Some(other), what));
+                    }
+                }
+                Some(Birth::Comp { .. }) => {
+                    let parts = self.project.comp_parts.get(&CompId(object));
+                    let mut live = parts.into_iter().flatten().filter(|part| {
+                        self.document
+                            .record(**part)
+                            .is_some_and(|record| !record.is_deleted())
+                    });
+                    live.try_for_each(|part| check_all(*part))?;
                 }
                 Some(Birth::Track(_)) => {
                     let slots = self.project.slots(TrackId(object));
@@ -524,6 +589,16 @@ impl Editor {
             }
             Some(Birth::Recording(_)) => return "the recording".to_owned(),
             Some(Birth::FlexMarker { .. }) => return "the flex markers".to_owned(),
+            Some(Birth::TakeFolder { .. }) => return "the take folder".to_owned(),
+            Some(Birth::Take { .. }) => "the take",
+            Some(Birth::Comp { .. }) => "the comp",
+            Some(Birth::CompPart { comp, .. }) => {
+                // A damaged stroke could even point back to itself.
+                return match self.birth(comp.0) {
+                    Some(Birth::Comp { .. }) => self.describe(comp.0),
+                    _ => "the comp".to_owned(),
+                };
+            }
             Some(Birth::Version(_)) => "the version",
             Some(Birth::Person) => "the name",
             None => "it",

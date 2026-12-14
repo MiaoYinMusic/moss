@@ -5,7 +5,7 @@ use rtrb::RingBuffer;
 
 use super::*;
 use crate::live::LiveQueue;
-use crate::plan::{PlanClip, PlanControl, PlanNote};
+use crate::plan::{Fade, PlanClip, PlanControl, PlanNote};
 use crate::processor::{NoteEvent, NoteKind};
 use crate::test_synth::TestSynth;
 use crate::track::PeakMeter;
@@ -267,8 +267,8 @@ fn clip(start: Ticks, end: Ticks, samples: &Arc<[f32]>) -> PlanClip {
         samples: samples.clone(),
         first_frame: 0,
         gain: 1.0,
-        fade_in: 0,
-        fade_out: 0,
+        fade_in: Fade::default(),
+        fade_out: Fade::default(),
     }
 }
 

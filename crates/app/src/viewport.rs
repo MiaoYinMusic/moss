@@ -41,6 +41,8 @@ pub struct Extent {
     /// The last point of interest in the project.
     pub end: Ticks,
     pub tracks: usize,
+    /// What lies between the tracks and does not grow with them.
+    pub between: f32,
 }
 
 impl Viewport {
@@ -106,16 +108,24 @@ impl Viewport {
     }
 
     /// Zooms and scrolls until `time` and `rows` fill the view.
-    pub fn fit(&mut self, time: Range<Ticks>, rows: Range<usize>, extent: Extent) {
+    /// `between` is what lies between the tracks above the first and the last of them.
+    pub fn fit(
+        &mut self,
+        time: Range<Ticks>,
+        rows: Range<usize>,
+        between: Range<f32>,
+        extent: Extent,
+    ) {
         const MARGIN: f64 = 0.02;
         let width = f64::from(extent.width);
         let length = (time.end - time.start) as f64;
         let wanted = length / (width * (1.0 - 2.0 * MARGIN));
         self.ticks_per_px = wanted.clamp(TICKS_PER_PX.start, TICKS_PER_PX.end);
         self.left = time.start as f64 - width * MARGIN * self.ticks_per_px;
+        let height = extent.height - (between.end - between.start);
         self.track_height =
-            (extent.height / rows.len().max(1) as f32).clamp(TRACK_HEIGHT.start, TRACK_HEIGHT.end);
-        self.top = rows.start as f32 * self.track_height;
+            (height / rows.len().max(1) as f32).clamp(TRACK_HEIGHT.start, TRACK_HEIGHT.end);
+        self.top = rows.start as f32 * self.track_height + between.start;
         self.clamp(extent);
     }
 
@@ -156,7 +166,8 @@ impl Viewport {
         let half_screen = f64::from(extent.width) * 0.5 * self.ticks_per_px;
         let max_left = (extent.end as f64 - half_screen).max(0.0);
         self.left = self.left.clamp(0.0, max_left);
-        let max_top = (extent.tracks as f32 * self.track_height - extent.height).max(0.0);
+        let height = extent.tracks as f32 * self.track_height + extent.between;
+        let max_top = (height - extent.height).max(0.0);
         self.top = self.top.clamp(0.0, max_top);
     }
 }
@@ -177,6 +188,7 @@ mod tests {
         height: 400.0,
         end: 3_840_000 * TICKS_PER_SHOWN_TICK,
         tracks: 8,
+        between: 0.0,
     };
 
     #[test]
@@ -246,7 +258,7 @@ mod tests {
     fn fitting_shows_all_of_it_and_little_else() {
         let mut v = Viewport::default();
         let (start, end) = (40_000 * TICKS_PER_SHOWN_TICK, 60_000 * TICKS_PER_SHOWN_TICK);
-        v.fit(start..end, 3..5, EXTENT);
+        v.fit(start..end, 3..5, 0.0..0.0, EXTENT);
         assert!((0.0..40.0).contains(&v.x_of(start as f64)));
         assert!((960.0..=1_000.0).contains(&v.x_of(end as f64)));
         assert_eq!((v.y_of_track(3), v.y_of_track(5)), (0.0, 400.0));

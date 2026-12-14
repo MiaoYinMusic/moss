@@ -158,7 +158,10 @@ impl Mixing {
         let meters = session.take_meters();
         for (track, levels, peak) in &mut self.levels {
             *levels = track.map_or(meters.levels, |id| {
-                session.take_track_levels(TrackId::from_raw(id))
+                let id = TrackId::from_raw(id);
+                // Keep draining playback peaks while the meter shows the microphone.
+                let playback = session.take_track_levels(id);
+                session.take_input_level(id).unwrap_or(playback)
             });
             *peak = peak.max(20. * levels[0].max(levels[1]).log10());
         }
@@ -271,10 +274,13 @@ impl Mixing {
                 {
                     return Err("Choose an audio track to record from the microphone.".into());
                 }
-                if armed || session.track_state(id).armed {
-                    session.arm_track(armed.then_some(id));
-                }
+                session.arm_track(id, armed);
             }
+            // The window opens it.
+            OpenInputs { .. } => {}
+            SetInput { track, input } => session
+                .set_track_input(track_id(track), input)
+                .map_err(sentence)?,
             Rename { track, ref name } => session
                 .edit(|e| e.rename_track(track_id(track), name))
                 .map_err(sentence)?,
@@ -408,6 +414,7 @@ fn output(session: &Session, muted: Option<f64>) -> StripData {
         soloed: false,
         silenced_by_solo: false,
         armed: None,
+        input: None,
         levels: [0.; 2],
         peak_db: f32::NEG_INFINITY,
         selected: false,
@@ -440,6 +447,7 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
         soloed: state.soloed,
         silenced_by_solo: state.silenced_by_solo,
         armed: audio.then_some(state.armed),
+        input: audio.then(|| session.track_input(track.id)),
         levels: [0.; 2],
         peak_db: f32::NEG_INFINITY,
         selected: state.selected,

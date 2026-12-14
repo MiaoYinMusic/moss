@@ -137,7 +137,20 @@ impl Shell {
         let people_panel = cx.new(|_| PeoplePanel::default());
         let history = cx.new(|_| HistoryPanel::default());
 
-        cx.observe(&document, |_, _, cx| cx.notify()).detach();
+        cx.observe(&document, |this, document, cx| {
+            let w = document.read(cx);
+            if let Some(Popup::Takes { clip, take }) = this.open_popup
+                && !w.is_closed()
+            {
+                let project = w.project();
+                let folder = project.clip(clip).and_then(|c| project.takes_of(c));
+                if folder.is_none_or(|f| take.is_some_and(|id| f.take(id).is_none())) {
+                    this.open_popup = None;
+                }
+            }
+            cx.notify();
+        })
+        .detach();
         // Everything that the timeline changes by itself also shows in the bars.
         cx.observe(&timeline, |this, timeline, cx| {
             let division = timeline.read(cx).grid.division;
@@ -343,6 +356,12 @@ impl Shell {
         if let Some(problem) = problem {
             self.complain(problem, cx);
         }
+        if changed.devices
+            && let Some(Popup::Inputs { track, .. }) = self.open_popup
+        {
+            let channels = self.document.read(cx).session().input_channels();
+            self.open_popup = (channels > 0).then_some(Popup::Inputs { track, channels });
+        }
         if redraw || changed.devices {
             cx.notify();
         }
@@ -456,10 +475,20 @@ impl Shell {
 
     fn strip_asks(&mut self, event: &StripEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.strip_event(event, cx);
-        if let StripEvent::OpenMenu { at, .. } = *event {
-            let popup = Popup::Track;
-            self.open_menu(&OpenMenu { popup, at }, window, cx);
-        }
+        let (popup, at) = match *event {
+            StripEvent::OpenMenu { at, .. } => (Popup::Track, at),
+            StripEvent::OpenInputs { track, at } => {
+                let track = TrackId::from_raw(track);
+                let channels = self.document.read(cx).session().input_channels();
+                if channels == 0 {
+                    let problem = "No input device is connected. Choose one in the settings.";
+                    return self.document.update(cx, |w, cx| w.complain(problem, cx));
+                }
+                (Popup::Inputs { track, channels }, at)
+            }
+            _ => return,
+        };
+        self.open_menu(&OpenMenu { popup, at }, window, cx);
     }
 
     pub fn strip_event(&mut self, event: &StripEvent, cx: &mut Context<Self>) {
@@ -765,7 +794,7 @@ impl Shell {
             let at = timeline.snapped_tick_under(position, window.modifiers(), cx);
             let y = position.y - timeline.areas.lanes.top();
             let tracks = timeline.document.read(cx).project().tracks_in_order();
-            let track = (timeline.viewport.track_at(y.into()))
+            let track = (timeline.row_at(y.into()))
                 .and_then(|row| tracks.get(row))
                 .filter(|track| track.kind == TrackKind::Audio)
                 .map(|track| track.id);

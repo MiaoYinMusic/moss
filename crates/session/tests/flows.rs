@@ -105,7 +105,7 @@ struct Singer {
 impl Singer {
     fn new(rig: &mut Rig) -> Self {
         Self {
-            microphone: rig.use_offline_input(false),
+            microphone: rig.use_offline_input(1),
             sung: 0,
         }
     }
@@ -139,7 +139,7 @@ impl Singer {
     fn wait(&mut self, rig: &mut Rig) {
         // What was still on its way.
         self.sing(rig, Duration::from_millis(30));
-        rig.until("the recording is complete", |s| s.recording().is_none());
+        rig.until("the recording is complete", |s| s.recording().is_empty());
     }
 }
 
@@ -220,7 +220,7 @@ fn ready_instrument(rig: &mut Rig, name: &str) -> (TrackId, SlotId) {
 fn add_voice_track(rig: &mut Rig) -> TrackId {
     let added = rig.edit(|editor| editor.add_track(TrackKind::Audio, "Voice", None));
     let track = added.unwrap();
-    rig.arm_track(Some(track));
+    rig.arm_track(track, true);
     track
 }
 
@@ -502,7 +502,7 @@ fn one_person_makes_a_song() {
     ]
     .concat();
     let live = perform(&mut anna, &score, 2 * BAR_TIME);
-    assert_eq!(anna.recording().unwrap().notes.len(), 10);
+    assert_eq!(anna.recording()[0].notes.len(), 10);
     anna.stop();
     let verse = only_clip(&anna, keys_track);
     assert_eq!((verse.start, verse.end()), (0, 2 * BAR));
@@ -541,7 +541,7 @@ fn one_person_makes_a_song() {
     let sung = singer.sing(&mut anna, 4 * BAR_TIME + Duration::from_millis(300));
     anna.stop();
     singer.wait(&mut anna);
-    anna.arm_track(None);
+    anna.disarm_tracks();
     let voice = only_clip(&anna, voice_track);
     assert_eq!(voice.start, 0);
     let file = anna.project().recording(voice.source).unwrap().file;
@@ -672,7 +672,7 @@ fn anna_makes_a_song(anna: &mut Rig) -> Song {
     singer.sing(anna, 3 * BAR_TIME);
     anna.stop();
     singer.wait(anna);
-    anna.arm_track(None);
+    anna.disarm_tracks();
     Song {
         organ,
         chords,
@@ -787,13 +787,13 @@ fn ben_works_on_it(anna: &mut Rig, ben: &mut Rig, song: &Song) {
 
     let mut singer = Singer::new(ben);
     let track = ben.edit(|e| e.add_track(TrackKind::Audio, "Ben's Voice", None));
-    ben.arm_track(Some(track.unwrap()));
+    ben.arm_track(track.unwrap(), true);
     ben.seek(4 * BAR);
     ben.record().unwrap();
     singer.sing(ben, 2 * BAR_TIME + BEAT_TIME);
     ben.stop();
     singer.wait(ben);
-    ben.arm_track(None);
+    ben.disarm_tracks();
     until([anna, ben], "Anna sees the end", |[anna, _]| {
         person(anna, "Ben").recording.is_none() && anna.project().clips().len() == 5
     });
@@ -1362,7 +1362,7 @@ fn undo_while_recording_notes_throws_away_the_recording_only() {
         assert_eq!(anna.undo(UndoScope::Edits).unwrap(), "Record");
         let transport = anna.transport();
         assert!(!transport.recording && !transport.playing);
-        assert!(anna.recording().is_none());
+        assert!(anna.recording().is_empty());
         assert_eq!((anna.project().clone(), anna.history()), before);
         let heard = perform(&mut anna, &[], BAR_TIME);
         assert_eq!(peak(&heard[96_000..]), 0.0, "the key does not hang");
@@ -1441,7 +1441,7 @@ fn a_bounce_during_a_recording_has_the_old_take() {
     anna.stop();
     anna.record().unwrap();
     singer.sing(&mut anna, BAR_TIME + BEAT_TIME);
-    assert_eq!(anna.recording().unwrap().track, track);
+    assert_eq!(anna.recording()[0].track, track);
     let meanwhile = bounce(&mut anna);
     assert!(anna.transport().recording);
     assert_same_sound(&meanwhile, &sound, 0.0);
@@ -1554,8 +1554,8 @@ fn stopping_twice_goes_back_and_keeps_the_recording() {
     // Only the count-in.
     let before = anna.project().clone();
     anna.select_track(Some(keys_track));
-    for track in [None, Some(voice_track)] {
-        anna.arm_track(track);
+    for is_armed in [false, true] {
+        anna.arm_track(voice_track, is_armed);
         anna.record().unwrap();
         singer.sing(&mut anna, BEAT_TIME);
         anna.stop();
@@ -1652,7 +1652,7 @@ fn closing_in_the_middle_of_a_recording_keeps_it() {
     let notes = anna.project().notes(region.source);
     assert!((notes[0].length - BEAT * 4 / 5).abs() < 800, "{notes:?}");
 
-    singer.microphone = anna.use_offline_input(false);
+    singer.microphone = anna.use_offline_input(1);
     let voice_track = add_voice_track(&mut anna);
     anna.record().unwrap();
     singer.sing(&mut anna, BAR_TIME + BEAT_TIME);
@@ -1864,7 +1864,7 @@ fn both_record_on_the_same_track_at_the_same_time() {
     let mut anna = Rig::new("Anna");
     let track = add_voice_track(&mut anna);
     let (mut ben, _cable) = share(&mut anna);
-    ben.arm_track(Some(track));
+    ben.arm_track(track, true);
     let mut singers = [Singer::new(&mut anna), Singer::new(&mut ben)];
     // So that they do not sing the same.
     singers[1].sung = 1_000_000;
@@ -1880,13 +1880,22 @@ fn both_record_on_the_same_track_at_the_same_time() {
     ben.stop();
     singers[1].wait(&mut ben);
     hear_the_same(&mut anna, &mut ben);
-    assert_eq!(clips(&anna, track).len(), 2, "both takes are there");
-    // Each takes away their own one.
-    anna.undo(UndoScope::Edits).unwrap();
+    // Ben was ready after Anna, so his is another take of her region.
+    let voice = only_clip(&anna, track);
+    let folder = anna.project().takes_of(&voice).unwrap();
+    let authors: Vec<_> = folder.takes.iter().map(|take| take.author).collect();
+    assert_eq!(authors, [anna.editor().me(), ben.editor().me()]);
+    // She cannot take it away from under him. He can take back his own one.
+    let error = anna.undo(UndoScope::Edits).unwrap_err().to_string();
+    assert!(error.contains("Ben"), "{error}");
+    ben.undo(UndoScope::Edits).unwrap();
     hear_the_same(&mut anna, &mut ben);
     let voice = only_clip(&anna, track);
     let recording = anna.project().recording(voice.source).unwrap();
-    assert_eq!(recording.author, ben.editor().me());
+    assert!(voice.chosen.is_none());
+    assert_eq!(recording.author, anna.editor().me());
+    anna.undo(UndoScope::Edits).unwrap();
+    assert!(clips(&anna, track).is_empty());
 }
 
 #[test]

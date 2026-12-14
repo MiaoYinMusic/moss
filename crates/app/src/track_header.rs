@@ -49,7 +49,7 @@ fn rect(at: Pt, x: f32, y: f32, width: f32, height: f32) -> Rect {
 impl Header {
     fn new(t: &Timeline, index: usize) -> Self {
         let headers = t.areas.headers;
-        let at = headers.origin + point(px(0.), px(t.viewport.y_of_track(index)));
+        let at = headers.origin + point(px(0.), px(t.y_of_row(index)));
         let width = headers.size.width.into();
         let height = t.viewport.track_height();
         let middle = height / 2.;
@@ -64,7 +64,7 @@ impl Header {
             false => rect(at, left, y - 23., width - left - 10., 18.),
         };
         Self {
-            row: rect(at, 0., 0., width, height),
+            row: rect(at, 0., 0., width, height + t.takes_below(index)),
             tile: rect(at, 28., middle - tile / 2., tile, tile),
             name,
             buttons: [0., w, 2. * w + 6.].map(|dx| rect(at, buttons + dx, y, w, h)),
@@ -81,7 +81,12 @@ impl Timeline {
         for (track, values, _) in levels {
             if let Some(track) = track {
                 let id = TrackId::from_raw(*track);
-                let value = values.map(|level| level.clamp(0., 1.));
+                let old = self.levels.get(&id).copied().unwrap_or_default();
+                // Falls slowly: a device may deliver less often than this is drawn.
+                let value = [0, 1].map(|side| {
+                    let level = values[side].clamp(0., 1.).max(old[side] * 0.83);
+                    if level < 0.001 { 0. } else { level }
+                });
                 changed |= self.levels.insert(id, value) != Some(value);
             }
         }
@@ -93,7 +98,7 @@ impl Timeline {
     pub fn reveal(&mut self, id: TrackId, cx: &Context<Self>) {
         if let Some(i) = self.row_of(id, cx) {
             let extent = self.extent(cx);
-            let top = self.viewport.y_of_track(i);
+            let top = self.y_of_row(i);
             let dy = top.clamp(0., (extent.height - self.viewport.track_height()).max(0.)) - top;
             self.viewport.pan(0., dy, extent);
         }
@@ -264,8 +269,7 @@ impl Timeline {
                 let y =
                     f32::from(p.y - self.areas.headers.top()) + self.viewport.track_height() * 0.5;
                 *i = self
-                    .viewport
-                    .track_at(y)
+                    .row_at(y)
                     .unwrap_or_default()
                     .min(self.document.read(cx).project().track_count());
             }
@@ -363,7 +367,7 @@ pub fn paint_header(
     if selected {
         p.rect(row, theme::control());
     }
-    let middle = row.center().y;
+    let middle = layout.tile.center().y;
     let number = (index + 1).to_string();
     // About 6 px for each digit, in the middle of what is left of the tile.
     let left = px(14. - 3.2 * number.len() as f32);
@@ -474,7 +478,7 @@ pub fn insertion(t: &Timeline, p: &mut Painter) {
         ..
     })) = t.gesture
     {
-        let y = t.areas.headers.top() + px(t.viewport.y_of_track(i));
+        let y = t.areas.headers.top() + px(t.y_of_row(i));
         let at = point(t.areas.headers.left(), y);
         p.rect(
             rect(at, 0., -1., t.areas.headers.size.width.into(), 2.),

@@ -1,8 +1,9 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::{EditError, FolderError, UndoScope};
+use crate::{EditError, FolderError, InputChannels, UndoScope};
 
 /// A folder of its own for each test, removed at the end.
 struct Scratch(PathBuf);
@@ -64,6 +65,38 @@ fn a_project_is_there_again_with_its_undo_history() {
     assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Rename Region");
     assert_eq!(e.project().clip(clip).unwrap().name, "Chords");
     check(&e);
+}
+
+#[test]
+fn the_inputs_of_tracks_stay_on_this_computer() {
+    let scratch = Scratch::new("inputs");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let (voice, piano) = (e.audio_track(), e.audio_track());
+    let count = e.unsent().count();
+    let input = |first, stereo| InputChannels { first, stereo };
+    let inputs = BTreeMap::from([(voice, input(7, false)), (piano, input(0, true))]);
+    let folder = e.folder_mut().unwrap();
+    folder
+        .update_local(|local| (local.inputs, local.window) = (inputs.clone(), vec![4]))
+        .unwrap();
+    assert_eq!(e.unsent().count(), count, "the others do not get them");
+    drop(e);
+    let mut e = open(&path);
+    assert_eq!(e.folder().unwrap().local().inputs, inputs);
+    let copy = scratch.0.join("Copy.moss");
+    e.save_as(&copy).unwrap();
+    assert_eq!(e.folder().unwrap().local().inputs, inputs);
+    drop(e);
+
+    // Version 0.2.1 writes none, and knows nothing about what comes at the end.
+    let file = path.join("local");
+    let bytes = fs::read(&file).unwrap();
+    let length = postcard::to_stdvec(&inputs).unwrap().len();
+    fs::write(&file, &bytes[..bytes.len() - length]).unwrap();
+    let e = open(&path);
+    let local = e.folder().unwrap().local();
+    assert_eq!((local.inputs.len(), &*local.window), (0, &[4][..]));
 }
 
 #[test]

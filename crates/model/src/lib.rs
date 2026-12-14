@@ -31,19 +31,22 @@ mod project;
 mod recipe;
 mod refresh;
 mod table;
+mod takes;
 mod time;
 mod value;
 
 pub use bars::{Bar, Bars, Beat};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
-pub use edit::{ClipTarget, NewControl, NewNote, NewRecording, NewVersion};
+pub use edit::{
+    ClipTarget, NewControl, NewNote, NewRecording, NewTake, NewTakes, NewVersion, Stroke,
+};
 pub use editor::{Clock, EditError, Editor};
 pub use flex::{FlexMap, FlexMode, FlexPoint, flex_room};
-pub use folder::{FolderError, Local, ProjectFolder};
+pub use folder::{FolderError, InputChannels, Local, ProjectFolder};
 pub use history::{HistoryEntry, UndoScope};
 pub use id::{
-    ChangeId, ClipId, ControlId, FileHash, FlexId, NoteId, ObjectId, ParseHashError, PersonId,
-    SlotId, SourceId, TrackId, VersionId,
+    ChangeId, ClipId, CompId, ControlId, FileHash, FlexId, NoteId, ObjectId, ParseHashError,
+    PersonId, SlotId, SourceId, TakeFolderId, TakeId, TrackId, VersionId,
 };
 pub use play::{AudioSpan, Performance, PlayControl, PlayNote};
 pub use project::{
@@ -52,6 +55,7 @@ pub use project::{
 };
 pub use recipe::{Fit, RenderJob};
 pub use table::Document;
+pub use takes::{Choice, Chosen, Comp, CompPart, Section, Take, TakeFolder};
 pub use time::{
     Bpm, MAX_TIME, SAMPLE_RATE, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
     TimeSignature,

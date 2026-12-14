@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use moss_model::TICKS_PER_QUARTER as BEAT;
 
 use super::*;
-use crate::plan::{PlanNote, PlanTrack};
+use crate::plan::{Fade, PlanNote, PlanTrack};
 use crate::processor::{NoteEvent, NoteKind, Transport};
 use crate::test_synth::TestSynth;
 use crate::track::MAX_SLOTS;
@@ -146,8 +146,8 @@ fn clips_that_stay_the_same_are_recognised_although_they_were_built_again() {
             samples: samples.clone(),
             first_frame: 0,
             gain,
-            fade_in: 0,
-            fade_out: 0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
         };
         let mut plan = song(&[1]);
         plan.tracks[0].clips = [clip].into();

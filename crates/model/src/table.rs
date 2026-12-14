@@ -129,6 +129,12 @@ impl Record {
         }
     }
 
+    /// The change that created the object.
+    pub fn created(&self) -> ChangeId {
+        let birth = self.entry(Field::BIRTH);
+        birth.map_or(ChangeId::NOBODY, |entry| entry.origin)
+    }
+
     pub fn is_deleted(&self) -> bool {
         self.flag(Field::DELETED)
     }
