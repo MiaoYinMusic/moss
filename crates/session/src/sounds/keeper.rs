@@ -30,6 +30,9 @@ pub(super) struct Keeper {
     /// edits, opening a project would change it, and make all renders old.
     was_open: bool,
     step: Step,
+    // An explicit edit is already known to be intentional. Save its exact
+    // snapshot even with the window closed.
+    author: Option<crate::AgentEdit>,
     /// The settings with these changes are needed now.
     hurry: Option<u32>,
     /// The last changes were none: it reports some without a reason, perhaps all
@@ -63,10 +66,42 @@ impl Keeper {
             has_settings,
             was_open: false,
             step: Step::First(plugin.save_state()),
+            author: None,
             hurry: None,
             is_restless: false,
             has_complained: false,
         }
+    }
+
+    pub fn is_baseline(&self, bytes: &[u8]) -> bool {
+        self.known.as_deref() == Some(bytes)
+    }
+
+    pub fn ready(&self, plugin: &dyn LoadedPlugin) -> bool {
+        // First only establishes a comparison baseline. A confirmed edit
+        // supplies its own baseline, and undo can discard the old one.
+        matches!(self.step, Step::Idle | Step::First(_))
+            && self.author.is_none()
+            && self.schedule.saved == plugin.changes()
+    }
+
+    pub fn capture(&mut self, revision: u32, state: Reply<Vec<u8>>, by: crate::AgentEdit) {
+        debug_assert!(matches!(self.step, Step::Idle | Step::First(_)));
+        self.hurry = Some(revision);
+        self.author = Some(by);
+        self.step = Step::Asking {
+            reply: state,
+            changes: revision,
+            before: None,
+        };
+    }
+
+    pub fn pending_task(&self) -> Option<u64> {
+        self.author.as_ref().map(|by| by.agent.task)
+    }
+
+    pub fn take_author(&mut self) -> Option<crate::AgentEdit> {
+        self.author.take()
     }
 
     /// Returns new settings once they are in the store, or why that has failed.
@@ -103,6 +138,7 @@ impl Keeper {
                     }
                     // Whoever looks at its health says the rest.
                     Some(Err(PluginError::Ended(_))) => {
+                        self.author = None;
                         self.hurry = None;
                         self.schedule.failed(now);
                         return None;
@@ -158,20 +194,37 @@ impl Keeper {
         &mut self,
         plugin: &dyn LoadedPlugin,
         store: &Store,
-        bytes: Vec<u8>,
+        mut bytes: Vec<u8>,
         changes: u32,
-        before: Option<Vec<u8>>,
+        mut before: Option<Vec<u8>>,
     ) -> Step {
+        // Another turn can reach the host before it takes the queued
+        // snapshot. If both reads return the same block, there is no
+        // separate state that the agent can safely undo.
+        if self.author.is_some() && plugin.changes() != changes {
+            let Some(ordered) = before.take() else {
+                return Step::Asking {
+                    reply: plugin.save_state(),
+                    changes,
+                    before: Some(bytes),
+                };
+            };
+            if ordered == bytes {
+                self.author = None;
+                self.was_open = true;
+            }
+            bytes = ordered;
+        }
         // Who has tried out something and gone back to the first sound has chosen it.
         // A newer version of the plugin may start with another one.
         let is_chosen = self.was_open && !self.has_settings;
         let is_new = self.known.as_ref() != Some(&bytes);
-        if is_new && !self.was_open && before.is_none() {
+        if self.author.is_none() && is_new && !self.was_open && before.is_none() {
             // Is it really another setting, or does it always say something else?
             return self.ask(plugin, Some(bytes));
         }
         let is_reliable = self.was_open || before.as_ref() == Some(&bytes);
-        if !is_chosen && !(is_new && is_reliable) {
+        if self.author.is_none() && !is_chosen && !(is_new && is_reliable) {
             self.is_restless = true;
             self.finish(plugin, bytes, changes);
             return Step::Idle;
@@ -197,14 +250,11 @@ impl Keeper {
 
     /// Returns the reason the first time.
     fn fail(&mut self, why: String, now: Instant) -> Option<Result<FileHash, String>> {
+        self.author = None;
         self.hurry = None;
         self.schedule.failed(now);
         let is_first = !std::mem::replace(&mut self.has_complained, true);
         is_first.then_some(Err(why))
-    }
-
-    pub fn saved_revision(&self) -> u32 {
-        self.schedule.saved
     }
 
     /// Saves what is not saved yet without waiting for a rest.
@@ -223,14 +273,21 @@ impl Keeper {
     /// The settings have to go into another store than the one it has begun with.
     pub fn store_changed(&mut self) {
         // They still count as not saved, so it asks for them again.
-        if let Step::Writing { .. } = self.step {
-            self.step = Step::Idle;
+        if let Step::Writing { bytes, changes, .. } = &mut self.step {
+            // The live state can already contain the next person's turn.
+            let bytes = std::mem::take(bytes);
+            self.step = Step::Asking {
+                reply: Box::pin(std::future::ready(Ok(bytes))),
+                changes: *changes,
+                before: None,
+            };
         }
     }
 
     /// New settings may be in the project soon.
     pub fn is_unsaved(&self) -> bool {
-        self.schedule.is_unsaved() && !self.schedule.has_failed && !self.is_restless
+        self.author.is_some()
+            || self.schedule.is_unsaved() && !self.schedule.has_failed && !self.is_restless
     }
 }
 

@@ -346,6 +346,8 @@ impl PluginHost for FakePlugins {
             catalog: RefCell::default(),
             delay_list: Cell::default(),
             delay_set: Cell::default(),
+            slow: Cell::default(),
+            late_snapshot: Cell::default(),
             refuse: Cell::default(),
             sets: RefCell::default(),
         });
@@ -375,6 +377,8 @@ pub struct FakePlugin {
     pub catalog: RefCell<Option<Vec<ParameterInfo>>>,
     pub delay_list: Cell<bool>,
     pub delay_set: Cell<bool>,
+    pub slow: Cell<bool>,
+    pub late_snapshot: Cell<bool>,
     pub refuse: Cell<bool>,
     pub sets: RefCell<Vec<(u32, f64)>>,
 }
@@ -382,6 +386,7 @@ pub struct FakePlugin {
 #[derive(Default)]
 struct Settings {
     knob: AtomicU8,
+    other: AtomicU8,
     changes: AtomicU32,
     has_crashed: AtomicBool,
 }
@@ -398,6 +403,19 @@ impl FakePlugin {
             self.turn_knob((value * 255.0).round() as u8);
         }
         self.edits.borrow_mut().push(TimedEdit { host_nanos, edit });
+    }
+
+    pub fn other(&self) -> u8 {
+        self.settings.other.load(Relaxed)
+    }
+
+    pub fn turn_other(&self, value: u8) {
+        self.settings.other.store(value, Relaxed);
+        self.settings.changes.fetch_add(1, Relaxed);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.editor_is_open.get()
     }
 
     pub fn knob(&self) -> u8 {
@@ -481,8 +499,9 @@ impl LoadedPlugin for Loaded {
             return self.reply(Err("No such knob"));
         }
         let fake = self.0.clone();
+        let mut pending = fake.slow.get();
         Box::pin(future::poll_fn(move |_| {
-            if fake.delay_set.get() {
+            if std::mem::take(&mut pending) || fake.delay_set.get() {
                 return std::task::Poll::Pending;
             }
             if fake.refuse.get() {
@@ -509,20 +528,47 @@ impl LoadedPlugin for Loaded {
 
     /// The knob, between two bytes that say whose settings they are.
     fn save_state(&self) -> Reply<Vec<u8>> {
+        if self.0.late_snapshot.replace(false) {
+            let plugin = self.0.clone();
+            return Box::pin(async move { Loaded(plugin).save_state().await });
+        }
         let id = self.0.plugin.class_id[0];
-        self.reply(Ok(vec![id, self.0.knob(), id]))
+        let mut bytes = vec![id, self.0.knob()];
+        if self.0.other() != 0 {
+            bytes.push(self.0.other());
+        }
+        bytes.push(id);
+        let reply = self.reply(Ok(bytes));
+        if !self.0.slow.get() {
+            return reply;
+        }
+        Box::pin(async move {
+            let mut pending = true;
+            future::poll_fn(|_| {
+                if std::mem::take(&mut pending) {
+                    std::task::Poll::Pending
+                } else {
+                    std::task::Poll::Ready(())
+                }
+            })
+            .await;
+            reply.await
+        })
     }
 
     fn load_state(&self, state: Vec<u8>) -> Reply<()> {
         let id = self.0.plugin.class_id[0];
-        let [a, knob, b] = state[..] else {
-            return self.reply(Err("the settings are damaged"));
+        let (a, knob, other, b) = match state[..] {
+            [a, knob, b] => (a, knob, 0, b),
+            [a, knob, other, b] => (a, knob, other, b),
+            _ => return self.reply(Err("the settings are damaged")),
         };
         if (a, b) != (id, id) {
             return self.reply(Err("the settings are of another plugin"));
         }
         // Loading is no change that has to be saved.
         self.0.settings.knob.store(knob, Relaxed);
+        self.0.settings.other.store(other, Relaxed);
         self.reply(Ok(()))
     }
 

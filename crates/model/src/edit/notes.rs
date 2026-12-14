@@ -285,9 +285,31 @@ impl Editor {
         grid: Ticks,
         options: QuantizeOptions,
     ) -> Result<(), EditError> {
+        self.quantize_placed_notes(source, None, ids, grid, options)
+    }
+
+    /// Use the bar lines where this region plays, even when an earlier alias
+    /// also shows the selected notes.
+    pub fn quantize_notes_in(
+        &mut self,
+        region: crate::ClipId,
+        ids: &[NoteId],
+        grid: Ticks,
+        options: QuantizeOptions,
+    ) -> Result<(), EditError> {
+        let clip = self.find_clip(region)?;
+        self.quantize_placed_notes(clip.source, Some(region), ids, grid, options)
+    }
+
+    fn quantize_placed_notes(
+        &mut self,
+        source: SourceId,
+        region: Option<crate::ClipId>,
+        ids: &[NoteId],
+        grid: Ticks,
+        options: QuantizeOptions,
+    ) -> Result<(), EditError> {
         let lines = options.grid(grid)?;
-        // A source can have several placements. Use its first visible pass
-        // so that the grid restarts at song bar lines even after a trim.
         let mut windows = self
             .project
             .clips()
@@ -295,9 +317,13 @@ impl Editor {
             .collect::<Vec<_>>();
         windows.sort_by_key(|c| (c.start, c.track, c.id));
         let quantized = self.changed(source, ids, |note| {
-            let clip = windows
-                .iter()
-                .find(|c| (c.source_start..c.source_end).contains(&note.start));
+            let clip = windows.iter().find(|c| {
+                region.is_none_or(|id| id == c.id)
+                    && (c.source_start..c.source_end).contains(&note.start)
+            });
+            if region.is_some() && clip.is_none() {
+                return *note;
+            }
             let at = clip.map_or(note.start, |c| c.to_timeline(note.start));
             let tick = options.place(lines, self.project.bars(), at as f64).round() as Ticks;
             let start = clip.map_or(tick, |c| c.to_source(tick));
@@ -831,6 +857,38 @@ mod tests {
             })
             .unwrap();
         assert_eq!((done.notes, done.stayed), (0, 1));
+    }
+
+    #[test]
+    fn the_open_alias_chooses_the_bar_lines() {
+        let mut e = editor();
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.add_midi_clip(track, 0, 4 * BEAT, "").unwrap();
+        let source = e.project().clip(clip).unwrap().source;
+        let ids = e
+            .add_notes(
+                source,
+                &[NewNote {
+                    start: BEAT,
+                    length: 80,
+                    key: 60,
+                    velocity: 90,
+                }],
+            )
+            .unwrap();
+        let alias = e
+            .copy_clips(
+                &[ClipTarget {
+                    clip,
+                    track,
+                    start: 8 * BEAT + BEAT / 4,
+                }],
+                true,
+            )
+            .unwrap()[0];
+        e.quantize_notes_in(alias, &ids, BEAT, Default::default())
+            .unwrap();
+        assert_eq!(e.project().notes(source)[0].start, 3 * BEAT / 4);
     }
 
     #[test]

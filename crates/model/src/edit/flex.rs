@@ -282,7 +282,13 @@ impl Editor {
             if options.strength == 0.0 {
                 return Ok(done);
             }
-            let to_the_grid = |_, at| options.place(lines, editor.project.bars(), at);
+            let to_the_grid = |frame, at| {
+                if scope.is_some_and(|s| s.hits.contains(&(flexing.clip.source, frame))) {
+                    at
+                } else {
+                    options.place(lines, editor.project.bars(), at)
+                }
+            };
             let hits = editor.hits_moved(&flexing, transients, &to_the_grid);
             if hits.is_empty() {
                 return Err(EditError::Impossible(
@@ -290,7 +296,7 @@ impl Editor {
                 ));
             }
             let points = flexing.quantized(&hits);
-            for (point, distance) in hits {
+            for &(point, distance) in &hits {
                 if distance > 0.
                     && point.heard_at != flexing.map.heard_at(point.frame as f64).round() as i64
                 {
@@ -308,9 +314,19 @@ impl Editor {
                 editor.put_flex_together(&regions, &points)?;
                 done.together.extend(&regions[1..]);
             }
-            if let Some(scope) = &mut editor.gesture {
-                scope.done.insert(clip);
-                scope.done.extend(&done.together);
+            // Ordinary copies may have just acquired a source of their own.
+            // A take stays shared. Remember only the frames this window showed.
+            if editor.gesture.is_some() {
+                editor.settle();
+                for id in std::iter::once(clip).chain(done.together.iter().copied()) {
+                    let source = editor.find_clip(id)?.source;
+                    if let Some(scope) = &mut editor.gesture {
+                        scope.done.insert(id);
+                        scope
+                            .hits
+                            .extend(hits.iter().map(|(p, _)| (source, p.frame)));
+                    }
+                }
             }
             Ok(done)
         })

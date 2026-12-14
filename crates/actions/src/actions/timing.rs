@@ -147,38 +147,40 @@ impl Act for Quantize {
             }
         })?;
         let mut moved = Vec::new();
-        let mut handled = std::collections::BTreeSet::new();
         let mut hits = 0;
         let mut stayed = 0;
         let mut count = midi.len();
-        for region in &audio {
-            let Some(mode) = region.mode else { continue };
-            if !handled.insert(region.clip) {
-                continue;
-            }
-            match stage.editor.quantize_recording_with(
-                region.clip,
-                &region.transients,
-                step,
-                mode,
-                options,
-            ) {
-                Ok(done) => {
-                    hits += done.hits;
-                    stayed += done.stayed;
-                    count += 1;
-                    handled.extend(&done.together);
-                    moved.extend(done.together);
+        let mut failed = Vec::new();
+        // One gesture for all references, independent of the local group switch.
+        stage
+            .editor
+            .with_groups(true, &Default::default(), |editor| {
+                for region in &audio {
+                    let Some(mode) = region.mode else { continue };
+                    match editor.quantize_recording_with(
+                        region.clip,
+                        &region.transients,
+                        step,
+                        mode,
+                        options,
+                    ) {
+                        Ok(done) => {
+                            hits += done.hits;
+                            stayed += done.stayed;
+                            count += 1;
+                            moved.extend(done.together);
+                        }
+                        Err(e) => failed.push((region.clip, e)),
+                    }
                 }
-                Err(e) => {
-                    let clip = stage
-                        .project()
-                        .clip(region.clip)
-                        .cloned()
-                        .ok_or_else(|| Problem::new("Choose a current audio region."))?;
-                    stage.leave_out(&chosen, &clip, e.to_string())?;
-                }
-            }
+            });
+        for (id, error) in failed {
+            let clip = chosen
+                .clips
+                .iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| Problem::new("Choose a current audio region."))?;
+            stage.leave_out(&chosen, clip, error.to_string())?;
         }
         report["regions"] = json!(count);
         report["hits_moved"] = json!(hits);

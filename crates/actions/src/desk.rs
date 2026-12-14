@@ -49,6 +49,7 @@ pub struct Desk {
     answered: Vec<(Request, Value, u64)>,
     // Two clients can give the same display name. Each can undo only its own work.
     steps: BTreeSet<u64>,
+    pub(crate) parameter_steps: BTreeMap<u64, moss_model::SlotId>,
 }
 
 impl Desk {
@@ -60,6 +61,7 @@ impl Desk {
             jobs: Default::default(),
             answered: Vec::new(),
             steps: BTreeSet::new(),
+            parameter_steps: BTreeMap::new(),
         }
     }
 
@@ -146,7 +148,7 @@ impl Desk {
                         Ok(mut report) => {
                             if stage.work.is_some() && request.actions.len() != 1 {
                                 problem = Some(Problem::new(
-                                    "send a render or live parameter change alone",
+                                    "send a render, local setting or live parameter change alone",
                                 ));
                                 return Err(EditError::Impossible("separate the requests"));
                             }
@@ -180,9 +182,26 @@ impl Desk {
             (None, Ok(())) => {
                 let mut answer = json!({"done":reports,"names_are_data":true});
                 if let Some(work) = work {
-                    if let Some(number) = self.jobs.start(session, work, by)? {
-                        answer["job"] = json!(number);
+                    let parameter = if let crate::jobs::Work::Parameter(slot, ..) = work {
+                        if !session
+                            .prepare_parameter_edit(slot)
+                            .map_err(|e| Problem::new(e.to_string()))?
+                        {
+                            return Ok(Outcome::NotYet(
+                                "Waiting for the previous plug-in settings to be saved.".into(),
+                            ));
+                        }
+                        Some(slot)
                     } else {
+                        None
+                    };
+                    if let Some(number) =
+                        self.jobs
+                            .start(session, work, by, &mut names, &mut answer["done"][0])?
+                    {
+                        answer["job"] = json!(number);
+                    } else if let Some(slot) = parameter {
+                        self.parameter_steps.insert(step, slot);
                         // A live plug-in can refuse. Only a confirmed state appears in history.
                         answer["pending_step"] = json!(step);
                         self.steps.insert(step);
@@ -226,6 +245,16 @@ impl Desk {
             return Err(Problem::new(format!(
                 "there is no step {step} that could be undone. The history tells what there is"
             )));
+        }
+        if let Some(&slot) = self.parameter_steps.get(&step)
+            && session.plugin_parameters(slot).is_some()
+            && !session
+                .prepare_parameter_edit(slot)
+                .map_err(|e| Problem::new(e.to_string()))?
+        {
+            return Err(Problem::new(
+                "Wait for the latest plug-in settings to be saved before undoing.",
+            ));
         }
         let by = session.agent_edit(&self.agent, "Undo");
         session.edit(|editor| editor.undo_agent_changes(&ids, by.agent, step))?;
