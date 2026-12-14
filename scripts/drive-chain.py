@@ -53,12 +53,12 @@ for player in (anna, ben):
     player.until(" here Ready")
 agree()
 both("key x")
-anna.do("wait-idle", "shot before.png", "click 392,616", "shot menu.png", 'wait-for "No Output"', 'click "No Output"')
+anna.do("wait-idle", "shot before.png", "click " + anna.slot(1, "output-slot"), "shot menu.png", 'wait-for "No Output"', 'click "No Output"')
 expect("  No Output")
 dry = bounce("dry.wav")
 assert abs(peak(dry, 0, 2) / 256 - 4000) < 2
 
-anna.do("click 504,578", 'wait-for "Compressor"', 'click "Compressor"', "wait-idle")
+anna.do("click " + anna.slot(2, "effect-slot"), 'wait-for "Compressor"', 'click "Compressor"', "wait-idle")
 connect(anna)
 anna.do("move 350,400", "shot compressor.png", "click #effect-close")
 ducked = bounce("ducked.wav")
@@ -71,7 +71,7 @@ for player in (anna, ben):
 assert ducked == bounce("solo.wav")
 both("key s")
 
-ben.do("click 504,597", 'wait-for "Gate"', 'click "Gate"', "wait-idle")
+ben.do("click " + ben.slot(2, "effect-slot", 1), 'wait-for "Gate"', 'click "Gate"', "wait-idle")
 connect(ben)
 ben.do("move 350,400", "shot gate.png", "click #effect-close")
 gated = bounce("gate.wav")

@@ -49,17 +49,16 @@ for player in (anna, ben):
 recording = strip(expect("    file "), "Drums")
 assert re.search(r'region .* start 0 length [1-9]', recording), recording
 
-# At 1600 x 960 the mixer starts after the 224 px inspector. Each strip
-# is 112 px wide. Drums is second, the buses follow the eight demo tracks.
+# Drums is the second strip, the buses follow the eight demo tracks.
 print("1  Send to a new reverb bus")
 both("key x")
-menu(anna, "392,597", "New Bus")
+menu(anna, anna.slot(1, "new-send"), "New Bus")
 send = 'send "Bus 1"'
 project = expect('"Bus 1" Bus')
 assert send + " −∞ dB PostPan" in strip(project, "Drums")
 anna.do("double #send-level", "key cmd-a", "type -12", "key enter")
 expect(send + " −12.0 dB PostPan")
-menu(anna, "1176,578", "Reverb")
+menu(anna, anna.slot(8, "effect-slot"), "Reverb")
 bus = strip(expect('slot "Reverb"'), "Bus 1")
 assert '"Dry" 0 %' in bus and '"Wet" 100 %' in bus
 ben.do('click "Reverb"')
@@ -73,7 +72,7 @@ ben.do("move 350,400", "shot reverb.png")
 both("click #effect-close")
 
 print("2  Turn two EQ bands together")
-menu(anna, "392,578", "EQ")
+menu(anna, anna.slot(1, "effect-slot"), "EQ")
 assert 'slot "EQ"' in strip(agree(), "Drums")
 ben.do('click "EQ"')
 together("drag #knob-302 #knob-302+0,-10 500", "drag #knob-402 #knob-402+0,15 500")
@@ -112,11 +111,12 @@ anna.do("shot curve.png")
 
 print("5  Delete the bus while the send is held, then undo")
 anna.do("right 1176,942", 'wait-for "Delete Track"')
-ben.do("down #send-level", "move 430,599")
+x, y = map(int, ben.slot(1, "send-level").split(","))
+ben.do("down #send-level", f"move {x},{y}")
 anna.do('click "Delete Track"')
 deleted = agree()
 assert '"Bus 1"' not in deleted and 'slot "Reverb"' not in deleted
-ben.do("move 430,580", "up 430,580")
+ben.do(f"move {x},{y - 19}", f"up {x},{y - 19}")
 assert agree() == deleted
 anna.do("key cmd-z")
 restored = expect(send)
@@ -137,13 +137,13 @@ for index in (5, 3, 1):
 
 print("7  Race two outputs on Drums")
 # Use two dry buses so either route carries the tone as well as the reverb send.
-menu(anna, "392,658", "New Bus")
+menu(anna, anna.slot(1, "output-slot"), "New Bus")
 assert output(expect('"Bus 2" Bus'), "Drums") == "Bus 2"
-menu(ben, "504,658", "New Bus")
+menu(ben, ben.slot(2, "output-slot"), "New Bus")
 assert output(expect('"Bus 3" Bus'), "Bass") == "Bus 3"
-menu(anna, "392,658", "Stereo Out", "New Bus")
+menu(anna, anna.slot(1, "output-slot"), "Stereo Out", "New Bus")
 assert output(agree(), "Drums") == "Stereo Out"
-both("click 392,658")
+together("click " + anna.slot(1, "output-slot"), "click " + ben.slot(1, "output-slot"))
 both('wait-for "New Bus"')
 together('click "Bus 2"', 'click "Bus 3"')
 winner = output(agree(), "Drums")
@@ -157,7 +157,7 @@ anna.do("click #show-share", "click #stop-sharing", "click #confirm-stop")
 anna.until("sharing not shared")
 anna.do("click #share-close")
 ben.until("sharing Offline")
-together("click 1288,658", "click 1400,658")
+together("click " + anna.slot(9, "output-slot"), "click " + ben.slot(10, "output-slot"))
 both('wait-for "New Bus"')
 together('click "Bus 3"', 'click "Bus 2"')
 both('click "EQ"')

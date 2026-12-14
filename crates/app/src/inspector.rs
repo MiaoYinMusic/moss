@@ -568,7 +568,8 @@ impl Inspector {
                     .rounded(px(5.)),
             )
         };
-        if regions.iter().all(|r| r.quantize.is_some()) {
+        // Swing, strength and range are for notes. Recordings have a list of their own.
+        if regions.iter().all(|r| r.velocity.is_some()) {
             panel = panel.child(
                 ui::toggle("region-more", "More", self.more)
                     .h(px(22.))
@@ -1061,9 +1062,9 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut inspector = Inspector::new(cx);
             let audio = RegionData {
-                quantize: None,
                 transpose: None,
                 velocity: None,
+                fades_ms: Some((0., 0.)),
                 ..region()
             };
             inspector.set_data(vec![audio], Some(strip(1)), strip(7), Some(false), cx);
@@ -1071,10 +1072,14 @@ mod tests {
         });
         cx.simulate_resize(size(px(224.), px(720.)));
         let mut events = cx.events::<StripEvent, _>(&view);
-        for id in ["quantize", "Transpose", "Velocity"] {
+        for id in ["Transpose", "Velocity"] {
             assert!(cx.debug_bounds(id).is_none());
         }
         assert!(cx.debug_bounds("Gain").is_some());
+        click(cx, "region-more");
+        assert!(cx.debug_bounds("region-reverse").is_some());
+        assert!(cx.debug_bounds("Q-Swing").is_none());
+        click(cx, "region-more");
         click(cx, "follow");
         assert_eq!(
             events.try_recv().unwrap(),
