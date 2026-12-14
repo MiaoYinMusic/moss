@@ -2534,6 +2534,7 @@ mod tests {
         let (view, cx) = setup(cx, 0);
         let mut data = strip(0);
         data.slots[0].locked_by = Some("Mira".into());
+        data.armed = Some(false);
         for id in 4..=9 {
             data.slots.push(SlotData {
                 id,
