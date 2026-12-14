@@ -2981,3 +2981,425 @@ fn midi_fx_live_all_sound_off_stops_latch_and_queued_repeats() {
         assert_eq!(rig.take_log(), []);
     }
 }
+
+fn attacks(rig: &Rig) -> Vec<(i64, u8)> {
+    rig.take_log()
+        .into_iter()
+        .filter(|x| x.2)
+        .map(|(t, k, _)| (t, k))
+        .collect()
+}
+
+#[test]
+fn midi_fx_full_length_arp_strikes_the_first_step_of_every_lap() {
+    for chord in [&[60][..], &[60, 64, 67]] {
+        let mut rig = fx_rig(fx_plan(
+            moss_model::MidiEffect::Arpeggiator,
+            &[(3003, Some(100.))],
+            &[],
+        ));
+        rig.send(Message::Loop(Some((0, 4 * BEAT))));
+        rig.send(Message::Play);
+        for &key in chord {
+            rig.play_live(HIT, key);
+        }
+        rig.run(12 * FRAMES_PER_BEAT, 256);
+        let expected: Vec<_> = (1..48)
+            .map(|i| (i * 5760, chord[(i as usize % 16) % chord.len()]))
+            .collect();
+        assert_eq!(attacks(&rig), expected);
+    }
+}
+
+#[test]
+fn midi_fx_play_strikes_the_downbeat_during_a_gate() {
+    let mut rig = fx_rig(fx_plan(moss_model::MidiEffect::Arpeggiator, &[], &[]));
+    rig.play_live(HIT, 60);
+    rig.run(7000, 100);
+    rig.send(Message::Play);
+    rig.run(FRAMES_PER_BEAT / 2, 100);
+    assert_eq!(attacks(&rig), [(5760, 60), (7000, 60), (12760, 60)]);
+}
+
+#[test]
+fn midi_fx_region_strikes_a_held_key_at_the_cycle_start() {
+    let mut rig = fx_rig(fx_plan(
+        moss_model::MidiEffect::Velocity,
+        &[],
+        &[(0, BEAT / 4, 60)],
+    ));
+    rig.send(Message::Loop(Some((0, BEAT))));
+    rig.send(Message::Play);
+    rig.run(FRAMES_PER_BEAT / 2, 256);
+    rig.play_live(HIT, 60);
+    rig.run(FRAMES_PER_BEAT / 2, 256);
+    rig.take_log();
+    rig.run(2 * FRAMES_PER_BEAT, 256);
+    let hit = NoteKind::On {
+        velocity: 100. / 127.,
+    };
+    assert_eq!(
+        rig.take_events(),
+        [
+            (23040, 60, NoteKind::Off),
+            (23040, 60, hit),
+            (46080, 60, NoteKind::Off),
+            (46080, 60, hit)
+        ]
+    );
+}
+
+fn tap_chord(rig: &mut Rig, keys: [u8; 3]) {
+    for key in keys {
+        rig.play_live(HIT, key);
+    }
+    rig.run(2000, 100);
+    for key in keys {
+        rig.play_live(NoteKind::Off, key);
+    }
+}
+
+#[test]
+fn midi_fx_latch_and_pedal_keep_a_key_after_the_region_lets_go() {
+    for latch in [true, false] {
+        let mut rig = fx_rig(fx_plan(
+            moss_model::MidiEffect::Arpeggiator,
+            &[(3005, Some(u8::from(latch).into()))],
+            &[(2 * BEAT, 3 * BEAT, 60)],
+        ));
+        rig.send(Message::Play);
+        if !latch {
+            rig.play_live(PEDAL, 0);
+        }
+        tap_chord(&mut rig, [60, 64, 67]);
+        rig.run(3 * FRAMES_PER_BEAT - 2000, 100);
+        rig.take_log();
+        rig.run(FRAMES_PER_BEAT, 100);
+        assert_eq!(
+            attacks(&rig).into_iter().map(|x| x.1).collect::<Vec<_>>(),
+            [60, 64, 67, 60],
+            "latch {latch}"
+        );
+    }
+}
+
+#[test]
+fn midi_fx_far_edits_keep_the_live_gate_pitch_and_echoes() {
+    use moss_model::MidiEffect::*;
+    for (fx, knobs, edit, released) in [
+        (NoteRepeater, &[][..], 4 * FRAMES_PER_BEAT, false),
+        (NoteRepeater, &[], 3000, true),
+        (Arpeggiator, &[], 7000, false),
+        (Randomizer, &[(3050, Some(12.))], 7000, false),
+    ] {
+        let plan = |at| fx_plan(fx, knobs, &[(at, at + BEAT, 40)]);
+        let play = |change| {
+            let mut rig = fx_rig(plan(100 * BEAT));
+            rig.send(Message::Play);
+            rig.play_live(HIT, 60);
+            rig.run(1500, 100);
+            if released {
+                rig.play_live(NoteKind::Off, 60);
+            }
+            rig.run(edit - 1500, 256);
+            if change {
+                rig.set_plan(plan(101 * BEAT));
+            }
+            rig.run(4 * FRAMES_PER_BEAT, 256);
+            rig.take_events()
+        };
+        assert_eq!(play(true), play(false), "{fx:?} released {released}");
+    }
+}
+
+#[test]
+fn midi_fx_a_new_live_chord_replaces_only_the_live_latch() {
+    let plan = |at| {
+        fx_plan(
+            moss_model::MidiEffect::Arpeggiator,
+            &[(3005, Some(1.))],
+            &[(0, 16 * BEAT, 36), (at, at + BEAT, 30)],
+        )
+    };
+    let mut rig = fx_rig(plan(100 * BEAT));
+    rig.send(Message::Play);
+    tap_chord(&mut rig, [60, 64, 67]);
+    rig.run(FRAMES_PER_BEAT, 100);
+    tap_chord(&mut rig, [65, 69, 72]);
+    rig.run(FRAMES_PER_BEAT - 4000, 100);
+    rig.take_log();
+    for edit in [false, true] {
+        if edit {
+            rig.set_plan(plan(101 * BEAT));
+        }
+        rig.run(FRAMES_PER_BEAT, 100);
+        assert_eq!(
+            attacks(&rig).into_iter().map(|x| x.1).collect::<Vec<_>>(),
+            [36, 65, 69, 72]
+        );
+    }
+}
+
+fn assert_released(log: &[(i64, u8, bool)]) {
+    let mut held = 0u128;
+    for &(frame, k, on) in log {
+        let bit = 1u128 << k;
+        assert_eq!(held & bit == 0, on, "frame {frame}, key {k}");
+        held ^= bit;
+    }
+    assert_eq!(
+        held,
+        0,
+        "last events {:?}",
+        &log[log.len().saturating_sub(8)..]
+    );
+}
+
+#[test]
+fn midi_fx_a_jump_into_a_shared_key_keeps_both_release_mappings() {
+    use moss_model::MidiEffect::*;
+    let l = 4 * BEAT;
+    let list = [
+        (l - BEAT / 2, l + 7 * BEAT / 2, 60),
+        (39 * BEAT, 40 * BEAT, 30),
+    ];
+    for (fx, knobs) in [
+        (Chord, &[][..]),
+        (NoteRepeater, &[]),
+        (Randomizer, &[(3050, Some(12.))]),
+    ] {
+        let mut rig = fx_rig(fx_plan(fx, knobs, &list));
+        rig.send(Message::Loop(Some((l, l + 8 * BEAT))));
+        rig.send(Message::Seek(l));
+        rig.send(Message::Play);
+        rig.run(6 * FRAMES_PER_BEAT, 256);
+        rig.play_live(HIT, 60);
+        rig.run(4 * FRAMES_PER_BEAT, 256);
+        rig.play_live(NoteKind::Off, 60);
+        rig.send(Message::Loop(None));
+        // Both notes and their echoes end well before the region ends.
+        rig.run(10 * FRAMES_PER_BEAT, 256);
+        assert_released(&rig.take_log());
+    }
+}
+
+// Unlike Recorder this can run inside the allocation guard.
+struct MidiLog(Producer<(i64, u8, NoteKind)>);
+
+impl AudioProcessor for MidiLog {
+    fn process(
+        &mut self,
+        transport: &Transport,
+        notes: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+        for n in notes {
+            let at = transport.continuous_samples + i64::from(n.offset);
+            self.0.push((at, n.key, n.kind)).unwrap();
+        }
+    }
+}
+
+fn random_midi_run(
+    fx: moss_model::MidiEffect,
+    mut seed: u64,
+    live: bool,
+    edit: bool,
+) -> Vec<(i64, u8, NoteKind)> {
+    use moss_model::MidiEffect::*;
+    let latch = fx == Arpeggiator && seed & 1 != 0;
+    let knobs = match fx {
+        Arpeggiator => &[(3005, Some(u8::from(latch).into())), (3003, Some(100.))][..],
+        Randomizer => &[(3050, Some(12.)), (3052, Some(140.))],
+        Transposer => &[(3020, Some(7.))],
+        _ => &[],
+    };
+    let mut random = |n: u64| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 32) % n
+    };
+    let mut notes = Vec::new();
+    for i in 0..16 {
+        let t = i * BEAT / 4;
+        notes.push((
+            t,
+            t + (random(5) as i64 + 1) * BEAT / 8,
+            60 + random(6) as u8,
+        ));
+    }
+    let plans = [100, 101].map(|at| {
+        let mut list = notes.clone();
+        list.push((at * BEAT, (at + 1) * BEAT, 42));
+        fx_plan(fx, knobs, &list)
+    });
+    let (tx, mut rx) = RingBuffer::new(8192);
+    let mut rig = Rig::new(plans[0].clone());
+    rig.insert(0, Some(Box::new(MidiLog(tx))));
+    rig.listen(&[TRACK]);
+    rig.send(Message::Loop(Some((BEAT / 2, 7 * BEAT / 2))));
+    rig.send(Message::Play);
+    let before = crate::realtime::violations_on_this_thread();
+    let mut audio = [0.; 2048];
+    let mut render = |rig: &mut Rig, frames| {
+        let _guard = crate::realtime::AudioThreadGuard::enter();
+        rig.render(&mut audio[..frames * 2], 2);
+    };
+    let mut pedal = false;
+    let mut plan = 0;
+    let stride = random(512) as usize * 2 + 1;
+    for i in 0..1024 {
+        let action = random(40);
+        let key = 60 + random(6) as u8;
+        if live {
+            match action {
+                0 => {
+                    pedal = !pedal;
+                    rig.play_live(if pedal { PEDAL } else { PEDAL_UP }, 0);
+                }
+                1..=4 => rig.play_live(HIT, key),
+                5..=9 => rig.play_live(NoteKind::Off, key),
+                _ => {}
+            }
+        }
+        if action == 10 {
+            if edit {
+                plan ^= 1;
+                rig.send(Message::Plan(Compiled::new(plans[plan].clone(), RATE)));
+            }
+        } else if i % 197 == 196 {
+            rig.send(Message::Seek(random(3 * BEAT as u64) as i64 + BEAT / 2));
+        }
+        // An odd stride visits every callback size from 1 through 1024.
+        render(&mut rig, 1 + i * stride % 1024);
+        while rig.garbage.pop().is_ok() {}
+    }
+    rig.send(Message::Loop(None));
+    for key in 60..66 {
+        rig.play_live(NoteKind::Off, key);
+    }
+    rig.play_live(PEDAL_UP, 0);
+    // Let all gates and repeats expire, still far from the region end.
+    for _ in 0..160 {
+        render(&mut rig, 1024);
+    }
+    if latch {
+        rig.send(Message::Stop(0));
+        render(&mut rig, 1024);
+    }
+    let mut events = Vec::new();
+    let mut log = Vec::new();
+    while let Ok((frame, k, kind)) = rx.pop() {
+        events.push((frame, k, kind));
+        match kind {
+            NoteKind::On { .. } => log.push((frame, k, ON)),
+            NoteKind::Off => log.push((frame, k, OFF)),
+            _ => {}
+        }
+    }
+    if !latch {
+        // Even a balanced pair here would be an unexpected late echo.
+        assert!(
+            log.iter()
+                .all(|e| e.0 < rig.frames as i64 - FRAMES_PER_BEAT as i64)
+        );
+    }
+    assert!(!log.is_empty());
+    assert_released(&log);
+    assert_eq!(crate::realtime::violations_on_this_thread(), before);
+    events
+}
+
+#[test]
+fn midi_fx_random_performances_balance_and_ignore_distant_edits() {
+    for fx in moss_model::MidiEffect::ALL {
+        for seed in [17, 1047290] {
+            for live in [false, true] {
+                let run = |edit| random_midi_run(fx, seed, live, edit);
+                assert_eq!(run(true), run(false), "{fx:?} seed {seed} live {live}");
+            }
+        }
+    }
+}
+
+#[test]
+fn midi_fx_editing_an_earlier_note_does_not_add_a_second_arp_step() {
+    let plan = |key| {
+        fx_plan(
+            moss_model::MidiEffect::Arpeggiator,
+            &[],
+            &[(0, BEAT, key), (100 * BEAT, 104 * BEAT, 48)],
+        )
+    };
+    let mut rig = fx_rig(plan(30));
+    rig.send(Message::Seek(100 * BEAT));
+    rig.send(Message::Play);
+    rig.play_live(HIT, 60);
+    rig.run(7000, 100);
+    rig.set_plan(plan(31));
+    rig.run(4000, 100);
+    assert_eq!(
+        rig.take_log(),
+        [
+            (0, 48, ON),
+            (4608, 48, OFF),
+            (5760, 60, ON),
+            (10368, 60, OFF)
+        ]
+    );
+}
+
+#[test]
+fn midi_fx_editing_a_sounding_region_preserves_the_live_release() {
+    let plan = |key| fx_plan(moss_model::MidiEffect::Velocity, &[], &[(0, BEAT, key)]);
+    let mut rig = fx_rig(plan(60));
+    rig.send(Message::Play);
+    rig.play_live(HIT, 60);
+    rig.run(1500, 100);
+    rig.take_log();
+    rig.set_plan(plan(48));
+    rig.run(300, 100);
+    assert_eq!(rig.take_log(), [(1500, 48, ON)]);
+    rig.play_live(NoteKind::Off, 60);
+    rig.run(FRAMES_PER_BEAT, 100);
+    assert_eq!(rig.take_log(), [(1948, 60, OFF), (23040, 48, OFF)]);
+}
+
+#[test]
+fn midi_fx_the_live_pedal_does_not_hold_a_region_key() {
+    let mut rig = fx_rig(fx_plan(
+        moss_model::MidiEffect::Arpeggiator,
+        &[],
+        &[(0, BEAT, 36), (3 * BEAT, 4 * BEAT, 40)],
+    ));
+    rig.send(Message::Play);
+    rig.play_live(PEDAL, 0);
+    rig.play_live(HIT, 60);
+    rig.run(2000, 100);
+    rig.play_live(NoteKind::Off, 60);
+    rig.run(FRAMES_PER_BEAT - 2000, 100);
+    rig.take_log();
+    rig.run(FRAMES_PER_BEAT, 100);
+    assert_eq!(
+        attacks(&rig).into_iter().map(|x| x.1).collect::<Vec<_>>(),
+        [60; 4]
+    );
+}
+
+#[test]
+fn midi_fx_only_the_live_echoes_cross_the_region_end() {
+    let mut rig = fx_rig(fx_plan(
+        moss_model::MidiEffect::NoteRepeater,
+        &[],
+        &[(0, BEAT / 4, 60)],
+    ));
+    rig.send(Message::Play);
+    rig.play_live(HIT, 60);
+    rig.run(1500, 100);
+    rig.play_live(NoteKind::Off, 60);
+    rig.run(FRAMES_PER_BEAT / 4 - 1500, 100);
+    rig.take_log();
+    rig.run(2 * FRAMES_PER_BEAT, 100);
+    assert_eq!(attacks(&rig), [(11668, 60), (23188, 60), (34708, 60)]);
+}

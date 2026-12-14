@@ -124,6 +124,25 @@ impl Stage<'_> {
         self.names.track(self.editor.project(), name)
     }
 
+    pub fn targets(
+        &mut self,
+        track: Option<TrackRef>,
+        tracks: Option<Vec<TrackRef>>,
+    ) -> Result<Vec<TrackId>, Problem> {
+        match (track, tracks) {
+            (Some(t), None) => Ok(vec![self.track(&t)?.id]),
+            (None, Some(ts)) => self.tracks(&ts),
+            _ => Err(Problem::new("Give track or a list of tracks.")),
+        }
+    }
+
+    pub fn track_names(&mut self, tracks: &[TrackId]) -> Vec<String> {
+        tracks
+            .iter()
+            .map(|&id| self.name_of(Thing::Track(id)))
+            .collect()
+    }
+
     pub fn tracks(&mut self, tracks: &[TrackRef]) -> Result<Vec<TrackId>, Problem> {
         if tracks.is_empty() {
             return Err(Problem::new("choose at least one track"));
