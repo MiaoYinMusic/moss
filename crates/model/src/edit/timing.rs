@@ -17,6 +17,8 @@ pub struct Retiming {
     /// The hits of a recording, in frames of its file. Its flex markers always move.
     /// Regions of notes need none.
     pub transients: Vec<i64>,
+    /// Suggested by the recording analysis. None for MIDI.
+    pub mode: Option<crate::FlexMode>,
 }
 
 /// What moves along with the beginning of a note. Recordings are always stretched
@@ -38,7 +40,25 @@ pub struct Retimed {
     pub stayed: usize,
 }
 
+#[derive(Default)]
+struct Handled {
+    notes: BTreeSet<NoteId>,
+    controls: BTreeSet<ControlId>,
+    hits: BTreeSet<(crate::SourceId, i64)>,
+    changed: BTreeSet<crate::SourceId>,
+}
+
 impl Project {
+    /// Enabling Flex changes the direction of every reversed region on the track.
+    pub fn check_timing(&self, track: crate::TrackId) -> Result<(), EditError> {
+        if self.clips_on(track).any(|c| c.reversed) {
+            return Err(EditError::Impossible(
+                "Turn off Reverse on this track before enabling Flex.",
+            ));
+        }
+        Ok(())
+    }
+
     /// What begins in a region, on the timeline, in the first pass of a loop:
     /// notes, or the flex markers and `transients` of a recording. These are frames
     /// of the file with how clear they are.
@@ -96,15 +116,23 @@ impl Editor {
     ) -> Result<Retimed, EditError> {
         self.edit(ChangeKind::Edit, label, |editor| {
             let mut all = Retimed::default();
-            let mut done = BTreeSet::new();
+            let mut done = Handled::default();
             for region in regions {
                 let clip = editor.find_clip(region.clip)?;
                 if clip.kind == TrackKind::Instrument {
                     editor.retime_notes(&clip, moves, label, to, &mut done, &mut all)?;
                 } else {
-                    editor.retime_hits(region, to, &mut all)?;
-                    // Markers of a shared recording can have moved for the next one.
-                    editor.settle();
+                    editor.retime_hits(region, &clip, to, &mut done, &mut all)?;
+                }
+            }
+            // Copies of a take can share a map but play on different tracks.
+            for region in regions {
+                let clip = editor.find_clip(region.clip)?;
+                if done.changed.contains(&clip.source) {
+                    let mode = region.mode.ok_or(EditError::Impossible(
+                        "Analyse this recording before moving its hits",
+                    ))?;
+                    editor.enable_timing(clip.track, mode)?;
                 }
             }
             Ok(all)
@@ -117,7 +145,7 @@ impl Editor {
         moves: Moves,
         label: &str,
         to: &dyn Fn(Onset) -> Onset,
-        done: &mut BTreeSet<NoteId>,
+        done: &mut Handled,
         all: &mut Retimed,
     ) -> Result<(), EditError> {
         let source = clip.source;
@@ -137,7 +165,7 @@ impl Editor {
 
         let mut moved: Vec<Note> = Vec::new();
         for note in self.project.notes(source).iter() {
-            if !clip.shows(note.start) || !done.insert(note.id) {
+            if !clip.shows(note.start) || !done.notes.insert(note.id) {
                 continue;
             }
             let strength = f64::from(note.velocity) / 127.0;
@@ -172,14 +200,13 @@ impl Editor {
 
         if moves == Moves::Time {
             let controls: Vec<Control> = (self.project.controls(source).iter())
-                .filter(|control| clip.shows(control.tick))
+                .filter(|control| clip.shows(control.tick) && done.controls.insert(control.id))
                 .map(|control| Control {
                     tick: in_source(place(control.tick, 0.0).at).max(0),
                     ..*control
                 })
                 .collect();
-            let ids: Vec<ControlId> = controls.iter().map(|control| control.id).collect();
-            if !ids.is_empty() {
+            if !controls.is_empty() {
                 self.change_controls(source, &controls, label)?;
             }
         }
@@ -189,22 +216,40 @@ impl Editor {
     fn retime_hits(
         &mut self,
         region: &Retiming,
+        clip: &Clip,
         to: &dyn Fn(Onset) -> Onset,
+        done: &mut Handled,
         all: &mut Retimed,
     ) -> Result<(), EditError> {
         let flexing = self.flexing(region.clip)?;
-        let place = |at: f64| to(Onset { at, strength: 1.0 }).at;
+        let place = |frame, at: f64| {
+            if done.hits.contains(&(clip.source, frame)) {
+                at
+            } else {
+                to(Onset { at, strength: 1.0 }).at
+            }
+        };
         let hits = self.hits_moved(&flexing, &region.transients, &place);
         let goes_far = |hit: &&(crate::FlexPoint, f64)| hit.1 > UNHEARD;
         let wanted = hits.iter().filter(goes_far).count();
-        if wanted == 0 {
-            return Ok(());
+        let mut moved = 0;
+        if wanted > 0 {
+            let points = flexing.quantized(&hits);
+            let is_there = |hit: &&(crate::FlexPoint, f64)| points.binary_search(&hit.0).is_ok();
+            moved = hits.iter().filter(goes_far).filter(is_there).count();
+            all.hits += moved;
+            all.stayed += wanted - moved;
+            self.put_flex(&flexing, &points)?;
+            self.settle();
         }
-        let points = flexing.quantized(&hits);
-        let is_there = |hit: &&(crate::FlexPoint, f64)| points.binary_search(&hit.0).is_ok();
-        let moved = hits.iter().filter(goes_far).filter(is_there).count();
-        all.hits += moved;
-        all.stayed += wanted - moved;
-        self.put_flex(&flexing, &points)
+        // Ordinary copies get their own source. Copies of a take can still
+        // share it, and a split may expose frames we have not seen yet.
+        let source = self.find_clip(region.clip)?.source;
+        if moved > 0 {
+            done.changed.insert(source);
+        }
+        done.hits
+            .extend(hits.iter().map(|(p, _)| (source, p.frame)));
+        Ok(())
     }
 }

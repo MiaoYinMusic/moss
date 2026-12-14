@@ -13,6 +13,7 @@ fn region(clip: ClipId) -> Retiming {
     Retiming {
         clip,
         transients: Vec::new(),
+        mode: None,
     }
 }
 
@@ -63,6 +64,7 @@ fn notes_and_recordings_swing_together() {
         Retiming {
             clip: recording,
             transients: hits.clone(),
+            mode: Some(crate::FlexMode::Polyphonic),
         },
     ];
     let done = e.bend(&regions, swing(BEAT / 2, 0.6)).unwrap();
@@ -258,6 +260,7 @@ fn a_recording_goes_to_the_hits_of_another_one() {
     let regions = [Retiming {
         clip: bass,
         transients: late.clone(),
+        mode: Some(crate::FlexMode::Polyphonic),
     }];
     e.retime(&regions, Moves::Beginnings, "Align", &|onset| Onset {
         at: anchors.place(onset.at),

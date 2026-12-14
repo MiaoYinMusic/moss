@@ -25,7 +25,7 @@ use crate::{
 /// leaves no trace.
 pub struct Editor {
     pub(crate) me: PersonId,
-    agent: Option<Agent>,
+    pub(crate) agent: Option<Agent>,
     session: u64,
     next_number: u64,
     clock: Clock,
@@ -35,6 +35,7 @@ pub struct Editor {
     folder: Option<ProjectFolder>,
     /// The change that is being made.
     draft: Option<Draft>,
+    pub(crate) gesture: Option<crate::mixing::GroupGesture>,
     dirty: Dirty,
     outgoing: Vec<Change>,
     seen: u64,
@@ -237,6 +238,7 @@ impl Editor {
             history: History::default(),
             folder: None,
             draft: None,
+            gesture: None,
             dirty: Dirty::default(),
             outgoing: Vec::new(),
             seen: 0,

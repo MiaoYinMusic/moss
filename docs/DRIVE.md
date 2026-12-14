@@ -67,6 +67,12 @@ scripts/drive-agent.py target/agent
 
 复用下面的双人脚本。Python 扮演客户端，向 Anna 的 `moss mcp --profile …` 发请求，不启动外部 agent。检查超长和损坏的消息、默认关闭、拒绝和允许、取消、同名连接之间的撤销限制、编曲、测量、撤销、两份并轨和断开。声音来自临时生成的脉冲文件，不录麦克风。运行目录的 `anna/` 有 `agents.png`、`question.png`、`connected.png`、`working.png`、`clients.png`。也可以用 `scripts/drive-pair.sh target/agent scripts/drive-agent.py`。
 
+## 通道条编组
+
+在仓库根目录运行 `scripts/drive-pair.sh target/groups scripts/drive-groups.py`。两份隐藏静音的 Moss 使用 1440×900 的工程窗口。Anna 连选通道条，建组并改名。Ben 拖推子时 Anna 加入另一条轨道。点一个片段时 Ben 选中两个，Anna 按 ⇧G 后只选中一个。最后逐采样比较两份 WAV。脚本只导入合成的测试音。
+
+用 `text strips.txt` 查每个 `#group-slot` 的文字和位置。菜单里有 `#new-group`、`#group-settings` 和 `#groups-active`。设置面板中 `#group-member-0` 是第一条通道条，`#group-send-0` 是发送 1，`#close-groups` 关闭面板。图片在本次运行的 anna 和 ben 文件夹里。
+
 ## 虚拟 MIDI 键盘
 
 ```sh

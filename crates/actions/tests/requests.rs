@@ -1112,3 +1112,427 @@ fn measuring_one_region_returns_its_levels_without_an_edit() {
     assert!(result["loudness_lufs"].as_f64().unwrap() < peak);
     assert_eq!(rig.editor().document(), &before);
 }
+
+#[test]
+fn agent_cannot_undo_over_a_person_or_another_desk() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Bass");
+    let mut desk = Desk::new("Claude");
+    let volume = |v| request(json!([{"do":"set_strip","track":"Bass","volume_db":v}]));
+    let step = perform(&mut desk, &mut rig, &volume(-20)).unwrap()["step"]
+        .as_u64()
+        .unwrap();
+    rig.edit(|e| e.set_volume(track, -6.)).unwrap();
+    let problem = desk.undo(&mut rig, step).unwrap_err();
+    assert!(problem.text.contains("Anna"), "{problem}");
+    assert_eq!(rig.project().track(track).unwrap().volume_db, -6.);
+    // A later agent step can hide Anna's edit. Taking back the first step
+    // must not jump over hers, even if the fader now belongs to this desk.
+    let later = perform(&mut desk, &mut rig, &volume(-8)).unwrap()["step"]
+        .as_u64()
+        .unwrap();
+    assert!(desk.undo(&mut rig, step).is_err());
+    desk.undo(&mut rig, later).unwrap();
+    assert_eq!(rig.project().track(track).unwrap().volume_db, -6.);
+    let add = request(json!([eighths("Bass", "Verse")]));
+    let step = perform(&mut desk, &mut rig, &add).unwrap()["step"]
+        .as_u64()
+        .unwrap();
+    let mut other = Desk::new("Claude");
+    other.look(&rig, &Pointing::default());
+    perform(
+        &mut other,
+        &mut rig,
+        &request(json!([{"do":"add_notes","region":"r1","notes":[["1","1/8","C3",90]]}])),
+    )
+    .unwrap();
+    assert!(desk.undo(&mut rig, step).is_err());
+    assert_eq!(rig.project().clips().len(), 1);
+}
+
+#[test]
+fn agent_undo_preserves_personal_redo() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Bass");
+    let mut desk = Desk::new("Claude");
+    let answer = perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([{"do":"set_strip","track":"Bass","volume_db":-20}])),
+    )
+    .unwrap();
+    rig.edit(|e| e.rename_track(track, "Low")).unwrap();
+    let scope = moss_model::UndoScope::Edits;
+    let label = rig.undo(scope).unwrap();
+    let step = answer["step"].as_u64().unwrap();
+    desk.undo(&mut rig, step).unwrap();
+    let history = rig.history();
+    let undo = history.last().unwrap();
+    assert_eq!(rig.redo(scope).unwrap(), label);
+    assert_eq!(rig.project().track(track).unwrap().name, "Low");
+    assert_ne!(undo.author.agent.as_ref().unwrap().task, step);
+    assert_eq!(rig.undo(scope).unwrap(), label);
+}
+
+#[test]
+fn retry_id_requires_the_same_request_until_undo() {
+    let mut rig = Rig::new("Anna");
+    let mut desk = Desk::new("Claude");
+    let mut add = request(json!([{"do":"add_track","kind":"audio","name":"A"}]));
+    add.id = Some("one".into());
+    let first = perform(&mut desk, &mut rig, &add).unwrap();
+    add.actions[0]["name"] = json!("B");
+    assert!(perform(&mut desk, &mut rig, &add).is_err());
+    desk.undo(&mut rig, first["step"].as_u64().unwrap())
+        .unwrap();
+    assert_ne!(
+        perform(&mut desk, &mut rig, &add).unwrap()["step"],
+        first["step"]
+    );
+    assert_eq!(rig.project().tracks_in_order()[0].name, "B");
+}
+
+#[test]
+fn ambiguous_track_ids_survive_failure() {
+    let mut rig = Rig::new("Anna");
+    rig.add_instrument("Drums");
+    let (bass, _) = rig.add_instrument("Bass");
+    rig.add_instrument("Bass");
+    let mut desk = Desk::new("Claude");
+    let set = |name: &str| request(json!([{"do":"set_strip","track":name,"volume_db":-6}]));
+    let problem = perform(&mut desk, &mut rig, &set("Bass")).unwrap_err();
+    let id = problem
+        .text
+        .rsplit("use ")
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap();
+    perform(&mut desk, &mut rig, &set(id)).unwrap();
+    assert_eq!(rig.project().track(bass).unwrap().volume_db, -6.);
+}
+
+#[test]
+fn instrument_knobs_and_curves_use_their_units() {
+    for (device, knob) in [
+        ("Synth", "Level"),
+        ("Drums", "Kick Level"),
+        ("Sampler", "Level"),
+    ] {
+        let mut rig = Rig::new("Anna");
+        let mut desk = Desk::new("Claude");
+        perform(&mut desk,&mut rig,&request(json!([
+            {"do":"add_track","kind":"instrument","name":"Band"},
+            {"do":"add_effect","track":"Band","effect":device,"knobs":{(knob):"-9 dB"}},
+            {"do":"set_effect","slot":"s1","knobs":{(knob):"-6 dB"}},
+            {"do":"write_automation","target":{"slot":"s1","knob":knob},"from":"1","to":"2","line":["-18 dB","-12 dB"]}
+        ]))).unwrap();
+        let knobs = desk
+            .read(
+                &rig,
+                &Pointing::default(),
+                json!({"kind":"knobs","slot":"s1"}),
+            )
+            .unwrap();
+        let k = knobs["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["name"] == knob)
+            .unwrap();
+        assert_eq!(k["unit"], "dB");
+        assert_eq!(k["fixed"], -6.);
+        let curves = desk
+            .read(
+                &rig,
+                &Pointing::default(),
+                json!({"kind":"automation","track":"Band"}),
+            )
+            .unwrap();
+        assert_eq!(curves["items"][0]["target"]["knob"], knob);
+        assert_eq!(curves["items"][0]["value"], -18.);
+    }
+}
+
+fn missing_recording(rig: &mut Rig) {
+    let file = moss_model::FileHash([73; 32]);
+    rig.edit(|e| {
+        let track = e.add_track(moss_model::TrackKind::Audio, "Missing", None)?;
+        e.add_recording(
+            track,
+            moss_model::NewRecording {
+                file,
+                frames: 48000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            },
+            0,
+            0,
+            "Lost",
+        )
+    })
+    .unwrap();
+    rig.tick();
+    rig.until("missing recording", |s| {
+        s.file_state(file) == moss_session::FileState::Missing
+    });
+}
+
+#[test]
+fn missing_audio_is_skipped_or_refused_immediately() {
+    let mut rig = Rig::new("Anna");
+    missing_recording(&mut rig);
+    rig.add_instrument("Keys");
+    let mut desk = Desk::new("Claude");
+    desk.look(&rig, &Pointing::default());
+    perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([eighths("Keys", "Keys")])),
+    )
+    .unwrap();
+    let swing =
+        |regions: &str| request(json!([{"do":"swing","regions":regions,"grid":"1/8","amount":60}]));
+    let p = Pointing::default();
+    let Outcome::Done(answer) = desk.perform(&mut rig, &p, &swing("all")).unwrap() else {
+        panic!("waiting for a missing file")
+    };
+    assert_eq!(answer["done"][0]["notes_moved"], 8);
+    assert_eq!(answer["done"][0]["left_out"][0]["region"], "r1");
+    let error = desk.perform(&mut rig, &p, &swing("r1")).unwrap_err();
+    assert!(!error.is_early && error.text.contains("r1"));
+    assert!(
+        !desk
+            .read(&rig, &p, json!({"kind":"region","region":"r1"}))
+            .unwrap_err()
+            .is_early
+    );
+}
+
+#[test]
+fn measurement_reports_missing_sound_without_export_notice() {
+    let mut rig = Rig::new("Anna");
+    missing_recording(&mut rig);
+    let mut desk = Desk::new("Claude");
+    for track in [Value::Null, json!("Missing")] {
+        let answer = perform(
+            &mut desk,
+            &mut rig,
+            &request(json!([{"do":"measure","track":track,"from":"1","to":"1.2"}])),
+        )
+        .unwrap();
+        let job = finish(&mut desk, &mut rig, answer["job"].as_u64().unwrap());
+        assert!(
+            job["result"]["remarks"].to_string().contains("missing"),
+            "{job}"
+        );
+        assert!(
+            !rig.notices()
+                .iter()
+                .any(|n| n.contains("Bounced") || n.contains("Exported"))
+        );
+    }
+}
+
+#[test]
+fn swing_enables_flex_and_preserves_reverse() {
+    let mut rig = Rig::new("Anna");
+    let id = import_clicks(&mut rig);
+    let track = rig.project().clip(id).unwrap().track;
+    let before = rig.project().audio_spans(track);
+    let mut desk = Desk::new("Claude");
+    desk.look(&rig, &Pointing::default());
+    let swing = request(json!([{"do":"swing","regions":"all","grid":"1/8","amount":60}]));
+    let answer = perform(&mut desk, &mut rig, &swing).unwrap();
+    assert_ne!(rig.project().audio_spans(track), before);
+    let path = rig.folder().join("swing.wav");
+    let job = rig
+        .bounce(
+            &path,
+            moss_session::BounceRange::Ticks(0, BEAT),
+            Format::Float32,
+        )
+        .unwrap();
+    rig.until("the swung recording", |s| s.bounce_jobs().next().is_none());
+    rig.take_finished_job(job).unwrap().unwrap();
+    let audio = moss_media::Sound::load(&path, 48000., |_| true).unwrap();
+    let attack = |frame: usize| support::peak(&audio.samples[2 * (frame - 300)..2 * (frame + 900)]);
+    assert!(
+        attack(14400) > 0.2 && attack(12000) < 0.05,
+        "old {}, new {}",
+        attack(12000),
+        attack(14400)
+    );
+    desk.undo(&mut rig, answer["step"].as_u64().unwrap())
+        .unwrap();
+    assert_eq!(rig.project().audio_spans(track), before);
+    perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([{"do":"set_region","regions":"r1","reverse":true}])),
+    )
+    .unwrap();
+    let answer = perform(&mut desk, &mut rig, &swing).unwrap();
+    assert_eq!(answer["done"][0]["left_out"][0]["region"], "r1");
+    assert!(rig.project().clip(id).unwrap().reversed);
+}
+
+#[test]
+fn alias_pedal_swings_once() {
+    let mut rig = Rig::new("Anna");
+    rig.add_instrument("Keys");
+    perform(&mut Desk::new("Claude"),&mut rig,&request(json!([
+        eighths("Keys","Keys"),
+        {"do":"write_controller","region":"r1","controller":"pedal","from":"1","to":"2","points":[["1.1.3",1.0]]},
+        {"do":"copy_regions","regions":"r1","to":"2","alias":true},
+        {"do":"swing","regions":"all","grid":"1/8","amount":60}
+    ]))).unwrap();
+    let source = rig.project().clips().next().unwrap().source;
+    assert_eq!(rig.project().controls(source)[0].tick, BEAT * 6 / 10);
+}
+
+#[test]
+fn copied_take_swings_once() {
+    let (mut desk, mut rig) = prepare();
+    let answer = perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([
+            {"do":"choose_take","region":"r4","take":1},
+            {"do":"copy_regions","regions":"r4","to":"2"},
+            {"do":"add_track","kind":"audio","name":"Double"},
+            {"do":"copy_regions","regions":"r4","to":"3","track":"Double"},
+            {"do":"swing","regions":["r4","r5","r6"],"grid":"1/8","amount":60}
+        ])),
+    )
+    .unwrap();
+    assert_eq!(answer["done"][4]["hits_moved"], 4, "{answer}");
+    let project = rig.project();
+    let double = project
+        .tracks_in_order()
+        .into_iter()
+        .find(|t| t.name == "Double")
+        .unwrap();
+    assert!(
+        double.flex.is_some(),
+        "A shared take must move on both tracks"
+    );
+    let track = project
+        .tracks_in_order()
+        .into_iter()
+        .find(|t| t.name == "Takes")
+        .unwrap();
+    for clip in project.clips_on(track.id) {
+        let first_offbeat = project.onsets(clip, &[])[1].at;
+        assert!((first_offbeat - (clip.start + BEAT * 6 / 10) as f64).abs() < BEAT as f64 / 100.);
+    }
+}
+
+#[test]
+fn align_hears_loop_repeats() {
+    let mut rig = Rig::new("Anna");
+    rig.add_instrument("Keys");
+    let edit = request(json!([
+        eighths("Keys","Kick"),
+        {"do":"set_region","regions":"r1","loop_until":"2.3"},
+        {"do":"add_region","track":"Keys","at":"1","length":"2 bars",
+         "notes":[["1.2.1.21","1/8","D1",90],["2.2.1.31","1/8","D1",90],["2.3","1/8","D1",90]]},
+        {"do":"align","regions":"r2","to":"r1"}
+    ]));
+    let answer = perform(&mut Desk::new("Claude"), &mut rig, &edit).unwrap();
+    assert_eq!(answer["done"][3]["with_counterpart"], 2);
+}
+
+#[test]
+fn align_hears_only_comp_sections() {
+    let (mut desk, mut rig) = prepare();
+    let answer = perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([
+            {"do":"comp","region":"r4","parts":[["1","1.2",1],["1.2","2",null]]},
+            {"do":"align","regions":"r1","to":"r4"}
+        ])),
+    )
+    .unwrap();
+    assert_eq!(answer["done"][1]["with_counterpart"], 2);
+}
+
+#[test]
+fn damaged_audio_is_not_pending_analysis() {
+    let mut rig = Rig::new("Anna");
+    let clip = import_clicks(&mut rig);
+    let file = rig
+        .project()
+        .recording(rig.project().clip(clip).unwrap().source)
+        .unwrap()
+        .file;
+    rig.close();
+    std::fs::write(
+        rig.song().join("files").join(format!("{file}.wav")),
+        b"RIFF",
+    )
+    .unwrap();
+    rig.open();
+    rig.until("damaged", |s| {
+        s.file_state(file) == moss_session::FileState::Damaged
+    });
+    let mut desk = Desk::new("Claude");
+    let p = Pointing::default();
+    for action in [
+        json!({"do":"slice_at_hits","regions":"all"}),
+        json!({"do":"quantize","regions":"all","grid":"1/8"}),
+        json!({"do":"align","regions":"all","to":"all"}),
+    ] {
+        let Outcome::Done(answer) = desk
+            .perform(&mut rig, &p, &request(json!([action])))
+            .unwrap()
+        else {
+            panic!("waiting for damaged audio")
+        };
+        assert!(
+            answer["done"][0]["left_out"][0]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("damaged")
+        );
+    }
+}
+
+#[test]
+fn manual_notes_survive_agent_undo_but_history_can_remove_the_region() {
+    let mut rig = Rig::new("Anna");
+    rig.add_instrument("Keys");
+    let mut desk = Desk::new("Claude");
+    let answer = perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([eighths("Keys", "Verse")])),
+    )
+    .unwrap();
+    let id = rig.history().last().unwrap().id;
+    let source = rig.project().clips().next().unwrap().source;
+    rig.edit(|e| {
+        e.add_notes(
+            source,
+            &[moss_model::NewNote {
+                start: BEAT,
+                length: BEAT,
+                key: 60,
+                velocity: 93,
+            }],
+        )
+    })
+    .unwrap();
+    let before = rig.project().clone();
+    let problem = desk
+        .undo(&mut rig, answer["step"].as_u64().unwrap())
+        .unwrap_err();
+    assert!(problem.text.contains("Anna"), "{problem}");
+    assert_eq!(rig.project(), &before);
+    rig.edit(|e| e.undo_changes(&[id])).unwrap();
+    assert_eq!(rig.project().clips().len(), 0);
+    assert!(rig.history().last().unwrap().author.agent.is_none());
+}

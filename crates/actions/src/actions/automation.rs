@@ -8,7 +8,7 @@ use crate::{
     stage::{Stage, TrackRef},
     words::{Position, check},
 };
-use moss_effects::{Effect, Parameter};
+use moss_effects::Parameter;
 use moss_model::{Automated, MAX_VOLUME_DB, MIN_VOLUME_DB, TrackKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -55,7 +55,7 @@ enum Target {
 struct Lane {
     of: Automated,
     fixed: f64,
-    knob: Option<(Effect, &'static Parameter)>,
+    knob: Option<(moss_model::Device, &'static Parameter)>,
 }
 impl Target {
     fn lane(self, s: &mut Stage) -> Result<Lane, Problem> {
@@ -71,19 +71,12 @@ impl Target {
             Target::Send { send } => Automated::Level(s.send(&send)?),
             Target::Knob { slot, knob } => {
                 let slot = s.slot(&slot)?;
-                let e = slot
-                    .device
-                    .built_in()
-                    .and_then(|d| Effect::from_number(d.effect))
-                    .ok_or_else(|| {
-                        Problem::new("choose a built-in effect or use parameter for a VST3")
-                    })?;
-                let p = effects::knob(e, &knob)?;
+                let p = effects::knob(&slot.device, &knob)?;
                 let fixed = p.to_unit(slot.knobs.get(&p.id).copied().unwrap_or(p.default));
                 return Ok(Lane {
                     of: Automated::Knob(slot.id, p.id),
                     fixed,
-                    knob: Some((e, p)),
+                    knob: Some((slot.device.clone(), p)),
                 });
             }
             Target::Parameter { slot, parameter } => {
@@ -132,7 +125,7 @@ impl Target {
 }
 impl Lane {
     fn value(&self, v: &Value) -> Result<f64, Problem> {
-        if let Some((e, p)) = self.knob {
+        if let Some((e, p)) = &self.knob {
             return Ok(p.to_unit(effects::plain(e, p, v)?));
         }
         let text = v

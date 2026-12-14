@@ -481,6 +481,7 @@ pub struct Project {
     /// Without the main output.
     pub(crate) tracks: BTreeMap<TrackId, Track>,
     pub(crate) main_output: MainOutput,
+    pub(crate) groups: crate::mixing::Groups,
     /// All that are not deleted, also those that lead nowhere.
     pub(crate) sends: BTreeMap<SendId, BusSend>,
     /// The sends that are heard, by the track that they come from.

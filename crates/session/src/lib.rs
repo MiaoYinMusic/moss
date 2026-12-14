@@ -21,7 +21,9 @@
 
 mod automation;
 mod effects;
-pub use effects::midi_parameters;
+pub use effects::{
+    midi_parameters, parameter as built_in_parameter, parameters as built_in_parameters,
+};
 pub use moss_model::MidiEffect;
 mod error;
 mod midi_files;

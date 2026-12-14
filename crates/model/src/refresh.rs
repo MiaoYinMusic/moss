@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use crate::flex::FlexMarker;
-use crate::mixing::{MainOutput, send};
+use crate::mixing::{Group, MainOutput, send};
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::table::Record;
 use crate::takes::folder_of;
@@ -225,6 +225,24 @@ impl Project {
                         colour: record.colour(),
                     };
                     self.people.insert(person.id, person);
+                    dirty.other = true;
+                }
+                Some(Birth::Group) => {
+                    let groups = &mut self.groups.groups;
+                    match record.is_deleted() {
+                        true => groups.remove(&id),
+                        false => groups.insert(id, Group::read(id, record)),
+                    };
+                    dirty.other = true;
+                }
+                Some(&Birth::Membership { group, track }) => {
+                    let members = &mut self.groups.memberships;
+                    if id == ObjectId::membership(group, track) {
+                        match record.is_deleted() {
+                            true => members.remove(&(group, track)),
+                            false => members.insert((group, track)),
+                        };
+                    }
                     dirty.other = true;
                 }
                 // Something that only a newer Moss knows.

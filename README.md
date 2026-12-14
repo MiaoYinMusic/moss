@@ -86,9 +86,9 @@ The second profile starts out as **Second**. Change its name in **Settings → G
 
 ## Connect Claude Code or Codex
 
-Open a project. In **Settings → Agents**, turn on **Let agents on this Mac work in Moss**. Copy the command for your client, run it in Terminal and restart the client. The command uses this copy of Moss and its profile.
+Open a project. In **Settings → Agents**, turn on **Let agents on this Mac work in Moss**. Copy the command for your client, run it in Terminal and restart the client. The command uses this copy of Moss and its profile. Claude Code connects from any folder.
 
-Choose **Allow** in the project window only for a client you started. It can read the project, edit the song and import files that will be shared with collaborators. Try selecting notes and asking it to soften them. Click **AI** beside Share to disconnect. Use **History** to undo an agent edit. ⌘Z still undoes your own work. [Available actions](ACTIONS.md)
+Choose **Allow** in the project window only for a client you started. It can read the project, edit the song and import files that will be shared with collaborators. Try selecting notes and asking it to soften them. Click **AI** beside Share to disconnect. Use **History** to undo an agent edit. ⌘Z still undoes your own work. The agent cannot undo over your edits or replace your Redo. [Available actions](ACTIONS.md)
 
 ## Report a problem
 
@@ -131,6 +131,8 @@ To fix the timing of a recording, select it and press `E`. Moss marks the hits i
 
 Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, gate, reverb, delay, limiter and gain, alongside Audio Units and VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
 
+Shift-click strip names to select a range or Command-click to add or remove a strip. The selection moves together. To keep it, click **Group** below the output, choose **New Group**, type a name and press Return. In **Group Settings…** you can change the color, members and linked controls. Volume, mute and region selection start linked. Press `⇧G` to suspend or resume groups just for yourself.
+
 Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV.
 
 Use `⌘E` for the selected track or `⇧⌘E` for every track with regions. The WAVs start together and omit sends, buses and Stereo Out. **File → Export → Regions as Audio Files** writes each selected region separately. To turn regions into editable audio inside the project, press `⌃B`. Use `⌃⌘B` for the track. One undo restores the sources.
@@ -143,7 +145,7 @@ To duck a bass line, open **Compressor** on Bass and choose the kick under **Sid
 
 ## Working together
 
-Both people can edit notes, presets, automation and sample zones on the three built-in instruments. Each Mac plays them locally. Drag a file or an audio region onto Sampler. To play slices from C1 upwards, right-click an audio region and choose **Convert to New Sampler Track**. The original stays muted until you unmute it or undo the conversion.
+Both people can edit notes, presets, automation and sample zones on the three built-in instruments. Each Mac plays them locally. Drag a file or an audio region onto Sampler. To play slices from C1 upwards, right-click an audio region and choose **Convert to New Sampler Track**. The slices keep the region’s start and repeats. The original stays muted until you unmute it or undo the conversion. If a sample is missing, bounces and measurements identify affected regions. Bounce in Place leaves those sources intact.
 
 For VST3 instruments, here's the design for two Macs. Today you can try both roles on one Mac.
 
@@ -165,7 +167,7 @@ The person who adds a VST3 plug-in owns that slot. Both people can see the notes
 | Moving, splitting or trimming regions | Either person |
 | Region gain, fades, reverse and stretch | Either person |
 | Track volume, pan and mute, and their automation | Either person |
-| Buses, sends and built-in effects | Either person |
+| Groups, buses, sends and built-in effects | Either person |
 | Built-in instruments, their notes and sample zones | Either person |
 | Audio Unit or VST3 instrument notes, quantization and transposition | The instrument owner, or whoever takes over |
 | Audio Unit or VST3 settings or replacement | The owner of that slot |

@@ -186,26 +186,15 @@ impl Desk {
             (notes, total.saturating_sub(skip.saturating_add(MOST)))
         } else {
             about["events_are"] = json!(["position", "how clear, from 0 to 1"]);
-            let mut onsets = Vec::new();
-            for part in project.sections(clip) {
-                let recording = project.recording(part.source);
-                let Some(found) = recording.and_then(|r| session.analysis(r.file)) else {
-                    return Err(Problem::early(
-                        "Moss is still looking for the hits in this recording",
-                    ));
-                };
-                let hits: Vec<_> = found
-                    .transients
-                    .iter()
-                    .map(|h| (h.frame as i64, f64::from(h.strength)))
-                    .collect();
-                let mut window = clip.clone();
-                window.source = part.source;
-                window.start = clip.edge_at(part.start);
-                window.source_start = part.start;
-                window.source_end = part.end;
-                onsets.extend(project.onsets(&window, &hits));
-            }
+            let hits = |file| {
+                session
+                    .analysis(file)
+                    .ok_or_else(|| session.file_state(file))
+            };
+            let onsets = crate::stage::onsets(project, &hits, clip).map_err(|e| Problem {
+                text: format!("{region}: {}", e.text),
+                ..e
+            })?;
             let more = onsets.len().saturating_sub(skip.saturating_add(MOST));
             let events =
                 onsets.into_iter().skip(skip).take(MOST).map(|hit| {
@@ -548,18 +537,17 @@ fn mixer(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
 }
 
 fn knobs(s: &Session, id: SlotId, skip: usize) -> Result<Value, Problem> {
-    if let Some(e) = s.effect(id) {
+    if let Some(slot) = s.project().slot(id)
+        && let Some(parameters) = moss_session::built_in_parameters(&slot.device)
+    {
         return Ok(page(
             skip,
-            e.parameters().iter().map(|k| {
+            parameters.iter().map(|k| {
                 let v = s.knob(id, k.id).unwrap_or(k.default);
                 let mut item = info(k);
                 item["name"] = json!(title(k));
                 item["value"] = json!(rounded(v));
-                if let Some(slot) = s.project().slot(id) {
-                    item["fixed"] =
-                        json!(rounded(slot.knobs.get(&k.id).copied().unwrap_or(k.default)));
-                }
+                item["fixed"] = json!(rounded(slot.knobs.get(&k.id).copied().unwrap_or(k.default)));
                 item["text"] = json!(k.text(v));
                 item
             }),
@@ -593,7 +581,11 @@ fn target(s: &Session, names: &mut Names, track: &str, of: Automated) -> Value {
         Automated::Mute(_) => json!({"track":track,"control":"mute"}),
         Automated::Level(id) => json!({"send":names.of(Thing::Send(id))}),
         Automated::Knob(id, k) => {
-            let knob = s.effect(id).and_then(|e| e.parameter(k)).map(title);
+            let knob = s
+                .project()
+                .slot(id)
+                .and_then(|slot| moss_session::built_in_parameter(slot, k))
+                .map(title);
             json!({"slot":names.of(Thing::Slot(id)),"knob":knob})
         }
         Automated::Parameter(id, k) => json!({"slot":names.of(Thing::Slot(id)),"parameter":k}),
@@ -616,9 +608,9 @@ fn automation(s: &Session, names: &mut Names, t: &Track, skip: usize) -> Value {
         {
             let value = match of {
                 Automated::Pan(_) => point.value * 100.,
-                Automated::Knob(id, k) => s
-                    .effect(id)
-                    .and_then(|e| e.parameter(k))
+                Automated::Knob(id, k) => p
+                    .slot(id)
+                    .and_then(|slot| moss_session::built_in_parameter(slot, k))
                     .map_or(point.value, |p| p.from_unit(point.value)),
                 _ => point.value,
             };

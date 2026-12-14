@@ -26,10 +26,10 @@ fn tools() -> Value {
         tool("read",r#"Inspect one item, 100 events per page. Track for strip/automation, region for notes or details, slot for knobs. Positions in bars. Example {"kind":"region","region":"r1","skip":0}"#,
             json!({"kind":{"type":"string","enum":["project","pointing","tempo","signatures","markers","sections","history","plugins","strip","automation","knobs","parameters","region","details","takes","flex"]},"region":string,"slot":string,"track":string,"skip":{"type":"integer","minimum":0}}),&["kind"]),
         tool("find_actions",r#"List names with no words, or best matching schemas and examples with musical units. Example {"words":"swing drums"}"#,json!({"words":string}),&[]),
-        tool("do",r#"Edit in order as one undo step. Use as for later references and id for retries on this connection. Send jobs alone. Example {"label":"Set tempo","actions":[{"do":"set_tempo","at":"1","bpm":112}]}"#,
+        tool("do",r#"Edit in order as one undo step. Use as for later references and a fresh id per request. Retry with the same label and actions. Send jobs alone. Example {"label":"Set tempo","actions":[{"do":"set_tempo","at":"1","bpm":112}]}"#,
             json!({"label":string,"id":string,"actions":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"object","properties":{"do":string},"required":["do"]}}}),&["label","actions"]),
         tool("undo",r#"Undo a step by this agent. Use the returned integer, for example {"step":2}"#,json!({"step":number}),&["step"]),
-        tool("measure",r#"Queue integrated LUFS, peak, RMS and bands in dBFS. Mix or one track after pan. Give region alone for levels without spectrum. Poll job. Example {"from":"1","to":"5","track":"t2"}"#,json!({"from":string,"to":string,"track":string,"region":string}),&[]),
+        tool("measure",r#"Queue integrated LUFS, peak, RMS and bands in dBFS. Mix or one track after pan. Give region alone for levels without spectrum. Poll job and check remarks for missing sounds. Example {"from":"1","to":"5","track":"t2"}"#,json!({"from":string,"to":string,"track":string,"region":string}),&[]),
         tool("transport",r#"Local playback only. Give at for seek, from and to for cycle, in bars. Example {"action":"play","at":"2.3"}"#,json!({"action":{"type":"string","enum":["play","stop","seek","cycle","cycle_off"]},"at":string,"from":string,"to":string}),&["action"]),
         tool("job",r#"Poll progress (0 to 1) and collect a finished result once, or request cancellation. Example {"job":1,"cancel":false}"#,json!({"job":number,"cancel":{"type":"boolean"}}),&["job"])
     ]})
@@ -58,7 +58,7 @@ pub fn run() -> ExitCode {
         loop {
             let value = match wire::line(&mut stdin, wire::MAX) {
                 Ok(Some(line)) => serde_json::from_slice(&line)
-                    .map_err(|_| "Invalid JSON. Send one object per line.".into()),
+                    .map_err(|_| "Invalid JSON. Send one JSON message per line.".into()),
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(e.to_string()),
                 _ => break,
             };
@@ -82,6 +82,13 @@ struct Call {
     id: Value,
     token: Option<Value>,
 }
+// Tool calls in one input line get consecutive internal keys. Hold the
+// immediate replies until the last of those calls finishes or is cancelled.
+struct Batch {
+    keys: std::ops::RangeInclusive<u64>,
+    replies: Vec<Value>,
+}
+
 struct Helper {
     profile: PathBuf,
     events: SyncSender<Event>,
@@ -89,6 +96,8 @@ struct Helper {
     link: Option<UnixStream>,
     next: u64,
     calls: BTreeMap<u64, Call>,
+    accepts_batches: bool,
+    batches: Vec<Batch>,
     closed: Option<String>,
 }
 
@@ -118,6 +127,8 @@ impl Helper {
             link: None,
             next: 0,
             calls: BTreeMap::new(),
+            accepts_batches: false,
+            batches: Vec::new(),
             closed: None,
         }
     }
@@ -150,6 +161,17 @@ impl Helper {
 
     fn handle(&mut self, event: Event, out: &mut impl Write) -> io::Result<()> {
         match event {
+            Event::Input(Ok(Value::Array(items))) if self.accepts_batches && !items.is_empty() => {
+                let first = self.next + 1;
+                let replies = items
+                    .into_iter()
+                    .filter_map(|item| self.request(item))
+                    .collect();
+                self.batches.push(Batch {
+                    keys: first..=self.next,
+                    replies,
+                });
+            }
             Event::Input(Ok(v)) => {
                 if let Some(reply) = self.request(v) {
                     wire::send(out, &reply)?;
@@ -161,7 +183,7 @@ impl Helper {
             Event::Socket(Reply::Closed(reason)) => self.close(reason, out)?,
             Event::Socket(Reply::Answer(key, value)) => {
                 if let Some(c) = self.calls.remove(&key) {
-                    wire::send(out, &answer(&c.id, value))?;
+                    self.reply(key, answer(&c.id, value), out)?;
                 }
             }
             Event::Socket(Reply::Progress(key, progress, message)) => {
@@ -173,15 +195,34 @@ impl Helper {
                 }
             }
         }
+        for i in (0..self.batches.len()).rev() {
+            let keys = &self.batches[i].keys;
+            if !self.calls.keys().any(|k| keys.contains(k)) {
+                let batch = self.batches.swap_remove(i);
+                if !batch.replies.is_empty() {
+                    wire::send(out, &batch.replies)?;
+                }
+            }
+        }
         Ok(())
     }
+
+    fn reply(&mut self, key: u64, value: Value, out: &mut impl Write) -> io::Result<()> {
+        if let Some(batch) = self.batches.iter_mut().find(|b| b.keys.contains(&key)) {
+            batch.replies.push(value);
+            Ok(())
+        } else {
+            wire::send(out, &value)
+        }
+    }
+
     fn close(&mut self, reason: String, out: &mut impl Write) -> io::Result<()> {
         self.link = None;
         if self.calls.is_empty() {
             self.closed = Some(reason.clone());
         }
-        for (_, c) in std::mem::take(&mut self.calls) {
-            wire::send(out, &answer(&c.id, Err(reason.clone().into())))?;
+        for (key, c) in std::mem::take(&mut self.calls) {
+            self.reply(key, answer(&c.id, Err(reason.clone().into())), out)?;
         }
         Ok(())
     }
@@ -225,6 +266,7 @@ impl Helper {
                     Some(_) => "2025-06-18",
                     None => return invalid(),
                 };
+                self.accepts_batches = version == "2025-03-26";
                 self.name = Some(wire::clean(
                     params["clientInfo"]["name"].as_str().unwrap_or("Agent"),
                 ));
@@ -304,6 +346,41 @@ mod tests {
     fn rpc(id: u64, method: &str, params: Value) -> Value {
         json!({"id":id,"jsonrpc":"2.0","method":method,"params":params})
     }
+    #[test]
+    fn march_batch_answers_each_request() {
+        let dir = TempFolder::new("batch");
+        let mut h = Helper::new(dir.path().into(), mpsc::sync_channel(16).0);
+        h.request(rpc(
+            1,
+            "initialize",
+            json!({"protocolVersion":"2025-03-26"}),
+        ));
+        let mut bytes = Vec::new();
+        let batch = json!([rpc(2,"ping",json!({})), {"jsonrpc":"2.0","method":"notifications/initialized"}, rpc(3,"bad",json!({}))]);
+        h.handle(Event::Input(Ok(batch)), &mut bytes).unwrap();
+        let replies: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(replies[0]["id"], 2);
+        assert_eq!(replies[1]["id"], 3);
+        assert_eq!(replies[1]["error"]["code"], -32601);
+        assert_eq!(replies.as_array().unwrap().len(), 2);
+
+        bytes.clear();
+        let (link, _peer) = UnixStream::pair().unwrap();
+        h.link = Some(link);
+        let batch = json!([
+            rpc(4, "ping", json!({})),
+            rpc(5, "tools/call", json!({"name":"look"}))
+        ]);
+        h.handle(Event::Input(Ok(batch)), &mut bytes).unwrap();
+        assert!(bytes.is_empty());
+        h.handle(Event::Socket(Reply::Answer(1, Ok(json!({})))), &mut bytes)
+            .unwrap();
+        let replies: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(replies[0]["id"], 4);
+        assert_eq!(replies[1]["id"], 5);
+        assert_eq!(replies[1]["result"]["isError"], false);
+    }
+
     #[test]
     fn malformed_unknown_and_unavailable() {
         let dir = TempFolder::new("absent");

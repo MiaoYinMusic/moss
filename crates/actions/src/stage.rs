@@ -6,7 +6,7 @@ use std::sync::Arc;
 use moss_model::{
     Bars, Clip, ClipId, Editor, FileHash, Project, Retiming, Ticks, Track, TrackId, TrackKind,
 };
-use moss_session::Analysis;
+use moss_session::{Analysis, FileState};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -32,7 +32,7 @@ pub(crate) struct Stage<'a> {
     pub editor: &'a mut Editor,
     pub names: &'a mut Names,
     pub pointing: &'a Pointing,
-    pub hits: &'a dyn Fn(FileHash) -> Option<Arc<Analysis>>,
+    pub hits: &'a Hits<'a>,
     /// Named by earlier actions of the same request.
     pub new: &'a mut BTreeMap<String, Thing>,
     pub left_out: Vec<serde_json::Value>,
@@ -286,27 +286,85 @@ impl Stage<'_> {
                 self.leave_out(chosen, clip, why)?;
                 continue;
             }
-            let transients = self.transients(clip)?;
-            regions.push(Retiming {
+            let mut timing = Retiming {
                 clip: clip.id,
-                transients: transients.into_iter().map(|(frame, _)| frame).collect(),
-            });
+                transients: Vec::new(),
+                mode: None,
+            };
+            if let Some(recording) = self.project().recording(clip.source) {
+                if let Err(e) = self.project().check_timing(clip.track) {
+                    self.leave_out(chosen, clip, e.to_string())?;
+                    continue;
+                }
+                match analysis(self.hits, recording.file) {
+                    Ok(found) => {
+                        timing.transients =
+                            found.transients.iter().map(|h| h.frame as i64).collect();
+                        timing.mode = Some(found.mode);
+                    }
+                    Err(e) if e.is_early => return Err(e),
+                    Err(e) => {
+                        self.leave_out(chosen, clip, e.text)?;
+                        continue;
+                    }
+                }
+            }
+            regions.push(timing);
         }
         Ok(regions)
     }
 
-    /// Nothing for notes.
     pub fn transients(&self, clip: &Clip) -> Result<Vec<(i64, f64)>, Problem> {
-        let Some(recording) = self.project().recording(clip.source) else {
-            return Ok(Vec::new());
-        };
-        let found = (self.hits)(recording.file)
-            .ok_or_else(|| Problem::early("Moss is still looking for hits in the recording."))?;
-        let hits = found.transients.iter();
-        Ok(hits
-            .map(|hit| (hit.frame as i64, f64::from(hit.strength)))
-            .collect())
+        transients(self.project(), self.hits, clip)
     }
+}
+
+type Hits<'a> = dyn Fn(FileHash) -> Result<Arc<Analysis>, FileState> + 'a;
+
+fn analysis(hits: &Hits, file: FileHash) -> Result<Arc<Analysis>, Problem> {
+    hits(file).map_err(|state| match state {
+        FileState::Missing | FileState::Downloading(_) => Problem::new(
+            "The recording has not arrived on this Mac. Wait for the file or choose another region.",
+        ),
+        FileState::Damaged => Problem::new("The recording is damaged. Replace its audio file."),
+        FileState::Ready | FileState::Loading(_) => {
+            Problem::early("Moss is still looking for hits in the recording.")
+        }
+    })
+}
+
+fn transients(project: &Project, hits: &Hits, clip: &Clip) -> Result<Vec<(i64, f64)>, Problem> {
+    let recording = project
+        .recording(clip.source)
+        .ok_or_else(|| Problem::new("Choose a recording."))?;
+    let found = analysis(hits, recording.file)?;
+    Ok(found
+        .transients
+        .iter()
+        .map(|h| (h.frame as i64, f64::from(h.strength)))
+        .collect())
+}
+
+/// The first pass, including just the parts of takes chosen for a comp.
+pub(crate) fn onsets(
+    project: &Project,
+    hits: &Hits,
+    clip: &Clip,
+) -> Result<Vec<moss_model::Onset>, Problem> {
+    if clip.kind == TrackKind::Instrument {
+        return Ok(project.onsets(clip, &[]));
+    }
+    let mut onsets = Vec::new();
+    for part in project.sections(clip) {
+        let mut window = clip.clone();
+        window.source = part.source;
+        window.start = clip.edge_at(part.start);
+        window.source_start = part.start;
+        window.source_end = part.end;
+        let found = transients(project, hits, &window)?;
+        onsets.extend(project.onsets(&window, &found));
+    }
+    Ok(onsets)
 }
 
 impl Names {
