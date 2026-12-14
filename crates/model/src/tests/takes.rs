@@ -1290,3 +1290,40 @@ fn extending_a_stack_to_the_left_keeps_the_order_after_the_punch() {
         [(0.0, 2.0, 4, 0.0), (2.0, 4.0, 3, 0.0), (4.0, 7.0, 1, 3.0)]
     );
 }
+
+#[test]
+fn recording_over_later_reversed_or_stretched_audio_stays_on_top() {
+    for reverse in [false, true] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let id = e.add_recording(track, two_bars(1), BAR, 0, "").unwrap();
+        if reverse {
+            e.set_region_reverse(&[id], true).unwrap();
+        } else {
+            e.set_region_stretch(&[id], 110.).unwrap();
+        }
+        e.record(track, &passes(2, &[(0., 4.)]));
+        assert_eq!(e.heard(track), [(0., 4., 2, 0.)]);
+        e.undo(UndoScope::Edits).unwrap();
+        assert!(!e.project().clip(id).unwrap().muted);
+    }
+}
+
+#[test]
+fn crossing_runs_through_comp_seams_and_replaces_both_fades() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let a = e.record(track, &passes(1, &[(0., 2.), (0., 2.)]))[0];
+    let b = e.record(track, &passes(2, &[(2., 4.), (2., 4.)]))[0];
+    e.comp(a, &[stroke(0., 1.625, Some(e.take(a, 0)))]).unwrap();
+    e.comp(b, &[stroke(0., 0.125, Some(e.take(b, 0)))]).unwrap();
+    e.set_fade_length(&[a], false, 1000.).unwrap();
+    e.set_fade_type(&[a], crate::FadeType::EqP).unwrap();
+    e.set_fade_length(&[b], true, 2000.).unwrap();
+    let s = e.project().audio_spans(track);
+    assert_eq!(s.len(), 4);
+    assert_eq!(s[0].fade_out_ms, 0.);
+    assert_eq!(s[1].cross_out, crate::FadeType::EqP);
+    assert_eq!(s[3].cross_in, crate::FadeType::EqP);
+    assert_eq!((s[3].fade_in_ms, s[3].fade_in_before_ms), (1000., 250.));
+}

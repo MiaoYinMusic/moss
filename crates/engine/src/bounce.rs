@@ -287,6 +287,7 @@ mod tests {
         (click[0], click[1]) = (1.0, 1.0);
         let samples: Arc<[f32]> = click.into();
         let clips = [BEAT, 2 * BEAT, 4 * BEAT].map(|start| PlanClip {
+            reversed: false,
             start,
             end: start + BEAT,
             samples: samples.clone(),

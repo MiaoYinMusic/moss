@@ -25,11 +25,13 @@ enum Action {
     Regions,
     PlaceTrack,
     PlaceRegions,
+    Normalize,
 }
 
 impl Action {
     fn title(self) -> &'static str {
         match self {
+            Self::Normalize => "Normalize Region Gain",
             Self::Track => "Export Track as Audio File",
             Self::All => "Export All Tracks as Audio Files",
             Self::Regions => "Export Regions as Audio Files",
@@ -42,7 +44,7 @@ impl Action {
         matches!(self, Self::PlaceTrack | Self::PlaceRegions)
     }
     fn regions(self) -> bool {
-        matches!(self, Self::Regions | Self::PlaceRegions)
+        matches!(self, Self::Regions | Self::PlaceRegions | Self::Normalize)
     }
 }
 
@@ -69,6 +71,17 @@ impl Shell {
                 this.audio_files(Action::PlaceTrack, window, cx)
             }))
         })
+        .when(
+            w.selected_regions()
+                .any(|c| c.kind == moss_model::TrackKind::Audio),
+            |root| {
+                root.on_action(
+                    cx.listener(|this, _: &commands::NormalizeGain, window, cx| {
+                        this.audio_files(Action::Normalize, window, cx)
+                    }),
+                )
+            },
+        )
         .when(regions, |root| {
             root.on_action(
                 cx.listener(|this, _: &commands::ExportRegions, window, cx| {
@@ -149,6 +162,8 @@ struct Dialog {
     name: Entity<TextField>,
     proposed: String,
     choices: Choices,
+    process: usize,
+    method: usize,
     cycle: bool,
     float: bool,
     problem: Option<String>,
@@ -166,7 +181,14 @@ impl Dialog {
     ) -> Self {
         let w = document.read(cx);
         let tracks: Vec<_> = w.selection().track.into_iter().collect();
-        let regions = w.selection().regions.clone();
+        let regions = if action == Action::Normalize {
+            w.selected_regions()
+                .filter(|c| c.kind == moss_model::TrackKind::Audio)
+                .map(|c| c.id)
+                .collect()
+        } else {
+            w.selection().regions.clone()
+        };
         let base = if action.regions() {
             w.selected_regions().next().and_then(|c| {
                 if c.name.trim().is_empty() {
@@ -193,9 +215,14 @@ impl Dialog {
                 ..Default::default()
             }
         };
-        let name = cx.new(|cx| TextField::with_value(proposed.clone(), cx));
+        let value = if action == Action::Normalize {
+            "-1".to_owned()
+        } else {
+            proposed.clone()
+        };
+        let name = cx.new(|cx| TextField::with_value(value, cx));
         let focus = cx.focus_handle();
-        if action.in_place() {
+        if action.in_place() || action == Action::Normalize {
             name.focus_handle(cx).focus(window, cx);
         } else {
             focus.focus(window, cx);
@@ -214,6 +241,8 @@ impl Dialog {
             name,
             proposed,
             choices,
+            process: 0,
+            method: 0,
             cycle: false,
             float: false,
             problem: None,
@@ -222,6 +251,38 @@ impl Dialog {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.action == Action::Normalize {
+            use moss_session::{GainMethod, GainProcess, GainTarget};
+            let level = self.name.read(cx).text().trim().parse::<f64>();
+            let Ok(level) = level else {
+                self.problem = Some("Enter a number for Target Level.".into());
+                cx.notify();
+                return;
+            };
+            let target = GainTarget {
+                process: match self.process {
+                    1 => GainProcess::PerTrackEqually,
+                    2 => GainProcess::Individually,
+                    _ => GainProcess::AllEqually,
+                },
+                method: if self.method == 0 {
+                    GainMethod::Peak
+                } else {
+                    GainMethod::Loudness
+                },
+                level,
+            };
+            match self.document.update(cx, |w, cx| {
+                w.with_session(cx, |s| s.normalize_regions(&self.regions, target))
+            }) {
+                Ok(_) => cx.emit(DismissEvent),
+                Err(e) => {
+                    self.problem = Some(e.to_string());
+                    cx.notify();
+                }
+            }
+            return;
+        }
         if self.action.in_place() {
             return self.start(None, cx);
         }
@@ -363,6 +424,11 @@ impl Dialog {
                 .px_2()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     set(this, i);
+                    if this.action == Action::Normalize && label == "Method" {
+                        this.name.update(cx, |field, cx| {
+                            field.set_value(if i == 0 { "-1" } else { "-23" }.into(), true, cx)
+                        });
+                    }
                     this.problem = None;
                     cx.notify();
                 }))
@@ -406,10 +472,11 @@ fn row(label: &'static str, content: impl IntoElement) -> Div {
 impl Render for Dialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let place = self.action.in_place();
+        let normalize = self.action == Action::Normalize;
         let c = self.choices;
         let cycle = self.document.read(cx).session().transport().cycle.is_some();
         let mut panel = div()
-            .w(px(480.))
+            .w(px(if normalize { 568. } else { 480. }))
             .p_4()
             .flex()
             .flex_col()
@@ -434,7 +501,32 @@ impl Render for Dialog {
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(self.action.title()),
             );
-        if place {
+        if normalize {
+            panel = panel
+                .child(self.choices(
+                    "Process",
+                    &["All Equally", "Per Track Equally", "Regions Individually"],
+                    self.process,
+                    |d, i| d.process = i,
+                    cx,
+                ))
+                .child(self.choices(
+                    "Method",
+                    &["Peak", "Loudness"],
+                    self.method,
+                    |d, i| d.method = i,
+                    cx,
+                ))
+                .child(row(
+                    "Target Level",
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().w(px(92.)).child(self.name.clone()))
+                        .child(if self.method == 0 { "dBFS" } else { "LUFS" }),
+                ));
+        } else if place {
             panel = panel
                 .child(row("Name", self.name.clone()))
                 .child(self.choices(
@@ -478,57 +570,60 @@ impl Render for Dialog {
                 ));
         }
         panel = panel
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .ml(px(120.))
-                    .child(self.check(
-                        "audio-bypass",
-                        "Bypass Effect Plug-ins",
-                        |c| &mut c.bypass,
+            .when(!normalize, |panel| {
+                panel
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .ml(px(120.))
+                            .child(self.check(
+                                "audio-bypass",
+                                "Bypass Effect Plug-ins",
+                                |c| &mut c.bypass,
+                                cx,
+                            ))
+                            .child(self.check(
+                                "audio-tail",
+                                if place {
+                                    "Add Effects Tail to File"
+                                } else {
+                                    "Include Audio Tail"
+                                },
+                                |c| &mut c.tail,
+                                cx,
+                            ))
+                            .when(place && c.tail, |p| {
+                                p.child(self.check(
+                                    "audio-extend",
+                                    "Add Effects Tail to Region",
+                                    |c| &mut c.extend,
+                                    cx,
+                                ))
+                            })
+                            .child(self.check(
+                                "audio-faders",
+                                "Include Volume/Pan Automation",
+                                |c| &mut c.faders,
+                                cx,
+                            )),
+                    )
+                    .child(self.choices(
+                        "Normalize",
+                        &["Off", "Overload Protection Only", "On"],
+                        c.normalize,
+                        |d, i| d.choices.normalize = i,
                         cx,
                     ))
-                    .child(self.check(
-                        "audio-tail",
-                        if place {
-                            "Add Effects Tail to File"
-                        } else {
-                            "Include Audio Tail"
-                        },
-                        |c| &mut c.tail,
-                        cx,
-                    ))
-                    .when(place && c.tail, |p| {
-                        p.child(self.check(
-                            "audio-extend",
-                            "Add Effects Tail to Region",
-                            |c| &mut c.extend,
-                            cx,
-                        ))
+                    .when(!place, |p| {
+                        p.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme::text_dim())
+                                .child("48 kHz stereo WAV. Existing names get a number."),
+                        )
                     })
-                    .child(self.check(
-                        "audio-faders",
-                        "Include Volume/Pan Automation",
-                        |c| &mut c.faders,
-                        cx,
-                    )),
-            )
-            .child(self.choices(
-                "Normalize",
-                &["Off", "Overload Protection Only", "On"],
-                c.normalize,
-                |d, i| d.choices.normalize = i,
-                cx,
-            ))
-            .when(!place, |p| {
-                p.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::text_dim())
-                        .child("48 kHz stereo WAV. Existing names get a number."),
-                )
             })
             .when_some(self.problem.clone(), |p, text| {
                 p.child(div().text_color(theme::alarm()).child(text))
@@ -555,8 +650,17 @@ impl Render for Dialog {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
                     )
                     .child(
-                        ui::primary("audio-ok", if place { "Bounce" } else { "Export…" })
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                        ui::primary(
+                            "audio-ok",
+                            if normalize {
+                                "Normalize"
+                            } else if place {
+                                "Bounce"
+                            } else {
+                                "Export…"
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     ),
             );
         div()

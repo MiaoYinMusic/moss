@@ -23,6 +23,7 @@ mod files;
 mod import;
 mod in_place;
 mod keeper;
+mod levels;
 mod live;
 mod offline;
 mod own;
@@ -45,6 +46,7 @@ use moss_model::{Dirty, FileHash, PersonId, Project, SlotId, TrackId};
 
 pub use api::{BounceRange, FileState, SlotState, SlotStatus};
 pub use files::Analysis;
+pub use levels::*;
 pub use plugins::{LoadedPlugin, PluginHost, Reply, SystemPlugins};
 pub(crate) use rides::RecordedRides;
 
@@ -91,6 +93,7 @@ pub(crate) struct Sounds {
     renders: Renders,
     bouncing: std::collections::VecDeque<Bouncing>,
     next_job: u64,
+    measurements: levels::Measurements,
     finished: Vec<(JobId, Result<BounceResult, String>)>,
     imports: Imports,
     /// What the window was told.
@@ -123,7 +126,10 @@ impl Sounds {
         }
         let urgent = self.bouncing.front().map_or(&[][..], Bouncing::needs);
         let needs = urgent.iter().chain(around.needs);
-        let needs = needs.chain(self.renders.needs()).cloned();
+        let needs = needs
+            .chain(self.renders.needs())
+            .chain(self.measurements.needs())
+            .cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
 
         // A recording gets all the power that there is.
@@ -152,6 +158,7 @@ impl Sounds {
                 self.bouncing.push_front(bouncing);
             }
         }
+        self.tick_levels(core);
         self.tell_jobs(core);
         News { files, tracks }
     }
@@ -243,6 +250,10 @@ impl Sounds {
     }
 
     fn cancel(&mut self, core: &mut Core, id: JobId) -> bool {
+        if self.measurements.cancel(id) {
+            core.changed.jobs = true;
+            return true;
+        }
         let Some(index) = self.bouncing.iter().position(|job| job.id == id) else {
             return false;
         };
@@ -258,6 +269,7 @@ impl Sounds {
     /// Loading, importing, rendering and bouncing.
     pub fn jobs(&self, project: &Project) -> Vec<Job> {
         let mut jobs: Vec<_> = self.bouncing.iter().map(Bouncing::job).collect();
+        jobs.extend(self.measurements.jobs());
         jobs.extend(self.imports.jobs());
         jobs.extend(self.renders.jobs(project));
         jobs.extend(self.files.jobs());

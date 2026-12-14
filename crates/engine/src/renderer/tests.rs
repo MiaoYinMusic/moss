@@ -282,6 +282,7 @@ fn notes_plan(list: &[(Ticks, Ticks, u8)]) -> Plan {
 
 fn clip(start: Ticks, end: Ticks, samples: &Arc<[f32]>) -> PlanClip {
     PlanClip {
+        reversed: false,
         start,
         end,
         samples: samples.clone(),

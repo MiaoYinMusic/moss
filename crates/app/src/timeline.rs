@@ -61,6 +61,7 @@ pub struct Timeline {
     pub focus: gpui::FocusHandle,
     pub dialog: Option<Dialog>,
     pub tool: Tool,
+    pub drag_mode: moss_model::DragMode,
     pub takes: Takes,
     pub automation: Automation,
     pub hover: Option<(ClipId, Point<Pixels>)>,
@@ -200,6 +201,7 @@ impl Timeline {
         })
         .detach();
         let mut this = Self {
+            drag_mode: document.read(cx).session().drag_mode(),
             document,
             viewport: Viewport::default(),
             areas: Areas::default(),
@@ -272,7 +274,9 @@ impl Timeline {
             self.dialog = None;
         }
         let is_gone = |gesture: &Gesture| match gesture {
-            Gesture::Region(drag) => project.clip(drag.id).is_none(),
+            Gesture::Region(drag) => {
+                project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
+            }
             Gesture::Header(drag) => project.track(drag.track).is_none(),
             Gesture::Box(drag) => !drag.is_in(project),
             Gesture::Swipe(swipe) => !swipe.is_current(project),
@@ -592,10 +596,14 @@ impl Timeline {
             self.select(track, vec![], cx);
             popup
         } else if let Some(clip) = self.clip_under(at, cx) {
-            if !self.document.read(cx).is_selected(clip.id) {
-                self.select(track, vec![clip.id], cx);
+            let fade = self.fade_under(clip, at, cx);
+            let id = clip.id;
+            if !self.document.read(cx).is_selected(id) {
+                self.select(track, vec![id], cx);
             }
-            Popup::Region
+            fade.map_or(Popup::Region, |(owner, incoming, _)| {
+                Popup::Fade(owner, incoming)
+            })
         } else if let Some(under) = self.take_under(at, cx) {
             if !self.document.read(cx).is_selected(under.clip) {
                 self.select(track, vec![under.clip], cx);

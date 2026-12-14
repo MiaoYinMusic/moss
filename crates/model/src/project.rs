@@ -147,6 +147,46 @@ pub(crate) struct Events {
     pub flex: Vec<FlexMarker>,
 }
 
+/// The drag mode belongs to this window. Only the resulting edits travel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DragMode {
+    #[default]
+    Overlap,
+    NoOverlap,
+    XFade,
+}
+
+/// The numbers are part of the document format.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FadeType {
+    #[default]
+    Out = 0,
+    X = 1,
+    EqP = 2,
+    XS = 3,
+}
+
+impl FadeType {
+    /// Bend time with a rational curve. Its slope is finite at both ends.
+    /// Both sides use the same clock, even when the curve is asymmetric.
+    pub fn gain(self, x: f32, curve: i8, incoming: bool) -> f32 {
+        let x = x.clamp(0., 1.);
+        let bend = f32::from(curve.clamp(-99, 99)) / 110.;
+        let x = if curve == 0 {
+            x
+        } else {
+            x * (1. + bend) / (1. + bend * (2. * x - 1.))
+        };
+        let x = if self == Self::XS {
+            x * x * (3. - 2. * x)
+        } else {
+            x
+        };
+        let y = if incoming { x } else { 1. - x }.clamp(0., 1.);
+        if self == Self::EqP { y.sqrt() } else { y }
+    }
+}
+
 /// A region, as Logic Pro calls it: a window on a source, put on a track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
@@ -180,6 +220,14 @@ pub struct Clip {
     pub gain_db: f64,
     pub fade_in_ms: f64,
     pub fade_out_ms: f64,
+    pub fade_in_curve: i8,
+    pub fade_out_curve: i8,
+    pub fade_type: FadeType,
+    /// Stored even while Flex is on.
+    pub reverse: bool,
+    pub reversed: bool,
+    /// Duration as a multiple of the original.
+    pub stretch: f64,
     /// Whether audio is stretched when the tempo changes.
     pub follow_tempo: bool,
     /// The version that it stays with. `None`: the newest.
@@ -227,6 +275,9 @@ impl Clip {
     /// The time in the source that is heard at `tick` of the timeline, in the
     /// first pass of a loop.
     pub fn to_source(&self, tick: Ticks) -> Ticks {
+        if self.reversed {
+            return self.source_at(self.start, tick as f64).round() as Ticks;
+        }
         match self.time.ratio() {
             Some(ratio) => {
                 self.source_start + ((tick - self.start) as f64 / ratio).round() as Ticks
@@ -236,11 +287,34 @@ impl Clip {
     }
 
     pub(crate) fn source_at(&self, pass: Ticks, tick: f64) -> f64 {
-        self.time.source(pass, self.source_start, tick)
+        if self.reversed {
+            let frames = self.time.song.frames_at(tick) - self.time.song.frames_at(pass as f64);
+            let end = self.time.source.frames_at(self.source_end as f64)
+                + self.time.fraction(self.source_end);
+            self.time.source.tick_at(end - frames / self.stretch)
+        } else {
+            self.time.source(pass, self.source_start, tick)
+        }
+    }
+
+    pub(crate) fn when(&self, pass: Ticks, tick: f64) -> f64 {
+        if self.reversed {
+            let frames = self.time.source.frames_at(self.source_end as f64)
+                + self.time.fraction(self.source_end)
+                - self.time.source.frames_at(tick);
+            self.time
+                .song
+                .tick_at(self.time.song.frames_at(pass as f64) + frames * self.stretch)
+        } else {
+            self.time.timeline(pass, self.source_start, tick)
+        }
     }
 
     /// The opposite of [`Self::to_source`].
     pub fn to_timeline(&self, source_tick: Ticks) -> Ticks {
+        if self.reversed {
+            return self.edge_at(source_tick);
+        }
         match self.time.ratio() {
             Some(ratio) => {
                 self.start + ((source_tick - self.source_start) as f64 * ratio).round() as Ticks
@@ -252,15 +326,64 @@ impl Clip {
     /// Where a cut at this time of the source would lie on the timeline. What is on
     /// both sides of it ends and begins there.
     pub fn edge_at(&self, source_tick: Ticks) -> Ticks {
-        self.time.edge(self.start, self.source_start, source_tick)
+        if self.reversed {
+            self.time.edge(self.start, source_tick, self.source_end)
+        } else {
+            self.time.edge(self.start, self.source_start, source_tick)
+        }
+    }
+
+    const MIN_STRETCH: f64 = 0.25;
+    const MAX_STRETCH: f64 = 4.;
+
+    pub(crate) fn limit_stretch(factor: f64) -> f64 {
+        factor.clamp(Self::MIN_STRETCH, Self::MAX_STRETCH)
+    }
+
+    /// Keep a group drag within this recording's remaining stretch range.
+    pub fn limit_stretch_ratio(&self, ratio: f64) -> f64 {
+        if self.kind == TrackKind::Audio {
+            ratio.clamp(
+                Self::MIN_STRETCH / self.stretch,
+                Self::MAX_STRETCH / self.stretch,
+            )
+        } else {
+            ratio
+        }
+    }
+
+    /// A non-following recording stretches in seconds, even where the
+    /// pointer crosses a tempo change. Notes and following audio use beats.
+    pub fn stretch_ratio_to(&self, end: Ticks) -> f64 {
+        self.time.song.frames_between(self.start, end)
+            / self.time.song.frames_between(self.start, self.end())
+    }
+
+    /// Length at a proposed position and duration, using the same rounding
+    /// as the stored source window, in either playback direction.
+    pub fn length_at(&self, start: Ticks, ratio: f64) -> Ticks {
+        if self.kind != TrackKind::Audio {
+            return ((self.length as f64 * ratio).round() as Ticks).max(1);
+        }
+        let mut time = self.time.clone();
+        time.scale = Some(Self::limit_stretch(self.stretch * ratio));
+        (time.edge(start, self.source_start, self.source_end) - start).max(1)
     }
 
     /// Where it is, said with its left edge.
     pub(crate) fn placement(&self) -> Placement {
+        self.placement_for(self.reversed)
+    }
+
+    pub(crate) fn placement_for(&self, reversed: bool) -> Placement {
         Placement {
             track: self.track,
             sound_from: self.sound_from,
-            source_tick: self.source_start,
+            source_tick: if reversed {
+                self.source_end
+            } else {
+                self.source_start
+            },
             at: self.start,
             layer: self.layer,
         }

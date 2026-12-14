@@ -1,0 +1,405 @@
+//! Region metering shares the planner's loaded files and finished stretches.
+//! A worker reads those immutable buffers while playback and edits continue.
+
+use super::{JobId, Sounds, task::Task};
+use crate::{
+    Job, JobKind, Session, SessionError,
+    plan::{Need, audio_clip, need_of},
+    state::Core,
+};
+use moss_engine::PlanClip;
+use moss_model::{AudioSpan, Clip, ClipId, EditError, MAX_CLIP_GAIN_DB, TrackKind};
+use std::collections::{BTreeMap, VecDeque};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GainProcess {
+    AllEqually,
+    PerTrackEqually,
+    Individually,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GainMethod {
+    Peak,
+    Loudness,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GainTarget {
+    pub process: GainProcess,
+    pub method: GainMethod,
+    pub level: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RegionLevels {
+    /// Silence is negative infinity. Loudness also needs a complete gated block.
+    pub peak_dbfs: f64,
+    pub loudness_lufs: f64,
+    /// Linear, over both channels.
+    pub rms: f64,
+}
+
+#[derive(Debug, Default)]
+pub struct LevelResult {
+    pub regions: BTreeMap<ClipId, RegionLevels>,
+    pub limited: Vec<ClipId>,
+    pub skipped: Vec<ClipId>,
+}
+
+type Completion = (JobId, Result<LevelResult, String>);
+
+#[derive(Default)]
+pub(super) struct Measurements {
+    queue: VecDeque<Request>,
+    done: Vec<Completion>,
+}
+
+struct Request {
+    id: JobId,
+    clips: Vec<Clip>,
+    spans: Vec<AudioSpan>,
+    needs: Vec<Need>,
+    target: Option<GainTarget>,
+    task: Option<Task<LevelResult>>,
+}
+
+impl Session {
+    pub fn levels(&mut self, clip: ClipId) -> Result<JobId, SessionError> {
+        self.measure(&[clip], None)
+    }
+
+    pub fn normalize_regions(
+        &mut self,
+        clips: &[ClipId],
+        target: GainTarget,
+    ) -> Result<JobId, SessionError> {
+        if !target.level.is_finite() {
+            return Err(SessionError::say("Enter a finite target level."));
+        }
+        self.measure(clips, Some(target))
+    }
+
+    /// Read after tick reports changed jobs. Includes failed and cancelled requests.
+    pub fn take_levels(&mut self) -> Vec<Completion> {
+        std::mem::take(&mut self.sounds.measurements.done)
+    }
+
+    fn measure(
+        &mut self,
+        ids: &[ClipId],
+        target: Option<GainTarget>,
+    ) -> Result<JobId, SessionError> {
+        let p = self.project();
+        let mut clips: Vec<_> = ids
+            .iter()
+            .map(|&id| p.clip(id).cloned().ok_or(EditError::NoSuchClip(id)))
+            .collect::<Result<_, _>>()?;
+        clips.sort_by_key(|c| c.id);
+        clips.dedup_by_key(|c| c.id);
+        if clips.is_empty() || clips.iter().any(|c| c.kind != TrackKind::Audio) {
+            return Err(SessionError::say("Select audio regions to measure."));
+        }
+        let spans: Vec<_> = clips.iter().flat_map(|c| p.region_spans(c)).collect();
+        let needs = spans.iter().map(|s| need_of(p, s)).collect();
+        self.sounds.next_job += 1;
+        let id = JobId(self.sounds.next_job);
+        self.sounds.measurements.queue.push_back(Request {
+            id,
+            clips,
+            spans,
+            needs,
+            target,
+            task: None,
+        });
+        Ok(id)
+    }
+}
+
+impl Measurements {
+    pub(super) fn needs(&self) -> impl Iterator<Item = &Need> {
+        self.queue.front().into_iter().flat_map(|r| &r.needs)
+    }
+    pub(super) fn jobs(&self) -> impl Iterator<Item = Job> + '_ {
+        self.queue.iter().map(|r| Job {
+            kind: JobKind::Rendering,
+            name: "Measure Region Levels".into(),
+            fraction: r.task.as_ref().map(Task::progress),
+        })
+    }
+    pub(super) fn cancel(&mut self, id: JobId) -> bool {
+        let Some(i) = self.queue.iter().position(|r| r.id == id) else {
+            return false;
+        };
+        self.queue.remove(i);
+        self.done.push((id, Err("Measurement cancelled.".into())));
+        true
+    }
+}
+
+impl Sounds {
+    pub(super) fn tick_levels(&mut self, core: &mut Core) {
+        let Some(mut r) = self.measurements.queue.pop_front() else {
+            return;
+        };
+        let result = match r.tick(core, self) {
+            Ok(None) => {
+                self.measurements.queue.push_front(r);
+                return;
+            }
+            Ok(Some(result)) => Ok(result),
+            Err(error) => Err(error.to_string()),
+        };
+        if r.target.is_some() {
+            match &result {
+                Err(text) => core.notice(text),
+                Ok(levels) if !levels.limited.is_empty() => core.notice(format!(
+                    "{} region(s) could not reach the target. Gain is limited to ±30 dB.",
+                    levels.limited.len()
+                )),
+                Ok(levels) if !levels.skipped.is_empty() => core.notice(format!(
+                    "{} region(s) were silent, too short or below the loudness gate. Their gain is unchanged.",
+                    levels.skipped.len()
+                )),
+                Ok(_) => core.notice("Normalized Region Gain."),
+            }
+        }
+        core.changed.jobs = true;
+        self.measurements.done.push((r.id, result));
+    }
+}
+
+impl Request {
+    fn tick(
+        &mut self,
+        core: &mut Core,
+        sounds: &Sounds,
+    ) -> Result<Option<LevelResult>, SessionError> {
+        if let Some(task) = &self.task {
+            let Some(result) = task.poll() else {
+                return Ok(None);
+            };
+            let mut result = result?;
+            if let Some(target) = self.target {
+                self.check_windows(core)?;
+                apply(core, &self.clips, target, &mut result)?;
+            }
+            return Ok(Some(result));
+        }
+        if !sounds.files.is_settled(&self.needs)? {
+            return Ok(None);
+        }
+        self.check_windows(core)?;
+        let p = core.editor.project();
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for (span, need) in self.spans.iter().zip(&self.needs) {
+            let clip = audio_clip(p, sounds, span, need).ok_or_else(|| {
+                SessionError::say(
+                    "Audio is missing. Wait for the recording to download and try again.",
+                )
+            })?;
+            groups.entry(span.clip).or_default().push(clip);
+        }
+        let tempo = p.tempo().clone();
+        let clips = self.clips.clone();
+        self.task = Some(Task::start(move |signals| {
+            let mut result = LevelResult::default();
+            for (i, c) in clips.iter().enumerate() {
+                let mut meter = Meter::default();
+                let parts = groups.get(&c.id).map_or(&[][..], Vec::as_slice);
+                PlanClip::visit_region(parts, &tempo, c.start..c.repeats_until, |l, r| {
+                    for (&a, &b) in l.iter().zip(r) {
+                        meter.add(a.into(), b.into());
+                    }
+                    signals.report(i as f32 / clips.len() as f32)
+                });
+                result.regions.insert(c.id, meter.finish());
+            }
+            Ok(result)
+        }));
+        Ok(None)
+    }
+
+    fn check_windows(&self, core: &Core) -> Result<(), SessionError> {
+        let p = core.editor.project();
+        let mut spans = self.spans.iter();
+        for old in &self.clips {
+            let c = p.clip(old.id).ok_or(EditError::NoSuchClip(old.id))?;
+            // A concurrent fade or rename has no bearing on this measurement.
+            if c.track != old.track
+                || c.gain_db != old.gain_db
+                || c.repeats_until != old.repeats_until
+                || p.region_spans(c).iter().any(|s| spans.next() != Some(s))
+            {
+                return Err(SessionError::say("The region changed. Measure it again."));
+            }
+        }
+        if spans.next().is_some() {
+            return Err(SessionError::say(
+                "The recording changed. Measure it again.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn apply(
+    core: &mut Core,
+    clips: &[Clip],
+    target: GainTarget,
+    result: &mut LevelResult,
+) -> Result<(), SessionError> {
+    let group = |c: &Clip| match target.process {
+        GainProcess::Individually => (None, Some(c.id)),
+        GainProcess::PerTrackEqually => (Some(c.track), None),
+        GainProcess::AllEqually => (None, None),
+    };
+    let level = |c: &Clip| {
+        let l = result.regions[&c.id];
+        match target.method {
+            GainMethod::Peak => l.peak_dbfs,
+            GainMethod::Loudness => l.loudness_lufs,
+        }
+    };
+    let mut highest = BTreeMap::new();
+    for c in clips {
+        let max = highest.entry(group(c)).or_insert(f64::NEG_INFINITY);
+        *max = max.max(level(c));
+    }
+    core.editor
+        .group_within(moss_sync::MAX_CHANGE, "Normalize Region Gain", |e| {
+            for c in clips {
+                // A short hit has a peak but no 400 ms loudness block.
+                // Keep its balance whenever the group has a reference.
+                if !result.regions[&c.id].peak_dbfs.is_finite() || !highest[&group(c)].is_finite() {
+                    result.skipped.push(c.id);
+                    continue;
+                }
+                let db = target.level - highest[&group(c)];
+                if db.abs() > MAX_CLIP_GAIN_DB {
+                    result.limited.push(c.id);
+                }
+                e.set_clip_gain(&[c.id], db)?;
+            }
+            Ok(())
+        })?;
+    Ok(())
+}
+
+// BS.1770-4, tables 1 and 2 at the project rate (48 kHz).
+#[derive(Default, Clone, Copy)]
+struct Biquad(f64, f64);
+impl Biquad {
+    fn run(&mut self, x: f64, b: [f64; 3], a: [f64; 2]) -> f64 {
+        let y = b[0] * x + self.0;
+        self.0 = b[1] * x - a[0] * y + self.1;
+        self.1 = b[2] * x - a[1] * y;
+        y
+    }
+}
+
+#[derive(Default)]
+struct Meter {
+    filters: [[Biquad; 2]; 2],
+    peak: f64,
+    energy: f64,
+    frames: usize,
+    quarters: [f64; 4],
+    blocks: Vec<f64>,
+}
+
+const STEP: usize = 4800;
+impl Meter {
+    fn add(&mut self, l: f64, r: f64) {
+        let slot = self.frames / STEP % 4;
+        if self.frames.is_multiple_of(STEP) {
+            self.quarters[slot] = 0.;
+        }
+        for (x, [shelf, high]) in [l, r].into_iter().zip(&mut self.filters) {
+            self.peak = self.peak.max(x.abs());
+            self.energy += x * x;
+            let x = shelf.run(
+                x,
+                [1.53512485958697, -2.69169618940638, 1.19839281085285],
+                [-1.69065929318241, 0.73248077421585],
+            );
+            let y = high.run(x, [1., -2., 1.], [-1.99004745483398, 0.99007225036621]);
+            self.quarters[slot] += y * y;
+        }
+        self.frames += 1;
+        if self.frames >= 4 * STEP && self.frames.is_multiple_of(STEP) {
+            let energy = self.quarters.iter().sum::<f64>() / (4 * STEP) as f64;
+            if lufs(energy) > -70. {
+                self.blocks.push(energy);
+            }
+        }
+    }
+
+    fn finish(self) -> RegionLevels {
+        let mean = |threshold| {
+            let mut n = 0usize;
+            let mut sum = 0.;
+            for &energy in &self.blocks {
+                if energy > threshold {
+                    sum += energy;
+                    n += 1;
+                }
+            }
+            sum / n.max(1) as f64
+        };
+        RegionLevels {
+            peak_dbfs: 20. * self.peak.log10(),
+            loudness_lufs: lufs(mean(mean(0.) / 10.)),
+            rms: (self.energy / (2 * self.frames.max(1)) as f64).sqrt(),
+        }
+    }
+}
+
+fn lufs(energy: f64) -> f64 {
+    -0.691 + 10. * energy.log10()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone(parts: &[(f64, usize)]) -> RegionLevels {
+        let mut meter = Meter::default();
+        let wave: [f64; 48] =
+            std::array::from_fn(|i| (std::f64::consts::TAU * i as f64 / 48.).sin());
+        for &(db, seconds) in parts {
+            let gain = 10f64.powf(db / 20.);
+            for i in 0..seconds * 48000 {
+                let sample = wave[i % 48] * gain;
+                meter.add(sample, sample);
+            }
+        }
+        meter.finish()
+    }
+
+    #[test]
+    fn stereo_reference_and_gates() {
+        // EBU Tech 3341 tests 1–5, then two unequal levels without a gate.
+        // A 1 kHz tone at the same peak level in both channels reads that
+        // level in LUFS to within 0.1 LU.
+        let parts: &[(&[(f64, usize)], f64)] = &[
+            (&[(-23., 20)], -23.),
+            (&[(-33., 20)], -33.),
+            (&[(-36., 10), (-23., 60), (-36., 10)], -23.),
+            (
+                &[(-75., 10), (-36., 10), (-23., 60), (-36., 10), (-75., 10)],
+                -23.,
+            ),
+            (&[(-26., 20), (-20., 20), (-26., 20)], -23.),
+            (&[(-26., 20), (-20., 20)], -22.04),
+        ];
+        for &(parts, expected) in parts {
+            let l = tone(parts);
+            assert!((l.loudness_lufs - expected).abs() < 0.1, "{l:?}");
+        }
+        let l = tone(&[(-6., 1)]);
+        assert!((l.peak_dbfs + 6.).abs() < 1e-9);
+        assert!((l.rms - 0.35439).abs() < 1e-4);
+        assert_eq!(tone(&[(-75., 1)]).loudness_lufs, f64::NEG_INFINITY);
+    }
+}

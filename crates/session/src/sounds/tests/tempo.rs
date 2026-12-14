@@ -186,3 +186,290 @@ fn unsupported_tempo_reports_the_problem_and_stops_the_bounce() {
         1.
     );
 }
+
+#[test]
+fn reversed_stretch_uses_the_same_samples_on_both_sides_of_a_crossfade() {
+    let mut rig = Rig::new("Anna");
+    let (id, _) = import(&mut rig);
+    rig.edit(|e| e.set_region_reverse(&[id], true)).unwrap();
+    click_at(&bounce_now(&mut rig), 23999);
+    rig.edit(|e| e.set_region_stretch(&[id], 150.)).unwrap();
+    let before = bounce_now(&mut rig);
+    click_at(&before, 36000);
+    rig.edit(|e| {
+        e.split_clips(&[id], 3 * BEAT)?;
+        e.set_fade_length(&[id], false, 300.)?;
+        e.set_fade_type(&[id], moss_model::FadeType::EqP)
+    })
+    .unwrap();
+    let after = bounce_now(&mut rig);
+    assert_eq!(before.len(), after.len());
+    assert_eq!(difference(&before, &after), 0.);
+}
+
+#[test]
+fn stretch_and_reverse_follow_the_song_clock_and_measure_the_rendered_samples() {
+    let mut rig = Rig::new("Anna");
+    let (id, _) = import(&mut rig);
+    rig.edit(|e| {
+        e.set_follow_tempo(&[id], true)?;
+        e.set_region_reverse(&[id], true)?;
+        e.stretch_regions(&[id], 1.5)?;
+        e.write_tempo(&[(BEAT, Bpm::new(90.).unwrap(), None)])?;
+        Ok(())
+    })
+    .unwrap();
+    rig.levels(id).unwrap();
+    rig.until("stretched levels", |s| s.jobs().is_empty());
+    let measured = rig.take_levels().remove(0).1.unwrap().regions[&id];
+    let samples = bounce_now(&mut rig);
+    // One beat at 120 and half a beat at 90.
+    click_at(&samples, 40000);
+    assert!((measured.peak_dbfs - 20. * f64::from(peak(&samples)).log10()).abs() < 0.001);
+    rig.edit(|e| {
+        e.split_clips(&[id], 2 * BEAT)?;
+        e.set_fade_length(&[id], false, 100.)?;
+        e.set_fade_type(&[id], moss_model::FadeType::EqP)
+    })
+    .unwrap();
+    assert_eq!(difference(&samples, &bounce_now(&mut rig)), 0.);
+}
+
+#[test]
+fn level_jobs_measure_the_window_and_only_write_gain() {
+    let mut rig = Rig::new("Anna");
+    let (id, _) = import(&mut rig);
+    let right = rig.edit(|e| e.split_clips(&[id], 2 * BEAT)).unwrap()[0];
+    rig.edit(|e| {
+        e.set_clip_fades(&[id], 10000., 10000.)?;
+        e.set_clip_gain(&[id], -6.)
+    })
+    .unwrap();
+    let job = rig.levels(id).unwrap();
+    rig.until("levels", |s| s.jobs().is_empty());
+    let (found, result) = rig.take_levels().remove(0);
+    assert_eq!(job, found);
+    let l = result.unwrap().regions[&id];
+    assert!((l.peak_dbfs + 20.).abs() < 0.001 && (l.rms - 0.07071).abs() < 0.001);
+    let target = GainTarget {
+        method: GainMethod::Peak,
+        process: GainProcess::AllEqually,
+        level: -3.,
+    };
+    rig.normalize_regions(&[id, right], target).unwrap();
+    rig.edit(|e| e.set_fade_curve(&[id], true, 75)).unwrap();
+    rig.until("normalize", |s| s.jobs().is_empty());
+    let result = rig.take_levels().remove(0).1.unwrap();
+    assert!(result.limited.is_empty());
+    let gains = |s: &Session| [id, right].map(|c| s.project().clip(c).unwrap().gain_db);
+    let [a, b] = gains(&rig);
+    assert_eq!(a, b);
+    assert!((a - 1.437).abs() < 0.01);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(gains(&rig), [-6., 0.]);
+    assert_eq!(rig.project().clip(id).unwrap().fade_in_curve, 75);
+    rig.normalize_regions(
+        &[id],
+        GainTarget {
+            level: -75.,
+            ..target
+        },
+    )
+    .unwrap();
+    rig.until("limit", |s| s.jobs().is_empty());
+    assert_eq!(rig.take_levels().remove(0).1.unwrap().limited, [id]);
+    assert_eq!(gains(&rig), [-30., 0.]);
+    let job = rig.levels(id).unwrap();
+    assert!(rig.cancel(job));
+    assert!(rig.take_levels().remove(0).1.is_err());
+}
+
+#[test]
+fn region_export_and_in_place_bake_the_same_reversed_stretch_and_curve() {
+    let mut rig = Rig::new("Anna");
+    let (id, _) = import(&mut rig);
+    rig.edit(|e| {
+        e.set_region_reverse(&[id], true)?;
+        e.set_region_stretch(&[id], 150.)?;
+        e.set_fade_curve(&[id], false, -40)?;
+        e.set_fade_length(&[id], false, 1500.)
+    })
+    .unwrap();
+    let original = bounce_now(&mut rig);
+    rig.take_finished();
+    let folder = rig.folder().join("Exports");
+    std::fs::create_dir(&folder).unwrap();
+    let options = ExportOptions {
+        format: Format::Float32,
+        ..Default::default()
+    };
+    rig.export_regions(&[id], &folder, options).unwrap();
+    rig.until("region export", |s| s.jobs().is_empty());
+    let file = rig.take_finished().remove(0).1.unwrap().files.remove(0);
+    let exported = Sound::load(file, SAMPLE_RATE, |_| true).unwrap().samples;
+    click_at(&exported, 36000);
+    assert_eq!(exported.len(), original.len());
+    assert!(difference(&original, &exported) < 1e-6);
+    rig.bounce_in_place(BounceSource::Regions(vec![id]), InPlaceOptions::default())
+        .unwrap();
+    rig.until("bounce in place", |s| s.jobs().is_empty());
+    let baked = rig.take_finished().remove(0).1.unwrap().regions[0];
+    let clip = rig.project().clip(baked).unwrap();
+    assert!(!clip.reverse && clip.stretch == 1. && clip.fade_out_ms == 0.);
+    let after = bounce_now(&mut rig);
+    assert!(difference(&original, &after) < 1e-5);
+}
+
+#[test]
+fn normalization_skips_silence_and_does_not_overwrite_concurrent_gain() {
+    let mut rig = Rig::new("Anna");
+    let (id, _) = import(&mut rig);
+    let tail = rig.edit(|e| e.split_clips(&[id], 7 * BEAT / 2)).unwrap()[0];
+    rig.edit(|e| e.set_clip_gain(&[tail], 6.)).unwrap();
+    let target = GainTarget {
+        method: GainMethod::Loudness,
+        process: GainProcess::Individually,
+        level: -23.,
+    };
+    rig.normalize_regions(&[id, tail], target).unwrap();
+    rig.until("loudness", |s| s.jobs().is_empty());
+    let result = rig.take_levels().remove(0).1.unwrap();
+    assert_eq!(result.skipped, [tail]);
+    assert_eq!(rig.project().clip(tail).unwrap().gain_db, 6.);
+    let gain = rig.project().clip(id).unwrap().gain_db;
+    assert!((gain + result.regions[&id].loudness_lufs + 23.).abs() < 0.001);
+    rig.normalize_regions(&[id], target).unwrap();
+    rig.edit(|e| e.set_clip_gain(&[id], -7.)).unwrap();
+    rig.until("concurrent gain", |s| s.jobs().is_empty());
+    assert!(rig.take_levels().remove(0).1.is_err());
+    assert_eq!(rig.project().clip(id).unwrap().gain_db, -7.);
+}
+
+#[test]
+fn equal_loudness_gain_includes_a_short_non_silent_region() {
+    for process in [GainProcess::PerTrackEqually, GainProcess::AllEqually] {
+        let mut rig = Rig::new("Anna");
+        let (id, _) = import(&mut rig);
+        let rest = rig.edit(|e| e.split_clips(&[id], BEAT / 2)).unwrap()[0];
+        let silence = rig.edit(|e| e.split_clips(&[rest], 7 * BEAT / 2)).unwrap()[0];
+        rig.normalize_regions(
+            &[id, rest, silence],
+            GainTarget {
+                process,
+                method: GainMethod::Loudness,
+                level: -14.,
+            },
+        )
+        .unwrap();
+        rig.until("loudness", |s| s.jobs().is_empty());
+        let result = rig.take_levels().remove(0).1.unwrap();
+        assert_eq!(result.skipped, [silence]);
+        let gain = |id| rig.project().clip(id).unwrap().gain_db;
+        assert_ne!(gain(rest), 0.);
+        assert_eq!(gain(id), gain(rest));
+    }
+}
+
+#[test]
+fn stretch_limits_still_bounce_after_a_tempo_change() {
+    for (percent, bpm, expected) in [(400., 90., 384000), (25., 150., 14400)] {
+        let mut rig = Rig::new("Anna");
+        let (id, _) = import(&mut rig);
+        rig.edit(|e| {
+            e.set_follow_tempo(&[id], true)?;
+            e.set_region_stretch(&[id], percent)
+        })
+        .unwrap();
+        tempo(&mut rig, bpm);
+        let sound = bounce_now(&mut rig);
+        click_at(&sound, expected);
+    }
+}
+
+#[test]
+fn separate_region_files_keep_both_crossfade_handles() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = import(&mut rig);
+    let track = rig.project().clip(a).unwrap().track;
+    let b = rig
+        .edit(|e| {
+            let b = e.copy_clips(
+                &[moss_model::ClipTarget {
+                    clip: a,
+                    track,
+                    start: 0,
+                }],
+                false,
+            )?[0];
+            e.trim_right(&[(a, 2 * BEAT)])?;
+            e.trim_left(&[(b, BEAT)])?;
+            e.move_clips(&[moss_model::ClipTarget {
+                clip: b,
+                track,
+                start: 2 * BEAT,
+            }])?;
+            e.set_fade_length(&[a], false, 1000.)?;
+            e.set_fade_type(&[a], moss_model::FadeType::EqP)?;
+            Ok(b)
+        })
+        .unwrap();
+    let original = bounce_now(&mut rig);
+    rig.take_finished();
+    let folder = rig.folder().join("Crossings");
+    std::fs::create_dir(&folder).unwrap();
+    rig.export_regions(
+        &[a, b],
+        &folder,
+        ExportOptions {
+            format: Format::Float32,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rig.until("crossfade export", |s| s.jobs().is_empty());
+    let files = rig.take_finished().remove(0).1.unwrap().files;
+    let mut mixed = vec![0.; original.len()];
+    for (path, (start, len)) in files.iter().zip([(0, 72000), (24000, 96000)]) {
+        let sound = Sound::load(path, SAMPLE_RATE, |_| true).unwrap().samples;
+        assert_eq!(sound.len(), 2 * len);
+        for (out, x) in mixed[2 * start..].iter_mut().zip(sound.iter()) {
+            *out += *x;
+        }
+    }
+    assert!(difference(&mixed, &original) < 1e-6);
+    rig.bounce_in_place(
+        BounceSource::Regions(vec![a, b]),
+        InPlaceOptions {
+            files: crate::FilesPerBounce::Region,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rig.until("crossfade bounce", |s| s.jobs().is_empty());
+    let ids = rig.take_finished().remove(0).1.unwrap().regions;
+    assert_eq!(rig.project().clip(ids[1]).unwrap().start, BEAT);
+    assert!(difference(&original, &bounce_now(&mut rig)) < 1e-5);
+}
+
+#[test]
+fn nothing_from_a_crossing_plays_past_the_shorter_region() {
+    let mut rig = Rig::new("Anna");
+    let (a, _) = import(&mut rig);
+    let track = rig.project().clip(a).unwrap().track;
+    rig.edit(|e| {
+        let b = e.copy_clips(
+            &[moss_model::ClipTarget {
+                clip: a,
+                track,
+                start: BEAT,
+            }],
+            false,
+        )?[0];
+        e.trim_right(&[(a, BEAT), (b, BEAT + BEAT / 2)])?;
+        e.set_fade_length(&[a], false, 1000.)?;
+        e.set_fade_type(&[a], moss_model::FadeType::X)
+    })
+    .unwrap();
+    let sound = play(&mut rig);
+    assert_eq!(peak(&sound[2 * 37000..]), 0.);
+}

@@ -663,24 +663,25 @@ fn joined(groups: &[Group], material: &impl Material) -> (Arc<[PlanClip]>, Vec<P
     (clips, prints.collect())
 }
 
-fn need_of(project: &Project, span: &AudioSpan) -> Need {
+pub(crate) fn need_of(project: &Project, span: &AudioSpan) -> Need {
+    let (start, end) = project.span_range(span);
     Need {
         file: span.file,
         shape: shape_of(project, span),
-        start: span.start,
-        end: span.end,
+        start,
+        end,
     }
 }
 
-fn audio_clip(
+pub(crate) fn audio_clip(
     project: &Project,
     material: &impl Material,
     span: &AudioSpan,
     need: &Need,
 ) -> Option<PlanClip> {
     let samples = material.samples(span.file, &need.shape)?;
-    let frame = if samples.speed == 1.0 {
-        span.first_frame as f64
+    let frame = if span.reversed || samples.speed == 1.0 {
+        span.start_frame() as f64
     } else {
         // Scale before rounding. A span can start midway through a
         // repeat if another region covered the start of that pass.
@@ -689,19 +690,46 @@ fn audio_clip(
         let pass = span.start - (span.start - clip.start) % clip.length;
         clip.frame_in_pass(recording, pass, span.start as f64)
     };
-    let fade = |ms, beyond, is_seam| Fade {
-        frames: fade_frames(ms),
-        beyond: fade_frames(beyond),
-        is_seam,
+    let fade = |frames: u32, beyond, is_seam, curve, cross, incoming| {
+        let beyond = fade_frames(beyond)
+            + if cross == moss_model::FadeType::Out {
+                0
+            } else if incoming {
+                frames / 2
+            } else {
+                frames.div_ceil(2)
+            };
+        Fade {
+            frames,
+            beyond,
+            is_seam,
+            curve,
+            cross,
+        }
     };
     Some(PlanClip {
+        reversed: span.reversed,
         start: span.start,
         end: span.end,
         first_frame: samples.first_frame(frame),
         samples: samples.data,
         gain: 10f32.powf(span.gain_db as f32 / 20.0),
-        fade_in: fade(span.fade_in_ms, span.fade_in_before_ms, span.seam_before),
-        fade_out: fade(span.fade_out_ms, span.fade_out_after_ms, span.seam_after),
+        fade_in: fade(
+            span.fade_in_frames(),
+            span.fade_in_before_ms,
+            span.seam_before,
+            span.fade_in_curve,
+            span.cross_in,
+            true,
+        ),
+        fade_out: fade(
+            span.fade_out_frames(),
+            span.fade_out_after_ms,
+            span.seam_after,
+            span.fade_out_curve,
+            span.cross_out,
+            false,
+        ),
     })
 }
 
@@ -759,7 +787,7 @@ fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
         // first one, so include the far edge of the joined span as well.
         let end = span.first_frame.saturating_add(span.frames);
         let mut part = Part {
-            start: first.frame.min(first.heard_at) as usize,
+            start: (first.frame.min(first.heard_at) as usize).min(span.first_frame as usize),
             end: last.frame.max(last.heard_at) as usize,
         };
         if end > last.heard_at as u64 {
@@ -769,6 +797,17 @@ fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
                 map.frame_at(end as f64)
             };
             part.end = part.end.max(end as usize).max(frame.round() as usize);
+        }
+        // Include the handles behind both edges in the render.
+        let extra = |ms| (f64::from(fade_frames(ms)) * span.speed * 0.5).ceil() as usize;
+        if span.cross_in != moss_model::FadeType::Out || span.cross_out != moss_model::FadeType::Out
+        {
+            if map.changes_tempo() {
+                return Part::WHOLE;
+            }
+            let margin = extra(span.fade_in_ms.max(span.fade_out_ms));
+            part.start = part.start.saturating_sub(margin);
+            part.end = part.end.saturating_add(margin);
         }
         part
     });
@@ -862,6 +901,7 @@ impl FileWindow {
             self.need.start + self.tempo.after_frames(self.need.start, left as f64).ceil() as Ticks
         });
         Some(PlanClip {
+            reversed: false,
             start: self.need.start,
             end: self.need.end.max(tail),
             first_frame: samples.first_frame(self.first_frame),

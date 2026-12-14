@@ -19,6 +19,71 @@ type Pt = Point<Pixels>;
 const NO_REGIONS: &str =
     "This channel cannot hold regions. Choose an audio or software instrument track.";
 
+pub(crate) struct RegionFade {
+    owner: ClipId,
+    pub edge: Ticks,
+    pub frames: f64,
+    pub cross: bool,
+    kind: moss_model::FadeType,
+    curve: i8,
+}
+
+impl RegionFade {
+    pub fn extent(&self) -> f64 {
+        if self.cross { 0.5 } else { 1. }
+    }
+
+    pub fn gain(&self, elapsed: f64, rising: bool) -> f32 {
+        if self.cross {
+            self.kind.gain(0.5 + elapsed as f32, self.curve, rising)
+        } else {
+            moss_model::FadeType::Out.gain(elapsed.abs() as f32, self.curve, true)
+        }
+    }
+}
+
+impl Workspace {
+    pub(crate) fn region_fade(
+        &self,
+        c: &Clip,
+        start: Ticks,
+        incoming: bool,
+        preview: &[Clip],
+    ) -> Option<RegionFade> {
+        let edge = if incoming { start } else { start + c.length };
+        let neighbour = |tick| {
+            self.between(c.track, tick, tick + 1)
+                .filter(|other| !preview.iter().any(|shown| shown.id == other.id))
+                .chain(preview.iter().filter(|other| {
+                    other.track == c.track && other.start <= tick && tick < other.repeats_until
+                }))
+                .filter(|other| !other.muted)
+                .max_by_key(|other| other.height())
+        };
+        let crossing = if incoming && start == c.start {
+            neighbour(edge - 1).and_then(|a| self.project().crossfade_ms(a, c).map(|ms| (a, ms)))
+        } else if !incoming && edge == c.repeats_until && c.fade_out_ms > 0. {
+            neighbour(edge).and_then(|b| self.project().crossfade_ms(c, b).map(|ms| (c, ms)))
+        } else {
+            None
+        };
+        let cross = crossing.is_some();
+        let (owner, ms, curve) = match crossing {
+            Some((a, ms)) => (a, ms, a.fade_out_curve),
+            None if incoming => (c, c.fade_in_ms, c.fade_in_curve),
+            None => (c, c.fade_out_ms, c.fade_out_curve),
+        };
+        (ms > 0.).then_some(RegionFade {
+            owner: owner.id,
+            edge,
+            frames: ms * moss_model::SAMPLE_RATE / 1000.,
+            cross,
+            kind: owner.fade_type,
+            curve,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Band {
     pressed: Pt,
@@ -42,8 +107,16 @@ enum Part {
     Left,
     Right,
     Loop,
-    FadeIn,
-    FadeOut,
+    Fade {
+        owner: ClipId,
+        incoming: bool,
+        cross: bool,
+    },
+    Curve {
+        owner: ClipId,
+        incoming: bool,
+        falling: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -55,11 +128,22 @@ pub struct RegionDrag {
     toggle: bool,
     pub copy: bool,
     pub alias: bool,
+    stretch: Option<f64>,
 }
 
 impl RegionDrag {
+    /// Selection follows the press. A crossing on either side edits
+    /// the outgoing region, which need not be selected.
+    pub fn target(self) -> ClipId {
+        match self.part {
+            Part::Curve { owner, .. } | Part::Fade { owner, .. } => owner,
+            _ => self.id,
+        }
+    }
+
     pub fn cursor(self) -> CursorStyle {
         match self.part {
+            Part::Curve { .. } => CursorStyle::ResizeUpDown,
             Part::Move => CursorStyle::ClosedHand,
             Part::Loop => CursorStyle::PointingHand,
             _ => CursorStyle::ResizeLeftRight,
@@ -71,10 +155,13 @@ impl RegionDrag {
             Part::Move if self.alias => "Alias",
             Part::Move if self.copy => "Copy",
             Part::Move => "Move",
+            Part::Curve { .. } => "Fade Curve",
+            Part::Left | Part::Right if self.stretch.is_some() => "Stretch",
             Part::Left | Part::Right => "Trim",
             Part::Loop => "Loop",
-            Part::FadeIn => "Fade In",
-            Part::FadeOut => "Fade Out",
+            Part::Fade { cross: true, .. } => "Crossfade",
+            Part::Fade { incoming: true, .. } => "Fade In",
+            Part::Fade { .. } => "Fade Out",
         }
     }
 }
@@ -324,19 +411,56 @@ impl Timeline {
         self.row_at(y).map_or(y, |row| y - self.y_of_row(row))
     }
 
-    fn part(&self, c: &Clip, p: Pt, m: Modifiers) -> Part {
+    /// A crossfade belongs to the outgoing region even on the right of the cut.
+    pub fn fade_under(&self, c: &Clip, p: Pt, cx: &Context<Self>) -> Option<(ClipId, bool, bool)> {
+        let height = self.viewport.track_height();
+        let title = clip_title_bottom(height);
+        let y = self.y_in_row(p);
+        if c.kind != TrackKind::Audio || y < title {
+            return None;
+        }
+        let w = self.document.read(cx);
+        let tempo = w.project().tempo();
+        let frame = tempo.frames_at(self.tick_under(p));
+        let distance = |gain: f32| (height - y - gain * (height - title)).abs();
+        for incoming in [false, true] {
+            let Some(fade) = w.region_fade(c, c.start, incoming, &self.preview) else {
+                continue;
+            };
+            let elapsed = (frame - tempo.frames_at(fade.edge as f64)) / fade.frames;
+            if elapsed.abs() > fade.extent() {
+                continue;
+            }
+            let up = distance(fade.gain(elapsed, true));
+            let down = if fade.cross {
+                distance(fade.gain(elapsed, false))
+            } else {
+                f32::INFINITY
+            };
+            if up.min(down) < 8. {
+                return Some((fade.owner, incoming && !fade.cross, down < up));
+            }
+        }
+        None
+    }
+
+    fn part(&self, c: &Clip, p: Pt, m: Modifiers, cx: &Context<Self>) -> Part {
         let tick = self.tick_under(p);
         let edge = (self.viewport.ticks_per_px() * 8.).min(c.length as f64 / 3.);
         let left = tick - (c.start as f64) < edge;
         let right = (c.end() as f64 - tick).abs() < edge;
         let y = self.y_in_row(p);
-        if c.kind == TrackKind::Audio && m.control && m.shift {
-            if left {
-                return Part::FadeIn;
-            }
-            if right {
-                return Part::FadeOut;
-            }
+        if c.kind == TrackKind::Audio && ((m.control && m.shift) || y < 9.) && (left || right) {
+            let fade = self
+                .document
+                .read(cx)
+                .region_fade(c, c.start, left, &self.preview);
+            let crossing = fade.filter(|f| f.cross);
+            return Part::Fade {
+                owner: crossing.as_ref().map_or(c.id, |f| f.owner),
+                incoming: left && crossing.is_none(),
+                cross: crossing.is_some(),
+            };
         }
         let is_title = y < clip_title_bottom(self.viewport.track_height());
         if is_title && (right || c.repeats_until as f64 - tick < edge) {
@@ -350,6 +474,15 @@ impl Timeline {
                 return Part::Right;
             }
         }
+        if !m.alt
+            && let Some((owner, incoming, falling)) = self.fade_under(c, p, cx)
+        {
+            return Part::Curve {
+                owner,
+                incoming,
+                falling,
+            };
+        }
         Part::Move
     }
 
@@ -358,8 +491,9 @@ impl Timeline {
         if self.tool == Tool::Scissors {
             return Some(CursorStyle::Crosshair);
         }
-        Some(match self.part(c, p, Modifiers::default()) {
+        Some(match self.part(c, p, Modifiers::default(), cx) {
             Part::Loop => CursorStyle::PointingHand,
+            Part::Curve { .. } => CursorStyle::ResizeUpDown,
             Part::Move => CursorStyle::OpenHand,
             _ => CursorStyle::ResizeLeftRight,
         })
@@ -401,7 +535,7 @@ impl Timeline {
                 }
                 return;
             }
-            let part = self.part(c, p, m);
+            let part = self.part(c, p, m, cx);
             let selected = w.is_selected(id);
             let mut ids = w.selection().regions.clone();
             if !selected {
@@ -419,6 +553,7 @@ impl Timeline {
                 toggle: selected && m.shift,
                 copy: false,
                 alias: false,
+                stretch: None,
             }));
         } else if (event.click_count == 2 || self.tool == Tool::Pencil)
             && let Some(id) = self.track_under(p, cx)
@@ -496,18 +631,12 @@ impl Timeline {
         event: &MouseMoveEvent,
         cx: &Context<Self>,
     ) -> RegionDrag {
-        // Option on a lower corner means stretch. Until we can do that,
-        // don't silently trim, even if Option was pressed during the drag.
-        if event.modifiers.alt && matches!(drag.part, Part::Left | Part::Right) {
-            self.preview.clear();
-            return drag;
-        }
         if self.preview.is_empty() && !passed_threshold(drag.pressed, event.position) {
             return drag;
         }
         let w = self.document.read(cx);
         let project = w.project();
-        let Some(anchor) = project.clip(drag.id) else {
+        let Some(anchor) = project.clip(drag.target()) else {
             return drag;
         };
         drag.now = event.position;
@@ -518,13 +647,33 @@ impl Timeline {
             Part::Loop => anchor.repeats_until,
             _ => anchor.end(),
         };
-        let tick = if matches!(drag.part, Part::Loop | Part::FadeIn | Part::FadeOut) {
+        let tick = if matches!(drag.part, Part::Loop | Part::Fade { .. }) {
             self.tick_under(drag.now)
         } else {
             at as f64 + self.tick_under(drag.now) - self.tick_under(drag.pressed)
         };
         let snapped = self.snapped(tick, event.modifiers, cx);
         let mut delta = snapped - at;
+        drag.stretch = None;
+        if event.modifiers.alt && matches!(drag.part, Part::Left | Part::Right) {
+            let left = drag.part == Part::Left;
+            let mut ratio = if left {
+                (anchor.end() - snapped) as f64 / anchor.length as f64
+            } else {
+                anchor.stretch_ratio_to(snapped)
+            };
+            if left && w.selected_regions().any(|c| c.kind == TrackKind::Audio) {
+                self.preview.clear();
+                return drag;
+            }
+            for c in w.selected_regions() {
+                ratio = c.limit_stretch_ratio(ratio);
+                if left {
+                    ratio = ratio.min(c.end() as f64 / c.length as f64);
+                }
+            }
+            drag.stretch = Some(ratio.max(1. / anchor.length as f64));
+        }
         let tracks = project.tracks_in_order();
         let index = |id| tracks.iter().position(|t| t.id == id);
         let mut rows = 0;
@@ -545,7 +694,15 @@ impl Timeline {
             }
         }
         self.preview.clear();
-        for c in w.selected_regions() {
+        let extra = (!w.is_selected(anchor.id)).then_some(anchor);
+        for c in w.selected_regions().chain(extra) {
+            if matches!(
+                drag.part,
+                Part::Curve { .. } | Part::Fade { .. } | Part::Loop
+            ) && c.id != anchor.id
+            {
+                continue;
+            }
             let mut shown = c.clone();
             match drag.part {
                 Part::Move => {
@@ -555,7 +712,7 @@ impl Timeline {
                     shown.start += delta;
                     shown.repeats_until += delta;
                     // In another tempo, audio that does not follow it has another length.
-                    let length = shown.to_timeline(shown.source_end) - shown.start;
+                    let length = shown.length_at(shown.start, 1.);
                     if !shown.follow_tempo && length != shown.length {
                         shown.length = length.max(1);
                         shown.repeats_until = match shown.looped {
@@ -565,12 +722,24 @@ impl Timeline {
                     }
                 }
                 Part::Left | Part::Right => {
-                    trim(&mut shown, project, delta, drag.part == Part::Left)
+                    if let Some(ratio) = drag.stretch {
+                        shown.length = c.length_at(c.start, ratio);
+                        if drag.part == Part::Left {
+                            shown.start = c.end() - shown.length;
+                        }
+                        if c.kind == TrackKind::Audio {
+                            shown.stretch *= ratio;
+                        }
+                        shown.repeats_until = if c.looped == Loop::Off {
+                            shown.end()
+                        } else {
+                            shown.end().max(c.repeats_until)
+                        };
+                    } else {
+                        trim(&mut shown, project, delta, drag.part == Part::Left)
+                    }
                 }
                 Part::Loop => {
-                    if c.id != drag.id {
-                        continue;
-                    }
                     shown.repeats_until = snapped.max(c.end());
                     shown.looped = if snapped > c.end() {
                         Loop::Until(snapped)
@@ -578,18 +747,37 @@ impl Timeline {
                         Loop::Off
                     };
                 }
-                Part::FadeIn | Part::FadeOut => {
-                    if c.id != drag.id {
-                        continue;
-                    }
+                Part::Curve {
+                    incoming, falling, ..
+                } => {
+                    let value = if incoming {
+                        &mut shown.fade_in_curve
+                    } else {
+                        &mut shown.fade_out_curve
+                    };
+                    let dy = f32::from(drag.pressed.y - drag.now.y);
+                    let dy = if falling { -dy } else { dy };
+                    *value = (f32::from(*value) + dy * 2.).round().clamp(-99., 99.) as i8;
+                }
+                Part::Fade {
+                    incoming, cross, ..
+                } => {
                     let ms = |a, b| {
                         project.tempo().frames_between(a, b) * 1000. / moss_model::SAMPLE_RATE
                     };
-                    let offset = (snapped - c.start).clamp(0, c.length);
-                    if drag.part == Part::FadeIn {
-                        shown.fade_in_ms = ms(c.start, c.start + offset);
+                    let tick = snapped.clamp(c.start, c.end());
+                    if cross {
+                        let edge = c.repeats_until;
+                        let half = if drag.id == c.id {
+                            ms(snapped.min(edge), edge)
+                        } else {
+                            ms(edge, snapped.max(edge))
+                        };
+                        shown.fade_out_ms = (2. * half).min(moss_model::MAX_FADE_MS);
+                    } else if incoming {
+                        shown.fade_in_ms = ms(c.start, tick);
                     } else {
-                        shown.fade_out_ms = ms(c.start + offset, c.end());
+                        shown.fade_out_ms = ms(tick, c.end());
                     }
                 }
             }
@@ -636,7 +824,7 @@ impl Timeline {
                 w.select(Some(track), ids, cx);
                 return;
             }
-            let Some(anchor) = preview.iter().find(|c| c.id == drag.id) else {
+            let Some(anchor) = preview.iter().find(|c| c.id == drag.target()) else {
                 return;
             };
             match drag.part {
@@ -649,10 +837,19 @@ impl Timeline {
                             track: c.track,
                         })
                         .collect();
-                    place(w, &targets, anchor.track, drag.copy, drag.alias, cx);
+                    if let Some(ids) = w.edit(cx, |e| {
+                        e.drag_regions(&targets, drag.copy, drag.alias, self.drag_mode)
+                    }) {
+                        w.select(Some(anchor.track), ids, cx);
+                    }
                 }
                 Part::Left | Part::Right => {
                     let left = drag.part == Part::Left;
+                    if let Some(ratio) = drag.stretch {
+                        let ids = preview.iter().map(|c| c.id).collect::<Vec<_>>();
+                        w.edit(cx, |e| e.stretch_from_edge(&ids, ratio, left));
+                        return;
+                    }
                     let edges: Vec<_> = preview
                         .iter()
                         .map(|c| (c.id, if left { c.start } else { c.end() }))
@@ -668,10 +865,21 @@ impl Timeline {
                 Part::Loop => {
                     w.edit(cx, |e| e.loop_clips(&[drag.id], anchor.looped));
                 }
-                Part::FadeIn | Part::FadeOut => {
-                    w.edit(cx, |e| {
-                        e.set_clip_fades(&[drag.id], anchor.fade_in_ms, anchor.fade_out_ms)
-                    });
+                Part::Curve { incoming, .. } => {
+                    let curve = if incoming {
+                        anchor.fade_in_curve
+                    } else {
+                        anchor.fade_out_curve
+                    };
+                    w.edit(cx, |e| e.set_fade_curve(&[anchor.id], incoming, curve));
+                }
+                Part::Fade { incoming, .. } => {
+                    let length = if incoming {
+                        anchor.fade_in_ms
+                    } else {
+                        anchor.fade_out_ms
+                    };
+                    w.edit(cx, |e| e.set_fade_length(&[anchor.id], incoming, length));
                 }
             }
         });
@@ -705,7 +913,21 @@ fn trim(c: &mut Clip, project: &Project, delta: Ticks, left: bool) {
     };
     let min = TICKS_PER_SHOWN_TICK;
     let end = c.end();
-    if left {
+    if c.reversed {
+        if left {
+            let cut = c
+                .to_source((c.start + delta).max(0))
+                .max(c.source_start + min)
+                .min(last);
+            c.start = c.edge_at(cut).max(0);
+            c.source_end = cut;
+            c.length = (end - c.start).max(1);
+        } else {
+            let cut = c.to_source(end + delta).min(c.source_end - min).max(first);
+            c.length = (c.edge_at(cut) - c.start).max(1);
+            c.source_start = cut;
+        }
+    } else if left {
         let first = if c.kind == TrackKind::Audio {
             first
         } else {

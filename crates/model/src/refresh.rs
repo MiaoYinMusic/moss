@@ -95,6 +95,14 @@ impl Project {
                     {
                         sounds.insert(id);
                     }
+                    if *kind == TrackKind::Audio
+                        && self.track(id).map(|t| t.flex)
+                            != Some(FlexMode::from_number(
+                                record.integer(Field::FLEX).unwrap_or(0),
+                            ))
+                    {
+                        clips.extend(self.clips_on(id).filter(|c| c.reverse).map(|c| c.id));
+                    }
                     let was_there = if record.is_deleted() {
                         self.tracks.remove(&id).is_some()
                     } else {
@@ -499,10 +507,19 @@ impl Project {
                         song: self.tempo.clone(),
                         source: source.clone(),
                         cuts: [None, None],
+                        scale: None,
                     },
                 )
             }
         };
+        let stretch = if kind == TrackKind::Audio {
+            Clip::limit_stretch(record.number(Field::STRETCH).unwrap_or(1.))
+        } else {
+            1.
+        };
+        time.scale = (stretch != 1.).then_some(stretch);
+        let reverse = kind == TrackKind::Audio && record.flag(Field::REVERSE);
+        let reversed = reverse && takes.is_none() && self.track(placement.track)?.flex.is_none();
         let (whole_start, whole_end) = takes.map_or((source.start, source.end), |(_, folder)| {
             (folder.start, folder.end)
         });
@@ -529,9 +546,15 @@ impl Project {
 
         let source_tick = placement.source_tick.clamp(-MAX_TIME, MAX_TIME);
         let at = placement.at.clamp(-MAX_TIME, MAX_TIME);
-        let mut start = match time.ratio() {
-            Some(ratio) => at + ((from - source_tick) as f64 * ratio).round() as Ticks,
-            None => time.edge(at, source_tick, from),
+        // The placement anchors the source boundary heard at that time.
+        // Moving changes the anchor. A trim can change either edge independently.
+        let mut start = if reversed {
+            time.edge(at, to, source_tick)
+        } else {
+            match time.ratio() {
+                Some(ratio) => at + ((from - source_tick) as f64 * ratio).round() as Ticks,
+                None => time.edge(at, source_tick, from),
+            }
         };
         if kind == TrackKind::Audio && !follow_tempo {
             let cut = |field, edge| match record.raw(field) {
@@ -558,14 +581,21 @@ impl Project {
         if start < 0 {
             // Somebody moved it to the start while somebody else pulled out its
             // left edge. What lies before the start of the project is not heard.
-            if end > 0 {
+            if end <= 0 {
+                end -= start;
+            } else if reversed {
+                let frames = time.song.frames_between(start, 0) / stretch;
+                to = (time
+                    .source
+                    .tick_at(time.source.frames_at(to as f64) - frames)
+                    .round() as Ticks)
+                    .max(from + 1);
+            } else {
                 from = match time.ratio() {
                     Some(ratio) => from - (start as f64 / ratio).round() as Ticks,
                     None => time.source(start, from, 0.).round() as Ticks,
                 }
                 .min(to - 1);
-            } else {
-                end -= start;
             }
             start = 0;
         }
@@ -598,6 +628,23 @@ impl Project {
             colour: record.colour(),
             muted: record.flag(Field::MUTED),
             gain_db: gain.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB),
+            reverse,
+            reversed,
+            stretch,
+            fade_in_curve: record
+                .integer(Field::FADE_IN_CURVE)
+                .unwrap_or(0)
+                .clamp(-99, 99) as i8,
+            fade_out_curve: record
+                .integer(Field::FADE_OUT_CURVE)
+                .unwrap_or(0)
+                .clamp(-99, 99) as i8,
+            fade_type: match record.integer(Field::FADE_TYPE) {
+                Some(1) => crate::FadeType::X,
+                Some(2) => crate::FadeType::EqP,
+                Some(3) => crate::FadeType::XS,
+                _ => crate::FadeType::Out,
+            },
             fade_in_ms: fade(Field::FADE_IN),
             fade_out_ms: fade(Field::FADE_OUT),
             follow_tempo,

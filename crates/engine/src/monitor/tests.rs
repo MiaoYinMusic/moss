@@ -251,6 +251,7 @@ fn monitoring_changes_neither_the_take_nor_its_place() {
 #[test]
 fn input_replaces_both_regions_and_prints_until_playback_resumes() {
     let clip = crate::PlanClip {
+        reversed: false,
         start: 0,
         end: moss_model::TICKS_PER_QUARTER,
         samples: vec![0.125; 48000].into(),
@@ -350,6 +351,7 @@ fn a_channel_change_and_a_stall_fade_without_replaying_the_queue() {
 /// `send` Lead also goes to an effect (6) that is slow itself.
 fn band(send: bool, has_lead: bool) -> (Engine, crate::AudioInput, crate::OfflineInput) {
     let clip = |start: i64, hz: f32| crate::PlanClip {
+        reversed: false,
         start,
         end: 40 * moss_model::TICKS_PER_QUARTER,
         // It begins at full level, like a drum.

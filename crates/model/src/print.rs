@@ -231,8 +231,11 @@ impl Project {
             // The takes of a comp go through the effects together.
             if let Some(last) = passages.last_mut()
                 && let PassageSound::Audio(spans) = &mut last.sound
-                && (spans.last()).is_some_and(|it| it.seam_after && it.end == span.start)
-                && span.seam_before
+                && (spans.last()).is_some_and(|it| {
+                    it.end == span.start
+                        && ((it.seam_after && span.seam_before)
+                            || it.cross_out != crate::FadeType::Out)
+                })
             {
                 last.end = span.end;
                 last.clips.push(span.clip);
@@ -396,7 +399,9 @@ impl Project {
     // A trim uses the same stretch as the whole file, but its recipe
     // depends only on the clocks inside it and the user's Flex markers.
     fn recipe_flex(&self, span: &AudioSpan) -> Option<[u8; 32]> {
-        let (mode, map) = span.flex.as_ref()?;
+        let Some((mode, map)) = span.flex.as_ref() else {
+            return flex_hash(span);
+        };
         if !map.changes_tempo() {
             return flex_hash(span);
         }
@@ -407,6 +412,7 @@ impl Project {
         let end = tick(span.first_frame + span.frames);
         let mut hash = Sha256::new();
         hash.update(b"retimed audio");
+        hash_region(&mut hash, span);
         hash.update(mode.number().to_le_bytes());
         hash.update([u8::from(clip.follow_tempo)]);
         let mut clock = |tempo: &crate::TempoMap| {
@@ -503,6 +509,10 @@ impl Project {
     ) -> Option<Vec<Printed>> {
         let candidates = self.prints.by_effect.get(segment.through.last()?)?;
         let pieces = self.pieces(passage)?;
+        // A partial print could contain another input across a junction,
+        // or read a reversed recording from the wrong end.
+        let whole = matches!(&passage.sound, PassageSound::Audio(spans) if spans.iter().any(|s|
+            s.reversed || s.cross_in != crate::FadeType::Out || s.cross_out != crate::FadeType::Out));
         let mut now = HashMap::new();
         for id in segment.through.iter().filter(|id| must_fit(**id)) {
             now.insert(
@@ -519,6 +529,25 @@ impl Project {
                     .clone()
                     .all(|(id, hash)| now.get(id).is_none_or(|now| now == hash));
             (fits && is_here(print.file)).then_some(())?;
+            if whole {
+                let db = pieces.first()?.gain_db - print.pieces.first()?.gain_db;
+                if print.length != passage.end - passage.start
+                    || print.pieces.len() != pieces.len()
+                    || !pieces.iter().zip(&print.pieces).all(|(new, old)| {
+                        (new.gain_db - old.gain_db - db).abs() < 1e-9
+                            && *old
+                                == PrintPiece {
+                                    gain_db: old.gain_db,
+                                    ..*new
+                                }
+                    })
+                {
+                    return None;
+                }
+                let mut placed = self.placed(passage, print);
+                placed.gain *= 10f64.powf(db / 20.);
+                return Some(vec![placed]);
+            }
             let mut parts: Vec<Printed> = Vec::new();
             for (index, piece) in pieces.iter().enumerate() {
                 let part = print.part(self, passage, index, piece)?;
@@ -869,9 +898,36 @@ fn motion_number(motion: Motion) -> u8 {
     }
 }
 
+// Nothing is appended for old projects. Store the controls, never computed gains.
+fn hash_region(hash: &mut Sha256, span: &AudioSpan) -> bool {
+    let settings = [
+        u8::from(span.reversed) + 2 * u8::from(span.dormant_reverse),
+        span.fade_type as u8,
+        span.fade_in_curve as u8,
+        span.fade_out_curve as u8,
+        span.cross_in as u8,
+        span.cross_out as u8,
+    ];
+    if settings == [0; 6] && span.stretch == 1. && span.joined.is_empty() {
+        return false;
+    }
+    hash.update(b"region settings 1");
+    hash.update(settings);
+    hash.update(span.stretch.to_le_bytes());
+    for cut in &span.joined {
+        hash.update((cut.at - span.start).to_le_bytes());
+        hash.update([cut.kind as u8, cut.curves[0] as u8, cut.curves[1] as u8]);
+        hash.update(cut.ms.to_le_bytes());
+    }
+    true
+}
+
 fn flex_hash(span: &AudioSpan) -> Option<[u8; 32]> {
-    let (mode, map) = span.flex.as_ref()?;
     let mut hash = Sha256::new();
+    let changed = hash_region(&mut hash, span);
+    let Some((mode, map)) = span.flex.as_ref() else {
+        return changed.then(|| hash.finalize().into());
+    };
     hash.update(mode.number().to_le_bytes());
     for point in map.points() {
         hash.update(point.frame.to_le_bytes());

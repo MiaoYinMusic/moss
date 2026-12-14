@@ -212,15 +212,17 @@ impl Editor {
             if clip.start > start && goes_on && end - clip.start < bar {
                 continue;
             }
-            // There is no half of a loop that would go on as before.
-            if clip.looped != Loop::Off && clip.start > start {
+            // A fresh take must run forwards at recorded speed. Like a
+            // loop, a region with a different clock cannot host that take.
+            let separate = clip.looped != Loop::Off || clip.reverse || clip.stretch != 1.;
+            if separate && clip.start > start {
                 self.mute_clips(&[clip.id], true)?;
                 continue;
             }
             // Whoever begins before the last region is quite over does not mean that
             // one.
             let is_rest = clip.start < start && clip.end() - start < bar;
-            if clip.looped != Loop::Off || (is_rest && clip.end() < end) {
+            if separate || (is_rest && clip.end() < end) {
                 // What lies under it would not be heard.
                 places.clear();
                 continue;
@@ -780,6 +782,11 @@ impl Editor {
                     "only regions on the same track can become a take folder",
                 ));
             }
+            if clips.iter().any(|c| c.reverse || c.stretch != base.stretch) {
+                return Err(EditError::Impossible(
+                    "turn off Reverse and match the Stretch settings before packing takes",
+                ));
+            }
             let settings = |clip: &Clip| (clip.gain_db, clip.follow_tempo, clip.looped);
             let common = (base.gain_db, base.follow_tempo, Loop::Off);
             if clips.iter().any(|clip| settings(clip) != common) {
@@ -854,6 +861,19 @@ impl Editor {
             editor.put(base.id, Field::RIGHT, last);
             editor.put(base.id, Field::MUTED, is_silent);
             let end = clips.iter().max_by_key(|clip| clip.end());
+            if let Some(end) = end {
+                for field in [
+                    Field::FADE_TYPE,
+                    Field::FADE_OUT_CURVE,
+                    Field::FADE_OUT_AFTER,
+                ] {
+                    editor.put(
+                        base.id,
+                        field,
+                        editor.document.value(end.id.0, field).clone(),
+                    );
+                }
+            }
             let fade_out = end.map_or(0.0, |clip| clip.fade_out_ms);
             editor.put(
                 base.id,

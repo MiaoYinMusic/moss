@@ -276,6 +276,7 @@ fn clip_of(project: &Project, material: &impl Material, part: &Printed) -> Optio
         ..Fade::default()
     };
     Some(PlanClip {
+        reversed: false,
         start: part.start,
         end: part.end.max(end),
         first_frame: part.first_frame.min(samples.data.len() as u64 / 2),

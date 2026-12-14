@@ -29,6 +29,11 @@ pub struct RegionData {
     pub colour: Option<u32>,
     pub fades_ms: Option<(f64, f64)>,
     pub follow_tempo: Option<bool>,
+    pub reverse: bool,
+    pub reverse_reason: Option<&'static str>,
+    pub stretch: f64,
+    pub curves: (i8, i8),
+    pub fade_type: moss_model::FadeType,
     pub version: Option<RegionVersion>,
 }
 
@@ -121,6 +126,23 @@ pub enum RegionEvent {
         regions: Vec<u128>,
         offset: i8,
     },
+    Reverse {
+        regions: Vec<u128>,
+        reverse: bool,
+    },
+    Stretch {
+        regions: Vec<u128>,
+        percent: f64,
+    },
+    Curve {
+        regions: Vec<u128>,
+        incoming: bool,
+        curve: i8,
+    },
+    FadeType {
+        regions: Vec<u128>,
+        kind: moss_model::FadeType,
+    },
     SetFade {
         regions: Vec<u128>,
         fade_in: bool,
@@ -153,6 +175,9 @@ enum Property {
     Gain,
     FadeIn,
     FadeOut,
+    Stretch,
+    CurveIn,
+    CurveOut,
 }
 
 struct QuantizeMenu {
@@ -169,6 +194,7 @@ pub struct Inspector {
     follow_tempo: Option<bool>,
     menu: Option<QuantizeMenu>,
     version_open: bool,
+    more: bool,
     edit: Option<(Property, ui::Editor)>,
 }
 
@@ -187,6 +213,7 @@ impl Inspector {
             follow_tempo: None,
             menu: None,
             version_open: false,
+            more: false,
             edit: None,
         }
     }
@@ -292,6 +319,22 @@ impl Inspector {
                     ms,
                 }
             }
+            Property::Stretch => {
+                let Ok(percent) = text.trim_end_matches('%').trim().parse::<f64>() else {
+                    return false;
+                };
+                RegionEvent::Stretch { regions, percent }
+            }
+            Property::CurveIn | Property::CurveOut => {
+                let Ok(curve @ -99..=99) = text.parse::<i8>() else {
+                    return false;
+                };
+                RegionEvent::Curve {
+                    regions,
+                    incoming: property == Property::CurveIn,
+                    curve,
+                }
+            }
             Property::Gain => {
                 let Ok(db) = text.parse::<f32>() else {
                     return false;
@@ -321,7 +364,7 @@ impl Inspector {
             return row.child(editor.field.clone());
         }
         row.child(
-            div()
+            ui::findable(div().relative(), id, text.clone())
                 .id(id)
                 .debug_selector(|| id.into())
                 .truncate()
@@ -442,6 +485,7 @@ impl Inspector {
                 Some(text) if matches!(property, Property::FadeIn | Property::FadeOut) => {
                     format!("{text} ms")
                 }
+                Some(text) if property == Property::Stretch => format!("{text} %"),
                 Some(text) if property == Property::Gain => format!("{text} dB"),
                 Some(text) => text.clone(),
                 None => "—".into(),
@@ -517,6 +561,72 @@ impl Inspector {
                     });
                 })),
             );
+        }
+        if regions.iter().all(|r| r.fades_ms.is_some()) {
+            use moss_model::FadeType;
+            let stretch =
+                common(regions, |r| r.stretch).map(|s| format!("{}", (s * 10000.).round() / 100.));
+            panel = panel
+                .child(number("Stretch", Property::Stretch, stretch))
+                .child(
+                    ui::toggle("region-more", "More", self.more)
+                        .h(px(22.))
+                        .child(ui::chevron())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.more = !this.more;
+                            cx.notify();
+                        })),
+                );
+            if self.more {
+                let reason = regions.iter().find_map(|r| r.reverse_reason);
+                let checked = common(regions, |r| r.reverse) == Some(true);
+                let reverse = ui::checkbox("region-reverse", checked)
+                    .child("Reverse")
+                    .h(px(22.));
+                panel = if let Some(reason) = reason {
+                    panel
+                        .child(
+                            reverse
+                                .opacity(0.5)
+                                .cursor_default()
+                                .tooltip(ui::tip(reason)),
+                        )
+                        .child(div().text_xs().text_color(theme::text_dim()).child(reason))
+                } else {
+                    panel.child(reverse.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.emit(RegionEvent::Reverse {
+                            regions: this.ids(),
+                            reverse: !checked,
+                        })
+                    })))
+                };
+                let curve = |incoming| {
+                    common(regions, |r| if incoming { r.curves.0 } else { r.curves.1 })
+                        .map(|n| format!("{n:+}"))
+                };
+                panel = panel
+                    .child(number("In Curve", Property::CurveIn, curve(true)))
+                    .child(number("Out Curve", Property::CurveOut, curve(false)));
+                let kind = common(regions, |r| r.fade_type);
+                let buttons = [
+                    ("Out", FadeType::Out),
+                    ("X", FadeType::X),
+                    ("EqP", FadeType::EqP),
+                    ("X S", FadeType::XS),
+                ];
+                panel =
+                    panel.child(div().flex().gap_1().children(buttons.map(|(label, value)| {
+                        ui::toggle(label, label, Some(value) == kind)
+                            .flex_1()
+                            .h(px(22.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.emit(RegionEvent::FadeType {
+                                    regions: this.ids(),
+                                    kind: value,
+                                })
+                            }))
+                    })));
+            }
         }
         if let [region] = regions.as_slice()
             && let Some(version) = &region.version

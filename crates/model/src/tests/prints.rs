@@ -436,3 +436,89 @@ fn constant_tempo_keeps_existing_render_and_print_keys() {
         ]
     );
 }
+
+#[test]
+fn a_cross_on_a_continuous_cut_changes_the_print_but_never_doubles_the_sound() {
+    let (mut band, track, id, _) = duet();
+    let e = &mut band.editors[1];
+    let before = jobs(e)[0].recipe;
+    let right = e.split_clips(&[id], 2 * BAR).unwrap()[0];
+    assert_eq!(before, jobs(e)[0].recipe);
+    e.set_fade_length(&[id], false, 230.).unwrap();
+    e.set_fade_type(&[id], crate::FadeType::EqP).unwrap();
+    let after = jobs(e)[0].recipe;
+    assert_ne!(before, after);
+    e.set_fade_curve(&[id], false, 35).unwrap();
+    assert_ne!(after, jobs(e)[0].recipe);
+    assert_eq!(e.project().audio_spans(track).len(), 1);
+    for selected in [id, right] {
+        let part = e.project().render_spans(track, |c| c.id == selected, false);
+        assert_eq!((part[0].fade_in_ms, part[0].fade_out_ms), (0., 0.));
+    }
+}
+
+#[test]
+fn simultaneous_gain_stretch_and_fades_survive_and_invalidate_prints() {
+    let (mut band, _, id, _) = duet();
+    let old = jobs(&band.editors[1])[0].recipe;
+    band.editors[0].set_clip_gain(&[id], -4.).unwrap();
+    band.editors[0].stretch_regions(&[id], 1.5).unwrap();
+    band.editors[1].set_clip_fades(&[id], 40., 80.).unwrap();
+    band.editors[1].set_fade_curve(&[id], true, 55).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[1];
+    let c = e.project().clip(id).unwrap();
+    assert_eq!((c.gain_db, c.stretch, c.fade_in_curve), (-4., 1.5, 55));
+    let mut keys = std::collections::BTreeSet::from([old, jobs(e)[0].recipe]);
+    e.set_fade_curve(&[id], true, 56).unwrap();
+    assert!(keys.insert(jobs(e)[0].recipe));
+    e.set_fade_curve(&[id], false, 56).unwrap();
+    assert!(keys.insert(jobs(e)[0].recipe));
+    e.set_fade_type(&[id], crate::FadeType::X).unwrap();
+    assert!(keys.insert(jobs(e)[0].recipe));
+    e.set_region_reverse(&[id], true).unwrap();
+    assert!(keys.insert(jobs(e)[0].recipe));
+    assert_eq!(
+        FileHash(jobs(e)[0].recipe).to_string(),
+        "199e677592de8ce5f95f8196278d07d6d112c4d6a070d7caf71f1e78df5b2c0b"
+    );
+    band.editors[0].undo(crate::UndoScope::Edits).unwrap();
+    band.sync_all();
+    let c = band.editors[1].project().clip(id).unwrap();
+    assert_eq!((c.stretch, c.reverse, c.fade_out_curve), (1., true, 56));
+}
+
+#[test]
+fn older_print_keeps_whole_reversed_and_crossed_passages_only() {
+    for reverse in [true, false] {
+        let (mut band, track, id, slot) = duet();
+        let e = &mut band.editors[1];
+        if reverse {
+            e.set_region_reverse(&[id], true).unwrap();
+        } else {
+            e.add_recording(track, two_bars(2), 3 * BAR, 0, "").unwrap();
+            e.set_fade_length(&[id], false, 1000.).unwrap();
+            e.set_fade_type(&[id], crate::FadeType::EqP).unwrap();
+        }
+        assert_eq!(print(e, 100), 1);
+        e.set_slot_state(slot, hash(51)).unwrap();
+        band.sync_all();
+        let anna = &mut band.editors[0];
+        assert_eq!(exact(anna, track), [0]);
+        let parts = older(anna, track).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!((parts[0].file, parts[0].first_frame), (hash(100), 0));
+        let ids: Vec<_> = anna.project().clips_on(track).map(|c| c.id).collect();
+        if !reverse {
+            anna.set_clip_gain(&[id], -3.).unwrap();
+            assert!(
+                older(anna, track).is_none(),
+                "only one of the two inputs changed"
+            );
+        }
+        anna.set_clip_gain(&ids, -6.).unwrap();
+        assert!((older(anna, track).unwrap()[0].gain - 10f64.powf(-0.3)).abs() < 1e-9);
+        anna.trim_left(&[(id, BAR + BEAT)]).unwrap();
+        assert!(older(anna, track).is_none());
+    }
+}

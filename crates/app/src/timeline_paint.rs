@@ -558,10 +558,10 @@ fn paint_clip(
         }
         if let Some(sections) = sections.as_ref().filter(|_| stride == 1) {
             takes_paint::comp(t, w, &body, c, sections, start - c.start, p);
-            body.fades(c, start, project.tempo(), p);
+            body.fades(c, start, w, &t.preview, p);
         } else if let Some(wave) = wave {
             body.wave(wave.at_pass(start), start, end, p);
-            body.fades(c, start, project.tempo(), p);
+            body.fades(c, start, w, &t.preview, p);
         }
         if let Some(color) = stripe {
             let at = point(body.visible.left(), body.bounds.top());
@@ -886,39 +886,49 @@ impl Body<'_> {
         }
     }
 
-    fn fades(&self, c: &Clip, start: Ticks, tempo: &moss_model::TempoMap, p: &mut Painter) {
+    fn fades(&self, c: &Clip, start: Ticks, w: &Workspace, preview: &[Clip], p: &mut Painter) {
         let b = self.bounds;
-        for (duration, edge, direction) in [
-            (c.fade_in_ms, b.left(), 1.),
-            (c.fade_out_ms, b.right(), -1.),
-        ] {
-            if duration <= 0. {
+        let tempo = w.project().tempo();
+        let visible = b.intersect(&self.lanes);
+        for incoming in [true, false] {
+            let Some(fade) = w.region_fade(c, start, incoming, preview) else {
                 continue;
-            }
-            let at = if direction > 0. {
-                start
+            };
+            let (edge, dir) = if incoming {
+                (b.left(), 1.)
             } else {
-                start + c.length
+                (b.right(), -1.)
             };
-            let ticks = tempo.after_frames(
-                at,
-                duration * direction as f64 * moss_model::SAMPLE_RATE / 1000.,
-            );
-            let width = px((ticks.abs() / self.viewport.ticks_per_px()) as f32).min(b.size.width);
-            let steps = f32::from(width.max(b.size.height)).ceil() as usize;
-            let visible = b.intersect(&self.lanes);
-            // A long fade at high zoom can start millions of pixels away.
-            let index = |x: Pixels| {
-                (((x - edge) * direction / width).clamp(0., 1.) * steps as f32) as usize
-            };
-            let a = index(visible.left());
-            let b_end = index(visible.right());
-            for i in a.min(b_end)..a.max(b_end).saturating_add(1).min(steps) {
-                let f = i as f32 / steps as f32;
-                let at = point(edge + width * f * direction, b.bottom() - b.size.height * f);
-                if visible.contains(&at) {
-                    p.rect(Bounds::new(at, size(px(1.5), px(1.5))), theme::text());
+            let at = fade.edge;
+            let duration = fade.frames;
+            let frames = duration * fade.extent();
+            let width = px(
+                (tempo.after_frames(at, frames * dir).abs() / self.viewport.ticks_per_px()) as f32
+            )
+            .min(b.size.width);
+            let far = edge + width * dir as f32;
+            let mut x = edge.min(far).max(visible.left());
+            let right = edge.max(far).min(visible.right());
+            let mut last = [None; 2];
+            while x <= right {
+                let tick = at as f64 + f32::from(x - edge) as f64 * self.viewport.ticks_per_px();
+                let elapsed = (tempo.frames_at(tick) - tempo.frames_at(at as f64)) / duration;
+                for (i, prior) in last.iter_mut().enumerate() {
+                    if !fade.cross && i > 0 {
+                        break;
+                    }
+                    let gain = fade.gain(elapsed, i == 0);
+                    let y = b.bottom() - b.size.height * gain;
+                    let old = prior.replace(y).unwrap_or(y);
+                    p.rect(
+                        Bounds::new(
+                            point(x, y.min(old)),
+                            size(px(1.5), (y - old).abs() + px(1.5)),
+                        ),
+                        theme::text(),
+                    );
                 }
+                x += px(1.);
             }
         }
     }
@@ -1017,7 +1027,7 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
     let w = t.document.read(cx);
     let project = w.project();
     let (at, text, width) = if let Some(Gesture::Region(d)) = t.gesture
-        && let Some(c) = t.preview.iter().find(|c| c.id == d.id)
+        && let Some(c) = t.preview.iter().find(|c| c.id == d.target())
     {
         let position = Position::of(c.start, project.bars(), t.grid.division_length());
         let length = (c.repeats_until - c.start) / TICKS_PER_SHOWN_TICK;

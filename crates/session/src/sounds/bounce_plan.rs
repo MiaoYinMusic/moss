@@ -241,10 +241,19 @@ fn with_file_tails(plan: &Plan, tempo: &TempoMap, end: Ticks) -> Ticks {
         track.clips.iter().chain(prints)
     });
     clips.fold(end, |end, clip| {
-        let moment = tempo.after_frames(clip.end, 0.005 * SAMPLE_RATE).ceil() as Ticks;
-        let frames = tempo.frames_between(clip.start, clip.end);
-        let cut = clip.first_frame as f64 + frames + 1.0 < (clip.samples.len() / 2) as f64;
-        end.max(clip.end + if cut { moment } else { 0 })
+        let available = if clip.reversed {
+            clip.first_frame as f64
+        } else {
+            (clip.samples.len() / 2) as f64 - clip.first_frame as f64
+        } - tempo.frames_between(clip.start, clip.end);
+        let extra = if !clip.fade_out.is_seam && clip.fade_out.cross != moss_model::FadeType::Out {
+            f64::from(clip.fade_out.beyond).min(available.max(0.))
+        } else if available > 1. {
+            0.005 * SAMPLE_RATE
+        } else {
+            0.
+        };
+        end.max(clip.end + tempo.after_frames(clip.end, extra).ceil() as Ticks)
     })
 }
 
@@ -268,10 +277,14 @@ impl Material for Input<'_> {
         self.mix || self.piece.clips.contains(&id)
     }
     fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<moss_model::AudioSpan> {
-        if self.piece.path.is_none() {
-            project.heard_spans(track, |clip| self.includes_clip(clip.id))
+        if self.mix {
+            project.audio_spans(track)
         } else {
-            project.audio_spans_of(track, |clip| self.includes_clip(clip.id))
+            project.render_spans(
+                track,
+                |clip| self.includes_clip(clip.id),
+                self.piece.path.is_none(),
+            )
         }
     }
     fn bypass_effects(&self) -> bool {
