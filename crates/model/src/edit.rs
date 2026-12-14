@@ -11,6 +11,7 @@ mod routing;
 mod slots;
 mod song;
 mod takes;
+mod tempo;
 mod tracks;
 
 pub use automation::AutomationPass;

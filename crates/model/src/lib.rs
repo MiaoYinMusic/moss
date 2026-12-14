@@ -37,7 +37,6 @@ mod table;
 mod takes;
 mod tempo;
 mod time;
-pub use tempo::TempoMap;
 mod value;
 
 pub use bars::{Bar, Bars, Beat};
@@ -60,11 +59,12 @@ pub use play::{AudioSpan, Performance, PlayControl, PlayNote};
 pub use print::{NewPrint, Passage, PassageSound, Print, PrintJob, PrintRecipe, Printed, Segment};
 pub use project::{
     Clip, Control, Dirty, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB, Note,
-    Person, Project, Recipe, Recording, Slot, Source, SourceKind, Track, Version,
+    Person, Project, Recipe, Recording, Slot, Source, SourceKind, TempoPoint, Track, Version,
 };
 pub use recipe::{Fit, RenderJob};
 pub use table::Document;
 pub use takes::{Choice, Chosen, Comp, CompPart, Section, Take, TakeFolder};
+pub use tempo::TempoMap;
 pub use time::{
     Bpm, MAX_TIME, SAMPLE_RATE, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
     TimeSignature,

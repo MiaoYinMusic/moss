@@ -1221,3 +1221,42 @@ fn changing_the_current_tempo_respects_zero_and_limits() {
     assert_eq!(e.project().tempo().constant(), Some(e.project().bpm()));
     check(&e);
 }
+
+#[test]
+fn a_passage_of_tempo_replaces_what_was_there_and_can_start_with_the_song() {
+    let mut e = editor(0);
+    let lane = Automated::Tempo;
+    let bpm = |value| crate::Bpm::new(value).unwrap();
+    e.add_points(lane, &[(BEAT, 70.), (2 * BEAT, 80.), (9 * BEAT, 90.)])
+        .unwrap();
+    let before = e.project().clone();
+
+    let passage = [
+        (0, bpm(100.), Some(0.)),
+        (4 * BEAT, bpm(140.), Some(7.)),
+        (8 * BEAT, bpm(60.), None),
+    ];
+    let new = e.write_tempo(&passage).unwrap();
+    assert_eq!(new.len(), 2);
+    let points: Vec<_> = e.project().tempo_points().collect();
+    let shown: Vec<_> = points.iter().map(|it| (it.tick, it.bpm, it.bend)).collect();
+    assert_eq!(shown[..1], passage[..1]);
+    assert_eq!(shown[1], (4 * BEAT, bpm(140.), Some(1.)));
+    assert_eq!(shown[2..], [passage[2], (9 * BEAT, bpm(90.), None)]);
+    assert_eq!(points[0].id, None);
+    assert_eq!(e.project().tempo_point_at(5 * BEAT), points[1]);
+    assert_eq!(e.project().tempo_point_at(-5), points[0]);
+    // The tempo at the start leads to the next one, as any other.
+    assert_eq!(e.project().tempo().bpm_at((2 * BEAT) as f64), bpm(120.));
+    check(&e);
+
+    e.bend_tempo_start(None).unwrap();
+    assert_eq!(e.project().tempo().bpm_at((2 * BEAT) as f64), bpm(100.));
+    e.undo(UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(*e.project(), before);
+
+    assert!(e.write_tempo(&[(-1, bpm(100.), None)]).is_err());
+    assert!(e.write_tempo(&[]).unwrap().is_empty());
+    assert_eq!(*e.project(), before);
+}

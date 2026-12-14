@@ -41,6 +41,15 @@ impl From<Bpm> for TempoMap {
 impl TempoMap {
     /// At equal times the last point wins. A bend leads to the next point.
     pub fn new(first: Bpm, points: impl IntoIterator<Item = (Ticks, Bpm, Option<f64>)>) -> Self {
+        Self::with_ramp(first, None, points)
+    }
+
+    /// The same, where the first tempo can lead to the next one too.
+    pub fn with_ramp(
+        first: Bpm,
+        bend: Option<f64>,
+        points: impl IntoIterator<Item = (Ticks, Bpm, Option<f64>)>,
+    ) -> Self {
         let mut points: Vec<_> = points
             .into_iter()
             .filter(|p| (1..=MAX_TIME).contains(&p.0))
@@ -63,7 +72,8 @@ impl TempoMap {
                 steps.push(Step { tick, frame, bpm });
             }
         };
-        let mut points = points.into_iter().peekable();
+        let start = std::iter::once((0, first, bend));
+        let mut points = start.chain(points).peekable();
         while let Some((start, from, bend)) = points.next() {
             push(start, from);
             if let (Some(bend), Some(&(end, to, _))) = (bend, points.peek()) {

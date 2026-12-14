@@ -10,8 +10,8 @@ use crate::print::Prints;
 use crate::takes::Members;
 use crate::{
     Automated, Bars, Bpm, BusSend, ChangeId, Chosen, ClipId, CompId, ControlId, ControlKind,
-    Device, FileHash, FlexMap, FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, SendId,
-    SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind,
+    Device, FileHash, FlexMap, FlexMode, Loop, NoteId, ObjectId, PersonId, Placement, PointId,
+    SendId, SlotId, SourceId, TakeFolder, TakeFolderId, Ticks, TimeSignature, TrackId, TrackKind,
     VersionId,
 };
 
@@ -298,6 +298,17 @@ pub(crate) struct Versions {
     pub by_source: BTreeMap<SourceId, Vec<VersionId>>,
 }
 
+/// A place where the tempo of the song changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TempoPoint {
+    /// `None` at the start of the song, where there always is a tempo.
+    pub id: Option<PointId>,
+    pub tick: Ticks,
+    pub bpm: Bpm,
+    /// `None` holds the tempo until the next point. Zero is a straight ramp.
+    pub bend: Option<f64>,
+}
+
 /// The tracks, clips and everything else that a document describes.
 ///
 /// It can only be read. [`Editor`](crate::Editor) changes it.
@@ -306,7 +317,8 @@ pub struct Project {
     pub(crate) name: String,
     pub(crate) bpm: Bpm,
     pub(crate) tempo: crate::TempoMap,
-    pub(crate) bends: BTreeMap<crate::PointId, f64>,
+    pub(crate) bends: BTreeMap<PointId, f64>,
+    pub(crate) start_bend: Option<f64>,
     pub(crate) bars: Bars,
     /// Without the main output.
     pub(crate) tracks: BTreeMap<TrackId, Track>,
@@ -379,8 +391,36 @@ impl Project {
         &self.tempo
     }
 
-    pub fn bend(&self, id: crate::PointId) -> Option<f64> {
+    /// How a tempo point leads to the next one, see
+    /// [`Editor::bend_points`](crate::Editor::bend_points).
+    pub fn bend(&self, id: PointId) -> Option<f64> {
         self.bends.get(&id).copied()
+    }
+
+    /// Everything that the tempo is made of, from the start of the song.
+    pub fn tempo_points(&self) -> impl Iterator<Item = TempoPoint> + '_ {
+        let start = TempoPoint {
+            id: None,
+            tick: 0,
+            bpm: self.bpm,
+            bend: self.start_bend,
+        };
+        let points = self.points.get(&Automated::Tempo);
+        let points = points.into_iter().flat_map(|points| points.list.iter());
+        // One at zero has no effect.
+        let later = points.filter(|point| point.tick > 0);
+        std::iter::once(start).chain(later.map(|point| TempoPoint {
+            id: Some(point.id),
+            tick: point.tick,
+            bpm: Bpm::new(point.value).unwrap_or_default(),
+            bend: self.bend(point.id),
+        }))
+    }
+
+    /// The last one at or before `tick`.
+    pub fn tempo_point_at(&self, tick: Ticks) -> TempoPoint {
+        let before = self.tempo_points().take_while(|it| it.tick <= tick.max(0));
+        before.last().expect("there is a tempo at zero")
     }
 
     pub fn bpm(&self) -> Bpm {

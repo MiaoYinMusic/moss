@@ -56,7 +56,7 @@ impl Project {
         let mut new_member = false;
         // Whether a clip that is hidden may have got what it was missing.
         let mut arrived = false;
-        let old_bpm = self.bpm;
+        let old_start = (self.bpm, self.start_bend);
 
         for id in touched {
             let Some(record) = document.record(id) else {
@@ -66,6 +66,8 @@ impl Project {
                 self.name = record.text(Field::NAME).to_owned();
                 let bpm = record.number(Field::BPM).and_then(Bpm::new);
                 self.bpm = bpm.unwrap_or_default();
+                let bend = record.number(Field::BEND);
+                self.start_bend = bend.map(|bend| bend.clamp(-1., 1.));
                 dirty.other = true;
                 continue;
             }
@@ -208,7 +210,8 @@ impl Project {
             let changed = self.refresh_routes();
             dirty.tracks.extend(changed);
         }
-        let tempo_changed = self.bpm != old_bpm || points.contains_key(&Automated::Tempo);
+        let tempo_changed =
+            (self.bpm, self.start_bend) != old_start || points.contains_key(&Automated::Tempo);
         for (of, ids) in points {
             self.refresh_points(of, ids, document);
             dirty.tracks.extend(self.track_of(of));
@@ -301,7 +304,7 @@ impl Project {
             let values = points
                 .iter()
                 .filter_map(|p| Some((p.tick, Bpm::new(p.value)?, self.bend(p.id))));
-            self.tempo = crate::TempoMap::new(self.bpm, values);
+            self.tempo = crate::TempoMap::with_ramp(self.bpm, self.start_bend, values);
             if let Some(lane) = self.points.get_mut(&Automated::Tempo) {
                 let steps = std::iter::once((0, self.bpm.get()))
                     .chain(self.tempo.changes().map(|(t, b)| (t, b.get())));

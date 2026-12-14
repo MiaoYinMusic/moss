@@ -65,55 +65,13 @@ impl Editor {
         AutomationPass(self.history.steps.len())
     }
 
-    /// Changes the last tempo point at or before the playhead.
-    pub fn set_tempo_at(&mut self, tick: Ticks, bpm: crate::Bpm) -> Result<(), EditError> {
-        let of = Automated::Tempo;
-        let list = self.project.points(of);
-        match list.iter().rev().find(|p| p.tick > 0 && p.tick <= tick) {
-            Some(p) => self.change_points(
-                of,
-                &[Point {
-                    value: bpm.get(),
-                    ..*p
-                }],
-                "Change Tempo",
-            ),
-            None => self.set_bpm(bpm),
-        }
-    }
-
-    /// None holds the value until the next point. Zero makes a linear ramp.
-    pub fn bend_points(
-        &mut self,
-        of: Automated,
-        ids: &[PointId],
-        bend: Option<f64>,
-    ) -> Result<(), EditError> {
-        if of != Automated::Tempo {
-            return Err(EditError::WrongKind(
-                "choose tempo points to make a tempo ramp",
-            ));
-        }
-        let bend = bend.map(finite).transpose()?.map(|b| b.clamp(-1., 1.));
-        self.edit(ChangeKind::Edit, "Change Tempo Ramp", |editor| {
-            for &id in ids {
-                if crate::mixing::point(id, of, &editor.document).is_some()
-                    && editor.project.bend(id) != bend
-                {
-                    editor.put(id, Field::BEND, bend);
-                }
-            }
-            Ok(())
-        })
-    }
-
     /// Adds points to a curve, as times and values.
     pub fn add_points(
         &mut self,
         of: Automated,
         points: &[(Ticks, f64)],
     ) -> Result<Vec<PointId>, EditError> {
-        let label = title("Add", points.len(), "Automation Point");
+        let label = title("Add", points.len(), of.point());
         self.edit(ChangeKind::Edit, &label, |editor| {
             if let Some(lane) = editor.check_automated(of)? {
                 return points
@@ -148,7 +106,7 @@ impl Editor {
     /// Other points that the group passes on its way are deleted. Those between
     /// the moved ones stay.
     pub fn move_points(&mut self, of: Automated, points: &[Point]) -> Result<(), EditError> {
-        let label = title("Move", points.len(), "Automation Point");
+        let label = title("Move", points.len(), of.point());
         self.edit(ChangeKind::Edit, &label, |editor| {
             if let Some(lane) = editor.check_automated(of)? {
                 return lane.change(editor, points, true, &label);
@@ -168,7 +126,7 @@ impl Editor {
     }
 
     pub fn delete_points(&mut self, of: Automated, ids: &[PointId]) -> Result<(), EditError> {
-        let label = title("Delete", ids.len(), "Automation Point");
+        let label = title("Delete", ids.len(), of.point());
         self.edit(ChangeKind::Edit, &label, |editor| {
             if let Some(lane) = editor.check_automated(of)? {
                 return lane.delete(editor, ids);
@@ -444,7 +402,7 @@ impl Editor {
         Ok(())
     }
 
-    fn drop_points(&mut self, of: Automated, goes: impl Fn(&Point) -> bool) {
+    pub(super) fn drop_points(&mut self, of: Automated, goes: impl Fn(&Point) -> bool) {
         for point in self.project.points(of).iter().filter(|point| goes(point)) {
             self.put(point.id, Field::DELETED, true);
         }
@@ -456,6 +414,16 @@ impl Editor {
             self.put_point(to, point.tick, point.value)?;
         }
         Ok(())
+    }
+}
+
+impl Automated {
+    /// What one of its points is called in the history.
+    fn point(self) -> &'static str {
+        match self {
+            Self::Tempo => "Tempo Point",
+            _ => "Automation Point",
+        }
     }
 }
 
