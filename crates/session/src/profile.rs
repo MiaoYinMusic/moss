@@ -20,6 +20,8 @@ const UNUSABLE: &str = "Moss cannot use its folder for settings";
 /// it, such as its settings and the list of recent projects.
 pub struct Profile {
     folder: PathBuf,
+    /// Only for this launch. Never serialized with the profile.
+    pub(crate) monitor_anyway: std::cell::Cell<bool>,
     data: RefCell<Data>,
     /// Released by the system even if Moss crashes.
     _lock: File,
@@ -73,6 +75,7 @@ impl Profile {
         let is_new = parsed.is_none();
         let profile = Self {
             folder: folder.to_owned(),
+            monitor_anyway: Default::default(),
             data: RefCell::new(parsed.unwrap_or_else(Data::new)),
             _lock: lock,
         };

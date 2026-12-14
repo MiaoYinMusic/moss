@@ -584,6 +584,8 @@ impl Singer {
     }
 
     fn on(mut rig: Rig) -> Self {
+        // This fixture cables the output back into the recording input.
+        rig.set_software_monitoring(false);
         let add = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
         let track = add.unwrap();
         let microphone = rig.use_offline_input(1);

@@ -139,7 +139,9 @@ fn record_clicks(rate: f64, latency: Duration, has_limiter: bool) -> Vec<i64> {
     }
     let (input, mut microphone) = rig.core.engine.open_offline_input(rate, 1, latency);
     let session = &mut *rig;
-    session.recording.use_input(&session.core, input);
+    // The cable loop below feeds the output back to its own input.
+    session.set_software_monitoring(false);
+    session.recording.use_input(&mut session.core, input);
     rig.arm_track(track, true);
 
     let start = rig.host_time();
@@ -253,6 +255,7 @@ fn the_old_take_is_silent_while_a_new_one_is_recorded() {
     let track = add.unwrap();
     (rig.core.engine).set_processor(key_of(track), 1, Some(Box::new(Hum)));
     let preferences = Preferences {
+        software_monitoring: false,
         metronome_while_recording: false,
         ..Preferences::default()
     };
@@ -446,7 +449,7 @@ fn the_key_and_the_impulse_land_on_the_same_sample() {
         let latency = Duration::from_millis(23);
         let (input, mut feed) = rig.core.engine.open_offline_input(SAMPLE_RATE, 1, latency);
         let session = &mut *rig;
-        session.recording.use_input(&session.core, input);
+        session.recording.use_input(&mut session.core, input);
         rig.arm_track(voice, true);
         rig.seek(BAR);
         rig.record().unwrap();

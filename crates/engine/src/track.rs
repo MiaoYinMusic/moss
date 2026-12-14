@@ -234,6 +234,11 @@ pub(crate) struct Track {
     /// Where the track is in the current plan. It is silent without a place.
     pub place: Option<usize>,
     pub performance: Performance,
+    pub monitor: crate::monitor::Switch,
+    pub carries_input: bool,
+    monitored: Box<Stereo>,
+    before_inserts: Option<[f32; 2]>,
+    clip_gain: [f32; MAX_BLOCK],
     /// It was removed, and is fading out.
     pub is_leaving: bool,
     /// The latency of all processors together, as of this callback.
@@ -277,6 +282,11 @@ impl Track {
             key,
             place: None,
             performance: Performance::new(),
+            monitor: Default::default(),
+            carries_input: false,
+            monitored: silence(),
+            before_inserts: None,
+            clip_gain: [1.; MAX_BLOCK],
             is_leaving: false,
             latency: 0,
             meter,
@@ -385,7 +395,7 @@ impl Track {
         if stop_live {
             self.performance.release_live();
         }
-        if !tail && (stop_live || !self.performance.is_played_live()) {
+        if !tail && !self.carries_input && (stop_live || !self.performance.is_played_live()) {
             self.processors().for_each(|processor| processor.reset());
         }
     }
@@ -435,7 +445,13 @@ impl Track {
 
     /// Own clips wait for the latest input. On instrument tracks the
     /// incoming edges also wait for slot zero before joining the signal.
-    pub fn prepare_input(&mut self, track: &PlanTrack, facts: Facts, block: &Block) -> &mut Stereo {
+    pub fn prepare_input(
+        &mut self,
+        track: &PlanTrack,
+        facts: Facts,
+        block: &Block,
+        input: Option<&crate::monitor::Reader>,
+    ) -> (&mut Stereo, Option<&mut Stereo>) {
         let delay = self.input_time();
         let clips = if self.is_instrument {
             &mut self.clips
@@ -444,7 +460,23 @@ impl Track {
         };
         self.input
             .render(&track.clips, facts.longest_clip, block, delay, clips);
-        clips
+        if self.monitor.active() {
+            self.monitor.mix(
+                input,
+                clips,
+                &mut self.clip_gain[..block.frames],
+                self.bypass_step,
+            );
+        } else if !self.prints.is_empty() {
+            self.clip_gain[..block.frames].fill(1.);
+        }
+        let monitored = self.carries_input.then(|| {
+            for channel in &mut *self.monitored {
+                channel[..block.frames].fill(0.);
+            }
+            &mut *self.monitored
+        });
+        (clips, monitored)
     }
 
     pub fn start(
@@ -457,6 +489,14 @@ impl Track {
         block: &Block,
     ) {
         self.is_unheard = false;
+        if self.carries_input {
+            // If this bus only hears the microphone, we know its exact
+            // contribution even after a compressor or a stereo effect.
+            let shared = !self.monitor.on
+                && (0..2)
+                    .any(|i| self.signal[i][..block.frames] != self.monitored[i][..block.frames]);
+            self.before_inserts = shared.then(|| peaks(&self.signal, block.frames));
+        }
         let extra = std::mem::take(&mut automation.state.residual);
         if extra != [0.0; 2] {
             let now = self.residual.value();
@@ -502,6 +542,14 @@ impl Track {
             print
                 .input
                 .render(clips, print.longest, block, self.slot_time, &mut self.clips);
+            for channel in &mut *self.clips {
+                for (sample, gain) in channel[..block.frames]
+                    .iter_mut()
+                    .zip(self.clip_gain.iter())
+                {
+                    *sample *= gain;
+                }
+            }
             self.add_clips(block.frames);
         }
     }
@@ -629,6 +677,25 @@ impl Track {
 
     pub fn finish(&mut self, automation: &Automation) {
         let n = automation.frames;
+        if self.carries_input {
+            if self.before_inserts.is_none() {
+                for (out, signal) in self.monitored.iter_mut().zip(&*self.signal) {
+                    out[..n].copy_from_slice(&signal[..n]);
+                }
+            } else if let Some(before) = self.before_inserts
+                && self.slots.iter().any(Slot::is_active)
+            {
+                // A shared nonlinear insert cannot be run twice. Estimate
+                // its gain from the block, keeping playback out of the guard.
+                let after = peaks(&self.signal, n);
+                for (i, channel) in self.monitored.iter_mut().enumerate() {
+                    let gain = after[i] / before[i].max(1e-8);
+                    for sample in &mut channel[..n] {
+                        *sample *= gain;
+                    }
+                }
+            }
+        }
         self.delay.store(
             self.needs_history,
             &self.signal[0][..n],
@@ -669,7 +736,7 @@ impl Track {
         edge: usize,
         track: &PlanTrack,
         timeline: &Timeline,
-        mix: &mut Stereo,
+        (mix, monitored): (&mut Stereo, Option<&mut Stereo>),
         frames: usize,
     ) {
         let single = self.routes.edges.len() == 1;
@@ -683,6 +750,27 @@ impl Track {
         }
         let old = route.old_delay.replace(route.delay).unwrap_or(route.delay);
         let delayed = old != 0 || route.delay != 0;
+        if self.carries_input
+            && let Some(dest) = monitored
+        {
+            let [left, right] = &mut *self.dry;
+            left[..frames].copy_from_slice(&self.monitored[0][..frames]);
+            right[..frames].copy_from_slice(&self.monitored[1][..frames]);
+            let mut level = route.level;
+            level.apply(
+                track,
+                route.send,
+                timeline,
+                self.latency + route.delay,
+                &mut left[..frames],
+                &mut right[..frames],
+            );
+            for (channel, source) in dest.iter_mut().zip(&*self.dry) {
+                for (sum, sample) in channel[..frames].iter_mut().zip(source) {
+                    *sum += sample;
+                }
+            }
+        }
         let buffer = if single {
             &mut self.signal
         } else {
@@ -729,6 +817,10 @@ impl Track {
     pub fn publish_peaks(&mut self) {
         self.meter.raise(std::mem::take(&mut self.peaks));
     }
+}
+
+fn peaks(signal: &Stereo, frames: usize) -> [f32; 2] {
+    [0, 1].map(|i| signal[i][..frames].iter().fold(0f32, |p, s| p.max(s.abs())))
 }
 
 #[cfg(test)]

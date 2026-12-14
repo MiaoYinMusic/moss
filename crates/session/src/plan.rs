@@ -279,7 +279,11 @@ impl Planner {
                 Some(overlay) => overlay.onto(&planned),
                 None => (planned.notes, planned.controls),
             };
-            let (clips, prints) = joined(&planned.clips, material);
+            let (clips, prints) = if mix.recorded.contains(&id) {
+                (Arc::from([]), Vec::new())
+            } else {
+                joined(&planned.clips, material)
+            };
             PlanTrack {
                 is_instrument: kind == TrackKind::Instrument,
                 notes,
@@ -413,7 +417,9 @@ impl Mix {
             key,
             gain: gain_of(held(volume).unwrap_or(track.volume_db)),
             pan: held(pan).unwrap_or(track.pan) as f32,
-            muted: is_muted || self.solo.silences(id) || self.recorded.contains(&id),
+            muted: is_muted
+                || self.solo.silences(id)
+                || (self.recorded.contains(&id) && !self.listening.contains(&id)),
             output: track.output.map(key_of),
             output_is_off: track
                 .output

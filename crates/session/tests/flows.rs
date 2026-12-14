@@ -218,6 +218,8 @@ fn ready_instrument(rig: &mut Rig, name: &str) -> (TrackId, SlotId) {
 }
 
 fn add_voice_track(rig: &mut Rig) -> TrackId {
+    // Singer::sing adds the directly monitored voice to the mix itself.
+    rig.set_software_monitoring(false);
     let added = rig.edit(|editor| editor.add_track(TrackKind::Audio, "Voice", None));
     let track = added.unwrap();
     rig.arm_track(track, true);

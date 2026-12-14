@@ -62,7 +62,7 @@ scripts/bundle.sh --open
 Choose **New Project**, give it a name and click **Create**.
 
 - **For keys**, press `⌥⌘S` for a software instrument track. Press `I` if the Inspector is hidden. Click **Instrument** on the channel strip and choose a VST3 instrument. Play a MIDI keyboard or press `⌘K` to play from the computer keyboard.
-- **For vocals**, press `⌥⌘A` for an audio track. Choose your interface in **Settings → Audio**, then the input of the track in the first slot of its channel strip. Press `⌃R` to arm the selected track. Arm several tracks with different inputs to record them together. Use direct monitoring on your audio interface to hear yourself.
+- **For vocals**, press `⌥⌘A` for an audio track. Choose your interface in **Settings → Audio**, then the input of the track in the first slot of its channel strip. Press `⌃R` to arm the selected track. Arm several tracks with different inputs to record them together. Press `⌃I` or click **I** on the track or channel strip to hear yourself through the track’s effects, even during playback. Use headphones to avoid feedback. By default, armed tracks also monitor while stopped or recording.
 
 Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
 
@@ -158,7 +158,7 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 | Stage | Scope |
 | --- | --- |
 | Working today | MIDI file import and export, MIDI and microphone recording, VST3, arranging, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce and sharing between two local copies |
-| Current limits | One tempo per song, no software input monitoring |
+| Current limits | One tempo per song |
 | Next | Sharing across Macs |
 | Planned | Stem export, tempo changes |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |

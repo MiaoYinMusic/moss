@@ -64,10 +64,14 @@ pub(crate) enum Message {
     Loop(Option<(Ticks, Ticks)>),
     Metronome(bool),
     LiveTrack(Option<TrackKey>),
+    ResetInput,
+    Input(Box<crate::monitor::Reader>),
+    Monitor(TrackKey, Option<crate::monitor::Selection>),
 }
 
 /// Objects the audio thread is done with, on their way to being freed.
 pub(crate) enum Garbage {
+    Input(Box<crate::monitor::Reader>),
     Plan(#[allow(dead_code, reason = "only dropped")] Box<Compiled>),
     Track(Box<Track>),
     Processor(Box<dyn AudioProcessor>),
@@ -78,6 +82,10 @@ impl Garbage {
     pub fn into_processors(self) -> Vec<Box<dyn AudioProcessor>> {
         match self {
             Self::Plan(_) => Vec::new(),
+            Self::Input(reader) => {
+                drop(reader);
+                Vec::new()
+            }
             Self::Track(track) => track.into_processors().collect(),
             Self::Processor(processor) => vec![processor],
         }
@@ -144,6 +152,8 @@ pub(crate) struct Renderer {
     nothing: PlanTrack,
     live_track: Option<TrackKey>,
     live: LiveReader,
+    input: Option<Box<crate::monitor::Reader>>,
+    monitored: Box<Stereo>,
 
     state: State,
     /// Playback since the last jump, and how many frames of it are done.
@@ -195,7 +205,7 @@ impl Inputs {
         &self,
         before: &mut [Box<Track>],
         after: &mut [Box<Track>],
-        mix: &mut Stereo,
+        (mix, mut monitored): (&mut Stereo, Option<&mut Stereo>),
         plan: &Compiled,
         nothing: &PlanTrack,
         frames: usize,
@@ -211,7 +221,13 @@ impl Inputs {
             };
             input = source.routes.edges[edge].next;
             let from = source.place.map_or(nothing, |p| &plan.plan.tracks[p]);
-            source.mix_into(edge, from, &plan.timeline, mix, frames);
+            source.mix_into(
+                edge,
+                from,
+                &plan.timeline,
+                (mix, monitored.as_deref_mut()),
+                frames,
+            );
         }
     }
 }
@@ -240,6 +256,8 @@ impl Renderer {
             scratch: Scratch::new(),
             nothing: PlanTrack::default(),
             live_track: None,
+            input: None,
+            monitored: silence(),
             live,
             state: State::Stopped,
             stretch: Stretch {
@@ -305,7 +323,7 @@ impl Renderer {
     ) {
         self.receive();
         let frames = output.len() / channels.max(1);
-        self.begin_callback(frames);
+        self.begin_callback(frames, timing.now);
         let nanos_per_frame = 1e9 / self.sample_rate;
         let length = (frames as f64 * nanos_per_frame) as u64;
         let due_at = self.due_at.replace(timing.heard_at + length);
@@ -315,6 +333,9 @@ impl Renderer {
             self.start_run();
             // And perhaps the output has a shorter latency now.
             self.live.forget_delay();
+            if let Some(input) = &mut self.input {
+                input.reset();
+            }
         }
         (self.live).receive(timing.now, timing.heard_at, length);
         let deadlines = Deadlines {
@@ -416,6 +437,21 @@ impl Renderer {
                 }
                 Message::Loop(range) => self.looping = range.filter(|(start, end)| start < end),
                 Message::Metronome(on) => self.metronome_on = on,
+                Message::ResetInput => self.reset_input(),
+                Message::Input(reader) => {
+                    if let Some(old) = self.input.replace(reader) {
+                        self.retire(Garbage::Input(old));
+                    }
+                    for track in &mut self.tracks {
+                        track.monitor.disconnect();
+                        track.monitor.select(None);
+                    }
+                }
+                Message::Monitor(key, source) => {
+                    if let Some(track) = self.track(key) {
+                        track.monitor.select(source);
+                    }
+                }
                 Message::LiveTrack(key) => {
                     if key != self.live_track
                         && let Some(old) = self.live_track
@@ -557,11 +593,33 @@ impl Renderer {
         self.start_run();
     }
 
-    fn begin_callback(&mut self, frames: usize) {
+    pub fn reset_input(&mut self) {
+        if let Some(input) = &mut self.input {
+            input.reset();
+            input
+                .status
+                .changed
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    fn begin_callback(&mut self, frames: usize, now: u64) {
         self.indices[..self.plan.plan.tracks.len()].fill(usize::MAX);
+        let enabled = self.input.as_ref().is_some_and(|r| r.enabled());
+        let mut listening = false;
         let final_mix = self.tracks.len();
         self.inputs[..=final_mix].fill(Inputs::default());
         for (index, track) in self.tracks.iter_mut().enumerate() {
+            track.monitor.on = enabled
+                && !track.is_leaving
+                && track
+                    .monitor
+                    .selection
+                    .is_some_and(|s| !s.stopped_only || self.state != State::Playing);
+            // Keep the fade out of the compensation history too. Otherwise
+            // it can sound again when the playback delay comes back.
+            track.carries_input = track.monitor.active();
+            listening |= track.carries_input;
             track.measure_latency(frames);
             track.routes.prune();
             if let Some(place) = track.place {
@@ -569,6 +627,9 @@ impl Renderer {
             }
         }
 
+        if let Some(input) = &mut self.input {
+            input.begin(frames, self.sample_rate, now, listening);
+        }
         let mut latency = 0;
         for &place in &self.plan.graph.order {
             let i = self.indices[place];
@@ -578,10 +639,12 @@ impl Renderer {
             let track = &mut self.tracks[i];
             track.latency = (track.latency + track.arrival).min(MAX_LATENCY);
             let end = track.latency;
+            let live = track.carries_input;
             for edge in &self.plan.graph.nodes[place].edges {
                 if let Some(to) = edge.to {
                     if let Some(target) = self.tracks.get_mut(self.indices[to]) {
                         target.arrival = target.arrival.max(end);
+                        target.carries_input |= live;
                     }
                 } else {
                     latency = latency.max(end);
@@ -589,6 +652,33 @@ impl Renderer {
             }
         }
 
+        if listening {
+            // Move the common wait of a bus back to its playback inputs.
+            // Work backwards so a chain of buses can pass all of it back.
+            for &place in self.plan.graph.order.iter().rev() {
+                let i = self.indices[place];
+                if i == usize::MAX
+                    || !self.tracks[i].carries_input
+                    || self.tracks[i].monitor.active()
+                {
+                    continue;
+                }
+                let latest = self.plan.graph.nodes[place]
+                    .edges
+                    .iter()
+                    .map(|edge| {
+                        edge.to
+                            .and_then(|p| self.tracks.get(self.indices[p]))
+                            .map_or(latency, |t| t.input_time())
+                    })
+                    .min()
+                    .unwrap_or(latency);
+                let track = &mut self.tracks[i];
+                let slack = latest.saturating_sub(track.latency);
+                track.arrival += slack;
+                track.latency += slack;
+            }
+        }
         self.link_inputs(latency);
         if latency != self.latency {
             // The same position is now heard at another time.
@@ -617,7 +707,11 @@ impl Renderer {
                 } else {
                     after[j - i - 1].input_time()
                 };
-                route.delay = arrival.saturating_sub(source.latency);
+                route.delay = if source.monitor.active() {
+                    0
+                } else {
+                    arrival.saturating_sub(source.latency)
+                };
                 source.needs_history |= route.delay > 0 || route.old_delay.unwrap_or(0) > 0;
                 route.next = self.inputs[j].first.replace((i, e));
                 self.inputs[j].count += usize::from(!route.held);
@@ -744,6 +838,9 @@ impl Renderer {
         callback: (u64, usize),
         deadline: Instant,
     ) {
+        if let Some(input) = &mut self.input {
+            input.render(frames, self.sample_rate);
+        }
         let transport = self.transport();
         let playing = self.state == State::Playing;
         let block = Block {
@@ -781,7 +878,7 @@ impl Renderer {
                     Some(p) => (&self.plan.plan.tracks[p], self.plan.facts[p]),
                     None => (&self.nothing, Facts::default()),
                 };
-                let mix = track.prepare_input(plan, facts, &block);
+                let mix = track.prepare_input(plan, facts, &block, self.input.as_deref());
                 self.inputs[i].mix(before, after, mix, &self.plan, &self.nothing, frames);
                 let state = match track.place {
                     Some(p) => &mut self.plan.states[p],
@@ -890,15 +987,36 @@ impl Renderer {
         for channel in &mut *self.mix {
             channel[..frames].fill(0.0);
         }
+        for channel in &mut *self.monitored {
+            channel[..frames].fill(0.);
+        }
         self.inputs[self.tracks.len()].mix(
             &mut self.tracks,
             &mut [],
-            &mut self.mix,
+            (&mut self.mix, Some(&mut self.monitored)),
             &self.plan,
             &self.nothing,
             frames,
         );
         let [left, right] = &mut *self.mix;
+        if let Some(input) = self.input.as_mut() {
+            let [l, r] = &mut *self.monitored;
+            let mut master = self.master;
+            master.apply(&mut l[..frames], &mut r[..frames]);
+            for i in 0..frames {
+                if input
+                    .guard
+                    .check(l[i].abs().max(r[i].abs()), self.sample_rate)
+                {
+                    input
+                        .status
+                        .tripped
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    input.guard = Default::default();
+                    break;
+                }
+            }
+        }
         (self.master).apply(&mut left[..frames], &mut right[..frames]);
         for (channel, (mix, clicks)) in self.mix.iter_mut().zip(&*self.clicks).enumerate() {
             for (sample, click) in mix[..frames].iter_mut().zip(clicks) {

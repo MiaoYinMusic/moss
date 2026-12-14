@@ -51,6 +51,8 @@ impl Band {
             ..Preferences::default()
         };
         rig.set_preferences(preferences).unwrap();
+        // Leave headroom for all three monitored inputs together.
+        rig.set_master_volume(-6.);
         let [bass, voice, piano] = ["Bass", "Voice", "Piano"].map(|name| add_track(&mut rig, name));
         let interface = rig.use_offline_input(8);
         rig.set_track_input(bass, mono(1)).unwrap();

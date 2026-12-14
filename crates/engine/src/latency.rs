@@ -165,3 +165,110 @@ mod tests {
         }
     }
 }
+
+#[derive(Default)]
+struct Port {
+    transport: Option<u32>,
+    source: Option<u32>,
+    terminal: Option<u32>,
+}
+
+fn port(id: &str, scope: u32) -> Port {
+    use objc2_core_audio::{
+        kAudioDevicePropertyDataSource, kAudioDevicePropertyTransportType,
+        kAudioStreamPropertyTerminalType,
+    };
+    let Some(device) = device_with_id(id) else {
+        return Port::default();
+    };
+    let global = kAudioObjectPropertyScopeGlobal;
+    let stream = read(device, kAudioDevicePropertyStreams, scope);
+    Port {
+        transport: read(device, kAudioDevicePropertyTransportType, global),
+        source: read(device, kAudioDevicePropertyDataSource, scope),
+        terminal: stream.and_then(|s| read(s, kAudioStreamPropertyTerminalType, global)),
+    }
+}
+
+fn could_feed_back(input: Port, output: Port) -> bool {
+    use objc2_core_audio::{
+        kAudioDeviceTransportTypeBuiltIn as BUILT_IN, kAudioStreamTerminalTypeHeadphones,
+        kAudioStreamTerminalTypeHeadsetMicrophone, kAudioStreamTerminalTypeLine,
+        kAudioStreamTerminalTypeSpeaker,
+    };
+    // If the built-in route is ambiguous, wait for explicit permission.
+    if [input.transport, output.transport]
+        .into_iter()
+        .flatten()
+        .any(|t| t != 0 && t != BUILT_IN)
+    {
+        return false;
+    }
+    if input.terminal == Some(kAudioStreamTerminalTypeLine)
+        || input.terminal == Some(kAudioStreamTerminalTypeHeadsetMicrophone)
+    {
+        return false;
+    }
+    if output.source == Some(u32::from_be_bytes(*b"ispk")) {
+        return true;
+    }
+    if output.source == Some(u32::from_be_bytes(*b"hdpn")) {
+        return false;
+    }
+    output.terminal == Some(kAudioStreamTerminalTypeSpeaker)
+        || (output.terminal != Some(kAudioStreamTerminalTypeHeadphones)
+            && output.terminal != Some(kAudioStreamTerminalTypeLine))
+}
+
+pub(crate) fn feedback_risk(input: &str, output: &str) -> bool {
+    could_feed_back(
+        port(input, kAudioObjectPropertyScopeInput),
+        port(output, kAudioObjectPropertyScopeOutput),
+    )
+}
+
+/// Estimate before an input is open, without starting it.
+pub fn input_delay(id: Option<&str>, frames: u32) -> Option<Duration> {
+    let device = of_device(id, Direction::Input)?;
+    let buffer = Duration::from_secs_f64(f64::from(frames) / device.sample_rate.max(1.));
+    Some(device.beyond_timestamp + device.safety_offset + buffer)
+}
+
+#[test]
+fn only_the_mac_microphone_and_speakers_need_permission() {
+    use objc2_core_audio::*;
+    let built_in = || Port {
+        transport: Some(kAudioDeviceTransportTypeBuiltIn),
+        ..Port::default()
+    };
+    let mic = || Port {
+        terminal: Some(kAudioStreamTerminalTypeMicrophone),
+        ..built_in()
+    };
+    let speakers = || Port {
+        terminal: Some(kAudioStreamTerminalTypeSpeaker),
+        ..built_in()
+    };
+    let usb = || Port {
+        transport: Some(kAudioDeviceTransportTypeUSB),
+        ..Port::default()
+    };
+    assert!(could_feed_back(mic(), speakers()));
+    assert!(could_feed_back(mic(), built_in()));
+    assert!(!could_feed_back(
+        mic(),
+        Port {
+            source: Some(u32::from_be_bytes(*b"hdpn")),
+            ..built_in()
+        }
+    ));
+    assert!(!could_feed_back(
+        mic(),
+        Port {
+            terminal: Some(kAudioStreamTerminalTypeHeadphones),
+            ..built_in()
+        }
+    ));
+    assert!(!could_feed_back(mic(), usb()));
+    assert!(!could_feed_back(usb(), speakers()));
+}

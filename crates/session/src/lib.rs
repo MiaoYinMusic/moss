@@ -37,14 +37,16 @@ pub use automation::{AutomationMode, Movable};
 pub use error::SessionError;
 pub use plan::RegionSound;
 pub use profile::Profile;
-pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
+pub use recording::{
+    InterruptedRecording, Keyboards, LiveEvent, MONITORING_NOTICE, PreviousPass, RecordingPreview,
+};
 pub use session::Session;
 pub use sharing::{FollowState, PersonState, SharingState, SharingStatus};
 pub use sounds::{
     Analysis, BounceRange, FileState, LoadedPlugin, PluginHost, Reply, SlotState, SlotStatus,
     SystemPlugins,
 };
-pub use state::{Changed, Job, JobKind, Output, Preferences, Setup, TrackState};
+pub use state::{Changed, InputMonitoring, Job, JobKind, Output, Preferences, Setup, TrackState};
 pub use transport::Transport;
 
 // What the window needs from the crates below, so that it can name it.

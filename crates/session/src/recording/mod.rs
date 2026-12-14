@@ -24,6 +24,7 @@
 
 mod api;
 mod keyboards;
+mod monitor;
 mod notes;
 mod place;
 mod recovery;
@@ -45,6 +46,7 @@ use moss_model::{
 
 pub use api::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
 pub use keyboards::Keyboards;
+pub use monitor::SPEAKERS as MONITORING_NOTICE;
 
 use crate::plan::{Overlay, note_kind};
 use crate::state::{Core, key_of};
@@ -79,11 +81,14 @@ pub(crate) struct Recording {
     hands: Hands,
     was_playing: bool,
 
+    monitor: monitor::Monitoring,
     input: Option<AudioInput>,
     /// A test feeds it. No microphone may take its place.
     input_is_fed: bool,
     /// Why there is none, as the user was told.
     input_problem: Option<String>,
+    /// A selection change must never open a replacement microphone.
+    disconnected: bool,
     is_testing: bool,
     /// The highest levels of the armed tracks, until somebody asks for them.
     levels: RefCell<BTreeMap<TrackId, [f32; 2]>>,
@@ -157,6 +162,7 @@ impl Recording {
         self.recovering = recovering;
         self.unwanted.retain_mut(|take| !take.is_put_away());
         self.look_at_input(core);
+        self.check_monitor(core);
         self.update_overlay();
         self.update_previews(core);
     }
@@ -251,8 +257,15 @@ impl Recording {
             core.engine.set_live_track(track.map(key_of));
         }
         // Without a device, a test brings its input after it has armed the track.
-        let problem = self.fit_input(core).err().filter(|_| !core.is_offline);
-        let problem = problem.or_else(|| self.missing_channel(core, &core.mix.armed));
+        self.check_connection(core);
+        let problem = if self.disconnected {
+            None
+        } else {
+            self.fit_input(core).err().filter(|_| !core.is_offline)
+        };
+        let problem = problem
+            .or_else(|| self.missing_channel(core, &core.mix.armed))
+            .or_else(|| self.missing_monitored(core));
         let problem = problem.map(|error| error.to_string());
         if let Some(problem) = &problem
             && self.input_problem.as_ref() != Some(problem)
@@ -260,12 +273,16 @@ impl Recording {
             core.notice(problem);
         }
         self.input_problem = problem;
+        self.route(core);
     }
 
     /// Records from `from` on, with a count-in if nothing plays yet. Sets
     /// `core.transport` and tells the engine.
     pub fn start(&mut self, core: &mut Core, from: Ticks) -> Result<(), SessionError> {
         self.audition(core, None);
+        if !core.mix.armed.is_empty() {
+            self.fit_input(core)?;
+        }
         let instrument = Self::instrument(core);
         let tracks = &core.mix.armed;
         let instrument = match instrument {
@@ -343,7 +360,6 @@ impl Recording {
         core: &Core,
         mut facts: Vec<Facts>,
     ) -> Result<Vec<AudioTake>, SessionError> {
-        self.fit_input(core)?;
         let tracks: BTreeSet<_> = facts.iter().map(|facts| facts.track).collect();
         if let Some(problem) = self.missing_channel(core, &tracks) {
             return Err(problem);
@@ -770,7 +786,8 @@ impl Recording {
         core: &mut Core,
         old: &Preferences,
     ) -> Result<(), SessionError> {
-        if old.input != core.preferences.input
+        if (old.input != core.preferences.input
+            || (old.buffer_frames != core.preferences.buffer_frames && !self.is_recording_audio()))
             && self.needs_input(core)
             && !core.is_offline
             && !self.input_is_fed
@@ -796,6 +813,7 @@ impl Recording {
             }
             core.changed.tracks = true;
         }
+        self.route(core);
         Ok(())
     }
 
@@ -878,7 +896,7 @@ impl Recording {
 
     /// Opens the input if somebody needs it, and closes it when nobody does, so
     /// that macOS does not show that the microphone is in use.
-    fn fit_input(&mut self, core: &Core) -> Result<(), SessionError> {
+    fn fit_input(&mut self, core: &mut Core) -> Result<(), SessionError> {
         if self.input_is_fed && !core.is_offline {
             return Ok(());
         }
@@ -892,12 +910,16 @@ impl Recording {
             return Ok(());
         }
         self.input = None;
-        self.input = Some(open_input(core)?);
+        let input = open_input(core)?;
+        self.use_input(core, input);
         Ok(())
     }
 
     fn needs_input(&self, core: &Core) -> bool {
-        !core.mix.armed.is_empty() || self.is_testing || self.is_recording_audio()
+        self.has_monitors()
+            || !core.mix.armed.is_empty()
+            || self.is_testing
+            || self.is_recording_audio()
     }
 
     /// Also while the last samples are on their way.
@@ -909,23 +931,34 @@ impl Recording {
     /// An input that was unplugged is opened again for the next recording.
     fn look_at_input(&mut self, core: &mut Core) {
         self.measure_input(core);
+        if self.check_connection(core) {
+            self.route(core);
+        }
+    }
+
+    fn check_connection(&mut self, core: &mut Core) -> bool {
         let is_lost = self
             .input
             .as_ref()
             .is_some_and(|input| !input.is_connected());
-        // The writer says it if something was being recorded.
-        if !is_lost || self.is_recording_audio() {
-            return;
+        if !is_lost {
+            return false;
         }
-        if self.is_testing || !core.mix.armed.is_empty() {
+        // The writer says it if something was being recorded.
+        if self.running.audio.is_empty()
+            && self.finishing.audio.is_empty()
+            && (self.is_testing || self.has_monitors() || !core.mix.armed.is_empty())
+        {
             core.notice(
                 "The input was disconnected. Reconnect it or choose another input in the settings.",
             );
         }
         self.clear_levels();
+        self.disconnected = true;
         self.input = None;
         self.is_testing = false;
         core.changed.devices = true;
+        true
     }
 
     /// For tests: from now on, recordings use an input that the test feeds.
@@ -935,6 +968,7 @@ impl Recording {
         self.use_input(core, input);
         core.changed.devices = true;
         self.input_is_fed = true;
+        self.route(core);
         feed
     }
 
@@ -943,7 +977,10 @@ impl Recording {
         self.tested.get_mut().clear();
     }
 
-    fn use_input(&mut self, core: &Core, mut input: AudioInput) {
+    fn use_input(&mut self, core: &mut Core, mut input: AudioInput) {
+        self.disconnected = false;
+        core.engine.listen_to(&mut input);
+        self.forget_routes();
         self.clear_levels();
         correct(&mut input, &core.preferences);
         self.input = Some(input);

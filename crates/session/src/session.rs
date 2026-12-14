@@ -332,6 +332,8 @@ impl Session {
     pub fn track_state(&self, track: TrackId) -> TrackState {
         let mix = &self.core.mix;
         TrackState {
+            monitoring: self.recording.explicit(track),
+            input_monitoring: self.recording.monitoring(&self.core, track),
             selected: mix.selected == Some(track),
             soloed: mix.soloed.contains(&track),
             armed: mix.armed_instrument == Some(track) || mix.armed.contains(&track),
@@ -464,7 +466,8 @@ impl Session {
         self.sharing.show_recording(self.recording.main_tracks());
         self.sharing.send(core, changes, &missing);
 
-        if core.tidy_up(&dirty) {
+        let changed = core.tidy_up(&dirty);
+        if self.recording.tidy_monitors(core) || changed {
             self.recording.track_changed(core);
         }
         add(&mut self.unplanned.0, &dirty);
