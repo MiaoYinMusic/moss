@@ -305,7 +305,10 @@ fn person(project: &Project, state: PersonState) -> PersonData {
             .unwrap_or("a track")
     };
     let mut status = match (state.recording, state.is_playing, state.is_following) {
-        (Some(track), ..) => format!("Recording on {}", name(track)),
+        (Some(track), ..) => match state.also_recording {
+            Some(other) => format!("Recording on {} and {}", name(track), name(other)),
+            None => format!("Recording on {}", name(track)),
+        },
         (_, true, true) => "Playing together".to_owned(),
         (_, true, false) => "Playing alone".to_owned(),
         (_, false, true) => "Play together is on".to_owned(),
@@ -612,6 +615,7 @@ mod tests {
             is_online: true,
             selected_track: Some(keys),
             recording: Some(vocals),
+            also_recording: None,
             is_playing: true,
             is_following: false,
             playhead: Some(20.),
@@ -619,7 +623,7 @@ mod tests {
         let (data, share) = presence(
             rig.project(),
             &state,
-            vec![person],
+            vec![person.clone()],
             FollowState {
                 is_following: true,
                 leader: Some(id),
@@ -628,6 +632,13 @@ mod tests {
         );
         assert_eq!(data.started_by.as_deref(), Some("Anna"));
         assert_eq!(data.people[0].status, "Recording on Vocals · Keys selected");
+        let both = PersonState {
+            recording: Some(keys),
+            also_recording: Some(vocals),
+            ..person
+        };
+        let both = super::person(rig.project(), both);
+        assert_eq!(both.status, "Recording on Keys and Vocals");
         assert_eq!(data.people[0].colour, Hsla::from(rgb(0x123456)));
         assert_eq!(data.connection, share.connection());
         assert!(data.connection.contains("2 changes waiting"));

@@ -1627,6 +1627,21 @@ fn the_key_r_records_on_the_selected_audio_track(cx: &mut TestAppContext) {
     }
     select(&mut r, first);
     assert!(r.state(second).armed);
+
+    // Also if the user then arms an instrument, to play and sing together.
+    r.document
+        .update(r.cx, |w, _| w.session_mut().disarm_tracks());
+    select(&mut r, second);
+    r.press("r", false);
+    r.press("cmd-.", false);
+    let keys = r.document.update(r.cx, |w, _| {
+        let add = |e: &mut moss_model::Editor| e.add_track(TrackKind::Instrument, "Keys", None);
+        w.session_mut().edit(add).unwrap()
+    });
+    r.document
+        .update(r.cx, |w, cx| w.toggle_arm(keys, false, cx));
+    select(&mut r, keys);
+    assert!(r.state(second).armed && r.state(keys).armed);
 }
 
 #[gpui::test]

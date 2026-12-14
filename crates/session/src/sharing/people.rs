@@ -21,8 +21,8 @@ pub(super) struct People {
     others: BTreeMap<PersonId, Other>,
     /// What they know of me.
     told: Option<(Instant, Status)>,
-    /// The track on which I am recording.
-    pub recording: Option<TrackId>,
+    /// The tracks on which I am recording notes and audio.
+    pub recording: [Option<TrackId>; 2],
     /// When I switched on Play together. 0 if somebody else has brought me in.
     called_at: i64,
     /// The same of the others, as far as I have reacted to it.
@@ -36,7 +36,7 @@ struct Other {
 }
 
 /// What everybody tells the others. New fields go to the end: an older Moss does not
-/// read them, and what it sends to a newer one counts as nothing.
+/// read them, and what it does not send is none, false or 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Status {
     selected: Option<TrackId>,
@@ -46,11 +46,14 @@ struct Status {
     playhead: f64,
     /// In microseconds, to tell one call from the next. 0 is none.
     called_at: i64,
+    /// An audio track beside the one of the instrument.
+    also_recording: Option<TrackId>,
 }
 
 impl Status {
     fn read(bytes: &[u8]) -> Self {
-        let status = postcard::take_from_bytes(bytes);
+        let bytes = [bytes, &[0; 32]].concat();
+        let status = postcard::take_from_bytes(&bytes);
         let status: Self = status.map(|(status, _)| status).unwrap_or_default();
         match status.playhead.is_finite() {
             true => status,
@@ -141,11 +144,12 @@ impl People {
     fn my_status(&self, core: &Core, is_following: bool) -> Status {
         Status {
             selected: core.mix.selected,
-            recording: self.recording,
+            recording: self.recording[0].or(self.recording[1]),
             is_playing: core.transport.playing,
             is_following,
             playhead: core.engine.playhead(),
             called_at: self.called_at,
+            also_recording: self.recording[0].and(self.recording[1]),
         }
     }
 
@@ -171,6 +175,7 @@ impl People {
                     is_online,
                     selected_track: status.and_then(|status| status.selected),
                     recording: status.and_then(|status| status.recording),
+                    also_recording: status.and_then(|status| status.also_recording),
                     is_playing: status.is_some_and(|status| status.is_playing),
                     is_following: status.is_some_and(|status| status.is_following),
                     playhead: status.map(|status| status.playhead),
@@ -212,9 +217,12 @@ mod tests {
         assert_eq!(Status::read(&bytes), status);
         bytes.extend([1, 2, 3]);
         assert_eq!(Status::read(&bytes), status);
-        for bytes in [&[][..], &[9, 9, 9], &bytes[..5]] {
+        for bytes in [&[][..], &[9, 9, 9]] {
             assert_eq!(Status::read(bytes), Status::default());
         }
+        // Moss 0.2.1 sends all but the last field, which is one byte here.
+        let older = postcard::to_stdvec(&status).unwrap();
+        assert_eq!(Status::read(&older[..older.len() - 1]), status);
         let nowhere = Status {
             playhead: f64::NAN,
             ..status
