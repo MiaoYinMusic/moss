@@ -115,6 +115,10 @@ impl Session {
     fn new(seed: u64) -> Self {
         let mut rng = SplitMix64(seed);
         let count = 2 + rng.below(3) as usize;
+        Self::with_people(seed, rng, count)
+    }
+
+    fn with_people(seed: u64, rng: SplitMix64, count: usize) -> Self {
         let mut session = Self {
             rng,
             editors: (0..count).map(editor).collect(),
@@ -458,6 +462,109 @@ impl Session {
         Ok(())
     }
 
+    fn mix_song(&mut self, who: usize) -> Result<(), EditError> {
+        let project = self.editors[who].project();
+        let strips: Vec<_> = project.strips_in_order().iter().map(|t| t.id).collect();
+        let buses: Vec<_> = project.buses().iter().map(|t| t.id).collect();
+        let sends: Vec<_> = strips
+            .iter()
+            .flat_map(|t| project.sends(*t))
+            .map(|s| s.id)
+            .collect();
+        let curves: Vec<_> = strips.iter().flat_map(|t| project.automated(*t)).collect();
+        let slots: Vec<_> = strips
+            .iter()
+            .flat_map(|t| project.slots(*t))
+            .map(|s| s.id)
+            .collect();
+        let clips: Vec<_> = project.clips().map(|c| c.id).collect();
+        let strip = self.pick(&strips).unwrap();
+        let (bus, send, curve) = (self.pick(&buses), self.pick(&sends), self.pick(&curves));
+        let (slot, clip) = (self.pick(&slots), self.pick(&clips));
+        let tick = self.below(16) as Ticks * BEAT;
+        let number = self.below(1000);
+        let action = self.below(32);
+        let e = &mut self.editors[who];
+        match (action, curve, slot, clip) {
+            (0..=16, ..) => mix(
+                e,
+                action + 59,
+                number,
+                tick,
+                [Some(strip), bus],
+                send,
+                curve,
+            )?,
+            (17, Some(of), ..) => e.write_automation_point(of, tick, 0.75)?,
+            (18, Some(of), ..) => {
+                e.write_ride(of, &[(tick, 0.25), (tick + BEAT, 0.75)], 0.5, BEAT)?;
+            }
+            (19, _, Some(slot), _) => {
+                e.duplicate_slot(slot, strip, 0)?;
+            }
+            (20, _, Some(slot), _) => {
+                e.replace_slot(slot, plugin("Echo", false), None)?;
+            }
+            (21, _, Some(slot), _) => e.turn_knobs(slot, &[(1, Some(number as f64))])?,
+            (22, ..) => {
+                e.add_send_to_new_bus(strip, "Return")?;
+            }
+            (23, ..) => {
+                e.duplicate_track(strip, |_| true)?;
+            }
+            (24, _, _, Some(id)) => {
+                e.split_clips(&[id], tick)?;
+            }
+            (25, _, _, Some(id)) => e.loop_clips(&[id], Loop::Until(16 * BEAT))?,
+            (26, _, _, Some(id)) => e.trim_left(&[(id, tick)])?,
+            (27, _, _, Some(id)) => {
+                e.copy_clips(
+                    &[ClipTarget {
+                        clip: id,
+                        track: strip,
+                        start: tick,
+                    }],
+                    number.is_multiple_of(2),
+                )?;
+            }
+            (28, ..) => {
+                e.join_clips(&clips)?;
+            }
+            (29, _, Some(slot), _) => e.move_slot(slot, strip, 0)?,
+            (30, _, _, Some(id)) => {
+                let source = e.project().clip(id).unwrap().source;
+                let controls = e.project().controls(source);
+                if let Some(c) = controls.first() {
+                    match number % 5 {
+                        0 => e.delete_control_kind(source, c.kind)?,
+                        1 => {
+                            e.thin_controls(source, c.kind, 0.01)?;
+                        }
+                        2 => e.move_controls(source, &[c.id], BEAT, 0.1)?,
+                        3 => e.change_controls(source, &[crate::Control { tick, ..*c }], "Move")?,
+                        _ => e.write_controls(
+                            source,
+                            c.kind,
+                            tick..tick + BEAT,
+                            &[(tick, 0.5)],
+                            0.0,
+                        )?,
+                    }
+                }
+            }
+            (31, ..) => e.group_for_plugins("Add Gain", |e| {
+                let device = Device::BuiltIn(BuiltIn {
+                    effect: 2,
+                    name: "Gain".into(),
+                });
+                let gain = e.add_slot(strip, device, None, None)?;
+                e.turn_knobs(gain, &[(1, Some(0.5))])
+            })?,
+            _ => return self.act(who),
+        }
+        Ok(())
+    }
+
     fn undo(&mut self, who: usize) {
         let e = &mut self.editors[who];
         let before = e.project().clone();
@@ -546,6 +653,10 @@ impl Session {
     }
 
     fn run(&mut self) {
+        self.run_with(Self::act);
+    }
+
+    fn run_with(&mut self, act: fn(&mut Self, usize) -> Result<(), EditError>) {
         for step in 0..60 + self.below(80) {
             let who = self.below(self.editors.len());
             match self.rng.below(12) {
@@ -557,7 +668,7 @@ impl Session {
                     let id: ChangeId = self.pick(&ids).unwrap();
                     self.editors[who].go_back_to(id).unwrap();
                 }
-                _ => drop(self.act(who)),
+                _ => drop(act(self, who)),
             }
             if self.is_online[who] {
                 self.send(who);
@@ -634,6 +745,53 @@ impl Session {
                 assert!(before.is_none_or(|end| end <= note.start));
             }
         }
+    }
+}
+
+#[test]
+fn three_people_mix_the_same_song_offline() {
+    let seeds = std::env::var("MOSS_MIX_SEEDS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(24);
+    for seed in 0..seeds {
+        let result = std::panic::catch_unwind(|| {
+            let mut session = Session::with_people(seed, SplitMix64(seed), 3);
+            let e = &mut session.editors[0];
+            let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
+            let slot = e
+                .add_slot(track, plugin("Echo", false), None, None)
+                .unwrap();
+            e.add_midi_clip(track, 0, 2 * BAR, "").unwrap();
+            e.add_midi_clip(track, 2 * BAR, 2 * BAR, "").unwrap();
+            let (send, bus) = e.add_send_to_new_bus(track, "Return").unwrap();
+            e.group_into_bus(&[bus], "Group").unwrap();
+            let eq = e
+                .add_slot(
+                    bus,
+                    Device::BuiltIn(BuiltIn {
+                        effect: 1,
+                        name: "EQ".into(),
+                    }),
+                    None,
+                    None,
+                )
+                .unwrap();
+            for of in [
+                Automated::Parameter(slot, 7),
+                Automated::Knob(eq, 1),
+                Automated::Level(send),
+                Automated::Volume(track),
+            ] {
+                e.add_points(of, &[(0, 0.5), (BAR, 0.25), (3 * BAR, 0.75)])
+                    .unwrap();
+            }
+            session.send(0);
+            session.deliver(1, true);
+            session.deliver(2, true);
+            session.run_with(Session::mix_song);
+        });
+        assert!(result.is_ok(), "seed {seed}");
     }
 }
 

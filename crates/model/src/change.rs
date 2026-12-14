@@ -94,7 +94,7 @@ impl std::error::Error for ChangeError {}
 const FORMAT: u8 = 1;
 
 /// Later times are refused: the clock must be able to go on counting from them.
-const LATEST: u64 = 1 << 62;
+pub(crate) const LATEST: u64 = 1 << 62;
 
 #[derive(Serialize, Deserialize)]
 struct Wire<'a> {

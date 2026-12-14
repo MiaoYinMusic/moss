@@ -42,6 +42,7 @@ impl Project {
     ) -> Dirty {
         let mut dirty = Dirty::default();
         let mut strips = BTreeSet::new();
+        let mut sounds = BTreeSet::new();
         let mut clips = BTreeSet::new();
         let mut sources = BTreeSet::new();
         let mut notes: BTreeMap<SourceId, Vec<NoteId>> = BTreeMap::new();
@@ -84,6 +85,13 @@ impl Project {
                 Some(Birth::Track(kind)) => {
                     let id = TrackId(id);
                     rerouted = true;
+                    if *kind == TrackKind::Instrument
+                        && self.track(id).map(|t| t.ignores_automation)
+                            != (!record.is_deleted())
+                                .then(|| record.flag(Field::IGNORES_AUTOMATION))
+                    {
+                        sounds.insert(id);
+                    }
                     let was_there = if record.is_deleted() {
                         self.tracks.remove(&id).is_some()
                     } else {
@@ -198,6 +206,9 @@ impl Project {
         for (of, ids) in points {
             self.refresh_points(of, ids, document);
             dirty.tracks.extend(self.track_of(of));
+            if matches!(of, Automated::Knob(..)) {
+                sounds.extend(self.track_of(of));
+            }
         }
         for (source, mut ids) in notes {
             ids.sort_unstable();
@@ -285,11 +296,16 @@ impl Project {
         if !clips.is_empty() {
             self.refresh_clips(&clips, document, &mut dirty);
         }
-        if !strips.is_empty() {
-            // Clips that borrow an instrument sound different, too.
-            let borrowers = (self.clips.values()).filter(|clip| strips.contains(&clip.sound_from));
+        // A built-in effect with automation can change where the rendered
+        // segment ends, also for clips that borrow this instrument.
+        dirty.tracks.extend(&strips);
+        sounds.extend(&strips);
+        if !sounds.is_empty() {
+            let borrowers = self
+                .clips
+                .values()
+                .filter(|clip| sounds.contains(&clip.sound_from));
             dirty.tracks.extend(borrowers.map(|clip| clip.track));
-            dirty.tracks.extend(&strips);
         }
         if !clips.is_empty() || !strips.is_empty() {
             for &track in &dirty.tracks {
@@ -651,7 +667,7 @@ fn note(id: NoteId, document: &Document) -> Option<Note> {
     })
 }
 
-fn control(id: ControlId, document: &Document) -> Option<Control> {
+pub(crate) fn control(id: ControlId, document: &Document) -> Option<Control> {
     let record = document.record(id.0)?;
     let Some(Birth::Control {
         tick, kind, amount, ..

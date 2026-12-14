@@ -97,7 +97,9 @@ impl Project {
     }
 
     fn lanes(&self, slot: SlotId) -> Option<&BTreeMap<Automated, Points>> {
-        let track = self.slot(slot)?.track;
+        let found = self.slot(slot)?;
+        found.device.vst3()?;
+        let track = found.track;
         if self.track(track)?.kind == TrackKind::Instrument {
             self.region_points.get(&track)
         } else {
@@ -108,7 +110,14 @@ impl Project {
     fn lane(&self, of: Automated) -> Option<&Points> {
         match of {
             Automated::Parameter(slot, _) => self.lanes(slot)?.get(&of),
-            _ => self.points.get(&of),
+            Automated::Knob(slot, _) => {
+                self.slot(slot)?.device.built_in()?;
+                self.points.get(&of)
+            }
+            _ => {
+                self.track_of(of).and_then(|track| self.track(track))?;
+                self.points.get(&of)
+            }
         }
     }
 
@@ -214,7 +223,14 @@ impl Project {
             .lanes(slot)
             .into_iter()
             .flat_map(move |map| map.range(parameters.clone()));
-        self.points.range(knobs).chain(lanes).map(|(of, _)| *of)
+        let built_in = self
+            .slot(slot)
+            .is_some_and(|s| s.device.built_in().is_some());
+        self.points
+            .range(knobs)
+            .filter(move |_| built_in)
+            .chain(lanes)
+            .map(|(of, _)| *of)
     }
 
     /// Where a fader or switch stands without automation. `None` for the knobs of
@@ -261,6 +277,15 @@ impl Project {
         let mut outputs = BTreeMap::new();
         let mut routes: BTreeMap<TrackId, Vec<BusSend>> = BTreeMap::new();
         for (_, _, from, to, way) in ways {
+            // Offline edits may compete for the last send. A send that cannot
+            // play must not close a circle and silence a different route.
+            if matches!(way, Way::Send(_))
+                && routes
+                    .get(&from)
+                    .is_some_and(|s| s.len() >= crate::MAX_SENDS)
+            {
+                continue;
+            }
             // Only buses can be in a circle, because nothing else has an input.
             if is_bus(&from) {
                 if leads_to(&onward, to, from) {
@@ -407,12 +432,17 @@ pub(crate) fn send(
     })
 }
 
-fn point(id: PointId, of: Automated, document: &Document) -> Option<Point> {
+pub(crate) fn point(id: PointId, of: Automated, document: &Document) -> Option<Point> {
     let record = document.record(id.0)?;
-    let Birth::Point { tick, value, .. } = record.birth()? else {
+    let Birth::Point {
+        tick,
+        value,
+        of: lane,
+    } = record.birth()?
+    else {
         return None;
     };
-    if record.is_deleted() {
+    if record.is_deleted() || *lane != of {
         return None;
     }
     let value = record.number(Field::AMOUNT).unwrap_or(*value);
