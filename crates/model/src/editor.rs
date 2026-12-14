@@ -737,7 +737,7 @@ impl Editor {
         if change.is_empty() && change.kind != ChangeKind::Save {
             return Ok(());
         }
-        change.seen = self.seen;
+        change.finish(self.seen);
 
         if let Some(folder) = &mut self.folder
             && let Err(error) = folder.append(&change)

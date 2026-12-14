@@ -551,7 +551,8 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
     let args = program.args.clone();
     let (library, devices) = (program.library.clone(), program.devices.clone());
     let title = title_with(program.name(), session.project().name());
-    let saved = SavedWindow::read(session.window_state());
+    let saved =
+        SavedWindow::read(session.window_state()).map(|w| w.with_extra(session.window_extra()));
     let bounds = saved.as_ref().and_then(|saved| saved.bounds);
     let options = WindowOptions {
         window_bounds: bounds

@@ -222,7 +222,12 @@ impl Sharing {
             // My own changes also come back among the others, with their numbers.
             Event::Acknowledged { .. } => {}
             Event::People(people) => {
-                self.people.set(people, core.editor.me());
+                if self.people.set(people, core.editor.me()) {
+                    core.notice(
+                        "Someone is using an older version of Moss. Ask them to update before \
+                         using new features, or their copy will stop syncing until they update.",
+                    );
+                }
                 core.changed.sharing = true;
                 if self.people.is_called() {
                     self.answer_call(core);

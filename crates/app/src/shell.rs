@@ -501,9 +501,10 @@ impl Shell {
             return;
         }
         let bytes = state.write();
+        let extra = state.write_extra();
         self.saved = state;
         self.document.update(cx, |w, cx| {
-            if let Err(error) = w.session_mut().set_window_state(bytes) {
+            if let Err(error) = w.session_mut().set_window_state_with_extra(bytes, extra) {
                 w.complain(error.to_string(), cx);
             }
         });

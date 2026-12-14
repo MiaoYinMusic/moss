@@ -336,12 +336,31 @@ impl Session {
         folder.map_or(&[], |folder| &folder.local().window)
     }
 
+    /// Additional window options that older versions do not know.
+    pub fn window_extra(&self) -> &[u8] {
+        self.core
+            .editor
+            .folder()
+            .map_or(&[], |folder| &folder.local().window_extra)
+    }
+
     /// Keeps this with the project, only on this computer.
     pub fn set_window_state(&mut self, state: Vec<u8>) -> Result<(), SessionError> {
+        self.set_window_state_with_extra(state, self.window_extra().to_vec())
+    }
+
+    pub fn set_window_state_with_extra(
+        &mut self,
+        state: Vec<u8>,
+        extra: Vec<u8>,
+    ) -> Result<(), SessionError> {
         let Some(folder) = self.core.editor.folder_mut() else {
             return Ok(());
         };
-        let saved = folder.update_local(|local| local.window = state);
+        let saved = folder.update_local(|local| {
+            local.window = state;
+            local.window_extra = extra;
+        });
         saved.map_err(|error| SessionError::Io("The window could not be remembered", error))
     }
 
