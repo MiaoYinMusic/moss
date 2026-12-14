@@ -662,6 +662,7 @@ impl Editor {
             }
             Some(Birth::Point { .. }) => return "the automation".to_owned(),
             Some(Birth::Version(_)) => "the version",
+            Some(Birth::Print(_)) => "the render",
             Some(Birth::Person) => "the name",
             None => "it",
         };
@@ -751,7 +752,7 @@ impl Editor {
                 || object.as_signature().is_some();
             match record.birth() {
                 // Renders are never wrong, and people stay who they are.
-                Some(Birth::Version(_) | Birth::Person) => continue,
+                Some(Birth::Version(_) | Birth::Print(_) | Birth::Person) => continue,
                 Some(_) if past.entry(object, Field::BIRTH).is_none() => {
                     values.push((object, Field::DELETED, Value::Flag(true)));
                     continue;

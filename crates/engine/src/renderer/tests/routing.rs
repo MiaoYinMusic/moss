@@ -139,22 +139,6 @@ fn every_edit_glides_including_removing_or_redirecting_an_edge() {
 #[test]
 fn paths_and_local_clips_arrive_together_even_after_a_latency_change() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    struct Variable(Arc<AtomicUsize>, DelayLine);
-    impl AudioProcessor for Variable {
-        fn latency(&self) -> u32 {
-            self.0.load(Ordering::Relaxed) as u32
-        }
-        fn process(
-            &mut self,
-            _: &Transport,
-            _: &[NoteEvent],
-            _: Instant,
-            l: &mut [f32],
-            r: &mut [f32],
-        ) {
-            self.1.process(self.latency() as usize, l, r);
-        }
-    }
     let clicks: Vec<_> = [100, 300].map(|i| clip(i * T, BEAT, &impulse(5))).into();
     let mut a = audio(1, clicks.clone());
     a.output = Some(2);
@@ -403,7 +387,10 @@ fn replacing_random_graphs_neither_allocates_nor_splits_a_click() {
             t.automation.pan = (roll(2) == 1).then(|| curve.clone());
         }
         tracks.rotate_left(roll(8) as usize);
-        rig.send(Message::Plan(Compiled::new(plan(125.0, tracks.clone()))));
+        rig.send(Message::Plan(Compiled::new(
+            plan(125.0, tracks.clone()),
+            RATE,
+        )));
         let mut out = [0.0; 3072];
         {
             let _guard = crate::AudioThreadGuard::enter();

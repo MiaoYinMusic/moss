@@ -1,7 +1,7 @@
 use crate::value::{Birth, VersionBirth};
 use crate::{
-    Bpm, ChangeKind, EditError, Editor, Field, FileHash, MAX_TIME, ObjectId, Recipe, SlotId,
-    SourceId, Ticks, TimeSignature, Value, VersionId,
+    Bpm, ChangeKind, EditError, Editor, Field, FileHash, MAX_TIME, NewPrint, ObjectId, PrintId,
+    Recipe, SlotId, SourceId, Ticks, TimeSignature, Value, VersionId,
 };
 
 /// A finished render. [`RenderJob`](crate::RenderJob) has most of it.
@@ -114,6 +114,26 @@ impl Editor {
                 length: version.length,
             }));
             editor.put(id, Field::BIRTH, birth);
+            Ok(id)
+        })
+    }
+
+    /// Adds what effects have made of a part of a track. Everything that needs it
+    /// plays it from now on.
+    pub fn publish_print(&mut self, print: &NewPrint) -> Result<PrintId, EditError> {
+        let passage = &print.job.passage;
+        let clip = passage.clips.first();
+        let clip = clip.and_then(|clip| self.project.clip(*clip));
+        let name = clip.map_or("", |clip| &*clip.name);
+        let name = match name.is_empty() {
+            true => "Region".to_owned(),
+            false => format!("“{name}”"),
+        };
+        self.edit(ChangeKind::Automatic, &format!("Render {name}"), |editor| {
+            let birth = print.birth(&editor.project);
+            let birth = birth.ok_or(EditError::Impossible("what it was made from is gone"))?;
+            let id = PrintId(editor.new_id());
+            editor.put(id, Field::BIRTH, Birth::Print(Box::new(birth)));
             Ok(id)
         })
     }

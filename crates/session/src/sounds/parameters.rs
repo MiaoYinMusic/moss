@@ -400,9 +400,7 @@ impl Session {
         if !(0.0..=1.0).contains(&value) {
             return Err(SessionError::say("Enter a parameter value from 0 to 1."));
         }
-        if let Some(why) = super::slots::why_not_here(&self.core, slot) {
-            return Err(why.into());
-        }
+        super::slots::check_is_mine(&self.core, slot)?;
         let running = self
             .sounds
             .running_mut(slot)

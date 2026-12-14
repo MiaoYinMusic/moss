@@ -74,7 +74,8 @@ pub(crate) struct Surroundings<'a> {
 pub(crate) struct News {
     /// Files that are in memory now.
     pub files: Vec<FileHash>,
-    /// Tracks whose instrument has begun or ceased to play live.
+    /// Tracks with plugins that have begun or ceased to play, or that the user has
+    /// taken in hand or let go.
     pub tracks: Vec<TrackId>,
 }
 
@@ -115,12 +116,18 @@ impl Sounds {
             files.push(file);
         }
         let urgent = self.bouncing.as_ref().map_or(&[][..], Bouncing::needs);
-        let needs = urgent.iter().chain(around.needs).cloned();
+        let needs = urgent.iter().chain(around.needs);
+        let needs = needs.chain(self.renders.needs()).cloned();
         files.extend(self.files.tick(core, needs, around.arrived));
 
         // A recording gets all the power that there is.
         let is_busy = self.bouncing.is_some() || core.transport.recording;
-        (self.renders).tick(core, &self.slots, around, is_busy);
+        let mut renders = std::mem::take(&mut self.renders);
+        renders.tick(core, self, around, is_busy);
+        for file in renders.made.drain(..) {
+            self.files.add_to_store(file);
+        }
+        self.renders = renders;
         if let Some(bouncing) = self.bouncing.take() {
             self.bouncing = bouncing.tick(core, self);
         }
@@ -267,6 +274,10 @@ impl Material for Sounds {
 
     fn place_of(&self, slot: SlotId) -> Option<usize> {
         self.slots.place_of(slot)
+    }
+
+    fn is_in_hand(&self, slot: SlotId) -> bool {
+        self.slots.is_in_hand(slot)
     }
 }
 

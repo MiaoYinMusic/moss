@@ -211,6 +211,8 @@ pub enum Birth {
         tick: Ticks,
         value: f64,
     },
+    /// A part of a track behind effects that not everybody has.
+    Print(Box<PrintBirth>),
 }
 
 /// What a curve of automation moves.
@@ -431,6 +433,37 @@ pub struct VersionBirth {
     pub beat_zero: i64,
     pub frames: u64,
     pub length: Ticks,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrintBirth {
+    /// Each with a hash of how it was set.
+    pub effects: Vec<(SlotId, [u8; 32])>,
+    pub recipe: [u8; 32],
+    pub file: FileHash,
+    pub gain: f64,
+    pub bpm: f64,
+    pub frames: u64,
+    /// The tail comes after it.
+    pub length: Ticks,
+    pub pieces: Vec<PrintPiece>,
+}
+
+/// A part of a file that went into a print.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrintPiece {
+    pub file: FileHash,
+    /// In the print.
+    pub start: Ticks,
+    pub end: Ticks,
+    pub first_frame: i64,
+    pub frames: u64,
+    pub gain_db: f64,
+    pub speed: f64,
+    pub fade_in_ms: f64,
+    pub fade_out_ms: f64,
+    /// A hash of how Flex bends the file.
+    pub flex: Option<[u8; 32]>,
 }
 
 impl Value {

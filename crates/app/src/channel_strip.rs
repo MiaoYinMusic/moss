@@ -1490,14 +1490,14 @@ fn strip_caption(text: &'static str) -> Div {
 
 impl SlotData {
     fn color(&self) -> Hsla {
-        if self.locked_by.is_some() {
-            theme::control_hover()
-        } else if matches!(self.state, SlotState::Crashed(_)) {
+        if matches!(self.state, SlotState::Crashed(_)) {
             rgb(0xb0403a).into()
+        } else if matches!(self.state, SlotState::Missing(_)) && !self.bypassed {
+            rgb(0x685337).into()
+        } else if self.locked_by.is_some() {
+            theme::control_hover()
         } else if self.bypassed {
             theme::lcd()
-        } else if matches!(self.state, SlotState::Missing(_)) {
-            rgb(0x685337).into()
         } else if self.instrument {
             rgb(0x2c6e58).into()
         } else {
@@ -1506,10 +1506,10 @@ impl SlotData {
     }
 
     fn label(&self) -> String {
-        let name = &self.name;
-        if let Some(owner) = &self.locked_by {
-            return format!("{owner} · {name}");
-        }
+        let name = &match &self.locked_by {
+            Some(owner) => format!("{owner} · {}", self.name),
+            None => self.name.clone(),
+        };
         match self.state {
             SlotState::Loading => format!("… {name}"),
             SlotState::Crashed(_) => format!("! {name}"),

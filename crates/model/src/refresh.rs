@@ -17,9 +17,9 @@ use crate::value::{Birth, VersionBirth};
 use crate::{
     Automated, Bpm, Choice, Clip, ClipId, CompId, Control, ControlId, ControlKind, Device, Dirty,
     Document, Field, FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note, NoteId, ObjectId, Person,
-    PersonId, PointId, Project, Recipe, Recording, SAMPLE_RATE, SendId, Slot, SlotId, Source,
-    SourceId, SourceKind, TICKS_PER_QUARTER, TakeFolderId, TakeId, Ticks, TimeSignature, Track,
-    TrackId, TrackKind, Value, Version, VersionId,
+    PersonId, PointId, PrintId, Project, Recipe, Recording, SAMPLE_RATE, SendId, Slot, SlotId,
+    Source, SourceId, SourceKind, TICKS_PER_QUARTER, TakeFolderId, TakeId, Ticks, TimeSignature,
+    Track, TrackId, TrackKind, Value, Version, VersionId,
 };
 
 /// What a clip shows if two people have trimmed it to nothing.
@@ -173,6 +173,13 @@ impl Project {
                         }
                     }
                     self.versions.insert(record.created(), version);
+                    dirty.other = true;
+                }
+                Some(Birth::Print(birth)) => {
+                    let last = birth.effects.last();
+                    let slot = last.and_then(|(slot, _)| self.slots.get(slot));
+                    dirty.tracks.extend(slot.map(|slot| slot.track));
+                    self.prints.insert(PrintId(id), record.created(), birth);
                     dirty.other = true;
                 }
                 Some(Birth::Person) => {

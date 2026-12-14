@@ -43,6 +43,8 @@ pub(super) struct Slots {
     look_at: Option<Instant>,
     /// Tracks whose instrument plays live.
     pub(super) playing: BTreeSet<TrackId>,
+    /// Everything that plays, with its track, and whether the user has it in hand.
+    heard: BTreeMap<SlotId, (TrackId, bool)>,
     /// Their windows open as soon as they can.
     to_open: BTreeSet<SlotId>,
     /// What the window was told.
@@ -52,8 +54,8 @@ pub(super) struct Slots {
 }
 
 impl Slots {
-    /// Makes plugins fit the project. Returns the tracks whose instrument has begun
-    /// or ceased to play.
+    /// Makes plugins fit the project. Returns the tracks on which one has begun or
+    /// ceased to play, or the user has taken one in hand or let go of it.
     pub fn tick(
         &mut self,
         core: &mut Core,
@@ -89,11 +91,20 @@ impl Slots {
         let playing = self.live.iter().filter(|live| live.device.is_instrument());
         let playing = playing.filter(|live| live.is_playing());
         let playing: BTreeSet<_> = playing.map(|live| live.track).collect();
-        let old = std::mem::replace(&mut self.playing, playing);
+        self.playing = playing;
         self.bypass(&mut core.engine);
         self.listen(core);
         self.tell(core);
-        self.playing.symmetric_difference(&old).copied().collect()
+        let heard = self.live.iter().filter(|live| live.is_playing());
+        let heard = heard.map(|live| (live.slot, (live.track, live.is_in_hand())));
+        let old = std::mem::replace(&mut self.heard, heard.collect());
+        let is_new = |(slot, state): &(&SlotId, &(TrackId, bool))| old.get(slot) != Some(state);
+        let new = self.heard.iter().filter(is_new);
+        let gone = old
+            .iter()
+            .filter(|(slot, state)| self.heard.get(slot) != Some(*state));
+        let tracks: BTreeSet<_> = new.chain(gone).map(|(_, (track, _))| *track).collect();
+        tracks.into_iter().collect()
     }
 
     /// Looks up which plugins have to run, and where.
@@ -109,9 +120,10 @@ impl Slots {
                 .map(|slot| slot.id)
                 .collect();
             for slot in project.slots(track.id) {
+                let is_mine = slot.owner.is_none_or(|owner| owner == me);
                 // The others hear a file of it. So I hear that, too, even if I have
-                // the same plugin.
-                if slot.owner.is_some_and(|owner| owner != me) {
+                // the same plugin. There are no files of buses.
+                if !is_mine && track.kind.has_clips() {
                     continue;
                 }
                 let plugin = slot.device.vst3();
@@ -123,6 +135,10 @@ impl Slots {
                 let mut live = known.unwrap_or_else(|| Live::new(slot.id, &slot.device, track.id));
                 live.track = track.id;
                 live.track_name.clone_from(&track.name);
+                if live.is_mine && !is_mine {
+                    live.close_window();
+                }
+                live.is_mine = is_mine;
                 live.bypassed = slot.bypassed;
                 live.is_in_files = in_files.contains(&slot.id);
                 live.settings = slot.state;
@@ -278,6 +294,12 @@ impl Slots {
         Some(&live.own.as_ref()?.controls)
     }
 
+    pub fn is_in_hand(&self, slot: SlotId) -> bool {
+        self.heard
+            .get(&slot)
+            .is_some_and(|(_, is_in_hand)| *is_in_hand)
+    }
+
     pub fn place_of(&self, slot: SlotId) -> Option<usize> {
         self.places.get(&slot).copied()
     }
@@ -366,7 +388,7 @@ impl Slots {
     /// Also right after the plugin was added: the window then opens once it is
     /// loaded.
     pub fn open_window(&mut self, core: &Core, slot: SlotId) -> Result<(), SessionError> {
-        check_runs_here(core, slot)?;
+        check_is_mine(core, slot)?;
         if let Some(live) = self.live.iter().find(|live| live.slot == slot)
             && let SlotStatus::Crashed(why) = live.state().status
         {
@@ -435,7 +457,7 @@ pub(super) fn config(core: &Core) -> AudioConfig {
     }
 }
 
-/// Why the plugin of a slot does not run on this computer.
+/// Why the plugin of a slot does not run on this computer, or must not be changed here.
 pub(super) enum WhyNot {
     SomebodyElses { owner: String, plugin: String },
     NotInstalled { plugin: String },
@@ -449,15 +471,26 @@ pub(super) fn why_not_here(core: &Core, slot: SlotId) -> Option<WhyNot> {
     };
     // Moss's own effects run everywhere.
     let plugin = slot.device.vst3()?;
-    if let Some(owner) = slot.owner.filter(|owner| *owner != core.editor.me()) {
-        let name = project.person(owner).map(|person| person.name.clone());
-        return Some(WhyNot::SomebodyElses {
-            owner: name.unwrap_or_else(|| "somebody else".to_owned()),
-            plugin: plugin.name.clone(),
-        });
+    let track = project.track(slot.track);
+    if track.is_none_or(|track| track.kind.has_clips())
+        && let Some(why) = why_not_mine(core, slot.id)
+    {
+        return Some(why);
     }
     let is_installed = core.plugins.is_installed(plugin);
     (!is_installed).then(|| WhyNot::NotInstalled {
+        plugin: plugin.name.clone(),
+    })
+}
+
+fn why_not_mine(core: &Core, slot: SlotId) -> Option<WhyNot> {
+    let project = core.editor.project();
+    let slot = project.slot(slot)?;
+    let plugin = slot.device.vst3()?;
+    let owner = slot.owner.filter(|owner| *owner != core.editor.me())?;
+    let name = project.person(owner).map(|person| person.name.clone());
+    Some(WhyNot::SomebodyElses {
+        owner: name.unwrap_or_else(|| "somebody else".to_owned()),
         plugin: plugin.name.clone(),
     })
 }
@@ -466,13 +499,18 @@ fn check_runs_here(core: &Core, slot: SlotId) -> Result<(), SessionError> {
     why_not_here(core, slot).map_or(Ok(()), |why| Err(why.into()))
 }
 
+/// Whether the user may turn its knobs here.
+pub(super) fn check_is_mine(core: &Core, slot: SlotId) -> Result<(), SessionError> {
+    why_not_mine(core, slot).map_or_else(|| check_runs_here(core, slot), |why| Err(why.into()))
+}
+
 impl From<WhyNot> for SessionError {
     fn from(why: WhyNot) -> Self {
         Self::Say(match why {
             WhyNot::Removed => "This plug-in has been removed.".to_owned(),
             WhyNot::SomebodyElses { owner, plugin } => format!(
-                "“{plugin}” belongs to {owner} and runs on their computer. Choose Take Over first \
-                 if you have it."
+                "“{plugin}” belongs to {owner}, who sets it on their computer. Choose Take Over \
+                 first if you have it."
             ),
             WhyNot::NotInstalled { plugin } => {
                 format!("“{plugin}” is not installed on this Mac.")

@@ -32,7 +32,7 @@ pub use input::{AudioInput, InputInfo, OfflineInput, Segment, Take, TakeHandle, 
 pub use live::LiveInput;
 pub use plan::{
     Fade, MAX_SENDS, MAX_TRACKS, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote,
-    PlanParameter, PlanSend, PlanTrack, Tap, TrackKey,
+    PlanParameter, PlanPrints, PlanSend, PlanTrack, Tap, TrackKey,
 };
 pub use playhead::Heard;
 pub use processor::{

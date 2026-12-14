@@ -6,7 +6,7 @@ use gpui::{
     Context, DismissEvent, Div, Entity, EventEmitter, Focusable, MouseButton, SharedString,
     Subscription, Window, div, prelude::*, px,
 };
-use moss_model::{TICKS_PER_WHOLE, Ticks};
+use moss_model::{Bars, Bpm, TICKS_PER_WHOLE, Ticks};
 use moss_session::{BounceRange, Format};
 
 use crate::musical_time::{Position, parse_position};
@@ -19,6 +19,8 @@ const DIVISION: Ticks = TICKS_PER_WHOLE / 16;
 
 pub struct BounceDialog {
     document: Entity<Workspace>,
+    /// The fields show it only to the next tick of the display.
+    proposed: (Ticks, Ticks),
     start: Entity<TextField>,
     end: Entity<TextField>,
     format: Format,
@@ -34,9 +36,8 @@ impl BounceDialog {
         let w = document.read(cx);
         let project = w.project();
         let cycle = w.session().transport().active_cycle();
-        let (start, end) = cycle.unwrap_or((0, project.end()));
-        let text = |tick| Position::of(tick, project.bars(), DIVISION).to_string();
-        let (start, end) = (text(start), text(end));
+        let proposed = cycle.unwrap_or((0, project.end()));
+        let [start, end] = [proposed.0, proposed.1].map(|tick| text_of(tick, project.bars()));
         let start = cx.new(|cx| TextField::with_value(start, cx));
         let end = cx.new(|cx| TextField::with_value(end, cx));
         start.focus_handle(cx).focus(window, cx);
@@ -49,6 +50,7 @@ impl BounceDialog {
         });
         Self {
             document,
+            proposed,
             start,
             end,
             format: Format::Pcm24,
@@ -59,11 +61,16 @@ impl BounceDialog {
 
     fn range(&self, cx: &Context<Self>) -> Result<(Ticks, Ticks), SharedString> {
         let project = self.document.read(cx).project();
-        let read = |field: &Entity<TextField>| {
-            let text = field.read(cx).text();
-            parse_position(text, project.bars(), DIVISION, project.bpm())
+        let read = |field: &Entity<TextField>, proposed| {
+            read(
+                field.read(cx).text(),
+                proposed,
+                project.bars(),
+                project.bpm(),
+            )
         };
-        match (read(&self.start), read(&self.end)) {
+        let (start, end) = self.proposed;
+        match (read(&self.start, start), read(&self.end, end)) {
             (Some(start), Some(end)) if start < end => Ok((start, end)),
             (Some(_), Some(_)) => Err("The end must come after the start.".into()),
             _ => Err("Enter a bar, or bar, beat, division and tick: 9 1 1 1".into()),
@@ -226,9 +233,33 @@ impl Render for BounceDialog {
     }
 }
 
+fn text_of(tick: Ticks, bars: &Bars) -> String {
+    Position::of(tick, bars, DIVISION).to_string()
+}
+
+/// What a field says. A recording ends between two shown ticks. If nobody has typed
+/// anything else, its end is meant, or what rings on behind it would be cut.
+fn read(text: &str, proposed: Ticks, bars: &Bars, bpm: Bpm) -> Option<Ticks> {
+    if text == text_of(proposed, bars) {
+        return Some(proposed);
+    }
+    parse_position(text, bars, DIVISION, bpm)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_of_a_recording_is_not_rounded_down() {
+        let (bars, bpm) = (Bars::default(), Bpm::default());
+        let end = 2 * TICKS_PER_WHOLE + 7_331;
+        let text = text_of(end, &bars);
+        assert_ne!(parse_position(&text, &bars, DIVISION, bpm), Some(end));
+        assert_eq!(read(&text, end, &bars, bpm), Some(end));
+        assert_eq!(read("2", end, &bars, bpm), Some(TICKS_PER_WHOLE));
+        assert_eq!(read("2 x", end, &bars, bpm), None);
+    }
 
     #[test]
     fn names_with_a_dot_still_become_wav_files() {

@@ -37,7 +37,7 @@ use crate::live::LiveReader;
 use crate::metronome::Metronome;
 use crate::mixer::{DelayLine, Fader};
 use crate::performance::{Scratch, Window};
-use crate::plan::{Compiled, Facts, MAX_TRACKS, Plan, PlanTrack, TrackKey, same_clips};
+use crate::plan::{Compiled, Facts, MAX_TRACKS, Plan, PlanTrack, TrackKey};
 use crate::playhead::{Anchor, Playhead, Run};
 use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, Transport};
 use crate::track::{Block, Stereo, Track};
@@ -494,13 +494,15 @@ impl Renderer {
             }
             let new = (track.place).map_or(&self.nothing, |place| &new.plan.tracks[place]);
             if self.state == State::Playing {
-                let (stretch, frame, fades) = (&self.stretch, self.frame, self.fades);
-                if is_new_tempo {
-                    // What goes on then is in the middle of a clip and fades in.
-                    track.fade_to(&old.clips, &[], stretch, frame, fades);
-                } else if !same_clips(&old.clips, &new.clips) {
-                    track.fade_to(&old.clips, &new.clips, stretch, frame, fades);
-                }
+                // With a new tempo playback starts a new stretch. Clips
+                // already in progress will fade in by themselves.
+                track.fade_to(
+                    old,
+                    (!is_new_tempo).then_some(new),
+                    &self.stretch,
+                    self.frame,
+                    self.fades,
+                );
             }
         }
         if is_new_tempo {
@@ -518,11 +520,9 @@ impl Renderer {
     fn leave_place(&mut self, stop_live: bool, tail: bool) {
         for track in &mut self.tracks {
             let plan = (track.place).map_or(&self.nothing, |place| &self.plan.plan.tracks[place]);
-            let clips: &[_] = match self.state {
-                State::Playing => &plan.clips,
-                _ => &[],
-            };
-            track.fade_to(clips, &[], &self.stretch, self.frame, self.fades);
+            if self.state == State::Playing {
+                track.fade_to(plan, None, &self.stretch, self.frame, self.fades);
+            }
             track.let_go(stop_live, tail);
         }
     }

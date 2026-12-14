@@ -5,18 +5,24 @@
 //! Faders, their curves and the ways between strips are cheap and come from the
 //! project each time.
 
-use std::collections::HashMap;
+mod prints;
+
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use moss_engine::{
-    Fade, NoteKind, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote, PlanParameter, PlanSend,
-    PlanTrack, Tap,
+    Fade, NoteKind, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote, PlanParameter,
+    PlanPrints, PlanSend, PlanTrack, Tap,
 };
 use moss_model::{
-    AudioSpan, Automated, Bars, Bpm, Clip, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
-    Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
-    VersionId, gain_of,
+    AudioSpan, Automated, Bars, Bpm, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap,
+    FlexMode, Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind,
+    Version, VersionId, gain_of,
 };
+
+pub(crate) use prints::{Behind, PrintPlan};
+
+use prints::Prints;
 
 use crate::SAMPLE_RATE;
 use crate::sounds::FileState;
@@ -39,6 +45,10 @@ pub(crate) trait Material {
 
     /// Where in the engine the effect of a slot is, if it runs.
     fn place_of(&self, slot: SlotId) -> Option<usize>;
+
+    /// Whether the user has its window open, or has changed it and it is not saved
+    /// yet. Then only the plug-in itself sounds right.
+    fn is_in_hand(&self, slot: SlotId) -> bool;
 }
 
 #[derive(Clone)]
@@ -62,6 +72,9 @@ impl Samples {
             .min((self.data.len() / 2) as u64)
     }
 }
+
+/// Clips with the slots whose sound is in their files already.
+type Group = (Vec<SlotId>, Arc<[PlanClip]>);
 
 /// What is made of a file before it plays.
 #[derive(Clone, Debug, PartialEq)]
@@ -181,6 +194,9 @@ pub enum RegionSound {
     Loading,
     /// Nobody has made a file of it yet, and its instrument does not run here.
     NoSound,
+    /// It is heard without an effect that does not run here, until its owner's
+    /// computer has made a file with it.
+    WithoutEffects,
 }
 
 #[derive(Default)]
@@ -202,11 +218,13 @@ struct Planned {
     notes: Arc<[PlanNote]>,
     controls: Arc<[PlanControl]>,
     parameters: Arc<[(SlotId, u32, moss_model::Curve)]>,
-    clips: Arc<[PlanClip]>,
+    clips: Vec<Group>,
+    /// Regions whose effects do not all run here.
+    behind: HashMap<ClipId, Behind>,
     needs: Vec<Need>,
     /// Tracks whose instruments have made some of the sound.
     borrowed: Vec<TrackId>,
-    plays_files_of_notes: bool,
+    needs_versions: bool,
 }
 
 impl Planner {
@@ -221,7 +239,7 @@ impl Planner {
             !is_dirty(id)
                 && !planned.borrowed.iter().any(is_dirty)
                 // A version may have come.
-                && !(dirty.other && planned.plays_files_of_notes)
+                && !(dirty.other && planned.needs_versions)
                 && !planned.needs.iter().any(|need| files.contains(&need.file))
         });
     }
@@ -261,11 +279,13 @@ impl Planner {
                 Some(overlay) => overlay.onto(&planned),
                 None => (planned.notes, planned.controls),
             };
+            let (clips, prints) = joined(&planned.clips, material);
             PlanTrack {
                 is_instrument: kind == TrackKind::Instrument,
                 notes,
                 controls,
-                clips: planned.clips,
+                clips,
+                prints,
                 ..mix.strip(project, material, id, &planned.parameters)
             }
         });
@@ -275,6 +295,12 @@ impl Planner {
             bars: self.song.bars.clone(),
             master_gain: gain_of(mix.master_db),
         }
+    }
+
+    /// How a region is heard behind its effects, as of the last plan. `None` if all
+    /// of them run here, or it has none.
+    pub fn behind(&self, clip: &Clip) -> Option<&Behind> {
+        self.tracks.get(&clip.track)?.behind.get(&clip.id)
     }
 
     /// The files of the last plan, also those that are there already. What is
@@ -425,15 +451,12 @@ impl Planned {
     }
 
     fn of_audio(project: &Project, material: &impl Material, track: TrackId) -> Self {
-        let spans = project.audio_spans(track);
-        let mut needs: Vec<_> = (spans.iter())
-            .map(|span| Need {
-                file: span.file,
-                shape: shape_of(project, span),
-                start: span.start,
-                end: span.end,
-            })
-            .collect();
+        let prints = Prints::new(project, material, track);
+        let spans = match &prints {
+            Some(prints) => prints.unprinted_spans(),
+            None => project.audio_spans(track),
+        };
+        let mut needs: Vec<_> = spans.iter().map(|span| need_of(project, span)).collect();
         // Regions that are muted or covered show a waveform, too.
         needs.extend(project.clips_on(track).flat_map(|clip| {
             let files = project.files_of(clip).into_iter();
@@ -444,57 +467,40 @@ impl Planned {
                 end: clip.repeats_until,
             })
         }));
-        let clips = spans.iter().zip(&needs).filter_map(|(span, need)| {
-            let samples = material.samples(span.file, &need.shape)?;
-            let frame = if samples.speed == 1.0 {
-                span.first_frame as f64
-            } else {
-                // Scale before rounding. A span can start midway through a
-                // repeat if another region covered the start of that pass.
-                let clip = project.clip(span.clip)?;
-                let recording = project.recording(span.source)?;
-                let offset = (span.start - clip.start) % clip.length;
-                clip.frame_of_tick(recording, (clip.start + offset) as f64)
-            };
-            let frames = |ms: f64| (ms / 1000.0 * SAMPLE_RATE).round() as u32;
-            let fade = |ms, beyond, is_seam| Fade {
-                frames: frames(ms),
-                beyond: frames(beyond),
-                is_seam,
-            };
-            Some(PlanClip {
-                start: span.start,
-                end: span.end,
-                first_frame: samples.first_frame(frame),
-                samples: samples.data,
-                gain: 10f32.powf(span.gain_db as f32 / 20.0),
-                fade_in: fade(span.fade_in_ms, span.fade_in_before_ms, span.seam_before),
-                fade_out: fade(span.fade_out_ms, span.fade_out_after_ms, span.seam_after),
-            })
-        });
+        let clips = spans.iter().zip(&needs);
+        let clips = clips.filter_map(|(span, need)| audio_clip(project, material, span, need));
+        let clips = vec![(Vec::new(), clips.collect())];
         Self {
             notes: [].into(),
             controls: [].into(),
             parameters: [].into(),
-            clips: clips.collect(),
+            clips,
             needs,
             borrowed: Vec::new(),
-            plays_files_of_notes: false,
+            behind: HashMap::new(),
+            needs_versions: false,
         }
+        .with(prints)
     }
 
     fn of_notes(project: &Project, material: &impl Material, track: TrackId) -> Self {
         let is_live = material.plays_live(track);
+        let prints = Prints::new(project, material, track);
+        let is_printed = |clip: &Clip| {
+            let prints = prints.as_ref();
+            prints.is_some_and(|prints| prints.have(clip.id))
+        };
         let performance = match is_live {
             true => project.performance_of(
                 project
                     .clips_on(track)
-                    .filter(|c| !c.muted && plays_here(c)),
+                    .filter(|c| !c.muted && plays_here(c) && !is_printed(c)),
             ),
             false => Performance::default(),
         };
-        let from_files =
-            (project.clips_on(track)).filter(|clip| !clip.muted && !(is_live && plays_here(clip)));
+        let from_files = project
+            .clips_on(track)
+            .filter(|clip| !clip.muted && !(is_live && plays_here(clip)) && !is_printed(clip));
         let (mut windows, mut needs) = (Vec::new(), Vec::new());
         for clip in from_files {
             let Some((right, _)) = project.version_for(clip) else {
@@ -512,16 +518,105 @@ impl Planned {
         let clips = windows.iter().filter_map(|window| window.clip(material));
         let mut clips: Vec<_> = clips.collect();
         clips.sort_by_key(|clip| clip.start);
+        let in_files = project.first_segment(track);
+        let in_files = in_files.iter().map(|slot| slot.id).collect();
+        let is_from_file = |c: &Clip| !is_live || !plays_here(c);
         Self {
             notes: plan_notes(&performance),
             controls: plan_controls(&performance),
-            parameters: region_parameters(project, track, performance).collect(),
-            clips: clips.into(),
+            parameters: parameters_on(project, track),
+            clips: vec![(in_files, clips.into())],
             needs,
             borrowed: project.borrowed_instruments(track),
-            plays_files_of_notes: project.clips_on(track).any(|c| !is_live || !plays_here(c)),
+            behind: HashMap::new(),
+            needs_versions: prints.is_some() || project.clips_on(track).any(is_from_file),
         }
+        .with(prints)
     }
+
+    fn with(mut self, prints: Option<Prints>) -> Self {
+        if let Some(prints) = prints {
+            self.needs.extend(prints.needs);
+            self.clips.extend(prints.groups);
+            self.behind = prints.behind;
+        }
+        self
+    }
+}
+
+/// The clips that go through everything behind the instrument, and the others in the
+/// order of the places where they join.
+fn joined(groups: &[Group], material: &impl Material) -> (Arc<[PlanClip]>, Vec<PlanPrints>) {
+    let mut places: BTreeMap<usize, Vec<&Arc<[PlanClip]>>> = BTreeMap::new();
+    for (through, clips) in groups.iter().filter(|(_, clips)| !clips.is_empty()) {
+        // Those that do not run here take no place.
+        let last = through
+            .iter()
+            .filter_map(|slot| material.place_of(*slot))
+            .max();
+        let before = last.map_or(1, |last| last + 1);
+        places.entry(before).or_default().push(clips);
+    }
+    let together = |groups: Vec<&Arc<[PlanClip]>>| match groups[..] {
+        [group] => group.clone(),
+        _ => {
+            let mut clips: Vec<_> = groups.into_iter().flat_map(|g| g.iter().cloned()).collect();
+            clips.sort_by_key(|clip| clip.start);
+            clips.into()
+        }
+    };
+    let clips = places.remove(&1).map(together).unwrap_or_default();
+    let prints = places.into_iter().map(|(before, groups)| PlanPrints {
+        before,
+        clips: together(groups),
+    });
+    (clips, prints.collect())
+}
+
+fn need_of(project: &Project, span: &AudioSpan) -> Need {
+    Need {
+        file: span.file,
+        shape: shape_of(project, span),
+        start: span.start,
+        end: span.end,
+    }
+}
+
+fn audio_clip(
+    project: &Project,
+    material: &impl Material,
+    span: &AudioSpan,
+    need: &Need,
+) -> Option<PlanClip> {
+    let samples = material.samples(span.file, &need.shape)?;
+    let frame = if samples.speed == 1.0 {
+        span.first_frame as f64
+    } else {
+        // Scale before rounding. A span can start midway through a
+        // repeat if another region covered the start of that pass.
+        let clip = project.clip(span.clip)?;
+        let recording = project.recording(span.source)?;
+        let offset = (span.start - clip.start) % clip.length;
+        clip.frame_of_tick(recording, (clip.start + offset) as f64)
+    };
+    let fade = |ms, beyond, is_seam| Fade {
+        frames: fade_frames(ms),
+        beyond: fade_frames(beyond),
+        is_seam,
+    };
+    Some(PlanClip {
+        start: span.start,
+        end: span.end,
+        first_frame: samples.first_frame(frame),
+        samples: samples.data,
+        gain: 10f32.powf(span.gain_db as f32 / 20.0),
+        fade_in: fade(span.fade_in_ms, span.fade_in_before_ms, span.seam_before),
+        fade_out: fade(span.fade_out_ms, span.fade_out_after_ms, span.seam_after),
+    })
+}
+
+fn fade_frames(ms: f64) -> u32 {
+    (ms / 1000.0 * SAMPLE_RATE).round() as u32
 }
 
 /// Whether the live instrument of the track it lies on plays it.
@@ -614,28 +709,44 @@ struct FileWindow {
 
 impl FileWindow {
     fn of(project: &Project, clip: &Clip, version: &Version) -> Vec<Self> {
+        let window = |pass: (Ticks, Ticks)| {
+            Self::new(
+                project,
+                version,
+                pass.0 - clip.source_start,
+                pass,
+                clip.gain_db,
+            )
+        };
+        clip.passes().map(window).collect()
+    }
+
+    /// `zero` is where beat zero of the source lies.
+    fn new(
+        project: &Project,
+        version: &Version,
+        zero: Ticks,
+        (start, end): (Ticks, Ticks),
+        gain_db: f64,
+    ) -> Self {
         // Of the file. `samples_per_tick` counts at the rate of the model, as the
         // frames of a version do.
         let per_tick = version.bpm.samples_per_tick(moss_model::SAMPLE_RATE);
         let speed = speed_of(project, version);
         let length = version.frames as f64 - version.beat_zero as f64;
-        let window = |(start, end): (Ticks, Ticks)| {
-            let zero = start - clip.source_start;
-            Self {
-                need: Need {
-                    file: version.file,
-                    shape: Shape::faster(speed),
-                    start,
-                    end,
-                },
-                version: version.id,
-                zero,
-                gain: version.gain * 10f64.powf(clip.gain_db / 20.0),
-                first_frame: version.beat_zero as f64 + clip.source_start as f64 * per_tick,
-                tail: (end - zero >= version.length).then_some((length, per_tick / speed)),
-            }
-        };
-        clip.passes().map(window).collect()
+        Self {
+            need: Need {
+                file: version.file,
+                shape: Shape::faster(speed),
+                start,
+                end,
+            },
+            version: version.id,
+            zero,
+            gain: version.gain * 10f64.powf(gain_db / 20.0),
+            first_frame: version.beat_zero as f64 + (start - zero) as f64 * per_tick,
+            tail: (end - zero >= version.length).then_some((length, per_tick / speed)),
+        }
     }
 
     fn clip(&self, material: &impl Material) -> Option<PlanClip> {
@@ -672,12 +783,25 @@ fn merge(windows: &mut Vec<FileWindow>) {
     });
 }
 
-/// How `clip` is heard. Reads all its notes, so do not ask in every frame.
+/// How `clip` is heard, with [`Planner::behind`]. Reads all its notes, so do not ask in
+/// every frame.
 pub(crate) fn region_sound(
     project: &Project,
     material: &impl Material,
     clip: &Clip,
+    behind: Option<&Behind>,
 ) -> RegionSound {
+    match behind {
+        None => sound_before_effects(project, material, clip),
+        Some(behind) if behind.is_printed => behind.state,
+        Some(behind) => match sound_before_effects(project, material, clip) {
+            RegionSound::UpToDate | RegionSound::Pinned => behind.state,
+            other => other,
+        },
+    }
+}
+
+fn sound_before_effects(project: &Project, material: &impl Material, clip: &Clip) -> RegionSound {
     if clip.kind == TrackKind::Audio {
         if clip.chosen.is_some() {
             for section in project.sections(clip) {
@@ -716,8 +840,19 @@ pub(crate) fn region_sound(
     }
 }
 
+/// Everything in the regions of a track that moves parameters.
+fn parameters_on(project: &Project, track: TrackId) -> Arc<[(SlotId, u32, moss_model::Curve)]> {
+    let lanes = project.automated(track).into_iter().filter_map(|of| {
+        let Automated::Parameter(slot, id) = of else {
+            return None;
+        };
+        Some((slot, id, project.heard_curve(of)?.clone()))
+    });
+    lanes.collect()
+}
+
 /// Resolve against the complete strip before looking up the smaller set of
-/// processors that actually play here or in a render.
+/// processors that play in a render.
 pub(crate) fn region_parameters(
     project: &Project,
     track: TrackId,

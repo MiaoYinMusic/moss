@@ -165,7 +165,21 @@ impl Session {
     /// region: ask after a change, not in every frame.
     pub fn region_sound(&self, clip: ClipId) -> Option<RegionSound> {
         let clip = self.project().clip(clip)?;
-        Some(plan::region_sound(self.project(), &self.sounds, clip))
+        let behind = self.planner.behind(clip);
+        Some(plan::region_sound(
+            self.project(),
+            &self.sounds,
+            clip,
+            behind,
+        ))
+    }
+
+    /// Effects of other people that are missing in what is heard of a region, until
+    /// their computer has sent a file with them.
+    pub fn missing_effects(&self, clip: ClipId) -> &[SlotId] {
+        let clip = self.project().clip(clip);
+        let behind = clip.and_then(|clip| self.planner.behind(clip));
+        behind.map_or(&[], |behind| &behind.missing)
     }
 
     /// Makes a file of the regions of this track now. Happens by itself in shared

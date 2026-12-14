@@ -990,7 +990,7 @@ fn what_cannot_be_rendered_says_why() {
     let mut rig = Rig::new("Anna");
     let voice = rig.edit(|editor| editor.add_track(TrackKind::Audio, "Voice", None));
     let error = rig.render_track(voice.unwrap()).unwrap_err();
-    assert!(error.to_string().contains("instrument"), "{error}");
+    assert!(error.to_string().contains("Everybody hears"), "{error}");
     let empty = rig.edit(|editor| editor.add_track(TrackKind::Instrument, "", None));
     assert!(rig.render_track(empty.unwrap()).is_err());
     let (track, _) = rig.add_instrument("Keys");

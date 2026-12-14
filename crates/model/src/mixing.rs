@@ -326,9 +326,12 @@ impl Project {
         }
         let clips = || {
             self.clips_on(track)
-                .filter(|c| !c.muted && c.pinned.is_none() && c.sound_from == track)
+                .filter(|c| !c.muted && c.sound_from == track)
         };
-        let controllers = self.persistent_controllers(clips());
+        // The lanes of a pinned region go on: they also move effects behind its file,
+        // and the next region begins where they end. Its notes and controllers never
+        // get to the instrument.
+        let controllers = self.persistent_controllers(clips().filter(|c| c.pinned.is_none()));
         let mut visible = BTreeMap::<_, Vec<_>>::new();
         for clip in clips() {
             for c in self.controls(clip.source).iter() {

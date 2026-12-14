@@ -16,6 +16,7 @@ fi
 umask 077
 exec python3 -I -u - "${CARGO_TARGET_DIR:-target}/release/moss" "$folder" "$story" <<'PY'
 import difflib
+import math
 import os
 from pathlib import Path
 import re
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 binary, folder, story = sys.argv[1:]
 # Never reopen the last project or compare yesterday's bounces.
@@ -55,7 +57,8 @@ class Player:
         self.number = 0
         env = dict(os.environ, HOME=str(self.folder),
                    MOSS_DRIVE_SETTINGS=str(self.folder / "settings"))
-        env.pop("MOSS_DRIVE_PLUGINS", None)
+        # One can have plug-ins that the other does not have.
+        env["MOSS_DRIVE_PLUGINS"] = os.getenv("MOSS_DRIVE_PLUGINS_" + name.upper(), "")
         args = [os.path.abspath(binary), "--mute", "--drive-hidden", "--drive-strict",
                 "--drive", self.script, *options]
         with (self.folder / "stderr.log").open("wb") as err:
@@ -148,6 +151,33 @@ def expect(text):
     return project
 
 
+def samples(data):
+    return [int.from_bytes(data[i:i + 3], "little", signed=True)
+            for i in range(0, len(data), 3)]
+
+
+def compare(name, may_ring=False):
+    """Both bounces of this name: their left and right samples, peak and the largest
+    difference in dBFS. A plug-in can ring on inaudibly, which a file does not keep."""
+    read = []
+    for player in (anna, ben):
+        with wave.open(str(player.folder / name)) as file:
+            assert file.getnchannels() == 2 and file.getsampwidth() == 3, file.getparams()
+            assert file.getframerate() == 48_000, file.getparams()
+            read.append(samples(file.readframes(file.getnframes())))
+    x, y = read
+    frames = [len(x) // 2, len(y) // 2]
+    assert may_ring or len(x) == len(y), frames
+    longest = max(len(x), len(y))
+    for side in read:
+        side.extend([0] * (longest - len(side)))
+    peak = max(map(abs, x)) / 2**23
+    error = max(abs(l - r) for l, r in zip(x, y)) / 2**23
+    db = 20 * math.log10(error) if error else -math.inf
+    print(f"{name}: {frames} frames, peak {peak:.4f}, maximum difference {db:.2f} dBFS")
+    return x[::2], x[1::2], peak, db
+
+
 def join():
     anna.do("window main", "choose Song.moss", "key cmd-shift-s")
     anna.until('project "Song"')
@@ -176,7 +206,8 @@ try:
     anna = Player("anna", "--demo", "--clips", "0")
     ben = Player("ben")
     join()
-    runpy.run_path(story, dict(anna=anna, ben=ben, agree=agree, expect=expect, together=together),
+    runpy.run_path(story, dict(anna=anna, ben=ben, agree=agree, compare=compare, expect=expect,
+                               together=together),
                    run_name="__main__")
     together("quit", "quit")
     for child in children:

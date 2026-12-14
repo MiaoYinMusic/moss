@@ -2,10 +2,7 @@
 //!
 //! The channel strip of a track is cut into segments: neighbouring plug-ins of
 //! one owner. Only the first segment is dealt with here, the instrument and the
-//! effects right behind it with the same owner. The later ones, effects of other
-//! people behind it, take the file of the segment before as their input. They
-//! are not rendered yet: a computer that has these plug-ins runs them live, and
-//! the others hear the sound without them.
+//! effects right behind it with the same owner. `print.rs` has the later ones.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -370,7 +367,7 @@ impl Project {
     }
 }
 
-fn hash_of(knobs: &BTreeMap<u16, f64>) -> FileHash {
+pub(crate) fn hash_of(knobs: &BTreeMap<u16, f64>) -> FileHash {
     let mut hash = Sha256::new();
     for (knob, value) in knobs {
         hash.update(knob.to_le_bytes());

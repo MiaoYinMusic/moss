@@ -15,7 +15,8 @@ use crate::devices::EngineError;
 use crate::input::{self, AudioInput, OfflineInput};
 use crate::live::{LiveInput, LiveReader};
 use crate::output::{self, RendererCell, Shared};
-use crate::plan::{Compiled, MAX_SENDS, Plan, PlanClip, TrackKey, same_clips, same_curve};
+use crate::plan::{Compiled, MAX_SENDS, Plan, PlanClip, PlanPrints, TrackKey};
+use crate::plan::{same_clips, same_curve};
 use crate::playhead::Heard;
 use crate::processor::AudioProcessor;
 use crate::renderer::{Garbage, Message, Renderer, count_in_start};
@@ -67,6 +68,7 @@ struct KnownTrack {
     is_in_plan: bool,
     /// Those of the last plan.
     clips: Arc<[PlanClip]>,
+    prints: Vec<PlanPrints>,
     curves: [Option<Curve>; 3 + MAX_SENDS],
 }
 
@@ -199,12 +201,15 @@ impl Engine {
         let (to_audio, inbox) = RingBuffer::new(QUEUE_CAPACITY);
         let (garbage_in, garbage) = RingBuffer::new(QUEUE_CAPACITY);
         let live = LiveReader::new(shared.live.clone());
-        let nothing = Compiled::new(Plan {
-            bpm: plan.bpm,
-            bars: plan.bars.clone(),
-            master_gain: plan.master_gain,
-            tracks: Vec::new(),
-        });
+        let nothing = Compiled::new(
+            Plan {
+                bpm: plan.bpm,
+                bars: plan.bars.clone(),
+                master_gain: plan.master_gain,
+                tracks: Vec::new(),
+            },
+            sample_rate,
+        );
         let renderer = Renderer::new(sample_rate, nothing, inbox, garbage_in, live);
         let mut engine = Self {
             driver: driver(Box::new(renderer)),
@@ -411,8 +416,9 @@ impl Engine {
     ///
     /// A track that is no longer in the plan is forgotten, and
     /// [`poll`](Self::poll) returns its processors.
-    pub fn set_plan(&mut self, mut plan: Plan) {
-        for track in &mut plan.tracks {
+    pub fn set_plan(&mut self, plan: Plan) {
+        let mut plan = Compiled::new(plan, self.output.sample_rate);
+        for track in &mut plan.plan.tracks {
             let known = self.know_track(track.key);
             known.is_in_plan = true;
             let a = &mut track.automation;
@@ -435,8 +441,15 @@ impl Engine {
             } else {
                 known.clips = track.clips.clone();
             }
+            for group in &mut track.prints {
+                if let Some(old) = known.prints.iter().find(|p| p.before == group.before)
+                    && same_clips(&old.clips, &group.clips)
+                {
+                    group.clips = old.clips.clone();
+                }
+            }
+            known.prints.clone_from(&track.prints);
         }
-        let plan = Compiled::new(plan);
         self.bars = plan.plan.bars.clone();
         let gone: Vec<_> = (self.tracks.iter())
             .filter(|(key, track)| track.is_in_plan && plan.place_of(**key).is_none())
@@ -467,6 +480,7 @@ impl Engine {
                     meter,
                     is_in_plan: false,
                     clips: [].into(),
+                    prints: Vec::new(),
                     curves: Default::default(),
                 },
             );
