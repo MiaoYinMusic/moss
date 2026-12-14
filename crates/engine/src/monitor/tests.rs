@@ -251,6 +251,7 @@ fn monitoring_changes_neither_the_take_nor_its_place() {
 #[test]
 fn input_replaces_both_regions_and_prints_until_playback_resumes() {
     let clip = crate::PlanClip {
+        reversed: false,
         start: 0,
         end: moss_model::TICKS_PER_QUARTER,
         samples: vec![0.125; 48000].into(),

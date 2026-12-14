@@ -160,11 +160,19 @@ impl Editor {
             // Work back from the end so every cut uses the original clock.
             // Only the rightmost piece takes the loop and the fade-out.
             let mut parts = vec![clip.id];
-            parts.extend(
-                cuts.into_iter()
-                    .rev()
-                    .map(|cut| editor.cut_in_two(&clip, cut)),
-            );
+            if clip.reversed {
+                let mut left = clip;
+                for cut in cuts {
+                    parts.push(editor.cut_in_two(&left, cut));
+                    left.source_start = cut;
+                }
+            } else {
+                parts.extend(
+                    cuts.into_iter()
+                        .rev()
+                        .map(|cut| editor.cut_in_two(&clip, cut)),
+                );
+            }
             parts[1..].reverse();
             match parts.len() {
                 1 => Err(EditError::Impossible(
@@ -235,7 +243,7 @@ impl Editor {
             && clip.time.song.from(clip.start, clip.end())
                 == clip.time.source.from(clip.source_start, clip.source_end)
         {
-            self.pin(clip, clip.id, clip.source_start);
+            self.put(clip.id, Field::PLACEMENT, clip.placement());
             self.put(clip.id, Field::FOLLOW_TEMPO, true);
         }
         Ok(())

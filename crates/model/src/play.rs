@@ -55,6 +55,17 @@ pub struct AudioSpan {
     pub first_frame: u64,
     pub frames: u64,
     pub gain_db: f64,
+    pub reversed: bool,
+    pub(crate) dormant_reverse: bool,
+    pub(crate) joined: Vec<JoinedFade>,
+    pub stretch: f64,
+    pub fade_in_curve: i8,
+    pub fade_out_curve: i8,
+    pub fade_type: crate::FadeType,
+    pub cross_in: crate::FadeType,
+    pub cross_out: crate::FadeType,
+    /// The last audible edge, even after joining adjacent cuts of the same file.
+    ends_region: bool,
     /// Zero where the span begins or ends because of another clip.
     pub fade_in_ms: f64,
     pub fade_out_ms: f64,
@@ -71,6 +82,22 @@ pub struct AudioSpan {
     /// How its flex markers bend it, before it is played faster. `None` if they
     /// do not.
     pub flex: Option<(FlexMode, FlexMap)>,
+}
+
+/// A cut through continuous audio has no effect on samples, but its
+/// settings still belong to the collaborators' print recipe.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct JoinedFade {
+    pub at: Ticks,
+    pub kind: crate::FadeType,
+    pub ms: f64,
+    pub curves: [i8; 2],
+}
+
+impl JoinedFade {
+    fn crosses(&self, tick: Ticks) -> bool {
+        self.at == tick && self.kind != crate::FadeType::Out && self.ms > 0.
+    }
 }
 
 /// More repeats than anybody hears, so that a tiny loop cannot fill the memory.
@@ -399,6 +426,28 @@ impl Project {
         self.audio_spans_of(track, |_| true)
     }
 
+    /// Raw material for metering, independent of mute, overlap and neighbours.
+    pub fn region_spans(&self, clip: &Clip) -> Vec<AudioSpan> {
+        let sections = self.sections(clip);
+        let mut spans = Vec::new();
+        for (from, to) in clip.passes() {
+            for section in &sections {
+                if let Some(mut span) = self.audio_span(clip, section, from, (from, to)) {
+                    span.gain_db = 0.;
+                    span.fade_in_ms = 0.;
+                    span.fade_out_ms = 0.;
+                    span.fade_in_before_ms = 0.;
+                    span.fade_out_after_ms = 0.;
+                    span.fade_in_curve = 0;
+                    span.fade_out_curve = 0;
+                    span.fade_type = crate::FadeType::Out;
+                    spans.push(span);
+                }
+            }
+        }
+        spans
+    }
+
     /// The same as if only some regions were there. What others cover is heard then.
     pub fn audio_spans_of(
         &self,
@@ -411,6 +460,62 @@ impl Project {
     /// Only the parts of the selected regions that can be heard in the song.
     pub fn heard_spans(&self, track: TrackId, selected: impl Fn(&Clip) -> bool) -> Vec<AudioSpan> {
         self.spans(track, |_| true, selected)
+    }
+
+    /// Render just the selected contributions, retaining their share of each
+    /// crossing without importing a whole unselected neighbour or its effects.
+    pub fn render_spans(
+        &self,
+        track: TrackId,
+        selected: impl Fn(&Clip) -> bool,
+        in_place: bool,
+    ) -> Vec<AudioSpan> {
+        let mut result = if in_place {
+            self.heard_spans(track, &selected)
+        } else {
+            self.audio_spans_of(track, &selected)
+        };
+        if result.is_empty()
+            || !self
+                .clips_on(track)
+                .any(|c| c.fade_type != crate::FadeType::Out && c.fade_out_ms > 0.)
+        {
+            return result;
+        }
+        let full = self.audio_spans(track);
+        for span in &mut result {
+            let i = full.partition_point(|s| s.end <= span.start);
+            if let Some(s) = full.get(i)
+                && s.file == span.file
+                && s.joined.iter().any(|f| f.crosses(span.start))
+            {
+                span.fade_in_ms = 0.;
+            } else if let Some(s) = full.get(i)
+                && s.start == span.start
+                && s.source == span.source
+                && s.first_frame == span.first_frame
+                && s.cross_in != crate::FadeType::Out
+            {
+                span.cross_in = s.cross_in;
+                span.fade_in_ms = s.fade_in_ms;
+                span.fade_in_curve = s.fade_in_curve;
+                span.fade_in_before_ms = 0.;
+            }
+            let j = full.partition_point(|s| s.end < span.end);
+            if let Some(s) = full.get(j)
+                && s.file == span.file
+                && s.joined.iter().any(|f| f.crosses(span.end))
+            {
+                span.fade_out_ms = 0.;
+            } else if let Some(s) = full.get(j)
+                && s.end == span.end
+                && s.source == span.source
+                && s.cross_out != crate::FadeType::Out
+            {
+                span.cross_out = s.cross_out;
+            }
+        }
+        result
     }
 
     fn spans(
@@ -442,6 +547,17 @@ impl Project {
                 active.push((clip.height(), Reverse(index)));
             }
             let Some((.., Reverse(top))) = active.peek() else {
+                for i in 1..spans.len() {
+                    let (left, right) = spans.split_at_mut(i);
+                    let (a, b) = (&mut left[i - 1], &mut right[0]);
+                    if self.crosses(a, b) {
+                        a.cross_out = a.fade_type;
+                        b.cross_in = a.fade_type;
+                        b.fade_in_curve = a.fade_out_curve;
+                        b.fade_in_ms = a.fade_out_ms;
+                        b.fade_in_before_ms = 0.;
+                    }
+                }
                 return spans;
             };
             let ((from, to), (clip, sections)) = passes[*top];
@@ -457,7 +573,7 @@ impl Project {
                 let parts = sections.iter();
                 for span in parts.filter_map(|s| self.audio_span(clip, s, from, (now, until))) {
                     if let Some(last) = spans.last_mut()
-                        && last.adjoins(&span)
+                        && last.adjoins(&span, self.crosses(last, &span))
                     {
                         if (last.speed, &last.flex) == (span.speed, &span.flex) {
                             last.extend(&span);
@@ -467,6 +583,8 @@ impl Project {
                         // halves. Stretch the continuous recording in one go.
                         let zero = from - clip.source_start;
                         if clip.follow_tempo
+                            && !clip.reversed
+                            && clip.stretch == 1.
                             && last.source == span.source
                             && self
                                 .clip(last.clip)
@@ -491,6 +609,16 @@ impl Project {
         }
     }
 
+    fn crosses(&self, a: &AudioSpan, b: &AudioSpan) -> bool {
+        a.end == b.start
+            && a.clip != b.clip
+            && a.fade_out_ms > 0.
+            && a.fade_out_after_ms == 0.
+            && a.fade_type != crate::FadeType::Out
+            && a.ends_region
+            && self.clip(b.clip).is_some_and(|c| c.start == b.start)
+    }
+
     fn audio_shape(
         &self,
         clip: &Clip,
@@ -502,6 +630,24 @@ impl Project {
         let recording = self.recording(source)?;
         let track = self.track(clip.track)?;
         let map = self.flex(source);
+        if clip.follow_tempo && (clip.stretch != 1. || clip.reversed) {
+            if let (Some(a), Some(b)) = (recording.tempo.constant(), self.tempo.constant()) {
+                let speed = b.get() / a.get() / clip.stretch;
+                return Some((speed, track.bend(&map, speed)));
+            }
+            let map = if track.flex.is_some() {
+                map
+            } else {
+                FlexMap::default()
+            };
+            return Some((
+                1.,
+                Some((
+                    track.flex.unwrap_or(FlexMode::Polyphonic),
+                    map.for_region(recording, &self.tempo, clip, pass),
+                )),
+            ));
+        }
         let target = if clip.follow_tempo {
             let zero = pass - clip.source_start;
             let source = self.source(source)?;
@@ -513,10 +659,10 @@ impl Project {
         let a = recording.tempo.steady(start, end);
         let b = target.steady(start, end);
         Some(if let (Some(a), Some(b)) = (a, b) {
-            let speed = b.get() / a.get();
+            let speed = b.get() / a.get() / clip.stretch;
             (speed, track.bend(&map, speed))
         } else if recording.tempo.same_between(&target, start, end) {
-            (1., track.bend(&map, 1.))
+            (clip.stretch.recip(), track.bend(&map, clip.stretch.recip()))
         } else {
             let map = if track.flex.is_some() {
                 map
@@ -530,7 +676,7 @@ impl Project {
                 recording.frames,
             );
             (
-                1.,
+                clip.stretch.recip(),
                 Some((track.flex.unwrap_or(crate::FlexMode::Polyphonic), map)),
             )
         })
@@ -581,7 +727,22 @@ impl Project {
                 recording.beat_zero as f64 + recording.tempo.frames_at(source_tick) + fraction;
             (frame.round().max(0.0) as u64).min(recording.frames)
         };
-        let first_frame = frame(start);
+        let (low, high) = if clip.reversed {
+            // Reversal is only available for a single recording.
+            let boundary = |tick| {
+                if tick == first {
+                    frame(last)
+                } else if tick == last {
+                    frame(first)
+                } else {
+                    frame(tick)
+                }
+            };
+            (boundary(end), boundary(start))
+        } else {
+            (frame(start), frame(end))
+        };
+        let first_frame = low;
         let (speed, flex) =
             self.audio_shape(clip, pass, section.source, section.start, section.end)?;
         let ms = |a, b| self.tempo.frames_between(a, b) / SAMPLE_RATE * 1000.0;
@@ -603,13 +764,23 @@ impl Project {
         );
         Some(AudioSpan {
             clip: clip.id,
+            ends_region: end == clip.repeats_until,
             take: section.take,
             source: section.source,
             file: recording.file,
             start,
             end,
             first_frame,
-            frames: frame(end).saturating_sub(first_frame),
+            frames: high.saturating_sub(first_frame),
+            reversed: clip.reversed,
+            dormant_reverse: clip.reverse && !clip.reversed,
+            joined: Vec::new(),
+            stretch: clip.stretch,
+            fade_in_curve: clip.fade_in_curve,
+            fade_out_curve: clip.fade_out_curve,
+            fade_type: clip.fade_type,
+            cross_in: crate::FadeType::Out,
+            cross_out: crate::FadeType::Out,
             gain_db: clip.gain_db,
             fade_in_ms,
             fade_out_ms,
@@ -625,20 +796,47 @@ impl Project {
 
 impl AudioSpan {
     /// Whether `next` is the same sound going on, so that no seam may be heard.
-    fn adjoins(&self, next: &Self) -> bool {
-        let end = self.first_frame + self.frames;
+    fn adjoins(&self, next: &Self, crosses: bool) -> bool {
+        let (low, high) = if self.reversed {
+            (next, self)
+        } else {
+            (self, next)
+        };
+        let end = low.first_frame + low.frames;
         self.file == next.file
             && self.end == next.start
             // The rounding allowance must not swallow a one-frame repeat.
-            && (end == next.first_frame
-                || (next.first_frame > self.first_frame && end.abs_diff(next.first_frame) == 1))
+            && self.reversed == next.reversed
+            && self.dormant_reverse == next.dormant_reverse
+            && self.stretch == next.stretch
+            && (end == high.first_frame
+                || (high.first_frame > low.first_frame && end.abs_diff(high.first_frame) == 1))
             && self.gain_db == next.gain_db
-            && (self.fade_out_ms, next.fade_in_ms) == (0.0, 0.0)
+            && (crosses || (self.fade_out_ms, next.fade_in_ms) == (0.0, 0.0))
     }
 
     fn extend(&mut self, next: &Self) {
+        if self.fade_type != crate::FadeType::Out
+            || self.fade_out_curve != 0
+            || next.fade_in_curve != 0
+        {
+            self.joined.push(JoinedFade {
+                at: self.end,
+                kind: self.fade_type,
+                ms: self.fade_out_ms,
+                curves: [self.fade_out_curve, next.fade_in_curve],
+            });
+        }
         self.end = next.end;
-        self.frames = next.first_frame + next.frames - self.first_frame;
+        self.ends_region = next.ends_region;
+        if self.reversed {
+            self.frames = self.first_frame + self.frames - next.first_frame;
+            self.first_frame = next.first_frame;
+        } else {
+            self.frames = next.first_frame + next.frames - self.first_frame;
+        }
+        self.fade_type = next.fade_type;
+        self.fade_out_curve = next.fade_out_curve;
         self.fade_out_ms = next.fade_out_ms;
         self.fade_out_after_ms = next.fade_out_after_ms;
         self.seam_after = next.seam_after;

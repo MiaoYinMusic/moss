@@ -130,6 +130,7 @@ impl ClipInput {
         &mut self,
         clips: &[PlanClip],
         longest: Ticks,
+        margin: i64,
         block: &Block,
         delay: usize,
         buffer: &mut Stereo,
@@ -142,7 +143,13 @@ impl ClipInput {
         let has_clips = !clips.is_empty() || !self.tail.is_empty();
         if has_clips {
             if let Some(from) = block.from {
-                let (stretch, fades) = (block.stretch, block.fades);
+                let (stretch, fades) = (
+                    block.stretch,
+                    Fades {
+                        margin,
+                        ..block.fades
+                    },
+                );
                 let clips = skip_past(clips, longest, stretch, from, fades);
                 add_clips(clips, stretch, from, fades, left, right);
             }
@@ -458,8 +465,14 @@ impl Track {
         } else {
             &mut self.signal
         };
-        self.input
-            .render(&track.clips, facts.longest_clip, block, delay, clips);
+        self.input.render(
+            &track.clips,
+            facts.longest_clip,
+            facts.cross_margin,
+            block,
+            delay,
+            clips,
+        );
         if self.monitor.active() {
             self.monitor.mix(
                 input,
@@ -539,9 +552,14 @@ impl Track {
             if clips.is_empty() && print.input.is_empty() {
                 continue;
             }
-            print
-                .input
-                .render(clips, print.longest, block, self.slot_time, &mut self.clips);
+            print.input.render(
+                clips,
+                print.longest,
+                0,
+                block,
+                self.slot_time,
+                &mut self.clips,
+            );
             for channel in &mut *self.clips {
                 for (sample, gain) in channel[..block.frames]
                     .iter_mut()

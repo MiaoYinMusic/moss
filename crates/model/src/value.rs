@@ -94,6 +94,12 @@ impl Field {
     pub const RIGHT_FRACTION: Self = Self(77);
     pub const PASS_LENGTH: Self = Self(78);
 
+    pub const FADE_IN_CURVE: Self = Self(79);
+    pub const FADE_OUT_CURVE: Self = Self(80);
+    pub const FADE_TYPE: Self = Self(81);
+    pub const REVERSE: Self = Self(82);
+    pub const STRETCH: Self = Self(83);
+
     const PARAMETERS: u16 = 1000;
 
     /// A knob of a built-in effect. Each is a value of its own, so that two people

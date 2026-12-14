@@ -113,7 +113,9 @@ Moss follows Logic Pro's layout and key commands. Double-click a MIDI region to 
 
 ### Mix and bounce
 
-Import audio with `⇧⌘I`, trim regions and add fades. Turn on **Follow Tempo** to keep audio on the beat through tempo changes. An empty project imports all tempo events from a MIDI file. Export writes ramps as steps every sixteenth note.
+Import audio with `⇧⌘I`. Drag the upper corners for fades or choose **Drag → X-Fade** to cross overlapping regions. Press `⌃⌥G` to normalize region gain. Use **More → Reverse** in the inspector to play a region backwards. Option-drag the lower right corner to stretch it without changing pitch.
+
+Turn on **Follow Tempo** to keep audio on the beat through tempo changes. An empty project imports all tempo events from a MIDI file. Export writes ramps as steps every sixteenth note.
 
 To fix the timing of a recording, select it and press `E`. Moss marks the hits it hears in the waveform. Press `⌃F` to turn on Flex, then drag a hit to where it belongs, or press `Q` to move all of them to the grid. **Slice at Transient Markers** in the **Functions** menu cuts a loop into its hits. The recording itself never changes, and the person you share the project with hears the same result.
 
@@ -145,7 +147,7 @@ The person who adds a plug-in owns that slot. Both people can see the notes.
 | What changes | Who can change it |
 | --- | --- |
 | Moving, splitting or trimming regions | Either person |
-| Fades on audio regions | Either person |
+| Region gain, fades, reverse and stretch | Either person |
 | Track volume, pan and mute, and their automation | Either person |
 | Buses, sends and built-in effects | Either person |
 | MIDI notes, quantization and transposition | The instrument owner, or whoever takes over |

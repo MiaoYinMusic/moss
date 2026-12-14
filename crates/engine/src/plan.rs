@@ -217,6 +217,8 @@ pub struct PlanClip {
     pub end: Ticks,
     /// Interleaved stereo at the sample rate of the engine.
     pub samples: Arc<[f32]>,
+    /// Read backwards from the exclusive upper edge instead.
+    pub reversed: bool,
     /// What sounds at `start`.
     pub first_frame: u64,
     /// As a factor.
@@ -235,9 +237,16 @@ pub struct Fade {
     pub beyond: u32,
     /// Another take of the same music goes on here. They are mixed for a moment.
     pub is_seam: bool,
+    pub curve: i8,
+    /// A crossing uses the same interval and shape at both ends.
+    pub cross: moss_model::FadeType,
 }
 
 impl Fade {
+    pub(crate) fn crossing(self) -> bool {
+        self.cross != moss_model::FadeType::Out && self.frames > 0
+    }
+
     pub fn over(frames: u32) -> Self {
         Self {
             frames,
@@ -254,7 +263,8 @@ impl Fade {
 impl PlanClip {
     /// The same sound at the same place.
     fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.samples, &other.samples)
+        self.reversed == other.reversed
+            && Arc::ptr_eq(&self.samples, &other.samples)
             && (self.start, self.end, self.first_frame)
                 == (other.start, other.end, other.first_frame)
             && (self.gain, self.fade_in, self.fade_out)
@@ -323,6 +333,7 @@ pub(crate) struct Facts {
     pub controls_used: usize,
     /// No clip is longer than this, so most of them can be skipped.
     pub longest_clip: Ticks,
+    pub cross_margin: i64,
 }
 
 impl Facts {
@@ -334,6 +345,14 @@ impl Facts {
         let lengths = track.clips.iter().map(|clip| clip.end - clip.start);
         Self {
             controls_used: used.iter().filter(|used| **used).count(),
+            cross_margin: track
+                .clips
+                .iter()
+                .flat_map(|c| [c.fade_in, c.fade_out])
+                .filter(|f| f.crossing())
+                .map(|f| i64::from(f.frames.div_ceil(2)))
+                .max()
+                .unwrap_or(0),
             longest_clip: lengths.max().unwrap_or(0),
         }
     }

@@ -139,6 +139,11 @@ pub(crate) mod examples {
             gain_db: Some(-1.5),
             colour: None,
             fades_ms: None,
+            reverse: false,
+            reverse_reason: None,
+            stretch: 1.,
+            curves: (0, 0),
+            fade_type: Default::default(),
             follow_tempo: None,
             version: Some(crate::inspector::RegionVersion {
                 status: "Pinned",

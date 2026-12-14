@@ -268,10 +268,14 @@ impl Material for Input<'_> {
         self.mix || self.piece.clips.contains(&id)
     }
     fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<moss_model::AudioSpan> {
-        if self.piece.path.is_none() {
-            project.heard_spans(track, |clip| self.includes_clip(clip.id))
+        if self.mix {
+            project.audio_spans(track)
         } else {
-            project.audio_spans_of(track, |clip| self.includes_clip(clip.id))
+            project.render_spans(
+                track,
+                |clip| self.includes_clip(clip.id),
+                self.piece.path.is_none(),
+            )
         }
     }
     fn bypass_effects(&self) -> bool {

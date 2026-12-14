@@ -162,13 +162,13 @@ impl AudioRegion {
 
     fn inside(&self, (from, to): (f64, f64)) -> (f64, f64) {
         let (first, last) = self.whole();
-        (from.max(first), to.min(last))
+        (from.min(to).max(first), from.max(to).min(last))
     }
 
     /// The lowest and the highest sample between two frames of the file.
     fn range(&self, from: f64, to: f64) -> (f32, f32) {
         const FINEST: f64 = 256.0;
-        let (from, to) = (from.max(0.0), to.max(0.0));
+        let (from, to) = (from.min(to).max(0.), from.max(to).max(0.));
         if let Some(samples) = self.frames.as_ref().filter(|_| to - from < FINEST) {
             let last = samples.len() / 2;
             let first = (from as usize).min(last);
