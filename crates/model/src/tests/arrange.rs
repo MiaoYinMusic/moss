@@ -630,3 +630,112 @@ fn a_repeat_in_another_tempo_keeps_both_its_seconds_and_its_spacing() {
         assert_eq!(heard(e.project(), 0), old);
     }
 }
+
+#[test]
+fn two_people_can_drag_the_two_borders_of_one_section() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let [a, b, c] = sections(e);
+    let d = e.add_song_section("Outro", BAR).unwrap();
+    band.sync_all();
+    band.editors[0].resize_song_section(a, BAR + BEAT).unwrap();
+    band.editors[1].resize_song_section(b, BAR + BEAT).unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        let frames: Vec<_> = (e.project().song_sections().iter())
+            .map(|s| (s.id, s.start))
+            .collect();
+        let expected = [(a, 0), (b, BAR + BEAT), (c, 2 * BAR + BEAT), (d, 3 * BAR)];
+        assert_eq!(frames, expected);
+    }
+    // The same border twice: the later one counts, on both sides of it.
+    band.editors[0].resize_song_section(a, BAR).unwrap();
+    band.editors[1].resize_song_section(a, 2 * BEAT).unwrap();
+    band.sync_all();
+    let e = &band.editors[1];
+    assert_eq!(e.project().song_sections()[2].start, 2 * BAR + BEAT);
+    // Both made the one between them too short.
+    let [first, second] = &mut band.editors[..] else {
+        unreachable!()
+    };
+    let length = |e: &Editor, i: usize| e.project().song_sections()[i].length;
+    let rest = length(first, 0) + length(first, 1);
+    first.resize_song_section(a, rest - 1).unwrap();
+    second.resize_song_section(b, 1).unwrap();
+    band.sync_all();
+    assert_eq!(length(&band.editors[0], 1), 1);
+    band.editors[0].resize_song_section(b, BAR).unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        assert_eq!(length(e, 1), BAR);
+        check(e);
+    }
+}
+
+#[test]
+fn copies_of_what_has_no_name_have_none_either() {
+    let mut e = editor(0);
+    let [first, _, third] = ["", "", ""].map(|name| e.add_song_section(name, BAR).unwrap());
+    e.add_marker(2 * BAR, "").unwrap();
+    e.add_marker(0, "").unwrap();
+    e.copy_song_sections(&[third], Some(first)).unwrap();
+    e.split_song_section(first, BAR + BEAT).unwrap();
+    let project = e.project();
+    let names: Vec<_> = (project.song_sections().iter())
+        .map(|s| s.name.as_str())
+        .collect();
+    let numbered: Vec<_> = (1..=5).map(|n| format!("Section {n}")).collect();
+    assert_eq!(names, numbered);
+    let names: Vec<_> = (project.markers().iter())
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(names, ["Marker 1", "Marker 2", "Marker 3"]);
+}
+
+#[test]
+fn a_tempo_point_in_a_section_that_stays_is_left_to_the_others() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let [a, b, c] = sections(e);
+    let outro = e.add_song_section("Outro", BAR).unwrap();
+    let of = Automated::Tempo;
+    let id = e.add_points(of, &[(2 * BEAT, 90.0)]).unwrap()[0];
+    band.sync_all();
+    // Anna drags the point in the first section. Ben swaps the last two.
+    let point = crate::Point {
+        id,
+        tick: BEAT,
+        value: 90.0,
+    };
+    band.editors[0].move_points(of, &[point]).unwrap();
+    band.editors[1].move_song_sections(&[c], None).unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        assert_eq!(e.project().tempo().bpm_at(BEAT as f64).get(), 90.0);
+    }
+    // It goes along with its section, whatever somebody else does behind it.
+    band.editors[0].move_song_sections(&[b], Some(a)).unwrap();
+    band.editors[1].move_song_sections(&[outro], None).unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        let tempo = e.project().tempo();
+        // The section that is in front now was played at 90, behind the point.
+        let heard = [BEAT, BAR, BAR + BEAT].map(|tick| tempo.bpm_at(tick as f64).get());
+        assert_eq!(heard, [90.0, 120.0, 90.0]);
+    }
+}
+
+#[test]
+fn of_two_tempos_in_one_place_the_one_that_is_heard_goes_along() {
+    for (first, second) in [(140.0, 120.0), (120.0, 140.0)] {
+        let mut e = editor(0);
+        let [a, _, c] = sections(&mut e);
+        e.add_points(Automated::Tempo, &[(2 * BAR, first)]).unwrap();
+        e.add_points(Automated::Tempo, &[(2 * BAR, second)])
+            .unwrap();
+        e.move_song_sections(&[c], Some(a)).unwrap();
+        let tempo = e.project().tempo();
+        assert_eq!(tempo.bpm_at(0.0).get(), second);
+        assert_eq!(tempo.bpm_at(BAR as f64).get(), 120.0);
+    }
+}

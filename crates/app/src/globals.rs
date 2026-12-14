@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use gpui::{
     Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, Pixels, Point, point, px, size,
 };
-use moss_model::{Bpm, MarkerId, PointId, SongSectionId, Ticks};
+use moss_model::{Automated, Bpm, MarkerId, PointId, Project, SongSectionId, Ticks};
 use serde::{Deserialize, Serialize};
 
 use crate::menus::{OpenMenu, Popup};
@@ -143,6 +143,10 @@ impl Globals {
     }
 
     /// Markers or sections.
+    pub fn has_any_selected(&self) -> bool {
+        self.selected != Selected::Nothing
+    }
+
     pub fn has_boxes_selected(&self) -> bool {
         match &self.selected {
             Selected::Sections(ids) => !ids.is_empty(),
@@ -211,6 +215,7 @@ impl Timeline {
         self.select(self.document.read(cx).selection().track, vec![], cx);
         self.automation.deselect();
         self.globals.selected = selected;
+        self.forget_empty_selection();
         cx.notify();
     }
 
@@ -311,6 +316,32 @@ impl Timeline {
                 points.retain(|id| there.contains(id));
             }
         }
+        self.forget_empty_selection();
+    }
+
+    fn forget_empty_selection(&mut self) {
+        let is_empty = match &self.globals.selected {
+            Selected::Sections(ids) => ids.is_empty(),
+            Selected::Markers(ids) => ids.is_empty(),
+            Selected::Tempo(points) => points.is_empty(),
+            Selected::Nothing | Selected::Signature(_) => false,
+        };
+        if is_empty {
+            self.globals.selected = Selected::Nothing;
+        }
+    }
+
+    /// One must be able to see what lies behind the last region.
+    pub fn end_of_globals(&self, project: &Project) -> Ticks {
+        let sections = project.song_sections().last();
+        let signature = project.bars().signatures().last();
+        let ends = [
+            sections.map(|it| it.start + it.length),
+            project.markers().last().map(|it| it.tick),
+            project.points(Automated::Tempo).last().map(|it| it.tick),
+            signature.map(|(start, _)| start),
+        ];
+        ends.into_iter().flatten().max().unwrap_or(0)
     }
 
     fn position_text(&self, tick: Ticks, cx: &Context<Self>) -> String {

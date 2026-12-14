@@ -304,3 +304,27 @@ fn everything_in_the_editor_is_one_track(cx: &mut TestAppContext) {
     assert_eq!(all, wanted);
     assert!(wanted.contains(&drums));
 }
+
+#[gpui::test]
+fn audio_is_shown_as_long_as_it_will_be_in_another_tempo(cx: &mut TestAppContext) {
+    let (mut rig, clip) = drums(cx);
+    const BAR: Ticks = 4 * TICKS_PER_QUARTER;
+    rig.document.update(rig.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.set_follow_tempo(&[clip], false)?;
+            e.add_points(moss_model::Automated::Tempo, &[(2 * BAR, 240.0)])
+        })
+        .unwrap();
+    });
+    rig.cx.run_until_parked();
+    rig.tick();
+    let length = |rig: &mut Rig| rig.project(|p| p.clip(clip).unwrap().length);
+    assert_eq!(length(&mut rig), BAR);
+    let [from, to] = [BAR / 2, 2 * BAR + BAR / 2].map(|tick| rig.at(tick, 0));
+    rig.drag_moves(from, to, Modifiers::default());
+    let shown = rig.timeline(|t| (t.preview[0].start, t.preview[0].length));
+    assert_eq!(shown, (2 * BAR, 2 * BAR));
+    rig.cx
+        .simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert_eq!((rig.clip(clip).1, length(&mut rig)), shown);
+}

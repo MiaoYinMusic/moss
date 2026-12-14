@@ -182,8 +182,8 @@ impl Shell {
         })
         .detach();
         cx.subscribe_in(&timeline, window, |this, _, event, window, cx| {
-            let EditTempo(at) = *event;
-            this.open_entry(Subject::Tempo { at }, true, window, cx);
+            let EditTempo(point) = *event;
+            this.open_entry(Subject::Tempo { point }, true, window, cx);
         })
         .detach();
         cx.subscribe_in(

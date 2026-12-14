@@ -52,6 +52,9 @@ pub struct BoxDrag {
     grabbed: BoxId,
     /// The end of the grabbed section, not all of it.
     is_border: bool,
+    /// Shift was down on something that is selected. If it is not dragged, it is
+    /// not selected anymore.
+    deselects: bool,
     pressed: Pt,
     /// The view can move while the button is down.
     pressed_tick: f64,
@@ -147,16 +150,22 @@ impl Timeline {
     /// From the first one that is selected in these tracks to the end of the last.
     pub fn selected_boxes_range(&self, cx: &Context<Self>) -> Option<(Ticks, Ticks)> {
         let boxes = self.selected_boxes(cx);
-        let end = boxes.iter().map(|it| it.time.end).max()?;
-        Some((boxes.first()?.time.start, self.within_music(end, cx)))
+        let first = boxes.first()?.time.start;
+        let last = boxes.iter().max_by_key(|it| it.time.end)?;
+        Some((first, self.end_of_box(last, cx)))
     }
 
-    /// The last marker has no end, but a cycle needs one.
-    fn within_music(&self, end: Ticks, cx: &Context<Self>) -> Ticks {
+    /// The last marker has no end, but a cycle needs one: that of the music, or
+    /// behind all music that of the bar.
+    fn end_of_box(&self, it: &NameBox, cx: &Context<Self>) -> Ticks {
+        let Range { start, end } = it.time;
+        if end < MAX_TIME {
+            return end;
+        }
         let project = self.document.read(cx).project();
-        match end < MAX_TIME {
-            true => end,
-            false => project.end(),
+        match project.end() > start {
+            true => project.end(),
+            false => (project.bars().at(start).end).max(start + TICKS_PER_QUARTER),
         }
     }
 
@@ -200,6 +209,11 @@ impl Timeline {
     ) {
         let (p, modifiers) = (event.position, event.modifiers);
         let is_double = event.click_count == 2;
+        // The second click of two means what the first one has made.
+        let creates = match self.tool {
+            Tool::Pencil => event.click_count == 1,
+            _ => is_double,
+        };
         let border = match track {
             GlobalTrack::Arrangement => self.border_under(p, cx),
             _ => None,
@@ -208,8 +222,8 @@ impl Timeline {
         let under = border.or_else(|| self.box_under(track, p, cx));
         // Markers lie one behind the other, so a pencil can also divide one.
         let is_new = match track {
-            GlobalTrack::Marker => self.tool == Tool::Pencil || is_double && under.is_none(),
-            _ => under.is_none() && (is_double || self.tool == Tool::Pencil),
+            GlobalTrack::Marker if self.tool == Tool::Pencil => creates,
+            _ => creates && under.is_none(),
         };
         if is_new {
             return match track {
@@ -224,14 +238,15 @@ impl Timeline {
             self.select_box(under.id, false, cx);
             return cx.emit(RenameGlobal);
         }
-        if modifiers.shift && !modifiers.alt {
-            self.select_box(under.id, true, cx);
-        } else if !self.is_box_selected(under.id) {
-            self.select_box(under.id, false, cx);
+        let extends = modifiers.shift && !modifiers.alt;
+        let deselects = extends && self.is_box_selected(under.id);
+        if !self.is_box_selected(under.id) {
+            self.select_box(under.id, extends, cx);
         }
         self.gesture = Some(Gesture::Box(BoxDrag {
             grabbed: under.id,
             is_border,
+            deselects,
             pressed: p,
             pressed_tick: self.tick_under(p),
             now: p,
@@ -373,7 +388,9 @@ impl Timeline {
     pub fn release_box(&mut self, drag: BoxDrag, cx: &mut Context<Self>) {
         if !drag.has_moved {
             let modifiers = drag.modifiers;
-            if modifiers.alt {
+            if drag.deselects {
+                self.select_box(drag.grabbed, true, cx);
+            } else if modifiers.alt {
                 let grabbed = self.selected_boxes(cx);
                 if let Some(it) = grabbed.iter().find(|it| it.id == drag.grabbed) {
                     self.go_to(it.time.start, cx);
@@ -424,7 +441,11 @@ impl Timeline {
     pub fn add_to_global(&mut self, track: GlobalTrack, cx: &mut Context<Self>) {
         match track {
             GlobalTrack::Arrangement => self.add_section(cx),
-            GlobalTrack::Marker => self.new_marker(Some(Snap::Beat), cx),
+            GlobalTrack::Marker => {
+                if let Some(new) = self.new_marker(Some(Snap::Beat), cx) {
+                    self.select_global(Selected::Markers([new].into()), cx);
+                }
+            }
             GlobalTrack::Signature | GlobalTrack::Tempo => {}
         }
     }
@@ -443,14 +464,18 @@ impl Timeline {
     }
 
     pub fn add_marker(&mut self, at: Ticks, name: &str, cx: &mut Context<Self>) {
-        let new = (self.document).update(cx, |w, cx| w.edit(cx, |e| e.add_marker(at, name)));
-        if let Some(new) = new {
+        if let Some(new) = self.put_marker(at, name, cx) {
             self.select_global(Selected::Markers([new].into()), cx);
         }
     }
 
-    /// At the playhead, or at the nearest line of this kind.
-    pub fn new_marker(&mut self, round: Option<Snap>, cx: &mut Context<Self>) {
+    fn put_marker(&self, at: Ticks, name: &str, cx: &mut Context<Self>) -> Option<MarkerId> {
+        (self.document).update(cx, |w, cx| w.edit(cx, |e| e.add_marker(at, name)))
+    }
+
+    /// At the playhead, or at the nearest line of this kind. One can set markers while
+    /// one works on something else, so what is selected stays.
+    pub fn new_marker(&mut self, round: Option<Snap>, cx: &mut Context<Self>) -> Option<MarkerId> {
         let playhead = self.playhead(cx);
         let bars = self.document.read(cx).project().bars();
         let at = round.map_or(playhead, |snap| {
@@ -462,7 +487,7 @@ impl Timeline {
             grid.snap(playhead as f64, bars, 1.0, Modifiers::default())
         });
         self.show_marker_track();
-        self.add_marker(at, "", cx);
+        self.put_marker(at, "", cx)
     }
 
     /// Named after the first one of the selected regions.
@@ -472,7 +497,7 @@ impl Timeline {
         };
         let (at, name) = (clip.start, clip.name.clone());
         self.show_marker_track();
-        self.add_marker(at, &name, cx);
+        self.put_marker(at, &name, cx);
     }
 
     /// One would not see what the command did.
@@ -620,17 +645,21 @@ impl Timeline {
         markers.rfind(|it| it.time.start <= playhead)
     }
 
-    /// The marker at the playhead, or the one `step` further.
+    /// The marker at the playhead, the next one, or the one before it.
     fn marker_from_playhead(&self, step: isize, cx: &Context<Self>) -> Option<NameBox> {
         let playhead = self.playhead(cx);
         let markers = self.boxes(GlobalTrack::Marker, cx);
         let here = markers.iter().rposition(|it| it.time.start <= playhead);
-        let there = match here {
-            Some(here) => here.checked_add_signed(step)?,
-            None if step > 0 => 0,
-            None => return None,
+        let Some(here) = here else {
+            return markers.into_iter().next().filter(|_| step > 0);
         };
-        markers.get(there).cloned()
+        // Not another one at the same time.
+        let start = markers[here].time.start;
+        match step {
+            0 => markers.into_iter().nth(here),
+            1.. => markers.into_iter().find(|it| it.time.start > start),
+            _ => markers.into_iter().rfind(|it| it.time.start < start),
+        }
     }
 
     /// Cycles over a marker, up to the next one.
@@ -651,15 +680,7 @@ impl Timeline {
     }
 
     fn cycle_over(&mut self, it: &NameBox, is_on: bool, cx: &mut Context<Self>) {
-        let start = it.time.start;
-        let end = self.within_music(it.time.end, cx);
-        // Behind all music, there is nothing to cycle over.
-        let bar = self.document.read(cx).project().bars().at(start);
-        let end = if end > start {
-            end
-        } else {
-            bar.end.max(start + TICKS_PER_QUARTER)
-        };
+        let (start, end) = (it.time.start, self.end_of_box(it, cx));
         self.set_cycle(Cycle { start, end, is_on }, cx);
     }
 

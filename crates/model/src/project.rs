@@ -438,6 +438,11 @@ impl Project {
         }))
     }
 
+    /// `None` means the tempo at the start of the song, which is always there.
+    pub fn tempo_point(&self, id: Option<PointId>) -> Option<TempoPoint> {
+        self.tempo_points().find(|it| it.id == id)
+    }
+
     /// The last one at or before `tick`.
     pub fn tempo_point_at(&self, tick: Ticks) -> TempoPoint {
         let before = self.tempo_points().take_while(|it| it.tick <= tick.max(0));
@@ -448,6 +453,23 @@ impl Project {
     fn tempo_ramps(&self) -> impl Iterator<Item = (TempoPoint, TempoPoint)> + '_ {
         let pairs = self.tempo_points().zip(self.tempo_points().skip(1));
         pairs.filter(|(from, _)| from.bend.is_some())
+    }
+
+    /// The bends of the point before `tick` and of a new one at `tick`, with which a
+    /// ramp keeps its course through the new one.
+    pub fn ramp_split_at(&self, tick: Ticks) -> [Option<f64>; 2] {
+        let mut ramps = self.tempo_ramps();
+        let ramp = ramps.find(|(from, to)| from.tick < tick && tick < to.tick);
+        let Some((from, to)) = ramp else {
+            return [None, None];
+        };
+        // The ramp is x + bend * x * (1 - x). So are its two parts, when each is
+        // stretched to its own ends.
+        let bend = from.bend.unwrap_or_default().clamp(-1.0, 1.0);
+        let x = (tick - from.tick) as f64 / (to.tick - from.tick) as f64;
+        let first = bend * x / (1.0 + bend * (1.0 - x));
+        let second = bend * (1.0 - x) / (1.0 - bend * x);
+        [Some(first), Some(second)]
     }
 
     pub(crate) fn has_tempo_ramp(&self, range: &std::ops::Range<Ticks>) -> bool {

@@ -112,7 +112,7 @@ impl Editor {
                 return lane.change(editor, points, true, &label);
             }
             let passed = editor.passed_points(of, points);
-            editor.drop_points(of, |point| passed.contains(&point.id));
+            editor.delete_from(of, |point| passed.contains(&point.id));
             editor.put_points(of, points)
         })
     }
@@ -132,9 +132,16 @@ impl Editor {
                 return lane.delete(editor, ids);
             }
             let ids: BTreeSet<_> = ids.iter().copied().collect();
-            editor.drop_points(of, |point| ids.contains(&point.id));
+            editor.delete_from(of, |point| ids.contains(&point.id));
             Ok(())
         })
+    }
+
+    fn delete_from(&mut self, of: Automated, goes: impl Fn(&Point) -> bool) {
+        match of {
+            Automated::Tempo => self.drop_tempo(goes),
+            _ => self.drop_points(of, goes),
+        }
     }
 
     /// Deletes all points of these curves.
@@ -148,7 +155,7 @@ impl Editor {
                         }
                     }
                 } else {
-                    editor.drop_points(*of, |_| true);
+                    editor.delete_from(*of, |_| true);
                 }
             }
             Ok(())
@@ -265,9 +272,10 @@ impl Editor {
             if let Some(lane) = lane {
                 return lane.write(editor, pass, range, new, fixed, release);
             }
-            if of == Automated::Tempo && editor.project.has_tempo_ramp(&range) {
+            if of == Automated::Tempo {
+                // It begins at the start of the song and has ramps.
                 return Err(EditError::WrongKind(
-                    "the tempo has ramps here. Write it together with its ramps",
+                    "the tempo is not written like a fader. Write its changes with write_tempo",
                 ));
             }
             let list = editor.project.points(of);

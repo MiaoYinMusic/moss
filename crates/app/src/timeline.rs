@@ -377,6 +377,7 @@ impl Timeline {
             height: self.areas.lanes.size.height.into(),
             end: project
                 .end()
+                .max(self.end_of_globals(project))
                 .max(self.reached)
                 .max(recording.iter().map(|r| r.end).max().unwrap_or(0)),
             tracks: project.track_count(),

@@ -237,7 +237,8 @@ impl Shell {
                 t.neighbor(false, cx)
             }))
             .on_action(in_timeline::<NextRegion>(cx, |t, cx| t.neighbor(true, cx)))
-            .when(w.can_split() && !splits_section, |root| {
+            // With something else selected, nobody expects all tracks to be cut.
+            .when(w.can_split() && !t.globals.has_any_selected(), |root| {
                 root.on_action(in_timeline::<Split>(cx, |t, cx| {
                     t.split(t.playhead(cx), cx)
                 }))
