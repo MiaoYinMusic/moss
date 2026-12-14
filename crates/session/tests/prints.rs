@@ -34,7 +34,10 @@ fn bens_effect() -> Plugin {
 /// Higher and higher for this many bars at 120 BPM, so that no moment sounds like
 /// another one, and the two sides are different.
 fn sing(rig: &mut Rig, bars: u64) -> (TrackId, ClipId) {
-    let frames = bars * 96_000;
+    sing_frames(rig, bars * 96_000)
+}
+
+fn sing_frames(rig: &mut Rig, frames: u64) -> (TrackId, ClipId) {
     let samples = (0..frames).flat_map(|frame| {
         let time = frame as f64 / 48_000.0;
         let turns = 220.0 * time + 10.0 * time * time;
@@ -627,6 +630,20 @@ fn what_rings_on_behind_a_region_rings_on_for_the_other() {
     let sound = hear_the_same(&mut anna, &mut ben);
     assert!(loudness(&sound, 4, 5) > 0.02);
     assert!(ben.region_sound(clip) == Some(RegionSound::UpToDate));
+}
+
+#[test]
+fn the_last_frame_of_a_recording_is_as_loud_for_the_other() {
+    let mut anna = Rig::new("Anna");
+    // A recording stops at any frame, its region on a tick before that.
+    let (track, clip) = sing_frames(&mut anna, 108_001);
+    let end = BAR + BEAT / 2;
+    anna.edit(|e| e.trim_right(&[(clip, end)])).unwrap();
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(sound[2 * 108_000].abs() > 0.05, "the last frame is there");
 }
 
 #[test]

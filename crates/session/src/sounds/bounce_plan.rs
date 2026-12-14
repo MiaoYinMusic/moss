@@ -384,7 +384,9 @@ fn with_file_tails(tracks: &[PlanTrack], tempo: &TempoMap, end: Ticks) -> Ticks 
         } else if available > 1. {
             0.005 * SAMPLE_RATE
         } else {
-            0.
+            // A recording ends on any frame, and its region on a tick before
+            // that. Its last frame must not fade as if the song stopped there.
+            available.max(0.)
         };
         end.max(clip.end + tempo.after_frames(clip.end, extra).ceil() as Ticks)
     })
