@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use moss_model::{Automated, Bpm, EditError, MAX_TIME, Motion, Project, Ticks, TrackId};
+use moss_model::{Automated, Bpm, MAX_TIME, Motion, Project, Ticks, TrackId};
 
 use crate::effects::{set, standing_at};
 use crate::state::Core;
@@ -77,6 +77,13 @@ impl Pass {
 
     fn note(&mut self, tick: Ticks, value: f64) {
         match self.points.as_mut_slice() {
+            // It stood still until now, which must not become a slope.
+            [.., (from, before), (last, old)]
+                if *last >= tick && before == old && *old != value && *from + STILL < tick =>
+            {
+                *last = tick - 1;
+                self.points.push((tick, value));
+            }
             [.., (last, old)] if *last >= tick => *old = value,
             // It stands still.
             [.., (_, before), (last, old)] if (*before, *old) == (value, value) => *last = tick,
@@ -94,7 +101,10 @@ impl Pass {
                 tick + (RAMP * bpm.get() / 60.0 * moss_model::TICKS_PER_QUARTER as f64) as Ticks
             }
             End::At(tick) | End::OfCycle(tick) => {
-                self.note((tick - 1).max(self.start), last);
+                // The end itself belongs to what comes after it.
+                let before = (tick - 1).max(self.start);
+                self.points.retain(|(tick, _)| *tick <= before);
+                self.note(before, last);
                 tick
             }
         };
@@ -242,6 +252,8 @@ impl Automation {
 
 /// 10 ms at a usual tempo.
 const TINY: Ticks = 200;
+/// A hand that moves does not rest for this long.
+const STILL: Ticks = 10 * TINY;
 
 fn is_there(project: &Project, of: Automated) -> bool {
     standing_at(project, of).is_some()
@@ -263,11 +275,8 @@ fn write(core: &mut Core, finished: Vec<(Automated, Pass, End)>) {
         }
         Ok(())
     });
-    match result {
-        Ok(()) => {}
-        Err(error @ EditError::Disk(_)) => core.notice(SessionError::from(error).to_string()),
-        // Its track has been deleted meanwhile.
-        Err(_) => {}
+    if let Err(error) = result {
+        core.notice(SessionError::from(error).to_string());
     }
 }
 

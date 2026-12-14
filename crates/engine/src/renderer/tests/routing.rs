@@ -437,12 +437,10 @@ fn live_notes_and_meters_follow_the_path_through_the_main_output() {
     let first = out.iter().position(|x| *x != 0.0).unwrap() / 2;
     assert_eq!(engine.plugin_latency(), 370);
     assert!((engine.live_latency().as_secs_f64() * RATE - first as f64).abs() < 2.0);
-    let slot = engine.take_slot_levels(2, 1)[0];
-    assert!(slot > 0.0);
-    assert_eq!(engine.take_slot_levels(2, 1), [0.0; 2]);
-    assert_eq!(engine.take_slot_levels(2, crate::MAX_SLOTS), [0.0; 2]);
-    assert_eq!(engine.take_track_levels(2)[0], 0.5 * slot);
-    assert_eq!(engine.take_track_levels(3)[0], 0.125 * slot);
+    let level = engine.take_track_levels(2)[0];
+    assert!(level > 0.0);
+    assert_eq!(engine.take_track_levels(2), [0.0; 2]);
+    assert_eq!(engine.take_track_levels(3)[0], 0.25 * level);
 }
 
 #[test]

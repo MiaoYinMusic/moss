@@ -83,7 +83,6 @@ pub(crate) struct Track {
     /// The latency of all processors together, as of this callback.
     pub latency: usize,
     meter: Arc<PeakMeter>,
-    pub slot_meters: Arc<[PeakMeter; MAX_SLOTS]>,
     slots: [Slot; MAX_SLOTS],
     /// Whether slot 0 is in use.
     is_instrument: bool,
@@ -125,7 +124,6 @@ impl Track {
             is_leaving: false,
             latency: 0,
             meter,
-            slot_meters: Arc::default(),
             slots: Default::default(),
             is_instrument: false,
             stage: 0,
@@ -430,12 +428,9 @@ impl Track {
                 && let Some(processor) = &mut slot.processor
             {
                 // It will not see the ends of its notes.
-                processor.reset();
+                processor.silence();
             }
         }
-        let peaks = [&left[..frames], &right[..frames]]
-            .map(|channel| channel.iter().fold(0.0_f32, |peak, x| peak.max(x.abs())));
-        self.slot_meters[self.stage].raise(peaks);
         self.advance(automation);
         self.stage += 1;
         self.skip_empty_slots(automation);

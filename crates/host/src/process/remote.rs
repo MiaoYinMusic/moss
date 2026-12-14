@@ -217,8 +217,8 @@ impl Default for MissedNotes {
 }
 
 impl MissedNotes {
+    /// Values of parameters stay: nobody will send them again.
     fn reset(&mut self) {
-        self.parameters.clear();
         self.released = self.held;
         self.pressed = 0;
         self.controllers.fill(None);
@@ -483,11 +483,10 @@ mod tests {
         assert!(missed.iter().next().is_none());
         missed.record(&[point(0, 0.25)]);
         missed.reset();
-        assert!(
-            !missed
-                .iter()
-                .any(|e| matches!(e.kind, NoteKind::Parameter { .. }))
-        );
+        let parameters = missed
+            .iter()
+            .filter(|e| matches!(e.kind, NoteKind::Parameter { .. }));
+        assert!(parameters.eq([point(0, 0.25)]));
     }
 
     #[test]

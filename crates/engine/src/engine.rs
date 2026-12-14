@@ -64,7 +64,6 @@ pub struct Engine {
 
 struct KnownTrack {
     meter: Arc<PeakMeter>,
-    slot_meters: Arc<[PeakMeter; crate::MAX_SLOTS]>,
     is_in_plan: bool,
     /// Those of the last plan.
     clips: Arc<[PlanClip]>,
@@ -434,13 +433,11 @@ impl Engine {
         if !self.tracks.contains_key(&key) {
             let meter = Arc::new(PeakMeter::default());
             let track = Track::new(key, self.output.sample_rate, meter.clone());
-            let slot_meters = track.slot_meters.clone();
             self.send(Message::AddTrack(track));
             self.tracks.insert(
                 key,
                 KnownTrack {
                     meter,
-                    slot_meters,
                     is_in_plan: false,
                     clips: [].into(),
                 },
@@ -620,15 +617,6 @@ impl Engine {
     /// fader.
     pub fn take_track_levels(&self, track: TrackKey) -> [f32; 2] {
         (self.tracks.get(&track)).map_or([0.0; 2], |track| track.meter.take())
-    }
-
-    /// Stereo peaks after the processor and its bypass fade, before the
-    /// next slot. Returns silence if the slot did not process any audio.
-    pub fn take_slot_levels(&self, track: TrackKey, slot: usize) -> [f32; 2] {
-        self.tracks
-            .get(&track)
-            .and_then(|track| track.slot_meters.get(slot))
-            .map_or([0.0; 2], PeakMeter::take)
     }
 
     /// By how many samples everything is heard later because of the plugins.

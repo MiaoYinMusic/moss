@@ -285,19 +285,14 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
     fn latency(&self) -> u32 {
         self.dsp.latency()
     }
-    fn reset(&mut self) {
+    /// The knobs stay where a curve has put them. The engine only tells changes.
+    fn silence(&mut self) {
         self.dsp.reset();
         self.settings.glide = 0;
         self.quiet = 0;
         self.shared.written.store(0, Release);
         for peak in &self.shared.peaks {
             peak.store(0, Relaxed);
-        }
-        for (i, k) in self.shared.knobs.iter().enumerate() {
-            self.revisions[i] = k.revision.load(Acquire);
-            let manual = k.manual.load(Relaxed);
-            self.values[i] = f64::from_bits(manual);
-            k.heard.store(manual, Relaxed);
         }
     }
 

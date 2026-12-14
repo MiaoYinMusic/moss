@@ -104,6 +104,7 @@ fn without_a_curve_a_fader_stays_where_it_is_left() {
         assert!(rig.project().curve(volume).is_none());
         rig.edit(|e| e.set_volume(track, 0.0)).unwrap();
     }
+    rig.set_automation_mode(&[track], AutomationMode::Read);
     rig.play_from(0);
     assert_heard(&mut rig, 1.0);
     rig.hold(volume, -12.0);
@@ -399,7 +400,11 @@ fn knobs_are_heard_at_once_and_can_move_by_themselves() {
     // A second one in front of it: its curve goes along.
     let first = rig.insert_effect(voice, Effect::Gain, Some(0)).unwrap();
     rig.turn_knobs(first, &[(0, Some(-6.0))]).unwrap();
-    rig.play_for(Duration::from_millis(100));
+    // It takes a moment in real time until they have changed places.
+    rig.until("both are heard", |session| {
+        let level = session.effect_meters(gain).unwrap().output[0] / LEVEL;
+        (level - gain_of(-26.0)).abs() < 0.001
+    });
     assert_heard(&mut rig, gain_of(-26.0));
     rig.bypass_plugin(gain, true).unwrap();
     assert_heard(&mut rig, gain_of(-6.0));

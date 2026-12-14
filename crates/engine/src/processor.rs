@@ -38,7 +38,14 @@ pub trait AudioProcessor: Send {
     fn begin_callback(&mut self, _frames: usize) {}
 
     /// Called on the audio thread before the next block after a stop, jump or loop.
+    /// Notes that are held end. An echo or the tail of a reverb rings on.
     fn reset(&mut self) {}
+
+    /// Called on the audio thread when no more blocks follow for a while, because
+    /// it was switched off. What would still ring is out of date by then.
+    fn silence(&mut self) {
+        self.reset();
+    }
 
     /// Processes one block in place.
     ///

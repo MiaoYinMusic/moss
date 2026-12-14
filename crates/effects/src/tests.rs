@@ -482,7 +482,7 @@ fn limiter_latency_and_true_peaks() {
         quiet[0] = 0.1;
         assert_eq!(render(&mut *p, &quiet).0[latency], 0.1);
         for freq in [0., 0.125, 0.25, 0.375, 0.457, 0.475, 0.49, -1.] {
-            p.reset();
+            p.silence();
             let mut input = noise(4800);
             for (i, x) in input.iter_mut().enumerate() {
                 *x = if freq == 0. {
@@ -580,7 +580,7 @@ fn realtime_reset_silence_and_bad_inputs() {
         assert!(y.iter().any(|x| x.abs() > 0.00001), "{effect:?}");
         {
             let _guard = AudioThreadGuard::enter();
-            p.reset();
+            p.silence();
             l.fill(0.);
             r.fill(0.);
             for _ in 0..40 {
@@ -611,7 +611,7 @@ fn cost_per_stereo_second() {
             std::hint::black_box((&x, &y));
         }
         let ms = elapsed.as_secs_f64() * 1000. / 24.;
-        p.reset();
+        p.silence();
         x.fill(0.);
         y.fill(0.);
         process(&mut *p, &TRANSPORT, &mut x, &mut y);
@@ -762,12 +762,24 @@ fn delay_offset_and_longest_note() {
 }
 
 #[test]
-fn reset_replays_like_a_fresh_instance() {
+fn echoes_ring_on_after_a_jump() {
+    for effect in [Effect::Delay, Effect::Reverb] {
+        let (mut p, _) = create(effect, RATE, preset(effect));
+        render(&mut *p, &noise(24_000));
+        p.reset();
+        let tail = render(&mut *p, &[0.0; 24_000]).0;
+        assert!(tail.iter().any(|x| x.abs() > 0.001), "{effect:?}");
+    }
+}
+
+#[test]
+fn a_silenced_effect_plays_like_a_fresh_one_but_keeps_its_knobs() {
     let input = noise(18000);
     for &effect in Effect::ALL {
         let (mut p, c) = create(effect, RATE, preset(effect));
         let reference = render(&mut *p, &input);
-        let first = effect.parameters()[0].id;
+        let parameter = &effect.parameters()[0];
+        let first = parameter.id;
         p.process(
             &TRANSPORT,
             &[event(1, first.into(), 0.85)],
@@ -775,8 +787,9 @@ fn reset_replays_like_a_fresh_instance() {
             &mut [0.3; 217],
             &mut [0.7; 217],
         );
-        p.reset();
-        assert_eq!(c.heard(first), c.get(first));
+        p.silence();
+        assert_eq!(c.heard(first), parameter.from_unit(0.85_f32.into()));
+        c.set(first, c.get(first));
         assert!(render(&mut *p, &input) == reference, "{effect:?}");
     }
 }
