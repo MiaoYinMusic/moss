@@ -214,15 +214,18 @@ impl Project {
     /// The same as if only some regions were there.
     pub fn passages_of(&self, track: TrackId, is_there: impl Fn(&Clip) -> bool) -> Vec<Passage> {
         match self.track(track).map(|track| track.kind) {
-            Some(TrackKind::Audio) => self.audio_passages(track, is_there),
+            Some(TrackKind::Audio) => {
+                Self::audio_passages(track, self.audio_spans_of(track, is_there))
+            }
             Some(TrackKind::Instrument) => self.note_passages(track, is_there),
             _ => Vec::new(),
         }
     }
 
-    fn audio_passages(&self, track: TrackId, is_there: impl Fn(&Clip) -> bool) -> Vec<Passage> {
+    /// Group the spans heard by the planner, including any gaps in a selection.
+    pub fn audio_passages(track: TrackId, spans: Vec<AudioSpan>) -> Vec<Passage> {
         let mut passages: Vec<Passage> = Vec::new();
-        for span in self.audio_spans_of(track, is_there) {
+        for span in spans {
             // The takes of a comp go through the effects together.
             if let Some(last) = passages.last_mut()
                 && let PassageSound::Audio(spans) = &mut last.sound

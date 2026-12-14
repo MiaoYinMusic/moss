@@ -87,6 +87,42 @@ impl Snapshot {
         }
     }
 
+    pub fn skip_unavailable(&mut self, core: &Core, sounds: &Sounds) {
+        let current = core.editor.project();
+        self.places.retain(|&id, _| {
+            // Removed slots report Loading too. A deleted track can still
+            // have slots in the model for regions moved to other tracks.
+            if current
+                .slot(id)
+                .is_some_and(|slot| current.track(slot.track).is_some())
+                && matches!(
+                    sounds.slot_state(core, id).status,
+                    SlotStatus::Loading | SlotStatus::Crashed(_)
+                )
+            {
+                if let Some(slot) = self.project.slot(id).filter(|s| s.device.is_instrument()) {
+                    self.live.remove(&slot.track);
+                }
+                return false;
+            }
+            true
+        });
+    }
+
+    pub fn same_slots(&self, now: &Project, track: TrackId) -> bool {
+        let old = self.project.slots(track);
+        let current = now.slots(track);
+        old.len() == current.len()
+            && old.iter().zip(current).all(|(slot, other)| {
+                let Some(&state) = self.settings.get(&slot.id) else {
+                    return slot == other;
+                };
+                let mut saved = slot.clone();
+                saved.state = Some(state);
+                saved == *other
+            })
+    }
+
     fn input<'a>(
         &'a self,
         sounds: &'a Sounds,
@@ -98,6 +134,8 @@ impl Snapshot {
             snapshot: self,
             piece,
             mix: piece.tracks.is_empty(),
+            keep_mutes: piece.tracks.is_empty()
+                || (piece.combined() && !piece.all_muted(&self.project)),
             bypass: options.bypass_effects,
         }
     }
@@ -106,7 +144,10 @@ impl Snapshot {
         let input = self.input(sounds, piece, options);
         let mut planner = Planner::default();
         planner.plan(&self.project, &input, &self.mix, None, false);
-        planner.needs(piece.range.0)
+        let (start, end) = piece.range;
+        let mut needs = planner.needs(start);
+        needs.retain(|need| need.start < end && need.end > start);
+        needs
     }
 
     pub fn plan(
@@ -115,6 +156,7 @@ impl Snapshot {
         piece: &Piece,
         options: RenderOptions,
         notes: &mut Vec<String>,
+        multiple: bool,
     ) -> (Plan, Vec<Part>, Ticks) {
         let input = self.input(sounds, piece, options);
         let mut planner = Planner::default();
@@ -124,14 +166,14 @@ impl Snapshot {
             &self.mix,
             &input,
             &planner,
-            piece.range,
+            multiple,
         ));
         if !input.mix {
             for track in &mut plan.tracks {
                 track.output = None;
                 track.sends = Default::default();
-                track.muted = false;
-                if !options.include_volume_pan {
+                track.muted &= input.keep_mutes;
+                if !piece.combined() && !options.include_volume_pan {
                     track.gain = 1.0;
                     track.pan = 0.0;
                     track.automation.volume = None;
@@ -212,6 +254,7 @@ struct Input<'a> {
     snapshot: &'a Snapshot,
     piece: &'a Piece,
     mix: bool,
+    keep_mutes: bool,
     bypass: bool,
 }
 
@@ -224,6 +267,13 @@ impl Material for Input<'_> {
     }
     fn includes_clip(&self, id: ClipId) -> bool {
         self.mix || self.piece.clips.contains(&id)
+    }
+    fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<moss_model::AudioSpan> {
+        if self.piece.path.is_none() {
+            project.heard_spans(track, |clip| self.includes_clip(clip.id))
+        } else {
+            project.audio_spans_of(track, |clip| self.includes_clip(clip.id))
+        }
     }
     fn bypass_effects(&self) -> bool {
         self.bypass
@@ -254,13 +304,14 @@ fn remarks(
     mix: &Mix,
     sounds: &Input,
     planner: &Planner,
-    (start, end): (i64, i64),
+    multiple: bool,
 ) -> Vec<String> {
+    let (start, end) = sounds.piece.range;
     let is_heard = |track: TrackId| {
         let has_curve = project.heard_curve(Automated::Mute(track)).is_some();
         let is_muted = project.track(track).is_none_or(|track| track.muted);
         sounds.includes_track(track)
-            && (!sounds.mix || !is_muted || has_curve)
+            && (!sounds.keep_mutes || !is_muted || has_curve)
             && !mix.solo.silences(track)
     };
     let is_heard_in_it = |clip: &&Clip| {
@@ -291,6 +342,20 @@ fn remarks(
     }
     if !sounds.bypass {
         effects.extend(silent_effects(project, sounds, is_heard));
+    }
+    if multiple {
+        let file = sounds.piece.output_name();
+        let mut notes = Vec::new();
+        if !missing.is_empty() {
+            notes.push(format!("“{file}” is missing audio for {}.", list(missing)));
+        }
+        if !older.is_empty() {
+            notes.push(format!("“{file}” uses older audio for {}.", list(older)));
+        }
+        if !effects.is_empty() {
+            notes.push(format!("“{file}” was rendered without {}.", list(effects)));
+        }
+        return notes;
     }
     let remarks = [
         (missing, "Not in it, because the sound is missing here"),
@@ -335,7 +400,7 @@ fn silent_effects<'a>(
 }
 
 /// A few names, each once.
-fn list(mut names: Vec<&str>) -> String {
+pub(super) fn list(mut names: Vec<&str>) -> String {
     const MOST: usize = 5;
     names.sort_unstable();
     names.dedup();

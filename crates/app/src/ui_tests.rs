@@ -172,6 +172,10 @@ impl<'a> Rig<'a> {
 
     fn double_click(&mut self, position: Point<Pixels>) {
         self.click(position);
+        self.second_click(position);
+    }
+
+    fn second_click(&mut self, position: Point<Pixels>) {
         self.cx.simulate_event(MouseDownEvent {
             position,
             button: MouseButton::Left,
@@ -2742,4 +2746,109 @@ fn the_last_pair_of_a_64_channel_interface_is_reachable(cx: &mut TestAppContext)
         .document
         .read_with(r.cx, |w, _| w.session().track_input(track));
     assert_eq!(chosen.to_string(), "Input 63–64");
+}
+
+#[gpui::test]
+fn replace_selects_the_new_track_before_refresh(cx: &mut TestAppContext) {
+    use moss_session::{BounceSource, Destination, InPlaceOptions};
+    let parts = support::Rig::without_project("replace");
+    let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+    let keys = session
+        .edit(|e| {
+            e.add_track(TrackKind::Audio, "Drums", None)?;
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            let clip = e.add_midi_clip(track, 0, TICKS_PER_QUARTER, "Phrase")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(
+                source,
+                &[moss_model::NewNote {
+                    start: 0,
+                    length: 1000,
+                    key: 60,
+                    velocity: 90,
+                }],
+            )?;
+            Ok(track)
+        })
+        .unwrap();
+    session
+        .insert_plugin(keys, support::instrument(), None)
+        .unwrap();
+    let mut rig = Rig::with(session, parts, cx);
+    rig.document.update(rig.cx, |w, cx| {
+        w.select_track(keys, cx);
+        let options = InPlaceOptions {
+            destination: Destination::Replace,
+            ..Default::default()
+        };
+        w.session_mut()
+            .bounce_in_place(BounceSource::Tracks(vec![keys]), options)
+            .unwrap();
+    });
+    let start = std::time::Instant::now();
+    while rig.cx.read(|cx| {
+        rig.document
+            .read(cx)
+            .session()
+            .bounce_jobs()
+            .next()
+            .is_some()
+    }) {
+        assert!(start.elapsed() < support::LIMIT);
+        rig.tick();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let (new, region) = rig.project(|p| {
+        assert!(p.track(keys).is_none());
+        let c = p.clips().next().unwrap();
+        (c.track, c.id)
+    });
+    assert_eq!(rig.selected_track(), new);
+    assert_eq!(rig.selected(), [region]);
+    assert_eq!(
+        rig.cx
+            .read(|cx| rig.document.read(cx).session().selected_track()),
+        Some(new)
+    );
+}
+
+#[gpui::test]
+fn cancel_belongs_to_the_displayed_job(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let folder = rig.parts.folder().to_owned();
+    let ids = rig.document.update(rig.cx, |w, _| {
+        ["A", "B", "C"].map(|name| {
+            w.session_mut()
+                .bounce(
+                    &folder.join(name),
+                    moss_session::BounceRange::Ticks(0, 1000),
+                    moss_media::Format::Float32,
+                )
+                .unwrap()
+        })
+    });
+    rig.tick();
+    let pos = rig.center("cancel-bounce");
+    rig.cx
+        .simulate_mouse_down(pos, MouseButton::Left, Modifiers::default());
+    rig.document
+        .update(rig.cx, |w, _| assert!(w.session_mut().cancel(ids[0])));
+    rig.tick();
+    rig.cx
+        .simulate_mouse_up(pos, MouseButton::Left, Modifiers::default());
+    let front = |rig: &Rig| {
+        rig.cx.read(|cx| {
+            rig.document
+                .read(cx)
+                .session()
+                .bounce_jobs()
+                .next()
+                .map(|j| j.0)
+        })
+    };
+    assert_eq!(front(&rig), Some(ids[1]));
+    rig.click(pos);
+    rig.tick();
+    rig.second_click(pos);
+    assert_eq!(front(&rig), Some(ids[2]));
 }

@@ -165,16 +165,7 @@ impl Dialog {
         cx: &mut Context<Self>,
     ) -> Self {
         let w = document.read(cx);
-        let tracks: Vec<_> = if action == Action::All {
-            w.project()
-                .tracks_in_order()
-                .iter()
-                .filter(|t| w.project().clips_on(t.id).next().is_some())
-                .map(|t| t.id)
-                .collect()
-        } else {
-            w.selection().track.into_iter().collect()
-        };
+        let tracks: Vec<_> = w.selection().track.into_iter().collect();
         let regions = w.selection().regions.clone();
         let base = if action.regions() {
             w.selected_regions().next().and_then(|c| {
@@ -252,11 +243,43 @@ impl Dialog {
         .detach();
     }
 
+    // Sharing continues while the folder panel is open.
+    fn source(
+        &self,
+        project: &moss_model::Project,
+    ) -> Result<BounceSource, moss_session::SessionError> {
+        if self.action.regions() {
+            let ids: Vec<_> = self
+                .regions
+                .iter()
+                .copied()
+                .filter(|&id| project.clip(id).is_some())
+                .collect();
+            if !ids.is_empty() {
+                return Ok(BounceSource::Regions(ids));
+            }
+        } else {
+            let mut tracks = if self.action == Action::All {
+                project.tracks_in_order().iter().map(|t| t.id).collect()
+            } else {
+                self.tracks.clone()
+            };
+            tracks.retain(|&id| project.clips_on(id).next().is_some());
+            if !tracks.is_empty() {
+                return Ok(BounceSource::Tracks(tracks));
+            }
+        }
+        Err(moss_session::SessionError::Say(
+            "The selected tracks or regions are gone. Choose others.".into(),
+        ))
+    }
+
     fn start(&mut self, folder: Option<&Path>, cx: &mut Context<Self>) {
         let c = self.choices;
         let name = self.name.read(cx).text().trim().to_owned();
         let result = self.document.update(cx, |w, cx| {
             w.with_session(cx, |session| {
+                let source = self.source(session.project())?;
                 let render = RenderOptions {
                     bypass_effects: c.bypass,
                     include_tail: c.tail,
@@ -279,10 +302,9 @@ impl Dialog {
                         },
                         render,
                     };
-                    if self.action.regions() {
-                        session.export_regions(&self.regions, folder, export)
-                    } else {
-                        session.export_tracks(&self.tracks, folder, export)
+                    match source {
+                        BounceSource::Regions(ids) => session.export_regions(&ids, folder, export),
+                        BounceSource::Tracks(ids) => session.export_tracks(&ids, folder, export),
                     }
                 } else {
                     let is_chosen = name != self.proposed || c.files == 0;
@@ -304,10 +326,6 @@ impl Dialog {
                         },
                         tail_in_region: c.extend,
                         render,
-                    };
-                    let source = match self.action.regions() {
-                        true => BounceSource::Regions(self.regions.clone()),
-                        false => BounceSource::Tracks(self.tracks.clone()),
                     };
                     session.bounce_in_place(source, place)
                 }
@@ -552,5 +570,71 @@ impl Render for Dialog {
             .text_size(px(13.))
             .text_color(theme::text())
             .child(panel)
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn export_all_uses_the_tracks_at_submit(cx: &mut gpui::TestAppContext) {
+    use crate::bridge::support;
+    let parts = support::Rig::without_project("export");
+    let session =
+        moss_session::Session::with_editor(moss_model::demo::editor(1, 7), parts.setup()).unwrap();
+    let document = cx.new(|_| Workspace::new(session));
+    let (dialog, cx) =
+        cx.add_window_view(|window, cx| Dialog::new(document.clone(), Action::All, window, cx));
+    document.update(cx, |w, cx| {
+        let old = w.project().clips().next().unwrap().track;
+        w.edit(cx, |e| {
+            e.delete_tracks(&[old])?;
+            let new = e.add_track(moss_model::TrackKind::Instrument, "New", None)?;
+            e.add_midi_clip(new, 0, 1000, "Notes")
+        })
+        .unwrap();
+    });
+    dialog.update(cx, |d, cx| {
+        d.start(Some(parts.folder()), cx);
+        assert_eq!(d.problem, None);
+    });
+    cx.read(|cx| {
+        assert_eq!(
+            document
+                .read(cx)
+                .session()
+                .bounce_jobs()
+                .next()
+                .unwrap()
+                .1
+                .name,
+            "New"
+        )
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn a_region_dialog_keeps_only_the_surviving_selection(cx: &mut gpui::TestAppContext) {
+    use crate::bridge::support;
+    let parts = support::Rig::without_project("regions");
+    let session =
+        moss_session::Session::with_editor(moss_model::demo::editor(3, 7), parts.setup()).unwrap();
+    let document = cx.new(|_| Workspace::new(session));
+    let ids = document.update(cx, |w, cx| {
+        let ids: Vec<_> = w.project().clips().map(|c| c.id).collect();
+        w.select(w.selection().track, ids[..2].to_vec(), cx);
+        ids
+    });
+    let (dialog, cx) =
+        cx.add_window_view(|window, cx| Dialog::new(document.clone(), Action::Regions, window, cx));
+    for (index, id) in ids[..2].iter().enumerate() {
+        document.update(cx, |w, cx| w.edit(cx, |e| e.delete_clips(&[*id])).unwrap());
+        cx.read(|cx| {
+            let source = dialog.read(cx).source(document.read(cx).project());
+            if index == 0 {
+                assert!(matches!(source,Ok(BounceSource::Regions(left)) if left == [ids[1]]));
+            } else {
+                assert!(source.unwrap_err().to_string().contains("gone"));
+            }
+        });
     }
 }

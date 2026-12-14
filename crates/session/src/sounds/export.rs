@@ -120,6 +120,29 @@ pub(super) struct Piece {
     pub path: Option<PathBuf>,
 }
 
+impl Piece {
+    pub fn output_name(&self) -> &str {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or(&self.name)
+    }
+
+    pub fn combined(&self) -> bool {
+        self.tracks.len() > 1
+    }
+
+    pub fn all_muted(&self, project: &Project) -> bool {
+        self.tracks.iter().all(|&id| {
+            project.track(id).is_some_and(|t| t.muted)
+                && project
+                    .heard_curve(moss_model::Automated::Mute(id))
+                    .is_none()
+        })
+    }
+}
+
 pub(super) enum Purpose {
     Mix,
     Export,
@@ -128,6 +151,7 @@ pub(super) enum Purpose {
 
 pub(super) struct Request {
     pub pieces: Vec<Piece>,
+    pub skipped_muted: bool,
     pub render: RenderOptions,
     pub format: Format,
     pub purpose: Purpose,
@@ -160,6 +184,7 @@ impl Session {
         };
         self.enqueue(Request {
             pieces: vec![piece],
+            skipped_muted: false,
             purpose: Purpose::Mix,
             format,
             render: RenderOptions {
@@ -205,7 +230,7 @@ impl Session {
         } else {
             FilesPerBounce::Track
         };
-        let mut pieces = source.pieces(self.project(), grouping)?;
+        let (mut pieces, skipped_muted) = source.pieces(self.project(), grouping)?;
         let range = self.bounce_range(options.range)?;
         let mut used = BTreeSet::new();
         for piece in &mut pieces {
@@ -227,7 +252,7 @@ impl Session {
                     format!("{base} {number}.wav")
                 };
                 let path = folder.join(&name);
-                if used.insert(name.to_lowercase())
+                if used.insert(file_key(&path))
                     && path.symlink_metadata().is_err()
                     && !self.sounds.reserved(&path)
                 {
@@ -238,6 +263,7 @@ impl Session {
         }
         self.enqueue(Request {
             pieces,
+            skipped_muted,
             render: options.render,
             format: options.format,
             purpose: Purpose::Export,
@@ -266,7 +292,7 @@ impl Session {
         options: InPlaceOptions,
     ) -> Result<JobId, SessionError> {
         let tracks = matches!(source, BounceSource::Tracks(_));
-        let mut pieces = source.pieces(self.project(), options.files)?;
+        let (mut pieces, skipped_muted) = source.pieces(self.project(), options.files)?;
         for (index, piece) in pieces.iter_mut().enumerate() {
             piece.name = match options.name.trim() {
                 "" => format!("{}_bip", piece.name),
@@ -276,6 +302,7 @@ impl Session {
         }
         self.enqueue(Request {
             pieces,
+            skipped_muted,
             render: options.render,
             format: Format::Float32,
             purpose: Purpose::Place(options, tracks),
@@ -296,7 +323,8 @@ impl BounceSource {
         &self,
         project: &Project,
         grouping: FilesPerBounce,
-    ) -> Result<Vec<Piece>, SessionError> {
+    ) -> Result<(Vec<Piece>, bool), SessionError> {
+        let mut skipped_muted = false;
         let missing =
             || SessionError::say("Choose tracks with regions, or select regions to bounce.");
         let mut tracks = Vec::new();
@@ -316,6 +344,10 @@ impl BounceSource {
             Self::Regions(selected) => {
                 for &id in selected {
                     let clip = project.clip(id).ok_or_else(missing)?;
+                    if clip.muted {
+                        skipped_muted = true;
+                        continue;
+                    }
                     if !tracks.contains(&clip.track) {
                         tracks.push(clip.track);
                     }
@@ -358,10 +390,70 @@ impl BounceSource {
                 }
             }
         }
+        if skipped_muted && pieces.is_empty() {
+            return Err(SessionError::say(
+                "The selected regions are muted. Unmute them first.",
+            ));
+        }
         if pieces.is_empty() {
             return Err(missing());
         }
-        Ok(pieces)
+        Ok((pieces, skipped_muted))
+    }
+}
+
+/// Use the spelling macOS gives a file name on disk, including decomposition
+/// of accented characters. Keep the original spelling for the actual file.
+pub(super) fn file_key(path: &Path) -> PathBuf {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return path.into();
+    };
+    let lower = name.to_lowercase();
+    if lower.is_ascii() {
+        return path.with_file_name(lower);
+    }
+    use std::ffi::{OsStr, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithBytes(
+            allocator: *const c_void,
+            bytes: *const u8,
+            len: isize,
+            encoding: u32,
+            external: u8,
+        ) -> *const c_void;
+        fn CFStringGetFileSystemRepresentation(
+            string: *const c_void,
+            buffer: *mut u8,
+            size: isize,
+        ) -> u8;
+        fn CFRelease(object: *const c_void);
+    }
+    const UTF8: u32 = 0x08000100;
+    let mut bytes = vec![0; lower.len() * 4 + 1];
+    // SAFETY: Both buffers are valid for the supplied lengths. Core Foundation
+    // copies the UTF-8 input. Release the owned string once after conversion.
+    let ok = unsafe {
+        let value = CFStringCreateWithBytes(
+            std::ptr::null(),
+            lower.as_ptr(),
+            lower.len() as isize,
+            UTF8,
+            0,
+        );
+        if value.is_null() {
+            return path.with_file_name(lower);
+        }
+        let ok =
+            CFStringGetFileSystemRepresentation(value, bytes.as_mut_ptr(), bytes.len() as isize);
+        CFRelease(value);
+        ok != 0
+    };
+    if ok && let Some(end) = bytes.iter().position(|&b| b == 0) {
+        path.with_file_name(OsStr::from_bytes(&bytes[..end]))
+    } else {
+        path.with_file_name(lower)
     }
 }
 

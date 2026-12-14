@@ -246,10 +246,12 @@ impl Sounds {
         let Some(index) = self.bouncing.iter().position(|job| job.id == id) else {
             return false;
         };
+        let name = self.bouncing[index].job().name;
         self.bouncing.remove(index);
         core.changed.jobs = true;
-        core.notice("Bounce cancelled.");
-        self.finished.push((id, Err("Cancelled.".into())));
+        let text = format!("Cancelled “{name}”.");
+        core.notice(&text);
+        self.finished.push((id, Err(text)));
         true
     }
 

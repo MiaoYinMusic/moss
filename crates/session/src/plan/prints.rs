@@ -59,7 +59,14 @@ impl Prints {
         let is_live = material.plays_live(track);
         let is_in_hand = is_live && in_files.iter().any(|slot| material.is_in_hand(*slot));
         let mut needs = Vec::new();
-        let passages = project.passages_of(track, |clip| material.includes_clip(clip.id));
+        let passages = if project
+            .track(track)
+            .is_some_and(|t| t.kind == TrackKind::Audio)
+        {
+            Project::audio_passages(track, material.audio_spans(project, track))
+        } else {
+            project.passages_of(track, |clip| material.includes_clip(clip.id))
+        };
         let passages = passages.into_iter().map(|passage| {
             let is_right = match passage.sound {
                 PassageSound::Notes { fit, .. } => matches!(fit, Fit::Exact | Fit::Pinned),

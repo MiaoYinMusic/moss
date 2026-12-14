@@ -10,7 +10,7 @@ use moss_model::{NewRecording, Ticks};
 
 use super::Sounds;
 use super::bounce_plan::Snapshot;
-use super::export::{BounceResult, JobId, Normalize, Purpose, Request};
+use super::export::{BounceResult, JobId, Normalize, Purpose, Request, file_key};
 use super::in_place;
 use super::offline::{Ensemble, Problem};
 use super::render::silence_nonsense;
@@ -40,10 +40,10 @@ enum Step {
     Writing(Task<Written>),
 }
 
-struct Written {
+pub(super) struct Written {
     file: TemporaryFile,
-    recording: Option<NewRecording>,
-    peak: f32,
+    pub recording: Option<NewRecording>,
+    pub peak: f32,
 }
 
 impl Bouncing {
@@ -76,10 +76,12 @@ impl Bouncing {
     }
 
     pub fn reserved(&self, path: &Path) -> bool {
+        let key = file_key(path);
         self.request
             .pieces
             .iter()
-            .any(|p| p.path.as_deref() == Some(path))
+            .filter_map(|p| p.path.as_deref())
+            .any(|p| file_key(p) == key)
     }
 
     pub fn job(&self) -> Job {
@@ -133,13 +135,29 @@ impl Bouncing {
                 Some(Ok(std::mem::take(&mut self.result)))
             }
             Err(error) => {
-                core.notice(format!(
-                    "“{}” was not bounced. {error}",
-                    self.request.pieces[0].name
-                ));
-                Some(Err(error.to_string()))
+                let text = self.failure(error);
+                core.notice(&text);
+                Some(Err(text))
             }
         }
+    }
+
+    fn failure(&self, error: SessionError) -> String {
+        let export = matches!(self.request.purpose, Purpose::Export);
+        let mut text = match self.request.pieces.get(self.written.len()) {
+            Some(piece) if export => format!("“{}” was not exported.", piece.output_name()),
+            Some(piece) => format!("“{}” was not bounced.", piece.name),
+            None if export => "The export could not be finished.".into(),
+            None => "The bounce could not be finished.".into(),
+        };
+        if self.request.pieces.len() > 1 {
+            text += match self.request.purpose {
+                Purpose::Export if self.result.files.is_empty() => " No files were exported.",
+                Purpose::Export => " Some files remain in the folder.",
+                _ => " Nothing was changed.",
+            };
+        }
+        format!("{text} {error}")
     }
 
     fn go_on(&mut self, core: &mut Core, sounds: &Sounds) -> Result<bool, SessionError> {
@@ -151,6 +169,7 @@ impl Bouncing {
                     return Ok(false);
                 }
                 self.snapshot.settle(core);
+                self.snapshot.skip_unavailable(core, sounds);
                 Step::Reading(self.snapshot.needs(sounds, piece, options))
             }
             Step::Reading(needs) => {
@@ -162,9 +181,13 @@ impl Bouncing {
                 if !sounds.files.is_settled(needs)? {
                     return Ok(false);
                 }
-                let (plan, parts, end) =
-                    self.snapshot
-                        .plan(sounds, piece, options, &mut self.result.remarks);
+                let (plan, parts, end) = self.snapshot.plan(
+                    sounds,
+                    piece,
+                    options,
+                    &mut self.result.remarks,
+                    self.request.pieces.len() > 1,
+                );
                 Step::Preparing(plan, Ensemble::new(parts), end)
             }
             Step::Preparing(plan, ensemble, end) => {
@@ -241,6 +264,13 @@ impl Bouncing {
                 let Some(written) = task.poll().transpose()? else {
                     return Ok(false);
                 };
+                if written.peak == 0.0 {
+                    self.result.remarks.push(match self.request.purpose {
+                        // The mix notice already names the file.
+                        Purpose::Mix => "There is no sound in it.".into(),
+                        _ => format!("There is no sound in “{}”.", piece.output_name()),
+                    });
+                }
                 if written.peak > 1.0
                     && self.request.format == Format::Pcm24
                     && matches!(self.request.purpose, Purpose::Export)
@@ -263,13 +293,17 @@ impl Bouncing {
     }
 
     fn finish(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        if self.request.skipped_muted {
+            self.result
+                .remarks
+                .push("Muted regions were skipped.".into());
+        }
         if let Purpose::Place(options, tracks) = &self.request.purpose {
-            let recordings = self.written.iter_mut().filter_map(|w| w.recording.take());
             return in_place::place(
                 core,
-                &self.snapshot.project,
+                &self.snapshot,
                 &self.request.pieces,
-                recordings,
+                &mut self.written,
                 options,
                 *tracks,
                 &mut self.result,
@@ -287,9 +321,11 @@ impl Bouncing {
                 "A file with the same name appeared during export. Export again to choose a free name.",
             ));
         }
+        let mut published: Vec<Published> = Vec::new();
         for (piece, written) in self.request.pieces.iter().zip(&self.written) {
             let Some(path) = &piece.path else { continue };
             let temp = written.file.path();
+            let identity = file_id(temp);
             // A hard link fails if somebody has created the file in the meantime. Disks
             // of other systems, such as those of many USB sticks, have none.
             let result = match self.request.purpose {
@@ -301,11 +337,29 @@ impl Bouncing {
                     })
                 }
             };
-            result.map_err(|e| {
-                SessionError::Io("Could not save the audio. Choose another folder", e)
-            })?;
-            self.result.files.push(path.clone());
+            if let Err(e) = result {
+                // A file somebody has replaced since publication is theirs.
+                for Published { path, original } in published {
+                    if original.is_none()
+                        || file_id(&path) != original
+                        || std::fs::remove_file(&path).is_err()
+                    {
+                        self.result.files.push(path);
+                    }
+                }
+                return Err(SessionError::Io(
+                    "Could not save the audio. Choose another folder",
+                    e,
+                ));
+            }
+            published.push(Published {
+                path: path.clone(),
+                original: identity,
+            });
         }
+        self.result
+            .files
+            .extend(published.into_iter().map(|file| file.path));
         Ok(())
     }
 
@@ -322,15 +376,23 @@ impl Bouncing {
                 Format::Float32 => " The file keeps the peaks, but most players cut them off.",
             };
         }
-        if peak == 0.0 {
-            report += " There is no sound in it.";
-        }
         for remark in &self.result.remarks {
             report += " ";
             report += remark;
         }
         report
     }
+}
+
+struct Published {
+    path: std::path::PathBuf,
+    original: Option<(u64, u64)>,
+}
+
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let info = path.symlink_metadata().ok()?;
+    Some((info.dev(), info.ino()))
 }
 
 fn normalize(samples: &mut [f32], mode: Normalize) -> f32 {
@@ -353,6 +415,60 @@ fn normalize(samples: &mut [f32], mode: Normalize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_loading_instrument_is_not_restarted_after_the_deadline() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let (track, slot) = rig.add_instrument("Keys");
+        rig.edit(|e| {
+            e.set_slot_state(slot, moss_model::FileHash([42; 32]))?;
+            e.add_midi_clip(track, 0, 1000, "Notes")
+        })
+        .unwrap();
+        let folder = rig.folder().to_owned();
+        rig.export_tracks(&[track], &folder, Default::default())
+            .unwrap();
+        rig.tick();
+        assert!(!rig.sounds.slots.is_settled());
+        let job = rig.sounds.bouncing.front_mut().unwrap();
+        assert!(matches!(job.step, Step::Settling));
+        job.since -= PATIENCE;
+        rig.until("export without the missing settings", |s| {
+            s.bounce_jobs().next().is_none()
+        });
+        let result = rig.take_finished().pop().unwrap().1.unwrap();
+        assert!(result.files[0].exists());
+        assert!(result.remarks.join(" ").contains("no sound"));
+    }
+
+    #[test]
+    fn a_late_link_failure_rolls_back_earlier_files() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Keys");
+        let clips = rig
+            .edit(|e| {
+                Ok([
+                    e.add_midi_clip(track, 0, 1000, "First")?,
+                    e.add_midi_clip(track, 1000, 1000, "Last")?,
+                ])
+            })
+            .unwrap();
+        let folder = rig.folder().to_owned();
+        rig.export_regions(&clips, &folder, Default::default())
+            .unwrap();
+        let mut job = rig.sounds.bouncing.pop_front().unwrap();
+        for _ in 0..2 {
+            let file = TemporaryFile::beside(&folder.join("test")).unwrap();
+            job.written.push(Written {
+                file,
+                recording: None,
+                peak: 0.5,
+            });
+        }
+        job.request.pieces[1].path = Some(folder.join("gone/Last.wav"));
+        assert!(job.finish(&mut rig.core).is_err());
+        assert!(!folder.join("First.wav").exists());
+    }
 
     #[test]
     fn overload_protection_only_turns_down_and_silence_stays_silent() {

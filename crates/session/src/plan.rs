@@ -40,6 +40,9 @@ pub(crate) trait Material {
     fn includes_clip(&self, _: ClipId) -> bool {
         true
     }
+    fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<AudioSpan> {
+        project.audio_spans_of(track, |clip| self.includes_clip(clip.id))
+    }
     fn bypass_effects(&self) -> bool {
         false
     }
@@ -470,7 +473,7 @@ impl Planned {
         let prints = Prints::new(project, material, track);
         let spans = match &prints {
             Some(prints) => prints.unprinted_spans(),
-            None => project.audio_spans_of(track, |clip| material.includes_clip(clip.id)),
+            None => material.audio_spans(project, track),
         };
         let mut needs: Vec<_> = spans.iter().map(|span| need_of(project, span)).collect();
         // Regions that are muted or covered show a waveform, too.

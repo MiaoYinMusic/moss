@@ -368,10 +368,6 @@ impl Shell {
         let selected = self.document.read(cx).selection().regions.clone();
         let (problem, redraw) = self.document.update(cx, |w, cx| {
             let session = w.session_mut();
-            // The window presents the notices. Headless callers keep the full results.
-            if changed.jobs {
-                session.take_finished();
-            }
             let problem = self.mixing.changed(session, changed, &selected, cx).err();
             self.effects.changed(session, changed, cx);
             let typing = self.typing.as_ref();
