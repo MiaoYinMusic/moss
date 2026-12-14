@@ -72,9 +72,7 @@ impl Editor {
         self.group("Change Group Colour", |e| {
             e.check_group(id)?;
             e.put(id, Field::COLOUR, i64::from(colour));
-            if e.gesture
-                .as_ref()
-                .is_none_or(|g| g.active)
+            if e.gesture.as_ref().is_none_or(|g| g.active)
                 && e.project
                     .group(id)
                     .is_some_and(|g| g.links(Field::GROUP_COLOUR))
@@ -237,6 +235,37 @@ mod tests {
         a.undo(UndoScope::Edits).unwrap();
         exchange(&mut a, &mut b);
         assert_eq!(b.project().group_members(id).count(), 3);
+    }
+
+    #[test]
+    fn groups_follow_the_rules_of_undo_and_go_back() {
+        let (mut a, mut b) = (open(1), open(2));
+        let [x, y] =
+            ["Kick", "Snare"].map(|name| a.add_track(TrackKind::Audio, name, None).unwrap());
+        let before = a.history().last().unwrap().id;
+        let id = a.add_group("Kit", 123, &[x]).unwrap();
+        exchange(&mut a, &mut b);
+        let with_group = a.history().last().unwrap().id;
+        b.set_group_membership(id, &[y], true).unwrap();
+        exchange(&mut a, &mut b);
+        // Undoing the group would take away what the other one has added to it.
+        assert!(matches!(
+            a.undo(UndoScope::Edits),
+            Err(EditError::UndoBlocked { .. })
+        ));
+        b.undo(UndoScope::Edits).unwrap();
+        exchange(&mut a, &mut b);
+        assert_eq!(a.project().group_members(id).collect::<Vec<_>>(), [x]);
+        a.set_group_membership(id, &[x], false).unwrap();
+        b.rename_group(id, "Drums").unwrap();
+        exchange(&mut a, &mut b);
+        a.go_back_to(with_group).unwrap();
+        exchange(&mut a, &mut b);
+        assert_eq!(b.project().group(id).unwrap().name, "Kit");
+        assert_eq!(b.project().group_members(id).collect::<Vec<_>>(), [x]);
+        b.go_back_to(before).unwrap();
+        exchange(&mut a, &mut b);
+        assert_eq!(a.project().groups().count(), 0);
     }
 
     #[test]
