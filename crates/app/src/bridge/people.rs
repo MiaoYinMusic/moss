@@ -147,13 +147,27 @@ impl People {
     }
 
     /// How many people the share button has to show.
+    #[cfg(test)]
+    pub fn pretend_online(&mut self, names: &[&str]) {
+        let person = |name: &&str| PersonData {
+            id: [0; 16],
+            name: (*name).to_owned(),
+            colour: theme::accent(),
+            you: false,
+            status: String::new(),
+            online: true,
+            together: true,
+        };
+        self.online = names.iter().map(person).collect();
+    }
+
     pub fn online(&self) -> usize {
         self.online.len()
     }
 
-    pub fn share_button(&self) -> Stateful<Div> {
+    pub fn share_button(&self, has_word: bool) -> Stateful<Div> {
         let tip = self.connection.clone();
-        share_dialog::share_button(&self.online).tooltip(ui::tip(tip))
+        share_dialog::share_button(&self.online, has_word).tooltip(ui::tip(tip))
     }
 
     pub fn people_event(&self, session: &mut Session, event: &PeopleEvent) {

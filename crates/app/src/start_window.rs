@@ -601,11 +601,13 @@ pub(crate) mod preview {
                 .bg(theme::window())
                 .text_color(theme::text())
                 .text_size(px(13.0))
-                .children(
-                    self.bar
-                        .as_ref()
-                        .map(|people| div().flex().justify_end().p_2().child(share_button(people))),
-                )
+                .children(self.bar.as_ref().map(|people| {
+                    div()
+                        .flex()
+                        .justify_end()
+                        .p_2()
+                        .child(share_button(people, true))
+                }))
                 .child(self.view.clone())
         }
     }

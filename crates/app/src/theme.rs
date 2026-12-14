@@ -29,6 +29,10 @@ pub fn card() -> Hsla {
 pub fn raised() -> Hsla {
     rgb(0x2b2e2f).into()
 }
+/// Over the window, while a dialog waits for an answer.
+pub fn shade() -> Hsla {
+    lcd().opacity(0.45)
+}
 /// Holds the controls in the control bar that belong together.
 pub fn capsule() -> Hsla {
     rgb(0x303335).into()
@@ -120,6 +124,16 @@ pub fn on(color: Hsla) -> Hsla {
     }
 }
 
+/// The same colour, but so dark that small [`text`] on it can be read. Some colours
+/// are brighter than others with the same lightness.
+pub fn under_text(color: Hsla) -> Hsla {
+    const MOST: f32 = 0.15;
+    let Rgba { r, g, b, .. } = color.into();
+    let luminance = 0.2126 * r * r + 0.7152 * g * g + 0.0722 * b * b;
+    let l = color.l * (MOST / luminance.max(MOST)).sqrt();
+    Hsla { l, ..color }
+}
+
 /// The title of a selected region, whose waveform has the colour `wave`.
 pub fn selected(wave: Hsla) -> Hsla {
     Hsla { l: 0.86, ..wave }
@@ -146,13 +160,44 @@ pub fn track(index: usize) -> TrackColors {
     TrackColors {
         body: hsla(hue, 0.42, 0.26, 1.0),
         title: hsla(hue, 0.48, 0.39, 1.0),
-        wave: hsla(hue, 0.74, 0.73, 1.0),
+        // Projects have these as the colours of their regions, so they must stay.
+        wave: hsla(hue, 0.70, 0.72, 1.0),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the WCAG defines it.
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let [a, b] = [a, b].map(|color| {
+            let Rgba { r, g, b, .. } = color.into();
+            let [r, g, b] = [r, g, b].map(|part| match part <= 0.04045 {
+                true => part / 12.92,
+                false => ((part + 0.055) / 1.055).powf(2.4),
+            });
+            0.05 + 0.2126 * r + 0.7152 * g + 0.0722 * b
+        });
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn names_of_regions_can_be_read_in_every_colour() {
+        for index in 0..TRACK_COLOURS {
+            let own = track(index);
+            // As repeats are drawn.
+            let title = Hsla {
+                l: own.title.l + 0.07,
+                ..own.title
+            };
+            for title in [own.title, title].map(under_text) {
+                assert!(contrast(title, text()) >= 4.5, "{index} {title:?}");
+            }
+            let selected = selected(own.wave);
+            assert!(contrast(selected, on(text())) >= 4.5);
+        }
+    }
 
     #[test]
     fn text_on_a_lit_button_can_be_read() {

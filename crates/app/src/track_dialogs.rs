@@ -1,4 +1,4 @@
-//! The choices shown over the tracks area. A rename keeps its original IDs
+//! What is asked about tracks and regions. A rename keeps its original IDs
 //! even if the selection changes before Return.
 
 use crate::icons::{Icon, icon};
@@ -16,6 +16,22 @@ pub enum Dialog {
 
 fn title(text: &'static str) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(text)
+}
+
+fn panel() -> Div {
+    div().occlude().flex().flex_col().gap_3().p_3().floating()
+}
+
+/// All over what it is in, with its content in the middle.
+fn center() -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.0))
+        .text_color(theme::text())
 }
 
 impl Timeline {
@@ -141,32 +157,35 @@ impl Timeline {
             }))
     }
 
-    pub fn overlay(&self, cx: &Context<Self>) -> Option<Div> {
-        let w = self.document.read(cx);
-        let center = div()
-            .absolute()
-            .inset_0()
-            .flex()
+    /// What a project without tracks shows in their place.
+    pub fn first_track(&self, cx: &Context<Self>) -> Option<Div> {
+        if self.dialog.is_some() || self.document.read(cx).project().track_count() > 0 {
+            return None;
+        }
+        let choices = panel()
             .items_center()
-            .justify_center()
-            .text_size(px(13.0))
-            .text_color(theme::text());
-        let panel = div().occlude().flex().flex_col().gap_3().p_3().floating();
+            .child(title("New Track"))
+            .child(self.choices(cx));
+        Some(center().child(choices))
+    }
+
+    /// Goes over the whole window, as the tracks may not have enough room for it.
+    pub fn render_dialog(&self, cx: &Context<Self>) -> Option<Div> {
         let cancel = ui::button("cancel-track", "Cancel")
             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)));
-        let content = match &self.dialog {
-            Some(Dialog::Rename(name, editor)) => panel
+        let content = match self.dialog.as_ref()? {
+            Dialog::Rename(name, editor) => panel()
                 .w(px(268.))
                 .child(title(name))
                 .child(editor.field.clone()),
-            Some(Dialog::New) => panel
+            Dialog::New => panel()
                 .child(title("New Track"))
                 .child(self.choices(cx))
                 .child(div().flex().justify_end().child(cancel)),
-            Some(Dialog::Delete(id)) => {
+            Dialog::Delete(id) => {
                 let id = *id;
-                let track = w.project().track(id)?;
-                panel
+                let track = self.document.read(cx).project().track(id)?;
+                panel()
                     .w(px(292.))
                     .child(title("Delete track and its regions?"))
                     .child(
@@ -184,22 +203,11 @@ impl Timeline {
                         ),
                     )
             }
-            None if w.project().track_count() == 0 => {
-                return Some(
-                    center.child(
-                        panel
-                            .items_center()
-                            .child(title("New Track"))
-                            .child(self.choices(cx)),
-                    ),
-                );
-            }
-            None => return None,
         };
         Some(
-            center
+            center()
                 .occlude()
-                .bg(theme::lcd().opacity(0.45))
+                .bg(theme::shade())
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {

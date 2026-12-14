@@ -42,6 +42,8 @@ use crate::{panels, program, theme, ui};
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
 /// Meters are read every so many of these intervals, about 30 times a second.
 const METERS_EVERY: u64 = 3;
+/// How long the display tells that the sound was interrupted.
+const DROPOUTS_SHOWN: Duration = Duration::from_secs(10);
 /// Below the bars and the ruler.
 const BANNER_TOP: f32 = CONTROL_BAR_HEIGHT + 84.0;
 /// The state of the window is kept at most this often.
@@ -69,6 +71,9 @@ pub struct Shell {
 
     /// Levels and load with a slow fall, so short peaks stay readable.
     pub meters: Meters,
+    last_dropout: Option<Instant>,
+    /// The sound was interrupted a short while ago.
+    pub has_dropouts: bool,
     /// What else the control bar shows about the engine.
     pub status: Status,
     /// What takes time now.
@@ -210,6 +215,8 @@ impl Shell {
             share_dialog: None,
             bounce_dialog: None,
             meters: Meters::default(),
+            last_dropout: None,
+            has_dropouts: false,
             status: Status::default(),
             jobs: w.session().jobs(),
             number_drag: None,
@@ -336,7 +343,15 @@ impl Shell {
             load: fall(old.load, new.load),
             underruns: new.underruns,
         };
-        if (self.meters.levels, self.meters.underruns) != (old.levels, old.underruns) {
+        if new.underruns > old.underruns {
+            self.last_dropout = Some(Instant::now());
+        }
+        let last = self.last_dropout;
+        let has_dropouts = last.is_some_and(|at| at.elapsed() < DROPOUTS_SHOWN);
+        let had_dropouts = std::mem::replace(&mut self.has_dropouts, has_dropouts);
+        if (self.meters.levels, self.meters.underruns, has_dropouts)
+            != (old.levels, old.underruns, had_dropouts)
+        {
             cx.notify();
         }
     }
@@ -1123,6 +1138,7 @@ impl Render for Shell {
             )
             .children(self.render_banner(cx))
             .children(self.render_menu(window, cx))
+            .children(self.timeline.update(cx, |t, cx| t.render_dialog(cx)))
             .children(self.render_dialog(cx))
             .children(self.bounce_dialog.clone())
             .children(self.share_dialog.clone())

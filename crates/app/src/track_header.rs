@@ -81,7 +81,7 @@ impl Timeline {
         for (track, values, _) in levels {
             if let Some(track) = track {
                 let id = TrackId::from_raw(*track);
-                let value = values[0].max(values[1]).clamp(0., 1.);
+                let value = values.map(|level| level.clamp(0., 1.));
                 changed |= self.levels.insert(id, value) != Some(value);
             }
         }
@@ -194,13 +194,11 @@ impl Timeline {
     }
 
     pub fn press_tools(&mut self, p: Pt, cx: &mut Context<Self>) {
-        if p.y >= self.areas.seek.bottom() {
-            return;
-        }
-        match f32::from(p.x - self.areas.headers.left()) {
-            8.0..=38.0 => self.new_tracks(cx),
-            40.0..=70.0 => self.duplicate_track(cx),
-            _ => {}
+        let [new, duplicate] = tool_buttons(self);
+        if new.contains(&p) {
+            self.new_tracks(cx);
+        } else if duplicate.contains(&p) {
+            self.duplicate_track(cx);
         }
     }
 
@@ -327,11 +325,18 @@ fn fraction(db: f64) -> f32 {
     }
 }
 
-pub fn tools(t: &Timeline, p: &mut Painter) {
+/// Above the headers: one for new tracks, and one that duplicates a track.
+fn tool_buttons(t: &Timeline) -> [Rect; 2] {
     let origin = point(t.areas.headers.left(), t.areas.cycle.top());
     let height = f32::from(t.areas.seek.bottom() - origin.y);
-    for (x, icon) in [(8., Icon::Plus), (40., Icon::Duplicate)] {
-        let b = rect(origin, x, (height - 22.) / 2., 28., 22.);
+    [8., 40.].map(|x| rect(origin, x, (height - 22.) / 2., 28., 22.))
+}
+
+pub fn tools(t: &Timeline, p: &mut Painter) {
+    for (b, icon) in tool_buttons(t)
+        .into_iter()
+        .zip([Icon::Plus, Icon::Duplicate])
+    {
         p.rounded(b, 5., theme::control());
         p.icon(icon, b.center(), 15., b, theme::text());
     }
@@ -443,9 +448,9 @@ pub fn paint_header(
             }
         }
         let groove = layout.volume;
-        let level = t.levels.get(&track.id).copied().unwrap_or_default();
+        let levels = t.levels.get(&track.id).copied().unwrap_or_default();
         let knob = groove.left() + px(END) + (groove.size.width - px(2. * END)) * fraction(db);
-        p.level_groove(groove, level, knob);
+        p.level_groove(groove, levels, knob);
         let round = |center: Pt, size: f32| rect(center, -size / 2., -size / 2., size, size);
         let center = layout.pan.center();
         p.rounded(round(center, 21.), 10.5, theme::lcd());

@@ -2,6 +2,7 @@
 
 use crate::region_clipboard::Clipboard;
 use crate::timeline::{Gesture, OpenPianoRoll, Timeline, passed_threshold};
+use crate::timeline_paint::clip_title_bottom;
 use crate::workspace::Workspace;
 use gpui::{
     App, Bounds, Context, CursorStyle, Modifiers, MouseDownEvent, MouseMoveEvent, Pixels, Point,
@@ -288,7 +289,8 @@ impl Timeline {
                 return Part::FadeOut;
             }
         }
-        if y < 18. && (right || c.repeats_until as f64 - tick < edge) {
+        let is_title = y < clip_title_bottom(self.viewport.track_height());
+        if is_title && (right || c.repeats_until as f64 - tick < edge) {
             return Part::Loop;
         }
         if y > self.viewport.track_height() - 16. {
@@ -337,7 +339,8 @@ impl Timeline {
                 let y = f32::from(p.y - self.areas.lanes.top()) - self.viewport.y_of_track(0);
                 let midi = c.kind == TrackKind::Instrument;
                 self.select(track, vec![id], cx);
-                if y % self.viewport.track_height() < 18. {
+                let height = self.viewport.track_height();
+                if y % height < clip_title_bottom(height) {
                     self.rename_regions(window, cx);
                 } else if midi {
                     cx.emit(OpenPianoRoll(id));

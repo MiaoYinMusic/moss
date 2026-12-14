@@ -57,11 +57,13 @@ pub enum ShareEvent {
     Close,
 }
 
-/// Attach the same click handler as File > Share.
-pub fn share_button(people: &[PersonData]) -> Stateful<Div> {
+/// Attach the same click handler as File > Share. The faces or the icon are enough
+/// where there is no room for the word.
+pub fn share_button(people: &[PersonData], has_word: bool) -> Stateful<Div> {
     let online = people.iter().filter(|person| person.online);
     let count = online.clone().count();
-    ui::bar_text("show-share", "Share", None)
+    ui::bar_text("show-share", if has_word { "Share" } else { "" }, None)
+        .when(!has_word, |button| button.gap_0().px(px(8.0)))
         // Nobody can be here yet, so this is what to do about it.
         .when(count == 0, |button| {
             button
@@ -283,6 +285,7 @@ impl Render for ShareDialog {
             .absolute()
             .inset_0()
             .occlude()
+            .bg(theme::shade())
             .flex()
             .items_center()
             .justify_center()

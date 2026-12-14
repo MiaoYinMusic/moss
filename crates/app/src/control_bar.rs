@@ -33,7 +33,8 @@ const PIXELS_PER_STEP: f32 = 5.0;
 
 /// What must always be there, for people who are alone.
 const NEEDED: f32 = 1012.0;
-/// What each face in the share button needs. It shows three at most.
+/// What each face in the share button needs. It shows three at most, and then how
+/// many more there are.
 const FACE: f32 = 20.0;
 const SKIP: f32 = 2.0 * (ui::BAR_BUTTON + 1.0);
 const VOLUME: f32 = 136.0;
@@ -43,6 +44,8 @@ const STATUS: f32 = 150.0;
 /// What there is room for, beyond what must be there.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Room {
+    /// On the share button.
+    word: bool,
     /// Rewind and forward.
     skip: bool,
     volume: bool,
@@ -52,17 +55,29 @@ struct Room {
     status: bool,
 }
 
+/// How the display makes place for something more important.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Lcd {
+    load: bool,
+    /// The tempo, the signature and the time give way.
+    only_first: bool,
+    /// The division gives way to the load.
+    no_division: bool,
+}
+
 impl Room {
     /// What is used most gets its place first.
     fn of(width: f32, faces: usize, is_shared: bool) -> Self {
         let together = if is_shared { TOGETHER } else { 0.0 };
-        let mut left = width - NEEDED - FACE * faces.min(3) as f32 - together;
+        let mut left = width - NEEDED - FACE * faces.min(4) as f32 - together;
+        let word = left >= 0.0;
         let mut take = |wanted: f32| {
             let fits = left >= wanted;
             left -= if fits { wanted } else { 0.0 };
             fits
         };
         Self {
+            word,
             skip: take(SKIP),
             volume: take(VOLUME),
             load: take(LOAD),
@@ -146,7 +161,13 @@ impl Shell {
         let status = (room.status || is_urgent)
             .then(|| self.render_status(cx))
             .flatten();
-        let has_volume = room.volume && has_audio && (room.status || !is_urgent);
+        let needs_place = is_urgent && !room.status;
+        let has_volume = room.volume && has_audio && !needs_place;
+        let lcd = Lcd {
+            load: room.load || self.has_dropouts,
+            only_first: needs_place && !room.volume,
+            no_division: self.has_dropouts && !room.load,
+        };
         let volume = has_volume.then(|| self.render_volume(window, cx));
         let click = ui::capsule()
             .child(
@@ -169,7 +190,7 @@ impl Shell {
             );
         let share = self
             .people
-            .share_button()
+            .share_button(room.word)
             .on_click(cx.listener(|this, _, window, cx| this.open_share(window, cx)));
         let together = together.map(|button| {
             button.on_click(cx.listener(move |this, _, _, cx| {
@@ -190,14 +211,17 @@ impl Shell {
             .border_color(theme::border())
             .child(
                 div()
-                    .flex_auto()
+                    .map(|left| match needs_place {
+                        true => left.flex_none(),
+                        false => left.flex_auto(),
+                    })
                     .flex()
                     .justify_between()
                     .gap(px(10.0))
                     .child(self.render_views(cx))
                     .child(self.render_transport(room.skip, cx)),
             )
-            .child(self.render_lcd(room.load, window, cx))
+            .child(self.render_lcd(lcd, window, cx))
             .child(
                 div()
                     .flex_auto()
@@ -455,23 +479,24 @@ impl Shell {
 
     fn render_lcd(
         &mut self,
-        has_load: bool,
+        room: Lcd,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let display = self.layout.display;
         let shows_beats = display != Display::Time;
-        let shows_time = matches!(display, Display::Time | Display::BeatsAndTime);
-        let shows_project = display == Display::BeatsAndProject;
+        let shows_time =
+            display == Display::Time || display == Display::BeatsAndTime && !room.only_first;
+        let shows_project = display == Display::BeatsAndProject && !room.only_first;
         let mut parts = Vec::new();
         parts.extend(shows_beats.then(|| self.render_beats(cx)));
         parts.extend(shows_time.then(|| self.render_time(cx)));
         if shows_project {
             parts.push(self.render_tempo(cx));
             parts.push(self.render_signature(cx));
-            parts.push(self.render_division(window, cx));
+            parts.extend((!room.no_division).then(|| self.render_division(window, cx)));
         }
-        parts.extend(has_load.then(|| self.render_load(cx)));
+        parts.extend(room.load.then(|| self.render_load(cx)));
         let choose = div()
             .id(Popup::Display.id())
             .debug_selector(|| Popup::Display.id().to_owned())
@@ -665,7 +690,8 @@ impl Shell {
         self.popup_on(Popup::Division, ui::findable(button, id, text), window, cx)
     }
 
-    /// How hard the computer works. The rest is told when somebody asks.
+    /// How hard the computer works, or for a while how often the sound has been
+    /// interrupted. The rest is told when somebody asks.
     fn render_load(&self, cx: &Context<Self>) -> Div {
         let session = self.document.read(cx).session();
         let percent = self.status.cpu_percent;
@@ -681,21 +707,21 @@ impl Shell {
                 self.meters.underruns
             ),
         };
-        let is_much = percent >= 80;
+        let (number, name, is_much) = match self.has_dropouts {
+            true => (self.meters.underruns.to_string(), "Dropouts", true),
+            false => (format!("{percent}%"), "CPU", percent >= 80),
+        };
         div().child(
             div()
                 .id("load")
                 .debug_selector(|| "load".to_owned())
-                .w(px(32.0))
+                .w(px(if self.has_dropouts { 40.0 } else { 32.0 }))
                 .flex()
                 .flex_col()
                 .items_center()
                 .tooltip(ui::tip(about))
-                .child(
-                    small_digits(format!("{percent}%"))
-                        .when(is_much, |text| text.text_color(theme::cycle())),
-                )
-                .child(caption("CPU")),
+                .child(small_digits(number).when(is_much, |text| text.text_color(theme::cycle())))
+                .child(caption(name)),
         )
     }
 
@@ -969,6 +995,7 @@ mod tests {
     #[test]
     fn a_narrow_window_keeps_what_is_used_most() {
         let all = Room {
+            word: true,
             skip: true,
             volume: true,
             load: true,

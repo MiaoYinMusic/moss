@@ -13,7 +13,7 @@ use moss_model::{
     ClipId, ClipTarget, Project, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks,
     TimeSignature, TrackId, TrackKind, demo,
 };
-use moss_session::{Session, Transport};
+use moss_session::{Job, JobKind, Session, Transport};
 
 use crate::bridge::devices::SessionDevices;
 use crate::bridge::library::Library;
@@ -21,10 +21,12 @@ use crate::bridge::support;
 use crate::commands::{TogglePianoRoll, bind_keys, listen};
 use crate::entry::Subject;
 use crate::grid::Snap;
+use crate::layout::{SIDE_WIDTH, Side};
 use crate::menus::Popup;
 use crate::settings_window::{self, SettingsWindow};
 use crate::shell::Shell;
 use crate::timeline::Timeline;
+use crate::timeline_paint::clip_title_bottom;
 use crate::workspace::{Command, Workspace};
 
 struct Rig<'a> {
@@ -1894,6 +1896,184 @@ fn play_together_is_beside_share(cx: &mut TestAppContext) {
     assert!(is_following(&mut rig));
     rig.click_widget("play-together");
     assert!(!is_following(&mut rig));
+}
+
+/// No two of these lie on each other, and all are within `width`.
+fn lie_apart(rig: &mut Rig, width: f32, selectors: &[&'static str]) {
+    let bounds: Vec<_> = (selectors.iter())
+        .map(|it| {
+            let bounds = rig.cx.debug_bounds(it);
+            (*it, bounds.unwrap_or_else(|| panic!("missing {it}")))
+        })
+        .collect();
+    for (index, (name, one)) in bounds.iter().enumerate() {
+        assert!(
+            one.left() >= px(0.0) && one.right() <= px(width),
+            "{name} {one:?}"
+        );
+        assert!(one.size.width > px(0.0), "{name}");
+        for (other_name, other) in &bounds[index + 1..] {
+            let common = one.intersect(other).size;
+            let apart = common.width <= px(0.0) || common.height <= px(0.0);
+            assert!(apart, "{name} {one:?}, {other_name} {other:?}");
+        }
+    }
+}
+
+const CONTROL_BAR: [&str; 14] = [
+    "inspector",
+    "mixer-toggle",
+    "editor-toggle",
+    "stop",
+    "play",
+    "record",
+    "cycle",
+    "lcd",
+    "count-in",
+    "metronome",
+    "show-share",
+    "side-people",
+    "side-history",
+    "side-messages",
+];
+
+/// Shows `people` in the share button, and what the engine might say.
+fn pretend(rig: &mut Rig, people: &[&str], job: Option<JobKind>, has_dropouts: bool) {
+    rig.shell.clone().update(rig.cx, |shell, cx| {
+        shell.people.pretend_online(people);
+        shell.has_dropouts = has_dropouts;
+        shell.meters.underruns = 128;
+        let name = "A song with a long name".to_owned();
+        let job = job.map(|kind| Job {
+            kind,
+            name,
+            fraction: None,
+        });
+        shell.jobs = job.into_iter().collect();
+        cx.notify();
+    });
+    rig.frames();
+}
+
+#[gpui::test]
+fn a_narrow_window_has_a_place_for_what_is_urgent(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let path = rig.parts.folder().join("Song.moss");
+    rig.document.clone().update(rig.cx, |w, cx| {
+        w.with_session(cx, |session| {
+            session.save_as(&path).unwrap();
+            session.share().unwrap();
+        });
+    });
+    rig.tick();
+    for width in [1120.0, 1200.0, 1300.0, 1440.0, 1800.0] {
+        rig.cx.simulate_resize(size(px(width), px(860.0)));
+        for people in [
+            &[][..],
+            &["Robin"],
+            &["Robin", "Kim"],
+            &["A", "B", "C", "D"],
+        ] {
+            pretend(&mut rig, people, None, false);
+            let mut all = [&CONTROL_BAR[..], &["play-together"]].concat();
+            lie_apart(&mut rig, width, &all);
+            pretend(&mut rig, people, None, true);
+            assert!(rig.cx.debug_bounds("load").is_some());
+            lie_apart(&mut rig, width, &all);
+            pretend(&mut rig, people, Some(JobKind::Bouncing), false);
+            all.extend(["status", "cancel-bounce"]);
+            let status = rig.cx.debug_bounds("status").unwrap().size.width;
+            assert!(status >= px(150.0), "{status:?} for {people:?} in {width}");
+            all.retain(|it| *it != "status"); // It has the other in it.
+            lie_apart(&mut rig, width, &all);
+        }
+    }
+}
+
+#[gpui::test]
+fn the_toolbar_fits_between_the_panels(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    rig.shell.clone().update(rig.cx, |shell, cx| {
+        shell.layout.inspector = true;
+        shell.layout.show_side(Side::People);
+        shell
+            .timeline
+            .update(cx, |timeline, _| timeline.grid.snap = Snap::Division);
+        cx.notify();
+    });
+    rig.frames();
+    let middle = 1120.0 - SIDE_WIDTH;
+    let all = [
+        Popup::Edit.id(),
+        Popup::View.id(),
+        "catch",
+        "tool-scissors",
+        Popup::Snap.id(),
+        "zoom-vertical",
+        "zoom-horizontal",
+    ];
+    lie_apart(&mut rig, middle, &all);
+}
+
+/// The tracks have almost no room here.
+#[gpui::test]
+fn a_dialog_about_tracks_can_be_closed_in_a_low_window(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.cx.simulate_resize(size(px(1120.0), px(480.0)));
+    rig.click_widget("mixer-toggle");
+    rig.frames();
+    let timeline = rig.timeline.clone();
+    timeline.update(rig.cx, |timeline, cx| timeline.new_tracks(cx));
+    rig.frames();
+    rig.click_widget("cancel-track");
+    assert!(rig.timeline(|timeline| timeline.dialog.is_none()));
+}
+
+#[gpui::test]
+fn tools_above_the_tracks_are_pressed_only_where_they_are(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let tracks = rig.project(Project::track_count);
+    let (left, top, bottom) = rig.timeline(|timeline| {
+        let areas = &timeline.areas;
+        let bounds = (areas.cycle.top(), areas.seek.bottom());
+        (areas.headers.left(), bounds.0, bounds.1)
+    });
+    rig.click(point(left + px(69.0), top + (bottom - top) / 2.0));
+    rig.click(point(left + px(54.0), top + px(2.0)));
+    assert_eq!(rig.project(Project::track_count), tracks);
+    rig.click(point(left + px(54.0), top + (bottom - top) / 2.0));
+    assert_eq!(rig.project(Project::track_count), tracks + 1);
+}
+
+#[gpui::test]
+fn the_whole_title_of_a_region_renames_it(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let (id, middle) = rig.project(|project| {
+        let track = project.tracks_in_order()[0].id;
+        let clip = project.clips_on(track).next().unwrap();
+        (clip.id, clip.start + clip.length / 2)
+    });
+    // This is 40 px below the top of the track.
+    let middle = rig.at(middle, 0);
+    let height = rig.timeline(|timeline| timeline.viewport.track_height());
+    let title = middle - point(px(0.0), px(40.0 - clip_title_bottom(height) + 0.5));
+    rig.double_click(title);
+    rig.enter_text("Hook");
+    assert_eq!(
+        rig.project(|project| project.clip(id).unwrap().name.clone()),
+        "Hook"
+    );
+}
+
+#[gpui::test]
+fn track_meters_have_two_channels(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let track = rig.project(|project| project.tracks_in_order()[0].id);
+    rig.timeline.clone().update(rig.cx, |timeline, cx| {
+        timeline.set_levels(&[(Some(track.raw()), [0.8, 0.0], 0.0)], cx);
+        assert_eq!(timeline.levels[&track], [0.8, 0.0]);
+    });
 }
 
 // ---- how the window is put together ----------------------------------------------

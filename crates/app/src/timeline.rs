@@ -41,7 +41,7 @@ pub struct Timeline {
     pub document: Entity<Workspace>,
     pub viewport: Viewport,
     pub areas: Areas,
-    pub levels: HashMap<TrackId, f32>,
+    pub levels: HashMap<TrackId, [f32; 2]>,
     pub preview: Vec<Clip>,
     pub clipboard: Clipboard,
     pub before_drag: Selection,
@@ -670,6 +670,6 @@ impl Render for Timeline {
             .size_full()
             .track_focus(&self.focus)
             .child(TimelineElement(cx.entity()))
-            .children(self.overlay(cx))
+            .children(self.first_track(cx))
     }
 }

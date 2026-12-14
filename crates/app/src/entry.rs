@@ -174,6 +174,7 @@ impl Shell {
                 .absolute()
                 .inset_0()
                 .occlude()
+                .bg(theme::shade())
                 .flex()
                 .justify_center()
                 .pt(px(140.0))

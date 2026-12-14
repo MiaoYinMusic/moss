@@ -29,6 +29,8 @@ unsafe extern "C" {
     #[link_name = "objc_msgSend"]
     fn send_object(receiver: Object, selector: Object, argument: Object) -> Object;
     #[link_name = "objc_msgSend"]
+    fn set_object(receiver: Object, selector: Object, argument: Object);
+    #[link_name = "objc_msgSend"]
     fn send_text(receiver: Object, selector: Object, text: *const c_char) -> Object;
     #[link_name = "objc_msgSend"]
     fn send_for_number(receiver: Object, selector: Object, argument: Object) -> isize;
@@ -80,8 +82,8 @@ pub fn colour_title_bar(window: &Window, color: Hsla) {
             selector(c"appearanceNamed:"),
             string(c"NSAppearanceNameDarkAqua".as_ptr()),
         );
-        send_object(native, selector(c"setAppearance:"), dark);
-        send_object(native, selector(c"setBackgroundColor:"), color);
+        set_object(native, selector(c"setAppearance:"), dark);
+        set_object(native, selector(c"setBackgroundColor:"), color);
         send_bool(native, selector(c"setTitlebarAppearsTransparent:"), true);
     }
 }

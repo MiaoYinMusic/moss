@@ -216,6 +216,7 @@ impl Render for BounceDialog {
             .absolute()
             .inset_0()
             .occlude()
+            .bg(theme::shade())
             .flex()
             .items_center()
             .justify_center()

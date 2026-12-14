@@ -41,6 +41,16 @@ const MIN_LABEL_WIDTH: f32 = 34.0;
 const BAR_NUMBER_SPACING: f64 = 56.0;
 const LABEL_HEIGHT: f32 = 14.0;
 
+/// Between a region and the next track.
+fn clip_inset(track_height: f32) -> f32 {
+    if track_height < 40. { 1. } else { 3. }
+}
+
+/// How far the title of a region goes down from the top of its track.
+pub fn clip_title_bottom(track_height: f32) -> f32 {
+    clip_inset(track_height) + CLIP_TITLE_HEIGHT
+}
+
 pub struct TimelineElement(pub Entity<Timeline>);
 
 impl Element for TimelineElement {
@@ -186,6 +196,8 @@ pub struct Painter<'a> {
     device_pixel: f32,
     quads: usize,
     labels: Vec<Label>,
+    /// Those before this one belong to other tracks, where nothing more is drawn.
+    first_label: usize,
 }
 
 impl Painter<'_> {
@@ -196,6 +208,7 @@ impl Painter<'_> {
             device_pixel,
             quads,
             labels,
+            first_label,
         } = self;
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             let mut inner = Painter {
@@ -203,6 +216,7 @@ impl Painter<'_> {
                 device_pixel: *device_pixel,
                 quads: *quads,
                 labels: std::mem::take(labels),
+                first_label: *first_label,
             };
             paint(&mut inner);
             *quads = inner.quads;
@@ -211,10 +225,10 @@ impl Painter<'_> {
     }
 
     /// The volume of a track with its level, and the handle at `knob`.
-    pub fn level_groove(&mut self, groove: Bounds<Pixels>, level: f32, knob: Pixels) {
+    pub fn level_groove(&mut self, groove: Bounds<Pixels>, levels: [f32; 2], knob: Pixels) {
         self.quads += 5;
         let knob = point(knob, groove.center().y);
-        ui::paint_level_groove(groove, [level; 2], knob, self.window);
+        ui::paint_level_groove(groove, levels, knob, self.window);
     }
 
     /// A shape whose corners are not all as round.
@@ -261,7 +275,7 @@ impl Painter<'_> {
     /// Cuts the collected labels where `bounds`, which was drawn after them,
     /// covers them.
     fn cover_labels(&mut self, bounds: Bounds<Pixels>) {
-        for label in &mut self.labels {
+        for label in &mut self.labels[self.first_label..] {
             let clip = &mut label.clip;
             if !clip.intersects(&bounds) {
                 continue;
@@ -319,6 +333,7 @@ fn paint(
         window,
         quads: 0,
         labels: Vec::new(),
+        first_label: 0,
     };
     paint_lanes(timeline, &mut painter, cx);
     paint_ruler(timeline, &mut painter, cx);
@@ -382,6 +397,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
             if !lane_bounds(row, viewport, lanes).intersects(&lanes) {
                 continue;
             }
+            painter.first_label = painter.labels.len();
             for clip in w.between(track.id, from, to) {
                 if !copying && timeline.preview.iter().any(|c| c.id == clip.id) {
                     continue;
@@ -389,6 +405,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
                 paint_clip(timeline, w, clip, row, w.is_selected(clip.id), painter);
             }
         }
+        painter.first_label = 0;
         for clip in &timeline.preview {
             if let Some(row) = tracks.iter().position(|t| t.id == clip.track) {
                 paint_clip(timeline, w, clip, row, true, painter);
@@ -595,11 +612,7 @@ fn region<'a>(
 ) -> Option<Body<'a>> {
     let lanes = t.areas.lanes;
     let x = |tick| lanes.left() + px(t.viewport.x_of(tick as f64));
-    let inset = if lane.size.height < px(40.) {
-        px(1.)
-    } else {
-        px(3.)
-    };
+    let inset = px(clip_inset(lane.size.height.into()));
     let bounds = Bounds::from_corners(
         point(x(start), lane.top() + inset),
         point(
@@ -631,7 +644,7 @@ fn region<'a>(
     let round = px(CLIP_RADIUS).min(shown.size.width / 2.);
     let (title_color, name) = match selected {
         true => (theme::selected(colors.wave), theme::on(theme::text())),
-        false => (colors.title, theme::text()),
+        false => (theme::under_text(colors.title), theme::text()),
     };
     p.shape(
         Bounds::from_corners(shown.origin, point(shown.right(), title_bottom)),

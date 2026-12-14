@@ -176,14 +176,15 @@ impl Shell {
         );
         let cut = "Scissors tool. Click a region to split it there";
         let scissors = tool("tool-scissors", "Scissors", Icon::Scissors, cut, true);
-        let zoom = |shape, slider| {
+        let zoom = |shape, slider: Div| {
             let sign = icon(shape, 14.0, theme::text_dim());
             div()
+                .min_w(px(17.0 + 34.0))
                 .flex()
                 .items_center()
                 .gap(px(3.0))
                 .child(sign)
-                .child(slider)
+                .child(slider.flex_shrink(1.0).min_w(px(34.0)))
         };
         ui::toolbar()
             .child(self.popup_bar(
