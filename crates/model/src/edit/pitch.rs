@@ -8,7 +8,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Part of both the local cache key and the shared recipe.
-pub const PITCH_VERSION: u8 = 1;
+pub const PITCH_VERSION: u8 = 2;
 
 /// File frames, end exclusive. Pitch and formant are cents, vibrato is
 /// percent and gain is tenths of a dB. Level is measured, never written.
@@ -294,17 +294,55 @@ impl Editor {
         }
         if part {
             self.put(id, Field::PITCH_PART, true);
+            // A split reuses the left row. Clear its old Drift Out even when
+            // the new value is the default.
             for ((field, v), default) in FIELDS
                 .into_iter()
                 .zip(n.values())
                 .zip(PitchNote::new(0, 1, 0).values())
             {
-                if v != default {
+                if v != default
+                    || self
+                        .document
+                        .record(id)
+                        .is_some_and(|r| r.integer(field).is_some())
+                {
                     self.put(id, field, i64::from(v));
                 }
             }
         }
         id
+    }
+
+    /// Restore saved boundaries and controls on a newly pasted recording.
+    /// Include hidden notes outside the trim, even when Flex is off.
+    pub fn restore_pitch(&mut self, id: ClipId, notes: &[PitchNote]) -> Result<(), EditError> {
+        self.group("Paste Pitch Notes", |e| {
+            let clip = e.find_clip(id)?;
+            let rec = e
+                .project
+                .recording(clip.source)
+                .ok_or(EditError::WrongKind("select an audio recording"))?;
+            if clip.chosen.is_some() || !e.project.pitch_notes(clip.source, &[]).is_empty() {
+                return Err(EditError::Impossible(
+                    "paste pitch notes into a fresh audio region",
+                ));
+            }
+            if notes.iter().any(|n| !n.valid() || n.to > rec.frames)
+                || notes.windows(2).any(|w| w[0].to > w[1].from)
+            {
+                return Err(EditError::OutOfRange(
+                    "choose ordered, non-overlapping notes from this recording",
+                ));
+            }
+            if !notes.is_empty() {
+                let source = e.pitch_source(&clip)?;
+                for &note in notes {
+                    e.put_pitch(source, note, true);
+                }
+            }
+            Ok(())
+        })
     }
 
     pub fn tune_notes(
@@ -350,14 +388,17 @@ impl Editor {
                     edit.gain,
                     edit.formant,
                 ];
+                // A joined note can resume behind another person's shorter row.
+                // Give that tail its own controls on its first edit.
                 let row = e
                     .project
                     .events
                     .get(&clip.source)
-                    .and_then(|rows| rows.pitches.get(&n.from));
-                let current = row
-                    .copied()
-                    .unwrap_or_else(|| PitchNote::new(n.from, n.to, n.heard));
+                    .and_then(|rows| rows.pitches.get(&n.from))
+                    .copied();
+                let tail =
+                    row.is_none() && n.values() != PitchNote::new(n.from, n.to, n.heard).values();
+                let current = row.unwrap_or(n);
                 let mut id = None;
                 for (((field, value), before), (low, high)) in FIELDS
                     .into_iter()
@@ -382,7 +423,7 @@ impl Editor {
                         source = Some(e.pitch_source(&clip)?);
                     }
                     if let Some(source) = source {
-                        let id = *id.get_or_insert_with(|| e.put_pitch(source, n, false));
+                        let id = *id.get_or_insert_with(|| e.put_pitch(source, n, tail));
                         e.put(id, field, i64::from(value));
                     }
                 }
@@ -429,8 +470,24 @@ impl Editor {
                 ));
             }
             let source = e.pitch_source(&clip)?;
-            e.put_pitch(source, PitchNote { to: at, ..n }, true);
-            e.put_pitch(source, PitchNote { from: at, ..n }, true);
+            e.put_pitch(
+                source,
+                PitchNote {
+                    to: at,
+                    drift_out: 0,
+                    ..n
+                },
+                true,
+            );
+            e.put_pitch(
+                source,
+                PitchNote {
+                    from: at,
+                    drift_in: 0,
+                    ..n
+                },
+                true,
+            );
             Ok(())
         })
     }
@@ -462,19 +519,34 @@ impl Editor {
     pub fn reset_pitch(&mut self, clip: ClipId, notes: &[PitchNote]) -> Result<(), EditError> {
         self.group("Reset Pitch", |e| {
             let clip = e.pitch_targets(clip, notes)?;
-            let active: Vec<_> = notes
-                .iter()
-                .filter(|n| {
-                    e.project
-                        .events
-                        .get(&clip.source)
-                        .is_some_and(|ev| ev.pitches.contains_key(&n.from))
-                })
-                .collect();
-            if !active.is_empty() {
+            let Some(rows) = e.project.events.get(&clip.source) else {
+                return Ok(());
+            };
+            let selected: BTreeMap<_, _> = notes.iter().map(|n| (n.from, n)).collect();
+            let mut earlier = rows.pitches.values().peekable();
+            let mut covered_until = 0;
+            let mut changes = Vec::new();
+            for &n in selected.values() {
+                while let Some(row) = earlier.next_if(|row| row.from < n.from) {
+                    if !selected.contains_key(&row.from) {
+                        covered_until = covered_until.max(row.to);
+                    }
+                }
+                // Deleting a tail would uncover the joined note again. Cover it
+                // with neutral controls unless we are removing that row too.
+                let covered = covered_until > n.from;
+                if covered || rows.pitches.contains_key(&n.from) {
+                    changes.push((*n, covered));
+                }
+            }
+            if !changes.is_empty() {
                 let source = e.pitch_source(&clip)?;
-                for n in active {
-                    e.put(ObjectId::pitch(source, n.from), Field::DELETED, true);
+                for (n, covered) in changes {
+                    if covered {
+                        e.put_pitch(source, PitchNote::new(n.from, n.to, n.heard), true);
+                    } else {
+                        e.put(ObjectId::pitch(source, n.from), Field::DELETED, true);
+                    }
                 }
             }
             Ok(())
@@ -511,7 +583,10 @@ impl Editor {
         }
         for n in notes {
             for (f, d) in [(n.from as i64, left), (n.to as i64, right)] {
-                if d != 0 || !points.contains_key(&f) {
+                // A trim through a note holds the hidden end at the region boundary.
+                if (edges.0.frame..=edges.1.frame).contains(&f)
+                    && (d != 0 || !points.contains_key(&f))
+                {
                     points.insert(f, d);
                 }
             }

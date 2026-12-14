@@ -215,7 +215,11 @@ impl AudioEditor {
 
     pub(super) fn bar(&self, r: &AudioRegion, n: PitchNote, pass: Ticks) -> Rect {
         let x = |frame: u64| self.x(r.tick_of(&r.flex, frame as i64) + pass as f64);
-        let (a, b) = (x(n.from), x(n.to));
+        let (first, last) = r.edges;
+        let (a, b) = (
+            x(n.from.max(first.frame as u64)),
+            x(n.to.min(last.frame as u64)),
+        );
         let h = px((self.pitch_height() - 2.).clamp(6., 24.));
         let y = self.pitch_y(n.cents() as f32 / 100.);
         Rect::new(
@@ -362,6 +366,14 @@ impl AudioEditor {
                 } else {
                     h == Handle::Right
                 };
+                // Snap a partially visible note by its movable edge.
+                let end = if h == Handle::Body && n.from < r.edges.0.frame as u64 {
+                    true
+                } else if h == Handle::Body && n.to > r.edges.1.frame as u64 {
+                    false
+                } else {
+                    end
+                };
                 let edge = if end { n.to } else { n.from };
                 let at = r.tick_of(&r.flex, edge as i64);
                 let wanted = at + self.tick(p.x) - self.tick(drag.start.x);
@@ -380,6 +392,13 @@ impl AudioEditor {
                 };
                 drag.label = format!("{:+.1} ms", delta as f64 / 48.);
                 drag.action = Some(PitchAction::Move(a, b, r.notes().collect()));
+            } else if h == Handle::Fine {
+                let mut shift = dy.round() as i32;
+                for note in &drag.notes {
+                    shift = shift.clamp(-2400 - note.shift, 2400 - note.shift);
+                }
+                drag.label = format!("Fine Pitch  {:+} ¢", n.shift + shift);
+                drag.action = Some(PitchAction::Shift(shift));
             } else if h == Handle::Body {
                 let shift = (dy / self.pitch_height()).round() as i32 * 100;
                 drag.label = format!("{:+} st", shift / 100);

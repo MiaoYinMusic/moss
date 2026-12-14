@@ -482,6 +482,7 @@ fn export_and_bounce_in_place_bake_pitch_and_fades_once() {
     let note = rig.pitches_for(source).unwrap().notes[1];
     rig.edit(|e| {
         e.shift_pitch(clip, &[note], 200)?;
+        e.set_region_transpose(&[clip], 3)?;
         e.set_region_fine_tune(&[clip], -25)?;
         e.set_region_reverse(&[clip], true)?;
         e.set_fade_length(&[clip], false, 450.)
@@ -516,11 +517,49 @@ fn export_and_bounce_in_place_bake_pitch_and_fades_once() {
     let exported = Sound::load(file, SAMPLE_RATE, |_| true).unwrap().samples;
     assert_eq!(mix.len(), exported.len());
     assert!(difference(&mix, &exported) < 1e-6);
+    rig.add_zone_from_region(crate::SampleTarget::New, clip)
+        .unwrap();
+    rig.until("sample tuned region", |s| s.jobs().is_empty());
+    let sample = rig.take_finished().remove(0).1.unwrap().recordings[0];
+    assert!(!rig.project().clip(clip).unwrap().muted);
     rig.bounce_in_place(BounceSource::Regions(vec![clip]), InPlaceOptions::default())
         .unwrap();
     rig.until("bake pitch", |s| s.jobs().is_empty());
-    let baked = rig.take_finished().remove(0).1.unwrap().regions[0];
+    let result = rig.take_finished().remove(0).1.unwrap();
+    assert_eq!(result.recordings, [sample]);
+    let baked = result.regions[0];
+    assert_eq!(rig.project().clip(baked).unwrap().transpose, 0);
     assert_eq!(rig.project().clip(baked).unwrap().fine_tune, 0);
     let after = bounce_voice(&mut rig, "Baked.wav");
     assert!(difference(&after, &mix) < 1e-5);
+}
+
+#[test]
+fn edits_while_bouncing_keep_the_tuned_source() {
+    for replace in [false, true] {
+        let mut rig = Rig::new("Anna");
+        let (track, clip, _, source) = voice(&mut rig, 1);
+        let n = rig.pitches_for(source).unwrap().notes[0];
+        let mut options = InPlaceOptions::default();
+        let target = if replace {
+            options.destination = crate::Destination::Replace;
+            BounceSource::Tracks(vec![track])
+        } else {
+            BounceSource::Regions(vec![clip])
+        };
+        rig.bounce_in_place(target, options).unwrap();
+        rig.edit(|e| e.shift_pitch(clip, &[n], 150)).unwrap();
+        rig.until("bounce completed", |s| s.jobs().is_empty());
+        let result = rig.take_finished().remove(0).1.unwrap();
+        assert!(
+            result
+                .remarks
+                .iter()
+                .any(|s| s.contains("edited during the bounce")),
+            "{:?}",
+            result.remarks
+        );
+        assert!(!rig.project().clip(clip).unwrap().muted);
+        assert_eq!(rig.project().pitch_notes(source, &[])[0].shift, 150);
+    }
 }

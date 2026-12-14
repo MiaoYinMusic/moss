@@ -227,12 +227,21 @@ fn same_clip(before: &Project, now: &Project, clip: &Clip) -> bool {
         old.looped = clip.looped;
     }
     old.repeats_until = clip.repeats_until;
+    let same_edits = |id| {
+        before.flex(id) == now.flex(id) && before.pitch_notes(id, &[]) == now.pitch_notes(id, &[])
+    };
     old.is_same_but_for_tempo(clip)
+        && before.track(clip.track).map(|t| t.flex) == now.track(clip.track).map(|t| t.flex)
         && before.source(source) == now.source(source)
         && before.notes(source) == now.notes(source)
         && before.controls(source) == now.controls(source)
-        && before.flex(source) == now.flex(source)
+        && same_edits(source)
         && before.takes_of(clip) == now.takes_of(clip)
+        && before
+            .takes_of(clip)
+            .into_iter()
+            .flat_map(|f| &f.takes)
+            .all(|t| t.source == source || same_edits(t.source))
 }
 
 /// Check before inserting anything. A track replacement would otherwise hide
@@ -319,4 +328,41 @@ fn copy_curve(
         editor.add_points(to, &points)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moss_model::{Bpm, Choice, FileHash, FlexMode, NewTake, NewTakes, PitchNote, demo};
+
+    #[test]
+    fn a_change_to_another_take_protects_the_folder() {
+        let mut e = demo::editor(0, 7);
+        let track = TrackId::from_raw(2);
+        e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+        let takes = NewTakes {
+            file: FileHash([3; 32]),
+            frames: 192000,
+            bpm: Bpm::default(),
+            takes: [0., 96000.]
+                .map(|frame| NewTake {
+                    start: 0,
+                    end: 4 * moss_model::TICKS_PER_QUARTER,
+                    frame,
+                })
+                .to_vec(),
+        };
+        let id = e.record_takes(track, &takes, "Take").unwrap()[0];
+        let clip = e.project().clip(id).unwrap().clone();
+        let first = e.project().takes_of(&clip).unwrap().takes[0].id;
+        let before = e.project().clone();
+        e.choose_take(id, Choice::Take(first)).unwrap();
+        e.shift_pitch(id, &[PitchNote::new(12000, 24000, 6000)], 30)
+            .unwrap();
+        e.choose_take(id, clip.chosen.unwrap().choice).unwrap();
+        let now = e.project();
+        assert_eq!(now.clip(id), Some(&clip));
+        assert_eq!(before.takes_of(&clip), now.takes_of(&clip));
+        assert!(!same_clip(&before, now, &clip));
+    }
 }

@@ -100,7 +100,13 @@ impl<'a> Rig<'a> {
                 edges: project.flex_edges(clip).unwrap(),
                 pitches: Some(Arc::new(moss_session::Pitches {
                     source: Some(clip.source),
-                    notes: vec![moss_model::PitchNote::new(12_000, 36_000, 6000)],
+                    notes: vec![
+                        moss_model::PitchNote::new(12_000, 36_000, 6000),
+                        moss_model::PitchNote {
+                            shift: -45,
+                            ..moss_model::PitchNote::new(36000, 60000, 6200)
+                        },
+                    ],
                     curve: Arc::from([]),
                     version: moss_model::PITCH_VERSION,
                 })),
@@ -543,12 +549,15 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
             ..
         }]
     ));
+    rig.cx.simulate_keystrokes("cmd-a");
     rig.drag(
         at,
         at - point(px(0.), px(13.)),
         Modifiers { shift: true, ..ALT },
     );
-    assert!(
-        matches!(&rig.take()[..],[AudioEvent::Pitch {clip:DRUMS,action:PitchAction::Tune(edit),..}] if edit.shift==Some(13))
-    );
+    assert!(matches!(&rig.take()[..], [AudioEvent::Pitch {
+            clip: DRUMS,
+            action: PitchAction::Shift(13),
+            notes
+        }] if notes.len() == 2 && notes[1].shift == -45));
 }

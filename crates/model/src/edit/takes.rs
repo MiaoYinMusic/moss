@@ -703,6 +703,7 @@ impl Editor {
                 if to_new_tracks {
                     let name = format!("{song_track} {}", take.name);
                     let id = editor.add_track(TrackKind::Audio, &name, Some(track.id))?;
+                    editor.set_track_flex(id, track.flex)?;
                     track = editor.find_track(id)?.clone();
                     (shown.track, shown.sound_from) = (id, id);
                 }
@@ -787,12 +788,16 @@ impl Editor {
                     "turn off Reverse and match the Stretch settings before packing takes",
                 ));
             }
-            let settings = |clip: &Clip| (clip.gain_db, clip.follow_tempo, clip.looped);
-            let common = (base.gain_db, base.follow_tempo, Loop::Off);
-            if clips.iter().any(|clip| settings(clip) != common) {
+            if clips.iter().any(|c| {
+                c.gain_db != base.gain_db
+                    || c.follow_tempo != base.follow_tempo
+                    || c.transpose != base.transpose
+                    || c.fine_tune != base.fine_tune
+                    || c.looped != Loop::Off
+            }) {
                 return Err(EditError::Impossible(
-                    "the regions must have the same gain and the same setting of Follow Tempo, \
-                     and no loop",
+                    "match Gain, Follow Tempo, Transpose and Fine Tune, \
+                     and turn off Loop before packing takes",
                 ));
             }
             let base_tempo = editor.find_recording(base.source)?.tempo;
@@ -953,6 +958,8 @@ impl Editor {
             editor.put(clip, Field::LEFT, copied.source_start);
             editor.put(clip, Field::RIGHT, copied.source_end);
             editor.put(clip, Field::FOLLOW_TEMPO, copied.follow_tempo);
+            editor.put(clip, Field::TRANSPOSE, i64::from(copied.transpose));
+            editor.put(clip, Field::FINE_TUNE, i64::from(copied.fine_tune));
             editor.settle();
             editor.put_choice(clip, choice)?;
             Ok(clip)

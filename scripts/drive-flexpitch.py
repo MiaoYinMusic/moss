@@ -65,10 +65,10 @@ expect("shift 100 drift")
 anna.do("key alt-down")
 expect("shift 0 drift")
 
-def note_bounds(player):
+def note_bounds(player, index=2):
     player.do("wait-idle", "text position.txt")
     lines = (player.folder / "position.txt").read_text().splitlines()
-    row = next(line for line in lines if line.startswith("#pitch-note-2 "))
+    row = next(line for line in lines if line.startswith(f"#pitch-note-{index} "))
     return [float(x) for x in row.split()[-4:]]
 
 
@@ -107,14 +107,57 @@ anna.do("double #Transpose", "wait-idle", "key cmd-a", "type 2", "key enter")
 expect("transpose 2 fine 0")
 anna.do("double 148,192", "wait-idle", "key cmd-a", "type -15", "key enter")
 expect("transpose 2 fine -15")
-anna.do("shot inspector.png", "drag #zoom-vertical #zoom-vertical+30,0",
-        "wait-idle", "shot tracks.png")
 
-print("Edit the third note in a tall track")
+
 def pitches():
     return [line.split() for line in agree().splitlines() if line.startswith("    pitch ")]
 
 
+print("Fine Pitch moves each correction by the same amount")
+before = pitches()
+anna.do("click #pitch-note-0", "key cmd-a", "wait-idle",
+        "drag #pitch-0-Fine #pitch-0-Fine+0,-5")
+after = pitches()
+assert len(after) == len(before) == 8
+assert all(int(b[5]) == int(a[5]) + 5 for a, b in zip(before, after)), after
+anna.do("key cmd-z")
+assert pitches() == before
+
+print("Cut and paste the corrected region")
+anna.do("click 560,260", "key cmd-x")
+assert 'region "Solo"' not in agree()
+anna.do("key cmd-v", "wait-idle")
+expect("transpose 2 fine -15")
+assert pitches() == before
+
+print("Hold the trim point and move the first note")
+anna.do("click #snap", "drag 479,284 493,284", "click #snap", "wait-idle")
+trimmed = agree()
+region = next(line for line in trimmed.splitlines() if 'region "Solo"' in line)
+source_tick = int(region.split(" source ")[1].split("..")[0])
+first, last = map(int, before[0][1].split(".."))
+assert first < source_tick * 24000 / 15360 < last, region
+anna.do("click #audio-snap", "click #pitch-note-0")
+x, y, width, height = note_bounds(anna, 0)
+anna.do("drag #pitch-note-0 #pitch-note-0+7,0")
+moved = note_bounds(anna, 0)
+assert abs(moved[0] - x) < 1 and abs(moved[2] - width - 7) < 1, moved
+agree()
+for _ in range(40):
+    remote = note_bounds(ben, 0)
+    if abs(remote[2] - moved[2]) < 1:
+        break
+    ben.do("wait 0.05")
+else:
+    raise AssertionError((remote, moved))
+anna.do("key cmd-z", "key cmd-z", "click #audio-snap", "wait-idle")
+expect('region "Solo" start 0 ')
+assert pitches() == before
+
+anna.do("shot inspector.png", "drag #zoom-vertical #zoom-vertical+30,0",
+        "wait-idle", "shot tracks.png")
+
+print("Edit the third note in a tall track")
 before = pitches()
 assert len(before) == 8
 assert all((int(n[3]) + int(n[5])) % 100 == 0 for n in before)
