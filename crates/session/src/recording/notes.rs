@@ -458,6 +458,16 @@ impl NoteTake {
         ))
     }
 
+    /// All passes after punch-out, including the last key and pedal releases.
+    /// Playback may restart anywhere before the audio files are ready.
+    pub fn finished(&self) -> (Vec<NewNote>, Vec<NewControl>) {
+        let controls = self.controls_at(self.now, true);
+        (
+            self.notes(),
+            controls.into_iter().map(|(_, control)| control).collect(),
+        )
+    }
+
     /// Puts it into the project, as one step. `false` if nothing was played.
     pub fn land(&self, editor: &mut Editor) -> Result<bool, EditError> {
         if self.is_empty() {

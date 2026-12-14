@@ -70,8 +70,11 @@ impl Mixing {
         cx: &mut App,
     ) -> Result<(), String> {
         let project = !changed.project.is_empty();
-        let tracks =
-            self.strips.is_empty() || project || changed.tracks || !changed.slots.is_empty();
+        let tracks = self.strips.is_empty()
+            || project
+            || changed.tracks
+            || changed.transport
+            || !changed.slots.is_empty();
         let regions = self.selection != selected
             || project
             || !changed.files.is_empty()
@@ -276,16 +279,15 @@ impl Mixing {
             }
             SetSolo { track, soloed } => session.solo_tracks(&[track_id(track)], soloed),
             ClearSolo => session.solo_nothing(),
-            SetArmed { track, armed } => {
-                let id = track_id(track);
-                if session
-                    .project()
-                    .track(id)
-                    .is_none_or(|t| t.kind != TrackKind::Audio)
-                {
-                    return Err("Choose an audio track to record from the microphone.".into());
+            SetArmed {
+                track,
+                armed,
+                exclusive,
+            } => {
+                if exclusive {
+                    session.disarm_tracks();
                 }
-                session.arm_track(id, armed);
+                session.arm_track(track_id(track), armed);
             }
             // The window opens them.
             OpenInputs { .. } | OpenSends { .. } | OpenOutputs { .. } | OpenAutomation { .. } => {}
@@ -464,6 +466,12 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
     let project = session.project();
     let state = session.track_state(track.id);
     let audio = track.kind == TrackKind::Audio;
+    let recording_notes = track.kind == TrackKind::Instrument
+        && session.transport().recording
+        && session
+            .recording()
+            .iter()
+            .any(|take| take.track == track.id);
     let name_of = |id| {
         let track = project.track(id);
         track.map_or_else(String::new, |track| track.name.clone())
@@ -506,7 +514,10 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
         muted: false,
         soloed: state.soloed,
         silenced_by_solo: state.silenced_by_solo,
-        armed: audio.then_some(state.armed),
+        armed: track
+            .kind
+            .has_clips()
+            .then_some(state.armed || recording_notes),
         input: audio.then(|| session.track_input(track.id)),
         levels: [0.; 2],
         peak_db: f32::NEG_INFINITY,
@@ -800,6 +811,44 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {selector}"))
             .center();
         cx.simulate_click(at, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn the_instrument_strip_keeps_the_armed_audio_input(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Sam");
+        let (keys, _) = rig.add_instrument("Keys");
+        let voice = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let _input = rig.use_offline_input(1);
+        rig.arm_track(voice, true);
+        rig.select_track(Some(keys));
+        let (panel, cx) = cx.add_window_view(|_, cx| Panel::new(rig, vec![], true, cx));
+        cx.simulate_resize(size(px(224.), px(450.)));
+        click(cx, "R");
+        panel.update(cx, |p, cx| {
+            assert!(p.session.track_state(keys).armed);
+            assert!(p.session.track_state(voice).armed);
+            assert_eq!(p.mixing.selected_strip().unwrap().armed, Some(true));
+            p.session.select_track(Some(voice));
+            assert_eq!(p.session.live_track(), Some(keys));
+            p.session.select_track(Some(keys));
+            p.refresh(cx);
+        });
+        let at = cx.debug_bounds("R").unwrap().center();
+        cx.simulate_click(
+            at,
+            Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        cx.read(|cx| {
+            let rig = &panel.read(cx).session;
+            assert!(!rig.track_state(keys).armed);
+            assert!(!rig.track_state(voice).armed);
+            assert_eq!(rig.live_track(), Some(keys));
+        });
     }
 
     #[gpui::test]

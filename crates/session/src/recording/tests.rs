@@ -390,7 +390,7 @@ fn a_bad_placement_leaves_one_undo_step_for_the_other_tracks() {
         facts.segments[0].tick = from as f64;
         let mut take = AudioTake::of_file(&path, facts, 4800, rig.core.store.clone()).unwrap();
         assert!(take.wait(Instant::now() + crate::support::LIMIT));
-        rig.recording.finishing.push(take);
+        rig.recording.finishing.audio.push(take);
     }
     rig.tick();
     assert_eq!(rig.interrupted_recordings().len(), 1);
@@ -421,12 +421,144 @@ fn a_crash_with_no_output_still_offers_each_microphone() {
     // As in a_file_without_a_place_is_offered, the song never moves.
     stereo.feed(&vec![0.1; 2 * 48_000], rig.host_time());
     stereo.disconnect();
-    let Some(Running::Audio(takes)) = rig.recording.take.take() else {
-        panic!()
-    };
-    for mut take in takes {
+    for mut take in std::mem::take(&mut rig.recording.running.audio) {
         assert!(take.wait(Instant::now() + crate::support::LIMIT));
     }
     rig.open();
     assert_eq!(rig.interrupted_recordings().len(), 2);
+}
+
+#[test]
+fn the_key_and_the_impulse_land_on_the_same_sample() {
+    for bars in [0, 1] {
+        let mut rig = Rig::new("Anna");
+        let (keys, _) = rig.add_instrument("Keys");
+        rig.select_track(Some(keys));
+        let voice = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        rig.set_preferences(Preferences {
+            count_in_bars: bars,
+            ..Preferences::default()
+        })
+        .unwrap();
+        add_limiter(&mut rig);
+        let latency = Duration::from_millis(23);
+        let (input, mut feed) = rig.core.engine.open_offline_input(SAMPLE_RATE, 1, latency);
+        let session = &mut *rig;
+        session.recording.use_input(&session.core, input);
+        rig.arm_track(voice, true);
+        rig.seek(BAR);
+        rig.record().unwrap();
+        let start = rig.host_time();
+        // The downbeat passes the output limiter 1000 samples after the count-in.
+        let downbeat = bars as usize * BAR_FRAMES + 1_000;
+        let at = |frame: usize| {
+            start + host_time_from_nanos((frame as f64 * 1e9 / SAMPLE_RATE).round() as u64)
+        };
+        let mut frames = 0;
+        while frames < downbeat + 12_000 {
+            rig.tick();
+            let n = rig.let_pass(TICK).len() / 2;
+            let mut samples = vec![0.0; n];
+            if (frames..frames + n).contains(&downbeat) {
+                samples[downbeat - frames] = 0.75;
+                rig.keyboards.inject(MidiEvent {
+                    source: 1,
+                    host_time: at(downbeat),
+                    channel: 0,
+                    message: Message::NoteOn {
+                        key: 60,
+                        velocity: 100,
+                    },
+                });
+            }
+            feed.feed(&samples, at(frames) + host_time_from_nanos(23_000_000));
+            frames += n;
+        }
+        rig.stop();
+        feed.feed(&[0.; 4800], at(frames) + host_time_from_nanos(23_000_000));
+        rig.until("both parts landed", |s| s.recording().is_empty());
+        let project = rig.project();
+        let note = project.performance(keys).notes[0].start;
+        let clip = project.clips_on(voice).next().unwrap();
+        assert_eq!((note, clip.start), (BAR, BAR));
+        let audio = project.recording(clip.source).unwrap();
+        let store = Store::open(rig.song().join("files")).unwrap();
+        let file = store.path(&moss_media::Hash(audio.file.0)).unwrap();
+        let sound = Sound::load(file, SAMPLE_RATE, |_| true).unwrap();
+        let impulse = sound
+            .samples
+            .iter()
+            .step_by(2)
+            .position(|s| *s == 0.75)
+            .unwrap();
+        assert_eq!(impulse, downbeat);
+        assert_eq!(impulse, audio.beat_zero as usize);
+    }
+}
+
+#[test]
+fn a_full_project_disk_retries_notes_and_audio_in_one_step() {
+    let (mut rig, voice, mut mic) = singer();
+    let (keys, _) = rig.add_instrument("Keys");
+    rig.arm_track(keys, true);
+    rig.record().unwrap();
+    sing(&mut rig, &mut mic, BAR_TIME);
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 90,
+    });
+    sing(&mut rig, &mut mic, BAR_TIME / 4);
+    rig.recording.disk_is_full = true;
+    rig.stop();
+    sing(&mut rig, &mut mic, 4 * TICK);
+    rig.until("disk refused the edit", |s| s.recording.retry_at.is_some());
+    assert_eq!(rig.project().clips().len(), 0);
+    assert_eq!(rig.recording().len(), 2);
+    rig.recording.disk_is_full = false;
+    rig.play_for(BAR_TIME);
+    assert_eq!(rig.project().clips_on(voice).count(), 1);
+    assert_eq!(rig.project().performance(keys).notes.len(), 1);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert_eq!(rig.project().clips().len(), 0);
+}
+
+#[test]
+fn punch_out_keeps_playing_the_notes_until_the_audio_lands() {
+    let (mut rig, _, mut mic) = singer();
+    let (keys, _) = rig.add_instrument("Keys");
+    rig.arm_track(keys, true);
+    rig.set_preferences(Preferences {
+        metronome_while_recording: false,
+        ..Preferences::default()
+    })
+    .unwrap();
+    rig.set_cycle(Some((0, BAR)), true);
+    rig.play();
+    sing(&mut rig, &mut mic, BAR_TIME / 4);
+    rig.record().unwrap();
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 127,
+    });
+    sing(&mut rig, &mut mic, BAR_TIME / 8);
+    rig.play_live(LiveEvent::NoteOff { key: 60 });
+    rig.record().unwrap();
+    assert!(rig.transport().playing && !rig.transport().recording);
+    // Hold the last input buffer back across a jump.
+    let rest = rig.play_for(BAR_TIME * 3 / 4);
+    assert!(peak(&rest[rest.len() - 10_000..]) < 1e-3);
+    assert!(peak(&rig.play_for(BAR_TIME / 4)) > 0.01);
+    assert_eq!(rig.project().clips().len(), 0);
+    assert_eq!(rig.recording().len(), 2);
+    rig.undo(UndoScope::Edits).unwrap();
+    let muted = rig.play_for(BAR_TIME);
+    assert!(peak(&muted[muted.len() / 2..]) < 1e-3);
+    rig.redo(UndoScope::Edits).unwrap();
+    assert!(peak(&rig.play_for(BAR_TIME)) > 0.01);
+    sing(&mut rig, &mut mic, 3 * TICK);
+    rig.until("the project takes over", |s| s.recording().is_empty());
+    assert!(rig.recording.repeated.is_none());
+    assert_eq!(rig.project().clips().len(), 2);
 }

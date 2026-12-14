@@ -22,7 +22,7 @@ pub(super) struct People {
     /// What they know of me.
     told: Option<(Instant, Status)>,
     /// The track on which I am recording.
-    recording: Option<TrackId>,
+    pub recording: Option<TrackId>,
     /// When I switched on Play together. 0 if somebody else has brought me in.
     called_at: i64,
     /// The same of the others, as far as I have reacted to it.
@@ -111,17 +111,6 @@ impl People {
             }
         }
         is_called
-    }
-
-    /// In every tick: which track a recording belongs to is known when it begins.
-    /// Another one can be selected while it goes on.
-    pub fn look_at_me(&mut self, core: &Core) {
-        self.recording = match core.transport.recording {
-            true => (self.recording)
-                .or(core.mix.armed.first().copied())
-                .or(core.mix.selected),
-            false => None,
-        };
     }
 
     /// Tells the others what I am doing, if it is different.

@@ -32,9 +32,9 @@ impl Notes {
         typing: Option<&Entity<MusicalTyping>>,
         cx: &mut App,
     ) {
-        if self.track != session.selected_track() {
+        if self.track != session.live_track() {
             self.release_all(session, roll, typing, cx);
-            self.track = session.selected_track();
+            self.track = session.live_track();
         }
         let clip = selected
             .iter()
@@ -49,7 +49,11 @@ impl Notes {
         if (switched || changed.recording || !changed.project.is_empty())
             && let Some(clip) = clip
         {
-            let notes = recording_notes(clip, session.recording().first());
+            let take = session
+                .recording()
+                .iter()
+                .find(|take| take.track == clip.track);
+            let notes = recording_notes(clip, take);
             roll.update(cx, |roll, cx| roll.set_recording(notes, cx));
         }
         if switched || changed.transport || changed.recording {
@@ -227,7 +231,7 @@ impl Notes {
         self.live.typing(*event, |e| session.play_live(e));
     }
 
-    /// Release notes on the old instrument before session routing changes.
+    /// Selecting a different strip must not release keys on an armed instrument.
     pub fn select_track(
         &mut self,
         session: &mut Session,
@@ -237,9 +241,11 @@ impl Notes {
         cx: &mut App,
     ) {
         if session.selected_track() != track {
-            self.release_all(session, roll, typing, cx);
             session.select_track(track);
-            self.track = track;
+            if self.track != session.live_track() {
+                self.release_all(session, roll, typing, cx);
+                self.track = session.live_track();
+            }
         }
     }
 
@@ -1249,6 +1255,31 @@ mod tests {
         bridge.typing_event(&mut rig, &events.try_recv().unwrap());
         assert_ne!(bridge.live.held, 0);
         cx.update(|_, cx| bridge.release_all(&mut rig, &roll, Some(&typing), cx));
+        assert_eq!(bridge.live.held, 0);
+    }
+
+    #[gpui::test]
+    fn selecting_the_microphone_does_not_release_a_held_note(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Sal");
+        let (instrument, _) = rig.add_instrument("Keys");
+        let voice = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        rig.arm_track(instrument, true);
+        let roll = cx.new(PianoRoll::new);
+        let mut bridge = Notes::default();
+        cx.update(|cx| bridge.select_track(&mut rig, Some(instrument), &roll, None, cx));
+        bridge.typing_event(
+            &mut rig,
+            &TypingEvent::NoteOn {
+                key: 60,
+                velocity: 80,
+            },
+        );
+        cx.update(|cx| bridge.select_track(&mut rig, Some(voice), &roll, None, cx));
+        assert_ne!(bridge.live.held, 0);
+        assert_eq!(rig.live_track(), Some(instrument));
+        bridge.typing_event(&mut rig, &TypingEvent::NoteOff { key: 60 });
         assert_eq!(bridge.live.held, 0);
     }
 

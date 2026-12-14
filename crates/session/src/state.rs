@@ -111,7 +111,7 @@ impl Changed {
 pub struct TrackState {
     pub selected: bool,
     pub soloed: bool,
-    /// Only audio tracks are armed. The selected instrument track always is.
+    /// Explicitly record-enabled. Selection alone never sets this flag.
     pub armed: bool,
     /// Another track is soloed, and this one has nothing to do with it.
     pub silenced_by_solo: bool,
@@ -168,7 +168,9 @@ pub(crate) struct Mix {
     pub soloed: BTreeSet<TrackId>,
     /// What follows from that, and from where the tracks go.
     pub solo: Solo,
-    /// No two of them record from the same input, as in Logic.
+    /// The instrument chosen with R. Otherwise the keyboard follows selection.
+    pub armed_instrument: Option<TrackId>,
+    /// Armed audio tracks. No two record from the same input.
     pub armed: BTreeSet<TrackId>,
     /// The audio tracks that are being recorded. Their old regions are silent, as in
     /// Logic, so that nobody sings along with themselves.

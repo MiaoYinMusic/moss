@@ -157,6 +157,8 @@ pub enum StripEvent {
     SetArmed {
         track: u128,
         armed: bool,
+        /// And disarm all others.
+        exclusive: bool,
     },
     Rename {
         track: u128,
@@ -893,12 +895,15 @@ impl Controls {
             if let Some(armed) = d.armed {
                 let record = button("R", armed, theme::alarm()).ml(px(4.));
                 let record = record.when(!armed, |d| d.text_color(theme::alarm()));
-                switches = switches.child(record.on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(StripEvent::SetArmed {
-                        track,
-                        armed: !armed,
-                    })
-                })));
+                switches = switches.child(record.on_click(cx.listener(
+                    move |_, event: &ClickEvent, _, cx| {
+                        cx.emit(StripEvent::SetArmed {
+                            track,
+                            armed: !armed,
+                            exclusive: event.modifiers().alt,
+                        })
+                    },
+                )));
             }
         }
         switches
