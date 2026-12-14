@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use moss_media::{Store, write_wav};
 use moss_model::demo::SplitMix64;
 use moss_model::{
-    Bpm, FileHash, NewNote, NewRecording, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
+    Bpm, Choice, FileHash, NewNote, NewRecording, NewTake, NewTakes, Section, Stroke,
+    TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_session::{
     FileState, Format, JobKind, PersonState, RegionSound, Session, SharingStatus, SlotStatus,
@@ -554,6 +555,82 @@ fn files_go_both_ways() {
     assert_same_file(&a, &b, back);
     let left: Vec<_> = fs::read_dir(b.song().join("incoming")).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// Anna sings a bar three times, Ben sings the end of it once more, and both put
+/// together what they like.
+#[test]
+fn two_people_make_one_comp_of_their_takes() {
+    let (mut a, mut b) = together();
+    let track = add_track(&mut a, "Voice");
+    agree(&mut a, &mut b);
+    let frames_of_bar = 96_000;
+    let new = |file, passes: &[(i64, i64)]| NewTakes {
+        file,
+        frames: frames_of_bar * passes.len() as u64,
+        bpm: Bpm::default(),
+        takes: (passes.iter().enumerate())
+            .map(|(pass, (start, end))| NewTake {
+                start: *start,
+                end: *end,
+                frame: (pass as u64 * frames_of_bar) as f64,
+            })
+            .collect(),
+    };
+    let anna = add_file(&mut a, 1, 3 * frames_of_bar);
+    let sung = new(anna, &[(0, BAR); 3]);
+    let clip = a.edit(|e| e.record_takes(track, &sung, "Voice")).unwrap()[0];
+    agree(&mut a, &mut b);
+    let ben = add_file(&mut b, 2, frames_of_bar);
+    let sung = new(ben, &[(3 * BAR / 4, BAR)]);
+    b.edit(|e| e.record_takes(track, &sung, "Voice")).unwrap();
+    agree(&mut a, &mut b);
+    let is_there = |rig: &Rig, file| rig.file_state(file) == FileState::Ready;
+    // Also the takes that nobody has chosen.
+    until([&mut a, &mut b], "everybody has all takes", |[a, b]| {
+        is_there(a, ben) && is_there(b, anna)
+    });
+
+    let takes = {
+        let project = a.project();
+        let folder = project.takes_of(project.clip(clip).unwrap()).unwrap();
+        folder.takes.clone()
+    };
+    assert_eq!(takes.len(), 4);
+    assert!(
+        b.edit(|e| e.delete_take(Choice::Take(takes[0].id)))
+            .is_err()
+    );
+    // At the same time, without knowing of each other.
+    let stroke = |from, to, take: usize| Stroke {
+        start: from,
+        end: to,
+        take: Some(takes[take].id),
+    };
+    a.edit(|e| e.comp(clip, &[stroke(0, BAR / 4, 0)])).unwrap();
+    b.edit(|e| e.comp(clip, &[stroke(BAR / 4, BAR / 2, 1)]))
+        .unwrap();
+    agree(&mut a, &mut b);
+
+    let mut heard = Vec::new();
+    for rig in [&mut a, &mut b] {
+        let section = |it: &Section| (it.start, it.end, it.take.unwrap());
+        let project = rig.project();
+        let sections = project.sections(project.clip(clip).unwrap());
+        let sections: Vec<_> = sections.iter().map(section).collect();
+        let quarter = |i: i64, take: usize| (i * BAR / 4, (i + 1) * BAR / 4, takes[take].id);
+        assert_eq!(
+            sections,
+            [quarter(0, 0), quarter(1, 1), quarter(2, 2), quarter(3, 3)]
+        );
+        rig.until("it can be played", |rig| {
+            rig.region_sound(clip) == Some(RegionSound::UpToDate)
+        });
+        rig.play_from(0);
+        heard.push(rig.advance(Duration::from_millis(1_900)));
+    }
+    assert!(peak(&heard[0]) > 0.1);
+    assert!(difference(&heard[0], &heard[1]) < 1e-6);
 }
 
 #[test]
