@@ -1435,3 +1435,85 @@ fn a_recording_with_a_pickup_in_another_tempo_is_added_as_it_is() {
     }
     assert_eq!(clip.start, start);
 }
+
+#[test]
+fn side_chain_follows_the_slot_and_recovers_with_its_source() {
+    let mut e = editor(0);
+    let (a, b, c) = (e.audio_track(), e.audio_track(), e.audio_track());
+    let slot = e.add_slot(a, effect("Gate"), None, None).unwrap();
+    e.set_output(&[b], None).unwrap();
+    assert_eq!(e.project().track(b).unwrap().output, None);
+    e.set_side_chain(&[slot], Some(b)).unwrap();
+    assert!(e.move_slot(slot, b, 0).is_err());
+    let copy = e.duplicate_slot(slot, c, 0).unwrap();
+    assert_eq!(e.project().slot(copy).unwrap().side_chain, Some(b));
+    e.delete_tracks(&[b]).unwrap();
+    assert_eq!(e.project().slot(slot).unwrap().side_chain, None);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().slot(slot).unwrap().side_chain, Some(b));
+    let new = e.replace_slot(slot, effect("Gain"), None).unwrap();
+    assert_eq!(e.project().slot(new).unwrap().side_chain, None);
+    e.set_output(&[b], TrackId::OUTPUT).unwrap();
+    assert_eq!(output(&e, b), TrackId::OUTPUT);
+}
+
+#[test]
+fn side_chain_and_send_merged_into_a_circle_drop_the_later_connection() {
+    let (mut band, a) = duo();
+    let b = bus(&mut band.editors[0]);
+    let slot = band.editors[0]
+        .add_slot(a, effect("Gate"), None, None)
+        .unwrap();
+    band.sync_all();
+    band.editors[0].set_side_chain(&[slot], Some(b)).unwrap();
+    assert!(band.editors[0].add_send(a, b).is_err());
+    let send = band.editors[1].add_send(a, b).unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        assert_ne!(
+            e.project().slot(slot).unwrap().side_chain.is_some(),
+            e.project().send(send).is_some()
+        );
+    }
+}
+
+#[test]
+fn output_bus_belongs_to_the_original_instrument_and_only_one_copy_wins() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.synth_track("Organ");
+    let slot = e.project().instrument(track).unwrap().clone();
+    e.set_output_names(slot.id, &["Main".into(), "Room".into()])
+        .unwrap();
+    band.sync_all();
+    for e in &mut band.editors {
+        e.add_output_bus(track).unwrap();
+    }
+    band.sync_all();
+    let bus = band.editors[0]
+        .project()
+        .output_buses(track)
+        .next()
+        .unwrap()
+        .1;
+    for e in &band.editors {
+        assert_eq!(
+            e.project().output_buses(track).collect::<Vec<_>>(),
+            [(1, bus)]
+        );
+    }
+    let e = &mut band.editors[0];
+    let copy = e.duplicate_track(track, |_| true).unwrap();
+    assert_eq!(e.project().output_mask(copy), 0);
+    assert_eq!(e.project().output_mask(track), 2);
+    let duplicate = e.duplicate_track(bus, |_| true).unwrap();
+    assert_eq!(e.project().track(duplicate).unwrap().input, None);
+    e.replace_slot(slot.id, slot.device, None).unwrap();
+    assert_eq!(e.project().track(bus).unwrap().input, None);
+    e.undo(UndoScope::Everything).unwrap();
+    assert_eq!(e.project().track(bus).unwrap().input, Some((track, 1)));
+    e.delete_tracks(&[track]).unwrap();
+    assert_eq!(e.project().track(bus).unwrap().input, None);
+    e.undo(UndoScope::Edits).unwrap();
+    assert_eq!(e.project().track(bus).unwrap().input, Some((track, 1)));
+}

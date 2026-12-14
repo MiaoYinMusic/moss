@@ -39,6 +39,8 @@ const PARAMETER_RING: usize = 1024;
 /// audio processor is gone as well.
 pub struct Plugin {
     info: PluginInfo,
+    pub has_side_chain: bool,
+    pub output_names: Vec<String>,
     // Declared before `instance`, because it has to go first. Shared, so that no
     // borrow is held while the editor calls into the plugin.
     editor: RefCell<Option<Rc<Editor>>>,
@@ -63,11 +65,15 @@ impl Plugin {
         info: &PluginInfo,
         config: AudioConfig,
         offline: bool,
+        side_chain: bool,
+        outputs: u16,
     ) -> Result<(Plugin, Box<Processor>), HostError> {
         let main_thread = MainThreadMarker::new().ok_or(HostError::NotMainThread)?;
         let factory = module::load(&info.path)?;
         let mut instance = Instance::new(factory, &info.class_id)?;
-        let buses = instance.activate(config.sample_rate, offline)?;
+        let buses = instance.activate_with(config.sample_rate, offline, side_chain, outputs)?;
+        let output_names = instance.output_names();
+        let has_side_chain = buses.inputs.auxiliary.is_some();
         let latency = instance.latency();
         let instance = Arc::new(MainThreadDrop::new(instance));
 
@@ -82,6 +88,8 @@ impl Plugin {
         );
         let plugin = Plugin {
             info: info.clone(),
+            has_side_chain,
+            output_names,
             editor: RefCell::default(),
             instance,
             latency: Cell::new(latency),

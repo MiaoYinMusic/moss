@@ -63,6 +63,7 @@ pub(super) fn ring(b: Rect, unit: f32, w: &mut Window) {
 pub(super) fn monitor_area(effect: Effect) -> Div {
     match effect {
         Effect::Compressor => area(12., 46., 254., 286.),
+        Effect::Gate => area(12., 46., 496., 138.),
         Effect::Gain => area(12., 46., 342., 36.),
         _ => area(12., 46., 392., 138.),
     }
@@ -134,21 +135,29 @@ impl Render for Monitor {
                         compressor(b, &values, r.input, w, cx);
                         vec![("Reduction", r.reduction)]
                     }
-                    Effect::Limiter => vec![
+                    Effect::Gate | Effect::Limiter => vec![
                         ("Input", r.input),
                         ("Reduction", r.reduction),
                         ("Output", r.output),
                     ],
                     _ => vec![("Output", r.output)],
                 };
-                let height = if effect == Effect::Limiter { 46. } else { 36. };
+                let height = if matches!(effect, Effect::Gate | Effect::Limiter) {
+                    46.
+                } else {
+                    36.
+                };
                 let top = b.bottom() - px(height * rows.len() as f32);
                 for (index, (name, db)) in rows.into_iter().enumerate() {
                     let y = top + px(height * (index as f32 + 0.5));
                     let left = b.left() + px(75.);
                     let right = b.right() - px(72.);
                     let reduction = name == "Reduction";
-                    let fraction = if reduction { db / 24. } else { 1. + db / 60. };
+                    let fraction = if reduction {
+                        db / if effect == Effect::Gate { 96. } else { 24. }
+                    } else {
+                        1. + db / 60.
+                    };
                     let color = if reduction {
                         theme::cycle()
                     } else if db > 0. {

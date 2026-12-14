@@ -43,8 +43,12 @@ pub struct Track {
     pub flex: Option<FlexMode>,
     /// How they were heard before that was switched off.
     pub flex_before: Option<FlexMode>,
-    /// The bus that it goes into, or [`TrackId::OUTPUT`]. `None` only for that one.
+    /// The bus that it goes into, or [`TrackId::OUTPUT`]. `None` for No Output and Stereo Out.
     pub output: Option<TrackId>,
+    /// Instrument and zero-based stereo output. Pair zero stays on the strip.
+    pub input: Option<(TrackId, u8)>,
+    pub(crate) wanted_input: Option<(ChangeId, TrackId, SlotId, u8)>,
+    pub(crate) no_output: bool,
     /// Whether it has a row in the tracks area. Tracks with clips always do.
     pub is_shown: bool,
     /// Its faders and knobs stay where they are, whatever its curves say.
@@ -60,6 +64,9 @@ pub struct Slot {
     pub track: TrackId,
     pub device: Device,
     pub bypassed: bool,
+    pub side_chain: Option<TrackId>,
+    pub output_names: Vec<String>,
+    pub(crate) wanted_side_chain: Option<(ChangeId, TrackId)>,
     /// The file with its settings. `None`: as the plug-in starts.
     pub state: Option<FileHash>,
     /// Only this person may change the settings, and the notes that an
@@ -354,6 +361,7 @@ pub struct Version {
     pub slots: Vec<SlotId>,
     pub recipe: Recipe,
     pub file: FileHash,
+    pub outputs: BTreeMap<u8, FileHash>,
     /// Multiply the samples by this: files are turned down before they clip.
     pub gain: f64,
     /// The tempo that it was rendered at.
@@ -365,6 +373,12 @@ pub struct Version {
     /// Of the source. What the file has after that is the tail.
     pub length: Ticks,
     pub name: String,
+}
+
+impl Version {
+    pub fn files(&self) -> impl Iterator<Item = FileHash> + '_ {
+        std::iter::once(self.file).chain(self.outputs.values().copied())
+    }
 }
 
 /// Everything that decides how a source sounds, as a hash. Sources with equal

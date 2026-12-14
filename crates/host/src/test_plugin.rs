@@ -32,6 +32,7 @@ pub struct Bus {
 #[derive(Default)]
 pub struct Script {
     pub inputs: Vec<Bus>,
+    pub active: Vec<(BusDirection, int32)>,
     pub outputs: Vec<Bus>,
     /// The call that returns an error.
     pub failing_call: Option<&'static str>,
@@ -198,11 +199,14 @@ impl IComponentTrait for Component {
 
     unsafe fn activateBus(
         &self,
-        _media: MediaType,
-        _direction: BusDirection,
-        _index: int32,
-        _state: TBool,
+        media: MediaType,
+        direction: BusDirection,
+        index: int32,
+        state: TBool,
     ) -> tresult {
+        if media == kAudio as MediaType && state != 0 {
+            self.0.script().active.push((direction, index));
+        }
         kResultOk
     }
 

@@ -1962,3 +1962,246 @@ fn changing_tempo_keeps_the_note_and_retires_maps_off_the_audio_thread() {
     assert_eq!(events[1].0 - events[0].0, 72000);
     assert_eq!(events[1].2, NoteKind::Off);
 }
+
+#[test]
+#[ignore = "release timing, run alone"]
+fn forty_tracks() {
+    let samples: Arc<[f32]> = vec![0.01; 2 * 512 * 4096].into();
+    let mut rig = Rig::new(plan(
+        125.,
+        (1..=40)
+            .map(|id| audio(id, vec![clip(0, 120 * BEAT, &samples)]))
+            .collect(),
+    ));
+    rig.send(Message::Play);
+    let mut block = [0.; 1024];
+    let mut times = vec![];
+    for _ in 0..7 {
+        let start = Instant::now();
+        for _ in 0..512 {
+            rig.render(&mut block, 2);
+        }
+        times.push(start.elapsed());
+        assert_eq!(block, [0.3999999; 1024]);
+    }
+    times.sort();
+    eprintln!("512 blocks, 40 tracks: {times:?}");
+}
+
+struct Key([[f32; MAX_BLOCK]; 2]);
+
+impl AudioProcessor for Key {
+    fn side_chain(&mut self, l: &[f32], r: &[f32]) {
+        self.0[0][..l.len()].copy_from_slice(l);
+        self.0[1][..r.len()].copy_from_slice(r);
+    }
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        for i in 0..l.len() {
+            l[i] += self.0[0][i];
+            r[i] += self.0[1][i];
+        }
+        self.0.fill([0.; MAX_BLOCK]);
+    }
+}
+
+#[test]
+fn side_chain_aligns_at_the_slot_without_allocating() {
+    for (before, source, after) in [
+        (0, 0, 0),
+        (700, 0, 7),
+        (0, 791, 0),
+        (81, 653, 211),
+        (851, 32, 77),
+    ] {
+        for block in [1, 37, 512, 1103] {
+            let mut main = audio(1, vec![clip(0, BEAT, &impulse(2000))]);
+            main.side_chains[2] = Some(2);
+            let mut key = audio(2, vec![clip(0, BEAT, &impulse(2000))]);
+            key.output_is_off = true;
+            key.gain = 0.;
+            key.pan = 1.;
+            let mut rig = Rig::new(plan(125., vec![main, key]));
+            rig.insert(1, Some(Box::new(Late::new(before))));
+            rig.insert(2, Some(Box::new(Key([[0.; MAX_BLOCK]; 2]))));
+            rig.insert(3, Some(Box::new(Late::new(after))));
+            rig.send(Message::Insert(2, 1, Some(Box::new(Late::new(source)))));
+            rig.send(Message::Play);
+            let mut samples = [0.; 4000];
+            let count = crate::realtime::violations_on_this_thread();
+            {
+                let _guard = crate::realtime::AudioThreadGuard::enter();
+                for chunk in samples.chunks_mut(2 * block) {
+                    rig.render(chunk, 2);
+                }
+            }
+            assert_eq!(count, crate::realtime::violations_on_this_thread());
+            let at = before.max(source) + after;
+            assert_eq!(rig.renderer.latency(), at);
+            assert_eq!(sounding(&samples), [2 * at, 2 * at + 1]);
+            assert_eq!(&samples[2 * at..2 * at + 2], &[1., 1.]);
+        }
+    }
+}
+
+#[test]
+fn side_chain_silent_tracks_mute_automation_and_switches() {
+    let mut main = audio(1, vec![]);
+    main.side_chains[1] = Some(2);
+    let mut key = audio(2, vec![]);
+    key.output_is_off = true;
+    key.automation.mute = moss_model::Curve::new(moss_model::Motion::Step, [(0, 0.), (200, 1.)]);
+    let mut other = key.clone();
+    other.key = 3;
+    other.automation.mute = None;
+    let mut song = plan(125., vec![main, key, other]);
+    let mut rig = Rig::new(song.clone());
+    rig.insert(1, Some(Box::new(Key([[0.; MAX_BLOCK]; 2]))));
+    for (id, sample) in [(2, 0.5), (3, -0.5)] {
+        rig.send(Message::Insert(
+            id,
+            1,
+            effect(move |l, r| {
+                l.fill(sample);
+                r.fill(sample);
+            }),
+        ));
+    }
+    rig.send(Message::Play);
+    let first = rig.run_left(600, 43);
+    assert_eq!(first[299], 0.5);
+    assert_eq!(first[599], 0.);
+    song.tracks[0].side_chains[1] = Some(3);
+    rig.set_plan(song.clone());
+    let next = rig.run_left(300, 27);
+    assert!(next[0].abs() < 0.01 && steepest(&next) < 0.01 && next[299] == -0.5);
+    song.tracks[2].muted = true;
+    rig.set_plan(song);
+    assert_eq!(rig.run_left(300, 87)[299], 0.);
+}
+
+#[test]
+fn side_chain_circle_is_cut_in_key_order() {
+    let mut a = audio(1, vec![]);
+    let mut b = audio(2, vec![]);
+    a.side_chains[1] = Some(2);
+    b.side_chains[2] = Some(1);
+    for tracks in [vec![a.clone(), b.clone()], vec![b, a]] {
+        let p = Compiled::new(plan(125., tracks), RATE);
+        let first = p.place_of(1).unwrap();
+        let second = p.place_of(2).unwrap();
+        assert_eq!(p.graph.nodes[first].detectors, [(second, 2)]);
+        assert!(p.graph.nodes[second].detectors.is_empty());
+    }
+}
+
+struct Kit {
+    elapsed: usize,
+    latency: usize,
+    at: Option<usize>,
+}
+
+impl AudioProcessor for Kit {
+    fn latency(&self) -> u32 {
+        self.latency as u32
+    }
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        l: &mut [f32],
+        r: &mut [f32],
+    ) {
+        self.at = self
+            .latency
+            .checked_sub(self.elapsed)
+            .filter(|&i| i < l.len());
+        self.elapsed += l.len();
+        if let Some(i) = self.at {
+            l[i] = 0.125;
+            r[i] = 0.125;
+        }
+    }
+    fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
+        if let Some(i) = self.at {
+            l[i] = 0.25 * f32::from(pair);
+            r[i] = -l[i];
+        }
+    }
+}
+
+fn kit(latency: usize) -> Box<dyn AudioProcessor> {
+    Box::new(Kit {
+        latency,
+        elapsed: 0,
+        at: None,
+    })
+}
+
+#[test]
+fn output_pair_meets_a_send_before_the_bus_inserts() {
+    for block in [1, 37, 512, 1024] {
+        for (latency, other) in [(701, 3), (15, 681), (0, 0)] {
+            let mut source = instrument(&[]);
+            source.output_is_off = true;
+            let mut send = audio(2, vec![clip(0, BEAT, &impulse(2000))]);
+            send.output_is_off = true;
+            send.sends = vec![crate::PlanSend {
+                to: 3,
+                gain: 1.,
+                curve: None,
+                tap: crate::Tap::PreFader,
+                is_off: false,
+            }]
+            .into();
+            let mut bus = audio(3, vec![]);
+            bus.input = Some((1, 2));
+            let mut rig = Rig::new(plan(125., vec![bus, send, source]));
+            rig.insert(0, Some(kit(latency)));
+            rig.insert(1, Some(Box::new(Late::new(21))));
+            rig.send(Message::Insert(2, 1, Some(Box::new(Late::new(other)))));
+            rig.send(Message::Insert(3, 1, Some(Box::new(Late::new(123)))));
+            rig.send(Message::Play);
+            let mut out = [0.; 4000];
+            let count = crate::realtime::violations_on_this_thread();
+            {
+                let _guard = crate::realtime::AudioThreadGuard::enter();
+                for chunk in out.chunks_mut(2 * block) {
+                    rig.render(chunk, 2);
+                }
+            }
+            assert_eq!(count, crate::realtime::violations_on_this_thread());
+            let at = 2 * (latency.max(other) + 123);
+            assert_eq!(sounding(&out), [at]);
+            assert_eq!(out[at], 1.);
+        }
+    }
+}
+
+#[test]
+fn offline_output_pairs_dont_pass_through_the_main_inserts() {
+    let mut source = instrument(&[]);
+    source.capture_outputs = 0b1010;
+    let result = crate::render_offline(
+        &plan(125., vec![source]),
+        vec![(1, 0, kit(701)), (1, 1, Box::new(Late::new(251)))],
+        0..BEAT,
+        RATE,
+        |_| true,
+    );
+    assert_eq!(&result.samples[..2], &[0.125, 0.125]);
+    assert_eq!(result.outputs.len(), 2);
+    for (pair, output) in result.outputs {
+        assert_eq!(output.len(), result.samples.len());
+        let x = 0.25 * f32::from(pair);
+        assert_eq!(&output[..2], &[x, -x]);
+        assert_eq!(sounding(&output), [0, 1]);
+    }
+}

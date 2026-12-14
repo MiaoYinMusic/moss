@@ -103,6 +103,9 @@ pub struct SlotData {
     pub id: u128,
     pub name: String,
     pub instrument: bool,
+    pub can_key: bool,
+    pub outputs: usize,
+    pub connected: usize,
     pub bypassed: bool,
     pub state: SlotState,
     pub locked_by: Option<String>,
@@ -125,6 +128,10 @@ pub enum SlotState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StripEvent {
     Select(u128),
+    InstrumentOutput {
+        track: u128,
+        add: bool,
+    },
     /// With `finished: false` the fader is in a hand. Every gesture ends with
     /// `finished: true`. That alone is a click, the wheel or a typed value.
     SetVolume {
@@ -214,6 +221,10 @@ pub enum StripEvent {
         at: Point<Pixels>,
     },
     /// The menu with the places that the sound can go to.
+    SideChain {
+        slot: u128,
+        at: Point<Pixels>,
+    },
     OpenOutputs {
         track: u128,
         at: Point<Pixels>,
@@ -1248,7 +1259,56 @@ impl Controls {
         rack = match d.kind {
             StripKind::Instrument => {
                 let instrument = d.slots.iter().find(|s| s.instrument);
-                rack.child(self.slot(track, true, 0, instrument, cx))
+                let slot = self.slot(track, true, 0, instrument, cx);
+                if let Some(info) = instrument.filter(|s| s.outputs > 1) {
+                    let button = |add: bool| {
+                        let enabled = if add {
+                            info.connected + 1 < info.outputs
+                        } else {
+                            info.connected > 0
+                        };
+                        let (id, label, tip) = if add {
+                            ("add-output-bus", "+", "Add Instrument Output")
+                        } else {
+                            ("remove-output-bus", "−", "Remove Last Instrument Output")
+                        };
+                        ui::findable(
+                            div().relative().debug_selector(|| id.into()).id(id),
+                            id,
+                            tip,
+                        )
+                        .flex_none()
+                        .w(px(17.))
+                        .h(px(19.))
+                        .rounded(px(4.))
+                        .bg(theme::lcd())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(14.))
+                        .child(label)
+                        .tooltip(ui::tip(tip))
+                        .when(!enabled, |d| d.text_color(theme::text_dim()))
+                        .when(enabled, |d| {
+                            d.cursor_pointer()
+                                .hover(|d| d.bg(theme::control_hover()))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.emit(StripEvent::InstrumentOutput { track, add });
+                                }))
+                        })
+                    };
+                    rack.child(
+                        div()
+                            .flex()
+                            .gap(px(1.))
+                            .child(div().flex_1().min_w_0().child(slot))
+                            .child(button(false))
+                            .child(button(true)),
+                    )
+                } else {
+                    rack.child(slot)
+                }
             }
             StripKind::Audio => rack.child(input_slot(track, d.input.unwrap_or_default(), cx)),
             StripKind::Bus => rack.child(strip_caption("Bus")),
@@ -2194,6 +2254,25 @@ mod tests {
                 name: "Vox".into()
             }
         );
+    }
+
+    #[gpui::test]
+    fn instrument_outputs_can_be_added_and_removed_from_the_strip(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 0);
+        let mut data = strip(0);
+        data.slots[0].outputs = 3;
+        data.slots[0].connected = 1;
+        let track = data.track;
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let mut events = cx.events(&view);
+        for (id, add) in [("add-output-bus", true), ("remove-output-bus", false)] {
+            click(cx, id);
+            assert_eq!(
+                events.try_recv().unwrap(),
+                StripEvent::InstrumentOutput { track, add }
+            );
+        }
     }
 
     #[gpui::test]

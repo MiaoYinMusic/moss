@@ -80,8 +80,30 @@ impl Project {
         sends.iter().find(|send| send.id == id)
     }
 
+    pub fn output_buses(&self, track: TrackId) -> impl Iterator<Item = (u8, TrackId)> + '_ {
+        self.tracks.values().filter_map(move |t| {
+            let (from, pair) = t.input?;
+            (from == track).then_some((pair, t.id))
+        })
+    }
+
+    /// Bit zero is implicit. The remaining bits name the connected buses.
+    pub fn output_mask(&self, track: TrackId) -> u16 {
+        self.output_buses(track)
+            .fold(0, |mask, (i, _)| mask | (1 << i))
+    }
+
     /// Whether the sound of `from` arrives at `to`, through any number of buses.
     pub fn reaches(&self, from: TrackId, to: TrackId) -> bool {
+        self.path(from, to, false)
+    }
+
+    /// Side chains impose an order without carrying sound to the mix.
+    pub fn would_cycle(&self, from: TrackId, to: TrackId) -> bool {
+        self.path(to, from, true)
+    }
+
+    fn path(&self, from: TrackId, to: TrackId, detectors: bool) -> bool {
         let mut seen = BTreeSet::new();
         let mut ahead = vec![from];
         while let Some(track) = ahead.pop() {
@@ -90,10 +112,49 @@ impl Project {
             }
             if seen.insert(track) {
                 ahead.extend(self.track(track).and_then(|track| track.output));
+                ahead.extend(self.output_buses(track).map(|(_, id)| id));
+                if detectors {
+                    ahead.extend(
+                        self.slots
+                            .values()
+                            .filter(|s| s.side_chain == Some(track))
+                            .map(|s| s.track),
+                    );
+                }
                 ahead.extend(self.sends(track).iter().map(|send| send.to));
             }
         }
         false
+    }
+
+    /// Everything needed to run a strip, even when its output isn't heard.
+    pub fn upstream(&self, roots: impl IntoIterator<Item = TrackId>) -> BTreeSet<TrackId> {
+        let mut needed = BTreeSet::new();
+        let mut pending: Vec<_> = roots.into_iter().collect();
+        while let Some(id) = pending.pop() {
+            if !needed.insert(id) {
+                continue;
+            }
+            pending.extend(
+                self.slots(id)
+                    .iter()
+                    .filter(|s| !s.bypassed)
+                    .filter_map(|s| s.side_chain),
+            );
+            pending.extend(self.track(id).and_then(|t| t.input).map(|(id, _)| id));
+            if self.track(id).is_some_and(|t| !t.kind.has_clips()) {
+                pending.extend(
+                    self.tracks
+                        .values()
+                        .filter(|t| {
+                            t.output == Some(id)
+                                || self.sends(t.id).iter().any(|s| s.to == id && !s.bypassed)
+                        })
+                        .map(|t| t.id),
+                );
+            }
+        }
+        needed
     }
 
     fn lanes(&self, slot: SlotId) -> Option<&BTreeMap<Automated, Points>> {
@@ -261,6 +322,8 @@ impl Project {
         enum Way {
             Output,
             Send(BusSend),
+            Detector(SlotId),
+            Pair(u8),
         }
         let is_bus = |id: &TrackId| {
             let track = self.tracks.get(id);
@@ -277,6 +340,24 @@ impl Project {
         let mut ways: Vec<_> = (outputs.chain(sends))
             .filter(|(_, _, from, to, _)| is_bus(to) && self.tracks.contains_key(from))
             .collect();
+        ways.extend(self.slots.values().filter_map(|slot| {
+            let (since, from) = slot.wanted_side_chain?;
+            (self.tracks.contains_key(&from)
+                && self.track(slot.track).is_some()
+                && !slot.device.is_instrument())
+            .then_some((since, slot.id.0, from, slot.track, Way::Detector(slot.id)))
+        }));
+        ways.extend(self.tracks.values().filter_map(|bus| {
+            let (since, from, slot, pair) = bus.wanted_input?;
+            let instrument = self.instrument(from)?;
+            (self.tracks.contains_key(&from)
+                && instrument.id == slot
+                && usize::from(pair) < instrument.output_names.len())
+            .then_some((since, bus.id.0, from, bus.id, Way::Pair(pair)))
+        }));
+        let mut taken = BTreeSet::new();
+        let mut inputs = BTreeMap::new();
+        let mut detectors = BTreeMap::new();
         ways.sort_by_key(|(since, id, ..)| (*since, *id));
 
         let mut onward: BTreeMap<TrackId, Vec<TrackId>> = BTreeMap::new();
@@ -292,14 +373,22 @@ impl Project {
             {
                 continue;
             }
-            // Only buses can be in a circle, because nothing else has an input.
-            if is_bus(&from) {
-                if leads_to(&onward, to, from) {
-                    continue;
-                }
-                onward.entry(from).or_default().push(to);
+            if leads_to(&onward, to, from) {
+                continue;
             }
+            if let Way::Pair(i) = way
+                && !taken.insert((from, i))
+            {
+                continue;
+            }
+            onward.entry(from).or_default().push(to);
             match way {
+                Way::Pair(i) => {
+                    inputs.insert(to, (from, i));
+                }
+                Way::Detector(id) => {
+                    detectors.insert(id, from);
+                }
                 Way::Output => drop(outputs.insert(from, to)),
                 Way::Send(send) => routes.entry(from).or_default().push(send),
             }
@@ -309,12 +398,29 @@ impl Project {
             sends.sort_by_key(|send| (send.created, send.id));
         }
         for track in self.tracks.values_mut() {
+            let input = inputs.get(&track.id).copied();
+            if track.input != input {
+                changed.insert(track.id);
+                changed.extend(track.input.map(|(id, _)| id));
+                track.input = input;
+            }
             let output = outputs.get(&track.id).copied().unwrap_or(TrackId::OUTPUT);
-            if track.output.replace(output) != Some(output)
+            let output = (!track.no_output).then_some(output);
+            if std::mem::replace(&mut track.output, output) != output
                 || self.routes.get(&track.id) != routes.get(&track.id)
             {
                 changed.insert(track.id);
             }
+        }
+        for slot in self.slots.values_mut() {
+            let source = detectors.get(&slot.id).copied();
+            if slot.side_chain != source {
+                slot.side_chain = source;
+                changed.insert(slot.track);
+            }
+        }
+        for slot in self.strips.values_mut().flatten() {
+            slot.side_chain = detectors.get(&slot.id).copied();
         }
         self.routes = routes;
         changed

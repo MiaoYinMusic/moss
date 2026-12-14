@@ -15,6 +15,10 @@ scripts/drive.sh target/a a.txt --demo
 
 脚本里的 Moss 从不打开麦克风。它有 8 个输入，录音录到的是静音，`microphone 440` 之后是 440 Hz 的正弦波，后一个输入总比前一个轻一点，`microphone 0` 恢复静音，`microphone off` 则完全没有信号，如同设备没有开。隐藏时插件窗口也不出现，只在 `state` 里记为 `window open`。
 
+在仓库根目录运行 `scripts/drive-pair.sh target/chain scripts/drive-chain.py`。两份隐藏静音的 Moss 导入合成的底鼓和贝斯，比较 No Output、侧链压缩、独奏和 Gate 的 WAV。面板菜单用 `click #side-chain`。状态里的 `side chain` 后面是源轨名。两个人的文件和截图在各自的子目录里。
+
+多路乐器的按钮是 `#add-output-bus` 和 `#remove-output-bus`。总线状态的 `input "Kit" pair 2` 表示乐器 Kit 的第二对输出。无需安装插件的双人测试可用 `cargo test --offline -p moss-session --test prints output_pairs`。
+
 ## 示例
 
 ```text

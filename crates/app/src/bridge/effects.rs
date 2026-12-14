@@ -89,7 +89,9 @@ impl Effects {
             PanelEvent::Bypass { slot, bypassed } => {
                 session.bypass_plugin(SlotId::from_raw(*slot), *bypassed)
             }
-            PanelEvent::Close { .. } | PanelEvent::OpenMenu { .. } => Ok(()),
+            PanelEvent::SideChain { .. }
+            | PanelEvent::Close { .. }
+            | PanelEvent::OpenMenu { .. } => Ok(()),
         }
     }
 }
@@ -106,6 +108,10 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         slot: slot.raw(),
         effect,
         track: project.track(found.track)?.name.clone(),
+        side_chain: found
+            .side_chain
+            .and_then(|id| project.track(id))
+            .map(|t| t.name.clone()),
         bypassed: found.bypassed,
         values: values(session, slot),
         automated,

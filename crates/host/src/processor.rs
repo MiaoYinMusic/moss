@@ -47,6 +47,7 @@ pub struct Processor {
     instance: Arc<MainThreadDrop<Instance>>,
     sample_rate: f64,
     inputs: BusBuffers,
+    keyed: bool,
     outputs: BusBuffers,
     notes: ComWrapper<EventList>,
     /// Required by the interface, but not routed anywhere.
@@ -79,6 +80,7 @@ impl Processor {
         Self {
             instance,
             sample_rate,
+            keyed: false,
             inputs: BusBuffers::new(buses.inputs),
             outputs: BusBuffers::new(buses.outputs),
             notes: EventList::new(MAX_EVENTS + 2 * 128),
@@ -135,6 +137,18 @@ impl Processor {
 }
 
 impl AudioProcessor for Processor {
+    fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
+        if let Some(range) = self.outputs.pairs.get(usize::from(pair)) {
+            self.outputs.read(range.clone(), l, r);
+        }
+    }
+    fn side_chain(&mut self, l: &[f32], r: &[f32]) {
+        if !self.inputs.auxiliary.is_empty() {
+            self.inputs.clear(l.len());
+            self.inputs.write(self.inputs.auxiliary.clone(), l, r);
+            self.keyed = true;
+        }
+    }
     fn process(
         &mut self,
         transport: &Transport,
@@ -145,7 +159,9 @@ impl AudioProcessor for Processor {
     ) {
         let states_loaded = self.instance.states_loaded();
         let frames = left.len();
-        self.inputs.clear(frames);
+        if !std::mem::take(&mut self.keyed) {
+            self.inputs.clear(frames);
+        }
         self.inputs.write_main(left, right);
         self.outputs.clear(frames);
         let from_app = self.receive_edits();
@@ -260,6 +276,8 @@ struct BusBuffers {
     channels: Box<[[f32; MAX_BLOCK]]>,
     /// The part of `channels` that belongs to the main bus.
     main: Range<usize>,
+    auxiliary: Range<usize>,
+    pairs: Vec<Range<usize>>,
     channel_counts: Vec<usize>,
     /// What [`as_vst3`](Self::as_vst3) hands out. Meaningless at other times.
     pointers: Box<[*mut f32]>,
@@ -270,13 +288,24 @@ impl BusBuffers {
     fn new(layout: BusLayout) -> Self {
         let counts = layout.channels;
         let total = counts.iter().sum();
-        let main = layout.main.map_or(0..0, |main| {
+        let range = |main: usize| {
             let start = counts[..main].iter().sum();
             start..start + counts[main]
-        });
+        };
+        let main = layout.main.map_or(0..0, range);
+        let auxiliary = layout.auxiliary.map_or(0..0, range);
+        let pairs = layout
+            .main
+            .into_iter()
+            .chain((0..counts.len()).filter(|&i| Some(i) != layout.main))
+            .take(16)
+            .map(range)
+            .collect();
         Self {
             channels: vec![[0.0; MAX_BLOCK]; total].into(),
             main,
+            auxiliary,
+            pairs,
             pointers: vec![ptr::null_mut(); total].into(),
             buses: vec![bus_buffers(0, ptr::null_mut()); counts.len()].into(),
             channel_counts: counts,
@@ -315,7 +344,11 @@ impl BusBuffers {
     /// Feeds a stereo signal to the main bus, if there is one. A mono bus gets
     /// the average, and channels beyond the second stay silent.
     fn write_main(&mut self, left: &[f32], right: &[f32]) {
-        match &mut self.channels[self.main.clone()] {
+        self.write(self.main.clone(), left, right);
+    }
+
+    fn write(&mut self, range: Range<usize>, left: &[f32], right: &[f32]) {
+        match &mut self.channels[range] {
             [] => {}
             [mono] => {
                 for ((sample, left), right) in mono.iter_mut().zip(left).zip(right) {
@@ -331,7 +364,10 @@ impl BusBuffers {
 
     /// Takes the stereo signal from the main bus. Silence if there is none.
     fn read_main(&self, left: &mut [f32], right: &mut [f32]) {
-        let (first, second) = match &self.channels[self.main.clone()] {
+        self.read(self.main.clone(), left, right);
+    }
+    fn read(&self, range: Range<usize>, left: &mut [f32], right: &mut [f32]) {
+        let (first, second) = match &self.channels[range] {
             [] => {
                 left.fill(0.0);
                 right.fill(0.0);
@@ -459,6 +495,16 @@ mod tests {
         let mut fixture = Fixture::new(&[bus(2, false)], &[MAIN_STEREO]);
         fixture.process(&[]);
         assert_eq!(fixture.plugin.script().seen_inputs, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn side_chain_reaches_only_the_first_auxiliary_for_one_block() {
+        let mut f = Fixture::new(&[bus(1, false), MAIN_STEREO, bus(2, false)], &[MAIN_STEREO]);
+        f.processor.side_chain(&[0.2; FRAMES], &[0.6; FRAMES]);
+        f.process(&[]);
+        assert_eq!(f.plugin.script().seen_inputs, [0.4, 0.5, 1., 0., 0.]);
+        f.process(&[]);
+        assert_eq!(f.plugin.script().seen_inputs, [0., 0.5, 1., 0., 0.]);
     }
 
     #[test]

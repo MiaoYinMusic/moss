@@ -77,6 +77,12 @@ pub struct PlanTrack {
     pub output_is_off: bool,
     /// At most [`MAX_SENDS`].
     pub sends: Arc<[PlanSend]>,
+    /// Post-insert, pre-fader source of each effect. Index zero is reserved.
+    pub side_chains: [Option<TrackKey>; MAX_SLOTS],
+    /// Additional instrument pair entering this bus, alongside its sends.
+    pub input: Option<(TrackKey, u8)>,
+    /// For an offline render of a single instrument. Bit n captures pair n.
+    pub capture_outputs: u16,
     pub automation: PlanAutomation,
 }
 
@@ -156,6 +162,9 @@ impl Default for PlanTrack {
             output: None,
             output_is_off: false,
             sends: [].into(),
+            side_chains: [None; MAX_SLOTS],
+            input: None,
+            capture_outputs: 0,
             automation: PlanAutomation::default(),
         }
     }
@@ -377,12 +386,19 @@ impl Compiled {
         let facts = plan.tracks.iter().map(Facts::of).collect();
         let graph = Graph::new(&plan.tracks, &places);
         let timeline = Timeline::new(&plan.tracks);
-        let states = plan
+        let mut states: Vec<_> = plan
             .tracks
             .iter()
             .zip(&graph.nodes)
             .map(|(track, node)| TrackState::new(track, node.has_input, sample_rate))
             .collect();
+        for (from, node) in graph.nodes.iter().enumerate() {
+            for &(to, slot) in &node.detectors {
+                if slot == 0 {
+                    states[to].pair_delay = Some((from, crate::mixer::DelayLine::new()));
+                }
+            }
+        }
         Box::new(Self {
             graph,
             timeline,

@@ -295,24 +295,13 @@ pub(crate) struct PrintPlan {
 }
 
 impl PrintPlan {
-    /// The files that go in.
-    pub fn needs(project: &Project, job: &PrintJob) -> Vec<Need> {
-        if let Some(print) = job.input.and_then(|input| project.print(input)) {
-            return vec![need_for(&project.placed(&job.passage, print))];
-        }
-        match &job.passage.sound {
-            PassageSound::Audio(spans) => spans.iter().map(|span| need_of(project, span)).collect(),
-            PassageSound::Notes { .. } => {
-                let window = window_of(project, &job.passage);
-                window.into_iter().map(|window| window.need).collect()
-            }
-        }
-    }
-
-    /// `None` if something is not there any more. The needs must be in memory.
-    pub fn new(project: &Project, material: &impl Material, job: &PrintJob) -> Option<Self> {
-        let passage = &job.passage;
-        let mut clips: Vec<_> = if let Some(input) = job.input {
+    fn passage_clips(
+        project: &Project,
+        material: &impl Material,
+        passage: &Passage,
+        input: Option<moss_model::PrintId>,
+    ) -> Option<Vec<PlanClip>> {
+        let clips: Vec<_> = if let Some(input) = input {
             let placed = project.placed(passage, project.print(input)?);
             vec![clip_of(project, material, &placed)?]
         } else {
@@ -328,6 +317,116 @@ impl PrintPlan {
                 }
             }
         };
+        Some(clips)
+    }
+
+    fn inserts(project: &Project, id: TrackId, own: &[SlotId], track: &mut PlanTrack) {
+        track.side_chains.fill(None);
+        for (place, slot) in track.side_chains.iter_mut().skip(1).zip(own) {
+            *place = project.slot(*slot).and_then(|s| s.side_chain).map(key_of);
+        }
+        let mut parameters: Vec<_> = project
+            .automated(id)
+            .into_iter()
+            .filter_map(|of| {
+                let (slot, parameter) = match of {
+                    Automated::Knob(slot, k) => (slot, u32::from(k)),
+                    Automated::Parameter(slot, p) => (slot, p),
+                    _ => return None,
+                };
+                Some(PlanParameter {
+                    slot: own.iter().position(|s| *s == slot)? + 1,
+                    parameter,
+                    curve: project.heard_curve(of)?.clone(),
+                })
+            })
+            .collect();
+        parameters.sort_by_key(|p| (p.slot, p.parameter));
+        track.automation.parameters = parameters.into();
+    }
+
+    /// The files that go in.
+    pub fn needs(project: &Project, job: &PrintJob) -> Vec<Need> {
+        let mut needs = Self::passage_needs(project, &job.passage, job.input);
+        for id in project.detector_tracks(job) {
+            if let Some(inputs) = project.detector_passages(id, job.passage.start, job.passage.end)
+            {
+                for (p, print) in inputs {
+                    needs.extend(Self::passage_needs(project, &p, print.map(|p| p.print)));
+                }
+            }
+        }
+        needs
+    }
+
+    fn passage_needs(
+        project: &Project,
+        passage: &Passage,
+        input: Option<moss_model::PrintId>,
+    ) -> Vec<Need> {
+        if let Some(print) = input.and_then(|input| project.print(input)) {
+            return vec![need_for(&project.placed(passage, print))];
+        }
+        match &passage.sound {
+            PassageSound::Audio(spans) => spans.iter().map(|span| need_of(project, span)).collect(),
+            PassageSound::Notes { .. } => {
+                let window = window_of(project, passage);
+                window.into_iter().map(|window| window.need).collect()
+            }
+        }
+    }
+
+    /// `None` if something is not there any more. The needs must be in memory.
+    pub fn new(project: &Project, material: &impl Material, job: &PrintJob) -> Option<Self> {
+        let passage = &job.passage;
+        let sources = project.detector_tracks(job);
+        let mut clips = Self::passage_clips(project, material, passage, job.input)?;
+        let own = &job.segment.through[job.segment.before..];
+        if !sources.is_empty() {
+            // Keep the original clock for all strips, including bus automation.
+            let mixer = crate::state::Mix::default();
+            let mut tracks = Vec::new();
+            for &id in &sources {
+                let mut track = mixer.strip(project, material, id, &[]);
+                let mut audio = Vec::new();
+                for (p, print) in project.detector_passages(id, passage.start, passage.end)? {
+                    audio.extend(Self::passage_clips(
+                        project,
+                        material,
+                        &p,
+                        print.map(|p| p.print),
+                    )?);
+                }
+                audio.sort_by_key(|clip| clip.start);
+                track.clips = audio.into();
+                let needed = |key| sources.iter().any(|&id| key_of(id) == key);
+                track.output_is_off |= !track.output.is_some_and(needed);
+                for send in std::sync::Arc::make_mut(&mut track.sends) {
+                    send.is_off |= !needed(send.to);
+                }
+                let effects: Vec<_> = project.detector_effects(id).iter().map(|s| s.id).collect();
+                Self::inserts(project, id, &effects, &mut track);
+                tracks.push(track);
+            }
+            let end = clips.iter().map(|c| c.end).max()?.max(passage.end);
+            let mut main = PlanTrack {
+                key: key_of(passage.track),
+                clips: clips.into(),
+                ..Default::default()
+            };
+            Self::inserts(project, passage.track, own, &mut main);
+            tracks.push(main);
+            return Some(Self {
+                plan: Plan {
+                    tracks,
+                    tempo: project.tempo().clone(),
+                    bars: project.bars().clone(),
+                    master_gain: 1.,
+                },
+                range: passage.start
+                    ..end + project.tempo().after_frames(end, 0.05 * SAMPLE_RATE).ceil() as Ticks,
+            });
+        }
         // It begins in the first bar, wherever it is, so that a copy sounds the same.
         let first = project.bars().at(passage.start);
         let tempo = project.tempo().from(first.start, passage.end);
@@ -350,7 +449,6 @@ impl PrintPlan {
                 bars.set(start - first.start, Some(signature));
             }
         }
-        let own = &job.segment.through[job.segment.before..];
         let parameters = project
             .automated(passage.track)
             .into_iter()
@@ -411,5 +509,9 @@ fn window_of(project: &Project, passage: &Passage) -> Option<FileWindow> {
     };
     let version = project.version(version)?;
     let place = (passage.start, passage.end);
-    Some(FileWindow::new(project, version, zero, place, gain_db))
+    let mut window = FileWindow::new(project, version, zero, place, gain_db);
+    if let Some((_, pair)) = project.track(passage.track)?.input {
+        window.need.file = *version.outputs.get(&pair)?;
+    }
+    Some(window)
 }

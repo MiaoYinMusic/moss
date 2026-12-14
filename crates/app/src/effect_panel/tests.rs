@@ -7,6 +7,7 @@ fn data(effect: Effect) -> PanelData {
         slot: 7,
         effect,
         track: "Vocal".into(),
+        side_chain: None,
         bypassed: false,
         values: BTreeMap::new(),
         automated: BTreeSet::new(),

@@ -31,6 +31,8 @@ const FADE_SECONDS: f64 = 0.5;
 pub struct Rendered {
     /// Interleaved stereo. Not limited, so a loud mix exceeds 1.0.
     pub samples: Vec<f32>,
+    /// Extra instrument outputs, captured on the same pass, with identical length.
+    pub outputs: Vec<(u8, Vec<f32>)>,
     pub sample_rate: f64,
     /// The frame that belongs to the end of the range. After it, only what was
     /// still sounding then can be heard.
@@ -60,6 +62,7 @@ pub fn render_offline(
     mut progress: impl FnMut(f32) -> bool,
 ) -> Rendered {
     let range = range.start.clamp(0, MAX_TIME)..range.end.clamp(0, MAX_TIME);
+    let capture = plan.tracks.iter().find(|t| t.capture_outputs != 0);
     let plan = Compiled::new(plan.clone(), sample_rate);
     let keys: Vec<_> = plan.keys().collect();
     let tempo = &plan.plan.tempo;
@@ -96,6 +99,11 @@ pub fn render_offline(
         playhead: Playhead::default(),
         samples: Vec::with_capacity(2 * (length + sample_rate as usize)),
         sample_rate,
+        capture: capture.map(|t| t.key),
+        outputs: (1..16)
+            .filter(|i| capture.is_some_and(|t| t.capture_outputs & (1 << i) != 0))
+            .map(|i| (i, Vec::new()))
+            .collect(),
         lead_in: 0,
     };
     job.lead_in(lead_in);
@@ -117,6 +125,10 @@ pub fn render_offline(
     }
     job.samples.drain(..(2 * latency).min(job.samples.len()));
 
+    for (_, samples) in &mut job.outputs {
+        samples.drain(..(2 * latency).min(samples.len()));
+        samples.resize(job.samples.len(), 0.);
+    }
     let mut retired = job.renderer.into_processors();
     while let Ok(garbage) = garbage.pop() {
         retired.extend(garbage.into_processors());
@@ -124,6 +136,7 @@ pub fn render_offline(
     Rendered {
         tail_start: length.min(job.samples.len() / 2),
         samples: job.samples,
+        outputs: job.outputs,
         sample_rate,
         processors: retired,
         is_cancelled,
@@ -132,6 +145,8 @@ pub fn render_offline(
 
 struct Job {
     renderer: Renderer,
+    capture: Option<TrackKey>,
+    outputs: Vec<(u8, Vec<f32>)>,
     /// Nobody looks at it.
     playhead: Playhead,
     samples: Vec<f32>,
@@ -148,6 +163,9 @@ impl Job {
         while self.lead_in < frames {
             self.render(MAX_BLOCK);
             self.samples.clear();
+            for (_, samples) in &mut self.outputs {
+                samples.clear();
+            }
             self.lead_in += MAX_BLOCK;
             let played = Duration::from_secs_f64(self.lead_in as f64 / self.sample_rate);
             thread::sleep(played.saturating_sub(began.elapsed()));
@@ -171,8 +189,32 @@ impl Job {
             let _guard = AudioThreadGuard::enter();
             self.renderer.render(block, 2, timing, &self.playhead);
         }
-        let loud = block.iter().rposition(|sample| sample.abs() > SILENCE);
-        loud.map(|sample| (start + sample) / 2)
+        let mut loud = block
+            .iter()
+            .rposition(|sample| sample.abs() > SILENCE)
+            .map(|sample| (start + sample) / 2);
+        if let Some(key) = self.capture {
+            let latency = self.renderer.latency();
+            if let Some(track) = self.renderer.track(key) {
+                // Only the first pair went through the rest of the strip.
+                let offset = latency.saturating_sub(track.before_slot(1));
+                let mut left = [0.; MAX_BLOCK];
+                let mut right = [0.; MAX_BLOCK];
+                for (pair, samples) in &mut self.outputs {
+                    track.read_pair(*pair, &mut left[..frames], &mut right[..frames]);
+                    if start == 0 {
+                        samples.resize(2 * offset, 0.);
+                    }
+                    for i in 0..frames {
+                        if left[i].abs() > SILENCE || right[i].abs() > SILENCE {
+                            loud = loud.max(Some(samples.len() / 2));
+                        }
+                        samples.extend([left[i], right[i]]);
+                    }
+                }
+            }
+        }
+        loud
     }
 
     /// Renders up to frame `end` in any case, and then until it is silent. Returns
@@ -207,14 +249,18 @@ impl Job {
             return true;
         }
         let start = self.samples.len() - 2 * fade;
-        for (i, frame) in self.samples[start..]
-            .as_chunks_mut::<2>()
-            .0
-            .iter_mut()
-            .enumerate()
+        for samples in
+            std::iter::once(&mut self.samples).chain(self.outputs.iter_mut().map(|(_, s)| s))
         {
-            let gain = 1.0 - (i + 1) as f32 / fade as f32;
-            frame.iter_mut().for_each(|sample| *sample *= gain);
+            for (i, frame) in samples[start..]
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let gain = 1.0 - (i + 1) as f32 / fade as f32;
+                frame.iter_mut().for_each(|sample| *sample *= gain);
+            }
         }
         true
     }

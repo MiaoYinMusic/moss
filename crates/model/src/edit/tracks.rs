@@ -155,7 +155,11 @@ impl Editor {
             }
             let new = TrackId(editor.new_id());
             editor.put(new, Field::BIRTH, Birth::Track(old.kind));
-            editor.copy_values(track.0, new.0, &[Field::BIRTH, Field::ORDER]);
+            editor.copy_values(
+                track.0,
+                new.0,
+                &[Field::BIRTH, Field::ORDER, Field::INPUT, Field::INPUT_SLOT],
+            );
             editor.order_tracks(&[new], editor.track_below(track));
             for slot in editor.project.slots(track).to_vec() {
                 if !can_run(&slot.device) {

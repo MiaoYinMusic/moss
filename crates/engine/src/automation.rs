@@ -102,6 +102,7 @@ pub(crate) struct TrackState {
     pub residual: [f32; 2],
     /// An instrument accepting other tracks must wait for them too.
     pub instrument_delay: Option<DelayLine>,
+    pub pair_delay: Option<(usize, DelayLine)>,
     pub prints: Vec<PrintInput>,
 }
 
@@ -111,6 +112,7 @@ impl TrackState {
             prints: PrintInput::prepare(track, sample_rate),
             residual: [0.0; 2],
             last: vec![f32::NAN; track.automation.parameters.len()],
+            pair_delay: None,
             instrument_delay: (has_input && track.is_instrument).then(DelayLine::new),
         }
     }
@@ -118,6 +120,11 @@ impl TrackState {
     pub fn inherit(&mut self, new: &PlanTrack, old: &mut Self, previous: &PlanTrack) {
         for (value, extra) in self.residual.iter_mut().zip(old.residual) {
             *value += extra;
+        }
+        if new.input == previous.input
+            && let (Some((_, new)), Some((_, old))) = (&mut self.pair_delay, &mut old.pair_delay)
+        {
+            std::mem::swap(new, old);
         }
         if self.instrument_delay.is_some() && old.instrument_delay.is_some() {
             std::mem::swap(&mut self.instrument_delay, &mut old.instrument_delay);

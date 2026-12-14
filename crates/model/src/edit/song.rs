@@ -105,6 +105,15 @@ impl Editor {
         version: NewVersion,
         tempo: &crate::TempoMap,
     ) -> Result<VersionId, EditError> {
+        self.publish_outputs(version, tempo, &[])
+    }
+
+    pub fn publish_outputs(
+        &mut self,
+        version: NewVersion,
+        tempo: &crate::TempoMap,
+        outputs: &[(u8, FileHash)],
+    ) -> Result<VersionId, EditError> {
         let name = self.source_name(version.source);
         let label = format!("Render {name}");
         self.edit(ChangeKind::Automatic, &label, |editor| {
@@ -124,6 +133,14 @@ impl Editor {
             }));
             editor.put(id, Field::BIRTH, birth);
             editor.put_tempo(id, tempo);
+            for &(pair, file) in outputs {
+                if !(1..16).contains(&pair) {
+                    return Err(EditError::Impossible(
+                        "choose an additional output between 2 and 16",
+                    ));
+                }
+                editor.put(id, Field::output_file(pair), file);
+            }
             Ok(id)
         })
     }

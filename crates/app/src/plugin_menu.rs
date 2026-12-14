@@ -66,6 +66,7 @@ enum Row {
     TakeOver,
     Remove,
     Bypass,
+    SideChain,
     Restart,
     Category(String),
     Vendor(String),
@@ -78,6 +79,7 @@ impl Row {
             Self::Moss => "Moss".into(),
             Self::TakeOver => "Take Over".into(),
             Self::Remove => "No Plug-in".into(),
+            Self::SideChain => "Side Chain".into(),
             Self::Bypass => "Bypass".into(),
             Self::Restart => "Restart".into(),
             Self::Category(name) | Self::Vendor(name) => name.clone(),
@@ -199,6 +201,9 @@ impl PluginMenu {
                     rows.push(Row::Restart);
                 }
                 rows.extend([Row::Bypass, Row::Remove]);
+                if slot.can_key {
+                    rows.push(Row::SideChain);
+                }
             }
         }
         let choices = self
@@ -324,6 +329,10 @@ impl PluginMenu {
                 };
                 let slot = data.id;
                 match row {
+                    Row::SideChain => StripEvent::SideChain {
+                        slot,
+                        at: window.mouse_position(),
+                    },
                     Row::TakeOver => StripEvent::TakeOverPlugin { slot },
                     Row::Remove => StripEvent::RemovePlugin { slot },
                     Row::Restart => StripEvent::RestartPlugin { slot },

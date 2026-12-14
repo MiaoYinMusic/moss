@@ -270,6 +270,16 @@ impl Mixing {
                 let of = Automated::Level(SendId::from_raw(send));
                 self.turn(session, of, db, finished, cx)?;
             }
+            InstrumentOutput { track, add } => session
+                .edit(|e| {
+                    let track = track_id(track);
+                    if add {
+                        e.add_output_bus(track).map(|_| ())
+                    } else {
+                        e.remove_output_bus(track)
+                    }
+                })
+                .map_err(sentence)?,
             BypassSend { send, bypassed } => session
                 .edit(|e| e.bypass_send(SendId::from_raw(send), bypassed))
                 .map_err(sentence)?,
@@ -293,7 +303,11 @@ impl Mixing {
                 session.arm_track(track_id(track), armed);
             }
             // The window opens them.
-            OpenInputs { .. } | OpenSends { .. } | OpenOutputs { .. } | OpenAutomation { .. } => {}
+            SideChain { .. }
+            | OpenInputs { .. }
+            | OpenSends { .. }
+            | OpenOutputs { .. }
+            | OpenAutomation { .. } => {}
             SetInput { track, input } => session
                 .set_track_input(track_id(track), input)
                 .map_err(sentence)?,
@@ -506,7 +520,10 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
             .map(|slot| slot_data(session, slot))
             .collect(),
         sends: sends.collect(),
-        output: track.output.map(name_of),
+        output: track
+            .output
+            .map(name_of)
+            .or_else(|| (track.id != TrackId::OUTPUT).then(|| "No Output".into())),
         automation: AutomationData {
             mode: session.automation_mode(track.id),
             has_curves: !project.automated(track.id).is_empty(),
@@ -533,6 +550,7 @@ fn strip(session: &Session, track: &Track, index: usize) -> StripData {
 
 fn slot_data(session: &Session, slot: &Slot) -> SlotData {
     let state = session.slot_state(slot.id);
+    let auxiliary = state.has_side_chain;
     let locked_by = session.editor().slot_locked_by(slot.id).map(|person| {
         session.editor().author_name(&Author {
             person,
@@ -564,7 +582,24 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
     };
     SlotData {
         id: slot.id.raw(),
-        name: slot.device.name().into(),
+        name: if slot.side_chain.is_some() {
+            format!("SC · {}", slot.device.name())
+        } else {
+            slot.device.name().into()
+        },
+        outputs: slot.output_names.len(),
+        connected: if slot.device.is_instrument() {
+            session.project().output_buses(slot.track).count()
+        } else {
+            0
+        },
+        can_key: !slot.device.is_instrument()
+            && (auxiliary
+                || slot.side_chain.is_some()
+                || matches!(
+                    session.effect(slot.id),
+                    Some(moss_session::Effect::Compressor | moss_session::Effect::Gate)
+                )),
         instrument: slot.device.is_instrument(),
         bypassed: slot.bypassed,
         state,

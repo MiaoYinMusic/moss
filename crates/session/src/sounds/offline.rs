@@ -23,6 +23,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 pub(super) struct Part {
     pub track: TrackKey,
     pub place: usize,
+    pub side_chain: bool,
+    pub outputs: u16,
     pub device: Device,
     /// `None` is how it starts.
     pub settings: Option<FileHash>,
@@ -115,7 +117,13 @@ impl Member {
     fn start(&mut self, core: &Core) -> Result<(), Problem> {
         self.since = Instant::now();
         self.step = match &self.part.device {
-            Device::Vst3(plugin) => Step::Starting(core.plugins.load(plugin, config(core), true)),
+            Device::Vst3(plugin) => Step::Starting(core.plugins.load_routed(
+                plugin,
+                config(core),
+                true,
+                self.part.side_chain,
+                self.part.outputs,
+            )),
             Device::BuiltIn(device) => {
                 let loaded = own::load(device, &self.part.knobs);
                 let ((plugin, processor), _) = loaded.map_err(Problem::Failed)?;

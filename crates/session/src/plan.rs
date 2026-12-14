@@ -242,6 +242,7 @@ struct Planned {
     controls: Arc<[PlanControl]>,
     parameters: Arc<[(SlotId, u32, moss_model::Curve)]>,
     clips: Vec<Group>,
+    outputs: HashMap<u8, Arc<[PlanClip]>>,
     /// Regions whose effects do not all run here.
     behind: HashMap<ClipId, Behind>,
     needs: Vec<Need>,
@@ -301,7 +302,7 @@ impl Planner {
         let buses = project.strips_in_order().into_iter();
         let buses =
             buses.filter(|strip| !strip.kind.has_clips() && material.includes_track(strip.id));
-        let buses = buses.map(|bus| mix.strip(project, material, bus.id, &[]));
+
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
             let planned = (self.tracks.entry(id))
@@ -326,8 +327,23 @@ impl Planner {
                 ..mix.strip(project, material, id, &planned.parameters)
             }
         });
+        let mut tracks: Vec<_> = tracks.collect();
+        tracks.extend(buses.map(|bus| {
+            let mut strip = mix.strip(project, material, bus.id, &[]);
+            if let Some((from, pair)) = bus.input
+                && material.includes_track(from)
+            {
+                if material.plays_live(from) {
+                    strip.input = Some((key_of(from), pair));
+                }
+                if let Some(clips) = self.tracks.get(&from).and_then(|t| t.outputs.get(&pair)) {
+                    strip.clips = clips.clone();
+                }
+            }
+            strip
+        }));
         Plan {
-            tracks: tracks.chain(buses).collect(),
+            tracks,
             tempo: self.song.tempo.clone(),
             bars: self.song.bars.clone(),
             master_gain: gain_of(mix.master_db),
@@ -446,17 +462,28 @@ impl Mix {
             })
         }));
         parameters.sort_by_key(|knob| (knob.slot, knob.parameter));
+        let mut side_chains = [None; moss_engine::MAX_SLOTS];
+        for slot in project.slots(id) {
+            if let Some(source) = slot.side_chain
+                && let Some(place) = material.place_of(slot.id)
+                && let Some(key) = side_chains.get_mut(place)
+            {
+                *key = Some(key_of(source));
+            }
+        }
         PlanTrack {
             key,
+            side_chains,
             gain: gain_of(held(volume).unwrap_or(track.volume_db)),
             pan: held(pan).unwrap_or(track.pan) as f32,
             muted: is_muted
-                || self.solo.silences(id)
+                || self.solo.can_skip(id)
                 || (self.recorded.contains(&id) && !self.listening.contains(&id)),
             output: track.output.map(key_of),
-            output_is_off: track
-                .output
-                .is_some_and(|to| !self.solo.lets_through(id, to)),
+            output_is_off: (track.output.is_none() && id != TrackId::OUTPUT)
+                || track
+                    .output
+                    .is_some_and(|to| !self.solo.lets_through(id, to)),
             sends: sends.collect(),
             automation: PlanAutomation {
                 volume: curve(volume),
@@ -526,6 +553,7 @@ impl Planned {
             parameters: [].into(),
             clips,
             needs,
+            outputs: HashMap::new(),
             borrowed: Vec::new(),
             behind: HashMap::new(),
             needs_versions: false,
@@ -555,7 +583,7 @@ impl Planned {
                     .all(|clip| {
                         project.render_passes(clip).all(|pass| {
                             project.version_at(clip, pass).is_some_and(|(v, fit)| {
-                                fit == Fit::Exact && material.is_here(v.file)
+                                fit == Fit::Exact && v.files().all(|f| material.is_here(f))
                             })
                         })
                     })
@@ -578,13 +606,19 @@ impl Planned {
         } else {
             Performance::default()
         };
+        let has_outputs = project.output_mask(track) != 0;
         let from_files = project.clips_on(track).filter(|clip| {
             material.includes_clip(clip.id)
                 && !clip.muted
-                && !(is_live && plays_here(clip))
-                && !is_printed(clip)
+                && if is_printed(clip) {
+                    // A print replaces only the main pair.
+                    has_outputs
+                } else {
+                    !is_live || !plays_here(clip)
+                }
         });
         let (mut windows, mut needs) = (Vec::new(), Vec::new());
+        let mut outputs: HashMap<u8, Vec<FileWindow>> = HashMap::new();
         for clip in from_files {
             let known = project
                 .tempo()
@@ -597,10 +631,34 @@ impl Planned {
                     continue;
                 };
                 let window = |v| FileWindow::new(project, v, zero, pass, clip.gain_db);
-                let current = window(right);
-                needs.push(current.need.clone());
-                let older = stand_in(project, material, clip, right, zero);
-                windows.push(older.map_or(current, window));
+                let chosen = stand_in(project, material, clip, right, zero).unwrap_or(right);
+                for v in [right, chosen] {
+                    let current = window(v);
+                    needs.extend(v.files().map(|file| Need {
+                        file,
+                        ..current.need.clone()
+                    }));
+                    if v.id == chosen.id {
+                        break;
+                    }
+                }
+                if !chosen.outputs.is_empty() {
+                    let shape = version_shape(project, chosen, zero);
+                    if !chosen
+                        .files()
+                        .all(|f| material.samples(f, &shape).is_some())
+                    {
+                        continue;
+                    }
+                }
+                for (&pair, &file) in &chosen.outputs {
+                    let mut output = window(chosen);
+                    output.need.file = file;
+                    outputs.entry(pair).or_default().push(output);
+                }
+                if !is_printed(clip) {
+                    windows.push(window(chosen));
+                }
             }
         }
         merge(&mut windows);
@@ -616,6 +674,16 @@ impl Planned {
             controls: plan_controls(&performance),
             parameters: parameters_on(project, track),
             clips: vec![(in_files, clips.into())],
+            outputs: outputs
+                .into_iter()
+                .map(|(pair, mut windows)| {
+                    merge(&mut windows);
+                    let mut clips: Vec<_> =
+                        windows.iter().filter_map(|w| w.clip(material)).collect();
+                    clips.sort_by_key(|c| c.start);
+                    (pair, clips.into())
+                })
+                .collect(),
             needs,
             borrowed: project.borrowed_instruments(track),
             behind: HashMap::new(),
@@ -774,7 +842,9 @@ fn stand_in<'a>(
 ) -> Option<&'a Version> {
     let is_loaded = |version: &Version| {
         let shape = version_shape(project, version, zero);
-        material.samples(version.file, &shape).is_some()
+        version
+            .files()
+            .all(|f| material.samples(f, &shape).is_some())
     };
     if is_loaded(right) {
         return None;
@@ -787,13 +857,13 @@ fn stand_in<'a>(
         // Each source, and the one that it was copied from, as `version_for` does it.
         let sources = std::iter::successors(Some(clip.source), original).take(20);
         let versions = sources.flat_map(|source| project.versions_of(source).rev());
-        versions.filter(|version| version.file != right.file)
+        versions.filter(|version| version.file != right.file || version.outputs != right.outputs)
     };
     others().find(|version| is_loaded(version)).or_else(|| {
         // Right after opening nothing is loaded yet. If the right one only has to be
         // read from the disk, that takes no longer than reading another one.
-        let is_coming = material.is_here(right.file);
-        others().find(|version| !is_coming && material.is_here(version.file))
+        let is_coming = right.files().all(|f| material.is_here(f));
+        others().find(|version| !is_coming && version.files().all(|f| material.is_here(f)))
     })
 }
 
@@ -1010,10 +1080,17 @@ fn pass_sound(
 ) -> RegionSound {
     match project.version_at(clip, pass) {
         None => RegionSound::NoSound,
-        Some((right, _)) if material.file_state(right.file) != FileState::Ready => {
+        Some((right, _))
+            if right
+                .files()
+                .any(|f| material.file_state(f) != FileState::Ready) =>
+        {
             let older = stand_in(project, material, clip, right, pass - clip.source_start);
-            match older.map(|version| material.file_state(version.file)) {
-                Some(FileState::Ready) => RegionSound::Older,
+            match older.map(|v| {
+                v.files()
+                    .all(|f| material.file_state(f) == FileState::Ready)
+            }) {
+                Some(true) => RegionSound::Older,
                 _ => RegionSound::Loading,
             }
         }

@@ -554,6 +554,30 @@ impl Editor {
             };
             Some((send.track, send.to, origin))
         });
+        for slot in self.project.slots.values() {
+            if let Some((since, source)) = slot.wanted_side_chain
+                && source == bus
+                && !born.contains(&slot.track.0)
+                && theirs(since)
+            {
+                return Err(self.blocked(
+                    Some(since),
+                    format!("uses {} as a side chain", self.describe(bus.0)),
+                ));
+            }
+        }
+        for track in self.project.tracks.values() {
+            if let Some((since, source, _, _)) = track.wanted_input
+                && source == bus
+                && !born.contains(&track.id.0)
+                && theirs(since)
+            {
+                return Err(self.blocked(
+                    Some(since),
+                    format!("uses an output of {}", self.describe(bus.0)),
+                ));
+            }
+        }
         for (track, to, origin) in outputs.chain(sends) {
             if to == bus && !born.contains(&track.0) && theirs(origin) {
                 let what = format!("has sent {} into that bus", self.describe(track.0));
@@ -774,8 +798,14 @@ impl Editor {
         self.edit(ChangeKind::GoBack(id), "Go Back", |editor| {
             for (object, field, value) in values {
                 // A restored connection must win exactly the same circles as before.
-                if matches!(field, Field::OUTPUT | Field::SEND_TO)
-                    && matches!(value, Value::Object(_))
+                if matches!(
+                    field,
+                    Field::OUTPUT
+                        | Field::SEND_TO
+                        | Field::SIDE_CHAIN
+                        | Field::STRIP
+                        | Field::INPUT
+                ) && matches!(value, Value::Object(_) | Value::Strip(..))
                     && let Some(entry) = past.entry(object, field)
                     && editor
                         .document

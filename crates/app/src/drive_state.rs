@@ -100,6 +100,12 @@ fn write_track(
         if track.muted { " muted" } else { "" }
     )?;
     let name = |id| project.track(id).map_or("", |track: &Track| &track.name);
+    if let Some((from, pair)) = track.input {
+        writeln!(out, "  input {:?} pair {}", name(from), pair + 1)?;
+    }
+    if track.output.is_none() && track.id != TrackId::OUTPUT {
+        writeln!(out, "  No Output")?;
+    }
     if let Some(to) = track.output
         && to != TrackId::OUTPUT
     {
@@ -133,6 +139,9 @@ fn write_track(
             if slot.state.is_some() { "kept" } else { "none" },
             if slot.bypassed { " bypassed" } else { "" },
         )?;
+        if let Some(id) = slot.side_chain {
+            writeln!(out, "    side chain {:?}", name(id))?;
+        }
         let effect = session.effect(slot.id);
         for (id, value) in &slot.knobs {
             if let Some(knob) = effect.and_then(|effect| effect.parameter(*id)) {

@@ -61,6 +61,35 @@ struct Slot {
     latency: usize,
 }
 
+#[derive(Default)]
+struct Detector {
+    source: Option<TrackKey>,
+    fed: bool,
+    last: [f32; 2],
+    tail: [f32; 2],
+    remaining: f32,
+    gain: Option<f32>,
+}
+
+impl Detector {
+    fn switch(&mut self, source: Option<TrackKey>, first: bool) {
+        if self.source != source {
+            self.source = source;
+            self.tail = self.last;
+            self.remaining = if first { 0. } else { 1. };
+            self.gain = None;
+        }
+    }
+
+    fn fade(&mut self, l: &mut f32, r: &mut f32, step: f32) {
+        self.remaining = (self.remaining - step).max(0.);
+        for (c, sample) in [l, r].into_iter().enumerate() {
+            *sample += (self.tail[c] - *sample) * self.remaining;
+            self.last[c] = *sample;
+        }
+    }
+}
+
 impl Slot {
     fn is_active(&self) -> bool {
         self.processor.is_some() && (!self.bypassed || self.wet > 0.0)
@@ -252,6 +281,8 @@ pub(crate) struct Track {
     pub latency: usize,
     meter: Arc<PeakMeter>,
     slots: [Slot; MAX_SLOTS],
+    // Keep the hot loop over slots compact, including on strips without inserts.
+    detectors: [Detector; MAX_SLOTS],
     /// Whether slot 0 is in use.
     is_instrument: bool,
 
@@ -298,6 +329,7 @@ impl Track {
             latency: 0,
             meter,
             slots: Default::default(),
+            detectors: Default::default(),
             is_instrument: false,
             stage: 0,
             has_begun: false,
@@ -343,6 +375,7 @@ impl Track {
             return processor;
         };
         place.knobs.forget();
+        self.detectors[slot] = Detector::default();
         // An effect fades in.
         let at_once = slot == 0 || self.is_unheard;
         place.wet = if at_once && !place.bypassed { 1.0 } else { 0.0 };
@@ -388,6 +421,86 @@ impl Track {
             };
             self.latency = (self.latency + slot.latency).min(MAX_LATENCY);
         }
+    }
+
+    pub fn read_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
+        l.fill(0.);
+        r.fill(0.);
+        if self.is_instrument
+            && self.slots[0].is_active()
+            && let Some(p) = &self.slots[0].processor
+        {
+            p.output_pair(pair, l, r);
+        }
+    }
+
+    pub fn mix_pair(
+        &mut self,
+        source: &Track,
+        pair: u8,
+        delay: &mut crate::mixer::DelayLine,
+        frames: usize,
+    ) {
+        let lag = self.input_time().saturating_sub(source.before_slot(1));
+        let [l, r] = &mut *self.dry;
+        let (l, r) = (&mut l[..frames], &mut r[..frames]);
+        source.read_pair(pair, l, r);
+        delay.process(lag, l, r);
+        let mix = if self.is_instrument {
+            &mut self.clips
+        } else {
+            &mut self.signal
+        };
+        for (dest, samples) in mix.iter_mut().zip([l, r]) {
+            for (sum, x) in dest.iter_mut().zip(samples) {
+                *sum += *x;
+            }
+        }
+    }
+
+    pub fn before_slot(&self, slot: usize) -> usize {
+        self.slots[..slot]
+            .iter()
+            .map(|s| s.latency)
+            .sum::<usize>()
+            .min(MAX_LATENCY)
+    }
+
+    /// Read the same pre-fader history as sends. Each consumer has its
+    /// own playback time, including every insert before the detector.
+    pub fn feed(&mut self, slot: usize, source: &Track, plan: &Compiled, frames: usize) {
+        let at = (self.arrival + self.before_slot(slot)).min(MAX_LATENCY);
+        let delay = at.saturating_sub(source.latency);
+        let detector = &mut self.detectors[slot];
+        let slot = &mut self.slots[slot];
+        if !slot.is_active() {
+            return;
+        }
+        let (Some(place), Some(processor)) = (source.place, &mut slot.processor) else {
+            return;
+        };
+        let track = &plan.plan.tracks[place];
+        detector.switch(Some(source.key), self.is_unheard);
+        detector.fed = true;
+        let [l, r] = &mut *self.dry;
+        let (l, r) = (&mut l[..frames], &mut r[..frames]);
+        source.delay.tap(delay, delay, l, r);
+        for i in 0..frames {
+            let muted = track.muted
+                || track
+                    .automation
+                    .mute
+                    .as_ref()
+                    .is_some_and(|curve| curve.at(plan.timeline.at(at, i).tick) >= 0.5);
+            let target = if muted { 0. } else { 1. };
+            let gain = detector.gain.get_or_insert(target);
+            let step = self.bypass_step * 1.25;
+            *gain += (target - *gain).clamp(-step, step);
+            l[i] *= *gain;
+            r[i] *= *gain;
+            detector.fade(&mut l[i], &mut r[i], self.bypass_step);
+        }
+        processor.side_chain(l, r);
     }
 
     pub fn input_time(&self) -> usize {
@@ -597,6 +710,21 @@ impl Track {
         );
         let notes = self.performance.events();
         if let Some(processor) = &mut slot.processor {
+            let detector = &mut self.detectors[self.stage];
+            if !std::mem::take(&mut detector.fed) && self.stage != 0 {
+                detector.switch(None, false);
+                if detector.remaining > 0. {
+                    let [l, r] = &mut *self.clips;
+                    for i in 0..block.frames {
+                        l[i] = left[i];
+                        r[i] = right[i];
+                        detector.fade(&mut l[i], &mut r[i], self.bypass_step);
+                    }
+                    processor.side_chain(&l[..block.frames], &r[..block.frames]);
+                } else {
+                    detector.last = [left[block.frames - 1], right[block.frames - 1]];
+                }
+            }
             self.has_begun = processor.begin(block.transport, notes, block.deadline, left, right);
         }
     }

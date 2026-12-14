@@ -15,6 +15,7 @@ use crate::{Job, Session, SessionError};
 pub struct SlotState {
     pub status: SlotStatus,
     pub window_is_open: bool,
+    pub has_side_chain: bool,
     /// In samples.
     pub latency: u32,
 }

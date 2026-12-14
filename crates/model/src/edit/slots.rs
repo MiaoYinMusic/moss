@@ -106,6 +106,14 @@ impl Editor {
             let old = editor.find_slot(slot)?;
             editor.check_slot(&old)?;
             let kind = editor.find_track(track)?.kind;
+            if old
+                .side_chain
+                .is_some_and(|from| editor.project.would_cycle(from, track))
+            {
+                return Err(EditError::Impossible(
+                    "disconnect the side chain first to avoid a feedback loop",
+                ));
+            }
             if old.device.is_instrument() {
                 return Err(EditError::Impossible(
                     "duplicate the track to copy its instrument",
@@ -152,6 +160,9 @@ impl Editor {
             let old = editor.find_slot(slot)?;
             editor.find_track(track)?;
             editor.check_slot(&old)?;
+            if old.side_chain.is_some_and(|from| editor.project.would_cycle(from, track)) {
+                return Err(EditError::Impossible("disconnect the side chain first to avoid a feedback loop"));
+            }
             if old.device.is_instrument() {
                 return Err(EditError::Impossible(
                     "an instrument always comes first on its track; add it to the other track instead",

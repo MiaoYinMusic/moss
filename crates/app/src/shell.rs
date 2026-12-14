@@ -549,6 +549,7 @@ impl Shell {
                 let send = send.map(SendId::from_raw);
                 (Popup::Sends { track, send }, at)
             }
+            StripEvent::SideChain { slot, at } => (Popup::SideChain(SlotId::from_raw(slot)), at),
             StripEvent::OpenOutputs { track, at } => (Popup::Outputs(TrackId::from_raw(track)), at),
             StripEvent::OpenAutomation { track, at } => {
                 (Popup::AutomationMode(TrackId::from_raw(track)), at)
@@ -619,6 +620,16 @@ impl Shell {
 
     fn panel_event(&mut self, event: &PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         match *event {
+            PanelEvent::SideChain { slot, at } => {
+                self.open_menu(
+                    &OpenMenu {
+                        popup: Popup::SideChain(SlotId::from_raw(slot)),
+                        at,
+                    },
+                    window,
+                    cx,
+                );
+            }
             PanelEvent::OpenMenu { slot, knob, at } => {
                 let of = Automated::Knob(SlotId::from_raw(slot), knob);
                 let popup = Popup::Knob(of);

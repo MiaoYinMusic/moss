@@ -103,6 +103,10 @@ impl Project {
                     {
                         clips.extend(self.clips_on(id).filter(|c| c.reverse).map(|c| c.id));
                     }
+                    if let Some((from, _)) = self.track(id).and_then(|t| t.input) {
+                        dirty.tracks.insert(from);
+                        sounds.insert(from);
+                    }
                     let was_there = if record.is_deleted() {
                         self.tracks.remove(&id).is_some()
                     } else {
@@ -222,8 +226,14 @@ impl Project {
         for track in &strips {
             self.refresh_strip(*track);
         }
-        if rerouted {
+        if rerouted || !strips.is_empty() {
             let changed = self.refresh_routes();
+            for id in &changed {
+                if let Some((from, _)) = self.track(*id).and_then(|t| t.input) {
+                    sounds.insert(from);
+                    dirty.tracks.insert(from);
+                }
+            }
             dirty.tracks.extend(changed);
         }
         let tempo_changed =
@@ -357,6 +367,27 @@ impl Project {
         if !clips.is_empty() || !strips.is_empty() {
             for &track in &dirty.tracks {
                 self.refresh_region_points(track);
+            }
+        }
+        // A changed source can invalidate a print on another strip.
+        if self.slots.values().any(|s| s.side_chain.is_some())
+            || self.tracks.values().any(|t| t.input.is_some())
+        {
+            let mut pending = dirty.tracks.clone();
+            while let Some(from) = pending.pop_first() {
+                let next = self
+                    .slots
+                    .values()
+                    .filter(|s| s.side_chain == Some(from))
+                    .map(|s| s.track)
+                    .chain(self.output_buses(from).map(|(_, id)| id))
+                    .chain(self.track(from).and_then(|t| t.output))
+                    .chain(self.sends(from).iter().map(|s| s.to));
+                for id in next {
+                    if dirty.tracks.insert(id) {
+                        pending.insert(id);
+                    }
+                }
             }
         }
         dirty
@@ -714,6 +745,20 @@ fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
         flex_before: FlexMode::from_number(flex.saturating_neg()),
         // The routes are worked out when all tracks are there.
         output: None,
+        input: None,
+        wanted_input: record.entry(Field::INPUT).and_then(|entry| {
+            let Value::Strip(from, pair) = entry.value else {
+                return None;
+            };
+            let slot = SlotId(record.object(Field::INPUT_SLOT)?);
+            (kind == TrackKind::Bus && (1..16).contains(&pair)).then_some((
+                entry.origin,
+                from,
+                slot,
+                pair as u8,
+            ))
+        }),
+        no_output: record.flag(Field::OUTPUT),
         is_shown: kind.has_clips() || record.flag(Field::SHOWN),
         ignores_automation: record.flag(Field::IGNORES_AUTOMATION),
         wanted_output,
@@ -746,6 +791,20 @@ fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
         track: *track,
         device: device.clone(),
         bypassed: record.flag(Field::BYPASSED),
+        side_chain: None,
+        output_names: record
+            .text(Field::OUTPUT_NAMES)
+            .lines()
+            .take(16)
+            .map(str::to_owned)
+            .collect(),
+        wanted_side_chain: record.entry(Field::SIDE_CHAIN).and_then(|entry| {
+            let Value::Object(id) = entry.value else {
+                return None;
+            };
+            let moved = record.entry(Field::STRIP)?.origin;
+            Some((entry.origin.max(moved), TrackId(id)))
+        }),
         state: record.file(Field::STATE),
         owner: match device {
             Device::Vst3(_) => record.object(Field::OWNER).map(PersonId),
@@ -843,6 +902,9 @@ fn version(id: VersionId, birth: &VersionBirth, record: &Record) -> Version {
             without_tempo: birth.music,
         },
         file: birth.file,
+        outputs: (1..16)
+            .filter_map(|i| Some((i, record.file(Field::output_file(i))?)))
+            .collect(),
         gain: match birth.gain {
             gain if gain.is_finite() => gain.clamp(0.0, 1_000.0),
             _ => 1.0,

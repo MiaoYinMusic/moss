@@ -53,6 +53,14 @@ pub trait AudioProcessor: Send {
         self.reset();
     }
 
+    /// Stereo detector input for the next block only, before begin or process.
+    /// No call means the auxiliary input is disconnected.
+    fn side_chain(&mut self, _left: &[f32], _right: &[f32]) {}
+
+    /// Read an additional stereo pair of the last completed block. Pair zero
+    /// is the ordinary return value of process. Destinations start silent.
+    fn output_pair(&self, _pair: u8, _left: &mut [f32], _right: &mut [f32]) {}
+
     /// Processes one block in place.
     ///
     /// `left` and `right` have equal lengths, at most [`MAX_BLOCK`] and never

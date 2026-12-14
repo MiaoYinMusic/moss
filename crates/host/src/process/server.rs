@@ -359,14 +359,24 @@ impl Server {
         };
         let request = match request {
             Request::Load(info, config, offline) => {
-                let (plugin, processor) =
-                    Plugin::load(&info, config, offline).map_err(|error| error.to_string())?;
+                let (plugin, processor) = Plugin::load(
+                    &info,
+                    config,
+                    offline,
+                    self.shared.side_chain.load(Ordering::Acquire) != 0,
+                    self.shared.output_mask(),
+                )
+                .map_err(|error| error.to_string())?;
+                self.shared
+                    .has_side_chain
+                    .store(plugin.has_side_chain.into(), Ordering::Release);
                 self.publish(&plugin);
+                let names = plugin.output_names.join("\n").into_bytes();
                 self.plugin.replace(Some(Rc::new(plugin)));
                 let audio = AudioThread::start(self.shared, processor, config, offline);
                 self.audio.replace(Some(audio));
                 self.is_offline.set(offline);
-                return Ok(Vec::new());
+                return Ok(names);
             }
             request => request,
         };
@@ -495,6 +505,9 @@ impl AudioThread {
                             current = next;
                             make_realtime(period(current));
                         }
+                        if let Some([l, r]) = block.detector {
+                            processor.side_chain(l, r);
+                        }
                         processor.process(
                             &block.transport,
                             block.notes,
@@ -502,6 +515,7 @@ impl AudioThread {
                             block.left,
                             block.right,
                         );
+                        shared.write_outputs(&*processor, block.left.len());
                     });
                     // A wake for an edit can fall between two callbacks.
                     // Allow the next block to carry it while audio is running.
@@ -668,7 +682,14 @@ mod tests {
             shared.buffer_frames.store(frames, Ordering::Relaxed);
             let deadline = Instant::now() + Duration::from_secs(1);
             let mut left = [0.0];
-            assert!(shared.send(&transport, std::iter::empty(), deadline, &left, &[0.0]));
+            assert!(shared.send(
+                &transport,
+                std::iter::empty(),
+                deadline,
+                &left,
+                &[0.0],
+                None
+            ));
             assert!(shared.receive_result(deadline, || false, &mut left, &mut [0.0]));
             left[0]
         };
