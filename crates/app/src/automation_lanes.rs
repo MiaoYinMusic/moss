@@ -70,7 +70,10 @@ impl Automation {
         let is_open = self.is_shown && self.open.contains(&track);
         let lanes = self.below.get(&track).filter(|_| is_open);
         let lanes = lanes.into_iter().flatten().copied();
-        lanes.filter(move |of| project.track_of(*of) == Some(track))
+        // A removed main parameter falls back to Volume. Keep its other
+        // lane for Undo, but show Volume only once.
+        let over = self.over(track, project);
+        lanes.filter(move |of| *of != over && project.track_of(*of) == Some(track))
     }
 
     /// The height of the lanes below this track.
@@ -648,7 +651,7 @@ impl Timeline {
             if is_single {
                 to = self.beside_another(&all, anchor, to);
             }
-            later = (to - anchor.tick).clamp(-first.tick, MAX_TIME - 1 - last.tick);
+            later = (to - anchor.tick).clamp(-first.tick, MAX_TIME - last.tick);
         }
         let mut up = 0.0;
         if goes(Axis::Vertical) {

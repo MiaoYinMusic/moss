@@ -123,6 +123,9 @@ impl Sounds {
         let is_busy = self.bouncing.is_some() || core.transport.recording;
         let mut renders = std::mem::take(&mut self.renders);
         renders.tick(core, self, around, is_busy);
+        for file in renders.made.drain(..) {
+            self.files.add_to_store(file);
+        }
         self.renders = renders;
         if let Some(bouncing) = self.bouncing.take() {
             self.bouncing = bouncing.tick(core, self);

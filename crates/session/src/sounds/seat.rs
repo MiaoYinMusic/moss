@@ -142,6 +142,17 @@ impl AudioProcessor for Lent {
         }
     }
 
+    fn silence(&mut self) {
+        if let Some(processor) = &mut self.processor {
+            processor.silence();
+        }
+    }
+
+    fn has_pending_echo(&self) -> bool {
+        let processor = self.processor.as_ref();
+        processor.is_some_and(|processor| processor.has_pending_echo())
+    }
+
     fn process(
         &mut self,
         transport: &Transport,
@@ -200,6 +211,38 @@ pub(super) fn places(now: &[Option<usize>], last: usize) -> Vec<Option<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Echo(bool);
+
+    impl AudioProcessor for Echo {
+        fn process(
+            &mut self,
+            _: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            _: &mut [f32],
+            _: &mut [f32],
+        ) {
+        }
+
+        fn silence(&mut self) {
+            self.0 = false;
+        }
+
+        fn has_pending_echo(&self) -> bool {
+            self.0
+        }
+    }
+
+    #[test]
+    fn an_effect_that_is_switched_off_forgets_its_echo() {
+        let (owner, _back) = mpsc::channel();
+        let processor: Option<Box<dyn AudioProcessor>> = Some(Box::new(Echo(true)));
+        let mut lent = Lent { processor, owner };
+        assert!(lent.has_pending_echo());
+        lent.silence();
+        assert!(!lent.has_pending_echo());
+    }
 
     #[test]
     fn effects_move_only_if_they_must() {

@@ -1068,9 +1068,13 @@ fn paint_tag(t: &Timeline, p: &mut Painter, cx: &Context<Timeline>) {
     } else if t.gesture.is_none()
         && let Some((id, at)) = t.hover
         && let Some(c) = project.clip(id)
-        && let Some(mark) = w.sound_mark(c)
+        && let Some(hint) = w.sound_hint(c)
     {
-        (at, mark.hint().into(), 400.)
+        let width = match hint.chars().count() {
+            ..70 => 400.,
+            length => 6. * length as f32,
+        };
+        (at, hint, width)
     } else {
         return;
     };

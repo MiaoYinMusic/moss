@@ -433,6 +433,10 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
     match event {
         Event::Notice(text) => core.notice(text),
         Event::Failed { why, notice } => {
+            if let Phase::Running(running) = &mut live.phase {
+                // Keep the accepted moves. Unanswered requests die with this instance.
+                running.parameters.hands.tick(core, live.slot, true);
+            }
             core.notice(notice);
             return live.stop(Phase::Failed(why));
         }

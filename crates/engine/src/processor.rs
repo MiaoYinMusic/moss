@@ -34,6 +34,12 @@ pub trait AudioProcessor: Send {
         Duration::ZERO
     }
 
+    /// During a bounce, keep rendering through a silent gap before an echo.
+    /// The overall tail limit still applies.
+    fn has_pending_echo(&self) -> bool {
+        false
+    }
+
     /// Called on the audio thread before a callback is split into blocks.
     fn begin_callback(&mut self, _frames: usize) {}
 

@@ -284,6 +284,7 @@ impl Files {
             file.content = match result {
                 Ok(Some(sound)) => {
                     come.push(*hash);
+                    self.here.insert(*hash);
                     self.analyses.push((*hash, analyse(&sound)));
                     Content::Ready(sound)
                 }
@@ -335,6 +336,7 @@ impl Files {
 
     /// Puts a file there that is in memory already.
     pub fn insert(&mut self, hash: FileHash, sound: Sound) {
+        self.here.insert(hash);
         self.analyses.push((hash, analyse(&sound)));
         let file = File {
             content: Content::Ready(sound),
@@ -495,6 +497,11 @@ impl Files {
     /// Whether it is on this computer.
     pub fn is_here(&self, hash: FileHash) -> bool {
         self.here.contains(&hash)
+    }
+
+    /// Something has been written into the store.
+    pub fn add_to_store(&mut self, file: FileHash) {
+        self.here.insert(file);
     }
 
     fn collect_stretches(

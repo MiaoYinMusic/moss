@@ -184,6 +184,10 @@ impl PluginMenu {
         if let Some(slot) = &self.target.slot {
             if slot.locked_by.is_some() {
                 rows.push(Row::TakeOver);
+                // It runs here if it is on a bus.
+                if matches!(slot.state, SlotState::Crashed(_)) {
+                    rows.push(Row::Restart);
+                }
                 // Everybody can skip or remove an effect, but not edit it.
                 if !slot.instrument {
                     rows.extend([Row::Bypass, Row::Remove]);

@@ -318,7 +318,10 @@ impl Dsp for Limiter {
         let peak = self.peaks[0].max(self.peaks[1]);
         // Leave room for the maximum of a sinusoid halfway between two
         // 4x observations. Keep a full lookahead of attenuation on repeats.
-        let safe = ceiling * 0.92;
+        // The moving average still contains older, higher ceilings. Aim
+        // ahead on a downward glide so it settles before the ceiling does.
+        let ahead = self.controls.left.min(self.gains.len() - 1);
+        let safe = (ceiling + self.controls.step[1].min(0.) * ahead as f64) * 0.92;
         let required = if peak > safe { safe / peak } else { 1. };
         if required <= self.gain {
             self.gain = required;

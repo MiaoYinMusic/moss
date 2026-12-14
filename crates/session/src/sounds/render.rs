@@ -54,6 +54,8 @@ pub(super) struct Renders {
     missing: BTreeMap<FileHash, RecipeHash>,
     is_shared: bool,
     online: BTreeSet<PersonId>,
+    /// Files that are in the store now.
+    pub made: Vec<FileHash>,
 }
 
 /// How far a wish of the user is.
@@ -285,7 +287,7 @@ impl Renders {
             .max_by_key(|(_, work)| touched_at(work))
             .map(|(index, _)| index);
         let Some(next) = next else { return };
-        match self.queue.remove(next).as_it_is_now(project) {
+        match self.queue.remove(next).brought_up_to_date(project) {
             Some(work) => self.current = Render::new(project, work),
             // It has changed at this moment: see what it is now.
             None => self.look_at = Some(now),
@@ -310,6 +312,7 @@ impl Renders {
             Err(Problem::Failed(why)) => return self.fail(render.work, &why, core),
         };
         self.mention_silence(&render, &written, core);
+        self.made.push(written.file);
         let recipe = render.work.job.recipe();
         let published = match render.work.job {
             Work::Notes(job) => (core.editor)
@@ -536,11 +539,11 @@ impl Work {
 
 impl Waiting {
     fn is_current(&self, project: &Project) -> bool {
-        self.clone().as_it_is_now(project).is_some()
+        self.clone().brought_up_to_date(project).is_some()
     }
 
     /// `None` if nobody needs it any more.
-    fn as_it_is_now(mut self, project: &Project) -> Option<Self> {
+    fn brought_up_to_date(mut self, project: &Project) -> Option<Self> {
         match &mut self.job {
             Work::Notes(job) => {
                 let recipe = project.recipe(job.source, job.sound_from);

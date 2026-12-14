@@ -34,7 +34,7 @@ pub(super) struct Parameters {
     formatting: RefCell<BTreeMap<TextKey, Reply<String>>>,
     setting: VecDeque<Setting>,
     pub hurry_when_set: bool,
-    hands: Hands,
+    pub(super) hands: Hands,
 }
 
 struct Setting {

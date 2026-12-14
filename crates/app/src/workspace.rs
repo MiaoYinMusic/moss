@@ -92,6 +92,8 @@ pub enum SoundMark {
     Waiting,
     /// The sound from before the last changes plays.
     Older,
+    /// Effects of somebody else are not in it yet.
+    WithoutEffects,
 }
 
 impl SoundMark {
@@ -100,13 +102,7 @@ impl SoundMark {
         match self {
             Self::Waiting => "Waiting for sound · ",
             Self::Older => "Older sound · ",
-        }
-    }
-
-    pub fn hint(self) -> &'static str {
-        match self {
-            Self::Waiting => "Its sound file is not on this Mac yet. It arrives by itself.",
-            Self::Older => "You hear it as it was before the last changes. The new sound follows.",
+            Self::WithoutEffects => "Without effects · ",
         }
     }
 }
@@ -639,7 +635,28 @@ impl Workspace {
                 .locked
                 .contains_key(&clip.source)
                 .then_some(SoundMark::Waiting),
+            RegionSound::WithoutEffects => Some(SoundMark::WithoutEffects),
         }
+    }
+
+    /// What the mark means, in a sentence.
+    pub fn sound_hint(&self, clip: &Clip) -> Option<String> {
+        Some(match self.sound_mark(clip)? {
+            SoundMark::Waiting => {
+                "Its sound file is not on this Mac yet. It arrives by itself.".to_owned()
+            }
+            SoundMark::Older => {
+                "You hear it as it was before the last changes. The new sound follows.".to_owned()
+            }
+            SoundMark::WithoutEffects => {
+                let project = self.project();
+                let missing = self.session().missing_effects(clip.id).iter();
+                let missing = missing.filter_map(|slot| project.slot(*slot));
+                let names = missing.map(|slot| format!("“{}”", slot.device.name()));
+                let names = names.collect::<Vec<_>>().join(" and ");
+                format!("You hear it without {names} until its owner’s Mac has sent the sound.")
+            }
+        })
     }
 
     pub fn notes_locked_by(&self, source: SourceId) -> Option<PersonId> {

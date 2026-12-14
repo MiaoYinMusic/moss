@@ -7,7 +7,7 @@ use std::ops::Range;
 use moss_engine::{Fade, Plan, PlanAutomation, PlanClip, PlanParameter, PlanTrack};
 use moss_model::{
     AudioSpan, Automated, Bars, ClipId, Curve, FileHash, Fit, Passage, PassageSound, PrintJob,
-    Printed, Project, SAMPLE_RATE, Segment, SlotId, Ticks, TrackId,
+    Printed, Project, SAMPLE_RATE, Segment, SlotId, Ticks, TrackId, TrackKind,
 };
 
 use super::{
@@ -76,8 +76,20 @@ impl Prints {
             all_or_none(&mut passages);
         }
 
+        let own = segments.iter().flat_map(|it| &it.through[it.before..]);
+        let is_silent = |slot: &SlotId| material.place_of(*slot).is_none();
+        let silent: Vec<_> = own.copied().filter(is_silent).collect();
         let mut groups: BTreeMap<Vec<SlotId>, Vec<PlanClip>> = BTreeMap::new();
-        let mut behind: HashMap<ClipId, Behind> = HashMap::new();
+        // Notes without any file have no passage.
+        let notes = project.clips_on(track).filter(|clip| {
+            clip.kind == TrackKind::Instrument && !clip.muted && project.version_for(clip).is_none()
+        });
+        let nothing = Behind {
+            state: RegionSound::WithoutEffects,
+            missing: silent.clone(),
+            is_printed: false,
+        };
+        let mut behind: HashMap<_, _> = notes.map(|clip| (clip.id, nothing.clone())).collect();
         for (passage, choice) in &passages {
             for clip in &passage.clips {
                 let all = behind.entry(*clip).or_insert_with(|| Behind {
@@ -91,14 +103,10 @@ impl Prints {
                 }
                 let print = choice.print.as_ref();
                 let heard = print.map_or(&[][..], |(through, _)| through);
-                let missing = segments.iter().flat_map(|it| &it.through[it.before..]);
-                let missing = missing.filter(|slot| {
-                    !heard.contains(slot)
-                        && !all.missing.contains(slot)
-                        && material.place_of(**slot).is_none()
-                });
-                let missing: Vec<_> = missing.copied().collect();
+                let missing = silent.iter().filter(|slot| !heard.contains(slot));
                 all.missing.extend(missing);
+                all.missing.sort_unstable();
+                all.missing.dedup();
             }
             if let Some((through, parts)) = &choice.print {
                 let through = in_files.iter().chain(through).copied().collect();
@@ -267,7 +275,7 @@ fn clip_of(project: &Project, material: &impl Material, part: &Printed) -> Optio
 /// What has to be played to print a passage.
 pub(crate) struct PrintPlan {
     pub plan: Plan,
-    /// From the passage, until the files that go in have died away.
+    /// From the beginning of the passage until the files that go in have died away.
     pub range: Range<Ticks>,
 }
 
@@ -341,7 +349,11 @@ impl PrintPlan {
         parameters.sort_by_key(|it| (it.slot, it.parameter));
         let start = passage.start - first.start;
         let end = clips.iter().map(|clip| clip.end).max()?;
-        let end = end.max(passage.end - first.start);
+        // A clip that is cut rings on for a moment, which the engine cuts short where
+        // playback ends.
+        let per_tick = project.bpm().samples_per_tick(SAMPLE_RATE);
+        let moment = (0.05 * SAMPLE_RATE / per_tick).ceil() as Ticks;
+        let end = end.max(passage.end - first.start) + moment;
         Some(Self {
             plan: Plan {
                 tracks: vec![PlanTrack {

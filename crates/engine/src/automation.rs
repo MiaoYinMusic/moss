@@ -1,15 +1,13 @@
-//! All automation reads the same clock. Keep the original block boundaries
-//! with it so a delayed read never interpolates across a loop or a seek.
+//! All automation reads the same clock, including after a loop or seek.
 
 use crate::mixer::DelayLine;
 use crate::plan::{PlanParameter, PlanTrack};
 use crate::processor::{MAX_BLOCK, MAX_EVENTS, MAX_LATENCY, NoteEvent, NoteKind};
 use crate::track::PrintInput;
 
-const STEP: usize = 64;
-// The start of the interpolation interval may precede the delayed
-// sample by almost another step.
-const LENGTH: usize = MAX_LATENCY + MAX_BLOCK + STEP;
+pub(crate) const STEP: usize = 64;
+// Keep the previous sample too, to spot a point at the start of a block.
+const LENGTH: usize = MAX_LATENCY + MAX_BLOCK + 1;
 
 #[derive(Default)]
 pub(crate) struct Timeline {
@@ -21,6 +19,7 @@ pub(crate) struct Timeline {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Position {
     pub tick: f64,
+    pub span: [f64; 2],
     pub step: usize,
     pub offset: usize,
 }
@@ -47,16 +46,21 @@ impl Timeline {
         }
     }
 
-    pub fn push(&mut self, tick: f64, speed: f64, frames: usize) {
+    pub fn push(&mut self, frame: u64, frames: usize, tick: impl Fn(u64) -> f64) {
         if self.frames.capacity() == 0 {
             return;
         }
         self.start = self.filled % LENGTH;
         for i in 0..frames {
+            // Anchor parameter updates to playback, not the device buffer.
+            let at = frame + i as u64;
+            let offset = at as usize % STEP;
+            let start = at - offset as u64;
             let position = Position {
-                tick: tick + speed * i as f64,
-                offset: i % STEP,
-                step: (STEP - i % STEP).min(frames - i),
+                tick: tick(at),
+                span: [tick(start), tick(start + STEP as u64 - 1)],
+                offset,
+                step: (STEP - offset).min(frames - i),
             };
             // Capacity is reserved at compilation. Replacing a plan does
             // not need to zero a second copy of the whole history.
@@ -73,6 +77,7 @@ impl Timeline {
         let Some(first) = self.frames.first() else {
             return Position {
                 tick: 0.0,
+                span: [0.; 2],
                 offset: 0,
                 step: STEP,
             };
@@ -82,6 +87,7 @@ impl Timeline {
             // Before the first sound, hold its initial value.
             return Position {
                 tick: first.tick,
+                span: [first.tick; 2],
                 offset: 0,
                 step: (back - self.start).min(STEP),
             };
@@ -169,45 +175,79 @@ impl Knobs {
             last.fill(f32::NAN);
         }
         let mut i = 0;
-        let mut insert = 0;
+        let timeline = automation.timeline;
         while i < automation.frames {
-            let position = automation.timeline.at(delay, i);
-            let offset = i as u32;
-            while insert < events.len() && events[insert].offset <= offset {
-                insert += 1;
-            }
+            let position = timeline.at(delay, i);
+            let end = (i + position.step).min(automation.frames);
+            let previous = timeline.at(delay + 1, i).tick;
+            let until = timeline.at(delay, end - 1).tick;
             let first = self.next % knobs.len();
             for n in 0..knobs.len() {
                 let index = (first + n) % knobs.len();
                 let knob = &knobs[index];
-                let value = knob.curve.at(position.tick).clamp(0.0, 1.0) as f32;
-                if last[index] == value || !value.is_finite() {
-                    continue;
+                // A move can fit entirely between two regular updates. Visit
+                // its points without rechecking every other knob each time.
+                let points = knob.curve.points();
+                let mut at = i;
+                while at < end {
+                    let tick = timeline.at(delay, at).tick;
+                    let next = points.partition_point(|&(t, _)| t as f64 <= tick);
+                    let due = at != i
+                        || position.offset == 0
+                        || !last[index].is_finite()
+                        || (next > 0 && points[next - 1].0 as f64 > previous);
+                    if due && !send_value(knob, tick, at as u32, &mut last[index], events) {
+                        // Retry this knob first next block.
+                        self.next = index;
+                        return;
+                    }
+                    let Some(&(point, _)) = points.get(next) else {
+                        break;
+                    };
+                    if point as f64 > until {
+                        break;
+                    }
+                    at += 1;
+                    while at < end && timeline.at(delay, at).tick < point as f64 {
+                        at += 1;
+                    }
                 }
-                if events.len() == MAX_EVENTS {
-                    // Retry this knob first next block. Only delivered values
-                    // are remembered, so even a final, level value catches up.
-                    self.next = index;
-                    return;
-                }
-                last[index] = value;
-                let kind = NoteKind::Parameter {
-                    id: knob.parameter,
-                    value,
-                };
-                events.insert(
-                    insert,
-                    NoteEvent {
-                        offset,
-                        kind,
-                        key: 0,
-                    },
-                );
-                insert += 1;
             }
-            i += position.step;
+            i = end;
         }
     }
+}
+
+/// Remember only delivered values, so even a final, level value catches up.
+fn send_value(
+    knob: &PlanParameter,
+    tick: f64,
+    offset: u32,
+    last: &mut f32,
+    events: &mut Vec<NoteEvent>,
+) -> bool {
+    let value = knob.curve.at(tick).clamp(0.0, 1.0) as f32;
+    if !value.is_finite() || *last == value {
+        return true;
+    }
+    if events.len() == MAX_EVENTS {
+        return false;
+    }
+    *last = value;
+    let insert = events.partition_point(|event| event.offset <= offset);
+    let kind = NoteKind::Parameter {
+        id: knob.parameter,
+        value,
+    };
+    events.insert(
+        insert,
+        NoteEvent {
+            offset,
+            kind,
+            key: 0,
+        },
+    );
+    true
 }
 
 pub(crate) struct Automation<'a> {

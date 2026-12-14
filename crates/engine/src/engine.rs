@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use cpal::Stream;
 use cpal::traits::StreamTrait;
-use moss_model::{Bars, MAX_TIME, Ticks};
+use moss_model::{Bars, Curve, MAX_TIME, Ticks};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
 
 use crate::clock::{host_time_from_nanos, nanos_from_host, now_nanos};
@@ -15,7 +15,8 @@ use crate::devices::EngineError;
 use crate::input::{self, AudioInput, OfflineInput};
 use crate::live::{LiveInput, LiveReader};
 use crate::output::{self, RendererCell, Shared};
-use crate::plan::{Compiled, Plan, PlanClip, PlanPrints, TrackKey, same_clips};
+use crate::plan::{Compiled, MAX_SENDS, Plan, PlanClip, PlanPrints, TrackKey};
+use crate::plan::{same_clips, same_curve};
 use crate::playhead::Heard;
 use crate::processor::AudioProcessor;
 use crate::renderer::{Garbage, Message, Renderer, count_in_start};
@@ -68,6 +69,18 @@ struct KnownTrack {
     /// Those of the last plan.
     clips: Arc<[PlanClip]>,
     prints: Vec<PlanPrints>,
+    curves: [Option<Curve>; 3 + MAX_SENDS],
+}
+
+fn share_curve(old: &mut Option<Curve>, curve: &mut Option<Curve>) {
+    if same_curve(old.as_ref(), curve.as_ref()) {
+        return;
+    }
+    if old == curve {
+        *curve = old.clone();
+    } else {
+        *old = curve.clone();
+    }
 }
 
 /// What asks for audio.
@@ -239,6 +252,7 @@ impl Engine {
         audio.resize(blocks * OFFLINE_FRAMES * 2, 0.0);
         for block in audio.chunks_mut(OFFLINE_FRAMES * 2) {
             let now = nanos_of(*frames, rate);
+            let _guard = crate::AudioThreadGuard::enter();
             (self.shared).callback(renderer, block, 2, rate, now, now);
             *frames += OFFLINE_FRAMES as u64;
         }
@@ -407,6 +421,20 @@ impl Engine {
         for track in &mut plan.plan.tracks {
             let known = self.know_track(track.key);
             known.is_in_plan = true;
+            let a = &mut track.automation;
+            let [volume, pan, mute, sends @ ..] = &mut known.curves;
+            share_curve(volume, &mut a.volume);
+            share_curve(pan, &mut a.pan);
+            share_curve(mute, &mut a.mute);
+            for (i, old) in sends.iter_mut().enumerate() {
+                let Some(send) = track.sends.get(i) else {
+                    *old = None;
+                    continue;
+                };
+                if !same_curve(old.as_ref(), send.curve.as_ref()) {
+                    share_curve(old, &mut Arc::make_mut(&mut track.sends)[i].curve);
+                }
+            }
             if same_clips(&known.clips, &track.clips) {
                 // The audio thread sees this at a glance, however many there are.
                 track.clips = known.clips.clone();
@@ -453,6 +481,7 @@ impl Engine {
                     is_in_plan: false,
                     clips: [].into(),
                     prints: Vec::new(),
+                    curves: Default::default(),
                 },
             );
         }

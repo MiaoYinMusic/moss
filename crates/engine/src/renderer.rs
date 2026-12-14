@@ -157,6 +157,9 @@ pub(crate) struct Renderer {
     /// within [`FRAME_EPSILON`] of the position; just after a loop wraps it is
     /// exactly the loop start.
     notes_from: f64,
+    /// The first automation value of a lap belongs to the loop start,
+    /// even if its sample begins a fraction of a frame earlier.
+    automation_from: f64,
     looping: Option<(Ticks, Ticks)>,
     continuous_samples: i64,
 
@@ -245,6 +248,7 @@ impl Renderer {
             },
             frame: 0,
             notes_from: 0.0,
+            automation_from: 0.0,
             looping: None,
             continuous_samples: 0,
             run: Run::default(),
@@ -432,7 +436,7 @@ impl Renderer {
             && let Some(i) = (self.tracks.iter())
                 .position(|track| track.is_leaving && (at_once || track.has_faded_out()))
         {
-            let track = self.tracks.swap_remove(i);
+            let track = self.tracks.remove(i);
             self.retire(Garbage::Track(track));
         }
     }
@@ -460,7 +464,10 @@ impl Renderer {
         if track.place.is_some() {
             track.follow(&self.nothing, &mut self.plan);
         }
-        self.tracks.push(track);
+        // A bounce adds tracks in key order. Keep that order here too:
+        // floating-point sums on a bus must not depend on who edited first.
+        let i = self.tracks.partition_point(|t| t.key <= track.key);
+        self.tracks.insert(i, track);
     }
 
     fn replace_plan(&mut self, mut new: Box<Compiled>) {
@@ -524,6 +531,7 @@ impl Renderer {
         self.stretch.origin = position;
         self.frame = 0;
         self.notes_from = notes_from;
+        self.automation_from = notes_from;
     }
 
     fn start_run(&mut self) {
@@ -748,16 +756,13 @@ impl Renderer {
         };
         let live = (self.live).take(callback.0, self.sample_rate, callback.1, frames);
         let (stretch, frame) = (self.stretch, self.frame as i64);
-        let speed = if playing {
-            stretch.ticks_per_frame
-        } else {
-            0.0
-        };
-        self.plan.timeline.push(
-            transport.position_beats * TICKS_PER_QUARTER as f64,
-            speed,
-            frames,
-        );
+        self.plan
+            .timeline
+            .push(self.frame, frames, |at| match self.state {
+                State::Playing => stretch.tick_at(at).max(self.automation_from),
+                State::CountIn(start) => start as f64,
+                State::Stopped => stretch.tick_at(self.frame),
+            });
         self.ready.clear();
         self.waiting.clear();
         for (i, track) in self.tracks.iter_mut().enumerate() {
@@ -908,6 +913,12 @@ impl Renderer {
                 }
             }
         }
+    }
+
+    pub fn has_pending_echo(&mut self) -> bool {
+        self.tracks
+            .iter_mut()
+            .any(|track| track.processors().any(|p| p.has_pending_echo()))
     }
 
     /// Takes back all processors, for whoever may drop them.

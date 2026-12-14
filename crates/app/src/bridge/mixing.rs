@@ -530,7 +530,12 @@ fn slot_data(session: &Session, slot: &Slot) -> SlotData {
         .map(|instrument| instrument.device.name().into());
     let (state, window_open, locked_by) = match state.status {
         SlotStatus::SomebodyElses(name) => (SlotState::Ready, false, Some(name)),
-        _ if locked_by.is_some() => (SlotState::Ready, false, locked_by),
+        // On a bus, it has to run here to be heard.
+        SlotStatus::NotInstalled if locked_by.is_some() => {
+            let why = "It is not installed on this Mac, so you hear the bus without it.";
+            (SlotState::Missing(why.into()), false, locked_by)
+        }
+        status if locked_by.is_some() => (slot_status(status), false, locked_by),
         status => (slot_status(status), state.window_is_open, None),
     };
     SlotData {
@@ -582,6 +587,7 @@ fn region(session: &Session, clip: &Clip, single: bool) -> RegionData {
             Some(RegionSound::Older) => "Older",
             Some(RegionSound::Pinned) => "Pinned",
             Some(RegionSound::Loading) => "Loading…",
+            Some(RegionSound::WithoutEffects) => "Without Effects",
             _ => "No Sound",
         };
         RegionVersion {

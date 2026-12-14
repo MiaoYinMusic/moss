@@ -74,10 +74,13 @@ pub struct Print {
     pub length: Ticks,
     pub(crate) recipe: PrintRecipe,
     /// The effects, each with a hash of how it was set and how it moved.
-    pub(crate) effects: Vec<(SlotId, [u8; 32])>,
+    pub(crate) effects: Vec<EffectHash>,
     /// What went in, so that a region that was trimmed can use a part of it.
     pub(crate) pieces: Vec<PrintPiece>,
 }
+
+/// An effect with a hash of how it was set and how it moved.
+type EffectHash = (SlotId, [u8; 32]);
 
 /// Everything that decides how a print sounds, as a hash.
 pub type PrintRecipe = [u8; 32];
@@ -110,7 +113,7 @@ pub struct PrintJob {
     /// passage itself.
     pub input: Option<PrintId>,
     pub recipe: PrintRecipe,
-    pub(crate) effects: Vec<(SlotId, [u8; 32])>,
+    pub(crate) effects: Vec<EffectHash>,
 }
 
 /// A finished one.
@@ -295,7 +298,7 @@ impl Project {
         &self,
         passage: &Passage,
         segment: &Segment,
-    ) -> Option<(PrintRecipe, Vec<(SlotId, [u8; 32])>)> {
+    ) -> Option<(PrintRecipe, Vec<EffectHash>)> {
         let (start, end) = (passage.start, passage.end);
         let effects = segment.through.iter().map(|id| {
             let slot = self.slot(*id)?;
