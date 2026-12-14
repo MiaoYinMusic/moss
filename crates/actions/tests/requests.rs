@@ -750,7 +750,8 @@ fn large_phrase_pages_and_refuses_an_oversized_change() {
     assert_eq!(result["done"][1]["notes"], 5000);
     let page = d.read_region(&rig, "r1", 100).unwrap();
     assert_eq!(page["first_note_number"], 101);
-    assert_eq!(page["more"], 4800);
+    assert_eq!(page["events"].as_array().unwrap().len(), 500);
+    assert_eq!(page["more"], 4400);
     let old = rig.editor().document().clone();
     let why = perform(
         &mut d,

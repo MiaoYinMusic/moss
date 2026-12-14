@@ -240,7 +240,7 @@ impl Peer {
             self.open.store(false, Relaxed);
         }
     }
-    fn start(socket: UnixStream) -> io::Result<Self> {
+    pub(super) fn start(socket: UnixStream) -> io::Result<Self> {
         // Accepted sockets inherit O_NONBLOCK from the listener on macOS.
         socket.set_nonblocking(false)?;
         peer(&socket)?;
