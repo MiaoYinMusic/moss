@@ -42,6 +42,14 @@ fn write_all(out: &mut String, w: &Workspace) -> std::fmt::Result {
         project.bpm().get(),
         signatures.join(" ")
     )?;
+    for point in project.tempo_points() {
+        if point.id.is_none() && point.bend.is_none() {
+            continue; // The line above says it.
+        }
+        let ramp = point.bend.map(|bend| format!(" ramp {bend:.2}"));
+        let ramp = ramp.unwrap_or_default();
+        writeln!(out, "tempo point {} {}{ramp}", point.tick, point.bpm.get())?;
+    }
     for marker in project.markers() {
         writeln!(out, "marker {} {:?}", marker.tick, marker.name)?;
     }
