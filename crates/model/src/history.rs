@@ -923,8 +923,11 @@ impl Editor {
 
     /// All changes, the oldest first.
     pub fn history(&self) -> Vec<HistoryEntry> {
+        // A redo can arrive before its undo. Resolve both in the same order
+        // as the entries in the history window.
+        let steps = self.history.in_order();
         let mut undone = HashSet::new();
-        for step in &self.history.steps {
+        for step in &steps {
             match &step.change.kind {
                 ChangeKind::Undo(ids) => undone.extend(ids.iter().copied()),
                 ChangeKind::Redo(undo) => {
@@ -935,8 +938,8 @@ impl Editor {
                 _ => {}
             }
         }
-        let steps = self.history.in_order().into_iter();
         steps
+            .into_iter()
             .map(|step| HistoryEntry {
                 id: step.change.id,
                 author: step.change.author.clone(),

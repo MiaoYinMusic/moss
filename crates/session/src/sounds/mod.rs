@@ -112,6 +112,7 @@ impl Sounds {
     pub fn open(&mut self, core: &mut Core) {
         self.files.look_into(&core.store);
         self.imports.open(core);
+        bounce::report_interrupted(core);
     }
 
     /// Makes plugins and files fit the project, and collects what threads have
@@ -308,7 +309,7 @@ impl Sounds {
         self.renders.store_changed();
         self.imports.store_changed(core);
         for bounce in &mut self.bouncing {
-            bounce.store_changed();
+            bounce.store_changed(core);
         }
     }
 

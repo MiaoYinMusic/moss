@@ -332,6 +332,8 @@ mod tests {
         let folder = TempFolder::new("agent");
         let mut server = Server::open(folder.path()).unwrap();
         let mut old = connect(folder.path()).unwrap();
+        // macOS refuses this once the other end has closed.
+        old.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         send(
             &mut old,
             &Request::Hello {
@@ -347,7 +349,6 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(1));
         }
-        old.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let bytes = line(&mut BufReader::new(old), MAX).unwrap().unwrap();
         assert!(matches!(serde_json::from_slice(&bytes),Ok(Reply::Closed(text)) if text==OLD));
         let (a, mut b) = UnixStream::pair().unwrap();

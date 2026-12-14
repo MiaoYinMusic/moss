@@ -2,6 +2,8 @@
 //! long time, and get the changes of the others in any order and more than once.
 //! The seeds are fixed. To look for more, set `MOSS_SEEDS` to a number.
 
+mod song;
+
 use std::collections::{BTreeMap, HashSet};
 
 use super::*;
@@ -119,13 +121,7 @@ impl Session {
     }
 
     fn with_people(seed: u64, rng: SplitMix64, count: usize) -> Self {
-        let mut session = Self {
-            rng,
-            editors: (0..count).map(editor).collect(),
-            changes: Vec::new(),
-            missing: vec![Vec::new(); count],
-            is_online: vec![true; count],
-        };
+        let mut session = Self::empty(rng, count);
         // Start some sessions with a shared comp. Otherwise most edits of
         // takes miss because the chosen region has no folder yet.
         if seed.is_multiple_of(3) {
@@ -156,6 +152,16 @@ impl Session {
         session
     }
 
+    fn empty(rng: SplitMix64, count: usize) -> Self {
+        Self {
+            rng,
+            editors: (0..count).map(editor).collect(),
+            changes: Vec::new(),
+            missing: vec![Vec::new(); count],
+            is_online: vec![true; count],
+        }
+    }
+
     fn below(&mut self, n: usize) -> usize {
         self.rng.below(n as u64) as usize
     }
@@ -178,6 +184,11 @@ impl Session {
 
     /// Any of the things that people do. Most errors are fine, such as a lock.
     fn act(&mut self, who: usize) -> Result<(), EditError> {
+        let action = self.below(98);
+        self.perform(who, action)
+    }
+
+    fn perform(&mut self, who: usize, action: usize) -> Result<(), EditError> {
         let project = self.editors[who].project();
         let clips: Vec<_> = project.clips().map(|clip| clip.id).collect();
         let tracks: Vec<_> = project.tracks_in_order().iter().map(|t| t.id).collect();
@@ -199,7 +210,7 @@ impl Session {
             .copied()
             .filter(|&id| project.stack_kind(id).is_some())
             .collect();
-        let action = self.below(98);
+
         if action >= 90 {
             let selected = self.some(&tracks);
             let parent = self.pick(&stacks);
@@ -693,7 +704,12 @@ impl Session {
     }
 
     fn send(&mut self, who: usize) {
-        for change in self.editors[who].take_outgoing() {
+        let changes = self.editors[who].take_outgoing();
+        self.publish(who, changes);
+    }
+
+    fn publish(&mut self, who: usize, changes: Vec<Change>) {
+        for change in changes {
             let change = Change::from_bytes(&change.to_bytes()).unwrap();
             let index = self.changes.len();
             for (other, missing) in self.missing.iter_mut().enumerate() {
