@@ -24,6 +24,7 @@ pub(crate) fn pan_gains(pan: f32) -> [f32; 2] {
 }
 
 /// A pair of gains that glide to new values in a straight line.
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Fader {
     now: [f32; 2],
     target: [f32; 2],
@@ -73,6 +74,48 @@ impl Fader {
         }
     }
 
+    /// Follow a moving target. An edit crossfades from the gain we
+    /// actually reached, even if the new curve moves during the fade.
+    pub fn automate(&mut self, target: [f32; 2], edited: bool) -> [f32; 2] {
+        if edited {
+            self.remaining = self.frames;
+        }
+        self.target = target;
+        if self.remaining == 0 {
+            self.now = target;
+        } else {
+            for ((gain, step), to) in self.now.iter_mut().zip(&mut self.step).zip(target) {
+                // A fixed fader may take over at exactly this target.
+                *step = (to - *gain) / self.remaining as f32;
+                *gain += *step;
+            }
+            self.remaining -= 1;
+        }
+        self.now
+    }
+
+    /// A route which can no longer read its source fades its last
+    /// sample instead. It needs no scratch space on the source track.
+    pub fn add_to(&mut self, last: [f32; 2], left: &mut [f32], right: &mut [f32]) {
+        for (l, r) in left.iter_mut().zip(right) {
+            if self.remaining == 0 {
+                break;
+            }
+            self.remaining -= 1;
+            self.now = if self.remaining == 0 {
+                self.target
+            } else {
+                [0, 1].map(|i| self.now[i] + self.step[i])
+            };
+            *l += last[0] * self.now[0];
+            *r += last[1] * self.now[1];
+        }
+    }
+
+    pub fn value(&self) -> [f32; 2] {
+        self.now
+    }
+
     pub fn is_silent(&self) -> bool {
         self.remaining == 0 && self.now == [0.0; 2]
     }
@@ -110,31 +153,45 @@ impl DelayLine {
         self.frames[at.wrapping_sub(delay) % Self::LENGTH]
     }
 
-    /// When the delay has changed, the old one fades into the new one during this
-    /// block.
-    pub fn process(&mut self, delay: usize, left: &mut [f32], right: &mut [f32]) {
-        let delay = delay.min(Self::MAX);
-        let old_delay = self.delay.replace(delay).unwrap_or(delay);
-        if delay == 0 && old_delay == 0 {
+    /// Store a block once even when several sends read at different delays.
+    pub fn store(&mut self, needed: bool, left: &[f32], right: &[f32]) {
+        if !needed {
             self.filled = 0;
             return;
         }
+        for (i, (&l, &r)) in left.iter().zip(right).enumerate() {
+            self.frames[(self.write + i) % Self::LENGTH] = [l, r];
+        }
+        self.write = (self.write + left.len()) % Self::LENGTH;
+        self.filled = (self.filled + left.len()).min(Self::LENGTH);
+    }
+
+    pub fn tap(&self, delay: usize, old_delay: usize, left: &mut [f32], right: &mut [f32]) {
         let per_frame = 1.0 / left.len() as f32;
+        let start = self.write + Self::LENGTH - left.len();
+        let filled = self.filled.saturating_sub(left.len());
         for (i, (l, r)) in left.iter_mut().zip(right).enumerate() {
-            let at = self.write + i;
-            self.frames[at % Self::LENGTH] = [*l, *r];
-            let filled = self.filled + i;
-            let new = self.read(at, filled, delay);
+            let new = self.read(start + i, filled + i, delay);
             (*l, *r) = (new[0], new[1]);
             if delay != old_delay {
-                let old = self.read(at, filled, old_delay);
+                let old = self.read(start + i, filled + i, old_delay);
                 let mix = (i + 1) as f32 * per_frame;
                 *l = old[0] + (new[0] - old[0]) * mix;
                 *r = old[1] + (new[1] - old[1]) * mix;
             }
         }
-        self.write = (self.write + left.len()) % Self::LENGTH;
-        self.filled = (self.filled + left.len()).min(Self::LENGTH);
+    }
+
+    /// When the delay has changed, the old one fades into the new one during this
+    /// block.
+    pub fn process(&mut self, delay: usize, left: &mut [f32], right: &mut [f32]) {
+        let delay = delay.min(Self::MAX);
+        let old = self.delay.replace(delay).unwrap_or(delay);
+        let needed = delay != 0 || old != 0;
+        self.store(needed, left, right);
+        if needed {
+            self.tap(delay, old, left, right);
+        }
     }
 }
 

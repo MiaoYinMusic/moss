@@ -21,8 +21,8 @@
 //!
 //! # Latency
 //!
-//! All tracks play the same block of the song at the same time, and those with
-//! less latency are delayed afterwards, like the metronome. So everything is heard
+//! Each input waits for its slowest source. The final mix does the same,
+//! including the metronome. So everything is heard
 //! [`Renderer::latency`] frames later than without any plugins, and the playhead
 //! takes that into account.
 
@@ -31,15 +31,16 @@ use std::time::{Duration, Instant};
 use moss_model::{Bars, TICKS_PER_QUARTER, Ticks};
 use rtrb::{Consumer, Producer};
 
+use crate::automation::{Automation, TrackState};
 use crate::clips::{FRAME_EPSILON, Fades, Stretch};
 use crate::live::LiveReader;
 use crate::metronome::Metronome;
 use crate::mixer::{DelayLine, Fader};
-use crate::performance::Window;
+use crate::performance::{Scratch, Window};
 use crate::plan::{Compiled, Facts, MAX_TRACKS, Plan, PlanTrack, TrackKey, same_clips};
 use crate::playhead::{Anchor, Playhead, Run};
 use crate::processor::{AudioProcessor, MAX_BLOCK, MAX_LATENCY, Transport};
-use crate::track::{Block, Track};
+use crate::track::{Block, Stereo, Track};
 
 /// How long to wait for one plugin before looking at the others again.
 const PATIENCE: Duration = Duration::from_micros(200);
@@ -56,6 +57,7 @@ pub(crate) enum Message {
     Bypass(TrackKey, usize, bool),
     Play,
     Stop,
+    Tail,
     Seek(Ticks),
     /// Plays from that tick, after so many bars of counting in.
     Record(Ticks, u32),
@@ -131,6 +133,13 @@ pub(crate) struct Renderer {
     plan: Box<Compiled>,
     /// The capacity never changes.
     tracks: Vec<Box<Track>>,
+    /// Plan index to audio track, rebuilt after additions and removals.
+    indices: Vec<usize>,
+    inputs: Vec<Inputs>,
+    ready: Vec<usize>,
+    waiting: Vec<usize>,
+    empty: TrackState,
+    scratch: Scratch,
     /// What a track plays that is no longer in the plan.
     nothing: PlanTrack,
     live_track: Option<TrackKey>,
@@ -172,6 +181,38 @@ pub(crate) struct Renderer {
     mix: Box<[[f32; MAX_BLOCK]; 2]>,
 }
 
+#[derive(Default, Clone, Copy)]
+struct Inputs {
+    first: Option<(usize, usize)>,
+    count: usize,
+}
+
+impl Inputs {
+    fn mix(
+        &self,
+        before: &mut [Box<Track>],
+        after: &mut [Box<Track>],
+        mix: &mut Stereo,
+        plan: &Compiled,
+        nothing: &PlanTrack,
+        frames: usize,
+    ) {
+        let mut input = self.first;
+        while let Some((j, edge)) = input {
+            // The destination is borrowed separately. The graph never
+            // contains a connection from a track to itself.
+            let source = if j < before.len() {
+                &mut before[j]
+            } else {
+                &mut after[j - before.len() - 1]
+            };
+            input = source.routes.edges[edge].next;
+            let from = source.place.map_or(nothing, |p| &plan.plan.tracks[p]);
+            source.mix_into(edge, from, &plan.timeline, mix, frames);
+        }
+    }
+}
+
 impl Renderer {
     pub fn new(
         sample_rate: f64,
@@ -188,6 +229,12 @@ impl Renderer {
             inbox,
             garbage,
             tracks: Vec::with_capacity(2 * MAX_TRACKS),
+            indices: vec![usize::MAX; MAX_TRACKS],
+            inputs: vec![Inputs::default(); 2 * MAX_TRACKS + 1],
+            ready: Vec::with_capacity(2 * MAX_TRACKS),
+            waiting: Vec::with_capacity(2 * MAX_TRACKS),
+            empty: TrackState::default(),
+            scratch: Scratch::new(),
             nothing: PlanTrack::default(),
             live_track: None,
             live,
@@ -238,10 +285,9 @@ impl Renderer {
         std::mem::take(&mut self.peaks)
     }
 
-    /// How long after playing a key live it is heard, without the latency of
-    /// plugins.
+    /// Live notes traverse the compensated graph like the notes of the plan.
     pub fn live_delay_nanos(&self) -> u64 {
-        self.live.delay_nanos()
+        self.live.delay_nanos() + (self.latency as f64 * 1e9 / self.sample_rate).round() as u64
     }
 
     /// Fills `output`, interleaved, with `channels` samples per frame, and tells
@@ -341,10 +387,11 @@ impl Renderer {
                         self.start_run();
                     }
                 }
-                Message::Stop => self.stop(),
+                Message::Stop => self.stop(false),
+                Message::Tail => self.stop(true),
                 Message::Seek(tick) => {
                     self.run.seeks += 1;
-                    self.leave_place(false);
+                    self.leave_place(false, false);
                     if let State::CountIn(_) = self.state {
                         self.state = State::Playing;
                     }
@@ -353,7 +400,7 @@ impl Renderer {
                 }
                 Message::Record(tick, bars) => {
                     self.run.seeks += 1;
-                    self.leave_place(false);
+                    self.leave_place(false, false);
                     self.state = match bars {
                         0 => State::Playing,
                         _ => State::CountIn(tick),
@@ -410,21 +457,34 @@ impl Renderer {
             return self.retire(Garbage::Track(track));
         }
         track.place = self.plan.place_of(track.key);
-        if let Some(place) = track.place {
-            track.follow(&self.plan.plan.tracks[place]);
+        if track.place.is_some() {
+            track.follow(&self.nothing, &mut self.plan);
         }
         self.tracks.push(track);
     }
 
-    fn replace_plan(&mut self, new: Box<Compiled>) {
+    fn replace_plan(&mut self, mut new: Box<Compiled>) {
+        new.timeline.inherit(&mut self.plan.timeline);
         let ticks_per_frame = ticks_per_frame(&new.plan, self.sample_rate);
         let is_new_tempo = ticks_per_frame != self.stretch.ticks_per_frame;
         for track in &mut self.tracks {
             let old = (track.place).map_or(&self.nothing, |place| &self.plan.plan.tracks[place]);
+            let previous = track.place;
             track.place = match track.is_leaving {
                 true => None,
                 false => new.place_of(track.key),
             };
+            track.follow(old, &mut new);
+            if track.place.is_none() && previous.is_some_and(|p| self.plan.graph.nodes[p].has_input)
+            {
+                // A removed bus has lost its sources too.
+                for route in &mut track.routes.edges {
+                    route.held = true;
+                }
+            }
+            if let (Some(i), Some(j)) = (track.place, previous) {
+                new.states[i].inherit(&new.plan.tracks[i], &mut self.plan.states[j], old);
+            }
             let new = (track.place).map_or(&self.nothing, |place| &new.plan.tracks[place]);
             if self.state == State::Playing {
                 let (stretch, frame, fades) = (&self.stretch, self.frame, self.fades);
@@ -434,9 +494,6 @@ impl Renderer {
                 } else if !same_clips(&old.clips, &new.clips) {
                     track.fade_to(&old.clips, &new.clips, stretch, frame, fades);
                 }
-            }
-            if track.place.is_some() {
-                track.follow(new);
             }
         }
         if is_new_tempo {
@@ -451,7 +508,7 @@ impl Renderer {
     }
 
     /// Ends what is playing, and with `stop_live` also what is played live.
-    fn leave_place(&mut self, stop_live: bool) {
+    fn leave_place(&mut self, stop_live: bool, tail: bool) {
         for track in &mut self.tracks {
             let plan = (track.place).map_or(&self.nothing, |place| &self.plan.plan.tracks[place]);
             let clips: &[_] = match self.state {
@@ -459,7 +516,7 @@ impl Renderer {
                 _ => &[],
             };
             track.fade_to(clips, &[], &self.stretch, self.frame, self.fades);
-            track.let_go(stop_live);
+            track.let_go(stop_live, tail);
         }
     }
 
@@ -474,7 +531,7 @@ impl Renderer {
         self.run_is_new = true;
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self, tail: bool) {
         if self.state == State::Stopped {
             // A key can be held all the same.
             for track in &mut self.tracks {
@@ -482,7 +539,7 @@ impl Renderer {
             }
             return;
         }
-        self.leave_place(true);
+        self.leave_place(true, tail);
         let (position, notes_from) = match self.state {
             State::CountIn(tick) => (tick as f64, tick as f64),
             _ => (self.position(), self.notes_from),
@@ -493,19 +550,70 @@ impl Renderer {
     }
 
     fn begin_callback(&mut self, frames: usize) {
-        let mut latency = 0;
-        for track in &mut self.tracks {
-            (track.processors()).for_each(|processor| processor.begin_callback(frames));
-            track.latency = track.measure_latency();
-            if track.place.is_some() {
-                latency = latency.max(track.latency);
+        self.indices[..self.plan.plan.tracks.len()].fill(usize::MAX);
+        let final_mix = self.tracks.len();
+        self.inputs[..=final_mix].fill(Inputs::default());
+        for (index, track) in self.tracks.iter_mut().enumerate() {
+            track.measure_latency(frames);
+            track.routes.prune();
+            if let Some(place) = track.place {
+                self.indices[place] = index;
             }
         }
-        let latency = latency.min(MAX_LATENCY);
+
+        let mut latency = 0;
+        for &place in &self.plan.graph.order {
+            let i = self.indices[place];
+            if i == usize::MAX {
+                continue;
+            }
+            let track = &mut self.tracks[i];
+            track.latency = (track.latency + track.arrival).min(MAX_LATENCY);
+            let end = track.latency;
+            for edge in &self.plan.graph.nodes[place].edges {
+                if let Some(to) = edge.to {
+                    if let Some(target) = self.tracks.get_mut(self.indices[to]) {
+                        target.arrival = target.arrival.max(end);
+                    }
+                } else {
+                    latency = latency.max(end);
+                }
+            }
+        }
+
+        self.link_inputs(latency);
         if latency != self.latency {
             // The same position is now heard at another time.
             self.latency = latency;
             self.start_run();
+        }
+    }
+
+    fn link_inputs(&mut self, latency: usize) {
+        let final_mix = self.tracks.len();
+        // Link the inputs in stable track order, independent of the order
+        // in which remote processors finish. The last list is the final mix.
+        for i in (0..final_mix).rev() {
+            let (before, rest) = self.tracks.split_at_mut(i);
+            let (source, after) = rest.split_first_mut().expect("index is in tracks");
+            for (e, route) in source.routes.edges.iter_mut().enumerate().rev() {
+                let j = route.place.map_or(final_mix, |p| self.indices[p]);
+                route.target = if route.held { usize::MAX } else { j };
+                if j == usize::MAX || j == i {
+                    continue;
+                }
+                let arrival = if j == final_mix {
+                    latency
+                } else if j < i {
+                    before[j].input_time()
+                } else {
+                    after[j - i - 1].input_time()
+                };
+                route.delay = arrival.saturating_sub(source.latency);
+                source.needs_history |= route.delay > 0 || route.old_delay.unwrap_or(0) > 0;
+                route.next = self.inputs[j].first.replace((i, e));
+                self.inputs[j].count += usize::from(!route.held);
+            }
         }
     }
 
@@ -582,7 +690,7 @@ impl Renderer {
             self.notes_from = until;
             if let Some((end, start)) = turn {
                 if self.state == State::Playing {
-                    self.leave_place(false);
+                    self.leave_place(false, false);
                     self.run.pass = self.run.pass.saturating_add(1);
                     self.start_run();
                 }
@@ -640,32 +748,105 @@ impl Renderer {
         };
         let live = (self.live).take(callback.0, self.sample_rate, callback.1, frames);
         let (stretch, frame) = (self.stretch, self.frame as i64);
-        for track in &mut self.tracks {
-            let (plan, facts) = match track.place {
-                Some(place) => (&self.plan.plan.tracks[place], self.plan.facts[place]),
-                None => (&self.nothing, Facts::default()),
-            };
-            let window = playing.then_some(Window {
-                from: self.notes_from,
-                until,
-                offset_of: |tick| frame_in_block(&stretch, tick, frame, frames) as u32,
-            });
-            let is_live = self.live_track == Some(track.key) && !track.is_leaving;
-            let live = if is_live { live } else { &[] };
-            track.start(plan, facts, window, live, &block);
+        let speed = if playing {
+            stretch.ticks_per_frame
+        } else {
+            0.0
+        };
+        self.plan.timeline.push(
+            transport.position_beats * TICKS_PER_QUARTER as f64,
+            speed,
+            frames,
+        );
+        self.ready.clear();
+        self.waiting.clear();
+        for (i, track) in self.tracks.iter_mut().enumerate() {
+            track.pending = self.inputs[i].count;
+            if track.pending == 0 {
+                self.ready.push(i);
+            }
         }
 
-        // All first processors are at work now. Look after whichever is done.
-        let mut patience = Instant::now();
+        let mut patience = Instant::now().min(deadline);
         loop {
-            let mut waiting = 0;
-            for track in &mut self.tracks {
-                waiting += usize::from(!track.go_on(&block, patience));
+            while let Some(i) = self.ready.pop() {
+                let (before, rest) = self.tracks.split_at_mut(i);
+                let (track, after) = rest.split_first_mut().expect("ready track");
+                let (plan, facts) = match track.place {
+                    Some(p) => (&self.plan.plan.tracks[p], self.plan.facts[p]),
+                    None => (&self.nothing, Facts::default()),
+                };
+                let mix = track.prepare_input(plan, facts, &block);
+                self.inputs[i].mix(before, after, mix, &self.plan, &self.nothing, frames);
+                let state = match track.place {
+                    Some(p) => &mut self.plan.states[p],
+                    None => &mut self.empty,
+                };
+                let window = playing.then_some(Window {
+                    from: self.notes_from,
+                    until,
+                    offset_of: |tick| frame_in_block(&stretch, tick, frame, frames) as u32,
+                });
+                let is_live = self.live_track == Some(track.key) && !track.is_leaving;
+                let live = if is_live { live } else { &[] };
+                let mut automation = Automation {
+                    track: plan,
+                    timeline: &self.plan.timeline,
+                    state,
+                    frames,
+                };
+                track.start(
+                    &mut automation,
+                    facts,
+                    window,
+                    live,
+                    &mut self.scratch,
+                    &block,
+                );
+                self.waiting.push(i);
             }
-            patience = match waiting {
-                0 => return,
-                1 => deadline,
-                _ => deadline.min(Instant::now() + PATIENCE),
+
+            let mut n = 0;
+            while n < self.waiting.len() {
+                let i = self.waiting[n];
+                let track = &mut self.tracks[i];
+                let (plan, state) = match track.place {
+                    Some(p) => (&self.plan.plan.tracks[p], &mut self.plan.states[p]),
+                    None => (&self.nothing, &mut self.empty),
+                };
+                let mut automation = Automation {
+                    track: plan,
+                    timeline: &self.plan.timeline,
+                    state,
+                    frames,
+                };
+                if !track.go_on(&block, patience, &mut automation) {
+                    n += 1;
+                    continue;
+                }
+                track.finish(&automation);
+                self.waiting.swap_remove(n);
+                for e in 0..self.tracks[i].routes.edges.len() {
+                    let j = self.tracks[i].routes.edges[e].target;
+                    if let Some(target) = self.tracks.get_mut(j) {
+                        target.pending -= 1;
+                        if target.pending == 0 {
+                            self.ready.push(j);
+                        }
+                    }
+                }
+                if !self.ready.is_empty() {
+                    break;
+                }
+            }
+            patience = if !self.ready.is_empty() {
+                Instant::now().min(deadline)
+            } else {
+                match self.waiting.len() {
+                    0 => return,
+                    1 => deadline,
+                    _ => deadline.min(Instant::now() + PATIENCE),
+                }
             };
         }
     }
@@ -704,10 +885,14 @@ impl Renderer {
         for channel in &mut *self.mix {
             channel[..frames].fill(0.0);
         }
-        for track in &mut self.tracks {
-            let delay = self.latency.saturating_sub(track.latency);
-            track.mix_into(delay, &mut self.mix, frames);
-        }
+        self.inputs[self.tracks.len()].mix(
+            &mut self.tracks,
+            &mut [],
+            &mut self.mix,
+            &self.plan,
+            &self.nothing,
+            frames,
+        );
         let [left, right] = &mut *self.mix;
         (self.master).apply(&mut left[..frames], &mut right[..frames]);
         for (channel, (mix, clicks)) in self.mix.iter_mut().zip(&*self.clicks).enumerate() {
