@@ -330,8 +330,13 @@ impl Bouncing {
                 .recording
                 .as_ref()
                 .ok_or_else(|| SessionError::say("Load the region again."))?;
-            if self.snapshot.project.clip(id) != core.editor.project().clip(id)
-                || self.snapshot.project.tempo() != core.editor.project().tempo()
+            let before = &self.snapshot.project;
+            let now = core.editor.project();
+            if before.tempo() != now.tempo()
+                || before.clip(id) != now.clip(id)
+                || now
+                    .clip(id)
+                    .is_none_or(|clip| !in_place::same_clip(before, now, clip))
             {
                 return Err(SessionError::say(
                     "The region or tempo changed. Convert the region again.",

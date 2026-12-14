@@ -193,7 +193,8 @@ impl Editor {
             .collect()
     }
 
-    fn linked_sends(&self, id: SendId) -> Result<Vec<BusSend>, EditError> {
+    /// The lead send and the same slot on the strips linked for this gesture.
+    pub fn linked_sends(&self, id: SendId) -> Result<Vec<BusSend>, EditError> {
         let send = self.find_send(id)?;
         let mut sends = vec![send];
         if let Some(slot) = self

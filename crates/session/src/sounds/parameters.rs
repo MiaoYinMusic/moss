@@ -10,6 +10,7 @@ use moss_host::{ParameterEdit, ParameterInfo};
 use moss_model::{SlotId, Ticks, TrackKind};
 
 use super::Sounds;
+use super::keeper::Keeper;
 use super::live::{Phase, Running, reason};
 use super::plugins::{LoadedPlugin, Reply, answer};
 use super::rides::Hands;
@@ -33,15 +34,41 @@ pub(super) struct Parameters {
     text: VecDeque<(TextKey, Option<String>)>,
     formatting: RefCell<BTreeMap<TextKey, Reply<String>>>,
     setting: VecDeque<Setting>,
-    // Match confirmations to the exact revision the keeper saved. A later
-    // manual turn must never inherit a pending agent's identity.
-    pub(super) authors: BTreeMap<u32, crate::AgentEdit>,
     pub hurry_when_set: bool,
     pub(super) hands: Hands,
 }
 
+struct AgentTurn {
+    by: crate::AgentEdit,
+    revision: u32,
+    /// The host processes the set and this save in order. A local implementation
+    /// may finish a save before it has even accepted the set.
+    state: Option<Reply<Vec<u8>>>,
+}
+
+impl AgentTurn {
+    /// Some plug-ins apply the value only when polled. A save that already
+    /// returned the old state cannot describe that future change.
+    fn ready(&mut self, keeper: &mut Keeper, plugin: &dyn LoadedPlugin) -> bool {
+        if let Some(result) = self.state.as_mut().and_then(answer) {
+            let unchanged = plugin.changes() == self.revision.wrapping_sub(1)
+                || result.as_ref().is_ok_and(|bytes| keeper.is_baseline(bytes));
+            self.state = (!unchanged).then(|| Box::pin(std::future::ready(result)) as Reply<_>);
+        }
+        if self.state.is_some() {
+            return true;
+        }
+        if !keeper.ready(plugin) {
+            keeper.hurry(plugin, std::time::Instant::now());
+            return false;
+        }
+        self.revision = plugin.changes().wrapping_add(1);
+        true
+    }
+}
+
 struct Setting {
-    by: Option<crate::AgentEdit>,
+    agent: Option<AgentTurn>,
     id: u32,
     value: f64,
     /// Only changes from our own window start gestures. Returning to the
@@ -57,7 +84,13 @@ impl Parameters {
         self.list.as_ref()?.iter().find(|p| p.id == id)
     }
 
-    fn poll(&mut self, plugin: &dyn LoadedPlugin, core: &mut Core, slot: SlotId) {
+    fn poll(
+        &mut self,
+        plugin: &dyn LoadedPlugin,
+        core: &mut Core,
+        slot: SlotId,
+        keeper: &mut Keeper,
+    ) {
         let revision = plugin.parameter_revision();
         if self.revision != Some(revision) {
             self.revision = Some(revision);
@@ -85,7 +118,7 @@ impl Parameters {
         }
 
         self.poll_values(plugin, core, slot);
-        self.poll_settings(core, slot, plugin);
+        self.poll_settings(core, slot, plugin, keeper);
     }
 
     fn poll_values(&mut self, plugin: &dyn LoadedPlugin, core: &mut Core, slot: SlotId) {
@@ -127,10 +160,22 @@ impl Parameters {
         });
     }
 
-    fn poll_settings(&mut self, core: &mut Core, slot: SlotId, plugin: &dyn LoadedPlugin) {
+    fn poll_settings(
+        &mut self,
+        core: &mut Core,
+        slot: SlotId,
+        plugin: &dyn LoadedPlugin,
+        keeper: &mut Keeper,
+    ) {
         // Keep requests in order and use the time of the request. A refusal
         // must leave the document as it was.
         while let Some(setting) = self.setting.front_mut() {
+            if let Some(turn) = &mut setting.agent
+                && !turn.ready(keeper, plugin)
+            {
+                break;
+            }
+            let before = plugin.changes();
             let Some(result) = answer(&mut setting.reply) else {
                 break;
             };
@@ -140,8 +185,13 @@ impl Parameters {
                         let edit = ParameterEdit::Moved(setting.id, setting.value);
                         self.hands.edit(core, slot, time, edit, Some(fixed));
                     }
-                    if let Some(by) = setting.by.take() {
-                        self.authors.insert(plugin.changes(), by);
+                    if let Some(turn) = setting.agent.take() {
+                        let state = if before != plugin.changes() {
+                            plugin.save_state()
+                        } else {
+                            turn.state.unwrap_or_else(|| plugin.save_state())
+                        };
+                        keeper.capture(turn.revision, state, turn.by);
                         self.hurry_when_set = true;
                     }
                     self.values.insert(setting.id, setting.value);
@@ -172,7 +222,7 @@ impl Parameters {
             return Ok(true);
         }
         self.setting.push_back(Setting {
-            by: None,
+            agent: None,
             id,
             value,
             gesture,
@@ -180,6 +230,10 @@ impl Parameters {
             reply,
         });
         Ok(false)
+    }
+
+    pub fn waiting_for_agent(&self) -> bool {
+        self.setting.front().is_some_and(|s| s.agent.is_some())
     }
 
     pub fn is_setting(&self) -> bool {
@@ -223,7 +277,10 @@ impl Sounds {
                 continue;
             };
             let (slot, plugin, p) = (live.slot, &*running.plugin, &mut running.parameters);
-            p.poll(plugin, core, slot);
+            let Some(keeper) = running.keeper.as_mut() else {
+                continue;
+            };
+            p.poll(plugin, core, slot, keeper);
             let ending = ending_notes && core.note_rides.contains_key(&live.track);
             let closing = closing || ending;
             if ending {
@@ -404,6 +461,44 @@ impl Session {
         self.turn_parameter(slot, id, value, false, None)
     }
 
+    /// Pending includes the gap between a successful reply and the file
+    /// reaching the project. A stopped instance can no longer commit.
+    pub fn parameter_edit_pending(&self, slot: SlotId, task: u64) -> bool {
+        self.running_plugin(slot).is_some_and(|r| {
+            r.keeper.as_ref().and_then(Keeper::pending_task) == Some(task)
+                || r.parameters.setting.iter().any(|set| {
+                    set.agent
+                        .as_ref()
+                        .is_some_and(|turn| turn.by.agent.task == task)
+                })
+        })
+    }
+
+    /// A state is opaque. The previous author's whole edit must be in
+    /// history before the next author can change a single parameter.
+    pub fn prepare_parameter_edit(&mut self, slot: SlotId) -> Result<bool, SessionError> {
+        super::slots::check_is_mine(&self.core, slot)?;
+        let state = self.project().slot(slot).and_then(|s| s.state);
+        let running = self
+            .sounds
+            .running_mut(slot)
+            .ok_or_else(|| SessionError::say("Wait for the plug-in to start."))?;
+        if running.settings != state
+            || running.parameters.is_setting()
+            || running.parameters.hands.ids().next().is_some()
+        {
+            return Ok(false);
+        }
+        let Some(keeper) = &mut running.keeper else {
+            return Ok(false);
+        };
+        if !keeper.ready(&*running.plugin) {
+            keeper.hurry(&*running.plugin, std::time::Instant::now());
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     /// The saved plug-in state is the edit. Do not start a local automation ride.
     pub fn set_plugin_parameter_for(
         &mut self,
@@ -412,6 +507,11 @@ impl Session {
         value: f64,
         by: crate::AgentEdit,
     ) -> Result<(), SessionError> {
+        if !self.prepare_parameter_edit(slot)? {
+            return Err(SessionError::say(
+                "Wait for the previous plug-in settings to be saved and try again.",
+            ));
+        }
         self.turn_parameter(slot, id, value, false, Some(by))
     }
 
@@ -454,13 +554,27 @@ impl Session {
         }
         let time = self.core.engine.host_time();
         let gesture = (by.is_none() && info.can_automate).then_some((time, fixed));
-        let accepted = p.send(&*running.plugin, id, value, gesture)?;
+        let plugin = &*running.plugin;
+        let revision = plugin.changes().wrapping_add(1);
+        let accepted = p.send(plugin, id, value, gesture)?;
         if let Some(by) = by {
+            // Queue the save before returning to the caller. In particular
+            // another turn before the next tick must not enter this snapshot.
+            let state = plugin.save_state();
             if accepted {
-                p.authors.insert(running.plugin.changes(), by);
-                p.hurry_when_set = true;
+                if let Some(keeper) = &mut running.keeper {
+                    keeper.capture(revision, state, by);
+                }
             } else if let Some(request) = p.setting.back_mut() {
-                request.by = Some(by);
+                let mut turn = AgentTurn {
+                    by,
+                    revision,
+                    state: Some(state),
+                };
+                if let Some(keeper) = &mut running.keeper {
+                    turn.ready(keeper, plugin);
+                }
+                request.agent = Some(turn);
             }
         }
         if hold && gesture.is_some() {

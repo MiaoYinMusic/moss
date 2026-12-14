@@ -101,7 +101,30 @@ struct Quantize {
  "drums":{"kick":"X...x...x...x...","snare":"....x.......x..."}}
 ```
 
-`write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），AU 和 VST3 用 0 到 1。乐器轨上的 AU 和 VST3 参数曲线随片段存储，归乐器主人。直接调运行中的插件参数用 `set_parameter`，单独发，返回 `pending_step`。插件稍后回存了状态，历史中有这一步后才能撤销。
+`write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），AU 和 VST3 用 0 到 1。乐器轨上的 AU 和 VST3 参数曲线随片段存储，归乐器主人。
+
+### 插件的参数和撤销
+
+`set_parameter` 单独发。插件把所有旋钮存成一整份设置，不能把其中一个旋钮单独撤销。因此同一插槽一次只接受一个请求。有人刚拧过旋钮时，先立即把那份设置写进本人的历史。前一份还在保存时，`Desk::perform` 返回 `NotYet`，等下一次 tick 后重试原请求。窗口关闭也要保存，不能把前一个人的改动算给下一个人。
+
+接受请求时返回 `pending_step`。每次实际改动各占一行，不合并。发值时就排好这次的状态快照，回信晚也不按收到时的计数器猜作者。用 `read history` 的 `parameter_steps` 查本连接的请求，按新到旧分页。找到对应的 `pending_step`，等 `finished:true` 后看 `step`。成功时两者相同。插件拒绝、退出或没有写入单独的设置时，`step` 为 `null`，有原因提示。如果在插件真正取快照前又有人拧了旋钮，两次读到同一份合并的设置，Moss 把它留给本人，不能让 agent 撤销。此时也返回 `step:null`，先检查历史和旋钮再决定是否重试。后面又改过同一插槽时，要先撤销后面的修改。agent 不能替人撤销。
+
+### 同时改几条通道条
+
+`set_strip`、`set_output`、`add_send`、`add_effect`、`delete_track`、`duplicate_track` 选 `track` 或 `tracks` 之一。列表按给出的顺序，不能为空、不能重复。点名的轨道只要有一条不合适，整次请求就不做。原来的单数结果和 `as` 指第一项。复数结果 `tracks`、`sends`、`slots` 给出全部编号。复制的轨道按给出的顺序一起放在最后一条原轨下面。插入效果器按第一条通道条决定初始干湿比。
+
+```json
+{"label":"整理鼓组","actions":[
+  {"do":"set_strip","tracks":["Kick","Snare"],"colour":"#3A7BD5","flex":"slicing"},
+  {"do":"set_output","tracks":["Kick","Snare"],"to":"Drums"},
+  {"do":"add_send","tracks":["Kick","Snare"],"to":"Room","level_db":-12},
+  {"do":"add_effect","tracks":["Kick","Snare"],"effect":"EQ"}
+]}
+```
+
+`set_strip` 的 `name` 给多条轨道同一个名字，之后用短编号区分。`set_output` 的 `to` 和 `set_strip` 的 `output` 意思相同。推子、声像、颜色、静音和发送看第一条通道条的组。发送按位置联动，和去哪个总线无关。`add_send` 给点名的每条通道条加一个发送，额外联动的只补同一位置的下一个空槽。`set_send` 按相同的 dB 差移动电平，也能一起改总线、取样位置、旁通。`remove_send` 一起移除。默认 `take_along:true`，给 `alone:true` 或 `take_along:false` 可以忽略组。`moved_with` 列出实际跟着动的其他轨道，自动化接管的电平在 `left_out` 中说明。
+
+`set_track_inputs` 和 `arm_tracks` 分别单独发，只改这台 Mac 的设置，没有共享历史或撤销编号。两者都给 `tracks`。`set_track_inputs` 的 `first` 从 1 起，按轨道顺序连续分配，`stereo:true` 时每轨两个声道。`arm_tracks` 给 `on`，同样可以关闭联动。抢同一输入时第一条优先。结果和 `read strip` 可查实际录音启用状态和音频输入，`moved_with` 也说明哪条轨道被取消启用。不开始录音。
 
 | 要改的 | 操作和参数 |
 | --- | --- |
@@ -124,11 +147,11 @@ struct Quantize {
 | `apply_groove` | 读出一条轨道的律动（每一格早多少、晚多少、多重），再套到别的轨道上 |
 | `humanize` | 位置和力度加一点随机，带种子，同样的请求得到同样的结果 |
 
-同一个声源在好几处出现时（替身、循环），只改一次，按第一个出现的位置算，控制器和同一遍录音的起音也只动一次。用来对齐或提取律动的参考片段则算上每次循环，合成按每段实际选中的遍取起音。Quantize Locked 的编组共用第一条录音的起音，没点名的麦克风也一起动，结果的 `moved_with` 列出它们。
+同一个声源在好几处出现时（替身、循环），只改一次。格点按点名或选中的片段算，钢琴卷帘按打开的片段算。选了多个位置时，同一音符按选中范围里最早显示它的位置算。控制器和同一遍录音的起音也只动一次。交叠的 Quantize Locked 组里，已经跟过第一条参考轨的麦克风不再跟第二条。用来对齐或提取律动的参考片段则算上每次循环，合成按每段实际选中的遍取起音。Quantize Locked 的编组共用第一条录音的起音，没点名的麦克风也一起动，结果的 `moved_with` 列出它们。
 
 ### 后台任务
 
-`Desk::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `Desk::job` 查询，或用 `Desk::cancel` 取消。`finished` 为真时读取一次 `result` 或 `error`。导入、采样、归一化、就地并轨完成时才写入修改，沿用提交时的 agent 和标签。改动的编号在 `result.step`。
+`Desk::perform` 返回 `NotYet` 时，等 Session 推进后重发原请求。返回 `Done` 时，`done` 是各项结果，有实际编辑才给撤销编号 `step`。并轨、导入、采样文件导入、切片到 Sampler、归一化、导出和测量各自单独发，拿到 `job` 后，在 `Session::tick` 之后、窗口调用 `take_finished` 之前用 `Desk::job` 查询，或用 `Desk::cancel` 取消。`finished` 为真时读取一次 `result` 或 `error`。导入、采样、归一化、就地并轨完成时才写入修改，沿用提交时的 agent 和标签。改动的编号在 `result.step`。`slice_region` 完成前若有人改过 Flex 标记、音高、模式或选用的遍，转换失败，原片段继续发声，请重新转换。
 
 先保存工程再导入音频、测量或导出。导出写入工程内新的 `Export N` 目录。测量整段混音或一条轨道（含声像，不含发送返回），后台读临时 WAV 后删除，不显示导出通知。结果里的 `remarks` 列出缺失或过期的声音（包括音符用到但还没收到的采样）和没有运行的效果器。给出峰值、RMS 和五段频谱（分界 120、500、2000、8000 Hz），单位 dBFS，静音用 `null`。`loudness_lufs` 是综合响度，用与片段测量相同的表。太短（不足 400 毫秒）或低于门限时是 `null`。
 
@@ -160,11 +183,11 @@ struct Quantize {
 3. 每个操作至少有一个测试，用的是 JSON，不是 Rust 结构；`find_actions` 给的例子都真的能跑。
 4. `scripts/drive-agent.py` 通过 `moss mcp` 在共享的空工程编出十六小节，包含侧链、琶音、分组、采样切片和音高校正，调到 −16 LUFS ±1。两份工程并轨后逐样本比较。
 
-## 8. 当前操作清单（85 项）
+## 8. 当前操作清单（88 项）
 
 | 类别 | 操作 |
 | --- | --- |
-| 轨道与发送 | `add_track`、`set_strip`、`delete_track`、`duplicate_track`、`move_tracks`、`group_into_bus`、`add_send`、`set_send`、`remove_send`、`add_output_bus`、`remove_output_bus` |
+| 轨道与发送 | `add_track`、`set_strip`、`set_output`、`set_track_inputs`、`arm_tracks`、`delete_track`、`duplicate_track`、`move_tracks`、`group_into_bus`、`add_send`、`set_send`、`remove_send`、`add_output_bus`、`remove_output_bus` |
 | 混音组 | `add_group`、`set_group`、`remove_group` |
 | 效果器 | `add_effect`、`set_effect`、`move_effect`、`replace_effect`、`remove_effect`、`set_parameter`、`set_midi_chord`、`apply_midi_effects` |
 | Sampler | `add_zone`、`set_zone`、`map_zones`、`remove_zone`、`slice_region` |
