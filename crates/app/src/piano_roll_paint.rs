@@ -301,6 +301,7 @@ impl PianoRoll {
                         .child(format!("{chosen} selected")),
                 )
             })
+            .when(locked.is_none(), |bar| bar.child(self.quantize_button(cx)))
             .child(
                 ui::group()
                     .child(tool(
@@ -342,6 +343,88 @@ impl PianoRoll {
                     )
                     .child(self.snap_button(snap, cx)),
             )
+    }
+
+    fn quantize_button(&self, cx: &Context<Self>) -> Div {
+        use crate::inspector::{QField, Quantize};
+        let options = QField::ALL.map(|field| {
+            let mut row = div().flex().items_center().gap_1().child(field.label());
+            if let Some((subject, editor)) = &self.q_edit
+                && *subject == field
+            {
+                return row.child(
+                    div()
+                        .w(px(56.))
+                        .child(editor.field.clone())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                );
+            }
+            let value = field.value(self.q);
+            let text = if field == QField::Range {
+                value.clone()
+            } else {
+                format!("{value}%")
+            };
+            row = row.child(
+                ui::button(format!("roll-{}", field.label()), text)
+                    .w(px(52.))
+                    .justify_center()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |p, _, w, cx| {
+                            // The toolbar normally takes focus on a press.
+                            cx.stop_propagation();
+                            let editor = ui::Editor::open(
+                                value.clone(),
+                                w,
+                                cx,
+                                move |p: &mut Self, text, _| field.set(&mut p.q, text),
+                                |p| p.q_edit = None,
+                            );
+                            p.q_edit = Some((field, editor));
+                            cx.notify();
+                        }),
+                    ),
+            );
+            row
+        });
+        let menu = ui::menu_button("roll-quantize", "Quantize", self.q_menu).on_click(cx.listener(
+            |p, _, _, cx| {
+                p.q_menu = !p.q_menu;
+                cx.notify();
+            },
+        ));
+        let mut button = div().relative().child(menu);
+        if self.q_menu {
+            let rows = Quantize::ALL.into_iter().skip(1).map(|q| {
+                let grid = crate::bridge::mixing::grid(q);
+                ui::menu_row(
+                    format!("roll-q-{}", q.label()),
+                    q.label(),
+                    self.q_grid.unwrap_or_else(|| self.step()) == grid,
+                )
+                .on_click(cx.listener(move |p, _, _, cx| {
+                    p.q_grid = Some(grid);
+                    p.q_menu = false;
+                    if p.editable() && !p.selected.is_empty() {
+                        cx.emit(RollEvent::Quantize {
+                            ids: p.selected.clone(),
+                            grid,
+                            options: p.q,
+                        });
+                    }
+                    cx.notify();
+                }))
+            });
+            button = button.child(ui::menu_below(
+                rows,
+                cx.listener(|p, _, _, cx| {
+                    p.q_menu = false;
+                    cx.notify();
+                }),
+            ));
+        }
+        ui::group().child(button).children(options)
     }
 
     fn snap_button(&self, snap: &'static str, cx: &Context<Self>) -> Div {

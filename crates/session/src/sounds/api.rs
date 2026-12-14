@@ -142,6 +142,12 @@ impl Session {
     }
 
     pub fn slot_state(&self, slot: SlotId) -> SlotState {
+        if self.midi_effect(slot).is_some() {
+            return SlotState {
+                status: SlotStatus::Ready,
+                ..Default::default()
+            };
+        }
         self.sounds.slot_state(&self.core, slot)
     }
 

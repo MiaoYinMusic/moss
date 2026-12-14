@@ -128,7 +128,11 @@ fn write_track(
     if track.ignores_automation {
         writeln!(out, "  automation off")?;
     }
-    for slot in project.slots(track.id) {
+    for slot in project
+        .midi_slots(track.id)
+        .iter()
+        .chain(project.slots(track.id))
+    {
         let owner = slot.owner.and_then(|id| project.person(id));
         let state = session.slot_state(slot.id);
         writeln!(
@@ -147,6 +151,11 @@ fn write_track(
             if let Some(knob) = effect
                 .and_then(|effect| effect.parameter(*id))
                 .or_else(|| session.instrument(slot.id)?.parameter(*id))
+                .or_else(|| {
+                    moss_session::midi_parameters(session.midi_effect(slot.id)?)
+                        .iter()
+                        .find(|p| p.id == *id)
+                })
             {
                 let (group, name) = (knob.group, knob.name);
                 writeln!(out, "    knob {group:?} {name:?} {}", knob.text(*value))?;

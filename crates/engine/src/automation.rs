@@ -104,12 +104,14 @@ pub(crate) struct TrackState {
     pub instrument_delay: Option<DelayLine>,
     pub pair_delay: Option<(usize, DelayLine)>,
     pub prints: Vec<PrintInput>,
+    pub midi: Option<moss_model::MidiPlayer>,
 }
 
 impl TrackState {
     pub fn new(track: &PlanTrack, has_input: bool, sample_rate: f64) -> Self {
         Self {
             prints: PrintInput::prepare(track, sample_rate),
+            midi: track.midi_fx.as_ref().map(|_| Default::default()),
             residual: [0.0; 2],
             last: vec![f32::NAN; track.automation.parameters.len()],
             pair_delay: None,
@@ -118,6 +120,9 @@ impl TrackState {
     }
 
     pub fn inherit(&mut self, new: &PlanTrack, old: &mut Self, previous: &PlanTrack) {
+        if crate::performance::same_score(new, previous) {
+            std::mem::swap(&mut self.midi, &mut old.midi);
+        }
         for (value, extra) in self.residual.iter_mut().zip(old.residual) {
             *value += extra;
         }

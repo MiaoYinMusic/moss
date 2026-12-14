@@ -661,7 +661,15 @@ impl Shell {
         let quantize = Quantize::of_division(self.timeline.read(cx).grid.division);
         let regions = self.document.read(cx).selected_regions();
         let regions = regions.map(|clip| clip.id.raw()).collect();
-        self.region_event(&RegionEvent::SetQuantize { regions, quantize }, cx);
+        let options = self.mixing.inspector.read(cx).q;
+        self.region_event(
+            &RegionEvent::SetQuantize {
+                regions,
+                quantize,
+                options,
+            },
+            cx,
+        );
     }
 
     pub fn transpose(&mut self, semitones: i8, cx: &mut Context<Self>) {
@@ -1179,7 +1187,10 @@ impl Shell {
     /// The window of a plug-in, or the panel of one of Moss's own effects.
     fn open_plugin(&mut self, slot: SlotId, cx: &mut Context<Self>) {
         self.document.update(cx, |w, cx| {
-            match w.session().effect(slot).is_some() || w.session().instrument(slot).is_some() {
+            match w.session().midi_effect(slot).is_some()
+                || w.session().effect(slot).is_some()
+                || w.session().instrument(slot).is_some()
+            {
                 true => self.effects.open(w.session(), slot, cx),
                 false => drop(w.change(cx, |session| session.open_plugin_window(slot))),
             };
@@ -1191,7 +1202,13 @@ impl Shell {
     pub fn toggle_plugin_windows(&mut self, cx: &mut Context<Self>) {
         let w = self.document.read(cx);
         let project = w.project();
-        let slots_of = |track: TrackId| project.slots(track).iter().map(|slot| slot.id);
+        let slots_of = |track: TrackId| {
+            project
+                .midi_slots(track)
+                .iter()
+                .chain(project.slots(track))
+                .map(|slot| slot.id)
+        };
         let strips = project.strips_in_order().into_iter();
         let all: Vec<_> = strips.flat_map(|strip| slots_of(strip.id)).collect();
         let is_open = |id: &SlotId| w.session().slot_state(*id).window_is_open;
@@ -1255,7 +1272,17 @@ impl Shell {
     // ---- drawing -----------------------------------------------------------
 
     fn render_lower(&mut self, lower: Lower, room: Pixels, cx: &mut Context<Self>) -> Div {
-        let height = self.layout.lower_height(lower, room);
+        let mut height = self.layout.lower_height(lower, room);
+        // Only grow the default mixer. A musician who moved the splitter
+        // keeps that size and can scroll the rack above the faders.
+        if lower == Lower::Mixer && height == Layout::default().lower_height(lower, room) {
+            let wanted = px(self.mixing.mixer.read(cx).preferred_height);
+            if wanted > height {
+                let mut layout = self.layout.clone();
+                layout.set_lower_height(lower, wanted, room);
+                height = layout.lower_height(lower, room);
+            }
+        }
         let edge = div()
             .id("splitter")
             .debug_selector(|| "splitter".into())

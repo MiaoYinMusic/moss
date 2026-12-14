@@ -229,7 +229,7 @@ fn identity(device: &Device) -> Option<PluginId> {
     match device {
         Device::Vst3(p) => Some(PluginId::Vst3(p.class_id)),
         Device::AudioUnit(p) => Some(PluginId::AudioUnit(p.class_id)),
-        Device::BuiltIn(_) | Device::Instrument { .. } => None,
+        Device::BuiltIn(_) | Device::MidiFx(_) | Device::Instrument { .. } => None,
     }
 }
 

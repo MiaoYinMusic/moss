@@ -47,6 +47,9 @@ pub(crate) fn instrument_of(device: &Device) -> Option<crate::Instrument> {
 }
 
 pub(crate) fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]> {
+    if let Some(effect) = device.midi_effect() {
+        return Some(midi_parameters(effect));
+    }
     if let Some(kind) = instrument_of(device) {
         return Some(kind.parameters());
     }
@@ -121,6 +124,9 @@ impl Session {
     }
 
     pub fn load_preset(&mut self, slot: SlotId, index: usize) -> Result<(), SessionError> {
+        if self.midi_effect(slot).is_some() {
+            return Ok(self.core.editor.load_midi_preset(slot, index)?);
+        }
         let kind = self
             .instrument(slot)
             .ok_or_else(|| SessionError::say("Select a built-in instrument."))?;
@@ -188,7 +194,12 @@ impl Session {
     pub fn knob(&self, slot: SlotId, id: u16) -> Option<f64> {
         let parameter = parameter(self.project().slot(slot)?, id)?;
         if let Some(position) = self.moved_to(Automated::Knob(slot, id)) {
-            return Some(parameter.from_unit(position));
+            let value = parameter.from_unit(position);
+            return Some(if self.midi_effect(slot).is_some() {
+                value.round()
+            } else {
+                value
+            });
         }
         // Not by way of its position, which would round it.
         let value = self.project().slot(slot)?.knobs.get(&id);
@@ -267,5 +278,73 @@ impl Session {
     pub fn effect_output(&self, slot: SlotId, into: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent(into))
+    }
+}
+
+/// Use the same linear knob travel as the tick processor in the model.
+pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Parameter] {
+    use moss_effects::{Kind, Parameter, Unit};
+    static TABLE: std::sync::OnceLock<[Vec<Parameter>; 6]> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        crate::MidiEffect::ALL.map(|fx| {
+            fx.knobs()
+                .iter()
+                .map(|k| {
+                    let kind = if k.choices.is_empty() {
+                        let unit = match k.id {
+                            3003 | 3004 | 3030 => Unit::Percent,
+                            3011..=3016 | 3020 | 3043 | 3050 => Unit::Semitones,
+                            _ => Unit::Factor,
+                        };
+                        Kind::Range {
+                            min: k.min.into(),
+                            mid: f64::from(k.min + k.max) / 2.,
+                            max: k.max.into(),
+                            unit,
+                        }
+                    } else if k.id == 3005 {
+                        Kind::Switch
+                    } else {
+                        Kind::Choice(k.choices)
+                    };
+                    Parameter {
+                        id: k.id,
+                        name: k.name,
+                        group: "",
+                        kind,
+                        default: k.default.into(),
+                    }
+                })
+                .collect()
+        })
+    });
+    &table[fx as usize]
+}
+
+impl Session {
+    pub fn midi_effect(&self, slot: SlotId) -> Option<crate::MidiEffect> {
+        self.project().slot(slot)?.device.midi_effect()
+    }
+    pub fn insert_midi_effect(
+        &mut self,
+        track: TrackId,
+        effect: crate::MidiEffect,
+        index: Option<usize>,
+    ) -> Result<SlotId, SessionError> {
+        Ok(self.core.editor.insert_midi_effect(track, effect, index)?)
+    }
+    pub fn set_midi_chord(
+        &mut self,
+        slot: SlotId,
+        key: u8,
+        notes: &[u8],
+    ) -> Result<(), SessionError> {
+        Ok(self.core.editor.set_midi_chord(slot, key, notes)?)
+    }
+    pub fn apply_midi_effects(
+        &mut self,
+        regions: &[moss_model::ClipId],
+    ) -> Result<(), SessionError> {
+        Ok(self.core.editor.apply_midi_effects(regions)?)
     }
 }

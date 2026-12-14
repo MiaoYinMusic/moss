@@ -21,6 +21,8 @@
 
 mod automation;
 mod effects;
+pub use effects::midi_parameters;
+pub use moss_model::MidiEffect;
 mod error;
 mod midi_files;
 mod ownership;

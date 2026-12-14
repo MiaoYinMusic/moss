@@ -115,6 +115,10 @@ Work on the verse while your collaborator records a chorus. Listen independently
 
 Moss follows Logic Pro's layout and key commands. Double-click a MIDI region to open the Piano Roll. Drag notes to change pitch or timing, edit velocity and press `Q` to quantize a selection. In the Tracks area, `⌘T` splits regions at the playhead.
 
+Choose **MIDI FX** above the instrument to add an Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer. Up to eight run from top to bottom. The keyboard and regions play through them together. Moss records the original performance. To edit the generated notes, select the regions and click **Apply MIDI Effects to Region** in the Inspector. This bypasses the chain for the whole track. Undo restores both the notes and the chain.
+
+Use **More** in the region Inspector or the Piano Roll toolbar to set **Q-Swing**, **Q-Strength** and **Q-Range** before quantizing. A positive range moves notes within that many ticks of the grid. A negative range moves only notes farther away. Zero includes every note.
+
 ![MIDI notes and their velocity bars in the Piano Roll](docs/images/piano-roll.png)
 
 ### Mix and bounce

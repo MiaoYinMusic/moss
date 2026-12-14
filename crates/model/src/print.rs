@@ -291,10 +291,7 @@ impl Project {
                     });
                     continue;
                 }
-                let at = self
-                    .tempo
-                    .constant()
-                    .is_none()
+                let at = (self.tempo.constant().is_none() || self.has_midi_fx(clip.sound_from))
                     .then_some((start, clip.source_start));
                 let key = (clip.source, clip.sound_from, clip.pinned, at);
                 let found = versions
@@ -388,7 +385,16 @@ impl Project {
         clip.length = passage.end - passage.start;
         clip.repeats_until = passage.end;
         clip.looped = crate::Loop::Off;
-        Some(self.performance_alone(&[&clip]))
+        let mut music = self.performance_alone(&[&clip]);
+        if let Some(notes) = self.midi_part(&clip, passage.start) {
+            music.notes = notes;
+            if self.midi_chain(passage.track).is_some_and(|c| c.has_arp()) {
+                music
+                    .controls
+                    .retain(|c| c.kind != crate::ControlKind::Controller(64));
+            }
+        }
+        Some(music)
     }
 
     fn hashed_pieces(&self, passage: &Passage) -> Option<Vec<Piece>> {
@@ -674,6 +680,8 @@ impl Project {
     fn settings_hash(&self, slot: &Slot, start: Ticks, end: Ticks) -> Option<[u8; 32]> {
         let mut hash = Sha256::new();
         match &slot.device {
+            // Its notes are hashed. This one does not go through the sound.
+            Device::MidiFx(_) => return None,
             Device::Vst3(plugin) | Device::AudioUnit(plugin) => {
                 hash.update(if slot.device.is_audio_unit() {
                     b"au  "

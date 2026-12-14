@@ -58,7 +58,7 @@ pub enum Quantize {
 }
 
 impl Quantize {
-    const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Off,
         Self::Quarter,
         Self::Eighth,
@@ -85,7 +85,7 @@ impl Quantize {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
             Self::Quarter => "1/4",
@@ -114,7 +114,9 @@ pub enum RegionEvent {
         regions: Vec<u128>,
         looped: bool,
     },
+    ApplyMidi(Vec<u128>),
     SetQuantize {
+        options: moss_model::QuantizeOptions,
         regions: Vec<u128>,
         quantize: Quantize,
     },
@@ -168,6 +170,7 @@ pub enum RegionEvent {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Property {
+    Quantize(QField),
     RegionName,
     TrackName,
     Transpose,
@@ -187,7 +190,48 @@ struct QuantizeMenu {
     previous: Option<FocusHandle>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum QField {
+    Swing,
+    Strength,
+    Range,
+}
+
+impl QField {
+    pub const ALL: [Self; 3] = [Self::Swing, Self::Strength, Self::Range];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Swing => "Q-Swing",
+            Self::Strength => "Q-Strength",
+            Self::Range => "Q-Range",
+        }
+    }
+    pub fn value(self, q: moss_model::QuantizeOptions) -> String {
+        match self {
+            Self::Swing => format!("{:.0}", q.swing * 100.),
+            Self::Strength => format!("{:.0}", q.strength * 100.),
+            Self::Range => (q.range / moss_model::TICKS_PER_SHOWN_TICK).to_string(),
+        }
+    }
+    pub fn set(self, q: &mut moss_model::QuantizeOptions, text: &str) -> bool {
+        let Ok(v) = text.trim_end_matches('%').trim().parse::<i64>() else {
+            return false;
+        };
+        match self {
+            Self::Swing if (1..=99).contains(&v) => q.swing = v as f64 / 100.,
+            Self::Strength if (0..=100).contains(&v) => q.strength = v as f64 / 100.,
+            Self::Range if (-960..=960).contains(&v) => {
+                q.range = v * moss_model::TICKS_PER_SHOWN_TICK
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 pub struct Inspector {
+    pub q: moss_model::QuantizeOptions,
+    has_fx: bool,
     mixer: Entity<Mixer>,
     regions: Vec<RegionData>,
     track: Option<(u128, String, StripKind)>,
@@ -208,6 +252,8 @@ impl Inspector {
             .detach();
         Self {
             mixer,
+            q: Default::default(),
+            has_fx: false,
             regions: vec![],
             track: None,
             follow_tempo: None,
@@ -226,6 +272,9 @@ impl Inspector {
         follow_tempo: Option<bool>,
         cx: &mut Context<Self>,
     ) {
+        self.has_fx = selected
+            .as_ref()
+            .is_some_and(|d| d.slots.iter().any(|s| s.midi && !s.bypassed));
         let track = selected.as_ref().map(|s| (s.track, s.name.clone(), s.kind));
         if self.track.as_ref().map(|t| t.0) != track.as_ref().map(|t| t.0)
             || self
@@ -277,6 +326,7 @@ impl Inspector {
         }
         let regions = self.ids();
         let event = match property {
+            Property::Quantize(field) => return field.set(&mut self.q, text),
             Property::TrackName => {
                 if let Some((track, _, _)) = &self.track {
                     cx.emit(StripEvent::Rename {
@@ -485,6 +535,14 @@ impl Inspector {
                 Some(text) if matches!(property, Property::FadeIn | Property::FadeOut) => {
                     format!("{text} ms")
                 }
+                Some(text)
+                    if matches!(
+                        property,
+                        Property::Quantize(QField::Strength | QField::Swing)
+                    ) =>
+                {
+                    format!("{text} %")
+                }
                 Some(text) if property == Property::Stretch => format!("{text} %"),
                 Some(text) if property == Property::Gain => format!("{text} dB"),
                 Some(text) => text.clone(),
@@ -498,6 +556,36 @@ impl Inspector {
                     .rounded(px(5.)),
             )
         };
+        if regions.iter().all(|r| r.quantize.is_some()) {
+            panel = panel.child(
+                ui::toggle("region-more", "More", self.more)
+                    .h(px(22.))
+                    .child(ui::chevron())
+                    .on_click(cx.listener(|p, _, _, cx| {
+                        p.more = !p.more;
+                        cx.notify();
+                    })),
+            );
+            if self.more {
+                for field in QField::ALL {
+                    panel = panel.child(number(
+                        field.label(),
+                        Property::Quantize(field),
+                        Some(field.value(self.q)),
+                    ));
+                }
+            }
+            if self.has_fx {
+                panel = panel.child(
+                    ui::button("apply-midi-fx", "Apply MIDI Effects to Region")
+                        .h(px(24.))
+                        .justify_center()
+                        .on_click(cx.listener(|p, _, _, cx| {
+                            cx.emit(RegionEvent::ApplyMidi(p.ids()));
+                        })),
+                );
+            }
+        }
         if regions.iter().all(|r| r.transpose.is_some()) {
             panel = panel.child(number(
                 "Transpose",
@@ -758,6 +846,7 @@ impl Inspector {
             }
             if let Some(quantize) = choice {
                 cx.emit(RegionEvent::SetQuantize {
+                    options: self.q,
                     regions: self.ids(),
                     quantize,
                 });
@@ -917,6 +1006,7 @@ mod tests {
             events.try_recv().unwrap(),
             RegionEvent::SetQuantize {
                 regions: vec![23, 99],
+                options: Default::default(),
                 quantize: Quantize::SixteenthTriplet
             }
         );

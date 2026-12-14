@@ -2120,3 +2120,112 @@ fn drive_region_print_owner() {
     });
     owner.close();
 }
+
+#[test]
+fn midi_fx_shared_synth_apply_and_undo() {
+    use moss_model::{ControlKind, MidiEffect, NewControl, UndoScope};
+    let mut anna = Rig::new("Anna");
+    let mut ben = share(&mut anna);
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Pulse", None))
+        .unwrap();
+    anna.insert_instrument(track, moss_session::Instrument::Synth)
+        .unwrap();
+    let clip = play_notes(&mut anna, track, 0, &[60, 62, 65]);
+    let source = anna.project().clip(clip).unwrap().source;
+    let arp = anna
+        .insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    anna.turn_knobs(arp, &[(3003, Some(60.))]).unwrap();
+    ben.edit(|e| {
+        e.group("Change pulse", |e| {
+            e.turn_knobs(arp, &[(3001, Some(10.))])?;
+            e.add_notes(
+                source,
+                &[NewNote {
+                    start: 0,
+                    length: BEAT,
+                    key: 67,
+                    velocity: 97,
+                }],
+            )?;
+            e.add_controls(
+                source,
+                &[NewControl {
+                    tick: 0,
+                    kind: ControlKind::Controller(1),
+                    amount: 0.2,
+                }],
+            )?;
+            Ok(())
+        })
+    })
+    .unwrap();
+    agree(&mut anna, &mut ben);
+    let before = anna.project().performance(track);
+    assert_eq!(before.notes.len(), 16);
+    assert_eq!(before.notes[1].key, 67);
+    let sound = bounce(&mut anna);
+    assert!(peak(&sound) > 0.001);
+    assert!(sound == bounce(&mut ben));
+    ben.apply_midi_effects(&[clip]).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(anna.project().slot(arp).unwrap().bypassed);
+    assert_eq!(anna.project().performance(track), before);
+    assert!(sound == bounce(&mut anna));
+    ben.undo(UndoScope::Edits).unwrap();
+    agree(&mut anna, &mut ben);
+    assert!(!anna.project().slot(arp).unwrap().bypassed);
+    assert_eq!(anna.project().notes(source).len(), 4);
+    assert_eq!(anna.project().performance(track), before);
+
+    // A shared instrument feeding Anna's effect is printed for Ben. His
+    // MIDI edit must invalidate that print just like a change to the notes.
+    let effect = add_effect(&mut anna, track, effect(), 128);
+    let printed = hear_the_same(&mut anna, &mut ben);
+    assert!(peak(&printed) > 0.001);
+    ben.turn_knobs(arp, &[(3001, Some(4.))]).unwrap();
+    ben.tick();
+    assert_eq!(ben.missing_effects(clip), [effect]);
+    let slower = hear_the_same(&mut anna, &mut ben);
+    let length = printed.len().min(slower.len());
+    assert!(difference(&printed[..length], &slower[..length]) > 0.001);
+}
+
+#[test]
+fn midi_fx_are_in_annas_instrument_version_and_locked_like_the_notes() {
+    use moss_model::MidiEffect;
+    let mut anna = Rig::new("Anna");
+    let mut ben = share(&mut anna);
+    let (track, _) = anna.add_instrument("Keys");
+    let clip = play_notes(&mut anna, track, 0, &[60, 64]);
+    let arp = anna
+        .insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let wet = hear_the_same(&mut anna, &mut ben);
+    assert!(peak(&wet) > 0.001);
+    let recipe = |s: &Session| {
+        s.project()
+            .recipe_for(s.project().clip(clip).unwrap())
+            .unwrap()
+    };
+    let original = recipe(&ben);
+    assert!(ben.apply_midi_effects(&[clip]).is_err());
+    assert!(ben.turn_knobs(arp, &[(3001, Some(1.))]).is_err());
+    assert!(ben.bypass_plugin(arp, true).is_err());
+    assert!(ben.remove_plugin(arp).is_err());
+    assert!(
+        ben.edit(|e| e.add_points(Automated::Knob(arp, 3001), &[(0, 0.)]))
+            .is_err()
+    );
+    anna.edit(|e| e.add_points(Automated::Knob(arp, 3001), &[(0, 10. / 11.)]))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    assert_ne!(recipe(&ben), original);
+    assert_eq!(ben.region_sound(clip), Some(RegionSound::Older));
+    let fast = hear_the_same(&mut anna, &mut ben);
+    // Changing the last gate also changes the length of the rendered tail.
+    let common = wet.len().min(fast.len());
+    assert!(difference(&wet[..common], &fast[..common]) > 0.005);
+}
