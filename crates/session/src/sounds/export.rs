@@ -1,0 +1,404 @@
+//! File > Export and Bounce in Place. Resolve the selection and range once,
+//! before the job waits behind any earlier exports.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use moss_media::Format;
+use moss_model::{ClipId, FileHash, MAX_TIME, Project, Ticks, TrackId};
+use serde::{Deserialize, Serialize};
+
+use crate::{BounceRange, Session, SessionError};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct JobId(pub(super) u64);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BounceResult {
+    pub tracks: Vec<TrackId>,
+    pub regions: Vec<ClipId>,
+    pub files: Vec<PathBuf>,
+    pub recordings: Vec<FileHash>,
+    pub remarks: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Normalize {
+    #[default]
+    Off,
+    OverloadProtection,
+    On,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenderOptions {
+    pub bypass_effects: bool,
+    pub include_tail: bool,
+    /// Perform the fader, pan and mute curves. Otherwise copy them for in-place audio.
+    pub include_volume_pan: bool,
+    pub normalize: Normalize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ExportOptions {
+    pub range: BounceRange,
+    pub format: Format,
+    pub render: RenderOptions,
+}
+
+impl Default for ExportOptions {
+    fn default() -> Self {
+        Self {
+            range: BounceRange::Song,
+            format: Format::Pcm24,
+            render: RenderOptions::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Destination {
+    #[default]
+    NewTrack,
+    Replace,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FilesPerBounce {
+    #[default]
+    One,
+    Track,
+    Region,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceAction {
+    Leave,
+    #[default]
+    Mute,
+    Delete,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InPlaceOptions {
+    /// Empty chooses the source name with “_bip”.
+    pub name: String,
+    pub destination: Destination,
+    pub files: FilesPerBounce,
+    pub source: SourceAction,
+    pub tail_in_region: bool,
+    pub render: RenderOptions,
+}
+
+impl Default for InPlaceOptions {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            destination: Destination::NewTrack,
+            files: FilesPerBounce::One,
+            source: SourceAction::Mute,
+            tail_in_region: true,
+            render: RenderOptions {
+                include_tail: true,
+                ..RenderOptions::default()
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum BounceSource {
+    Tracks(Vec<TrackId>),
+    Regions(Vec<ClipId>),
+}
+
+pub(super) struct Piece {
+    pub name: String,
+    pub range: (Ticks, Ticks),
+    pub tracks: Vec<TrackId>,
+    pub clips: BTreeSet<ClipId>,
+    pub path: Option<PathBuf>,
+}
+
+pub(super) enum Purpose {
+    Mix,
+    Export,
+    Place(InPlaceOptions, bool),
+}
+
+pub(super) struct Request {
+    pub pieces: Vec<Piece>,
+    pub render: RenderOptions,
+    pub format: Format,
+    pub purpose: Purpose,
+}
+
+impl Session {
+    /// The save panel has already asked before replacing a mix.
+    pub fn bounce(
+        &mut self,
+        path: &Path,
+        range: BounceRange,
+        format: Format,
+    ) -> Result<JobId, SessionError> {
+        let range = self.bounce_range(range)?;
+        if !path.parent().is_some_and(Path::is_dir) || path.file_name().is_none() {
+            return Err(SessionError::say(
+                "The folder for the bounce does not exist. Choose another one.",
+            ));
+        }
+        let piece = Piece {
+            name: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            path: Some(path.into()),
+            range,
+            tracks: Vec::new(),
+            clips: BTreeSet::new(),
+        };
+        self.enqueue(Request {
+            pieces: vec![piece],
+            purpose: Purpose::Mix,
+            format,
+            render: RenderOptions {
+                include_tail: true,
+                include_volume_pan: true,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn export_tracks(
+        &mut self,
+        tracks: &[TrackId],
+        folder: &Path,
+        options: ExportOptions,
+    ) -> Result<JobId, SessionError> {
+        self.export(BounceSource::Tracks(tracks.to_vec()), folder, options)
+    }
+
+    pub fn export_regions(
+        &mut self,
+        regions: &[ClipId],
+        folder: &Path,
+        options: ExportOptions,
+    ) -> Result<JobId, SessionError> {
+        self.export(BounceSource::Regions(regions.to_vec()), folder, options)
+    }
+
+    fn export(
+        &mut self,
+        source: BounceSource,
+        folder: &Path,
+        options: ExportOptions,
+    ) -> Result<JobId, SessionError> {
+        if !folder.is_dir() {
+            return Err(SessionError::say(
+                "Choose an existing folder for the audio files.",
+            ));
+        }
+        let regions = matches!(source, BounceSource::Regions(_));
+        let grouping = if regions {
+            FilesPerBounce::Region
+        } else {
+            FilesPerBounce::Track
+        };
+        let mut pieces = source.pieces(self.project(), grouping)?;
+        let range = self.bounce_range(options.range)?;
+        let mut used = BTreeSet::new();
+        for piece in &mut pieces {
+            if regions {
+                piece.range = (range.0.max(piece.range.0), range.1.min(piece.range.1));
+                if piece.range.0 >= piece.range.1 {
+                    return Err(SessionError::say(
+                        "A selected region lies outside the range. Choose Song or adjust the cycle.",
+                    ));
+                }
+            } else {
+                piece.range = range;
+            }
+            let base = safe_name(&piece.name);
+            for number in 1.. {
+                let name = if number == 1 {
+                    format!("{base}.wav")
+                } else {
+                    format!("{base} {number}.wav")
+                };
+                let path = folder.join(&name);
+                if used.insert(name.to_lowercase())
+                    && path.symlink_metadata().is_err()
+                    && !self.sounds.reserved(&path)
+                {
+                    piece.path = Some(path);
+                    break;
+                }
+            }
+        }
+        self.enqueue(Request {
+            pieces,
+            render: options.render,
+            format: options.format,
+            purpose: Purpose::Export,
+        })
+    }
+
+    fn bounce_range(&self, range: BounceRange) -> Result<(Ticks, Ticks), SessionError> {
+        let (start, end) = match range {
+            BounceRange::Song => (0, self.project().end()),
+            BounceRange::Cycle => self.core.transport.cycle.ok_or_else(|| {
+                SessionError::say("There is no cycle range. Drag one in the ruler first.")
+            })?,
+            BounceRange::Ticks(start, end) => (start, end),
+        };
+        if start < 0 || start >= end || end > MAX_TIME {
+            return Err(SessionError::say(
+                "There is nothing to bounce. Add a region, or choose a valid range.",
+            ));
+        }
+        Ok((start, end))
+    }
+
+    pub fn bounce_in_place(
+        &mut self,
+        source: BounceSource,
+        options: InPlaceOptions,
+    ) -> Result<JobId, SessionError> {
+        let tracks = matches!(source, BounceSource::Tracks(_));
+        let mut pieces = source.pieces(self.project(), options.files)?;
+        for (index, piece) in pieces.iter_mut().enumerate() {
+            piece.name = match options.name.trim() {
+                "" => format!("{}_bip", piece.name),
+                name if index == 0 => name.to_owned(),
+                name => format!("{name} {}", index + 1),
+            };
+        }
+        self.enqueue(Request {
+            pieces,
+            render: options.render,
+            format: Format::Float32,
+            purpose: Purpose::Place(options, tracks),
+        })
+    }
+
+    fn enqueue(&mut self, request: Request) -> Result<JobId, SessionError> {
+        self.sounds.enqueue(&self.core, request)
+    }
+
+    pub fn cancel(&mut self, id: JobId) -> bool {
+        self.sounds.cancel(&mut self.core, id)
+    }
+}
+
+impl BounceSource {
+    fn pieces(
+        &self,
+        project: &Project,
+        grouping: FilesPerBounce,
+    ) -> Result<Vec<Piece>, SessionError> {
+        let missing =
+            || SessionError::say("Choose tracks with regions, or select regions to bounce.");
+        let mut tracks = Vec::new();
+        let mut ids = BTreeSet::new();
+        match self {
+            Self::Tracks(selected) => {
+                for &track in selected {
+                    if project.clips_on(track).next().is_none() {
+                        return Err(missing());
+                    }
+                    if !tracks.contains(&track) {
+                        tracks.push(track);
+                    }
+                    ids.extend(project.clips_on(track).map(|clip| clip.id));
+                }
+            }
+            Self::Regions(selected) => {
+                for &id in selected {
+                    let clip = project.clip(id).ok_or_else(missing)?;
+                    if !tracks.contains(&clip.track) {
+                        tracks.push(clip.track);
+                    }
+                    ids.insert(id);
+                }
+            }
+        }
+        let mut pieces: Vec<Piece> = Vec::new();
+        for track in tracks {
+            let strip = project.track(track).ok_or_else(missing)?;
+            let mut clips: Vec<_> = project
+                .clips_on(track)
+                .filter(|c| ids.contains(&c.id))
+                .collect();
+            clips.sort_by_key(|c| (c.start, c.id));
+            for clip in clips {
+                let name = match (self, grouping) {
+                    (Self::Tracks(_), FilesPerBounce::One | FilesPerBounce::Track) => &strip.name,
+                    _ if clip.name.trim().is_empty() => &strip.name,
+                    _ => &clip.name,
+                };
+                if let Some(last) = pieces.last_mut()
+                    && (grouping == FilesPerBounce::One
+                        || (grouping == FilesPerBounce::Track && last.tracks.contains(&track)))
+                {
+                    last.range.0 = last.range.0.min(clip.start);
+                    last.range.1 = last.range.1.max(clip.repeats_until);
+                    last.clips.insert(clip.id);
+                    if !last.tracks.contains(&track) {
+                        last.tracks.push(track);
+                    }
+                } else {
+                    pieces.push(Piece {
+                        name: name.clone(),
+                        tracks: vec![track],
+                        clips: [clip.id].into(),
+                        range: (clip.start, clip.repeats_until),
+                        path: None,
+                    });
+                }
+            }
+        }
+        if pieces.is_empty() {
+            return Err(missing());
+        }
+        Ok(pieces)
+    }
+}
+
+fn safe_name(name: &str) -> String {
+    let name = name.replace(
+        |c: char| matches!(c, ':' | '/' | '\\') || c.is_control(),
+        "-",
+    );
+    let name = name.trim().trim_matches('.').trim();
+    // Leave space for a sequence number and extension, also for UTF-8 names.
+    let end = name.floor_char_boundary(name.len().min(230));
+    if end == 0 {
+        "Untitled".into()
+    } else {
+        name[..end].to_owned()
+    }
+}
+
+impl Session {
+    /// The id and progress of each explicit audio job, in queue order.
+    pub fn bounce_jobs(&self) -> impl Iterator<Item = (JobId, crate::Job)> + '_ {
+        self.sounds.bouncing.iter().map(|b| (b.id, b.job()))
+    }
+
+    /// Drain completions after tick signals a change in jobs. One entry per
+    /// request, including errors and cancellations.
+    pub fn take_finished(&mut self) -> Vec<(JobId, Result<BounceResult, String>)> {
+        std::mem::take(&mut self.sounds.finished)
+    }
+
+    pub fn cancel_bounce(&mut self) {
+        if let Some(id) = self.sounds.bouncing.front().map(|b| b.id) {
+            self.cancel(id);
+        }
+    }
+
+    pub fn bounce_settings_path(&self) -> PathBuf {
+        self.core.profile.folder().join("bounce-in-place")
+    }
+}

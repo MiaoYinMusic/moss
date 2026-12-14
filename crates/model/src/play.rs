@@ -346,8 +346,17 @@ impl Project {
     /// What an audio track plays. Only one region sounds at a time: the one that
     /// starts last, as in Logic Pro. Muted regions are left out.
     pub fn audio_spans(&self, track: TrackId) -> Vec<AudioSpan> {
+        self.audio_spans_of(track, |_| true)
+    }
+
+    /// The same as if only some regions were there. What others cover is heard then.
+    pub fn audio_spans_of(
+        &self,
+        track: TrackId,
+        is_there: impl Fn(&Clip) -> bool,
+    ) -> Vec<AudioSpan> {
         let clips: Vec<_> = (self.clips_on(track))
-            .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio)
+            .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio && is_there(clip))
             .map(|clip| (clip, self.sections(clip)))
             .collect();
         let mut passes: Vec<_> = clips

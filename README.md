@@ -121,6 +121,8 @@ Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. 
 
 Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV.
 
+Use `⌘E` for the selected track or `⇧⌘E` for every track with regions. The WAVs start together and omit sends, buses and Stereo Out. **File → Export → Regions as Audio Files** writes each selected region separately. To turn regions into editable audio inside the project, press `⌃B`. Use `⌃⌘B` for the track. One undo restores the sources.
+
 ![Mixer channel strips with plug-in slots, pan controls and volume faders](docs/images/mixer.png)
 
 ## Working together
@@ -157,10 +159,10 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 
 | Stage | Scope |
 | --- | --- |
-| Working today | MIDI file import and export, MIDI and microphone recording, VST3, arranging, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce and sharing between two local copies |
+| Working today | MIDI file import and export, MIDI and microphone recording, VST3, arranging, automation, buses and sends, built-in effects, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
 | Current limits | One tempo per song, no software input monitoring |
 | Next | Sharing across Macs |
-| Planned | Stem export, tempo changes |
+| Planned | Tempo changes |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
 

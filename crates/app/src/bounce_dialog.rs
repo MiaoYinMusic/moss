@@ -121,7 +121,7 @@ impl BounceDialog {
         });
         match result {
             // The control bar shows how far it is.
-            Ok(()) => cx.emit(DismissEvent),
+            Ok(_) => cx.emit(DismissEvent),
             Err(error) => {
                 self.problem = Some(error.to_string().into());
                 cx.notify();
