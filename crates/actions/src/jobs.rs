@@ -26,6 +26,7 @@ use std::sync::{
 mod meter;
 
 pub(crate) const ACTIONS: &[Action] = &[
+    action::<Slice>("slice_region", "Sampler", r#"{"region":"r3","at":"hits"}"#),
     action::<Normalize>(
         "normalize_regions",
         "Regions",
@@ -50,6 +51,8 @@ pub(crate) const ACTIONS: &[Action] = &[
     action::<Measure>("measure", "Files", r#"{"from":"1","to":"2"}"#),
 ];
 pub(crate) enum Work {
+    Slice(ClipId, moss_session::SliceAt),
+    Sample(PathBuf, SlotId),
     Import(PathBuf, Option<TrackId>, i64, bool),
     Normalize(Vec<ClipId>, GainTarget),
     Levels(ClipId),
@@ -101,6 +104,12 @@ fn import(
     track: Option<TrackId>,
     midi: bool,
 ) -> Result<Value, Problem> {
+    check_path(&path)?;
+    *s.work = Some(Work::Import(path, track, at.read(s.bars())?, midi));
+    Ok(json!({"queued":true}))
+}
+
+pub(crate) fn check_path(path: &std::path::Path) -> Result<(), Problem> {
     if !path.is_absolute()
         || path
             .components()
@@ -110,8 +119,37 @@ fn import(
             "Give the absolute path to a file outside hidden folders.",
         ));
     }
-    *s.work = Some(Work::Import(path, track, at.read(s.bars())?, midi));
-    Ok(json!({"queued":true}))
+    Ok(())
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Cuts {
+    Hits,
+    Flex,
+}
+
+/// Render an unmuted recording with effects onto a new Sampler track. Map up to 92 slices from C1 and write matching notes. Mute the original. Send alone and poll job.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Slice {
+    region: String,
+    /// Default hits. Use flex to cut at existing Flex markers.
+    at: Option<Cuts>,
+}
+impl Act for Slice {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let clip = s.region(&self.region)?;
+        if clip.kind != TrackKind::Audio || clip.muted {
+            return Err(Problem::new("Choose an unmuted audio region."));
+        }
+        let at = match self.at.unwrap_or(Cuts::Hits) {
+            Cuts::Hits => moss_session::SliceAt::Hits,
+            Cuts::Flex => moss_session::SliceAt::Flex,
+        };
+        *s.work = Some(Work::Slice(clip.id, at));
+        Ok(json!({"queued":true}))
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -316,6 +354,7 @@ pub(crate) struct Jobs {
     pending: BTreeMap<u64, Pending>,
 }
 enum Pending {
+    Sample(Box<FileImport>, SlotId, u64),
     Import(Box<FileImport>, u64),
     Cancelled,
     Levels(JobId, Option<u64>),
@@ -371,9 +410,17 @@ impl Jobs {
         let mut temporary = None;
         let job = match work {
             Work::Parameter(id, p, v) => {
-                s.set_plugin_parameter(id, p, v)
+                s.set_plugin_parameter_for(id, p, v, by)
                     .map_err(|e| Problem::new(e.to_string()))?;
                 return Ok(None);
+            }
+            Work::Slice(clip, at) => {
+                place = Some(step);
+                s.slice_region_for(clip, at, Some(by))
+            }
+            Work::Sample(path, slot) => {
+                let job = FileImport::start(s, path, None, 0, false, by);
+                return Ok(self.queue(Pending::Sample(Box::new(job), slot, step)));
             }
             Work::Import(path, track, at, midi) => {
                 let job = FileImport::start(s, path, track, at, midi, by);
@@ -443,6 +490,20 @@ impl Desk {
         };
         match pending {
             Pending::Cancelled => Ok(done(Err("Cancelled".into()))),
+            Pending::Sample(task, slot, step) => {
+                let Some(result) = task.poll_zone(s, slot) else {
+                    let progress = task.progress();
+                    self.jobs
+                        .pending
+                        .insert(number, Pending::Sample(task, slot, step));
+                    return Ok(running(Some(progress)));
+                };
+                let answer = result.map(|id| {
+                    json!({"step":step, "zone":self.names().of(Thing::Zone(id)),
+                           "slot":self.names().of(Thing::Slot(slot))})
+                });
+                Ok(done(answer.map_err(|e| e.to_string())))
+            }
             Pending::Import(task, step) => {
                 let Some(result) = task.poll(s) else {
                     let progress = task.progress();
@@ -581,7 +642,7 @@ impl Desk {
     /// Cancel this desk's job. Poll it once more for the final status.
     pub fn cancel(&mut self, s: &mut Session, number: u64) -> bool {
         match self.jobs.pending.get(&number) {
-            Some(Pending::Import(..)) => {
+            Some(Pending::Import(..) | Pending::Sample(..)) => {
                 self.jobs.pending.insert(number, Pending::Cancelled);
                 true
             }

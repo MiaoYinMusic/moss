@@ -51,6 +51,12 @@ impl SwingGrid {
         is_possible.then_some(Self { step, swing })
     }
 
+    /// Q-Swing accepts the window's full range, including extreme ratios.
+    pub(crate) fn for_quantize(step: Ticks, swing: f64) -> Option<Self> {
+        ((1..=crate::MAX_TIME).contains(&step) && (0.01..=0.99).contains(&swing))
+            .then_some(Self { step, swing })
+    }
+
     /// The grid line nearest to `at`, of two the later one. A bar line is always one.
     pub fn nearest(&self, bars: &Bars, at: f64) -> f64 {
         let bar = bars.at(at.floor() as Ticks);

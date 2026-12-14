@@ -33,11 +33,15 @@ pub(super) struct Parameters {
     text: VecDeque<(TextKey, Option<String>)>,
     formatting: RefCell<BTreeMap<TextKey, Reply<String>>>,
     setting: VecDeque<Setting>,
+    // Match confirmations to the exact revision the keeper saved. A later
+    // manual turn must never inherit a pending agent's identity.
+    pub(super) authors: BTreeMap<u32, crate::AgentEdit>,
     pub hurry_when_set: bool,
     pub(super) hands: Hands,
 }
 
 struct Setting {
+    by: Option<crate::AgentEdit>,
     id: u32,
     value: f64,
     /// Only changes from our own window start gestures. Returning to the
@@ -81,7 +85,7 @@ impl Parameters {
         }
 
         self.poll_values(plugin, core, slot);
-        self.poll_settings(core, slot);
+        self.poll_settings(core, slot, plugin);
     }
 
     fn poll_values(&mut self, plugin: &dyn LoadedPlugin, core: &mut Core, slot: SlotId) {
@@ -123,7 +127,7 @@ impl Parameters {
         });
     }
 
-    fn poll_settings(&mut self, core: &mut Core, slot: SlotId) {
+    fn poll_settings(&mut self, core: &mut Core, slot: SlotId, plugin: &dyn LoadedPlugin) {
         // Keep requests in order and use the time of the request. A refusal
         // must leave the document as it was.
         while let Some(setting) = self.setting.front_mut() {
@@ -135,6 +139,10 @@ impl Parameters {
                     if let Some((time, fixed)) = setting.gesture {
                         let edit = ParameterEdit::Moved(setting.id, setting.value);
                         self.hands.edit(core, slot, time, edit, Some(fixed));
+                    }
+                    if let Some(by) = setting.by.take() {
+                        self.authors.insert(plugin.changes(), by);
+                        self.hurry_when_set = true;
                     }
                     self.values.insert(setting.id, setting.value);
                 }
@@ -164,6 +172,7 @@ impl Parameters {
             return Ok(true);
         }
         self.setting.push_back(Setting {
+            by: None,
             id,
             value,
             gesture,
@@ -340,7 +349,7 @@ impl Session {
         id: u32,
         value: f64,
     ) -> Result<(), SessionError> {
-        self.turn_parameter(slot, id, value, true)
+        self.turn_parameter(slot, id, value, true, None)
     }
 
     pub(crate) fn release_parameter(&mut self, slot: SlotId, id: u32, cancel: bool) {
@@ -396,7 +405,18 @@ impl Session {
         id: u32,
         value: f64,
     ) -> Result<(), SessionError> {
-        self.turn_parameter(slot, id, value, false)
+        self.turn_parameter(slot, id, value, false, None)
+    }
+
+    /// The saved plug-in state is the edit. Do not start a local automation ride.
+    pub fn set_plugin_parameter_for(
+        &mut self,
+        slot: SlotId,
+        id: u32,
+        value: f64,
+        by: crate::AgentEdit,
+    ) -> Result<(), SessionError> {
+        self.turn_parameter(slot, id, value, false, Some(by))
     }
 
     fn turn_parameter(
@@ -405,6 +425,7 @@ impl Session {
         id: u32,
         value: f64,
         hold: bool,
+        by: Option<crate::AgentEdit>,
     ) -> Result<(), SessionError> {
         if !(0.0..=1.0).contains(&value) {
             return Err(SessionError::say("Enter a parameter value from 0 to 1."));
@@ -436,8 +457,16 @@ impl Session {
             ));
         }
         let time = self.core.engine.host_time();
-        let gesture = info.can_automate.then_some((time, fixed));
+        let gesture = (by.is_none() && info.can_automate).then_some((time, fixed));
         let accepted = p.send(&*running.plugin, id, value, gesture)?;
+        if let Some(by) = by {
+            if accepted {
+                p.authors.insert(running.plugin.changes(), by);
+                p.hurry_when_set = true;
+            } else if let Some(request) = p.setting.back_mut() {
+                request.by = Some(by);
+            }
+        }
         if hold && gesture.is_some() {
             p.hands.edit(
                 &mut self.core,

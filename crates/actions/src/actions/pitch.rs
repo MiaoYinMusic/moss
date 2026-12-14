@@ -1,0 +1,389 @@
+//! Flex Pitch uses file frames for identity and heard time for the handles.
+use super::{Act, Action, action};
+use crate::{
+    Problem,
+    names::Thing,
+    stage::Stage,
+    words::{Length, Pitch, Position, check, length, pitch, position},
+};
+use moss_model::{Clip, FlexMode, PitchEdit, PitchNote, PitchScale, Project, Recording, Ticks};
+use moss_session::{FileState, Pitches};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+const GROUP: &str = "Flex Pitch";
+pub(super) const ACTIONS: &[Action] = &[
+    action::<Correct>(
+        "correct_pitch",
+        GROUP,
+        r#"{"region":"r5","scale":"A minor","strength":85}"#,
+    ),
+    action::<Set>(
+        "set_pitch",
+        GROUP,
+        r#"{"region":"r5","numbers":[1],"pitch":"D3","vibrato":80}"#,
+    ),
+    action::<Move>(
+        "move_pitch_notes",
+        GROUP,
+        r#"{"region":"r5","numbers":[1],"by":"12 ticks"}"#,
+    ),
+    action::<Split>(
+        "split_pitch_note",
+        GROUP,
+        r#"{"region":"r5","number":1,"at":"1.2"}"#,
+    ),
+    action::<Join>(
+        "join_pitch_notes",
+        GROUP,
+        r#"{"region":"r5","numbers":[1,2]}"#,
+    ),
+    action::<Reset>("reset_pitch", GROUP, r#"{"region":"r5"}"#),
+    action::<Midi>("notes_from_audio", GROUP, r#"{"region":"r5"}"#),
+];
+
+pub(crate) fn recording<'a>(p: &'a Project, c: &Clip) -> Result<&'a Recording, Problem> {
+    if p.track(c.track).and_then(|t| t.flex) != Some(FlexMode::Pitch) {
+        return Err(Problem::new(
+            "Use set_strip with flex set to pitch on the recording's track first.",
+        ));
+    }
+    if matches!(
+        c.chosen.map(|x| x.choice),
+        Some(moss_model::Choice::Comp(_))
+    ) {
+        return Err(Problem::new(
+            "Choose a single take or flatten the comp first.",
+        ));
+    }
+    p.recording(c.source)
+        .ok_or_else(|| Problem::new("Choose an audio region."))
+}
+
+pub(crate) fn waiting(state: FileState) -> Problem {
+    match state {
+        FileState::Missing | FileState::Downloading(_) => {
+            Problem::new("Wait for the recording to arrive or choose another region.")
+        }
+        FileState::Damaged => Problem::new("Replace the damaged recording."),
+        _ => Problem::early("Moss is still looking for pitch notes in the recording."),
+    }
+}
+
+pub(crate) fn visible(
+    p: &Project,
+    c: &Clip,
+    mut pitches: Pitches,
+) -> Result<Vec<PitchNote>, Problem> {
+    let (a, b) = p
+        .flex_edges(c)
+        .ok_or_else(|| Problem::new("Choose an audio region."))?;
+    pitches
+        .notes
+        .retain(|n| n.to > a.frame as u64 && n.from < b.frame as u64);
+    Ok(pitches.notes)
+}
+
+fn span(p: &Project, c: &Clip, r: &Recording, n: PitchNote) -> (Ticks, Ticks) {
+    let map = p.flex(c.source);
+    let tick = |frame| {
+        (c.tick_of_frame(r, map.heard_at(frame as f64)).round() as Ticks).clamp(c.start, c.end())
+    };
+    let (a, b) = (tick(n.from), tick(n.to));
+    (a.min(b), a.max(b))
+}
+
+pub(crate) fn describe(p: &Project, c: &Clip, r: &Recording, i: usize, n: PitchNote) -> Value {
+    let (a, b) = span(p, c, r, n);
+    let key = ((n.cents() + 50).div_euclid(100)).clamp(0, 127);
+    let db = |v| f64::from(v) / 10.;
+    json!({"number":i+1,"pitch":pitch(key as u8),"cents":n.cents()-100*key,
+        "at":position(a,p.bars()),"length":length(b-a,a,p.bars()),"level_db":db(n.level),
+        "shift_cents":n.shift,"drift_in":n.drift_in,"drift_out":n.drift_out,
+        "vibrato":n.vibrato,"gain_db":db(n.gain),"formant":n.formant})
+}
+
+struct Selection {
+    clip: Clip,
+    all: Vec<PitchNote>,
+    notes: Vec<PitchNote>,
+}
+fn choose(s: &mut Stage, region: &str, numbers: Option<&[usize]>) -> Result<Selection, Problem> {
+    let clip = s.region(region)?;
+    let file = recording(s.project(), &clip)?.file;
+    let Some(pitches) = (s.pitches)(s.project(), clip.source) else {
+        let error = waiting((s.hits)(file).err().unwrap_or(FileState::Ready));
+        if error.is_early {
+            *s.request_pitch = Some(file);
+        }
+        return Err(error);
+    };
+    let all = visible(s.project(), &clip, pitches)?;
+    if all.is_empty() {
+        return Err(Problem::new(
+            "Choose a recording with a clear single-note melody.",
+        ));
+    }
+    let mut notes = vec![];
+    if let Some(numbers) = numbers {
+        let mut last = 0;
+        for &i in numbers {
+            if i <= last || i > all.len() {
+                return Err(Problem::new(
+                    "Read pitches again and give increasing note numbers starting at 1.",
+                ));
+            }
+            last = i;
+            notes.push(all[i - 1]);
+        }
+        if notes.is_empty() {
+            return Err(Problem::new(
+                "Choose at least one number from read pitches.",
+            ));
+        }
+    } else {
+        notes.clone_from(&all);
+    }
+    Ok(Selection { clip, all, notes })
+}
+
+fn scale(name: &str) -> Result<PitchScale, Problem> {
+    let name = name.trim().to_lowercase();
+    if name == "chromatic" {
+        return Ok(PitchScale::CHROMATIC);
+    }
+    let wrong = || Problem::new("Use chromatic or a root and scale such as A minor or Bb major.");
+    let (key, mode) = name.split_once(' ').ok_or_else(wrong)?;
+    if key.contains(|c: char| c.is_ascii_digit()) {
+        return Err(wrong());
+    }
+    let root = Pitch::Name(format!("{key}3")).read().map_err(|_| wrong())? % 12;
+    let intervals = match mode.trim() {
+        "major" => PitchScale::MAJOR,
+        "minor" => PitchScale::MINOR,
+        _ => return Err(wrong()),
+    };
+    Ok(PitchScale { root, intervals })
+}
+
+/// Correct a recording to a scale in Flex Pitch. First use set_strip with flex pitch.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Correct {
+    region: String,
+    /// Increasing numbers from read pitches, or omit for all visible notes.
+    numbers: Option<Vec<usize>>,
+    /// Chromatic, A minor, D major, Bb minor, etc.
+    scale: String,
+    /// Percent towards the nearest note of the scale. Defaults to 100.
+    strength: Option<f64>,
+}
+impl Act for Correct {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let scale = scale(&self.scale)?;
+        let strength = check(self.strength.unwrap_or(100.), 0., 100., "strength")? / 100.;
+        let q = choose(s, &self.region, self.numbers.as_deref())?;
+        s.editor
+            .correct_pitch(q.clip.id, &q.notes, scale, strength)?;
+        Ok(json!({"notes":q.notes.len(),"scale":self.scale,"strength":strength*100.}))
+    }
+}
+
+/// Tune selected Flex Pitch notes. Pitch edits are before region transposition. Drift and formant use cents (-1200 to 1200).
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Set {
+    region: String,
+    /// Increasing note numbers from read pitches.
+    numbers: Vec<usize>,
+    /// Absolute target pitch, e.g. F#3. Omit when giving shift_cents.
+    pitch: Option<Pitch>,
+    /// Absolute shift from the recording, -2400 to 2400 cents.
+    shift_cents: Option<i32>,
+    drift_in: Option<i32>,
+    drift_out: Option<i32>,
+    /// Percent, 0 to 400. Original is 100.
+    vibrato: Option<i32>,
+    /// -60 to 12 dB in tenths.
+    gain_db: Option<f64>,
+    formant: Option<i32>,
+}
+impl Act for Set {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let key = self.pitch.map(|v| v.read()).transpose()?;
+        if key.is_some() && self.shift_cents.is_some() {
+            return Err(Problem::new("Choose pitch or shift_cents."));
+        }
+        let mut edit = PitchEdit {
+            shift: self.shift_cents,
+            drift_in: self.drift_in,
+            drift_out: self.drift_out,
+            vibrato: self.vibrato,
+            gain: self
+                .gain_db
+                .map(|db| check(db, -60., 12., "gain_db").map(|v| (v * 10.).round() as i32))
+                .transpose()?,
+            formant: self.formant,
+        };
+        if key.is_none() && edit == PitchEdit::default() {
+            return Err(Problem::new(
+                "Give a pitch, shift_cents, drift_in, drift_out, vibrato, gain_db or formant.",
+            ));
+        }
+        let q = choose(s, &self.region, Some(&self.numbers))?;
+        if let Some(key) = key {
+            for &note in &q.notes {
+                edit.shift = Some(i32::from(key) * 100 - note.heard);
+                s.editor.tune_notes(q.clip.id, &[note], edit)?;
+            }
+        } else {
+            s.editor.tune_notes(q.clip.id, &q.notes, edit)?;
+        }
+        Ok(json!({"notes":q.notes.len()}))
+    }
+}
+
+/// Move Flex Pitch notes by a signed length or set the position and duration of one note.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Move {
+    region: String,
+    /// Increasing note numbers from read pitches.
+    numbers: Vec<usize>,
+    /// Signed length such as "-12 ticks". Omit when giving at.
+    by: Option<Length>,
+    at: Option<Position>,
+    length: Option<Length>,
+}
+impl Act for Move {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let q = choose(s, &self.region, Some(&self.numbers))?;
+        let c = &q.clip;
+        let r = recording(s.project(), c)?;
+        let (a, b) = span(s.project(), c, r, q.notes[0]);
+        let start = match (self.by, self.at) {
+            (Some(l), None) => match l.0.strip_prefix('-') {
+                Some(v) => a - Length(v.into()).read(a, s.bars())?,
+                None => a + l.read(a, s.bars())?,
+            },
+            (None, Some(at)) if q.notes.len() == 1 => at.read(s.bars())?,
+            (None, None) if self.length.is_some() => a,
+            _ => {
+                return Err(Problem::new(
+                    "Give by for several notes, or at and/or length for one.",
+                ));
+            }
+        };
+        if start < c.start || start >= c.end() || self.length.is_some() && q.notes.len() != 1 {
+            return Err(Problem::new(
+                "Move within the region. Stretch one note at a time.",
+            ));
+        }
+        let frame = |t| c.frame_of_tick(r, t as f64).round() as i64;
+        let left = frame(start) - frame(a);
+        let right = if let Some(l) = self.length {
+            let end = start + l.read(start, s.bars())?;
+            if end > c.end() {
+                return Err(Problem::new("End the note inside the region."));
+            }
+            frame(end) - frame(b)
+        } else {
+            left
+        };
+        let (left, right) = if c.reversed {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        s.editor
+            .move_pitch_notes(c.id, &q.notes, &q.all, left, right)?;
+        Ok(json!({"notes":q.notes.len()}))
+    }
+}
+
+/// Cut a Flex Pitch note into two at a song position inside it.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Split {
+    region: String,
+    number: usize,
+    at: Position,
+}
+impl Act for Split {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let q = choose(s, &self.region, Some(&[self.number]))?;
+        let c = &q.clip;
+        let at = self.at.read(s.bars())?;
+        if !(c.start..c.end()).contains(&at) {
+            return Err(Problem::new("Cut inside the region."));
+        }
+        let heard = c.frame_of_tick(recording(s.project(), c)?, at as f64);
+        let frame = s.project().flex(c.source).frame_at(heard).round() as u64;
+        s.editor.split_pitch_note(c.id, q.notes[0], frame)?;
+        Ok(json!({"notes":[self.number,self.number+1]}))
+    }
+}
+
+/// Join adjacent Flex Pitch notes. Keep the pitch and settings of the first.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Join {
+    region: String,
+    numbers: Vec<usize>,
+}
+impl Act for Join {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let q = choose(s, &self.region, Some(&self.numbers))?;
+        if self.numbers.windows(2).any(|w| w[1] != w[0] + 1) {
+            return Err(Problem::new(
+                "Choose consecutive numbers from read pitches.",
+            ));
+        }
+        s.editor.join_pitch_notes(q.clip.id, &q.notes)?;
+        Ok(json!({"number":self.numbers[0]}))
+    }
+}
+
+/// Restore recorded pitches and undo splits and joins for chosen notes. Use reset_flex separately for timing.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Reset {
+    region: String,
+    /// Increasing numbers from read pitches. Omit for all visible notes.
+    numbers: Option<Vec<usize>>,
+}
+impl Act for Reset {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let q = choose(s, &self.region, self.numbers.as_deref())?;
+        s.editor.reset_pitch(q.clip.id, &q.notes)?;
+        Ok(json!({"notes":q.notes.len()}))
+    }
+}
+
+/// Convert a Flex Pitch melody into an editable MIDI region, keeping the audio.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Midi {
+    region: String,
+    /// Increasing numbers from read pitches. Omit for all visible notes.
+    numbers: Option<Vec<usize>>,
+    /// Existing instrument track. Omit for a new Synth track.
+    track: Option<crate::stage::TrackRef>,
+    r#as: Option<String>,
+}
+impl Act for Midi {
+    fn act(self, s: &mut Stage) -> Result<Value, Problem> {
+        let q = choose(s, &self.region, self.numbers.as_deref())?;
+        let track = self.track.map(|t| s.track(&t).map(|t| t.id)).transpose()?;
+        let id = s.editor.notes_from_audio(q.clip.id, &q.notes, track)?;
+        let track = s
+            .project()
+            .clip(id)
+            .ok_or_else(|| Problem::new("Choose another recording."))?
+            .track;
+        Ok(
+            json!({"track":s.name_of(Thing::Track(track)),"region":s.made(Thing::Region(id),self.r#as.as_deref())?,"notes":q.notes.len()}),
+        )
+    }
+}

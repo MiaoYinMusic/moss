@@ -241,7 +241,7 @@ impl Bouncing {
                 let bpm = self.snapshot.project.tempo().bpm_at(piece.range.0 as f64);
                 let hits = matches!(
                     self.request.purpose,
-                    Purpose::Sample(_, Some(super::SliceAt::Hits), _)
+                    Purpose::Sample(_, Some(super::SliceAt::Hits), ..)
                 );
                 let mut samples = rendered.samples;
                 if !options.include_tail {
@@ -324,7 +324,7 @@ impl Bouncing {
                 .remarks
                 .push("Muted regions were skipped.".into());
         }
-        if let Purpose::Sample(target, at, id) = self.request.purpose {
+        if let Purpose::Sample(target, at, id, ref by) = self.request.purpose {
             let w = &self.written[0];
             let recording = w
                 .recording
@@ -340,7 +340,7 @@ impl Bouncing {
             return super::sampler::finish(
                 core,
                 &self.request.pieces[0],
-                (target, at, id),
+                (target, at, id, by.as_ref()),
                 recording,
                 &w.hits,
                 &mut self.result,

@@ -50,11 +50,13 @@ struct Quantize {
     regions: Regions,
     /// The smallest step, such as "1/16".
     grid: Length,
-    /// Where the second of every two steps lies, in percent from 25 to 75. 50 is straight
+    /// Where the second of every two steps lies, in percent from 1 to 99. 50 is straight
     /// and the default, 67 is a triplet feel.
     swing: Option<f64>,
     /// How far everything moves towards the grid, in percent. The default is 100.
     strength: Option<f64>,
+    /// Q-Range in displayed ticks (-960 to 960). Positive includes nearby notes, negative excludes them. Zero includes all.
+    range: Option<i64>,
 }
 
 /// Make straight music swing without putting it on a grid: time itself is bent, so that
@@ -123,19 +125,75 @@ struct Humanize {
 
 impl Act for Quantize {
     fn act(self, stage: &mut Stage) -> Result<Value, Problem> {
-        let grid = swing_grid(stage, &self.grid, self.swing)?;
-        let strength = percent("strength", self.strength, 100.0)?;
+        let step = step(stage, &self.grid)?;
+        let range = self.range.unwrap_or(0);
+        if !(-960..=960).contains(&range) {
+            return Err(Problem::new("Choose Q-Range between -960 and 960 ticks."));
+        }
+        let options = moss_model::QuantizeOptions {
+            swing: within("swing", self.swing, 50., 1., 99.)? / 100.,
+            strength: percent("strength", self.strength, 100.)?,
+            range: range * moss_model::TICKS_PER_SHOWN_TICK,
+        };
+        let grid = options.grid(step)?;
         let bars = stage.bars().clone();
-        retime(
-            stage,
-            &self.regions,
-            Moves::Beginnings,
-            "Quantize",
-            &|onset| Onset {
-                at: onset.at + (grid.nearest(&bars, onset.at) - onset.at) * strength,
+        let chosen = stage.regions(&self.regions)?;
+        let regions = stage.retimings(&chosen)?;
+        let (audio, midi): (Vec<_>, Vec<_>) = regions.into_iter().partition(|r| r.mode.is_some());
+        let mut report = move_regions(stage, &midi, Moves::Beginnings, "Quantize", &|onset| {
+            Onset {
+                at: options.place(grid, &bars, onset.at),
                 ..onset
-            },
-        )
+            }
+        })?;
+        let mut moved = Vec::new();
+        let mut handled = std::collections::BTreeSet::new();
+        let mut hits = 0;
+        let mut stayed = 0;
+        let mut count = midi.len();
+        for region in &audio {
+            let Some(mode) = region.mode else { continue };
+            if !handled.insert(region.clip) {
+                continue;
+            }
+            let partners = stage.editor.quantize_partners(region.clip)?;
+            for &other in &partners {
+                if let Some(c) = stage.project().clip(other) {
+                    stage.project().check_timing(c.track)?;
+                }
+            }
+            match stage.editor.quantize_recording_with(
+                region.clip,
+                &region.transients,
+                step,
+                mode,
+                options,
+            ) {
+                Ok(done) => {
+                    hits += done.hits;
+                    stayed += done.stayed;
+                    count += 1;
+                    if options.strength > 0. {
+                        handled.extend(&partners);
+                        moved.extend(partners);
+                    }
+                }
+                Err(e) => {
+                    let clip = stage
+                        .project()
+                        .clip(region.clip)
+                        .cloned()
+                        .ok_or_else(|| Problem::new("Choose a current audio region."))?;
+                    stage.leave_out(&chosen, &clip, e.to_string())?;
+                }
+            }
+        }
+        report["regions"] = json!(count);
+        report["hits_moved"] = json!(hits);
+        report["could_not_move"] =
+            json!(report["could_not_move"].as_u64().unwrap_or(0) + stayed as u64);
+        report["moved_with"] = json!(stage.region_names(&moved));
+        Ok(report)
     }
 }
 

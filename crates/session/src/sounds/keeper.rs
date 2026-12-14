@@ -203,6 +203,10 @@ impl Keeper {
         is_first.then_some(Err(why))
     }
 
+    pub fn saved_revision(&self) -> u32 {
+        self.schedule.saved
+    }
+
     /// Saves what is not saved yet without waiting for a rest.
     pub fn hurry(&mut self, plugin: &dyn LoadedPlugin, now: Instant) {
         let changes = plugin.changes();

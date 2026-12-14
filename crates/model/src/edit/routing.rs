@@ -50,6 +50,15 @@ impl Editor {
     }
 
     pub fn add_output_bus(&mut self, track: TrackId) -> Result<TrackId, EditError> {
+        self.add_output_pair(track, None)
+    }
+
+    /// Pair zero stays on the instrument. None picks the first free pair.
+    pub fn add_output_pair(
+        &mut self,
+        track: TrackId,
+        wanted: Option<u8>,
+    ) -> Result<TrackId, EditError> {
         self.edit(ChangeKind::Edit, "Add Instrument Output", |editor| {
             editor.find_track(track)?;
             let instrument = editor
@@ -58,7 +67,7 @@ impl Editor {
                 .ok_or(EditError::WrongKind("insert a software instrument first"))?;
             let mask = editor.project.output_mask(track);
             let pair = (1..instrument.output_names.len())
-                .find(|i| mask & (1 << i) == 0)
+                .find(|i| wanted.is_none_or(|n| usize::from(n) == *i) && mask & (1 << i) == 0)
                 .ok_or(EditError::Impossible(
                     "choose an instrument with another output",
                 ))?;

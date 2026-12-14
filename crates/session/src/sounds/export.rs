@@ -148,7 +148,12 @@ pub(super) enum Purpose {
     Measure,
     Export,
     Place(Placement),
-    Sample(super::SampleTarget, Option<super::SliceAt>, ClipId),
+    Sample(
+        super::SampleTarget,
+        Option<super::SliceAt>,
+        ClipId,
+        Option<crate::AgentEdit>,
+    ),
 }
 
 pub(super) struct Placement {

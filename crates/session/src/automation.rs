@@ -629,6 +629,24 @@ impl Session {
         values
     }
 
+    /// Apply the lead's travel to one member, for both typed and dragged values.
+    pub fn linked_value(
+        of: Automated,
+        target: Automated,
+        start: f64,
+        initial: f64,
+        value: f64,
+    ) -> f64 {
+        if target == of
+            || matches!(of, Automated::Mute(_))
+            || value == MIN_VOLUME_DB && start > MIN_VOLUME_DB
+        {
+            value
+        } else {
+            target.limit(initial + (value - start))
+        }
+    }
+
     /// One move from the mixer or an agent, in the control's own units.
     /// Send finished=false for previews, then true on release. A single true
     /// is a typed value or click. The returned tracks include the lead.
@@ -666,14 +684,7 @@ impl Session {
             if !is_there(self.project(), target) {
                 continue;
             }
-            let next = if target == of
-                || matches!(of, Automated::Mute(_))
-                || value == MIN_VOLUME_DB && start > MIN_VOLUME_DB
-            {
-                value
-            } else {
-                target.limit(initial + (value - start))
-            };
+            let next = Self::linked_value(of, target, start, initial, value);
             let writing = self.core.mix.writes(self.project(), target);
             if click && !writing && self.project().heard_curve(target).is_some() {
                 continue;

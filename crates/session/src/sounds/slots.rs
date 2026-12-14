@@ -482,12 +482,22 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             core.notice(notice);
             return live.stop(Phase::Failed(why));
         }
-        Event::Changed(settings) => match core.editor.set_slot_state(live.slot, settings) {
-            Ok(()) => live.saved(settings),
-            Err(error @ EditError::Disk(_)) => core.notice(SessionError::from(error).to_string()),
-            // It was removed, or is not mine any more.
-            Err(_) => {}
-        },
+        Event::Changed(settings, by) => {
+            let save = |e: &mut moss_model::Editor| e.set_slot_state(live.slot, settings);
+            let result = if by.is_some() {
+                crate::session::job_edit(&mut core.editor, by.as_ref(), "Change Plug-in", save)
+            } else {
+                save(&mut core.editor)
+            };
+            match result {
+                Ok(()) => live.saved(settings),
+                Err(error @ EditError::Disk(_)) => {
+                    core.notice(SessionError::from(error).to_string())
+                }
+                // It was removed, or is not mine any more.
+                Err(_) => {}
+            }
+        }
     }
     None
 }

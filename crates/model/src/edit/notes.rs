@@ -65,6 +65,29 @@ impl Default for QuantizeOptions {
     }
 }
 
+impl QuantizeOptions {
+    pub fn grid(self, step: Ticks) -> Result<crate::SwingGrid, EditError> {
+        if !(0.0..=1.0).contains(&self.strength) || !(-MAX_TIME..=MAX_TIME).contains(&self.range) {
+            return Err(EditError::OutOfRange(
+                "choose strength from 0 to 100% and a range within the song",
+            ));
+        }
+        crate::SwingGrid::for_quantize(step, self.swing).ok_or(EditError::OutOfRange(
+            "choose a positive grid and 1–99% swing",
+        ))
+    }
+
+    pub fn place(self, grid: crate::SwingGrid, bars: &crate::Bars, at: f64) -> f64 {
+        let by = grid.nearest(bars, at) - at;
+        let range = self.range as f64;
+        if range > 0. && by.abs() > range || range < 0. && by.abs() <= -range {
+            at
+        } else {
+            at + by * self.strength
+        }
+    }
+}
+
 impl Editor {
     pub fn add_notes(
         &mut self,
@@ -262,37 +285,32 @@ impl Editor {
         grid: Ticks,
         options: QuantizeOptions,
     ) -> Result<(), EditError> {
-        let QuantizeOptions {
-            swing,
-            strength,
-            range,
-        } = options;
-        if !(0.01..=0.99).contains(&swing) || !(-MAX_TIME..=MAX_TIME).contains(&range) {
-            return Err(EditError::OutOfRange(
-                "use 1–99% swing and a range within the song",
-            ));
-        }
-        if !(1..=MAX_TIME).contains(&grid) || !(0.0..=1.0).contains(&strength) {
-            return Err(EditError::OutOfRange("there is no such grid"));
-        }
+        let lines = options.grid(grid)?;
+        // A source can have several placements. Use its first visible pass
+        // so that the grid restarts at song bar lines even after a trim.
+        let mut windows = self
+            .project
+            .clips()
+            .filter(|c| c.source == source)
+            .collect::<Vec<_>>();
+        windows.sort_by_key(|c| (c.start, c.track, c.id));
         let quantized = self.changed(source, ids, |note| {
-            let pair = grid * 2;
-            let first = note.start.div_euclid(pair) * pair;
-            let middle = first + (pair as f64 * swing).round() as Ticks;
-            let nearest = if 2 * note.start < first + middle {
-                first
-            } else if 2 * note.start < first + pair + middle {
-                middle
-            } else {
-                first + pair
+            let visible = |tick| {
+                windows
+                    .iter()
+                    .any(|c| (c.source_start..c.source_end).contains(&tick))
             };
-            let distance = (nearest - note.start).abs();
-            if (range > 0 && distance > range) || (range < 0 && distance <= -range) {
+            let clip = windows
+                .iter()
+                .find(|c| (c.source_start..c.source_end).contains(&note.start));
+            let at = clip.map_or(note.start, |c| c.to_timeline(note.start));
+            let tick = options.place(lines, self.project.bars(), at as f64).round() as Ticks;
+            let start = clip.map_or(tick, |c| c.to_source(tick));
+            if clip.is_some() && !visible(start) {
                 return *note;
             }
-            let by = ((nearest - note.start) as f64 * strength).round() as Ticks;
             Note {
-                start: (note.start + by).min(MAX_TIME - note.length),
+                start: start.clamp(0, MAX_TIME - note.length),
                 ..*note
             }
         });

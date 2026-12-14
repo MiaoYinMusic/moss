@@ -336,9 +336,60 @@ fn finish(d: &mut Desk, s: &mut Rig, n: u64) -> Value {
     panic!("job {n} stalled");
 }
 
+fn examples() -> (Desk, Rig) {
+    let (mut d, mut rig) = prepare();
+    let organ = rig
+        .project()
+        .strips_in_order()
+        .into_iter()
+        .find(|t| t.name == "Organ")
+        .unwrap()
+        .id;
+    let inst = rig.project().instrument(organ).unwrap().id;
+    rig.edit(|e| {
+        e.set_output_names(inst, &["Main".into(), "Room L/R".into(), "Close".into()])?;
+        e.add_output_bus(organ)
+    })
+    .unwrap();
+    let path = rig.folder().join("Melody.wav");
+    let samples = (0..96000)
+        .map(|i| {
+            let t = (i % 48000) as f64 / 48000.;
+            let phase = std::f64::consts::TAU * t * if i < 48000 { 282. } else { 220. };
+            let env = ((t - 0.1).min(0.9 - t) * 80.).clamp(0., 1.);
+            (env * (0.3 * phase.sin() + 0.15 * (2. * phase).sin())) as f32
+        })
+        .collect::<Vec<_>>();
+    moss_media::write_wav(&path, &samples, 48000., 1, Format::Float32).unwrap();
+    let job = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"import_audio","path":path,"at":"1"}])),
+    )
+    .unwrap();
+    assert_eq!(
+        finish(&mut d, &mut rig, job["job"].as_u64().unwrap())["result"]["regions"][0],
+        "r5"
+    );
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"add_effect","track":"Bass","effect":"Chord"},
+            {"do":"add_track","name":"Sampler","kind":"instrument","instrument":"Sampler"},
+            {"do":"add_zone","slot":"s5","region":"r3"},
+            {"do":"add_group","name":"Kit","tracks":["t1","t2"]},
+            {"do":"set_strip","track":"Melody","flex":"pitch"},
+            {"do":"set_pitch","region":"r5","numbers":[1],"gain_db":-1}
+        ])),
+    )
+    .unwrap();
+    (d, rig)
+}
+
 #[test]
 fn run_every_example_twice_and_restore_the_song() {
-    let (mut d, mut rig) = prepare();
+    let (mut d, mut rig) = examples();
     let mut actions = all().iter().collect::<Vec<_>>();
     actions.sort_by_key(|action| action.name == "set_parameter");
     for action in actions {
@@ -362,7 +413,19 @@ fn run_every_example_twice_and_restore_the_song() {
         example["do"] = json!(action.name);
         let request = request(json!([example]));
         for _ in 0..2 {
+            // Put a personal edit just before each request. Command-Z must
+            // reach past the agent step to this unrelated group.
             let before = rig.project().clone();
+            let personal = rig.edit(|e| e.add_group("Personal", 0, &[])).unwrap();
+            if action.name == "set_parameter" {
+                rig.until("live Organ", |s| {
+                    s.project()
+                        .strips_in_order()
+                        .into_iter()
+                        .filter_map(|t| s.project().instrument(t.id))
+                        .any(|i| s.plugin_parameters(i.id).is_some())
+                });
+            }
             let result = perform(&mut d, &mut rig, &request)
                 .unwrap_or_else(|e| panic!("{}: {e}", action.name));
             assert_eq!(result["done"][0]["do"], action.name);
@@ -376,7 +439,8 @@ fn run_every_example_twice_and_restore_the_song() {
                         std::path::Path::new(output["files"][0].as_str().unwrap())
                             .starts_with(rig.path().unwrap())
                     ),
-                    "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi" => {
+                    "bounce_in_place" | "normalize_regions" | "import_audio" | "import_midi"
+                    | "slice_region" => {
                         if action.name != "normalize_regions" {
                             assert_eq!(output["regions"].as_array().unwrap().len(), 1);
                         }
@@ -384,12 +448,14 @@ fn run_every_example_twice_and_restore_the_song() {
                         let h = rig.history().pop().unwrap();
                         assert_eq!(h.author.agent.unwrap().name, "Band");
                         assert_eq!(h.label, request.label);
+                        personal_undo(&mut rig, personal);
                         d.undo(&mut rig, step).unwrap();
                     }
                     _ => panic!(),
                 }
             }
             if let Some(step) = result["step"].as_u64() {
+                personal_undo(&mut rig, personal);
                 d.undo(&mut rig, step)
                     .unwrap_or_else(|e| panic!("undo {}: {e}", action.name));
             }
@@ -398,21 +464,58 @@ fn run_every_example_twice_and_restore_the_song() {
                 rig.until("live parameter", |_| {
                     plugin.sets.borrow().last() == Some(&(7, 0.7))
                 });
-                let restore = request_for_parameter(0.);
-                perform(&mut d, &mut rig, &restore).unwrap();
-                rig.until("original knob", |_| plugin.knob() == 0);
+                let step = result["pending_step"].as_u64().unwrap();
+                rig.until("confirmed plug-in state", |s| {
+                    s.history()
+                        .iter()
+                        .any(|h| h.author.agent.as_ref().is_some_and(|a| a.task == step))
+                });
+                personal_undo(&mut rig, personal);
+                d.undo(&mut rig, step).unwrap();
+                rig.until("original settings", |s| {
+                    s.project()
+                        .strips_in_order()
+                        .into_iter()
+                        .filter_map(|t| s.project().instrument(t.id))
+                        .all(|i| i.state.is_none())
+                });
+            }
+            if rig.project().group(personal).is_some() {
+                personal_undo(&mut rig, personal);
             }
             same_song(&before, rig.project(), action.name);
         }
     }
 }
 
+fn personal_undo(rig: &mut Rig, id: moss_model::ObjectId) {
+    rig.undo(moss_model::UndoScope::Edits).unwrap();
+    assert!(rig.project().group(id).is_none());
+}
+
 #[test]
 fn incorrect_inputs_for_each_action_leave_the_document_alone() {
-    let (mut d, mut rig) = prepare();
+    let (mut d, mut rig) = examples();
     for action in all() {
         let mut example: Value = serde_json::from_str(action.example).unwrap();
         let (field, bad) = match action.name {
+            "set_midi_chord" => ("notes", json!(vec!["C3"; 7])),
+            "apply_midi_effects" => ("regions", json!("r3")),
+            "add_output_bus" | "remove_output_bus" => ("track", json!("Bass")),
+            "add_group" => ("tracks", json!(["Bass", "Missing"])),
+            "remove_group" | "set_group" => ("group", json!("g999")),
+            "add_zone" => ("region", json!("r1")),
+            "set_zone" => ("keys", json!(["C4", "C2"])),
+            "remove_zone" => ("zone", json!("z999")),
+            "map_zones" => ("first", json!(128)),
+            "slice_region" => ("region", json!("r1")),
+            "set_pitch" => ("vibrato", json!(500)),
+            "correct_pitch" => ("scale", json!("A wrong")),
+            "split_pitch_note" => ("at", json!("2")),
+            "join_pitch_notes" => ("numbers", json!([1])),
+            "reset_pitch" => ("numbers", json!([0])),
+            "notes_from_audio" => ("track", json!("Clicks")),
+            "move_pitch_notes" => ("by", json!("-20 bars")),
             "add_track" => ("kind", json!("vocals")),
             "set_strip" => ("pan", json!(101)),
             "delete_track" | "duplicate_track" => ("track", json!("Stereo Out")),
@@ -477,8 +580,22 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
 }
 
 #[test]
-fn thirty_phrases_find_an_action_in_the_first_three() {
+fn everyday_phrases_find_an_action_in_the_first_three() {
     for (words, expected) in [
+        ("link mixer faders together", "add_group"),
+        ("quantize locked settings", "set_group"),
+        ("disconnect output pairs", "remove_output_bus"),
+        ("separate instrument outputs", "add_output_bus"),
+        ("side chain compressor", "set_effect"),
+        ("insert an arpeggiator", "add_effect"),
+        ("assign chord to a key", "set_midi_chord"),
+        ("bake the arpeggio", "apply_midi_effects"),
+        ("spread samples over keys", "map_zones"),
+        ("chop a recording onto sampler keys", "slice_region"),
+        ("tune a vocal to a minor scale", "correct_pitch"),
+        ("vibrato and formant", "set_pitch"),
+        ("stretch vocal note", "move_pitch_notes"),
+        ("transcribe melody to midi", "notes_from_audio"),
         ("make the bass quieter in the chorus", "write_automation"),
         ("half time feel", "change_speed"),
         ("move the bridge before the last chorus", "move_sections"),
@@ -711,6 +828,11 @@ fn concurrent_partner_keeps_his_notes_and_edits() {
 // Undo retains source records and take membership for redo and remote aliases.
 // Compare all tracks, clips and reachable musical data, including identities.
 fn same_song(a: &moss_model::Project, b: &moss_model::Project, action: &str) {
+    assert_eq!(
+        a.groups().collect::<Vec<_>>(),
+        b.groups().collect::<Vec<_>>(),
+        "{action}"
+    );
     assert_eq!(a.name(), b.name(), "{action}");
     assert_eq!(a.bars(), b.bars(), "{action}");
     assert_eq!(a.tempo(), b.tempo(), "{action}");
@@ -724,6 +846,19 @@ fn same_song(a: &moss_model::Project, b: &moss_model::Project, action: &str) {
     assert_eq!(a.end(), b.end(), "{action}");
     assert_eq!(a.strips_in_order(), b.strips_in_order(), "{action}");
     for t in a.strips_in_order() {
+        assert_eq!(a.midi_slots(t.id), b.midi_slots(t.id), "{action}");
+        assert_eq!(
+            a.groups_of(t.id).collect::<Vec<_>>(),
+            b.groups_of(t.id).collect::<Vec<_>>(),
+            "{action}"
+        );
+        for slot in a.slots(t.id) {
+            assert_eq!(
+                a.zones(slot.id).collect::<Vec<_>>(),
+                b.zones(slot.id).collect::<Vec<_>>(),
+                "{action}"
+            );
+        }
         assert_eq!(a.slots(t.id), b.slots(t.id), "{action}");
         assert_eq!(a.sends(t.id), b.sends(t.id), "{action}");
         assert_eq!(a.automated(t.id), b.automated(t.id), "{action}");
@@ -740,13 +875,14 @@ fn same_song(a: &moss_model::Project, b: &moss_model::Project, action: &str) {
         assert_eq!(a.source(c.source), b.source(c.source), "{action}");
         assert_eq!(a.notes(c.source), b.notes(c.source), "{action}");
         assert_eq!(a.controls(c.source), b.controls(c.source), "{action}");
+        assert_eq!(
+            a.pitch_notes(c.source, &[]),
+            b.pitch_notes(c.source, &[]),
+            "{action}"
+        );
         assert_eq!(a.flex(c.source), b.flex(c.source), "{action}");
         assert_eq!(a.takes_of(c), b.takes_of(c), "{action}");
     }
-}
-
-fn request_for_parameter(value: f64) -> Request {
-    request(json!([{"do":"set_parameter","slot":"s3","parameter":7,"value":value}]))
 }
 
 #[test]
@@ -1535,4 +1671,550 @@ fn manual_notes_survive_agent_undo_but_history_can_remove_the_region() {
     rig.edit(|e| e.undo_changes(&[id])).unwrap();
     assert_eq!(rig.project().clips().len(), 0);
     assert!(rig.history().last().unwrap().author.agent.is_none());
+}
+
+fn read(d: &mut Desk, s: &Rig, what: Value) -> Value {
+    d.read(s, &Pointing::default(), what).unwrap()
+}
+
+#[test]
+fn dense_song_fits_in_thirty_kilobytes() {
+    let mut rig = Rig::new("Anna");
+    let mut d = Desk::new("Band");
+    let mut mix = vec![json!({"do":"add_track","name":"Room","kind":"bus"})];
+    let mut clips = vec![];
+    for i in 0..40 {
+        let track = format!("Instrument {i}");
+        mix.push(json!({"do":"add_track","name":track,"kind":"instrument","instrument":(["Synth","Drums","Sampler"][i%3])}));
+        for effect in [
+            "Arpeggiator",
+            "Chord",
+            "Transposer",
+            "Velocity",
+            "Randomizer",
+            "EQ",
+            "Compressor",
+            "Gain",
+        ] {
+            mix.push(json!({"do":"add_effect","track":track,"effect":effect}));
+        }
+        mix.push(json!({"do":"add_send","track":track,"to":"Room"}));
+        for bar in 1..=if i < 20 { 8 } else { 7 } {
+            clips.push(
+                json!({"do":"add_region","track":track,"at":bar.to_string(),"length":"1 bar"}),
+            );
+        }
+    }
+    mix.push(json!({"do":"add_group","name":"Kit","tracks":["Instrument 0","Instrument 1"]}));
+    perform(&mut d, &mut rig, &request(json!(mix))).unwrap();
+    perform(&mut d, &mut rig, &request(json!(clips))).unwrap();
+    let project = d.look(&rig, &Pointing::default());
+    assert_eq!(
+        project["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["regions"].as_array())
+            .map(Vec::len)
+            .sum::<usize>(),
+        300
+    );
+    let bytes = project.to_string().len();
+    eprintln!("40 instruments, 300 regions: {bytes} bytes");
+    assert!(bytes < 30000);
+    let strip = read(&mut d, &rig, json!({"kind":"strip","track":"Instrument 0"}));
+    assert_eq!(strip["midi_effects"].as_array().unwrap().len(), 5);
+    assert_eq!(strip["plug_ins"].as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn linked_faders_ignore_local_switch_and_selection() {
+    let mut rig = Rig::new("Anna");
+    let mut d = Desk::new("Band");
+    perform(&mut d,&mut rig,&request(json!([
+        {"do":"add_track","name":"A","kind":"audio"},
+        {"do":"add_track","name":"B","kind":"audio"},
+        {"do":"add_track","name":"C","kind":"audio"},
+        {"do":"set_strip","track":"B","volume_db":-3,"pan":30},
+        {"do":"add_group","name":"Band","tracks":["A","B"],"settings":{"pan":true,"colour":true}}
+    ]))).unwrap();
+    rig.set_groups_active(false);
+    let selected = rig
+        .project()
+        .strips_in_order()
+        .into_iter()
+        .filter(|t| t.name == "A" || t.name == "C")
+        .map(|t| t.id)
+        .collect::<Vec<_>>();
+    rig.select_strips(&selected);
+    let result = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"set_strip","track":"A","volume_db":-4,"pan":85,"mute":true,"colour":"#112233"},
+            {"do":"set_strip","track":"A","volume_db":-2,"mute":false,"alone":true},
+            {"do":"set_strip","track":"A","pan":-25,"take_along":false}
+        ])),
+    )
+    .unwrap();
+    assert_eq!(result["done"][0]["moved_with"], json!(["t2"]));
+    let b = read(&mut d, &rig, json!({"kind":"strip","track":"B"}));
+    assert_eq!(b["volume_db"], -7.);
+    assert_eq!(b["pan"], 100.);
+    assert_eq!(b["muted"], true);
+    assert_eq!(b["colour"], "#112233");
+    assert_eq!(b["groups"], json!(["g1"]));
+    assert_eq!(
+        read(&mut d, &rig, json!({"kind":"strip","track":"C"}))["volume_db"],
+        0.
+    );
+    let g = read(&mut d, &rig, json!({"kind":"groups"}));
+    assert_eq!(g["items"][0]["settings"]["pan"], true);
+}
+
+#[test]
+fn all_drum_pad_names_play_the_keys_in_read_strip() {
+    let mut rig = Rig::new("Anna");
+    let mut d = Desk::new("Band");
+    let drums = moss_session::PADS
+        .into_iter()
+        .enumerate()
+        .map(|(i, (_, name))| (name.to_lowercase(), json!(format!("{}x", ".".repeat(i)))))
+        .collect::<Value>();
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"add_track","kind":"instrument","instrument":"Drums","name":"Kit"},
+            {"do":"add_region","track":"Kit","length":"1 bar","at":"1"},
+            {"do":"add_notes","region":"r1","drums":drums}
+        ])),
+    )
+    .unwrap();
+    let kit = read(&mut d, &rig, json!({"kind":"strip","track":"Kit"}));
+    assert!(
+        perform(
+            &mut d,
+            &mut rig,
+            &request(json!([
+                {"do":"add_notes","region":"r1","drums":{"low conga":"x"}}
+            ]))
+        )
+        .is_err()
+    );
+    let part = read(&mut d, &rig, json!({"kind":"region","region":"r1"}));
+    for (i, (_, name)) in moss_session::PADS.into_iter().enumerate() {
+        let name = name.to_lowercase();
+        assert_eq!(part["events"][i][4], name);
+        assert_eq!(part["events"][i][2], kit["pads"][&name]);
+    }
+}
+
+#[test]
+fn sampler_file_job_belongs_to_its_agent_and_trims_in_seconds() {
+    let (mut d, mut rig) = examples();
+    let personal = rig.edit(|e| e.add_group("Personal", 0, &[])).unwrap();
+    let path = rig.folder().join("Clicks.wav");
+    let job = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"add_zone","slot":"s5","path":path}])),
+    )
+    .unwrap();
+    let done = finish(&mut d, &mut rig, job["job"].as_u64().unwrap());
+    let step = done["result"]["step"].as_u64().unwrap();
+    assert_eq!(done["result"]["zone"], "z2");
+    assert_eq!(
+        rig.history().pop().unwrap().author.agent.unwrap().name,
+        "Band"
+    );
+    personal_undo(&mut rig, personal);
+    let zones = json!({"kind":"zones","slot":"s5"});
+    assert_eq!(
+        read(&mut d, &rig, zones.clone())["items"][0]["file"],
+        "Clicks.wav"
+    );
+    let trim=perform(&mut d,&mut rig,&request(json!([{"do":"set_zone","zone":"z2","start_seconds":0.25,"end_seconds":2.5,"loop_seconds":[0.5,1.5],"crossfade_seconds":0.125,"reverse":true,"pan":-50,"cents":32}]))).unwrap();
+    let after = read(&mut d, &rig, zones.clone());
+    let z = after["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|z| z["id"] == "z2")
+        .unwrap();
+    assert_eq!(z["file"], "Clicks.wav");
+    assert_eq!(z["loop_seconds"], json!([0.5, 1.5]));
+    assert_eq!(z["crossfade_seconds"], 0.125);
+    assert_eq!(z["reverse"], true);
+    assert_eq!(z["pan"], -50.);
+    assert!(
+        perform(
+            &mut d,
+            &mut rig,
+            &request(json!([
+                {"do":"set_zone","zone":"z2","loop_seconds":null},
+                {"do":"set_zone","zone":"z2","end_seconds":9}
+            ]))
+        )
+        .is_err()
+    );
+    assert_eq!(read(&mut d, &rig, zones.clone()), after);
+    d.undo(&mut rig, trim["step"].as_u64().unwrap()).unwrap();
+    d.undo(&mut rig, step).unwrap();
+    assert_eq!(
+        read(&mut d, &rig, zones)["items"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn detector_disconnect_and_instrument_pairs_are_readable() {
+    let (mut d, mut rig) = examples();
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"set_strip","track":"Organ","output":"No Output"},
+            {"do":"set_effect","slot":"s1","side_chain":"Organ"},
+            {"do":"add_output_bus","track":"Organ","all":true}
+        ])),
+    )
+    .unwrap();
+    let organ = read(&mut d, &rig, json!({"kind":"strip","track":"Organ"}));
+    assert_eq!(organ["output"], "No Output");
+    let pairs = &organ["output_pairs"];
+    assert_eq!(pairs[2]["name"], "Close");
+    assert!(pairs[2]["track"].is_string());
+    let strip = json!({"kind":"strip","track":"Bass"});
+    assert_eq!(
+        read(&mut d, &rig, strip.clone())["plug_ins"][0]["side_chain"],
+        organ["id"]
+    );
+    assert!(
+        perform(
+            &mut d,
+            &mut rig,
+            &request(json!([
+                {"do":"set_effect","slot":"s1","side_chain":null},
+                {"do":"set_effect","slot":"s1","side_chain":"Bass"}
+            ]))
+        )
+        .is_err()
+    );
+    assert_eq!(
+        read(&mut d, &rig, strip.clone())["plug_ins"][0]["side_chain"],
+        organ["id"]
+    );
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"set_effect","slot":"s1","side_chain":null},
+            {"do":"remove_output_bus","track":"Organ","pair":3}
+        ])),
+    )
+    .unwrap();
+    assert!(read(&mut d, &rig, strip)["plug_ins"][0]["side_chain"].is_null());
+    assert!(
+        read(&mut d, &rig, json!({"kind":"strip","track":"Organ"}))["output_pairs"][2]["track"]
+            .is_null()
+    );
+}
+
+#[test]
+fn pitch_changes_are_readable_and_become_midi_on_an_existing_track() {
+    let (mut d, mut rig) = examples();
+    let pitches = json!({"kind":"pitches","region":"r5"});
+    let initial = read(&mut d, &rig, pitches.clone());
+    assert_eq!(initial["items"].as_array().unwrap().len(), 2);
+    assert!(initial["items"][0]["level_db"].is_number());
+    assert!(initial["items"][0]["at"].is_string());
+    let changes=perform(&mut d,&mut rig,&request(json!([
+        {"do":"set_pitch","region":"r5","numbers":[1],"pitch":"D3","drift_in":8,"drift_out":-10,"formant":22,"vibrato":80,"gain_db":-2.5},
+        {"do":"move_pitch_notes","region":"r5","numbers":[1],"length":"1 beat"},
+        {"do":"notes_from_audio","region":"r5","numbers":[1],"track":"Bass"},
+        {"do":"set_region","regions":"r5","transpose":3,"fine_tune":12}
+    ]))).unwrap();
+    let notes = read(&mut d, &rig, pitches.clone());
+    let n = &notes["items"][0];
+    assert_eq!(n["pitch"], "D3");
+    assert_eq!(n["cents"], 0);
+    assert_eq!(n["drift_in"], 8);
+    assert_eq!(n["drift_out"], -10);
+    assert_eq!(n["vibrato"], 80);
+    assert_eq!(n["gain_db"], -2.5);
+    assert_eq!(n["formant"], 22);
+    assert_ne!(n["length"], initial["items"][0]["length"]);
+    let details = read(&mut d, &rig, json!({"kind":"details","region":"r5"}));
+    assert_eq!(details["transpose"], 3);
+    assert_eq!(details["fine_tune"], 12);
+    let midi = read(
+        &mut d,
+        &rig,
+        json!({"kind":"region","region":changes["done"][2]["region"]}),
+    );
+    assert_eq!(midi["events"][0][2], "D3");
+    assert_eq!(midi["details"]["track"], "t1");
+    d.undo(&mut rig, changes["step"].as_u64().unwrap()).unwrap();
+    assert_eq!(read(&mut d, &rig, pitches), initial);
+}
+
+#[test]
+fn quantize_matches_the_window_off_the_bar_line() {
+    let mut rig = Rig::new("Anna");
+    let mut d = Desk::new("Band");
+    for track in ["Keys", "Bass"] {
+        perform(&mut d,&mut rig,&request(json!([
+            {"do":"add_track","kind":"instrument","name":track},
+            {"do":"add_region","track":track,"at":"2.2.1.13","length":"1 bar",
+            "notes":[["2.2.2.33","1/16","D3",60],["2.3.1.91","1/8","A3",90],["2.4.3.81","1/8","G3",110]]}
+        ]))).unwrap();
+    }
+    let c = rig
+        .project()
+        .clips()
+        .find(|c| rig.project().track(c.track).unwrap().name == "Keys")
+        .unwrap();
+    let source = c.source;
+    let ids = rig
+        .project()
+        .notes(source)
+        .iter()
+        .map(|n| n.id)
+        .collect::<Vec<_>>();
+    rig.edit(|e| {
+        e.quantize_notes_with(
+            source,
+            &ids,
+            BEAT / 4,
+            moss_model::QuantizeOptions {
+                swing: 0.63,
+                strength: 0.41,
+                range: 80 * moss_model::TICKS_PER_SHOWN_TICK,
+            },
+        )
+    })
+    .unwrap();
+    let result = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"quantize","regions":"r2","grid":"1/16","swing":63,"strength":41,"range":80}
+        ])),
+    )
+    .unwrap();
+    assert!(result["done"][0]["notes_moved"].as_u64().unwrap() > 0);
+    assert_eq!(
+        d.read_region(&rig, "r1", 0).unwrap()["events"],
+        d.read_region(&rig, "r2", 0).unwrap()["events"]
+    );
+}
+
+#[test]
+fn locked_microphones_follow_one_analysis() {
+    let mut rig = Rig::new("Anna");
+    let c = import_clicks(&mut rig);
+    let file = rig
+        .project()
+        .recording(rig.project().clip(c).unwrap().source)
+        .unwrap()
+        .file;
+    let ids = rig
+        .edit(|e| {
+            e.group("Record", |e| {
+                let mut ids = vec![];
+                for name in ["Left", "Right"] {
+                    let t = e.add_track(moss_model::TrackKind::Audio, name, None)?;
+                    ids.push(e.add_recording(
+                        t,
+                        moss_model::NewRecording {
+                            file,
+                            frames: 192000,
+                            beat_zero: 0,
+                            bpm: None,
+                            follow_tempo: false,
+                        },
+                        0,
+                        0,
+                        name,
+                    )?);
+                }
+                Ok(ids)
+            })
+        })
+        .unwrap();
+    let mut d = Desk::new("Band");
+    rig.set_groups_active(false);
+    let project = d.look(&rig, &Pointing::default());
+    let part = |name: &str| {
+        project["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["regions"][0]["id"]
+            .clone()
+    };
+    let result=perform(&mut d,&mut rig,&request(json!([
+        {"do":"add_group","name":"Pair","tracks":["Left","Right"],"settings":{"quantize_locked":true}},
+        {"do":"quantize","regions":part("Left"),"grid":"1/8","swing":63,"strength":80}
+    ]))).unwrap();
+    assert_eq!(result["done"][1]["moved_with"], json!([part("Right")]));
+    let points = |id| {
+        rig.project()
+            .flex(rig.project().clip(id).unwrap().source)
+            .points()
+            .to_vec()
+    };
+    assert!(!points(ids[0]).is_empty());
+    assert_eq!(points(ids[0]), points(ids[1]));
+}
+
+#[test]
+fn midi_inserts_use_the_same_names_for_curves_chords_and_notes() {
+    let mut rig = Rig::new("Anna");
+    let mut d = Desk::new("Band");
+    perform(&mut d,&mut rig,&request(json!([
+        {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Keys","preset":"Warm Pulse Pad"},
+        {"do":"add_region","track":"Keys","at":"1","length":"1 bar","notes":[["1","1 beat","A2",100]]},
+        {"do":"add_effect","track":"Keys","effect":"Arpeggiator","preset":"Shuffle","as":"arp"},
+        {"do":"add_effect","track":"Keys","effect":"Chord","as":"voices"},
+        {"do":"move_effect","slot":"voices","position":1},
+        {"do":"set_midi_chord","slot":"voices","key":"A2","notes":["A2","C3","E3"]},
+        {"do":"set_effect","slot":"arp","knobs":{"Swing":"62%","Rate":"1/16"},"bypass":true},
+        {"do":"write_automation","target":{"slot":"arp","knob":"Length"},"from":"1","to":"2","line":["40%","75%"]}
+    ]))).unwrap();
+    let keys = json!({"kind":"strip","track":"Keys"});
+    let strip = read(&mut d, &rig, keys.clone());
+    let chord = &strip["midi_effects"][0]["id"];
+    let arp = &strip["midi_effects"][1]["id"];
+    let voices = read(&mut d, &rig, json!({"kind":"knobs","slot":chord}));
+    assert_eq!(voices["chords"]["A2"], json!(["A2", "C3", "E3"]));
+    let presets = read(&mut d, &rig, json!({"kind":"presets","slot":arp}));
+    assert!(
+        presets["items"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Shuffle"))
+    );
+    let knobs = read(&mut d, &rig, json!({"kind":"knobs","slot":arp}));
+    let knob = |name: &str| {
+        knobs["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["name"] == name)
+            .unwrap()
+    };
+    assert_eq!(knob("Swing")["fixed"], 62.);
+    assert_eq!(knob("Rate")["text"], "1/16");
+    assert_eq!(knob("Octaves")["fixed"], 2.);
+    let curve = read(&mut d, &rig, json!({"kind":"automation","track":"Keys"}));
+    assert_eq!(curve["items"][0]["target"]["knob"], "Length");
+    assert_eq!(curve["items"][0]["value"], 40.);
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"apply_midi_effects","regions":"r1"}])),
+    )
+    .unwrap();
+    let midi = d.read_region(&rig, "r1", 0).unwrap();
+    let mut notes = midi["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row[2].as_str().unwrap())
+        .collect::<Vec<_>>();
+    notes.sort_unstable();
+    assert_eq!(notes, ["A2", "C3", "E3"]);
+    let strip = read(&mut d, &rig, keys);
+    assert!(
+        strip["midi_effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|fx| fx["bypassed"] == true)
+    );
+}
+
+#[test]
+fn stale_sample_destination_and_cancel_do_not_make_another_track() {
+    let (mut d, mut rig) = examples();
+    let load =
+        request(json!([{"do":"add_zone","slot":"s5","path":rig.folder().join("Clicks.wav")}]));
+    let start =
+        |d: &mut Desk, rig: &mut Rig| perform(d, rig, &load).unwrap()["job"].as_u64().unwrap();
+    let job = start(&mut d, &mut rig);
+    assert!(d.cancel(&mut rig, job));
+    assert!(finish(&mut d, &mut rig, job)["error"].is_string());
+    let job = start(&mut d, &mut rig);
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([{"do":"remove_effect","slot":"s5"}])),
+    )
+    .unwrap();
+    let before = rig.editor().document().clone();
+    assert!(finish(&mut d, &mut rig, job)["error"].is_string());
+    assert_eq!(rig.editor().document(), &before);
+}
+
+#[test]
+fn every_builtin_instrument_and_midi_knob_is_addressable_by_its_display_name() {
+    let mut rig = Rig::new("Anna");
+    let mut desk = Desk::new("Arranger");
+    perform(
+        &mut desk,
+        &mut rig,
+        &request(json!([
+            {"do":"add_track","kind":"instrument","name":"Keys"}
+        ])),
+    )
+    .unwrap();
+    for name in moss_session::Instrument::ALL
+        .into_iter()
+        .map(|i| i.name())
+        .chain(moss_model::MidiEffect::ALL.into_iter().map(|fx| fx.name()))
+    {
+        let result = perform(
+            &mut desk,
+            &mut rig,
+            &request(json!([
+                {"do":"add_effect","track":"Keys","effect":name}
+            ])),
+        )
+        .unwrap();
+        let slot = &result["done"][0]["slot"];
+        let query = json!({"kind":"knobs","slot":slot});
+        let initial = read(&mut desk, &rig, query.clone());
+        let mut values = serde_json::Map::new();
+        for knob in initial["items"].as_array().unwrap() {
+            let key = knob["name"].as_str().unwrap();
+            let v = knob["choices"]
+                .as_array()
+                .and_then(|v| v.last())
+                .unwrap_or(&knob["range"][1]);
+            assert!(
+                values.insert(key.into(), v.clone()).is_none(),
+                "{name} repeats {key}"
+            );
+        }
+        assert!(!values.is_empty());
+        perform(
+            &mut desk,
+            &mut rig,
+            &request(json!([
+                {"do":"set_effect","slot":slot,"knobs":values}
+            ])),
+        )
+        .unwrap();
+        let updated = read(&mut desk, &rig, query);
+        for knob in updated["items"].as_array().unwrap() {
+            assert_eq!(
+                knob["fixed"].as_f64(),
+                knob["range"][1].as_f64(),
+                "{name} {knob}"
+            );
+        }
+    }
 }

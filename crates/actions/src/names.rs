@@ -7,6 +7,8 @@ use moss_model::{ClipId, MarkerId, SendId, SlotId, SongSectionId, TrackId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Thing {
+    Group(moss_model::ObjectId),
+    Zone(moss_model::ZoneId),
     Track(TrackId),
     Region(ClipId),
     Slot(SlotId),
@@ -30,6 +32,8 @@ impl Names {
             return name.clone();
         }
         let letter = match thing {
+            Thing::Group(_) => 'g',
+            Thing::Zone(_) => 'z',
             Thing::Track(_) => 't',
             Thing::Region(_) => 'r',
             Thing::Slot(_) => 's',

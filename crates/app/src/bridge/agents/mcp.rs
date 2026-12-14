@@ -23,8 +23,8 @@ fn tools() -> Value {
     };
     json!({"tools":[
         tool("look","Survey tracks, short IDs, BPM, selection, playhead and cycle in bars. Example {}",json!({}),&[]),
-        tool("read",r#"Inspect one item, 100 events per page. Track for strip/automation, region for notes or details, slot for knobs. Positions in bars. Example {"kind":"region","region":"r1","skip":0}"#,
-            json!({"kind":{"type":"string","enum":["project","pointing","tempo","signatures","markers","sections","history","plugins","strip","automation","knobs","parameters","region","details","takes","flex"]},"region":string,"slot":string,"track":string,"skip":{"type":"integer","minimum":0}}),&["kind"]),
+        tool("read",r#"Inspect one item, 100 events per page. Track for strip/automation, region for notes, details or pitches (set_strip flex pitch first), slot for knobs, presets or zones. Groups needs no target. Positions in bars. Example {"kind":"region","region":"r1","skip":0}"#,
+            json!({"kind":{"type":"string","enum":["project","pointing","tempo","signatures","markers","sections","history","plugins","strip","automation","knobs","parameters","region","details","takes","flex","pitches","groups","zones","presets"]},"region":string,"slot":string,"track":string,"skip":{"type":"integer","minimum":0}}),&["kind"]),
         tool("find_actions",r#"List names with no words, or best matching schemas and examples with musical units. Example {"words":"swing drums"}"#,json!({"words":string}),&[]),
         tool("do",r#"Edit in order as one undo step. Use as for later references and a fresh id per request. Retry with the same label and actions. Send jobs alone. Example {"label":"Set tempo","actions":[{"do":"set_tempo","at":"1","bpm":112}]}"#,
             json!({"label":string,"id":string,"actions":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"object","properties":{"do":string},"required":["do"]}}}),&["label","actions"]),

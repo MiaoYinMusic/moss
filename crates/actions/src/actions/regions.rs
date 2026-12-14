@@ -351,6 +351,10 @@ struct Set {
     /// Audio duration, 25 to 400 percent of original.
     stretch_percent: Option<f64>,
     follow_tempo: Option<bool>,
+    /// Audio transposition in semitones, -24 to 24.
+    transpose: Option<i32>,
+    /// Additional tuning in cents, -100 to 100.
+    fine_tune: Option<i32>,
 }
 impl Act for Set {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
@@ -376,7 +380,15 @@ impl Act for Set {
         if let Some(v) = self.stretch_percent {
             check(v, 25., 400., "stretch_percent")?;
         }
-        let audio = self.follow_tempo.is_some()
+        if let Some(v) = self.transpose {
+            check(v.into(), -24., 24., "transpose")?;
+        }
+        if let Some(v) = self.fine_tune {
+            check(v.into(), -100., 100., "fine_tune")?;
+        }
+        let audio = self.transpose.is_some()
+            || self.fine_tune.is_some()
+            || self.follow_tempo.is_some()
             || self.fade_type.is_some()
             || self.reverse.is_some()
             || self.stretch_percent.is_some()
@@ -436,6 +448,12 @@ impl Act for Set {
                 }
                 if let Some(v) = self.stretch_percent {
                     e.set_region_stretch(ids, v)?;
+                }
+                if let Some(v) = self.transpose {
+                    e.set_region_transpose(ids, v)?;
+                }
+                if let Some(v) = self.fine_tune {
+                    e.set_region_fine_tune(ids, v)?;
                 }
                 if let Some(v) = self.follow_tempo {
                     e.set_follow_tempo(ids, v)?;

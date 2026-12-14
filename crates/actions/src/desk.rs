@@ -124,7 +124,8 @@ impl Desk {
             Default::default()
         };
         let mut work = None;
-        let result = session.edit_with_hits(|editor, hits| {
+        let mut request_pitch = None;
+        let result = session.edit_with_analysis(|editor, hits, pitches, frames| {
             editor.set_agent(Some(by.agent.clone()));
             let done = editor.group_within(moss_session::MAX_CHANGE, &request.label, |editor| {
                 for (number, action) in request.actions.iter().enumerate() {
@@ -135,6 +136,9 @@ impl Desk {
                         names: &mut names,
                         pointing,
                         hits,
+                        pitches,
+                        frames,
+                        request_pitch: &mut request_pitch,
                         new: &mut new,
                         left_out: Vec::new(),
                     };
@@ -163,6 +167,9 @@ impl Desk {
             editor.set_agent(None);
             done
         });
+        if let Some(file) = request_pitch {
+            session.pitches(file);
+        }
         match (problem, result) {
             (Some(problem), _) if problem.is_early => Ok(Outcome::NotYet(problem.text)),
             (Some(problem), _) => {
@@ -175,6 +182,10 @@ impl Desk {
                 if let Some(work) = work {
                     if let Some(number) = self.jobs.start(session, work, by)? {
                         answer["job"] = json!(number);
+                    } else {
+                        // A live plug-in can refuse. Only a confirmed state appears in history.
+                        answer["pending_step"] = json!(step);
+                        self.steps.insert(step);
                     }
                 } else if session.editor().unsent().any(|entry| {
                     entry.author.person == session.editor().me()
