@@ -31,6 +31,22 @@ use crate::state::{Mix, key_of};
 /// What the sounds of a project are made of. [`Sounds`](crate::sounds::Sounds) has
 /// it.
 pub(crate) trait Material {
+    fn is_selection(&self) -> bool {
+        false
+    }
+    fn includes_track(&self, _: TrackId) -> bool {
+        true
+    }
+    fn includes_clip(&self, _: ClipId) -> bool {
+        true
+    }
+    fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<AudioSpan> {
+        project.audio_spans_of(track, |clip| self.includes_clip(clip.id))
+    }
+    fn bypass_effects(&self) -> bool {
+        false
+    }
+
     /// The samples of a file in this shape, or in the nearest one that is there.
     /// `None` while the file is not there.
     fn samples(&self, file: FileHash, shape: &Shape) -> Option<Samples>;
@@ -260,14 +276,17 @@ impl Planner {
             self.song = Song {
                 bpm: project.bpm(),
                 bars: project.bars().clone(),
-                tracks: (tracks.iter().filter(|track| track.kind.has_clips()))
-                    .map(|track| (track.id, track.kind))
-                    .collect(),
+                tracks: (tracks
+                    .iter()
+                    .filter(|track| track.kind.has_clips() && material.includes_track(track.id)))
+                .map(|track| (track.id, track.kind))
+                .collect(),
             };
             self.tracks.retain(|id, _| project.track(*id).is_some());
         }
         let buses = project.strips_in_order().into_iter();
-        let buses = buses.filter(|strip| !strip.kind.has_clips());
+        let buses =
+            buses.filter(|strip| !strip.kind.has_clips() && material.includes_track(strip.id));
         let buses = buses.map(|bus| mix.strip(project, material, bus.id, &[]));
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
@@ -454,19 +473,24 @@ impl Planned {
         let prints = Prints::new(project, material, track);
         let spans = match &prints {
             Some(prints) => prints.unprinted_spans(),
-            None => project.audio_spans(track),
+            None => material.audio_spans(project, track),
         };
         let mut needs: Vec<_> = spans.iter().map(|span| need_of(project, span)).collect();
         // Regions that are muted or covered show a waveform, too.
-        needs.extend(project.clips_on(track).flat_map(|clip| {
-            let files = project.files_of(clip).into_iter();
-            files.map(|file| Need {
-                file,
-                shape: Shape::faster(1.0),
-                start: clip.start,
-                end: clip.repeats_until,
-            })
-        }));
+        needs.extend(
+            project
+                .clips_on(track)
+                .filter(|c| material.includes_clip(c.id))
+                .flat_map(|clip| {
+                    let files = project.files_of(clip).into_iter();
+                    files.map(|file| Need {
+                        file,
+                        shape: Shape::faster(1.0),
+                        start: clip.start,
+                        end: clip.repeats_until,
+                    })
+                }),
+        );
         let clips = spans.iter().zip(&needs);
         let clips = clips.filter_map(|(span, need)| audio_clip(project, material, span, need));
         let clips = vec![(Vec::new(), clips.collect())];
@@ -490,17 +514,24 @@ impl Planned {
             let prints = prints.as_ref();
             prints.is_some_and(|prints| prints.have(clip.id))
         };
-        let performance = match is_live {
-            true => project.performance_of(
-                project
-                    .clips_on(track)
-                    .filter(|c| !c.muted && plays_here(c) && !is_printed(c)),
-            ),
-            false => Performance::default(),
+        let performance = if is_live {
+            let clips = project.clips_on(track).filter(|c| {
+                material.includes_clip(c.id) && !c.muted && plays_here(c) && !is_printed(c)
+            });
+            if material.is_selection() {
+                project.performance_alone(&clips.collect::<Vec<_>>())
+            } else {
+                project.performance_of(clips)
+            }
+        } else {
+            Performance::default()
         };
-        let from_files = project
-            .clips_on(track)
-            .filter(|clip| !clip.muted && !(is_live && plays_here(clip)) && !is_printed(clip));
+        let from_files = project.clips_on(track).filter(|clip| {
+            material.includes_clip(clip.id)
+                && !clip.muted
+                && !(is_live && plays_here(clip))
+                && !is_printed(clip)
+        });
         let (mut windows, mut needs) = (Vec::new(), Vec::new());
         for clip in from_files {
             let Some((right, _)) = project.version_for(clip) else {

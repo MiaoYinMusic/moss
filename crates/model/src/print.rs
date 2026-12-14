@@ -17,8 +17,8 @@ use sha2::{Digest, Sha256};
 use crate::recipe::hash_of;
 use crate::value::{PrintBirth, PrintPiece};
 use crate::{
-    AudioSpan, Automated, Bpm, ChangeId, ClipId, Curve, Device, FileHash, Fit, Motion, PersonId,
-    PrintId, Project, SAMPLE_RATE, Slot, SlotId, Ticks, TrackId, TrackKind, VersionId,
+    AudioSpan, Automated, Bpm, ChangeId, Clip, ClipId, Curve, Device, FileHash, Fit, Motion,
+    PersonId, PrintId, Project, SAMPLE_RATE, Slot, SlotId, Ticks, TrackId, TrackKind, VersionId,
 };
 
 /// Neighbouring effects with one owner, and Moss's own effects in front of them
@@ -208,16 +208,24 @@ impl Project {
     ///
     /// On instrument tracks it reads all notes, so do not ask in every frame.
     pub fn passages(&self, track: TrackId) -> Vec<Passage> {
+        self.passages_of(track, |_| true)
+    }
+
+    /// The same as if only some regions were there.
+    pub fn passages_of(&self, track: TrackId, is_there: impl Fn(&Clip) -> bool) -> Vec<Passage> {
         match self.track(track).map(|track| track.kind) {
-            Some(TrackKind::Audio) => self.audio_passages(track),
-            Some(TrackKind::Instrument) => self.note_passages(track),
+            Some(TrackKind::Audio) => {
+                Self::audio_passages(track, self.audio_spans_of(track, is_there))
+            }
+            Some(TrackKind::Instrument) => self.note_passages(track, is_there),
             _ => Vec::new(),
         }
     }
 
-    fn audio_passages(&self, track: TrackId) -> Vec<Passage> {
+    /// Group the spans heard by the planner, including any gaps in a selection.
+    pub fn audio_passages(track: TrackId, spans: Vec<AudioSpan>) -> Vec<Passage> {
         let mut passages: Vec<Passage> = Vec::new();
-        for span in self.audio_spans(track) {
+        for span in spans {
             // The takes of a comp go through the effects together.
             if let Some(last) = passages.last_mut()
                 && let PassageSound::Audio(spans) = &mut last.sound
@@ -241,9 +249,10 @@ impl Project {
         passages
     }
 
-    fn note_passages(&self, track: TrackId) -> Vec<Passage> {
+    fn note_passages(&self, track: TrackId, is_there: impl Fn(&Clip) -> bool) -> Vec<Passage> {
         let clips = self.clips_on(track);
-        let clips = clips.filter(|clip| !clip.muted && clip.kind == TrackKind::Instrument);
+        let clips = clips
+            .filter(|clip| !clip.muted && clip.kind == TrackKind::Instrument && is_there(clip));
         let mut versions = HashMap::new();
         let mut passages: Vec<Passage> = Vec::new();
         for clip in clips {

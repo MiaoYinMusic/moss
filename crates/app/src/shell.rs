@@ -2,6 +2,8 @@
 //! the commands, and brings the views and the session together: every view gets
 //! its news here, and what a view wants goes from here to the session.
 
+mod export_dialog;
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -84,7 +86,7 @@ pub struct Shell {
     pub people_panel: Entity<PeoplePanel>,
     pub history: Entity<HistoryPanel>,
     share_dialog: Option<Entity<ShareDialog>>,
-    pub bounce_dialog: Option<Entity<BounceDialog>>,
+    pub bounce_dialog: Option<gpui::AnyView>,
 
     /// Levels and load with a slow fall, so short peaks stay readable.
     pub meters: Meters,
@@ -998,6 +1000,16 @@ impl Shell {
         let document = self.document.clone();
         let previous = window.focused(cx).unwrap_or_else(|| self.focus.clone());
         let dialog = cx.new(|cx| BounceDialog::new(document, window, cx));
+        self.show_bounce(dialog, previous, window, cx);
+    }
+
+    fn show_bounce<T: Render + gpui::EventEmitter<DismissEvent>>(
+        &mut self,
+        dialog: Entity<T>,
+        previous: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.subscribe_in(
             &dialog,
             window,
@@ -1008,7 +1020,7 @@ impl Shell {
             },
         )
         .detach();
-        self.bounce_dialog = Some(dialog);
+        self.bounce_dialog = Some(dialog.into());
         cx.notify();
     }
 
@@ -1369,6 +1381,7 @@ impl Render for Shell {
                 this.typing_key(event, cx);
             }));
         let root = self.midi_actions(root, cx);
+        let root = self.audio_file_actions(root, cx);
         self.with_actions(root, window, cx)
             .relative()
             .size_full()
@@ -1465,6 +1478,16 @@ mod midi_tests {
             window.is_action_available(&commands::ExportMidi, cx)
         };
         assert!(!cx.update(available));
+        let audio_commands = |window: &mut Window, cx: &mut App| {
+            [
+                window.is_action_available(&commands::ExportTrack, cx),
+                window.is_action_available(&commands::ExportAllTracks, cx),
+                window.is_action_available(&commands::ExportRegions, cx),
+                window.is_action_available(&commands::BounceTrack, cx),
+                window.is_action_available(&commands::BounceRegions, cx),
+            ]
+        };
+        assert_eq!(cx.update(audio_commands), [false; 5]);
         let midi =
             b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0c\0\x90\x3c\x60\x60\x80\x3c\0\0\xff\x2f\0";
         let paths = ["one.MID", "audio.wav", "two.kar"].map(|name| rig.folder().join(name));
@@ -1489,6 +1512,21 @@ mod midi_tests {
         cx.update(|window, cx| shell.update(cx, |s, cx| s.dropped(&files, window, cx)));
         cx.run_until_parked();
         assert!(cx.update(available));
+        assert_eq!(cx.update(audio_commands), [true; 5]);
+        for key in ["cmd-e", "cmd-shift-e", "ctrl-b", "ctrl-cmd-b"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("audio-ok").is_some(), "{key}");
+            assert_eq!(cx.update(audio_commands), [false; 5]);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("audio-ok").is_none());
+        }
+        cx.dispatch_action(commands::ExportRegions);
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("audio-tail").is_some());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         cx.update(|_, cx| {
             document.update(cx, |w, cx| {
                 assert_eq!(w.selected_regions().count(), 2);

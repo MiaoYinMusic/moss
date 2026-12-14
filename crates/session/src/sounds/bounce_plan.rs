@@ -1,0 +1,414 @@
+//! The plug-in lineup and project belong to the request. Only file loading
+//! follows the live session while a row of exports waits.
+
+use super::export::{Piece, RenderOptions};
+use super::offline::Part;
+use super::{FileState, SlotStatus, Sounds};
+use crate::SAMPLE_RATE;
+use crate::effects::knobs_of;
+use crate::plan::{Material, Need, Planner, RegionSound, Samples, Shape, region_sound};
+use crate::state::{Core, Mix, key_of};
+use moss_engine::{MAX_SLOTS, Plan};
+use moss_model::{Automated, Clip, ClipId, FileHash, Project, SlotId, Ticks, TrackId};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) struct Snapshot {
+    pub project: Project,
+    mix: Mix,
+    live: BTreeSet<TrackId>,
+    places: BTreeMap<SlotId, usize>,
+    pending: BTreeSet<SlotId>,
+    in_hand: BTreeSet<SlotId>,
+    settings: BTreeMap<SlotId, FileHash>,
+}
+
+impl Snapshot {
+    pub fn new(core: &Core, sounds: &Sounds, mix: bool) -> Self {
+        let project = core.editor.project().clone();
+        let mut live = BTreeSet::new();
+        let mut places = BTreeMap::new();
+        let pending = sounds
+            .slots
+            .live
+            .iter()
+            .filter(|slot| {
+                slot.keeper().is_some_and(|keeper| keeper.is_unsaved())
+                    || slot.running().is_some_and(|r| r.parameters.is_setting())
+            })
+            .map(|slot| slot.slot)
+            .collect();
+        let mut in_hand = BTreeSet::new();
+        for track in project.strips_in_order() {
+            let mut place = 0;
+            for slot in project.slots(track.id) {
+                if matches!(
+                    sounds.slot_state(core, slot.id).status,
+                    SlotStatus::Crashed(_)
+                        | SlotStatus::NotInstalled
+                        | SlotStatus::SomebodyElses(_)
+                ) {
+                    continue;
+                }
+                if slot.device.is_instrument() {
+                    live.insert(track.id);
+                    places.insert(slot.id, 0);
+                } else {
+                    place += 1;
+                    if place < MAX_SLOTS {
+                        places.insert(slot.id, place);
+                    }
+                }
+                if sounds.is_in_hand(slot.id) {
+                    in_hand.insert(slot.id);
+                }
+            }
+        }
+        // Monitoring volume, held controls and a recording never affect a file.
+        let mut mixer = Mix::default();
+        if mix {
+            mixer.solo = core.mix.solo.clone();
+        }
+        Self {
+            project,
+            mix: mixer,
+            live,
+            places,
+            pending,
+            in_hand,
+            settings: BTreeMap::new(),
+        }
+    }
+
+    pub fn settle(&mut self, core: &Core) {
+        for id in std::mem::take(&mut self.pending) {
+            if let Some(state) = core.editor.project().slot(id).and_then(|s| s.state) {
+                self.settings.insert(id, state);
+            }
+        }
+    }
+
+    pub fn skip_unavailable(&mut self, core: &Core, sounds: &Sounds) {
+        let current = core.editor.project();
+        self.places.retain(|&id, _| {
+            // Removed slots report Loading too. A deleted track can still
+            // have slots in the model for regions moved to other tracks.
+            if current
+                .slot(id)
+                .is_some_and(|slot| current.track(slot.track).is_some())
+                && matches!(
+                    sounds.slot_state(core, id).status,
+                    SlotStatus::Loading | SlotStatus::Crashed(_)
+                )
+            {
+                if let Some(slot) = self.project.slot(id).filter(|s| s.device.is_instrument()) {
+                    self.live.remove(&slot.track);
+                }
+                return false;
+            }
+            true
+        });
+    }
+
+    pub fn same_slots(&self, now: &Project, track: TrackId) -> bool {
+        let old = self.project.slots(track);
+        let current = now.slots(track);
+        old.len() == current.len()
+            && old.iter().zip(current).all(|(slot, other)| {
+                let Some(&state) = self.settings.get(&slot.id) else {
+                    return slot == other;
+                };
+                let mut saved = slot.clone();
+                saved.state = Some(state);
+                saved == *other
+            })
+    }
+
+    fn input<'a>(
+        &'a self,
+        sounds: &'a Sounds,
+        piece: &'a Piece,
+        options: RenderOptions,
+    ) -> Input<'a> {
+        Input {
+            sounds,
+            snapshot: self,
+            piece,
+            mix: piece.tracks.is_empty(),
+            keep_mutes: piece.tracks.is_empty()
+                || (piece.combined() && !piece.all_muted(&self.project)),
+            bypass: options.bypass_effects,
+        }
+    }
+
+    pub fn needs(&self, sounds: &Sounds, piece: &Piece, options: RenderOptions) -> Vec<Need> {
+        let input = self.input(sounds, piece, options);
+        let mut planner = Planner::default();
+        planner.plan(&self.project, &input, &self.mix, None, false);
+        let (start, end) = piece.range;
+        let mut needs = planner.needs(start);
+        needs.retain(|need| need.start < end && need.end > start);
+        needs
+    }
+
+    pub fn plan(
+        &self,
+        sounds: &Sounds,
+        piece: &Piece,
+        options: RenderOptions,
+        notes: &mut Vec<String>,
+        multiple: bool,
+    ) -> (Plan, Vec<Part>, Ticks) {
+        let input = self.input(sounds, piece, options);
+        let mut planner = Planner::default();
+        let mut plan = planner.plan(&self.project, &input, &self.mix, None, false);
+        notes.extend(remarks(
+            &self.project,
+            &self.mix,
+            &input,
+            &planner,
+            multiple,
+        ));
+        if !input.mix {
+            for track in &mut plan.tracks {
+                track.output = None;
+                track.sends = Default::default();
+                track.muted &= input.keep_mutes;
+                if !piece.combined() && !options.include_volume_pan {
+                    track.gain = 1.0;
+                    track.pan = 0.0;
+                    track.automation.volume = None;
+                    track.automation.pan = None;
+                    track.automation.mute = None;
+                }
+            }
+        }
+        let mut parts = Vec::new();
+        for track in self.project.strips_in_order() {
+            let key = key_of(track.id);
+            if !plan.tracks.iter().any(|t| t.key == key && !t.muted) {
+                continue;
+            }
+            let embedded = if self.live.contains(&track.id) {
+                Vec::new()
+            } else {
+                self.project.first_segment(track.id)
+            };
+            if input.bypass
+                && embedded
+                    .iter()
+                    .any(|s| !s.device.is_instrument() && !s.bypassed)
+            {
+                notes.push(format!("The effects already in the instrument recording on “{}” could not be bypassed.",track.name));
+            }
+            for slot in self.project.slots(track.id) {
+                let Some(&place) = self.places.get(&slot.id) else {
+                    continue;
+                };
+                if slot.bypassed
+                    || (place != 0 && (input.bypass || embedded.iter().any(|s| s.id == slot.id)))
+                {
+                    continue;
+                }
+                parts.push(Part {
+                    track: key,
+                    place,
+                    device: slot.device.clone(),
+                    settings: self.settings.get(&slot.id).copied().or(slot.state),
+                    knobs: knobs_of(slot),
+                });
+            }
+        }
+        let mut end = piece.range.1;
+        if options.include_tail
+            && (end >= self.project.end()
+                || (!input.mix
+                    && piece
+                        .clips
+                        .iter()
+                        .all(|&id| self.project.clip(id).is_none_or(|c| c.repeats_until <= end))))
+        {
+            end = with_file_tails(&plan, end);
+        }
+        (plan, parts, end)
+    }
+}
+
+/// A live effect dies away after the range. The engine stops reading files
+/// there, so leave room for releases and short fades already in a print.
+fn with_file_tails(plan: &Plan, end: Ticks) -> Ticks {
+    let clips = plan.tracks.iter().flat_map(|track| {
+        let prints = track.prints.iter().flat_map(|prints| &*prints.clips);
+        track.clips.iter().chain(prints)
+    });
+    let per_tick = plan.bpm.samples_per_tick(SAMPLE_RATE);
+    let moment = (0.005 * SAMPLE_RATE / per_tick).ceil() as Ticks;
+    clips.fold(end, |end, clip| {
+        let frames = (clip.end - clip.start) as f64 * per_tick;
+        let cut = clip.first_frame as f64 + frames + 1.0 < (clip.samples.len() / 2) as f64;
+        end.max(clip.end + if cut { moment } else { 0 })
+    })
+}
+
+struct Input<'a> {
+    sounds: &'a Sounds,
+    snapshot: &'a Snapshot,
+    piece: &'a Piece,
+    mix: bool,
+    keep_mutes: bool,
+    bypass: bool,
+}
+
+impl Material for Input<'_> {
+    fn is_selection(&self) -> bool {
+        !self.mix
+    }
+    fn includes_track(&self, id: TrackId) -> bool {
+        self.mix || self.piece.tracks.contains(&id)
+    }
+    fn includes_clip(&self, id: ClipId) -> bool {
+        self.mix || self.piece.clips.contains(&id)
+    }
+    fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<moss_model::AudioSpan> {
+        if self.piece.path.is_none() {
+            project.heard_spans(track, |clip| self.includes_clip(clip.id))
+        } else {
+            project.audio_spans_of(track, |clip| self.includes_clip(clip.id))
+        }
+    }
+    fn bypass_effects(&self) -> bool {
+        self.bypass
+    }
+    fn samples(&self, hash: FileHash, shape: &Shape) -> Option<Samples> {
+        self.sounds.samples(hash, shape)
+    }
+    fn file_state(&self, hash: FileHash) -> FileState {
+        self.sounds.file_state(hash)
+    }
+    fn is_here(&self, hash: FileHash) -> bool {
+        self.sounds.is_here(hash)
+    }
+    fn plays_live(&self, id: TrackId) -> bool {
+        self.snapshot.live.contains(&id)
+    }
+    fn place_of(&self, id: SlotId) -> Option<usize> {
+        self.snapshot.places.get(&id).copied()
+    }
+    fn is_in_hand(&self, id: SlotId) -> bool {
+        self.snapshot.in_hand.contains(&id) || self.snapshot.settings.contains_key(&id)
+    }
+}
+
+/// What is in the project and will be missing in the bounce.
+fn remarks(
+    project: &Project,
+    mix: &Mix,
+    sounds: &Input,
+    planner: &Planner,
+    multiple: bool,
+) -> Vec<String> {
+    let (start, end) = sounds.piece.range;
+    let is_heard = |track: TrackId| {
+        let has_curve = project.heard_curve(Automated::Mute(track)).is_some();
+        let is_muted = project.track(track).is_none_or(|track| track.muted);
+        sounds.includes_track(track)
+            && (!sounds.keep_mutes || !is_muted || has_curve)
+            && !mix.solo.silences(track)
+    };
+    let is_heard_in_it = |clip: &&Clip| {
+        sounds.includes_clip(clip.id)
+            && is_heard(clip.track)
+            && !clip.muted
+            && clip.start < end
+            && clip.repeats_until > start
+    };
+    let (mut missing, mut older, mut effects) = (Vec::new(), Vec::new(), Vec::new());
+    for clip in project.clips().filter(is_heard_in_it) {
+        let behind = planner.behind(clip);
+        let silent = behind.into_iter().flat_map(|behind| &behind.missing);
+        let silent = silent.filter_map(|slot| project.slot(*slot));
+        effects.extend(silent.map(|slot| slot.device.name()));
+        let name = if clip.name.trim().is_empty() {
+            project
+                .track(clip.track)
+                .map_or("Untitled", |t| t.name.as_str())
+        } else {
+            &clip.name
+        };
+        match region_sound(project, sounds, clip, behind) {
+            RegionSound::NoSound | RegionSound::Loading => missing.push(name),
+            RegionSound::Older => older.push(name),
+            RegionSound::UpToDate | RegionSound::Pinned | RegionSound::WithoutEffects => {}
+        }
+    }
+    if !sounds.bypass {
+        effects.extend(silent_effects(project, sounds, is_heard));
+    }
+    if multiple {
+        let file = sounds.piece.output_name();
+        let mut notes = Vec::new();
+        if !missing.is_empty() {
+            notes.push(format!("“{file}” is missing audio for {}.", list(missing)));
+        }
+        if !older.is_empty() {
+            notes.push(format!("“{file}” uses older audio for {}.", list(older)));
+        }
+        if !effects.is_empty() {
+            notes.push(format!("“{file}” was rendered without {}.", list(effects)));
+        }
+        return notes;
+    }
+    let remarks = [
+        (missing, "Not in it, because the sound is missing here"),
+        (
+            older,
+            "Not with the last edits, because their sound has not arrived",
+        ),
+        (effects, "Without these effects, which do not run here"),
+    ];
+    let remarks = remarks.into_iter().filter(|(names, _)| !names.is_empty());
+    (remarks.map(|(names, text)| format!("{text}: {}.", list(names)))).collect()
+}
+
+/// Effects that are switched on, and neither run here nor are in the file of their
+/// track. The planner knows about those that other people print.
+fn silent_effects<'a>(
+    project: &'a Project,
+    sounds: &Input,
+    is_heard: impl Fn(TrackId) -> bool,
+) -> Vec<&'a str> {
+    let mut names = Vec::new();
+    for track in project.strips_in_order() {
+        if !is_heard(track.id) {
+            continue;
+        }
+        let in_file = match sounds.plays_live(track.id) {
+            true => Vec::new(),
+            false => project.first_segment(track.id),
+        };
+        let segments = project.segments(track.id);
+        let printed = segments.last().map_or(&[][..], |last| &last.through);
+        let effects = project.slots(track.id).iter().filter(|slot| {
+            !slot.bypassed
+                && !printed.contains(&slot.id)
+                && !slot.device.is_instrument()
+                && sounds.place_of(slot.id).is_none()
+                && !in_file.iter().any(|other| other.id == slot.id)
+        });
+        names.extend(effects.map(|slot| slot.device.name()));
+    }
+    names
+}
+
+/// A few names, each once.
+pub(super) fn list(mut names: Vec<&str>) -> String {
+    const MOST: usize = 5;
+    names.sort_unstable();
+    names.dedup();
+    let more = names.len().saturating_sub(MOST);
+    names.truncate(MOST);
+    let names: Vec<_> = names.iter().map(|name| format!("“{name}”")).collect();
+    match more {
+        0 => names.join(", "),
+        _ => format!("{} and {more} more", names.join(", ")),
+    }
+}
