@@ -121,6 +121,18 @@ entity_id!(
     FlexId
 );
 entity_id!(
+    /// Stable identity of a take folder. Copies of its region share it.
+    TakeFolderId
+);
+entity_id!(
+    /// Stable identity of a take.
+    TakeId
+);
+entity_id!(
+    /// Stable identity of a comp.
+    CompId
+);
+entity_id!(
     /// Stable identity of a rendered version.
     VersionId
 );

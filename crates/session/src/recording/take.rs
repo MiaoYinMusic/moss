@@ -14,11 +14,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use moss_engine::{EngineError, Segment, Take, TakeHandle, TakeStatus, host_time_from_nanos};
 use moss_media::{MediaError, Peaks, Recorder, Store};
 use moss_model::{
-    ClipId, EditError, Editor, FileHash, Loop, NewRecording, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE,
+    EditError, Editor, FileHash, NewTake, NewTakes, SAMPLE_RATE, TICKS_PER_SHOWN_TICK, Ticks,
     TrackId, TrackKind,
 };
 
-use super::place::{Facts, Stretch};
+use super::place::Facts;
 use super::recovery;
 use crate::SessionError;
 use crate::state::file_hash;
@@ -427,47 +427,40 @@ pub(super) fn remove(path: &Path) {
     let _ = fs::remove_file(note_of(path));
 }
 
-/// Makes regions of a complete file, as one step. `false` if it has no music.
+/// Puts a complete file into the project, as one step. Each pass of the cycle is a
+/// take, and so is what was recorded over something. `false` if it has no music.
 pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<bool, EditError> {
-    let Written {
-        file,
-        frames,
-        facts,
-        ..
-    } = written;
-    let stretches = facts.stretches(*frames);
+    let facts = &written.facts;
+    let stretches = facts.stretches(written.frames);
     let stretches = facts.without_remains(stretches, editor.project().bars());
-    let (Some(first), Some(last)) = (stretches.first(), stretches.last()) else {
+    if stretches.is_empty() {
         return Ok(false);
+    }
+    // If somebody has changed the tempo, it still begins where it was sung, and lasts
+    // as long, which is another number of beats now.
+    let ratio = editor.project().bpm().get() / facts.bpm.get();
+    let takes = stretches.iter().enumerate().map(|(i, stretch)| {
+        // After a dropout, the same pass goes on.
+        let next = stretches.get(i + 1).filter(|s| s.pass == stretch.pass);
+        let end = next.map_or(stretch.end, |next| next.start.min(stretch.end));
+        let length = (end - stretch.start) as f64 * ratio;
+        NewTake {
+            start: stretch.start,
+            end: stretch.start + length.round() as Ticks,
+            frame: stretch.frame * SAMPLE_RATE / facts.rate,
+        }
+    });
+    let takes = takes.filter(|take| take.end - take.start >= TICKS_PER_SHOWN_TICK);
+    let new = NewTakes {
+        file: written.file,
+        frames: facts.model_frames(written.frames),
+        bpm: facts.bpm,
+        takes: takes.collect(),
     };
-    let (first_pass, last_pass) = (first.pass, last.pass);
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());
-        let start = (stretches.iter().find(|s| s.pass == last_pass)).map_or(0, |s| s.start);
-        let end = last.end;
-        // If the last pass was stopped on the way, the one before is heard in the
-        // rest of the cycle.
-        let fills = |s: &Stretch| s.pass + 1 == last_pass && s.end > end;
-        let rest = stretches.iter().filter(|s| fills(s)).map(|s| s.end).max();
-        make_room(editor, track, start, rest.unwrap_or(end))?;
-        for stretch in &stretches {
-            let name = match first_pass == last_pass {
-                true => name.clone(),
-                false => format!("{name} #{}", stretch.pass + 1),
-            };
-            let clip = add(editor, track, stretch, (*file, *frames), facts, &name)?;
-            if stretch.pass == last_pass {
-                continue;
-            }
-            if !fills(stretch) {
-                editor.mute_clips(&[clip], true)?;
-            } else if stretch.start > start {
-                // A region that starts later would be on top.
-                editor.trim_left(&[(clip, end)])?;
-            }
-        }
-        Ok(())
+        editor.record_takes(track, &new, &name)
     })?;
     Ok(true)
 }
@@ -478,62 +471,6 @@ fn usable_track(editor: &mut Editor, facts: &Facts) -> Result<TrackId, EditError
         Some(track) if track.kind == TrackKind::Audio => Ok(track.id),
         _ => editor.add_track(TrackKind::Audio, &facts.track_name, None),
     }
-}
-
-fn add(
-    editor: &mut Editor,
-    track: TrackId,
-    stretch: &Stretch,
-    (file, frames): (FileHash, u64),
-    facts: &Facts,
-    name: &str,
-) -> Result<ClipId, EditError> {
-    let project = editor.project();
-    let has_old_tempo = project.bpm() == facts.bpm;
-    let (at, end) = match has_old_tempo {
-        true => (project.bars().at(stretch.start).start, stretch.end),
-        // Somebody has changed the tempo. It still begins where it was sung, and
-        // lasts as long, which is another number of beats now.
-        false => {
-            let ratio = project.bpm().get() / facts.bpm.get();
-            let length = (stretch.end - stretch.start) as f64 * ratio;
-            (stretch.start, stretch.start + length.round() as i64)
-        }
-    };
-    let recording = NewRecording {
-        file,
-        frames: facts.model_frames(frames),
-        beat_zero: facts.beat_zero(stretch, at),
-        bpm: Some(facts.bpm),
-        follow_tempo: false,
-    };
-    let clip = editor.add_recording(track, recording, at, stretch.start, name)?;
-    editor.trim_right(&[(clip, end)])?;
-    Ok(clip)
-}
-
-/// Regions that begin inside of the new one would be heard instead of it. What lies
-/// under it is muted, and what comes after it stays.
-fn make_room(editor: &mut Editor, track: TrackId, start: i64, end: i64) -> Result<(), EditError> {
-    let covered: Vec<_> = (editor.project().clips_on(track))
-        .filter(|clip| start < clip.start && clip.start < end && !clip.muted)
-        .cloned()
-        .collect();
-    for clip in covered {
-        if clip.repeats_until - end > TICKS_PER_SHOWN_TICK {
-            // Somebody who stops shortly after the next region has begun does not
-            // want to lose its beginning.
-            if end - clip.start < TICKS_PER_WHOLE {
-                continue;
-            }
-            // There is no half of a loop that would go on as before.
-            if clip.looped == Loop::Off {
-                editor.split_clips(&[clip.id], end)?;
-            }
-        }
-        editor.mute_clips(&[clip.id], true)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

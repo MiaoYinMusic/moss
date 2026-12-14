@@ -10,8 +10,8 @@ use std::time::Duration;
 use moss_media::{Sound, Store};
 use moss_midi::Message;
 use moss_model::{
-    Clip, ControlKind, EditError, Person, PersonId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId,
-    TrackKind, UndoScope,
+    Choice, Clip, ControlKind, EditError, FileHash, Person, PersonId, TICKS_PER_QUARTER as BEAT,
+    Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_session::{LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, SessionError};
 use support::{Rig, TICK, instrument, peak};
@@ -626,7 +626,10 @@ impl Singer {
     }
 
     fn samples(&self, clip: &Clip) -> Vec<f32> {
-        let file = self.rig.project().recording(clip.source).unwrap().file;
+        self.file(self.rig.project().recording(clip.source).unwrap().file)
+    }
+
+    fn file(&self, file: FileHash) -> Vec<f32> {
         let store = Store::open(self.rig.song().join("files")).unwrap();
         let path = store.path(&moss_media::Hash(file.0)).unwrap();
         let sound = Sound::load(path, SAMPLE_RATE, |_| true).unwrap();
@@ -726,25 +729,33 @@ fn every_pass_of_the_cycle_is_kept() {
     singer.rig.stop();
     singer.wait();
 
-    let mut clips = singer.clips();
-    clips.sort_by_key(|clip| singer.sound_at(clip, BAR + BEAT / 2)[0].to_bits());
-    let found: Vec<_> = (clips.iter())
-        .map(|clip| (clip.start, clip.end(), clip.muted))
-        .collect();
-    let whole = |muted| (BAR, 2 * BAR, muted);
-    assert_eq!(found, [whole(true), whole(true), whole(false)]);
-    let files: Vec<_> = (clips.iter())
-        .map(|clip| singer.rig.project().recording(clip.source).unwrap().file)
-        .collect();
-    assert!(files.iter().all(|file| *file == files[0]), "one file");
-    for (pass, clip) in clips.iter().enumerate() {
+    // One region with three takes, of which the last one is heard.
+    let [clip] = &singer.clips()[..] else {
+        panic!("{:?}", singer.clips())
+    };
+    assert_eq!((clip.start, clip.end(), clip.muted), (BAR, 2 * BAR, false));
+    let folder = singer.rig.project().takes_of(clip).unwrap().clone();
+    assert_eq!(folder.takes.len(), 3);
+    let last = Choice::Take(folder.takes[2].id);
+    assert_eq!(clip.chosen.unwrap().choice, last);
+    for (pass, take) in folder.takes.iter().enumerate() {
+        let choice = Choice::Take(take.id);
+        (singer
+            .rig
+            .edit(|editor| editor.choose_take(clip.id, choice)))
+        .unwrap();
+        let span = singer.rig.project().audio_spans(singer.track).remove(0);
+        assert_eq!((span.start, span.end), (BAR, 2 * BAR));
         let from = start + (pass + 1) * 96_000;
         let heard = &singer.heard[from..][..90_000];
-        let recorded = &singer.sound_at(clip, BAR)[..90_000];
+        let recorded = &singer.file(span.file)[span.first_frame as usize..][..90_000];
         // The jump falls between two frames.
         assert!(support::difference(recorded, heard) < 1e-6, "pass {pass}");
     }
-    singer.rig.undo(UndoScope::Edits).unwrap();
+    // Three choices, and the recording.
+    for _ in 0..4 {
+        singer.rig.undo(UndoScope::Edits).unwrap();
+    }
     assert!(singer.clips().is_empty(), "all passes are one step");
 }
 
@@ -765,10 +776,9 @@ fn a_last_pass_of_a_bar_or_more_comes_first_and_the_one_before_fills_the_rest() 
     assert_eq!((last.start, first.end), (0, 2 * BAR));
     assert_eq!(last.end, first.start);
     assert!(near(last.end, BAR + BEAT) || (last.end - BAR - BEAT).abs() < 600);
-    let at = |span: &moss_model::AudioSpan| {
-        let clip = singer.rig.project().clip(span.clip).unwrap();
-        singer.samples(clip)[span.first_frame as usize + 12_000]
-    };
+    assert_eq!(last.clip, first.clip, "a comp of both");
+    let at =
+        |span: &moss_model::AudioSpan| singer.file(span.file)[span.first_frame as usize + 12_000];
     assert!((at(last) - 0.2).abs() < 0.05 && (at(first) - 0.1).abs() < 0.05);
 }
 

@@ -109,7 +109,7 @@ impl Editor {
 
     /// What was dropped last lies on top, but only among clips that start
     /// together. Otherwise the one that starts later does.
-    fn layer_at(&self, track: TrackId, start: Ticks, moving: &[ClipId]) -> i64 {
+    pub(super) fn layer_at(&self, track: TrackId, start: Ticks, moving: &[ClipId]) -> i64 {
         let others = (self.project.clips_on(track))
             .filter(|clip| clip.start == start && !moving.contains(&clip.id));
         others
@@ -358,6 +358,7 @@ impl Editor {
         self.edit(ChangeKind::Edit, &label, |editor| {
             // Two halves of one source stay halves of one source.
             let mut sources = BTreeMap::new();
+            let mut comps = BTreeMap::new();
             let mut copies = Vec::new();
             for target in targets {
                 let clip = editor.find_clip(target.clip)?;
@@ -373,6 +374,9 @@ impl Editor {
                 editor.put(copy, Field::SOURCE, Value::Object(source.0));
                 let skipped = [Field::BIRTH, Field::SOURCE, Field::PLACEMENT];
                 editor.copy_values(clip.id.0, copy.0, &skipped);
+                if !alias {
+                    editor.own_comp(&clip, copy, &mut comps);
+                }
                 editor.place(&clip, copy, target, &[])?;
                 copies.push(copy);
             }
@@ -451,7 +455,7 @@ impl Editor {
                 let wanted = clip.to_source((*tick).clamp(0, MAX_TIME));
                 let first = match clip.kind {
                     TrackKind::Instrument => -MAX_TIME,
-                    TrackKind::Audio => editor.find_source(clip.source)?.start,
+                    TrackKind::Audio => editor.find_limits(&clip)?.0,
                 };
                 let latest = clip.source_end - SHORTEST;
                 let cut = wanted.clamp(first.min(latest), latest);
@@ -464,7 +468,7 @@ impl Editor {
     }
 
     /// Makes the clip begin at this time of its source.
-    fn cut_left(&mut self, clip: &Clip, source_tick: Ticks) {
+    pub(super) fn cut_left(&mut self, clip: &Clip, source_tick: Ticks) {
         if source_tick == self.written_left(clip, clip.id) {
             return;
         }
@@ -481,8 +485,8 @@ impl Editor {
     fn written_left(&self, clip: &Clip, to: ClipId) -> Ticks {
         let record = self.document.record(to.0);
         let written = record.and_then(|record| record.integer(Field::LEFT));
-        let source = || self.project.source(clip.source);
-        written.unwrap_or_else(|| source().map_or(clip.source_start, |source| source.start))
+        let limits = || self.project.limits(clip);
+        written.unwrap_or_else(|| limits().map_or(clip.source_start, |(start, _)| start))
     }
 
     /// Ties the clip `to` to the timeline at `source_tick`, where it is now.
@@ -505,7 +509,7 @@ impl Editor {
                 let wanted = clip.to_source((*tick).clamp(0, MAX_TIME));
                 let last = match clip.kind {
                     TrackKind::Instrument => MAX_TIME,
-                    TrackKind::Audio => editor.find_source(clip.source)?.end,
+                    TrackKind::Audio => editor.find_limits(&clip)?.1,
                 };
                 let earliest = clip.source_start + SHORTEST;
                 let end = wanted.clamp(earliest, last.max(earliest));
@@ -548,11 +552,9 @@ impl Editor {
         self.copy_values(clip.id.0, right.0, &skipped);
         self.put(right, Field::LEFT, cut);
         if clip.kind == TrackKind::Audio && !clip.follow_tempo {
-            // Match the rounded end of the left piece, even after a trim.
-            let scale = |tick: Ticks| (tick as f64 * clip.ratio).round() as Ticks;
             let placement = Placement {
                 source_tick: cut,
-                at: clip.start + scale(cut) - scale(clip.source_start),
+                at: clip.edge_at(cut),
                 ..clip.placement()
             };
             self.put(right, Field::PLACEMENT, placement);
@@ -583,7 +585,7 @@ impl Editor {
                 ));
             }
             let continues = |pair: &[Clip]| {
-                pair[0].source == pair[1].source
+                (pair[0].source, pair[0].chosen) == (pair[1].source, pair[1].chosen)
                     && pair[0].sound_from == pair[1].sound_from
                     && pair[0].looped == Loop::Off
                     && pair[0].follow_tempo == pair[1].follow_tempo
@@ -753,6 +755,12 @@ impl Editor {
         self.edit(ChangeKind::Edit, "Change Follow Tempo", |editor| {
             for clip in editor.find_clips(clips)? {
                 if clip.kind == TrackKind::Audio && clip.follow_tempo != follow_tempo {
+                    if !follow_tempo && editor.has_several_tempos(&clip) {
+                        return Err(EditError::Impossible(
+                            "these takes were recorded at different tempos, so they can only \
+                             be used together while the region follows the tempo",
+                        ));
+                    }
                     editor.pin(&clip, clip.id, clip.source_start);
                     editor.put(clip.id, Field::FOLLOW_TEMPO, follow_tempo);
                 }

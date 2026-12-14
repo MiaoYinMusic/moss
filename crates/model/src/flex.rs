@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use crate::{Clip, FlexId, Project, Recording, SAMPLE_RATE, SourceId, Ticks, Track};
+use crate::{AudioSpan, Clip, FlexId, Project, Recording, SAMPLE_RATE, SourceId, Ticks, Track};
 
 /// Two markers are never heard closer together than this: one millisecond.
 pub(crate) const CLOSEST: i64 = SAMPLE_RATE as i64 / 1000;
@@ -229,15 +229,33 @@ impl Project {
     /// Where a region of audio begins and ends in its file. Flex does not move
     /// these points.
     pub fn flex_edges(&self, clip: &Clip) -> Option<(FlexPoint, FlexPoint)> {
-        let recording = self.recording(clip.source)?;
-        let map = self.flex(clip.source);
+        self.edges(clip.source, (clip.source_start, clip.source_end))
+    }
+
+    /// The same for the take that a span plays. All of it that its region could
+    /// play, so that choosing a little more needs no other render.
+    pub fn span_edges(&self, clip: &Clip, span: &AudioSpan) -> Option<(FlexPoint, FlexPoint)> {
+        let (mut start, mut end) = (clip.source_start, clip.source_end);
+        let folder = self.takes_of(clip);
+        let take = folder
+            .zip(span.take)
+            .and_then(|(folder, id)| folder.take(id));
+        if let Some(take) = take {
+            (start, end) = (start.max(take.start), end.min(take.end));
+        }
+        self.edges(span.source, (start, end))
+    }
+
+    fn edges(&self, source: SourceId, window: (Ticks, Ticks)) -> Option<(FlexPoint, FlexPoint)> {
+        let recording = self.recording(source)?;
+        let map = self.flex(source);
         let frames = recording.frames as f64;
         let edge = |tick| {
             let heard = recording.frame_of(tick).round().clamp(0.0, frames);
             let frame = map.frame_at(heard).round().clamp(0.0, frames);
             FlexPoint::new(frame as i64, heard as i64)
         };
-        Some((edge(clip.source_start), edge(clip.source_end)))
+        Some((edge(window.0), edge(window.1)))
     }
 }
 

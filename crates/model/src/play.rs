@@ -5,8 +5,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 use crate::{
-    Clip, ClipId, ControlKind, FileHash, FlexMap, FlexMode, Project, SAMPLE_RATE, SourceId, Ticks,
-    TrackId, TrackKind,
+    Clip, ClipId, ControlKind, FileHash, FlexMap, FlexMode, Project, SAMPLE_RATE, Section,
+    SourceId, TakeId, Ticks, TrackId, TrackKind,
 };
 
 /// A note in time of the project.
@@ -41,6 +41,9 @@ pub struct Performance {
 pub struct AudioSpan {
     /// The clip, or the first one if several split ones play on without a seam.
     pub clip: ClipId,
+    /// The one that is heard, if the region is a take folder.
+    pub take: Option<TakeId>,
+    pub source: SourceId,
     pub file: FileHash,
     /// On the timeline.
     pub start: Ticks,
@@ -53,6 +56,13 @@ pub struct AudioSpan {
     /// Zero where the span begins or ends because of another clip.
     pub fade_in_ms: f64,
     pub fade_out_ms: f64,
+    /// How much of the fades lies before and behind the span. They go on through the
+    /// seams of a comp.
+    pub fade_in_before_ms: f64,
+    pub fade_out_after_ms: f64,
+    /// Whether another take goes on here in the same region.
+    pub seam_before: bool,
+    pub seam_after: bool,
     /// How much faster than recorded it must be played so that it fits the
     /// tempo, without a change of pitch. 1 for clips that do not follow it.
     pub speed: f64,
@@ -204,11 +214,15 @@ impl Project {
     /// What an audio track plays. Only one region sounds at a time: the one that
     /// starts last, as in Logic Pro. Muted regions are left out.
     pub fn audio_spans(&self, track: TrackId) -> Vec<AudioSpan> {
-        let mut passes: Vec<_> = (self.clips_on(track))
+        let clips: Vec<_> = (self.clips_on(track))
             .filter(|clip| !clip.muted && clip.kind == TrackKind::Audio)
-            .flat_map(|clip| clip.passes().map(move |pass| (pass, clip)))
+            .map(|clip| (clip, self.sections(clip)))
             .collect();
-        passes.sort_by_key(|(pass, clip)| (*pass, clip.id));
+        let mut passes: Vec<_> = clips
+            .iter()
+            .flat_map(|clip| clip.0.passes().map(move |pass| (pass, clip)))
+            .collect();
+        passes.sort_by_key(|(pass, (clip, _))| (*pass, clip.id));
 
         let mut spans: Vec<AudioSpan> = Vec::new();
         // Sounding now, the one on top first.
@@ -216,7 +230,7 @@ impl Project {
         let mut upcoming = passes.iter().enumerate().peekable();
         let mut now = 0;
         loop {
-            while let Some((index, ((from, _), clip))) =
+            while let Some((index, ((from, _), (clip, _)))) =
                 upcoming.next_if(|(_, ((from, _), _))| active.is_empty() || *from <= now)
             {
                 now = now.max(*from);
@@ -225,7 +239,7 @@ impl Project {
             let Some((.., Reverse(top))) = active.peek() else {
                 return spans;
             };
-            let ((from, to), clip) = passes[*top];
+            let ((from, to), (clip, sections)) = passes[*top];
             if to <= now {
                 active.pop();
                 continue;
@@ -234,55 +248,91 @@ impl Project {
                 .peek()
                 .map_or(to, |(_, ((next, _), _))| to.min(*next));
             if until > now {
-                let span = self.audio_span(clip, (from, to), (now, until));
-                match (spans.last_mut(), span) {
-                    (Some(last), Some(span)) if last.continues_with(&span) => last.extend(&span),
-                    (_, span) => spans.extend(span),
+                let parts = sections.iter();
+                for span in parts.filter_map(|s| self.audio_span(clip, s, from, (now, until))) {
+                    match spans.last_mut() {
+                        Some(last) if last.continues_with(&span) => last.extend(&span),
+                        _ => spans.push(span),
+                    }
                 }
             }
             now = until;
         }
     }
 
-    /// The part of one pass of a clip between two times.
+    /// What a section plays between two times, in the pass of a clip that starts at
+    /// `pass`.
     fn audio_span(
         &self,
         clip: &Clip,
-        pass: (Ticks, Ticks),
-        (start, end): (Ticks, Ticks),
+        section: &Section,
+        pass: Ticks,
+        (from, until): (Ticks, Ticks),
     ) -> Option<AudioSpan> {
-        let recording = self.recording(clip.source)?;
+        let recording = self.recording(section.source)?;
+        let pass_end = pass + clip.length;
+        // Sections that touch must round their common edge in the same way.
+        let edge = |source_tick: Ticks| match source_tick == clip.source_end {
+            true => pass_end,
+            false => pass + clip.edge_at(source_tick) - clip.start,
+        };
+        let (first, last) = (edge(section.start), edge(section.end));
+        let (start, end) = (from.max(first), until.min(last));
+        if end <= start {
+            return None;
+        }
         let per_tick = recording.bpm.samples_per_tick(SAMPLE_RATE);
         let frame = |tick: Ticks| {
-            // A whole pass has a known right edge. Converting its rounded
-            // timeline length back to the file can miss that edge by frames.
-            let source_tick = if tick == pass.0 + clip.length {
-                clip.source_end as f64
+            // The edges are known. Converting their rounded time on the timeline
+            // back to the file can miss them by frames.
+            let source_tick = if tick == last {
+                section.end as f64
+            } else if tick == first {
+                section.start as f64
             } else {
-                clip.source_start as f64 + (tick - pass.0) as f64 / clip.ratio
+                clip.source_start as f64 + (tick - pass) as f64 / clip.ratio
             };
             let frame = recording.beat_zero as f64 + source_tick * per_tick;
             (frame.round().max(0.0) as u64).min(recording.frames)
         };
         let first_frame = frame(start);
-        let fade = |is_edge, ms| if is_edge { ms } else { 0.0 };
-        let speed = match clip.follow_tempo {
-            true => self.bpm().get() / recording.bpm.get(),
-            false => 1.0,
+        let speed = match (clip.follow_tempo, self.takes_of(clip)) {
+            (true, _) => self.bpm().get() / recording.bpm.get(),
+            // A take in another tempo than the others still fits their bars.
+            (false, Some(folder)) => folder.bpm.get() / recording.bpm.get(),
+            (false, None) => 1.0,
         };
+        let ms = |ticks: Ticks| {
+            ticks as f64 * self.bpm().samples_per_tick(SAMPLE_RATE) / SAMPLE_RATE * 1000.0
+        };
+        // The length of a fade, and how much of it is over at this distance from the
+        // edge of the region.
+        let fade = |is_edge: bool, length: f64, distance: Ticks| match ms(distance) {
+            over if is_edge && over < length => (length, over),
+            _ => (0.0, 0.0),
+        };
+        let (fade_in_ms, fade_in_before_ms) = fade(from == pass, clip.fade_in_ms, start - pass);
+        let (fade_out_ms, fade_out_after_ms) =
+            fade(until == pass_end, clip.fade_out_ms, pass_end - end);
         let track = self.track(clip.track)?;
         Some(AudioSpan {
             clip: clip.id,
+            take: section.take,
+            source: section.source,
             file: recording.file,
             start,
             end,
             first_frame,
-            frames: frame(end) - first_frame,
+            frames: frame(end).saturating_sub(first_frame),
             gain_db: clip.gain_db,
-            fade_in_ms: fade(start == pass.0, clip.fade_in_ms),
-            fade_out_ms: fade(end == pass.0 + clip.length, clip.fade_out_ms),
+            fade_in_ms,
+            fade_out_ms,
+            fade_in_before_ms,
+            fade_out_after_ms,
+            seam_before: start == first && first > pass,
+            seam_after: end == last && last < pass_end,
             speed,
-            flex: track.bend(&self.flex(clip.source), speed),
+            flex: track.bend(&self.flex(section.source), speed),
         })
     }
 }
@@ -305,6 +355,8 @@ impl AudioSpan {
         self.end = next.end;
         self.frames = next.first_frame + next.frames - self.first_frame;
         self.fade_out_ms = next.fade_out_ms;
+        self.fade_out_after_ms = next.fade_out_after_ms;
+        self.seam_after = next.seam_after;
     }
 }
 

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use moss_engine::{NoteKind, Plan, PlanClip, PlanControl, PlanNote, PlanTrack};
+use moss_engine::{Fade, NoteKind, Plan, PlanClip, PlanControl, PlanNote, PlanTrack};
 use moss_model::{
     AudioSpan, Bars, Bpm, Clip, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
     MIN_VOLUME_DB, Performance, Project, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
@@ -350,9 +350,10 @@ impl Planned {
             })
             .collect();
         // Regions that are muted or covered show a waveform, too.
-        needs.extend(project.clips_on(track).filter_map(|clip| {
-            Some(Need {
-                file: project.recording(clip.source)?.file,
+        needs.extend(project.clips_on(track).flat_map(|clip| {
+            let files = project.files_of(clip).into_iter();
+            files.map(|file| Need {
+                file,
                 shape: Shape::faster(1.0),
                 start: clip.start,
                 end: clip.repeats_until,
@@ -366,19 +367,24 @@ impl Planned {
                 // Scale before rounding. A span can start midway through a
                 // repeat if another region covered the start of that pass.
                 let clip = project.clip(span.clip)?;
-                let recording = project.recording(clip.source)?;
+                let recording = project.recording(span.source)?;
                 let offset = (span.start - clip.start) % clip.length;
                 clip.frame_of_tick(recording, (clip.start + offset) as f64)
             };
             let frames = |ms: f64| (ms / 1000.0 * SAMPLE_RATE).round() as u32;
+            let fade = |ms, beyond, is_seam| Fade {
+                frames: frames(ms),
+                beyond: frames(beyond),
+                is_seam,
+            };
             Some(PlanClip {
                 start: span.start,
                 end: span.end,
                 first_frame: samples.first_frame(frame),
                 samples: samples.data,
                 gain: 10f32.powf(span.gain_db as f32 / 20.0),
-                fade_in: frames(span.fade_in_ms),
-                fade_out: frames(span.fade_out_ms),
+                fade_in: fade(span.fade_in_ms, span.fade_in_before_ms, span.seam_before),
+                fade_out: fade(span.fade_out_ms, span.fade_out_after_ms, span.seam_after),
             })
         });
         Self {
@@ -470,9 +476,7 @@ fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
     let Some((mode, map)) = &span.flex else {
         return Shape::faster(span.speed);
     };
-    let edges = project
-        .clip(span.clip)
-        .and_then(|clip| project.flex_edges(clip));
+    let edges = (project.clip(span.clip)).and_then(|clip| project.span_edges(clip, span));
     let part = edges.map_or(Part::WHOLE, |(first, last)| {
         // audio_spans can join several contiguous regions. Its clip is the
         // first one, so include the far edge of the joined span as well.
@@ -555,8 +559,8 @@ impl FileWindow {
             first_frame: samples.first_frame(self.first_frame),
             samples: samples.data,
             gain: self.gain as f32,
-            fade_in: 0,
-            fade_out: 0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
         })
     }
 }

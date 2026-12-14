@@ -8,11 +8,13 @@ mod flex;
 mod notes;
 mod slots;
 mod song;
+mod takes;
 mod tracks;
 
 pub use clips::{ClipTarget, NewRecording};
 pub use notes::{NewControl, NewNote};
 pub use song::NewVersion;
+pub use takes::{NewTake, NewTakes, Stroke};
 
 use crate::{
     Clip, ClipId, EditError, Editor, Field, MAX_TIME, ObjectId, PersonId, Slot, SlotId, Source,
@@ -120,6 +122,12 @@ impl Editor {
 
     fn find_source(&self, id: SourceId) -> Result<&Source, EditError> {
         self.project.source(id).ok_or(EditError::NoSuchSource(id))
+    }
+
+    /// How far the edges of a region of audio can go.
+    fn find_limits(&self, clip: &Clip) -> Result<(Ticks, Ticks), EditError> {
+        let limits = self.project.limits(clip);
+        limits.ok_or(EditError::NoSuchSource(clip.source))
     }
 
     /// Copies the values of an object, also those that only a newer Moss knows,

@@ -2,7 +2,7 @@ use moss_model::{TICKS_PER_QUARTER as BEAT, Ticks};
 
 use super::*;
 use crate::clock::host_time_from_nanos;
-use crate::{Engine, Plan, PlanClip, PlanTrack};
+use crate::{Engine, Fade, Plan, PlanClip, PlanTrack};
 
 const RATE: f64 = 48_000.0;
 /// At 120 bpm.
@@ -38,8 +38,8 @@ impl Studio {
                 samples: samples.clone(),
                 first_frame: 0,
                 gain: 1.0,
-                fade_in: 0,
-                fade_out: 0,
+                fade_in: Fade::default(),
+                fade_out: Fade::default(),
             })
             .collect();
         let track = PlanTrack {

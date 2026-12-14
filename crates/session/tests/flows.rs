@@ -1880,13 +1880,22 @@ fn both_record_on_the_same_track_at_the_same_time() {
     ben.stop();
     singers[1].wait(&mut ben);
     hear_the_same(&mut anna, &mut ben);
-    assert_eq!(clips(&anna, track).len(), 2, "both takes are there");
-    // Each takes away their own one.
-    anna.undo(UndoScope::Edits).unwrap();
+    // Ben was ready after Anna, so his is another take of her region.
+    let voice = only_clip(&anna, track);
+    let folder = anna.project().takes_of(&voice).unwrap();
+    let authors: Vec<_> = folder.takes.iter().map(|take| take.author).collect();
+    assert_eq!(authors, [anna.editor().me(), ben.editor().me()]);
+    // She cannot take it away from under him. He can take back his own one.
+    let error = anna.undo(UndoScope::Edits).unwrap_err().to_string();
+    assert!(error.contains("Ben"), "{error}");
+    ben.undo(UndoScope::Edits).unwrap();
     hear_the_same(&mut anna, &mut ben);
     let voice = only_clip(&anna, track);
     let recording = anna.project().recording(voice.source).unwrap();
-    assert_eq!(recording.author, ben.editor().me());
+    assert!(voice.chosen.is_none());
+    assert_eq!(recording.author, anna.editor().me());
+    anna.undo(UndoScope::Edits).unwrap();
+    assert!(clips(&anna, track).is_empty());
 }
 
 #[test]

@@ -178,14 +178,7 @@ impl Facts {
         stretches
     }
 
-    /// The frame of the file that lies on `at`, counted as the model does.
-    pub fn beat_zero(&self, stretch: &Stretch, at: Ticks) -> i64 {
-        let per_tick = self.bpm.samples_per_tick(SAMPLE_RATE);
-        let frame = stretch.frame * SAMPLE_RATE / self.rate;
-        (frame - (stretch.start - at) as f64 * per_tick).round() as i64
-    }
-
-    /// The same for a length.
+    /// The length of the file, counted as the model does.
     pub fn model_frames(&self, frames: u64) -> u64 {
         (frames as f64 * SAMPLE_RATE / self.rate).round() as u64
     }

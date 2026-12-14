@@ -210,7 +210,7 @@ mod tests {
     use moss_model::TICKS_PER_QUARTER as BEAT;
 
     use super::*;
-    use crate::plan::{PlanClip, PlanNote, PlanTrack};
+    use crate::plan::{Fade, PlanClip, PlanNote, PlanTrack};
     use crate::processor::{NoteEvent, Transport};
     use crate::test_synth::TestSynth;
 
@@ -273,8 +273,8 @@ mod tests {
             samples: samples.clone(),
             first_frame: 0,
             gain: 1.0,
-            fade_in: 0,
-            fade_out: 0,
+            fade_in: Fade::default(),
+            fade_out: Fade::default(),
         });
         let tracks = vec![
             PlanTrack {

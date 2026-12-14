@@ -456,11 +456,68 @@ fn a_trimmed_flex_loop_keeps_its_offset_and_fades_through_a_bounce() {
     for (i, pass) in plan.clips.iter().enumerate() {
         assert_eq!(pass.first_frame, 16_000);
         assert_eq!(pass.samples.len(), 2 * 160_000);
-        assert_eq!((pass.fade_in, pass.fade_out), (480, 960));
+        assert_eq!(
+            (pass.fade_in, pass.fade_out),
+            (Fade::over(480), Fade::over(960))
+        );
         assert!(Arc::ptr_eq(&pass.samples, &plan.clips[0].samples));
         let at = 260_000 + 128_000 * i;
         assert!(heard[2 * at] > 0.2, "pass {i}");
     }
+}
+
+#[test]
+fn a_comp_plays_parts_of_several_files_that_fade_into_each_other() {
+    let mut editor = editor();
+    let track = editor.add_track(TrackKind::Audio, "", None).unwrap();
+    let bar = 4 * TICKS_PER_QUARTER;
+    let takes = |number: u8, start: f64| moss_model::NewTakes {
+        file: file(number),
+        frames: 8 * FRAMES_PER_BAR,
+        bpm: editor.project().bpm(),
+        takes: vec![moss_model::NewTake {
+            start: 0,
+            end: 4 * bar,
+            frame: start,
+        }],
+    };
+    let (first, second) = (takes(1, 0.0), takes(2, 1_000.0));
+    let clip = editor.record_takes(track, &first, "Voice").unwrap()[0];
+    editor.record_takes(track, &second, "Voice").unwrap();
+    // The new one is heard from the second bar on.
+    let project = editor.project();
+    let folder = project.takes_of(project.clip(clip).unwrap()).unwrap();
+    let stroke = moss_model::Stroke {
+        start: 0,
+        end: bar,
+        take: Some(folder.takes[0].id),
+    };
+    editor.comp(clip, &[stroke]).unwrap();
+    editor.set_clip_fades(&[clip], 10.0, 3_000.0).unwrap();
+
+    let mut fake = Fake::default().with_file(file(2), 8 * FRAMES_PER_BAR);
+    let needs = Planned::of_audio(editor.project(), &fake, track).needs;
+    for number in [1, 2] {
+        assert!(needs.iter().any(|need| need.file == file(number)));
+    }
+    fake.add(file(1), 8 * FRAMES_PER_BAR);
+    let clips = Planned::of_audio(editor.project(), &fake, track).clips;
+    let places: Vec<_> = (clips.iter())
+        .map(|clip| (clip.start, clip.end, clip.first_frame))
+        .collect();
+    assert_eq!(places, [(0, bar, 0), (bar, 4 * bar, 97_000)]);
+    assert!(Arc::ptr_eq(&clips[0].samples, &fake.files[&file(1)]));
+    assert!(Arc::ptr_eq(&clips[1].samples, &fake.files[&file(2)]));
+    let seam = Fade {
+        is_seam: true,
+        ..Fade::default()
+    };
+    assert_eq!(
+        (clips[0].fade_in, clips[0].fade_out),
+        (Fade::over(480), seam)
+    );
+    let fades = (clips[1].fade_in, clips[1].fade_out);
+    assert_eq!(fades, (seam, Fade::over(144_000)));
 }
 
 #[test]

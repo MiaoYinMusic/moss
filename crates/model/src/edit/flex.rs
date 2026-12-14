@@ -3,10 +3,12 @@
 use super::clips::SHORTEST;
 use super::title;
 use crate::flex::CLOSEST;
+use crate::table::Record;
+use crate::takes::folder_of;
 use crate::value::Birth;
 use crate::{
-    ChangeKind, Clip, ClipId, EditError, Editor, Field, FlexId, FlexMap, FlexMode, FlexPoint,
-    MAX_TIME, Recording, SourceId, Ticks, TrackId, TrackKind, Value,
+    ChangeKind, Choice, Clip, ClipId, EditError, Editor, Field, FlexId, FlexMap, FlexMode,
+    FlexPoint, MAX_TIME, Recording, SourceId, Ticks, TrackId, TrackKind, Value,
 };
 
 /// Quantizing stretches sound at most this much, and leaves out hits that would
@@ -133,6 +135,7 @@ impl Editor {
     pub fn slice_clip(&mut self, clip: ClipId, frames: &[i64]) -> Result<Vec<ClipId>, EditError> {
         self.edit(ChangeKind::Edit, "Slice Region", |editor| {
             let clip = editor.find_clip(clip)?;
+            check_one_recording(&clip)?;
             let recording = editor
                 .project
                 .recording(clip.source)
@@ -174,6 +177,7 @@ impl Editor {
 
     fn flexing(&self, clip: ClipId) -> Result<Flexing, EditError> {
         let clip = self.find_clip(clip)?;
+        check_one_recording(&clip)?;
         let (Some(recording), Some(edges)) = (
             self.project.recording(clip.source).copied(),
             self.project.flex_edges(&clip),
@@ -197,12 +201,27 @@ impl Editor {
         // From now on the region is different from its copies and from its other
         // halves, so it needs a recording of its own. The file stays the same.
         // A collaborator can bring a deleted region or its track back with Undo.
+        // The regions of a take folder all play its take, so they change together.
+        let take = match clip.chosen.map(|chosen| chosen.choice) {
+            Some(Choice::Take(take)) => Some(take.0),
+            _ => None,
+        };
+        let shares_takes = |record: &Record| {
+            let plays = record.object(Field::TAKE);
+            let folder = plays.and_then(|plays| folder_of(plays, &self.document));
+            folder.is_some() && folder == clip.chosen.map(|chosen| chosen.folder)
+        };
         let is_shared = self.document.objects().any(|(id, record)| {
-            id != clip.id.0 && record.object(Field::SOURCE) == Some(clip.source.0)
+            record.object(Field::SOURCE) == Some(clip.source.0)
+                && id != clip.id.0
+                && Some(id) != take
+                && !shares_takes(record)
         });
         if is_shared {
             let source = self.copy_of_recording(clip.source)?;
-            self.put(clip.id, Field::SOURCE, Value::Object(source.0));
+            for owner in take.into_iter().chain([clip.id.0]) {
+                self.put(owner, Field::SOURCE, Value::Object(source.0));
+            }
             for point in points {
                 self.put_marker(source, point);
             }
@@ -240,7 +259,7 @@ impl Editor {
         }
     }
 
-    fn put_marker(&mut self, source: SourceId, point: &FlexPoint) {
+    pub(super) fn put_marker(&mut self, source: SourceId, point: &FlexPoint) {
         let id = FlexId(self.new_id());
         let birth = Birth::FlexMarker {
             source,
@@ -299,6 +318,17 @@ impl Editor {
             }
         }
         hits
+    }
+}
+
+/// A comp has parts of several.
+fn check_one_recording(clip: &Clip) -> Result<(), EditError> {
+    match clip.chosen.map(|chosen| chosen.choice) {
+        Some(Choice::Comp(_)) => Err(EditError::Impossible(
+            "a comp is made of several takes; select one take, or flatten the take folder, to \
+             edit the audio",
+        )),
+        _ => Ok(()),
     }
 }
 

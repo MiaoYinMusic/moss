@@ -11,12 +11,14 @@ use std::sync::Arc;
 use crate::flex::FlexMarker;
 use crate::project::{Events, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_VOLUME_DB, MIN_VOLUME_DB};
 use crate::table::Record;
+use crate::takes::folder_of;
 use crate::value::{Birth, VersionBirth};
 use crate::{
-    Bpm, ChangeId, Clip, ClipId, Control, ControlId, ControlKind, Device, Dirty, Document, Field,
-    FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note, NoteId, ObjectId, Person, PersonId, Project,
-    Recipe, Recording, SAMPLE_RATE, Slot, SlotId, Source, SourceId, SourceKind, TICKS_PER_QUARTER,
-    Ticks, TimeSignature, Track, TrackId, TrackKind, Value, Version, VersionId,
+    Bpm, Choice, Clip, ClipId, CompId, Control, ControlId, ControlKind, Device, Dirty, Document,
+    Field, FlexId, FlexMap, FlexMode, Loop, MAX_TIME, Note, NoteId, ObjectId, Person, PersonId,
+    Project, Recipe, Recording, SAMPLE_RATE, Slot, SlotId, Source, SourceId, SourceKind,
+    TICKS_PER_QUARTER, TakeFolderId, TakeId, Ticks, TimeSignature, Track, TrackId, TrackKind,
+    Value, Version, VersionId,
 };
 
 /// What a clip shows if two people have trimmed it to nothing.
@@ -44,6 +46,7 @@ impl Project {
         let mut notes: BTreeMap<SourceId, Vec<NoteId>> = BTreeMap::new();
         let mut controls: BTreeMap<SourceId, Vec<ControlId>> = BTreeMap::new();
         let mut markers: BTreeMap<SourceId, Vec<FlexId>> = BTreeMap::new();
+        let mut take_folders = BTreeSet::new();
         // Whether a clip that is hidden may have got what it was missing.
         let mut arrived = false;
         let old_bpm = self.bpm;
@@ -106,6 +109,24 @@ impl Project {
                 Some(Birth::FlexMarker { source, .. }) => {
                     markers.entry(*source).or_default().push(FlexId(id));
                 }
+                Some(Birth::TakeFolder { .. }) => {
+                    take_folders.insert(TakeFolderId(id));
+                }
+                Some(Birth::Take { folder }) => {
+                    let members = self.members.entry(*folder).or_default();
+                    members.takes.insert(TakeId(id));
+                    take_folders.insert(*folder);
+                }
+                Some(Birth::Comp { folder }) => {
+                    let members = self.members.entry(*folder).or_default();
+                    members.comps.insert(CompId(id));
+                    take_folders.insert(*folder);
+                }
+                Some(Birth::CompPart { comp, .. }) => {
+                    self.comp_parts.entry(*comp).or_default().insert(id);
+                    // If the comp is not here yet, it brings this with it.
+                    take_folders.extend(folder_of(comp.0, document));
+                }
                 Some(Birth::Version(birth)) => {
                     let version = version(VersionId(id), birth, record);
                     for clip in self.clips.values() {
@@ -118,7 +139,7 @@ impl Project {
                             clips.insert(clip.id);
                         }
                     }
-                    self.versions.insert(created(record), version);
+                    self.versions.insert(record.created(), version);
                     dirty.other = true;
                 }
                 Some(Birth::Person) => {
@@ -181,6 +202,30 @@ impl Project {
                 Some(flex) => drop(self.flexes.insert(*id, flex)),
                 None => drop(self.flexes.remove(id)),
             }
+        }
+
+        if !sources.is_empty() {
+            let is_affected = |take: &TakeId| {
+                let record = document.record(take.0);
+                let source = record.and_then(|record| record.object(Field::SOURCE));
+                source.is_some_and(|source| sources.contains(&SourceId(source)))
+            };
+            let members = self.members.iter();
+            let affected = members.filter(|(_, members)| members.takes.iter().any(is_affected));
+            take_folders.extend(affected.map(|(folder, _)| *folder));
+        }
+        for folder in &take_folders {
+            self.refresh_take_folder(*folder, document);
+        }
+        if !take_folders.is_empty() {
+            let plays_one = |clip: &ClipId| {
+                let record = document.record(clip.0);
+                let take = record.and_then(|record| record.object(Field::TAKE));
+                let folder = take.and_then(|take| folder_of(take, document));
+                folder.is_some_and(|folder| take_folders.contains(&folder))
+            };
+            let all = self.clips.keys().chain(&self.hidden);
+            clips.extend(all.copied().filter(plays_one));
         }
 
         if self.bpm != old_bpm {
@@ -289,7 +334,7 @@ impl Project {
             let Some(record) = document.record(id.0) else {
                 continue;
             };
-            let clip = self.describe_clip(*id, record);
+            let clip = self.describe_clip(*id, record, document);
             if clip.is_some() || record.is_deleted() {
                 self.hidden.remove(id);
             } else {
@@ -306,7 +351,7 @@ impl Project {
     }
 
     /// `None` if it is deleted or has nowhere to be.
-    fn describe_clip(&self, id: ClipId, record: &Record) -> Option<Clip> {
+    fn describe_clip(&self, id: ClipId, record: &Record, document: &Document) -> Option<Clip> {
         if record.is_deleted() {
             return None;
         }
@@ -314,7 +359,20 @@ impl Project {
             return None;
         };
         self.track(placement.track)?;
-        let source = self.source(SourceId(record.object(Field::SOURCE)?))?;
+        let take = record.object(Field::TAKE);
+        let takes = take.and_then(|take| self.chosen(take, document));
+        let source = match takes {
+            Some((chosen, folder)) => {
+                let first = match chosen.choice {
+                    Choice::Take(take) => Some(take),
+                    Choice::Comp(_) => folder.parts(chosen.choice).first().map(|part| part.take),
+                };
+                let take = first.and_then(|take| folder.take(take));
+                take.or(folder.takes.last())?.source
+            }
+            None => SourceId(record.object(Field::SOURCE)?),
+        };
+        let source = self.source(source)?;
         let follow_tempo = record.flag(Field::FOLLOW_TEMPO);
         let (kind, ratio) = match &source.kind {
             SourceKind::Midi { .. } => (TrackKind::Instrument, 1.0),
@@ -322,21 +380,25 @@ impl Project {
             // It keeps its length in seconds, so it covers more beats if the
             // project is faster now.
             SourceKind::Recording(recording) => {
-                (TrackKind::Audio, self.bpm.get() / recording.bpm.get())
+                let bpm = takes.map_or(recording.bpm, |(_, folder)| folder.bpm);
+                (TrackKind::Audio, self.bpm.get() / bpm.get())
             }
         };
+        let (whole_start, whole_end) = takes.map_or((source.start, source.end), |(_, folder)| {
+            (folder.start, folder.end)
+        });
 
         let pinned = record.object(Field::VERSION).map(VersionId);
         let open_end = match pinned.and_then(|id| self.version(id)) {
             Some(version) => version.length.clamp(1, MAX_TIME),
-            None => source.end,
+            None => whole_end,
         };
         // Notes may be followed by silence, a recording ends where it ends.
         let (first, last) = match kind {
             TrackKind::Instrument => (-MAX_TIME, MAX_TIME),
-            TrackKind::Audio => (source.start, source.end),
+            TrackKind::Audio => (whole_start, whole_end),
         };
-        let left = record.integer(Field::LEFT).unwrap_or(source.start);
+        let left = record.integer(Field::LEFT).unwrap_or(whole_start);
         let right = record.integer(Field::RIGHT);
         let mut from = left.clamp(first, last);
         let mut to = right.unwrap_or(open_end).clamp(first, last);
@@ -376,6 +438,7 @@ impl Project {
             length,
             kind,
             source: source.id,
+            chosen: takes.map(|(chosen, _)| chosen),
             source_start: from,
             source_end: to,
             is_open_ended: right.is_none(),
@@ -440,12 +503,6 @@ impl Project {
     }
 }
 
-/// The change that created an object.
-fn created(record: &Record) -> ChangeId {
-    let birth = record.entry(Field::BIRTH);
-    birth.map_or(ChangeId::NOBODY, |entry| entry.origin)
-}
-
 fn track(id: TrackId, kind: TrackKind, record: &Record) -> Track {
     let volume = record.number(Field::VOLUME).unwrap_or(0.0);
     let flex = match kind {
@@ -478,7 +535,7 @@ fn slot(id: SlotId, device: &Device, record: &Record) -> Option<Slot> {
         state: record.file(Field::STATE),
         owner: record.object(Field::OWNER).map(PersonId),
         position: *position,
-        created: created(record),
+        created: record.created(),
     })
 }
 

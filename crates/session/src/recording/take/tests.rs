@@ -1,7 +1,7 @@
 //! How a complete file becomes regions, next to those that are there.
 
 use moss_engine::{Engine, Plan};
-use moss_model::{Bpm, Clip, Person, PersonId, TICKS_PER_QUARTER, Ticks};
+use moss_model::{Bpm, Choice, Clip, ClipId, NewRecording, Person, PersonId, TICKS_PER_QUARTER};
 
 use super::*;
 use crate::support::{LIMIT, TempFolder};
@@ -74,8 +74,15 @@ fn the_new_recording_is_heard_where_it_covers_old_ones() {
         (5 * BAR, 7 * BAR, false),
     ];
     assert_eq!(heard(&editor, track), expected);
-    assert!(!clip(&editor, before).muted);
-    assert!(clip(&editor, inside).muted && clip(&editor, beyond).muted);
+    // All of them have it, and what they played before.
+    for old in [before, inside, beyond] {
+        let region = clip(&editor, old);
+        let folder = editor.project().takes_of(&region).unwrap().clone();
+        assert!(!region.muted && folder.takes.len() == 2);
+        (editor.choose_take(old, Choice::Take(folder.takes[0].id))).unwrap();
+    }
+    let expected = [(0, 2), (2, 3), (3, 7)].map(|(from, to)| (from * BAR, to * BAR, false));
+    assert_eq!(heard(&editor, track), expected);
 }
 
 #[test]
@@ -94,8 +101,11 @@ fn a_region_that_ends_where_the_recording_does_is_not_split() {
     let old = add_old(&mut editor, track, BAR, 1);
     // Some frames less than the old one.
     land(&mut editor, &written(track, 0, 2 * BAR_FRAMES - 10)).unwrap();
-    assert!(clip(&editor, old).muted);
-    assert_eq!(editor.project().clips_on(track).count(), 2);
+    assert_eq!(editor.project().clips_on(track).count(), 1);
+    let region = clip(&editor, old);
+    assert_eq!((region.start, region.end()), (0, 2 * BAR));
+    let chosen = region.chosen.unwrap().choice;
+    assert!(matches!(chosen, Choice::Take(_)), "no comp for some frames");
 }
 
 #[test]
@@ -109,6 +119,31 @@ fn a_loop_under_a_recording_is_silent() {
     editor.undo(moss_model::UndoScope::Edits).unwrap();
     assert_eq!(editor.project().clips_on(track).count(), 1);
     assert!(!clip(&editor, old).muted);
+}
+
+#[test]
+fn a_dropout_in_a_pass_makes_no_takes() {
+    let (mut editor, track) = editor();
+    let mut written = written(track, 0, 4 * BAR_FRAMES);
+    let first = written.facts.segments[0];
+    // The music has gone on for a beat, or comes back by a moment.
+    for shift in [24_000.0, -480.0] {
+        let tick = (2 * BAR) as f64 + shift * first.ticks_per_frame;
+        let frame = 2 * BAR_FRAMES;
+        written.facts.segments = vec![
+            first,
+            moss_engine::Segment {
+                frame,
+                tick,
+                ..first
+            },
+        ];
+        land(&mut editor, &written).unwrap();
+        let clips: Vec<_> = editor.project().clips_on(track).cloned().collect();
+        assert_eq!(clips.len(), 2);
+        assert!(clips.iter().all(|clip| clip.chosen.is_none()));
+        editor.undo(moss_model::UndoScope::Edits).unwrap();
+    }
 }
 
 #[test]

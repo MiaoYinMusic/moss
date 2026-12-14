@@ -290,9 +290,14 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
         .collect();
     let mut clips: Vec<_> = project.clips().collect();
     clips.sort_by_key(|clip| clip.start);
-    files.extend(clips.into_iter().filter_map(|clip| {
-        let recording = project.recording(clip.source).map(|it| it.file);
-        recording.or_else(|| Some(project.version_for(clip)?.0.file))
+    files.extend(clips.into_iter().flat_map(|clip| {
+        // Takes that nobody has chosen too: somebody may want to hear them.
+        let recordings = project.files_of(clip);
+        let render = || project.version_for(clip).map(|(version, ..)| version.file);
+        match recordings.is_empty() {
+            true => render().into_iter().collect(),
+            false => recordings,
+        }
     }));
     let mut known = HashSet::new();
     files.retain(|file| known.insert(*file));
@@ -302,8 +307,7 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
 /// For the display of what is on its way.
 fn name_of(project: &Project, file: FileHash) -> String {
     let clip = project.clips().find(|clip| {
-        let recording = project.recording(clip.source);
-        recording.is_some_and(|recording| recording.file == file)
+        project.files_of(clip).contains(&file)
             || (project.versions_of(clip.source)).any(|version| version.file == file)
     });
     let slot = || {

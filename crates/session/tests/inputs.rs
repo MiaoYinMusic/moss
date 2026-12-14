@@ -158,14 +158,15 @@ fn passes_of_the_cycle_stay_together() {
     band.rig.stop();
     band.wait();
     let shape = |track| -> Vec<_> {
-        let mut clips: Vec<_> = (band.clips(track).iter())
-            .map(|clip| (clip.start, clip.length, clip.muted))
-            .collect();
-        clips.sort();
-        clips
+        let project = band.rig.project();
+        let clips = band.clips(track);
+        assert_eq!(clips.len(), 1);
+        let folder = project.takes_of(&clips[0]).unwrap();
+        let takes = folder.takes.iter();
+        takes.map(|take| (take.start, take.end)).collect()
     };
     let first = shape(band.bass);
-    assert_eq!(first.len(), 3, "{first:?}");
+    assert_eq!(first, [(0, BAR); 3]);
     assert_eq!(shape(band.voice), first);
     assert_eq!(shape(band.piano), first);
 }
