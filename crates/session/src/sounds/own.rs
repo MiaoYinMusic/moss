@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future;
 use std::time::{Duration, Instant};
 
-use crate::instruments;
 use moss_effects::Parameter;
 use moss_host::{Health, KeyPress, Timing};
 use moss_model::{Automated, Device, Slot, SlotId};
@@ -22,7 +21,7 @@ const OLD_PLAN: Duration = Duration::from_millis(200);
 
 pub(super) enum Controls {
     Effect(moss_effects::Controls),
-    Instrument(instruments::Controls),
+    Instrument(moss_instruments::Controls),
 }
 
 impl Controls {
@@ -37,10 +36,10 @@ impl Controls {
 pub(super) fn load(
     device: &Device,
     knobs: &[(u16, f64)],
-    samples: Vec<instruments::Sample>,
+    samples: Vec<moss_instruments::Sample>,
 ) -> Result<(Loaded, OwnEffect), String> {
     let (processor, controls, parameters) = if let Some(kind) = instrument_of(device) {
-        let (processor, c) = instruments::create(kind, SAMPLE_RATE, knobs, samples);
+        let (processor, c) = moss_instruments::create(kind, SAMPLE_RATE, knobs, samples);
         (processor, Controls::Instrument(c), kind.parameters())
     } else if let Some(effect) = device.built_in().and_then(effect_of) {
         let (processor, c) = moss_effects::create(effect, SAMPLE_RATE, knobs);

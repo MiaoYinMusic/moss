@@ -4,6 +4,7 @@ members = [
     "crates/model",
     "crates/engine",
     "crates/effects",
+    "crates/instruments",
     "crates/host",
     "crates/media",
     "crates/midi",
@@ -24,6 +25,7 @@ publish = false
 moss-model = { path = "crates/model" }
 moss-engine = { path = "crates/engine" }
 moss-effects = { path = "crates/effects" }
+moss-instruments = { path = "crates/instruments" }
 moss-host = { path = "crates/host" }
 moss-media = { path = "crates/media" }
 moss-midi = { path = "crates/midi" }

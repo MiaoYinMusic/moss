@@ -21,9 +21,6 @@
 
 mod automation;
 mod effects;
-#[path = "../../instruments/src/lib.rs"]
-pub mod instruments;
-pub use instruments::{Instrument, PADS};
 mod error;
 mod midi_files;
 mod ownership;
@@ -38,6 +35,7 @@ mod transport;
 
 pub use automation::{AutomationMode, Movable};
 pub use error::SessionError;
+pub use moss_instruments::{Instrument, PADS};
 pub use plan::RegionSound;
 pub use profile::Profile;
 pub use recording::{

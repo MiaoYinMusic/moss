@@ -1,7 +1,7 @@
 use moss_engine::{AudioProcessor, NoteEvent, NoteKind, Transport};
 use moss_engine::{AudioThreadGuard, CheckedAllocator, allocation_violations};
+use moss_instruments::*;
 use moss_model::Zone;
-use moss_session::instruments::*;
 use std::f64::consts::TAU;
 use std::{sync::Arc, time::Instant};
 #[global_allocator]

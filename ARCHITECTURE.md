@@ -51,7 +51,7 @@ Editor ── 一个手势 ──► Change ──► Document ──► Project
 
 ## 自带乐器
 
-`crates/instruments/src` 由 `moss_session::instruments` 编译。三个 `AudioProcessor` 共用参数表、原子旋钮、预留的复音和包络。只在音频线程以外建插值表、打开文件和换处理器。实时、导出和印效果走同一份实现。
+`moss-instruments` 只依赖引擎、效果器的参数表和模型里的音区。三个 `AudioProcessor` 共用参数表、原子旋钮、预留的复音和包络。只在音频线程以外建插值表、打开文件和换处理器。实时、导出和印效果走同一份实现。
 
 - `Device::Instrument` 编号 0、1、2 依次为 Synth、Drums、Sampler。插槽没有主人，参数从 2000 开始，曲线用轨道上的 `Automated::Knob`。更换乐器和改变音符权限是同一次编辑。
 - 每个 `ZoneId` 指向一个插槽。分区的边界、力度、根音等作为一个值合并，避免并发修剪使循环越界。音高和力度两端都包含，48 kHz 帧区间不含右端。`Files` 按录音的散列取样本，尚未到达的分区不参与发声。

@@ -35,7 +35,7 @@ pub(super) struct Live {
     pub is_in_files: bool,
     pub settings: Option<FileHash>,
     /// Of one of Moss's own effects.
-    pub zones: Vec<crate::instruments::Sample>,
+    pub zones: Vec<moss_instruments::Sample>,
     pub knobs: Vec<(u16, f64)>,
 
     // What there is.

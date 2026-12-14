@@ -1,7 +1,8 @@
 use super::*;
 use crate::editor_paint::{rect, vertical};
+use crate::piano_roll::key_name;
 use moss_model::{Zone, ZoneId};
-use moss_session::{FileState, PADS};
+use moss_session::{FileState, PADS, SAMPLE_RATE};
 
 #[derive(Default)]
 pub(super) struct Selection {
@@ -158,7 +159,7 @@ impl Panel {
                         div()
                             .text_size(px(11.))
                             .text_color(theme::text_dim())
-                            .child(format!("MIDI {key}")),
+                            .child(key_name(key)),
                     )
                     .id(("pad", i))
                     .debug_selector(move || format!("pad-{key}"))
@@ -351,7 +352,7 @@ impl Panel {
         for (i, s) in zones.iter().enumerate().skip(first).take(10) {
             let key = s.zone.root;
             let name = if s.state == FileState::Ready {
-                format!("Key {key}")
+                key_name(key)
             } else {
                 "Waiting".into()
             };
@@ -361,7 +362,7 @@ impl Panel {
                     ui::findable(
                         button(name, i == current).relative(),
                         format!("zone-{i}"),
-                        format!("Key {key}"),
+                        format!("Key {}", key_name(key)),
                     )
                     .flex_col()
                     .size_full()
@@ -369,7 +370,10 @@ impl Panel {
                         div()
                             .text_color(theme::text_dim())
                             .text_size(px(10.))
-                            .child(format!("{}–{}", s.zone.keys.0, s.zone.keys.1)),
+                            .child(match s.zone.keys {
+                                (low, high) if low == high => key_name(low),
+                                (low, high) => format!("{} – {}", key_name(low), key_name(high)),
+                            }),
                     )
                     .debug_selector(move || format!("zone-{i}"))
                     .id(("zone", i))
@@ -439,18 +443,18 @@ impl Panel {
             );
         }
         let summary = format!(
-            "Zone {} of {}    ·    Frames {} – {}    ·    Fade {}",
+            "Zone {} of {}    ·    {:.3} – {:.3} s    ·    Fade {:.0} ms",
             current + 1,
             zones.len(),
-            z.start,
-            z.end,
-            z.crossfade
+            z.start as f64 / SAMPLE_RATE,
+            z.end as f64 / SAMPLE_RATE,
+            z.crossfade as f64 / SAMPLE_RATE * 1000.
         );
         body = body.child(area(465., 286., 420., 20.).child(summary));
         let fields = [
-            format!("Root {}", z.root),
-            format!("Low {}", z.keys.0),
-            format!("High {}", z.keys.1),
+            format!("Root {}", key_name(z.root)),
+            format!("Low {}", key_name(z.keys.0)),
+            format!("High {}", key_name(z.keys.1)),
             format!("Vel Lo {}", z.velocities.0),
             format!("Vel Hi {}", z.velocities.1),
             format!("{:.1} dB", z.gain_db),
