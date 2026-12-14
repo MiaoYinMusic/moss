@@ -23,6 +23,8 @@ const PATIENCE: Duration = Duration::from_secs(60);
 pub(super) struct Part {
     pub track: TrackKey,
     pub place: usize,
+    pub side_chain: bool,
+    pub outputs: u16,
     pub device: Device,
     /// `None` is how it starts.
     pub settings: Option<FileHash>,
@@ -122,7 +124,13 @@ impl Member {
         self.since = Instant::now();
         self.step = match &self.part.device {
             device @ (Device::Vst3(_) | Device::AudioUnit(_)) => {
-                Step::Starting(core.plugins.load(device, config(core), true))
+                Step::Starting(core.plugins.load_routed(
+                    device,
+                    config(core),
+                    true,
+                    self.part.side_chain,
+                    self.part.outputs,
+                ))
             }
             device => {
                 let loaded = own::load(

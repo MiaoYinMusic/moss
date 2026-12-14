@@ -85,7 +85,43 @@ impl Slots {
             if live.place.is_some() {
                 live.start_own();
             }
-            if live.has_to_start_again() {
+            let connected = core
+                .editor
+                .project()
+                .slot(live.slot)
+                .is_some_and(|s| s.side_chain.is_some());
+            if live.is_mine
+                && live.device.is_instrument()
+                && let Some(r) = live.running()
+            {
+                let names = r.plugin.output_names();
+                if !names.is_empty()
+                    && core.editor.project().slot(live.slot).is_some_and(|s| {
+                        (names.len() > 1 || !s.output_names.is_empty()) && s.output_names != names
+                    })
+                    && let Err(error @ EditError::Disk(_)) =
+                        core.editor.set_output_names(live.slot, names)
+                {
+                    core.notice(SessionError::from(error).to_string());
+                }
+            }
+            let outputs = if live.device.is_instrument() {
+                core.editor.project().output_mask(live.track)
+            } else {
+                0
+            };
+            let reroute = live.device.vst3().is_some()
+                && (connected != live.side_chain || outputs != live.outputs)
+                && !live.keeper().is_some_and(Keeper::is_unsaved)
+                && !live.running().is_some_and(|r| r.parameters.is_setting());
+            if reroute {
+                if live.running().is_some_and(|r| r.plugin.is_editor_open()) {
+                    self.to_open.insert(live.slot);
+                }
+                live.side_chain = connected;
+                live.outputs = outputs;
+            }
+            if reroute || live.has_to_start_again() {
                 self.leaving.extend(live.stop(Phase::Waiting));
             }
             for event in live.tick(&core.store, is_shared, arrived, now) {
@@ -144,7 +180,14 @@ impl Slots {
                     continue;
                 }
                 let known = old.remove(&slot.id);
-                let mut live = known.unwrap_or_else(|| Live::new(slot.id, &slot.device, track.id));
+                let mut live = known.unwrap_or_else(|| {
+                    let mut live = Live::new(slot.id, &slot.device, track.id);
+                    live.side_chain = slot.side_chain.is_some();
+                    if slot.device.is_instrument() {
+                        live.outputs = project.output_mask(track.id);
+                    }
+                    live
+                });
                 live.track = track.id;
                 live.track_name.clone_from(&track.name);
                 if live.is_mine && !is_mine {
@@ -201,7 +244,13 @@ impl Slots {
         if let Some(next) = next.or_else(|| self.live.iter().position(waits))
             && let live = &mut self.live[next]
         {
-            let reply = core.plugins.load(&live.device, config(core), false);
+            let reply = core.plugins.load_routed(
+                &live.device,
+                config(core),
+                false,
+                live.side_chain,
+                live.outputs,
+            );
             live.phase = Phase::Starting(reply, now);
         }
     }

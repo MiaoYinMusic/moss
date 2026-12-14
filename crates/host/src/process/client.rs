@@ -76,6 +76,7 @@ pub enum Health {
 /// Dropping it closes the plugin, as soon as its audio processor is gone too.
 pub struct PluginProcess {
     info: PluginInfo,
+    output_names: Vec<String>,
     link: Arc<Link>,
     main_thread: Watch,
     audio_thread: Watch,
@@ -91,7 +92,7 @@ impl PluginProcess {
         info: &PluginInfo,
         config: AudioConfig,
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
-        Self::start(info, config, false).await
+        Self::load_routed(info, config, false, false).await
     }
 
     /// Loads a separate instance for a bounce. Use its processor on a render
@@ -101,27 +102,61 @@ impl PluginProcess {
         info: &PluginInfo,
         config: AudioConfig,
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
-        Self::start(info, config, true).await
+        Self::load_routed(info, config, true, false).await
     }
 
-    async fn start(
+    pub async fn load_routed(
         info: &PluginInfo,
         config: AudioConfig,
         offline: bool,
+        side_chain: bool,
     ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
-        let link =
-            Link::start(info.id()).map_err(|error| PluginError::NotStarted(error.to_string()))?;
+        Self::load_with_outputs(info, config, offline, side_chain, 0).await
+    }
+
+    pub async fn load_with_outputs(
+        info: &PluginInfo,
+        config: AudioConfig,
+        offline: bool,
+        side_chain: bool,
+        outputs: u16,
+    ) -> Result<(Self, Box<dyn AudioProcessor>), PluginError> {
+        let link = Link::start(info.id(), outputs)
+            .map_err(|error| PluginError::NotStarted(error.to_string()))?;
         let link = Arc::new(link);
-        link.request(Request::Load(info.clone(), config, offline))
+        link.process
+            .shared
+            .side_chain
+            .store(side_chain.into(), Ordering::Release);
+        let names = link
+            .request(Request::Load(info.clone(), config, offline))
             .await?;
         let processor = RemoteProcessor::new(link.clone(), offline.then_some(OFFLINE_TIMEOUT));
         let this = Self {
             info: info.clone(),
+            output_names: String::from_utf8_lossy(&names)
+                .lines()
+                .take(16)
+                .map(str::to_owned)
+                .collect(),
             link,
             main_thread: Watch::default(),
             audio_thread: Watch::default(),
         };
         Ok((this, Box::new(processor)))
+    }
+
+    pub fn output_names(&self) -> &[String] {
+        &self.output_names
+    }
+
+    pub fn has_side_chain(&self) -> bool {
+        self.link
+            .process
+            .shared
+            .has_side_chain
+            .load(Ordering::Acquire)
+            != 0
     }
 
     pub fn info(&self) -> &PluginInfo {
@@ -462,7 +497,7 @@ pub struct Link {
 }
 
 impl Link {
-    fn start(id: crate::PluginId) -> io::Result<Self> {
+    fn start(id: crate::PluginId, outputs: u16) -> io::Result<Self> {
         if env::var_os(VARIABLE).is_some() {
             // Without this check, a program that forgets the call in `main` would
             // start copies of itself without end.
@@ -474,7 +509,7 @@ impl Link {
         socket.set_read_timeout(Some(LOOK_INTERVAL))?;
         let mut writer = socket.try_clone()?;
         let reader = socket.try_clone()?;
-        let (shared, memory) = SharedMemory::create()?;
+        let (shared, memory) = SharedMemory::with_outputs(outputs)?;
         // Taking the place of stdin and stdout is the one way to pass on
         // descriptors that the standard library offers.
         let child = program::command()?
@@ -715,6 +750,7 @@ mod tests {
             .unwrap();
         let (requests, _) = mpsc::channel();
         PluginProcess {
+            output_names: vec![],
             info: PluginInfo {
                 path: Default::default(),
                 class_id: [7; 16],

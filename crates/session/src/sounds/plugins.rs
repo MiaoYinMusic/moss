@@ -49,6 +49,17 @@ pub trait PluginHost {
     ///
     /// `offline` is for a render: its processor is used on another thread, and it
     /// may take as long as it needs.
+    fn load_routed(
+        &self,
+        plugin: &Device,
+        config: AudioConfig,
+        offline: bool,
+        _side_chain: bool,
+        _outputs: u16,
+    ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
+        self.load(plugin, config, offline)
+    }
+
     fn load(
         &self,
         plugin: &Device,
@@ -60,6 +71,12 @@ pub trait PluginHost {
 /// The main thread's half of a plugin. See [`PluginProcess`], which is the real
 /// one. Dropping it closes the plugin once its processor is gone, too.
 pub trait LoadedPlugin {
+    fn output_names(&self) -> &[String] {
+        &[]
+    }
+    fn has_side_chain(&self) -> bool {
+        false
+    }
     fn health(&self) -> Health;
     /// Goes up with every change of the settings.
     fn changes(&self) -> u32;
@@ -101,6 +118,12 @@ fn unavailable<T: 'static>() -> Reply<T> {
 }
 
 impl LoadedPlugin for PluginProcess {
+    fn output_names(&self) -> &[String] {
+        self.output_names()
+    }
+    fn has_side_chain(&self) -> bool {
+        self.has_side_chain()
+    }
     fn take_edits(&self) -> Vec<TimedEdit> {
         self.take_edits()
     }
@@ -236,16 +259,26 @@ impl PluginHost for SystemPlugins {
         config: AudioConfig,
         offline: bool,
     ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
+        self.load_routed(plugin, config, offline, false, 0)
+    }
+
+    fn load_routed(
+        &self,
+        plugin: &Device,
+        config: AudioConfig,
+        offline: bool,
+        side_chain: bool,
+        outputs: u16,
+    ) -> Reply<(Box<dyn LoadedPlugin>, Box<dyn AudioProcessor>)> {
         let info = identity(plugin).and_then(|id| self.installed.borrow().get(&id).cloned());
         let name = plugin.name().to_owned();
         Box::pin(async move {
             let info = info.ok_or_else(|| {
                 PluginError::NotStarted(format!("{name} is not installed on this Mac"))
             })?;
-            let (process, processor) = match offline {
-                true => PluginProcess::load_offline(&info, config).await?,
-                false => PluginProcess::load(&info, config).await?,
-            };
+            let (process, processor) =
+                PluginProcess::load_with_outputs(&info, config, offline, side_chain, outputs)
+                    .await?;
             Ok((Box::new(process) as Box<dyn LoadedPlugin>, processor))
         })
     }

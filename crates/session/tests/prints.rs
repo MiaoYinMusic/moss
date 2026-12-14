@@ -1654,3 +1654,195 @@ fn sampler_conversion_keeps_the_audio_and_undo_restores_the_source() {
     rig.load_preset(slot, 1).unwrap();
     assert!(rig.load_preset(slot, 9).is_err());
 }
+
+#[test]
+fn side_chain_print_changes_only_with_what_the_detector_hears() {
+    let mut anna = Rig::new("Anna");
+    let (main, _) = sing(&mut anna, 1);
+    let (key, _) = sing(&mut anna, 1);
+    let compressor = anna.insert_effect(main, Effect::Compressor, None).unwrap();
+    let _gain = add_effect(&mut anna, main, effect(), 64);
+    anna.edit(|e| {
+        e.set_output(&[key], None)?;
+        e.set_side_chain(&[compressor], Some(key))
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    let ducked = hear_the_same(&mut anna, &mut ben);
+    let printed = |s: &Session| {
+        let p = s.project();
+        p.exact_print(&p.passages(main)[0], &p.segments(main)[0])
+            .unwrap()
+            .id
+    };
+    let original = printed(&ben);
+    ben.edit(|e| e.set_volume(key, -36.)).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(printed(&anna), original);
+    ben.edit(|e| e.mute_tracks(&[key], true)).unwrap();
+    agree(&mut anna, &mut ben);
+    let dry = hear_the_same(&mut anna, &mut ben);
+    assert_ne!(printed(&ben), original);
+    assert!(peak(&ducked[48000..]) < peak(&dry[48000..]) * 0.8);
+    ben.undo(moss_model::UndoScope::Everything).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_eq!(printed(&ben), original);
+    assert_same_sound(&ducked, &hear_the_same(&mut anna, &mut ben));
+}
+
+#[test]
+fn side_chain_solo_export_and_bounce_in_place_keep_the_detector_private() {
+    let mut rig = Rig::new("Anna");
+    let (main, clip) = sing(&mut rig, 1);
+    let (key, _) = sing(&mut rig, 1);
+    let gate = rig.insert_effect(main, Effect::Gate, None).unwrap();
+    rig.edit(|e| {
+        e.set_side_chain(&[gate], Some(key))?;
+        e.set_output(&[key], None)
+    })
+    .unwrap();
+    let reference = bounce(&mut rig);
+    assert!((peak(&reference) - 0.4).abs() < 0.001);
+    rig.edit(|e| e.set_output(&[key], TrackId::OUTPUT)).unwrap();
+    rig.solo_tracks(&[main], true);
+    assert_same_sound(&reference, &bounce(&mut rig));
+    rig.solo_nothing();
+    rig.take_finished();
+    let folder = rig.folder().join("Stems");
+    std::fs::create_dir(&folder).unwrap();
+    rig.export_tracks(&[main], &folder, ExportOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert_same_sound(&reference, &read(&result.files[0]));
+    rig.bounce_in_place(BounceSource::Regions(vec![clip]), InPlaceOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    assert!(!result.regions.is_empty());
+    rig.undo(moss_model::UndoScope::Edits).unwrap();
+    rig.edit(|e| e.mute_tracks(&[key], true)).unwrap();
+    assert!(peak(&bounce(&mut rig)) < 0.0001);
+}
+
+#[test]
+fn side_chain_effect_after_an_instrument_is_printed_separately() {
+    let mut anna = Rig::new("Anna");
+    let (track, organ) = anna.add_instrument("Organ");
+    let (key, _) = sing(&mut anna, 1);
+    play_notes(&mut anna, track, 0, &[60, 62]);
+    let fx = add_effect(&mut anna, track, effect(), 64);
+    anna.edit(|e| e.set_side_chain(&[fx], Some(key))).unwrap();
+    assert_eq!(
+        anna.project()
+            .first_segment(track)
+            .iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>(),
+        [organ]
+    );
+    assert_eq!(anna.project().segments(track)[0].through, [fx]);
+    let mut ben = share(&mut anna);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(peak(&sound) > 0.1);
+}
+
+#[test]
+fn output_pairs_share_one_version_and_switch_together() {
+    let mut anna = Rig::new("Anna");
+    anna.plugins
+        .outputs
+        .replace(vec!["Main".into(), "Room".into(), "Overheads".into()]);
+    let (track, slot) = anna.add_instrument("Organ");
+    let clip = play_notes(&mut anna, track, 0, &[60, 64]);
+    let mut ben = share(&mut anna);
+    let first = hear_the_same(&mut anna, &mut ben);
+    let version = |s: &Session| {
+        s.project()
+            .version_for(s.project().clip(clip).unwrap())
+            .unwrap()
+            .0
+            .clone()
+    };
+    let old = version(&ben);
+    assert!(old.outputs.is_empty());
+    assert!(ben.project().slot(slot).unwrap().output_names.len() > 1);
+    let room = ben.edit(|e| e.add_output_bus(track)).unwrap();
+    let overheads = ben.edit(|e| e.add_output_bus(track)).unwrap();
+    assert!(ben.edit(|e| e.add_output_bus(track)).is_err());
+    assert_eq!(ben.project().track(room).unwrap().name, "Room");
+    assert_eq!(
+        ben.project().track(overheads).unwrap().input,
+        Some((track, 2))
+    );
+    agree(&mut anna, &mut ben);
+    let full = hear_the_same(&mut anna, &mut ben);
+    let all = version(&ben);
+    assert_ne!(old.recipe, all.recipe);
+    assert_eq!(all.outputs.len(), 2);
+    assert!(all.files().all(|f| ben.file_state(f) == FileState::Ready));
+    assert_same_sound(
+        &full,
+        &first
+            .iter()
+            .enumerate()
+            .map(|(i, x)| x * if i % 2 == 0 { 1.75 } else { 0.25 })
+            .collect::<Vec<_>>(),
+    );
+    for (bus, scale) in [(room, 0.25), (overheads, 0.5)] {
+        anna.solo_tracks(&[bus], true);
+        ben.solo_tracks(&[bus], true);
+        let pair = hear_the_same(&mut anna, &mut ben);
+        assert!((peak(&pair) - scale * peak(&first)).abs() < 1e-5);
+        anna.solo_nothing();
+        ben.solo_nothing();
+    }
+    anna.edit(|e| e.set_output(&[track], None)).unwrap();
+    agree(&mut anna, &mut ben);
+    let extras = hear_the_same(&mut anna, &mut ben);
+    assert!((peak(&extras) - 0.75 * peak(&first)).abs() < 1e-5);
+    assert_eq!(version(&ben).id, all.id);
+    ben.edit(|e| e.remove_output_bus(track)).unwrap();
+    agree(&mut anna, &mut ben);
+    let one = hear_the_same(&mut anna, &mut ben);
+    assert!((peak(&one) - 0.25 * peak(&first)).abs() < 1e-5);
+    ben.undo(moss_model::UndoScope::Edits).unwrap();
+    agree(&mut anna, &mut ben);
+    assert_same_sound(&extras, &hear_the_same(&mut anna, &mut ben));
+    assert_eq!(version(&ben).id, all.id);
+    anna.render_track(track).unwrap();
+    until(
+        [&mut anna, &mut ben],
+        "new render has all pairs",
+        |[a, b]| have_the_same(a, b) && version(b).id != all.id && is_complete(b),
+    );
+    assert_eq!(version(&ben).outputs, all.outputs);
+    assert_same_sound(&extras, &hear_the_same(&mut anna, &mut ben));
+}
+
+#[test]
+fn a_side_chain_can_listen_to_an_instrument_output_with_no_main_mix() {
+    let mut anna = Rig::new("Anna");
+    anna.plugins
+        .outputs
+        .replace(vec!["Main".into(), "Room".into()]);
+    let (instrument, slot) = anna.add_instrument("Kit");
+    anna.until("output names", |s| {
+        s.project()
+            .slot(slot)
+            .is_some_and(|s| s.output_names.len() == 2)
+    });
+    let bus = anna.edit(|e| e.add_output_bus(instrument)).unwrap();
+    play_notes(&mut anna, instrument, 0, &[60, 64]);
+    let (track, _) = sing(&mut anna, 1);
+    let gain = add_effect(&mut anna, track, effect(), 0);
+    anna.edit(|e| {
+        e.set_output(&[instrument, bus], None)?;
+        e.set_side_chain(&[gain], Some(bus))
+    })
+    .unwrap();
+    let mut ben = share(&mut anna);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert!(peak(&sound) > 0.001 && peak(&sound) < 0.1);
+    assert!(peak(&sound[96000..]) < 0.0001);
+}

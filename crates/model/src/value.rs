@@ -49,6 +49,16 @@ impl Field {
     pub const BYPASSED: Self = Self(31);
     pub const STATE: Self = Self(32);
     pub const OWNER: Self = Self(33);
+    pub const SIDE_CHAIN: Self = Self(34);
+
+    pub const INPUT: Self = Self(35);
+    pub const INPUT_SLOT: Self = Self(36);
+    pub const OUTPUT_NAMES: Self = Self(37);
+
+    // Additional stereo files of a render. Pair zero lives in VersionBirth.
+    pub(crate) fn output_file(pair: u8) -> Self {
+        Self(100 + u16::from(pair))
+    }
 
     // Clips. 50 to 52 are kept for quantize, transpose and velocity, which will
     // be settings of a clip that do not touch the notes.

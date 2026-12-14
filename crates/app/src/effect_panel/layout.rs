@@ -60,7 +60,12 @@ impl Panel {
                 .child(self.row(area(276., 46., 452., 90.), &[0, 1, 2, 6, 8], cx))
                 .child(self.row(area(276., 141., 452., 90.), &[3, 4, 11, 12], cx))
                 .child(self.row(area(276., 238., 452., 35.), &[5, 7], cx))
-                .child(self.row(area(276., 280., 452., 52.), &[10, 20], cx)),
+                .child(self.row(area(276., 280., 452., 52.), &[10, 20], cx))
+                .child(self.row(area(12., 342., 716., 86.), &[21, 22, 23], cx)),
+            Face::Fx(Effect::Gate) => body
+                .child(self.row(area(12., 190., 496., 78.), &[0, 1, 5], cx))
+                .child(self.row(area(12., 272., 496., 78.), &[2, 3, 4], cx))
+                .child(self.row(area(12., 354., 496., 78.), &[21, 22, 23], cx)),
             Face::Fx(Effect::Reverb) => body
                 .child(self.picture(area(12., 46., 498., 76.)))
                 .child(area(518., 46., 138., 76.).child(self.control(0, false, cx)))

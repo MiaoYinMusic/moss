@@ -23,6 +23,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 pub(super) struct Live {
     // What the project wants.
     pub slot: SlotId,
+    pub side_chain: bool,
+    pub outputs: u16,
     pub device: Device,
     pub track: TrackId,
     pub track_name: String,
@@ -116,6 +118,8 @@ impl Live {
             device: device.clone(),
             track,
             track_name: String::new(),
+            side_chain: false,
+            outputs: 0,
             is_mine: true,
             place: None,
             bypassed: false,
@@ -213,6 +217,7 @@ impl Live {
         let running = self.running();
         SlotState {
             status,
+            has_side_chain: running.is_some_and(|r| r.plugin.has_side_chain()),
             window_is_open: running.is_some_and(|running| running.plugin.is_editor_open()),
             latency: running.map_or(0, |running| {
                 running.plugin.latency().min(MAX_LATENCY as u32)

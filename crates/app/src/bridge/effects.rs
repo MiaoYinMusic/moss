@@ -132,6 +132,10 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
         effect,
         zones,
         track: project.track(found.track)?.name.clone(),
+        side_chain: found
+            .side_chain
+            .and_then(|id| project.track(id))
+            .map(|t| t.name.clone()),
         bypassed: found.bypassed,
         values: values(session, slot),
         automated,

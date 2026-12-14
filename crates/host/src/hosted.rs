@@ -17,6 +17,14 @@ pub(crate) trait Hosted {
     fn take_refusal(&self) -> bool {
         false
     }
+    /// Whether it has an input for another track to steer it.
+    fn has_side_chain(&self) -> bool {
+        false
+    }
+    /// All stereo outputs, the main one first. Empty if there is only that.
+    fn output_names(&self) -> &[String] {
+        &[]
+    }
     fn latency(&self) -> u32;
     fn changes(&self) -> u32;
     fn idle(&self, queue: &EditQueue);
@@ -48,10 +56,13 @@ pub(crate) fn load(
     info: &PluginInfo,
     config: AudioConfig,
     offline: bool,
+    side_chain: bool,
+    outputs: u16,
 ) -> Result<Loaded, HostError> {
     match info.id() {
         PluginId::Vst3(_) => {
-            let (plugin, processor) = crate::plugin::Plugin::load(info, config, offline)?;
+            let (plugin, processor) =
+                crate::plugin::Plugin::load(info, config, offline, side_chain, outputs)?;
             Ok((Rc::new(plugin), processor))
         }
         PluginId::AudioUnit(_) => {

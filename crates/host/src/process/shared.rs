@@ -42,6 +42,9 @@ pub struct Shared {
     finished: CacheLine<AtomicU32>,
     block: UnsafeCell<Block>,
     pub buffer_frames: AtomicU32,
+    outputs: AtomicU32,
+    pub side_chain: AtomicU32,
+    pub has_side_chain: AtomicU32,
 
     // What the plugin process tells about itself.
     /// How long the plugin took for the newest block.
@@ -73,6 +76,8 @@ struct Block {
     notes: [NoteEvent; BLOCK_EVENTS],
     left: [f32; MAX_BLOCK],
     right: [f32; MAX_BLOCK],
+    detector: [[f32; MAX_BLOCK]; 2],
+    keyed: bool,
 }
 
 // The total size alone can stay the same, because it is rounded up.
@@ -85,6 +90,7 @@ pub struct ReceivedBlock<'a> {
     pub notes: &'a [NoteEvent],
     pub left: &'a mut [f32],
     pub right: &'a mut [f32],
+    pub detector: Option<[&'a [f32]; 2]>,
 }
 
 impl SharedMemory {
@@ -106,6 +112,7 @@ impl SharedMemory {
         deadline: Instant,
         left: &[f32],
         right: &[f32],
+        detector: Option<&[[f32; MAX_BLOCK]; 2]>,
     ) -> bool {
         if !self.is_idle() {
             return false;
@@ -119,6 +126,16 @@ impl SharedMemory {
             (&raw mut (*block).transport).write(*transport);
             (&raw mut (*block).deadline).write(deadline);
             (&raw mut (*block).frames).write(frames);
+            (&raw mut (*block).keyed).write(detector.is_some());
+            if let Some(key) = detector {
+                for (i, channel) in key.iter().enumerate() {
+                    ptr::copy_nonoverlapping(
+                        channel.as_ptr(),
+                        (&raw mut (*block).detector[i]).cast(),
+                        frames,
+                    );
+                }
+            }
             let slots = (&raw mut (*block).notes).cast::<NoteEvent>();
             let mut note_count = 0;
             for note in notes.take(BLOCK_EVENTS) {
@@ -222,6 +239,9 @@ impl Shared {
         let block = unsafe { &mut *self.block.get() };
         let started = Instant::now();
         process(ReceivedBlock {
+            detector: block
+                .keyed
+                .then(|| block.detector.each_ref().map(|c| &c[..block.frames])),
             transport: block.transport,
             deadline: block.deadline,
             notes: &block.notes[..block.note_count],
@@ -271,8 +291,16 @@ fn wake(counter: &AtomicU32) {
     }
 }
 
-/// A mapping of [`Shared`] into this process.
+type Pair = [[f32; MAX_BLOCK]; 2];
+
+fn bytes(mask: u16) -> usize {
+    size_of::<Shared>() + mask.count_ones() as usize * size_of::<Pair>()
+}
+
+/// A mapping of [`Shared`] and the connected output pairs into this process.
 pub struct SharedMemory {
+    // Never trust a mutable count in the other process when indexing the mapping.
+    mask: u16,
     address: NonNull<Shared>,
     /// Written by the app's audio thread, also read by the health check.
     expected: AtomicU32,
@@ -284,6 +312,49 @@ unsafe impl Send for SharedMemory {}
 unsafe impl Sync for SharedMemory {}
 
 impl SharedMemory {
+    pub fn output_mask(&self) -> u16 {
+        self.mask
+    }
+
+    fn pair_address(&self, index: usize) -> *mut Pair {
+        // The packed array immediately follows the aligned header.
+        self.address
+            .as_ptr()
+            .wrapping_add(1)
+            .cast::<Pair>()
+            .wrapping_add(index)
+    }
+
+    /// Child only, between accepting a block and publishing its result.
+    pub fn write_outputs(&self, processor: &dyn moss_engine::AudioProcessor, frames: usize) {
+        let mut mask = self.mask;
+        let mut index = 0;
+        while mask != 0 {
+            let pair = mask.trailing_zeros() as u8;
+            mask &= mask - 1;
+            // SAFETY: one distinct mapped pair per set bit, exclusively owned by
+            // the child until the release store of the finished counter.
+            let [l, r] = unsafe { &mut *self.pair_address(index) };
+            l[..frames].fill(0.);
+            r[..frames].fill(0.);
+            processor.output_pair(pair, &mut l[..frames], &mut r[..frames]);
+            index += 1;
+        }
+    }
+
+    /// App audio thread only, after receive_result and before the next send.
+    pub fn read_output(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
+        if pair >= 16 || self.mask & (1 << pair) == 0 {
+            return;
+        }
+        let index = (self.mask & ((1 << pair) - 1)).count_ones() as usize;
+        // SAFETY: the pair is mapped and the acquire load of the finished
+        // counter has handed it back to the app. Every f32 bit pattern is valid.
+        let [left, right] = unsafe { &*self.pair_address(index) };
+        l.copy_from_slice(&left[..l.len()]);
+        r.copy_from_slice(&right[..r.len()]);
+    }
+
     /// Tests in one process need no named object or file descriptor.
     #[cfg(test)]
     pub fn for_test() -> Self {
@@ -300,6 +371,7 @@ impl SharedMemory {
         };
         assert_ne!(address, libc::MAP_FAILED);
         Self {
+            mask: 0,
             address: NonNull::new(address.cast()).unwrap(),
             expected: AtomicU32::new(0),
         }
@@ -307,7 +379,12 @@ impl SharedMemory {
 
     /// Creates new memory. The descriptor is for the plugin process. Nothing
     /// else can open it, and it disappears with the last process that uses it.
+    #[cfg(test)]
     pub fn create() -> io::Result<(Self, OwnedFd)> {
+        Self::with_outputs(0)
+    }
+    pub fn with_outputs(mask: u16) -> io::Result<(Self, OwnedFd)> {
+        let mask = mask & !1;
         static CREATED: AtomicU32 = AtomicU32::new(0);
         let number = CREATED.fetch_add(1, Ordering::Relaxed);
         let name = format!("/moss-{}-{number}\0", std::process::id());
@@ -323,11 +400,12 @@ impl SharedMemory {
             OwnedFd::from_raw_fd(descriptor)
         };
         // SAFETY: the descriptor is open.
-        if unsafe { libc::ftruncate(descriptor.as_raw_fd(), size_of::<Shared>() as i64) } != 0 {
+        if unsafe { libc::ftruncate(descriptor.as_raw_fd(), bytes(mask) as i64) } != 0 {
             return Err(io::Error::last_os_error());
         }
         // New memory is zero, which is how all counters start.
-        let this = Self::map(&descriptor)?;
+        let this = Self::map(&descriptor, mask)?;
+        this.outputs.store(mask.into(), Ordering::Relaxed);
         this.layout.store(LAYOUT, Ordering::Relaxed);
         Ok((this, descriptor))
     }
@@ -347,20 +425,29 @@ impl SharedMemory {
         if size < size_of::<Shared>() as i64 {
             return Err(other_build());
         }
-        let this = Self::map(descriptor)?;
+        let this = Self::map(descriptor, 0)?;
         if this.layout.load(Ordering::Relaxed) != LAYOUT {
             return Err(other_build());
         }
-        Ok(this)
+        let mask = this.outputs.load(Ordering::Relaxed) as u16 & !1;
+        if size < bytes(mask) as i64 {
+            return Err(other_build());
+        }
+        if mask == 0 {
+            Ok(this)
+        } else {
+            drop(this);
+            Self::map(descriptor, mask)
+        }
     }
 
-    /// The descriptor must refer to at least `size_of::<Shared>()` bytes.
-    fn map(descriptor: &OwnedFd) -> io::Result<Self> {
+    /// The descriptor must refer to at least `bytes(mask)` bytes.
+    fn map(descriptor: &OwnedFd, mask: u16) -> io::Result<Self> {
         // SAFETY: creates a new mapping and touches no existing memory.
         let address = unsafe {
             libc::mmap(
                 ptr::null_mut(),
-                size_of::<Shared>(),
+                bytes(mask),
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_SHARED,
                 descriptor.as_raw_fd(),
@@ -372,10 +459,11 @@ impl SharedMemory {
         }
         // SAFETY: the mapping was just created. Keeping it in memory saves the
         // audio thread a page fault; a refusal is harmless.
-        unsafe { libc::mlock(address, size_of::<Shared>()) };
+        unsafe { libc::mlock(address, bytes(mask)) };
         NonNull::new(address.cast())
             .map(|address| Self {
                 address,
+                mask,
                 expected: AtomicU32::new(0),
             })
             .ok_or_else(|| io::Error::other("mapped at address zero"))
@@ -394,7 +482,7 @@ impl Deref for SharedMemory {
 impl Drop for SharedMemory {
     fn drop(&mut self) {
         // SAFETY: nothing borrows the mapping any more.
-        unsafe { libc::munmap(self.address.as_ptr().cast(), size_of::<Shared>()) };
+        unsafe { libc::munmap(self.address.as_ptr().cast(), bytes(self.mask)) };
     }
 }
 
@@ -434,6 +522,45 @@ mod tests {
     }
 
     #[test]
+    fn output_pairs_are_packed_even_when_the_middle_ones_are_off() {
+        struct Tone;
+        impl moss_engine::AudioProcessor for Tone {
+            fn process(
+                &mut self,
+                _: &Transport,
+                _: &[NoteEvent],
+                _: Instant,
+                _: &mut [f32],
+                _: &mut [f32],
+            ) {
+            }
+            fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
+                l.fill(pair as f32);
+                r.fill(-(pair as f32));
+            }
+        }
+        let (app, fd) = SharedMemory::with_outputs(0x8002).unwrap();
+        let child = SharedMemory::open(&fd).unwrap();
+        assert_eq!(bytes(app.mask) - bytes(0), 2 * size_of::<Pair>());
+        assert!(app.send(
+            &TRANSPORT,
+            std::iter::empty(),
+            soon(),
+            &[0.; 7],
+            &[0.; 7],
+            None
+        ));
+        assert!(child.serve(Duration::ZERO, |b| child.write_outputs(&Tone, b.left.len())));
+        assert!(app.receive_result(soon(), || false, &mut [0.; 7], &mut [0.; 7]));
+        for pair in [1, 15] {
+            let (mut l, mut r) = ([0.; 7], [0.; 7]);
+            app.read_output(pair, &mut l, &mut r);
+            assert_eq!(l, [pair as f32; 7]);
+            assert_eq!(r, [-(pair as f32); 7]);
+        }
+    }
+
+    #[test]
     fn a_block_goes_there_and_back() {
         let (app, plugin) = pair();
         let deadline = soon();
@@ -442,6 +569,7 @@ mod tests {
                 assert_eq!(block.transport, TRANSPORT);
                 assert_eq!(block.deadline, deadline);
                 assert_eq!(block.notes, [NOTE, NOTE]);
+                assert_eq!(block.detector, Some([&[0.25; 7][..], &[-0.5; 7][..]]));
                 assert_eq!(
                     (&*block.left, &*block.right),
                     (&[1.0; 7][..], &[2.0; 7][..])
@@ -452,7 +580,14 @@ mod tests {
         });
         let (mut left, mut right) = ([1.0; 7], [2.0; 7]);
         let notes = [NOTE, NOTE].into_iter();
-        assert!(app.send(&TRANSPORT, notes, deadline, &left, &right));
+        assert!(app.send(
+            &TRANSPORT,
+            notes,
+            deadline,
+            &left,
+            &right,
+            Some(&[[0.25; MAX_BLOCK], [-0.5; MAX_BLOCK]])
+        ));
         assert!(app.receive_result(deadline, || false, &mut left, &mut right));
         assert_eq!((left, right), ([3.0; 7], [4.0; 7]));
         assert!(app.is_idle());
@@ -466,16 +601,16 @@ mod tests {
         let mut other = sound;
         let now = Instant::now();
         let none = || std::iter::empty();
-        assert!(app.send(&TRANSPORT, none(), now, &sound, &sound));
+        assert!(app.send(&TRANSPORT, none(), now, &sound, &sound, None));
         let deadline = now + Duration::from_millis(5);
         assert!(!app.receive_result(deadline, || false, &mut sound, &mut other));
         assert!(Instant::now() >= deadline);
 
         assert!(!app.is_idle());
-        assert!(!app.send(&TRANSPORT, none(), now, &[9.0; 4], &[9.0; 4]));
+        assert!(!app.send(&TRANSPORT, none(), now, &[9.0; 4], &[9.0; 4], None));
         // The plugin gets to it at last, and the next block is welcome again.
         assert!(plugin.serve(Duration::ZERO, |block| assert_eq!(*block.left, [1.0; 4])));
-        assert!(app.send(&TRANSPORT, none(), now, &sound, &sound));
+        assert!(app.send(&TRANSPORT, none(), now, &sound, &sound, None));
     }
 
     #[test]
@@ -483,7 +618,7 @@ mod tests {
         let app = SharedMemory::for_test();
         let plugin: &Shared = &app;
         let now = Instant::now();
-        let send = || app.send(&TRANSPORT, [NOTE].into_iter(), now, &[1.0], &[2.0]);
+        let send = || app.send(&TRANSPORT, [NOTE].into_iter(), now, &[1.0], &[2.0], None);
         assert!(send());
         plugin.sent.0.store(0, Ordering::Relaxed);
         assert!(!app.receive_result(now, || false, &mut [0.0], &mut [0.0]));
@@ -498,7 +633,7 @@ mod tests {
         let (app, _plugin) = pair();
         let mut sound = [1.0; 4];
         let mut other = sound;
-        assert!(app.send(&TRANSPORT, std::iter::empty(), soon(), &sound, &sound));
+        assert!(app.send(&TRANSPORT, std::iter::empty(), soon(), &sound, &sound, None));
         // The app waits on a thread like this one.
         assert!(make_realtime(Duration::from_millis(10)));
         let mut lateness: Vec<_> = (0..21)
@@ -522,7 +657,7 @@ mod tests {
         let (app, _plugin) = pair();
         let mut sound = [1.0; 4];
         let mut other = sound;
-        assert!(app.send(&TRANSPORT, std::iter::empty(), soon(), &sound, &sound));
+        assert!(app.send(&TRANSPORT, std::iter::empty(), soon(), &sound, &sound, None));
         let start = Instant::now();
         assert!(!app.receive_result(soon(), || true, &mut sound, &mut other));
         assert!(start.elapsed() < Duration::from_secs(1));
@@ -532,7 +667,7 @@ mod tests {
     fn too_many_notes_are_cut_off() {
         let (app, plugin) = pair();
         let notes = std::iter::repeat_n(NOTE, BLOCK_EVENTS + 9);
-        assert!(app.send(&TRANSPORT, notes, soon(), &[0.0], &[0.0]));
+        assert!(app.send(&TRANSPORT, notes, soon(), &[0.0], &[0.0], None));
         assert!(plugin.serve(Duration::ZERO, |block| {
             assert_eq!(block.notes.len(), BLOCK_EVENTS);
         }));

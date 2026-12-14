@@ -146,6 +146,7 @@ pub fn create(
     let processor = match effect {
         Effect::Gain => processor(&shared, rate, Gain::default()),
         Effect::Eq => processor(&shared, rate, eq::Eq::default()),
+        Effect::Gate => processor(&shared, rate, dynamics::Gate::default()),
         Effect::Compressor => processor(&shared, rate, dynamics::Compressor::default()),
         Effect::Reverb => processor(&shared, rate, reverb::Reverb::new(rate)),
         Effect::Delay => processor(&shared, rate, delay::Delay::new(rate)),
@@ -173,6 +174,9 @@ struct Settings {
 trait Dsp: Send {
     fn configure(&mut self, v: &[f64], s: Settings);
     fn tick(&mut self, x: Frame) -> Frame;
+    fn keyed(&mut self, x: Frame, _key: Frame) -> Frame {
+        self.tick(x)
+    }
     fn reset(&mut self);
     /// Called only after at least 1024 consecutive zero inputs.
     fn at_rest(&self) -> bool {
@@ -196,6 +200,8 @@ struct Processor<D> {
     settings: Settings,
     capture: usize,
     quiet: usize,
+    detector: Option<Box<[[f32; moss_engine::MAX_BLOCK]; 2]>>,
+    connected: bool,
     dsp: D,
 }
 
@@ -213,6 +219,9 @@ fn processor<D: Dsp + 'static>(shared: &Arc<Shared>, rate: f64, dsp: D) -> Box<d
             bpm: 0.,
             glide: 0,
         },
+        detector: matches!(shared.effect, Effect::Compressor | Effect::Gate)
+            .then(|| Box::new([[0.; moss_engine::MAX_BLOCK]; 2])),
+        connected: false,
         capture: 0,
         quiet: 0,
         dsp,
@@ -302,6 +311,14 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         }
     }
 
+    fn side_chain(&mut self, l: &[f32], r: &[f32]) {
+        if let Some(buffer) = &mut self.detector {
+            buffer[0][..l.len()].copy_from_slice(l);
+            buffer[1][..r.len()].copy_from_slice(r);
+            self.connected = true;
+        }
+    }
+
     fn process(
         &mut self,
         t: &Transport,
@@ -311,6 +328,7 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
         r: &mut [f32],
     ) {
         let mut dirty = self.update(t.bpm);
+        let connected = std::mem::take(&mut self.connected);
         let mut peaks = [0f32; 5];
         for i in 0..l.len() {
             while let Some((note, rest)) = notes.split_first() {
@@ -326,10 +344,11 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
                 self.quiet = 0;
                 dirty = false;
             }
+            let key = self.detector.as_deref().filter(|_| connected);
             let x = [clean(l[i]), clean(r[i])];
             // Check at fixed sample intervals, independent of callback size.
             // Allow two complete tap fades before pausing a silent processor.
-            if x == [0.; 2] {
+            if x == [0.; 2] && key.is_none() {
                 if self.quiet == usize::MAX {
                     l[i] = 0.;
                     r[i] = 0.;
@@ -345,7 +364,14 @@ impl<D: Dsp> AudioProcessor for Processor<D> {
             } else {
                 self.quiet = 0;
             }
-            let y = self.dsp.tick(x.map(f64::from)).map(|v| clean(v as f32));
+            let y = match key {
+                Some(k) => self.dsp.keyed(
+                    x.map(f64::from),
+                    [clean(k[0][i]), clean(k[1][i])].map(f64::from),
+                ),
+                None => self.dsp.tick(x.map(f64::from)),
+            }
+            .map(|v| clean(v as f32));
             l[i] = y[0];
             r[i] = y[1];
             peaks[0] = peaks[0].max(x[0].abs());

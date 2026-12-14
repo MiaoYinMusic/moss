@@ -69,6 +69,7 @@ pub struct PanelData {
     pub zones: Vec<ZoneView>,
     /// The name of the strip containing this slot.
     pub track: String,
+    pub side_chain: Option<String>,
     pub bypassed: bool,
     /// Plain values, keyed by parameter number. Missing values use the factory setting.
     pub values: BTreeMap<u16, f64>,
@@ -102,6 +103,10 @@ pub enum PanelEvent {
         slot: u128,
     },
     /// Position in window coordinates for the project automation menu.
+    SideChain {
+        slot: u128,
+        at: Point<Pixels>,
+    },
     OpenMenu {
         slot: u128,
         knob: u16,
@@ -272,7 +277,8 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Instrument(Instrument::Drums) => (610., 438.),
         Face::Instrument(Instrument::Sampler) => (900., 554.),
         Face::Fx(Effect::Eq) => (740., 474.),
-        Face::Fx(Effect::Compressor) => (740., 344.),
+        Face::Fx(Effect::Compressor) => (740., 440.),
+        Face::Fx(Effect::Gate) => (520., 444.),
         Face::Fx(Effect::Reverb) => (668., 372.),
         Face::Fx(Effect::Delay) => (668., 354.),
         Face::Fx(Effect::Limiter) => (416., 312.),
@@ -404,7 +410,7 @@ impl Panel {
     fn new(mut data: PanelData, cx: &mut Context<Self>) -> Self {
         data.normalize();
         let monitor = match data.effect {
-            Face::Fx(Effect::Compressor) | Face::Fx(Effect::Gain) | Face::Fx(Effect::Limiter) => {
+            Face::Fx(Effect::Gate | Effect::Compressor | Effect::Gain | Effect::Limiter) => {
                 Some(cx.new(|_| Monitor::new(&data)))
             }
             _ => None,

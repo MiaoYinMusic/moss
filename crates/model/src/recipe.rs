@@ -64,10 +64,13 @@ impl Project {
             !knobs.any(|knob| self.heard_curve(knob).is_some())
         };
         let effects = slots.filter(|slot| !slot.bypassed);
-        let effects = effects.take_while(|slot| match &slot.device {
-            Device::Vst3(_) | Device::AudioUnit(_) => slot.owner == instrument.owner,
-            Device::BuiltIn(_) => is_still(slot),
-            Device::Instrument { .. } => false,
+        let effects = effects.take_while(|slot| {
+            slot.side_chain.is_none()
+                && match &slot.device {
+                    Device::Vst3(_) | Device::AudioUnit(_) => slot.owner == instrument.owner,
+                    Device::BuiltIn(_) => is_still(slot),
+                    Device::Instrument { .. } => false,
+                }
         });
         let mut segment: Vec<_> = std::iter::once(instrument).chain(effects).collect();
         while let Some(Device::BuiltIn(_)) = segment.last().map(|slot| &slot.device) {
@@ -218,6 +221,7 @@ impl Project {
         };
         let zero = start - offset;
         let clock = self.tempo().from(zero, zero + self.source(source)?.end);
+        let outputs = self.output_mask(sound_from);
         let hash = |tempo: Option<f64>| {
             let mut hash = Sha256::new();
             // Another number if renders become better, and everything is rendered again.
@@ -230,6 +234,10 @@ impl Project {
                 for slot in &segment {
                     hash.update([u8::from(slot.device.is_audio_unit())]);
                 }
+            }
+            if outputs != 0 {
+                hash.update(b"output pairs");
+                hash.update(outputs.to_le_bytes());
             }
             if has_parameters {
                 hash.update(b"region parameters");

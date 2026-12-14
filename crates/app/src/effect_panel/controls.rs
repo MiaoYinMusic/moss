@@ -555,6 +555,37 @@ impl Panel {
                     ),
             )
             .children(self.preset_button(cx))
+            .when(
+                matches!(
+                    self.data.effect,
+                    Face::Fx(Effect::Compressor | Effect::Gate)
+                ),
+                |header| {
+                    let name = self.data.side_chain.as_deref().unwrap_or("None");
+                    let menu = div()
+                        .id("side-chain")
+                        .truncate()
+                        .max_w(px(210.))
+                        .rounded(px(4.))
+                        .px(px(7.))
+                        .py(px(3.))
+                        .cursor_pointer()
+                        .bg(theme::card())
+                        .hover(|s| s.bg(theme::control_hover()))
+                        .child(format!("Side Chain   {name}  ▾"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(PanelEvent::SideChain {
+                                    slot,
+                                    at: event.position,
+                                });
+                            }),
+                        );
+                    header.child(ui::findable(menu, "side-chain", "Side Chain"))
+                },
+            )
             .child(ui::findable(close, "effect-close", "Close"))
     }
 }

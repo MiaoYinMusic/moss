@@ -65,6 +65,7 @@ pub enum Popup {
     },
     /// Where its sound goes.
     Outputs(TrackId),
+    SideChain(SlotId),
     /// Read, Touch, Latch and Write.
     AutomationMode(TrackId),
     /// What a lane of automation shows. 0 is over the regions.
@@ -133,6 +134,7 @@ impl Popup {
             Self::Track
                 | Self::Inputs { .. }
                 | Self::Sends { .. }
+                | Self::SideChain(_)
                 | Self::Outputs(_)
                 | Self::AutomationMode(_)
                 | Self::Parameters { .. }
@@ -165,6 +167,7 @@ impl Popup {
             Self::Track => "menu-track",
             Self::Inputs { .. } => "menu-inputs",
             Self::Sends { .. } => "menu-sends",
+            Self::SideChain(_) => "menu-side-chain",
             Self::Outputs(_) => "menu-outputs",
             Self::AutomationMode(_) => "menu-automation-mode",
             Self::Parameters { .. } | Self::Knobs { .. } => "menu-parameters",
@@ -642,6 +645,7 @@ impl Shell {
             Popup::Track => self.track_items(cx),
             Popup::Inputs { track, channels } => self.input_items(track, channels, cx),
             Popup::Sends { track, send } => self.send_items(track, send, cx),
+            Popup::SideChain(slot) => self.side_chain_items(slot, cx),
             Popup::Outputs(track) => self.output_items(track, cx),
             Popup::AutomationMode(track) => self.mode_items(track, cx),
             Popup::Parameters { track, lane } => self.parameter_items(track, lane, cx),

@@ -125,11 +125,15 @@ Turn on **Follow Tempo** to keep audio on the beat through tempo changes. An emp
 
 To fix the timing of a recording, select it and press `E`. Moss marks the hits it hears in the waveform. Press `⌃F` to turn on Flex, then drag a hit to where it belongs, or press `Q` to move all of them to the grid. **Slice at Transient Markers** in the **Functions** menu cuts a loop into its hits. The recording itself never changes, and the person you share the project with hears the same result.
 
-Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, reverb, delay, limiter and gain, alongside Audio Units and VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
+Press `X` for the Mixer, adjust level and pan, and add effects in **Audio FX**. Moss has its own EQ, compressor, gate, reverb, delay, limiter and gain, alongside Audio Units and VST3 plug-ins. Send several tracks to one bus, and put effects on **Stereo Out**. The built-in effects need no installation, so the person you share with hears what you hear.
 
 Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV.
 
 Use `⌘E` for the selected track or `⇧⌘E` for every track with regions. The WAVs start together and omit sends, buses and Stereo Out. **File → Export → Regions as Audio Files** writes each selected region separately. To turn regions into editable audio inside the project, press `⌃B`. Use `⌃⌘B` for the track. One undo restores the sources.
+
+For a multi-output instrument, click **+** beside its slot to put the next stereo pair on a new bus. Click **−** to remove the last bus. The first pair stays on the instrument strip. When sharing a song, your partner receives all connected pairs in one render version.
+
+To duck a bass line, open **Compressor** on Bass and choose the kick under **Side Chain**. Solo Bass to check the result. Choose **No Output** on the kick to use it only as a trigger. **Gate** opens when the trigger crosses the threshold. **Listen** plays the filtered trigger.
 
 ![Mixer channel strips with plug-in slots, pan controls and volume faders](docs/images/mixer.png)
 
@@ -189,7 +193,7 @@ Moss is written in Rust with GPUI. Each Audio Unit or VST3 instance runs in its 
 | `moss-media` | Audio files, waveform data and storage by content hash |
 | `moss-midi` | CoreMIDI keyboard and controller input |
 | `moss-stretch` | Time stretching without changing pitch, flex markers and finding hits |
-| `moss-effects` | The built-in EQ, compressor, reverb, delay, limiter and gain |
+| `moss-effects` | The built-in EQ, compressor, gate, reverb, delay, limiter and gain |
 | `moss-sync` | Project edits, file transfers, presence and shared playback over TCP |
 
 Read the [Logic Pro key commands and differences](LOGIC.md), [collaboration design](COLLABORATION.md), [mixing design](MIXING.md) and [architecture](ARCHITECTURE.md) in Chinese.

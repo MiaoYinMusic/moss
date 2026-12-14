@@ -8,6 +8,7 @@ fn data(effect: Effect) -> PanelData {
         effect: Face::Fx(effect),
         zones: vec![],
         track: "Vocal".into(),
+        side_chain: None,
         bypassed: false,
         values: BTreeMap::new(),
         automated: BTreeSet::new(),

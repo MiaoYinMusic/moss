@@ -132,6 +132,18 @@ impl Snapshot {
         Input {
             sounds,
             snapshot: self,
+            sources: if options.bypass_effects {
+                BTreeSet::new()
+            } else {
+                self.project.upstream(
+                    piece
+                        .tracks
+                        .iter()
+                        .flat_map(|id| self.project.slots(*id))
+                        .filter(|s| !s.bypassed)
+                        .filter_map(|s| s.side_chain),
+                )
+            },
             piece,
             mix: piece.tracks.is_empty(),
             keep_mutes: piece.tracks.is_empty()
@@ -170,6 +182,15 @@ impl Snapshot {
         ));
         if !input.mix {
             for track in &mut plan.tracks {
+                if !piece.tracks.iter().any(|&id| key_of(id) == track.key) {
+                    let needed = |key| input.sources.iter().any(|&id| key_of(id) == key);
+                    track.output_is_off |= !track.output.is_some_and(needed);
+                    for send in std::sync::Arc::make_mut(&mut track.sends) {
+                        send.is_off |= !needed(send.to);
+                    }
+                    continue;
+                }
+                track.output_is_off = false;
                 track.output = None;
                 track.sends = Default::default();
                 track.muted &= input.keep_mutes;
@@ -185,7 +206,11 @@ impl Snapshot {
         let mut parts = Vec::new();
         for track in self.project.strips_in_order() {
             let key = key_of(track.id);
-            if !plan.tracks.iter().any(|t| t.key == key && !t.muted) {
+            if !plan
+                .tracks
+                .iter()
+                .any(|t| (t.key == key && !t.muted) || t.input.is_some_and(|(from, _)| from == key))
+            {
                 continue;
             }
             let embedded = if self.live.contains(&track.id) {
@@ -213,6 +238,12 @@ impl Snapshot {
                     track: key,
                     place,
                     device: slot.device.clone(),
+                    side_chain: slot.side_chain.is_some(),
+                    outputs: if place == 0 {
+                        self.project.output_mask(track.id)
+                    } else {
+                        0
+                    },
                     settings: self.settings.get(&slot.id).copied().or(slot.state),
                     knobs: knobs_of(slot),
                     zones: self.project.zones(slot.id).map(|(_, z)| *z).collect(),
@@ -237,10 +268,14 @@ impl Snapshot {
 /// A live effect dies away after the range. The engine stops reading files
 /// there, so leave room for releases and short fades already in a print.
 fn with_file_tails(plan: &Plan, tempo: &TempoMap, end: Ticks) -> Ticks {
-    let clips = plan.tracks.iter().flat_map(|track| {
-        let prints = track.prints.iter().flat_map(|prints| &*prints.clips);
-        track.clips.iter().chain(prints)
-    });
+    let clips = plan
+        .tracks
+        .iter()
+        .filter(|t| !t.output_is_off)
+        .flat_map(|track| {
+            let prints = track.prints.iter().flat_map(|prints| &*prints.clips);
+            track.clips.iter().chain(prints)
+        });
     clips.fold(end, |end, clip| {
         let moment = tempo.after_frames(clip.end, 0.005 * SAMPLE_RATE).ceil() as Ticks;
         let frames = tempo.frames_between(clip.start, clip.end);
@@ -252,6 +287,7 @@ fn with_file_tails(plan: &Plan, tempo: &TempoMap, end: Ticks) -> Ticks {
 struct Input<'a> {
     sounds: &'a Sounds,
     snapshot: &'a Snapshot,
+    sources: BTreeSet<TrackId>,
     piece: &'a Piece,
     mix: bool,
     keep_mutes: bool,
@@ -263,13 +299,19 @@ impl Material for Input<'_> {
         !self.mix
     }
     fn includes_track(&self, id: TrackId) -> bool {
-        self.mix || self.piece.tracks.contains(&id)
+        self.mix || self.piece.tracks.contains(&id) || self.sources.contains(&id)
     }
     fn includes_clip(&self, id: ClipId) -> bool {
-        self.mix || self.piece.clips.contains(&id)
+        self.mix
+            || self.piece.clips.contains(&id)
+            || self
+                .snapshot
+                .project
+                .clip(id)
+                .is_some_and(|c| self.sources.contains(&c.track))
     }
     fn audio_spans(&self, project: &Project, track: TrackId) -> Vec<moss_model::AudioSpan> {
-        if self.mix {
+        if self.mix || self.sources.contains(&track) {
             project.audio_spans(track)
         } else {
             project.render_spans(
@@ -316,7 +358,7 @@ fn remarks(
         let is_muted = project.track(track).is_none_or(|track| track.muted);
         sounds.includes_track(track)
             && (!sounds.keep_mutes || !is_muted || has_curve)
-            && !mix.solo.silences(track)
+            && !mix.solo.can_skip(track)
     };
     let is_heard_in_it = |clip: &&Clip| {
         sounds.includes_clip(clip.id)

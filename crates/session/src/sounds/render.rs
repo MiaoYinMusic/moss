@@ -50,6 +50,7 @@ pub(super) struct Renders {
     failures: HashMap<RecipeHash, u32>,
     /// Tracks whose plug-ins have rendered silence, as the user knows.
     silent: BTreeSet<TrackId>,
+    waiting_for_keys: BTreeSet<String>,
     /// Settings of others that are needed and not here yet.
     missing: BTreeMap<FileHash, RecipeHash>,
     is_shared: bool,
@@ -103,6 +104,7 @@ enum Step {
 }
 
 struct Written {
+    outputs: Vec<(u8, FileHash)>,
     file: FileHash,
     frames: u64,
     gain: f64,
@@ -121,6 +123,7 @@ impl Renders {
         if self.look_at.is_some_and(|at| now >= at) {
             self.look_at = None;
             self.look(core);
+            self.report_missing_keys(core, sounds);
         }
         if let Some(render) = self.current.take() {
             self.go_on(render, core, sounds);
@@ -128,6 +131,59 @@ impl Renders {
             self.start_next(core, sounds, now);
         }
         self.finish_asked(core);
+    }
+
+    fn report_missing_keys(&mut self, core: &mut Core, sounds: &Sounds) {
+        let project = core.editor.project();
+        let mut missing = BTreeSet::new();
+        for strip in project.strips_in_order() {
+            if !project
+                .slots(strip.id)
+                .iter()
+                .any(|s| s.side_chain.is_some())
+            {
+                continue;
+            }
+            for segment in project.segments(strip.id) {
+                for source in segment.through[segment.before..]
+                    .iter()
+                    .filter_map(|id| project.slot(*id)?.side_chain)
+                {
+                    for id in project.upstream([source]) {
+                        let Some(track) = project.track(id) else {
+                            continue;
+                        };
+                        if project
+                            .passages(strip.id)
+                            .iter()
+                            .any(|p| project.detector_passages(id, p.start, p.end).is_none())
+                        {
+                            missing.insert(format!(
+                                "Waiting for the render or effect print of “{}” to print “{}” with its side chain.",
+                                track.name, strip.name
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for work in &self.queue {
+            if let Work::Effects(job) = &work.job
+                && !project.detector_tracks(job).is_empty()
+                && PrintPlan::needs(project, job)
+                    .iter()
+                    .any(|n| !sounds.files.is_here(n.file))
+            {
+                missing.insert(format!(
+                    "Waiting for audio files to print “{}” with its side chain.",
+                    work.name
+                ));
+            }
+        }
+        for message in missing.difference(&self.waiting_for_keys) {
+            core.notice(message.clone());
+        }
+        self.waiting_for_keys = missing;
     }
 
     /// Notes what has happened since the last tick.
@@ -273,7 +329,11 @@ impl Renders {
                 Work::Effects(job) => {
                     let needs = PrintPlan::needs(project, job);
                     let is_here = |need: &Need| sounds.files.is_here(need.file);
-                    (REST_OF_EFFECTS, needs.iter().all(is_here))
+                    let saved = project
+                        .detector_tracks(job)
+                        .iter()
+                        .all(|id| !sounds.slots.is_unsaved(*id));
+                    (REST_OF_EFFECTS, saved && needs.iter().all(is_here))
                 }
             };
             let is_at_rest = touched_at(work).is_none_or(|at| now >= at + rest);
@@ -315,10 +375,11 @@ impl Renders {
         };
         self.mention_silence(&render, &written, core);
         self.made.push(written.file);
+        self.made.extend(written.outputs.iter().map(|(_, f)| *f));
         let recipe = render.work.job.recipe();
         let published = match render.work.job {
             Work::Notes(job) => (core.editor)
-                .publish_version_with_tempo(
+                .publish_outputs(
                     NewVersion {
                         source: job.source,
                         slots: job.slots,
@@ -331,6 +392,7 @@ impl Renders {
                         length: job.length,
                     },
                     &job.tempo,
+                    &written.outputs,
                 )
                 .map(|_| ()),
             Work::Effects(job) => (core.editor)
@@ -590,6 +652,12 @@ impl Render {
                 track,
                 place,
                 device: slot.device.clone(),
+                side_chain: slot.side_chain.is_some(),
+                outputs: if place == 0 {
+                    project.output_mask(slot.track)
+                } else {
+                    0
+                },
                 settings: slot.state,
                 knobs: knobs_of(slot),
                 zones: project.zones(slot.id).map(|(_, z)| *z).collect(),
@@ -618,13 +686,23 @@ impl Render {
                 )
             }
         };
+        let mut parts: Vec<_> = parts?;
+        if let Work::Effects(job) = &work.job {
+            for id in project.detector_tracks(job) {
+                for (place, s) in (1..MAX_SLOTS).zip(project.detector_effects(id)) {
+                    let mut source = part((place, &s.id))?;
+                    source.track = key_of(id);
+                    parts.push(source);
+                }
+            }
+        }
         Some(Self {
             bpm: match &work.job {
                 Work::Notes(job) => job.tempo.bpm_at(0.),
                 Work::Effects(job) => job.tempo.bpm_at(0.),
             },
             has_notes,
-            ensemble: Ensemble::new(parts?),
+            ensemble: Ensemble::new(parts),
             step,
             work,
         })
@@ -676,7 +754,7 @@ impl Render {
                 }
                 let store = core.store.clone();
                 Step::Writing(Task::start(move |signals| {
-                    keep(rendered.samples, &store, signals)
+                    keep(rendered.samples, rendered.outputs, &store, signals)
                 }))
             }
             Step::Writing(task) => return task.poll().transpose().map_err(failed),
@@ -739,6 +817,7 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
     Some(Plan {
         tracks: vec![PlanTrack {
             key: key_of(job.sound_from),
+            capture_outputs: project.output_mask(job.sound_from),
             is_instrument: true,
             gain: 1.0,
             notes: plan_notes(&performance),
@@ -771,19 +850,35 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
 
 /// Puts a render into the store. A file with 24 bits holds nothing above 0 dB, so
 /// what is louder is turned down, and the gain says by how much.
-fn keep(mut samples: Vec<f32>, store: &Store, signals: &Signals) -> Result<Written, SessionError> {
-    let peak = silence_nonsense(&mut samples);
+fn keep(
+    mut samples: Vec<f32>,
+    mut outputs: Vec<(u8, Vec<f32>)>,
+    store: &Store,
+    signals: &Signals,
+) -> Result<Written, SessionError> {
+    let mut peak = silence_nonsense(&mut samples);
+    for (_, pair) in &mut outputs {
+        peak = peak.max(silence_nonsense(pair));
+    }
     let gain = peak.max(1.0);
-    if gain > 1.0 {
-        samples.iter_mut().for_each(|sample| *sample /= gain);
-    }
-    let file = TemporaryFile::new("wav");
-    write_wav(file.path(), &samples, SAMPLE_RATE, 2, Format::Pcm24)?;
-    if !signals.report(1.0) {
-        return Err(SessionError::say("It was cancelled."));
-    }
+    let write = |samples: &mut [f32]| -> Result<FileHash, SessionError> {
+        if gain > 1.0 {
+            samples.iter_mut().for_each(|sample| *sample /= gain);
+        }
+        let file = TemporaryFile::new("wav");
+        write_wav(file.path(), samples, SAMPLE_RATE, 2, Format::Pcm24)?;
+        if !signals.report(1.0) {
+            return Err(SessionError::say("It was cancelled."));
+        }
+        Ok(file_hash(store.put_file(file.path())?))
+    };
+    let outputs = outputs
+        .into_iter()
+        .map(|(pair, mut samples)| Ok((pair, write(&mut samples)?)))
+        .collect::<Result<_, SessionError>>()?;
     Ok(Written {
-        file: file_hash(store.put_file(file.path())?),
+        outputs,
+        file: write(&mut samples)?,
         frames: samples.len() as u64 / 2,
         gain: f64::from(gain),
         is_silent: peak < INAUDIBLE,

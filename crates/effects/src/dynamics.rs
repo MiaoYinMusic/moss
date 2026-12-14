@@ -67,6 +67,7 @@ impl Detector {
 #[derive(Default)]
 pub(super) struct Compressor {
     detector: [Detector; 2],
+    filter: Filter,
     params: Ramp<14>,
     reduction: f32,
 }
@@ -136,6 +137,7 @@ impl Dsp for Compressor {
         *self = Self::default();
     }
     fn configure(&mut self, v: &[f64], s: Settings) {
+        self.filter.configure(&v[13..], s);
         let opto = v[12];
         let hp = pole(v[11], s.rate);
         self.params.set(
@@ -159,7 +161,107 @@ impl Dsp for Compressor {
         );
     }
     fn tick(&mut self, x: Frame) -> Frame {
-        self.compress(x, x)
+        self.keyed(x, x)
+    }
+    fn keyed(&mut self, x: Frame, key: Frame) -> Frame {
+        let key = self.filter.apply(key);
+        let wet = self.compress(x, key);
+        if self.filter.listen { key } else { wet }
+    }
+    fn reduction(&self) -> f32 {
+        self.reduction
+    }
+}
+
+#[derive(Default)]
+struct Filter {
+    low: Frame,
+    coefficient: f64,
+    mode: u8,
+    listen: bool,
+}
+
+impl Filter {
+    fn configure(&mut self, v: &[f64], s: Settings) {
+        self.mode = v[0] as u8;
+        self.coefficient = pole(v[1], s.rate);
+        self.listen = v[2] > 0.5;
+    }
+
+    fn apply(&mut self, x: Frame) -> Frame {
+        if self.mode == 0 {
+            return x;
+        }
+        std::array::from_fn(|c| {
+            self.low[c] = flush(self.low[c] + self.coefficient * (x[c] - self.low[c]));
+            if self.mode == 1 {
+                x[c] - self.low[c]
+            } else {
+                self.low[c]
+            }
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Gate {
+    filter: Filter,
+    params: Ramp<6>,
+    open: bool,
+    left: usize,
+    amount: f64,
+    reduction: f32,
+}
+
+impl Dsp for Gate {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+    fn configure(&mut self, v: &[f64], s: Settings) {
+        self.filter.configure(&v[6..], s);
+        self.params.set(
+            [
+                db(v[0]),
+                db(v[0] - v[1]),
+                speed(v[2], s.rate),
+                v[3] * s.rate / 1000.,
+                speed(v[4], s.rate),
+                db(-v[5]),
+            ],
+            s.glide,
+        );
+    }
+    fn at_rest(&self) -> bool {
+        false
+    }
+    fn tick(&mut self, x: Frame) -> Frame {
+        self.keyed(x, x)
+    }
+    fn keyed(&mut self, x: Frame, key: Frame) -> Frame {
+        let key = self.filter.apply(key);
+        let &[high, low, attack, hold, release, floor] = self.params.next();
+        let peak = key[0].abs().max(key[1].abs());
+        if peak >= if self.open { low } else { high } {
+            self.open = true;
+            self.left = hold.round() as usize;
+        } else if self.left > 0 {
+            self.left -= 1;
+        } else {
+            self.open = false;
+        }
+        let (target, rate) = if self.open {
+            (1., attack)
+        } else {
+            (0., release)
+        };
+        self.amount = flush(self.amount + rate * (target - self.amount));
+        let gain = floor + self.amount * (1. - floor);
+        self.reduction = (-20. * gain.log10()) as f32;
+        if self.filter.listen {
+            key
+        } else {
+            x.map(|v| v * gain)
+        }
     }
     fn reduction(&self) -> f32 {
         self.reduction

@@ -21,6 +21,9 @@ pub struct RemoteProcessor {
     /// Keeps the plugin alive for as long as the engine uses it.
     link: Arc<Link>,
     missed: MissedNotes,
+    detector: Box<[[f32; moss_engine::MAX_BLOCK]; 2]>,
+    keyed: bool,
+    completed: bool,
     offline_timeout: Option<Duration>,
     pending: Option<Pending>,
     /// The deadline of the last callback in which the plugin was late.
@@ -36,6 +39,9 @@ impl RemoteProcessor {
             offline_timeout,
             pending: None,
             missed: MissedNotes::default(),
+            detector: Box::new([[0.; moss_engine::MAX_BLOCK]; 2]),
+            keyed: false,
+            completed: false,
             late_for: None,
             tail: 0,
             silence: false,
@@ -44,6 +50,17 @@ impl RemoteProcessor {
 }
 
 impl AudioProcessor for RemoteProcessor {
+    fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
+        if self.completed {
+            self.link.process.shared.read_output(pair, l, r);
+        }
+    }
+
+    fn side_chain(&mut self, l: &[f32], r: &[f32]) {
+        self.detector[0][..l.len()].copy_from_slice(l);
+        self.detector[1][..r.len()].copy_from_slice(r);
+        self.keyed = true;
+    }
     fn lead_in(&self) -> Duration {
         self.offline_timeout.map_or(Duration::ZERO, |_| LEAD_IN)
     }
@@ -98,6 +115,7 @@ impl AudioProcessor for RemoteProcessor {
             Some(timeout) => started + timeout,
             None => deadline,
         };
+        self.completed = false;
         self.pending = self
             .send(transport, notes, deadline, left, right)
             .then_some(Pending { started, deadline });
@@ -127,6 +145,7 @@ impl AudioProcessor for RemoteProcessor {
                 self.count_late(deadline);
             }
             if has_result && (self.offline_timeout.is_none() || finished < deadline) {
+                self.completed = true;
                 return true;
             }
         }
@@ -166,6 +185,7 @@ impl RemoteProcessor {
         left: &[f32],
         right: &[f32],
     ) -> bool {
+        let detector = std::mem::take(&mut self.keyed).then_some(&*self.detector);
         let process = &*self.link.process;
         if process.has_ended() {
             return false;
@@ -201,7 +221,7 @@ impl RemoteProcessor {
         let all_notes = self.missed.iter().chain(notes.iter().copied());
         if !process
             .shared
-            .send(transport, all_notes, deadline, left, right)
+            .send(transport, all_notes, deadline, left, right, detector)
         {
             // Still busy with an older block.
             self.missed.record(notes);

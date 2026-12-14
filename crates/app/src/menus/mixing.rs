@@ -37,7 +37,7 @@ impl Shell {
     fn buses_for(&self, track: TrackId, cx: &Context<Self>) -> Vec<(TrackId, String)> {
         let project = self.document.read(cx).project();
         let buses = project.buses().into_iter();
-        let buses = buses.filter(|bus| bus.id != track && !project.reaches(bus.id, track));
+        let buses = buses.filter(|bus| bus.id != track && !project.would_cycle(track, bus.id));
         buses.map(|bus| (bus.id, bus.name.clone())).collect()
     }
 
@@ -108,6 +108,26 @@ impl Shell {
         menu
     }
 
+    pub(super) fn side_chain_items(&self, slot: SlotId, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let project = self.document.read(cx).project();
+        let Some(current) = project.slot(slot) else {
+            return vec![];
+        };
+        let item = |id: Option<TrackId>, name: String| {
+            choice(name, current.side_chain == id, move |shell, cx| {
+                shell
+                    .document
+                    .update(cx, |w, cx| w.edit(cx, |e| e.set_side_chain(&[slot], id)));
+            })
+        };
+        let choices = project
+            .strips_in_order()
+            .into_iter()
+            .filter(|t| t.id != TrackId::OUTPUT && !project.would_cycle(t.id, current.track))
+            .map(|t| item(Some(t.id), t.name.clone()));
+        vec![vec![item(None, "None".into())], choices.collect()]
+    }
+
     pub(super) fn output_items(&self, track: TrackId, cx: &Context<Self>) -> Vec<Vec<Item>> {
         let project = self.document.read(cx).project();
         let now = project.track(track).and_then(|track| track.output);
@@ -125,7 +145,13 @@ impl Shell {
             });
         });
         vec![
-            main.into_iter().collect(),
+            main.into_iter()
+                .chain([choice("No Output", now.is_none(), move |shell, cx| {
+                    shell
+                        .document
+                        .update(cx, |w, cx| w.edit(cx, |e| e.set_output(&[track], None)));
+                })])
+                .collect(),
             buses.map(|(bus, name)| item(bus, name)).collect(),
             vec![new],
         ]

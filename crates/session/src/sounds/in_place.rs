@@ -265,7 +265,9 @@ fn copy_mix(
     } else {
         old.muted && (!baked || mix.heard_curve(Automated::Mute(source)).is_none())
     };
-    if let Some(to) = old.output.and_then(|to| current_track(editor, to)) {
+    if old.output.is_none() {
+        editor.set_output(&[track], None)?;
+    } else if let Some(to) = old.output.and_then(|to| current_track(editor, to)) {
         editor.set_output(&[track], to)?;
     }
     if muted {

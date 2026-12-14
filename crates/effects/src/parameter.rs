@@ -10,6 +10,7 @@ pub enum Effect {
     Reverb = 3,
     Delay = 4,
     Limiter = 5,
+    Gate = 6,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +59,7 @@ impl Effect {
         Self::Reverb,
         Self::Delay,
         Self::Limiter,
+        Self::Gate,
     ];
 
     pub fn from_number(number: u16) -> Option<Self> {
@@ -76,6 +78,7 @@ impl Effect {
             Self::Reverb => "Reverb",
             Self::Delay => "Delay",
             Self::Limiter => "Limiter",
+            Self::Gate => "Gate",
         }
     }
 
@@ -87,6 +90,7 @@ impl Effect {
             Self::Reverb => REVERB,
             Self::Delay => DELAY,
             Self::Limiter => LIMITER,
+            Self::Gate => GATE,
         }
     }
 
@@ -215,6 +219,22 @@ const EQ: [Parameter; 33] = {
     params
 };
 
+const FILTER: Parameter = choice(21, "Filter", &["Off", "Low Cut", "High Cut"], 0.);
+const FREQUENCY: Parameter = range(22, "Frequency", Hertz, 20., 1000., 20000., 100.);
+const LISTEN: Parameter = switch(23, "Listen", false);
+
+const GATE: &[Parameter] = &[
+    range(0, "Threshold", Decibels, -90., -45., 0., -40.),
+    range(1, "Hysteresis", Decibels, 0., 10., 30., 3.),
+    range(2, "Attack", Milliseconds, 0.1, 5., 200., 1.),
+    range(3, "Hold", Milliseconds, 0., 50., 2000., 40.),
+    range(4, "Release", Milliseconds, 1., 100., 3000., 100.),
+    range(5, "Range", Decibels, 0., 48., 96., 80.),
+    FILTER,
+    FREQUENCY,
+    LISTEN,
+];
+
 const COMPRESSOR: &[Parameter] = &[
     range(0, "Threshold", Decibels, -60., -30., 0., -18.),
     range(1, "Ratio", Ratio, 1., 4., 30., 4.),
@@ -229,6 +249,9 @@ const COMPRESSOR: &[Parameter] = &[
     percent(11, "Stereo Link", 100.),
     range(12, "Detector Low Cut", Hertz, 0., 100., 1000., 0.),
     choice(20, "Character", &["Digital", "Opto"], 0.),
+    FILTER,
+    FREQUENCY,
+    LISTEN,
 ];
 
 const REVERB: &[Parameter] = &[

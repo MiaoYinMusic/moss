@@ -489,7 +489,7 @@ impl Renderer {
         }
     }
 
-    fn track(&mut self, key: TrackKey) -> Option<&mut Track> {
+    pub(crate) fn track(&mut self, key: TrackKey) -> Option<&mut Track> {
         (self.tracks.iter_mut())
             .find(|track| track.key == key && !track.is_leaving)
             .map(|track| &mut **track)
@@ -674,7 +674,25 @@ impl Renderer {
             track.latency = (track.latency + track.arrival).min(MAX_LATENCY);
             let end = track.latency;
             let live = track.carries_input;
-            for edge in &self.plan.graph.nodes[place].edges {
+            let node = &self.plan.graph.nodes[place];
+            if !node.detectors.is_empty() {
+                let instrument = track.before_slot(1);
+                track.needs_history |= node.detectors.iter().any(|&(_, slot)| slot != 0);
+                for &(to, slot) in &node.detectors {
+                    let j = self.indices[to];
+                    if let Some(target) = self.tracks.get_mut(j) {
+                        if slot == 0 {
+                            target.arrival = target.arrival.max(instrument);
+                        } else {
+                            target.arrival = target
+                                .arrival
+                                .max(end.saturating_sub(target.before_slot(slot)));
+                        }
+                        self.inputs[j].count += 1;
+                    }
+                }
+            }
+            for edge in &node.edges {
                 if let Some(to) = edge.to {
                     if let Some(target) = self.tracks.get_mut(self.indices[to]) {
                         target.arrival = target.arrival.max(end);
@@ -714,6 +732,12 @@ impl Renderer {
                             .and_then(|p| self.tracks.get(self.indices[p]))
                             .map_or(latency, |t| t.input_time())
                     })
+                    .chain(self.plan.graph.nodes[place].detectors.iter().filter_map(
+                        |&(to, slot)| {
+                            let target = self.tracks.get(self.indices[to])?;
+                            (slot != 0).then(|| target.arrival + target.before_slot(slot))
+                        },
+                    ))
                     .min()
                     .unwrap_or(latency);
                 let track = &mut self.tracks[i];
@@ -995,6 +1019,14 @@ impl Renderer {
                     Some(p) => &mut self.plan.states[p],
                     None => &mut self.empty,
                 };
+                if let Some((from, delay)) = &mut state.pair_delay
+                    && let Some((_, pair)) = plan.input
+                    && let j = self.indices[*from]
+                    && j != usize::MAX
+                {
+                    let source = if j < i { &before[j] } else { &after[j - i - 1] };
+                    track.mix_pair(source, pair, delay, frames);
+                }
                 let window = playing.then_some(Window {
                     from: self.notes_from,
                     until,
@@ -1039,6 +1071,30 @@ impl Renderer {
                 }
                 track.finish(&automation);
                 self.waiting.swap_remove(n);
+                if self.plan.graph.has_detectors
+                    && let Some(place) = self.tracks[i].place
+                {
+                    for &(to, slot) in &self.plan.graph.nodes[place].detectors {
+                        let j = self.indices[to];
+                        if j == usize::MAX {
+                            continue;
+                        }
+                        let (before, rest) = self.tracks.split_at_mut(i);
+                        let (source, after) = rest.split_first_mut().expect("finished track");
+                        let target = if j < i {
+                            &mut before[j]
+                        } else {
+                            &mut after[j - i - 1]
+                        };
+                        if slot != 0 {
+                            target.feed(slot, source, &self.plan, frames);
+                        }
+                        target.pending -= 1;
+                        if target.pending == 0 {
+                            self.ready.push(j);
+                        }
+                    }
+                }
                 for e in 0..self.tracks[i].routes.edges.len() {
                     let j = self.tracks[i].routes.edges[e].target;
                     if let Some(target) = self.tracks.get_mut(j) {
