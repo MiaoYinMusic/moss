@@ -18,6 +18,7 @@ mod drive_plugins;
 #[cfg(feature = "drive")]
 mod drive_state;
 mod editor_paint;
+pub mod effect_panel;
 mod entry;
 mod frame_stats;
 mod grid;
@@ -125,6 +126,9 @@ fn main() -> ExitCode {
             "library" | "library-empty" | "library-narrow"
         ) {
             return settings_window::capture(&args, &show);
+        }
+        if show.starts_with("effect-") {
+            return effect_panel::capture(&show, &args);
         }
         if show == "controls" {
             return ui::capture_controls(&args);
