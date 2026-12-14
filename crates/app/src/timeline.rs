@@ -100,8 +100,11 @@ impl Default for View {
 pub struct EditSignature(pub Ticks);
 
 impl EventEmitter<EditSignature> for Timeline {}
-pub struct OpenPianoRoll(pub ClipId);
-impl EventEmitter<OpenPianoRoll> for Timeline {}
+
+/// The user wants to look into this region.
+pub struct OpenEditor(pub ClipId);
+
+impl EventEmitter<OpenEditor> for Timeline {}
 impl EventEmitter<OpenMenu> for Timeline {}
 
 /// Where the parts of the timeline were last laid out, in window coordinates.

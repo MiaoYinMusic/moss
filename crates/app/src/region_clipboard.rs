@@ -3,8 +3,8 @@
 
 use crate::workspace::Workspace;
 use moss_model::{
-    Clip, ClipId, ClipTarget, Control, EditError, Editor, Loop, NewControl, NewNote, NewRecording,
-    Note, Project, Recording, Ticks, TrackId,
+    Clip, ClipId, ClipTarget, Control, EditError, Editor, FlexMap, Loop, NewControl, NewNote,
+    NewRecording, Note, Project, Recording, Ticks, TrackId,
 };
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ struct Saved {
     clip: Clip,
     row: usize,
     recording: Option<Recording>,
+    flex: FlexMap,
     notes: Arc<Vec<Note>>,
     controls: Arc<Vec<Control>>,
     length: Ticks,
@@ -26,15 +27,18 @@ impl Clipboard {
     }
 
     pub fn copy(workspace: &Workspace) -> Self {
-        let project = workspace.project();
+        Self::regions(workspace.project(), workspace.selected_regions())
+    }
+
+    fn regions<'a>(project: &Project, clips: impl Iterator<Item = &'a Clip>) -> Self {
         let tracks = project.tracks_in_order();
-        let saved = workspace
-            .selected_regions()
+        let saved = clips
             .filter_map(|clip| {
                 Some(Saved {
                     clip: clip.clone(),
                     row: tracks.iter().position(|t| t.id == clip.track)?,
                     recording: project.recording(clip.source).copied(),
+                    flex: project.flex(clip.source),
                     notes: project.notes(clip.source),
                     controls: project.controls(clip.source),
                     length: project.source(clip.source)?.end,
@@ -89,6 +93,7 @@ impl Clipboard {
 impl Saved {
     fn unchanged(&self, project: &Project) -> bool {
         project.clip(self.clip.id) == Some(&self.clip)
+            && project.flex(self.clip.source) == self.flex
             && project.notes(self.clip.source) == self.notes
             && project.controls(self.clip.source) == self.controls
     }
@@ -102,9 +107,22 @@ impl Saved {
                 frames: r.frames,
                 beat_zero: r.beat_zero,
                 bpm: Some(r.bpm),
-                follow_tempo: c.follow_tempo,
+                follow_tempo: true,
             };
-            editor.add_recording(track, recording, c.to_timeline(0), c.start, &c.name)?
+            // With Follow Tempo on, each source tick is one timeline tick. Restore
+            // the exact window before changing speed, even at a different tempo.
+            let id = editor.add_recording(track, recording, -c.source_start, 0, &c.name)?;
+            if !c.is_open_ended {
+                editor.trim_right(&[(id, c.source_end - c.source_start)])?;
+            }
+            if !self.flex.is_empty() {
+                editor.restore_flex(id, &self.flex)?;
+            }
+            // The first marker can switch Follow Tempo on.
+            if !c.follow_tempo {
+                editor.set_follow_tempo(&[id], false)?;
+            }
+            id
         } else {
             let id = editor.add_midi_clip(track, 0, self.length, &c.name)?;
             let source = editor
@@ -149,7 +167,7 @@ impl Saved {
             id
         };
         editor.move_clips(&[ClipTarget { clip: id, ..target }])?;
-        if !c.is_open_ended {
+        if self.recording.is_none() && !c.is_open_ended {
             editor.trim_right(&[(id, target.start + c.length)])?;
         }
         if c.pinned.is_some() {
@@ -173,5 +191,107 @@ impl Saved {
             Loop::UntilNext => editor.loop_clips(&[id], Loop::UntilNext)?,
         }
         Ok(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moss_model::{Bpm, FlexMode, FlexPoint, UndoScope, demo};
+
+    const DRUMS: ClipId = ClipId::from_raw(0x1001);
+    const BASS: TrackId = TrackId::from_raw(3);
+
+    fn recording() -> Editor {
+        let mut e = demo::editor(2, 7);
+        e.set_track_flex(TrackId::from_raw(2), Some(FlexMode::Slicing))
+            .unwrap();
+        e.flex(DRUMS, &[FlexPoint::new(12_000, 16_000)], "Move Hit")
+            .unwrap();
+        e.trim_left(&[(DRUMS, 1_001)]).unwrap();
+        e.trim_right(&[(DRUMS, 20_000)]).unwrap();
+        e
+    }
+
+    fn copy(project: &Project) -> Clipboard {
+        Clipboard::regions(project, project.clip(DRUMS).into_iter())
+    }
+
+    #[test]
+    fn paste_uses_the_copied_markers_even_if_only_a_marker_changed() {
+        let mut e = recording();
+        e.set_follow_tempo(&[DRUMS], false).unwrap();
+        let clip = e.project().clip(DRUMS).unwrap().clone();
+        let map = e.project().flex(clip.source);
+        let clipboard = copy(e.project());
+        e.flex(DRUMS, &[FlexPoint::new(12_000, 14_000)], "Move Hit")
+            .unwrap();
+        let changed = e.project().flex(clip.source);
+        assert_ne!(changed, map);
+        assert_eq!(e.project().clip(DRUMS), Some(&clip));
+
+        let id = clipboard.paste(&mut e, BASS, 800).unwrap()[0];
+        let pasted = e.project().clip(id).unwrap();
+        assert_eq!(e.project().flex(pasted.source), map);
+        assert!(!pasted.follow_tempo);
+        assert_eq!((pasted.start, pasted.length), (800, clip.length));
+        assert_eq!((pasted.source_start, pasted.source_end), (1_001, 20_000));
+        assert_eq!(e.project().track(BASS).unwrap().flex, None);
+        assert_eq!(e.project().audio_spans(BASS)[0].flex, None);
+        assert_eq!(e.project().flex(clip.source), changed);
+
+        e.undo(UndoScope::Edits).unwrap();
+        assert!(e.project().clip(id).is_none());
+        assert_eq!(e.project().flex(clip.source), changed);
+    }
+
+    #[test]
+    fn paste_after_deletion_uses_the_destination_mode_and_undo_keeps_the_cut() {
+        let mut e = recording();
+        let mode = FlexMode::Polyphonic;
+        e.set_track_flex(BASS, Some(mode)).unwrap();
+        let clip = e.project().clip(DRUMS).unwrap().clone();
+        let map = e.project().flex(clip.source);
+        let clipboard = copy(e.project());
+        e.delete_clips(&[DRUMS]).unwrap();
+        let id = clipboard.paste(&mut e, BASS, 0).unwrap()[0];
+        let pasted = e.project().clip(id).unwrap();
+        assert!(pasted.follow_tempo);
+        assert_eq!((pasted.start, pasted.length), (0, clip.length));
+        assert_eq!(
+            e.project().audio_spans(BASS)[0].flex,
+            Some((mode, map.clone()))
+        );
+
+        e.undo(UndoScope::Edits).unwrap();
+        assert!(e.project().clip(id).is_none());
+        assert!(e.project().clip(DRUMS).is_none());
+        assert_eq!(e.project().track(BASS).unwrap().flex, Some(mode));
+        e.undo(UndoScope::Edits).unwrap();
+        assert_eq!(e.project().clip(DRUMS), Some(&clip));
+        assert_eq!(e.project().flex(clip.source), map);
+    }
+
+    #[test]
+    fn paste_preserves_odd_source_ticks_at_half_tempo_and_rejects_a_midi_track() {
+        let mut e = recording();
+        e.set_follow_tempo(&[DRUMS], false).unwrap();
+        e.set_bpm(Bpm::new(60.).unwrap()).unwrap();
+        let clip = e.project().clip(DRUMS).unwrap().clone();
+        let clipboard = copy(e.project());
+        e.delete_clips(&[DRUMS]).unwrap();
+        let before = e.project().clips().len();
+        assert!(clipboard.paste(&mut e, TrackId::from_raw(1), 0).is_err());
+        assert_eq!(e.project().clips().len(), before);
+
+        let id = clipboard.paste(&mut e, BASS, 50_000).unwrap()[0];
+        let pasted = e.project().clip(id).unwrap();
+        assert!(!pasted.follow_tempo);
+        assert_eq!((pasted.start, pasted.length), (50_000, clip.length));
+        assert_eq!((pasted.source_start, pasted.source_end), (1_001, 20_000));
+        assert_eq!(
+            e.project().flex(pasted.source),
+            e.project().flex(clip.source)
+        );
     }
 }

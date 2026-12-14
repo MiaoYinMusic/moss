@@ -1,9 +1,10 @@
 //! Which function of the window carries out which command.
 
 use gpui::prelude::*;
-use gpui::{Action, App, Context, Div, InteractiveElement, Window};
+use gpui::{Action, App, Context, Div, Focusable, InteractiveElement, Window};
 use moss_model::{TrackKind, UndoScope};
 
+use crate::bridge::audio::{self, Cuts};
 use crate::commands::*;
 use crate::entry::Subject;
 use crate::layout::{Lower, Side};
@@ -74,10 +75,10 @@ impl Shell {
                 this.toggle_lower(Lower::Mixer, window, cx);
             }))
             .on_action(in_window::<TogglePianoRoll>(cx, |this, window, cx| {
-                this.toggle_lower(Lower::PianoRoll, window, cx);
+                this.toggle_lower(Lower::Editor, window, cx);
             }))
             .on_action(in_window::<ToggleEditor>(cx, |this, window, cx| {
-                this.toggle_lower(Lower::PianoRoll, window, cx);
+                this.toggle_lower(Lower::Editor, window, cx);
             }))
             .on_action(in_shell::<ToggleUndoHistory>(cx, |this, cx| {
                 this.toggle_side(Side::History, cx);
@@ -131,7 +132,9 @@ impl Shell {
             });
         // Menus dispatch actions directly, without checking key contexts.
         let t = self.timeline.read(cx);
-        if !self.focus.is_focused(window) && !t.focus.is_focused(window) {
+        let audio = self.audio.focus_handle(cx);
+        let is_here = [&self.focus, &t.focus, &audio].map(|focus| focus.is_focused(window));
+        if !is_here.contains(&true) {
             return root;
         }
         let ids = &w.selection().regions;
@@ -167,9 +170,11 @@ impl Shell {
         if ids.is_empty() {
             return root;
         }
-        let midi = w
-            .selected_regions()
-            .any(|c| c.kind == TrackKind::Instrument);
+        let is_there = |kind| w.selected_regions().any(|c| c.kind == kind);
+        let (midi, audio) = (is_there(TrackKind::Instrument), is_there(TrackKind::Audio));
+        let project = w.project();
+        let has_markers = audio && ids.iter().any(|id| audio::has_markers(project, *id));
+        let is_flexed = audio && ids.iter().any(|id| audio::is_flexed(project, *id));
         let mut selected = w.selected_regions();
         let can_join = ids.len() >= 2
             && selected
@@ -191,14 +196,27 @@ impl Shell {
             .on_action(in_timeline::<MoveToPlayhead>(cx, |t, cx| {
                 t.move_to_playhead(cx);
             }))
+            .on_action(in_shell::<Quantize>(cx, Self::quantize))
+            .when(audio, |root| {
+                root.on_action(in_shell::<SliceAtTransients>(cx, |this, cx| {
+                    this.slice(Cuts::Transients, cx);
+                }))
+            })
+            .when(has_markers, |root| {
+                root.on_action(in_shell::<SliceAtFlexMarkers>(cx, |this, cx| {
+                    this.slice(Cuts::FlexMarkers, cx);
+                }))
+            })
+            .when(is_flexed, |root| {
+                root.on_action(in_shell::<ResetFlex>(cx, Self::reset_flex))
+            })
             .when(midi, |root| {
-                root.on_action(in_shell::<Quantize>(cx, Self::quantize))
-                    .on_action(in_shell::<TransposeUp>(cx, |this, cx| {
-                        this.transpose(1, cx);
-                    }))
-                    .on_action(in_shell::<TransposeDown>(cx, |this, cx| {
-                        this.transpose(-1, cx);
-                    }))
+                root.on_action(in_shell::<TransposeUp>(cx, |this, cx| {
+                    this.transpose(1, cx);
+                }))
+                .on_action(in_shell::<TransposeDown>(cx, |this, cx| {
+                    this.transpose(-1, cx);
+                }))
             })
             .on_action(in_timeline::<NudgeLeft>(cx, |t, cx| t.nudge(-1, cx)))
             .on_action(in_timeline::<NudgeRight>(cx, |t, cx| t.nudge(1, cx)))
@@ -236,6 +254,9 @@ impl Shell {
         let w = self.document.read(cx);
         let root = root.when(w.can_take_over(), |root| {
             root.on_action(in_shell::<TakeOver>(cx, Self::take_over))
+        });
+        let root = root.when(audio::flex_track(w).is_some(), |root| {
+            root.on_action(in_shell::<ToggleFlex>(cx, Self::toggle_flex))
         });
         if w.selection().track.is_none() {
             return root;

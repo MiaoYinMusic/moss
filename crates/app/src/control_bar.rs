@@ -15,9 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::bridge::people::TOGETHER;
 use crate::channel_strip::{StripEvent, db_text, decibels, fraction};
 use crate::commands::{
-    Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleInspector,
-    ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, TogglePianoRoll, ToggleUndoHistory,
-    hint,
+    Forward, PlayOrStop, Record, Rewind, ToggleCountIn, ToggleCycle, ToggleEditor, ToggleInspector,
+    ToggleMessages, ToggleMetronome, ToggleMixer, TogglePeople, ToggleUndoHistory, hint,
 };
 use crate::entry::Subject;
 use crate::icons::Icon;
@@ -271,11 +270,11 @@ impl Shell {
                     "editor-toggle",
                     "Editor",
                     Icon::PianoRoll,
-                    lit(lower == Some(Lower::PianoRoll)),
+                    lit(lower == Some(Lower::Editor)),
                 )
-                .tooltip(ui::tip(hint::<TogglePianoRoll>()))
+                .tooltip(ui::tip(hint::<ToggleEditor>()))
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_lower(Lower::PianoRoll, window, cx);
+                    this.toggle_lower(Lower::Editor, window, cx);
                 })),
             )
     }
