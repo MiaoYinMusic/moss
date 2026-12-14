@@ -3,10 +3,12 @@
 
 use moss_model::{MidiInput, MidiPlayer, MidiScore, TICKS_PER_QUARTER, Ticks};
 
+// TrackState can inherit the player across note edits. Only a different
+// chain needs a fresh player and a replay of the keyboard.
 pub(crate) fn same_score(a: &PlanTrack, b: &PlanTrack) -> bool {
     match (&a.midi_fx, &b.midi_fx) {
         (None, None) => true,
-        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a.chain() == b.chain(),
         _ => false,
     }
 }
@@ -173,6 +175,7 @@ pub(crate) struct Performance {
     deferred: Vec<(Ticks, MidiInput)>,
     free_tick: f64,
     restart: bool,
+    follow_score: bool,
     /// What each controller was last set to. `NaN` if it never was.
     controls: [f32; CONTROLS],
     /// Controllers that the live player has moved away from zero.
@@ -216,6 +219,7 @@ impl Performance {
             deferred: Vec::with_capacity(MAX_LIVE),
             free_tick: 0.,
             restart: true,
+            follow_score: false,
             controls: [f32::NAN; CONTROLS],
             live_controls: [false; CONTROLS],
             release_plan: false,
@@ -373,6 +377,7 @@ impl Performance {
     /// The notes have changed. Those that go on keep sounding, up to their new
     /// end. The others stop.
     pub fn follow(&mut self, track: &PlanTrack) {
+        self.follow_score = track.midi_fx.is_some();
         for (key, held) in self.held.iter_mut().enumerate() {
             let Some((start, end)) = held else { continue };
             let note = (track.notes)
@@ -505,7 +510,10 @@ impl Performance {
         self.by_plan |= keep;
         if rebuild || moved_clock {
             player.position(score, from, playing, previous, self.by_plan);
+        } else if self.follow_score && playing {
+            player.follow(score, from, self.by_plan);
         }
+        self.follow_score = false;
         let send = |at: Ticks, key: u8, velocity: u8| {
             let bit = 1u128 << key;
             let kind = if velocity == 0 {
