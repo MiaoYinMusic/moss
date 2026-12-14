@@ -28,7 +28,7 @@ fn color(velocity: u8) -> Hsla {
 }
 
 /// A menu action should edit the same notes as its keyboard shortcut.
-fn note_action<A: gpui::Action + Default>(
+pub(super) fn note_action<A: gpui::Action + Default>(
     cx: &Context<PianoRoll>,
 ) -> impl Fn(&A, &mut Window, &mut App) + 'static {
     cx.listener(|roll, _: &A, _, cx| {
@@ -136,7 +136,10 @@ impl Render for PianoRoll {
                                 .text_color(theme::text_dim())
                                 .child("Select a MIDI region to edit its notes."),
                         )
-                    }),
+                    })
+                    .children(self.strip_header(cx))
+                    .children(self.value_field())
+                    .children(self.strip_menu(cx)),
             )
     }
 }
@@ -146,6 +149,13 @@ impl PianoRoll {
         let Some(c) = &self.content else { return view };
         if self.gesture.is_some() {
             return view;
+        }
+        let paste_controls = self.can_paste_controls();
+        let view = view.when(paste_controls, |v| {
+            v.on_action(note_action::<commands::Paste>(cx))
+        });
+        if self.strip.active().is_some() {
+            return self.with_strip_actions(view, cx);
         }
         let view = view
             .when(!self.notes.sorted.is_empty(), |v| {
@@ -163,7 +173,7 @@ impl PianoRoll {
         let fits = |start, length| {
             placement_end(c.region, c.offset, &c.bars, self.right_limit, start, length).is_ok()
         };
-        let paste = self.has_clipboard() && fits(head, self.clipboard_length);
+        let paste = !self.clipboard.is_empty() && fits(head, self.clipboard_length);
         let view = view.when(paste, |v| v.on_action(note_action::<commands::Paste>(cx)));
         if self.selected.is_empty() {
             return view;
@@ -225,6 +235,15 @@ impl PianoRoll {
             |owner| format!("Locked by {owner} · {title}"),
         );
         let snap = self.grid.snap.label();
+        let chosen = self.selected.len() + self.selected_in_strip();
+        let tool = |id, label, shape, tip, pencil| {
+            ui::icon_button(id, label, shape, self.pencil == pencil)
+                .tooltip(ui::tip(tip))
+                .on_click(cx.listener(move |r, _, _, cx| {
+                    r.pencil = pencil;
+                    cx.notify();
+                }))
+        };
         ui::toolbar()
             .on_mouse_down(
                 MouseButton::Left,
@@ -275,31 +294,40 @@ impl PianoRoll {
                         }),
                 )
             })
-            .when(!self.selected.is_empty() && locked.is_none(), |bar| {
+            .when(chosen > 0 && locked.is_none(), |bar| {
                 bar.child(
                     div()
                         .text_color(theme::text_dim())
-                        .child(format!("{} selected", self.selected.len())),
+                        .child(format!("{chosen} selected")),
                 )
             })
+            .child(
+                ui::group()
+                    .child(tool(
+                        "roll-pointer",
+                        "Pointer",
+                        Icon::Pointer,
+                        "Pointer tool. ⌘ gives the Pencil",
+                        false,
+                    ))
+                    .child(tool(
+                        "roll-pencil",
+                        "Pencil",
+                        Icon::Pencil,
+                        "Pencil tool. Adds notes and draws controllers",
+                        true,
+                    )),
+            )
             .child(
                 ui::group().child(
                     ui::icon_button(
                         "roll-velocity",
-                        "Velocity",
+                        "Velocity and Controllers",
                         Icon::Velocity,
-                        self.velocity_lane,
+                        self.strip.is_open,
                     )
-                    .tooltip(ui::tip("Show/Hide Velocity"))
-                    .on_click(cx.listener(|r, _, _, cx| {
-                        let old = r.areas.lanes.size.height;
-                        r.velocity_lane = !r.velocity_lane;
-                        let dy = if r.velocity_lane { -VELOCITY } else { VELOCITY };
-                        let mut extent = r.extent();
-                        extent.height = f32::from(old) + dy;
-                        r.viewport.pan(0.0, dy / 2.0, extent);
-                        cx.notify();
-                    })),
+                    .tooltip(ui::tip("Show/Hide Velocity and Controllers"))
+                    .on_click(cx.listener(|r, _, _, cx| r.toggle_strip(cx))),
                 ),
             )
             .child(
@@ -349,13 +377,22 @@ impl PianoRoll {
 
     fn cursor(&self, window: &Window) -> Option<CursorStyle> {
         let p = window.mouse_position();
+        let drag = self.gesture.as_ref().map(|g| &g.drag);
+        if matches!(drag, Some(Drag::Height(_))) || drag.is_none() && self.on_strip_edge(p) {
+            return Some(CursorStyle::ResizeUpDown);
+        }
+        if let Some(kind) = self.strip.kind
+            && (matches!(drag, Some(Drag::Strip(_))) || self.areas.strip.contains(&p))
+        {
+            return self.strip_cursor(kind, p, window.modifiers());
+        }
         if self.areas.keys.contains(&p) {
             return Some(CursorStyle::PointingHand);
         }
         if !self.editable() {
             return None;
         }
-        if self.areas.velocity.contains(&p) {
+        if self.areas.strip.contains(&p) {
             return Some(CursorStyle::ResizeUpDown);
         }
         if !self.areas.lanes.contains(&p) {
@@ -367,7 +404,7 @@ impl PianoRoll {
             _ => match self.hit(p) {
                 Some((_, Part::Body)) => Some(CursorStyle::OpenHand),
                 Some(_) => Some(CursorStyle::ResizeLeftRight),
-                None if window.modifiers().platform => Some(CursorStyle::Crosshair),
+                None if self.draws(window.modifiers()) => Some(CursorStyle::Crosshair),
                 None => None,
             },
         }
@@ -383,15 +420,20 @@ impl PianoRoll {
             _ => self.playhead,
         };
         self.paint_rows(playhead, c, window, cx);
-        let field = Rect::from_corners(a.ruler.origin, a.velocity.bottom_right());
+        let field = Rect::from_corners(a.ruler.origin, a.strip.bottom_right());
         window.with_content_mask(Some(ContentMask { bounds: field }), |window| {
             self.paint_grid(c, window, cx);
             self.paint_notes(window, cx);
-            if let Some(g) = &self.gesture
-                && matches!(g.drag, Drag::Band { .. })
+            self.paint_strip(window);
+            let room = match drag {
+                Some(Drag::Band { .. }) => Some(a.lanes),
+                Some(Drag::Strip(StripDrag::Band { .. })) => Some(a.strip),
+                _ => None,
+            };
+            if let Some((g, room)) = self.gesture.as_ref().zip(room)
                 && g.moved
             {
-                let band = g.band().intersect(&a.lanes);
+                let band = g.band().intersect(&room);
                 window.paint_quad(
                     fill(band, theme::text().opacity(0.16))
                         .border_widths(px(1.0))
@@ -524,16 +566,7 @@ impl PianoRoll {
                 }
             }
         });
-        if self.velocity_lane {
-            label(
-                window,
-                cx,
-                "Velocity".into(),
-                a.keys.left() + px(10.0),
-                a.velocity.center().y,
-                theme::text_dim(),
-            );
-        }
+        self.paint_scale(window, cx);
     }
 
     fn paint_grid(&self, c: &RollContent, window: &mut Window, cx: &mut App) {
@@ -546,15 +579,15 @@ impl PianoRoll {
             point(right, ruler.center().y),
         );
         rect(window, strip, c.color.opacity(0.6));
-        if self.velocity_lane {
-            rect(window, a.velocity, theme::lane());
+        if self.strip.is_open {
+            rect(window, a.strip, theme::lane());
             rect(
                 window,
-                Rect::new(a.velocity.origin, size(a.velocity.size.width, px(1.0))),
+                Rect::new(a.strip.origin, size(a.strip.size.width, px(1.0))),
                 theme::control_hover(),
             );
         }
-        let (bottom, viewport) = (a.velocity.bottom(), &self.viewport);
+        let (bottom, viewport) = (a.strip.bottom(), &self.viewport);
         paint_lines(ruler, bottom, viewport, &self.grid, &c.bars, window, cx);
     }
 
@@ -569,7 +602,7 @@ impl PianoRoll {
         let first = self.tick(a.lanes.left() - pad) - self.offset() as f64;
         let last = self.tick(a.lanes.right() + px(STEM)) - self.offset() as f64;
         let mut draw = |n: RollNote, slot: usize, selected: bool| {
-            if self.velocity_lane {
+            if self.strip.is_open && self.strip.kind.is_none() {
                 self.paint_stem(n, slot, selected, window);
             }
             let y = self.y(n.key);
@@ -654,7 +687,7 @@ impl PianoRoll {
     }
 
     fn paint_stem(&self, n: RollNote, slot: usize, selected: bool, window: &mut Window) {
-        let area = self.areas.velocity;
+        let area = self.areas.strip;
         let x = self.stem_x(n.start, slot);
         if x < area.left() || x >= area.right() {
             return;
@@ -695,11 +728,16 @@ impl PianoRoll {
             Drag::Draw(n) => note(*n),
             Drag::Notes(e) => note(e.apply(e.anchor)),
             Drag::Velocity(values) if !values.is_empty() => {
-                let v = ((self.areas.velocity.bottom() - g.now.y) / px(VELOCITY) * 127.0)
+                let area = self.areas.strip;
+                let v = ((area.bottom() - g.now.y) / area.size.height * 127.0)
                     .round()
                     .clamp(1.0, 127.0);
                 format!("Velocity  {v}")
             }
+            Drag::Strip(drag) => match self.strip_tag(drag, c) {
+                Some(text) => text,
+                None => return,
+            },
             _ => return,
         };
         paint_tag(text, g.now, bounds, window, cx);

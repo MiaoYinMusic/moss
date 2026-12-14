@@ -43,7 +43,7 @@ pub use change::{Agent, Author, Change, ChangeError, ChangeKind};
 pub use curve::{Curve, Motion, fader_decibels, fader_position, gain_of, thinned};
 pub use edit::{
     AutomationPass, ClipTarget, MAX_SENDS, NewControl, NewNote, NewRecording, NewTake, NewTakes,
-    NewVersion, Stroke,
+    NewVersion, Stroke, passed_controls,
 };
 pub use editor::{Clock, EditError, Editor};
 pub use flex::{FlexMap, FlexMode, FlexPoint, flex_room};
