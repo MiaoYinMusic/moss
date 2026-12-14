@@ -1,6 +1,7 @@
 """scripts/drive-pair.sh target/regions scripts/drive-regions.py"""
 
 import math
+import os
 import re
 import subprocess
 import struct
@@ -129,9 +130,11 @@ print("17  A changed effect keeps its last print over the reversed crossing")
 # Feed the invitation privately to the offline test host. Neither window
 # loads any plug-in. The owner leaves after changing its gain knob.
 anna.until("sharing Connected host true unsent 0")
+# The python3 of macOS names an SDK that the linker of Xcode need not know.
+env = {k: v for k, v in os.environ.items() if k not in ("SDKROOT", "CPATH", "LIBRARY_PATH")}
 subprocess.run(["cargo", "test", "--offline", "-p", "moss-session", "--test", "prints",
                 "drive_region_print_owner", "--", "--ignored", "--exact"],
-               input=anna._invite + "\n", text=True, check=True)
+               input=anna._invite + "\n", text=True, check=True, env=env)
 for player in (anna, ben):
     player.until("sound here Some(Older)")
 expect('slot "Fake Gain"')
