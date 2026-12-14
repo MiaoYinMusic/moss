@@ -89,3 +89,10 @@ scripts/drive-pair.sh target/mix scripts/drive-mixing.py
 MOSS_EFFECT="Comp FET-76" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
     scripts/drive-pair.sh target/prints scripts/drive-prints.py
 ```
+
+`scripts/drive-song.py` 检查 MIDI 文件、弯音和踏板，以及同时录乐器和人声，乐器只有 Anna 有：
+
+```sh
+MOSS_INSTRUMENT="Repro-1" MOSS_DRIVE_PLUGINS_ANNA=插件文件夹 \
+    scripts/drive-pair.sh target/song scripts/drive-song.py
+```

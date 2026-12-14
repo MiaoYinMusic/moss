@@ -237,14 +237,21 @@ fn write_people(out: &mut String, session: &Session) -> std::fmt::Result {
         (follow.leader).and_then(|id| Some(session.project().person(id)?.name.as_str()))
     )?;
     for person in session.people() {
+        let recording = [person.recording, person.also_recording].into_iter();
+        let recording = recording.filter_map(|track| session.project().track(track?));
+        let recording: Vec<_> = recording.map(|track| track.name.as_str()).collect();
         writeln!(
             out,
-            "person {:?}{}{}{}{}",
+            "person {:?}{}{}{}{}{}",
             person.name,
             if person.is_me { " me" } else { "" },
             if person.is_online { " online" } else { "" },
             if person.is_playing { " playing" } else { "" },
             if person.is_following { " together" } else { "" },
+            match recording.is_empty() {
+                true => String::new(),
+                false => format!(" recording {recording:?}"),
+            },
         )?;
     }
     Ok(())
