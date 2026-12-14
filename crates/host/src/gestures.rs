@@ -22,12 +22,16 @@ pub struct TimedEdit {
     pub edit: ParameterEdit,
 }
 
+fn now() -> u64 {
+    nanos_of(moss_engine::host_time())
+}
+
+/// Of the unit of `mach_absolute_time`.
 #[expect(
     deprecated,
     reason = "same timebase as the engine's private nanos_from_host"
 )]
-fn now() -> u64 {
-    let ticks = moss_engine::host_time();
+pub(crate) fn nanos_of(ticks: u64) -> u64 {
     let mut base = libc::mach_timebase_info { numer: 1, denom: 1 };
     // SAFETY: the pointer is to a local.
     unsafe { libc::mach_timebase_info(&mut base) };
