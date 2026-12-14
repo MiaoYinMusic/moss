@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use moss_model::{Bars, Bpm, Curve, Ticks};
+use moss_model::{Bars, Curve, TempoMap, Ticks};
 
 use crate::automation::{Timeline, TrackState};
 use crate::graph::Graph;
@@ -20,7 +20,7 @@ pub type TrackKey = u128;
 /// shared. Keep the `Arc` of each track that has not changed.
 #[derive(Clone, Debug)]
 pub struct Plan {
-    pub bpm: Bpm,
+    pub tempo: TempoMap,
     pub bars: Bars,
     /// How loud the mix is played here, as a factor. It comes after everything
     /// else, and the metronome is not affected.
@@ -36,7 +36,7 @@ pub const MAX_TRACKS: usize = 1024;
 impl Default for Plan {
     fn default() -> Self {
         Self {
-            bpm: Bpm::default(),
+            tempo: TempoMap::default(),
             bars: Bars::default(),
             master_gain: 1.0,
             tracks: Vec::new(),

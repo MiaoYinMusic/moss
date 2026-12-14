@@ -245,6 +245,21 @@ impl Editor {
         from: Ticks,
         name: &str,
     ) -> Result<ClipId, EditError> {
+        let bpm = recording
+            .bpm
+            .unwrap_or_else(|| self.project.tempo().bpm_at(at as f64));
+        self.add_recording_with_tempo(track, recording, at, from, name, &bpm.into())
+    }
+
+    pub fn add_recording_with_tempo(
+        &mut self,
+        track: TrackId,
+        recording: NewRecording,
+        at: Ticks,
+        from: Ticks,
+        name: &str,
+        tempo: &crate::TempoMap,
+    ) -> Result<ClipId, EditError> {
         self.edit(ChangeKind::Edit, "Add Audio", |editor| {
             check_kind(editor.find_track(track)?, TrackKind::Audio)?;
             if recording.frames == 0 {
@@ -255,7 +270,7 @@ impl Editor {
                     "audio cannot lie outside of the project",
                 ));
             }
-            let bpm = recording.bpm.unwrap_or(editor.project.bpm());
+            let bpm = tempo.bpm_at(0.);
             let source = SourceId(editor.new_id());
             let birth = Birth::Recording(Box::new(RecordingBirth {
                 file: recording.file,
@@ -265,6 +280,7 @@ impl Editor {
                 author: editor.me,
             }));
             editor.put(source, Field::BIRTH, birth);
+            editor.put_tempo(source, tempo);
             let placement = Placement {
                 track,
                 sound_from: track,

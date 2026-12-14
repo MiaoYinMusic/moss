@@ -61,7 +61,7 @@ pub struct FlexPoint {
 /// between them. Before the first and behind the last one the sound is only
 /// shifted.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FlexMap(Arc<[FlexPoint]>);
+pub struct FlexMap(Arc<[FlexPoint]>, Option<Arc<[FlexPoint]>>);
 
 impl FlexPoint {
     pub fn new(frame: i64, heard_at: i64) -> Self {
@@ -89,7 +89,7 @@ impl FlexMap {
                 points.push(FlexPoint::new(marker.frame, marker.heard_at));
             }
         }
-        Self(points.into())
+        Self(points.into(), None)
     }
 
     /// This map after markers have been put on these places or moved there. What
@@ -121,7 +121,63 @@ impl FlexMap {
             }
         }
         let is_in_order = all.windows(2).all(|pair| pair[1].follows(&pair[0]));
-        is_in_order.then(|| Self(all.into()))
+        is_in_order.then(|| Self(all.into(), None))
+    }
+
+    /// Apply tempo after the user's markers. Include the breakpoints of
+    /// both clocks and the markers, so each remaining interval is linear.
+    pub fn retimed(
+        &self,
+        source: &crate::TempoMap,
+        target: &crate::TempoMap,
+        zero: i64,
+        frames: u64,
+    ) -> Self {
+        let zero = zero as f64;
+        let end = frames.min(i64::MAX as u64) as i64;
+        let origin = target.frames_at(source.tick_at(-zero));
+        let output = |f: f64| target.frames_at(source.tick_at(f - zero)) - origin;
+        let mut times = vec![0, end];
+        for (t, _) in source.changes().chain(target.changes()) {
+            let frame = (zero + source.frames_at(t as f64)).round() as i64;
+            if frame > 0 && frame < end {
+                times.push(frame);
+            }
+        }
+        times.sort_unstable();
+        times.dedup();
+        let clock: Vec<_> = times
+            .iter()
+            .map(|&frame| FlexPoint::new(frame, output(frame as f64).round() as i64))
+            .collect();
+        let mut cuts = vec![0, end];
+        cuts.extend(
+            times
+                .iter()
+                .map(|&f| self.frame_at(f as f64).round() as i64),
+        );
+        cuts.extend(self.points().iter().map(|p| p.frame));
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut points = Vec::new();
+        for frame in cuts {
+            let heard = output(self.heard_at(frame as f64)).round() as i64;
+            if points.last().is_none_or(|p: &FlexPoint| p.heard_at < heard) {
+                points.push(FlexPoint::new(frame, heard));
+            }
+        }
+        Self(points.into(), Some(clock.into()))
+    }
+
+    pub fn changes_tempo(&self) -> bool {
+        self.1.is_some()
+    }
+
+    /// File offsets used by clips already include the user's Flex edits.
+    pub fn output_frame(&self, frame: f64) -> f64 {
+        self.1.as_ref().map_or(frame, |clock| {
+            along(clock, frame, |p| (p.frame, p.heard_at))
+        })
     }
 
     /// Growing in both values.
@@ -179,12 +235,12 @@ pub fn flex_room(frame: i64, before: FlexPoint, after: FlexPoint) -> Option<(i64
 impl Recording {
     /// The frame at this time of the source if nothing is flexed.
     pub fn frame_of(&self, tick: Ticks) -> f64 {
-        self.beat_zero as f64 + tick as f64 * self.bpm.samples_per_tick(SAMPLE_RATE)
+        self.beat_zero as f64 + self.tempo.frames_at(tick as f64)
     }
 
     /// The opposite of [`Self::frame_of`], with a fraction.
     pub fn tick_of(&self, frame: f64) -> f64 {
-        (frame - self.beat_zero as f64) / self.bpm.samples_per_tick(SAMPLE_RATE)
+        self.tempo.tick_at(frame - self.beat_zero as f64)
     }
 }
 
@@ -192,15 +248,25 @@ impl Clip {
     /// When a frame that is heard at `heard_at` in its recording is heard on the
     /// timeline, in the first pass of a loop.
     pub fn tick_of_frame(&self, recording: &Recording, heard_at: f64) -> f64 {
-        let tick = recording.tick_of(heard_at) - self.source_start as f64;
-        self.start as f64 + tick * self.ratio
+        self.time
+            .timeline(self.start, self.source_start, recording.tick_of(heard_at))
     }
 
     /// The opposite of [`Self::tick_of_frame`].
     pub fn frame_of_tick(&self, recording: &Recording, tick: f64) -> f64 {
-        let tick = (tick - self.start as f64) / self.ratio;
-        let per_tick = recording.bpm.samples_per_tick(SAMPLE_RATE);
-        recording.frame_of(self.source_start) + tick * per_tick
+        self.frame_in_pass(recording, self.start, tick)
+    }
+
+    pub fn variable_time(&self) -> bool {
+        self.time.ratio().is_none()
+    }
+
+    pub fn frame_in_pass(&self, recording: &Recording, pass: Ticks, tick: f64) -> f64 {
+        if let (Some(ratio), Some(bpm)) = (self.time.ratio(), recording.tempo.constant()) {
+            return recording.frame_of(self.source_start)
+                + (tick - pass as f64) / ratio * bpm.samples_per_tick(SAMPLE_RATE);
+        }
+        recording.beat_zero as f64 + recording.tempo.frames_at(self.source_at(pass, tick))
     }
 }
 

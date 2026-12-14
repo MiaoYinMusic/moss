@@ -444,12 +444,18 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<bool, EditE
     }
     // If somebody has changed the tempo, it still begins where it was sung, and lasts
     // as long, which is another number of beats now.
-    let ratio = editor.project().bpm().get() / facts.bpm.get();
+    let tempo = editor.project().tempo();
     let takes = stretches.iter().enumerate().map(|(i, stretch)| {
         // After a dropout, the same pass goes on.
         let next = stretches.get(i + 1).filter(|s| s.pass == stretch.pass);
         let end = next.map_or(stretch.end, |next| next.start.min(stretch.end));
-        let length = (end - stretch.start) as f64 * ratio;
+        let length = match (tempo.constant(), facts.tempo.constant()) {
+            (Some(now), Some(old)) => (end - stretch.start) as f64 * (now.get() / old.get()),
+            _ => tempo.after_frames(
+                stretch.start,
+                facts.tempo.frames_between(stretch.start, end),
+            ),
+        };
         NewTake {
             start: stretch.start,
             end: stretch.start + length.round() as Ticks,
@@ -460,7 +466,7 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<bool, EditE
     let new = NewTakes {
         file: written.file,
         frames: facts.model_frames(written.frames),
-        bpm: facts.bpm,
+        bpm: facts.tempo.bpm_at(0.),
         takes: takes.collect(),
     };
     if new.takes.is_empty() {
@@ -469,7 +475,7 @@ pub(super) fn land(editor: &mut Editor, written: &Written) -> Result<bool, EditE
     editor.group("Record", |editor| {
         let track = usable_track(editor, facts)?;
         let name = (editor.project().track(track)).map_or(String::new(), |t| t.name.clone());
-        editor.record_takes(track, &new, &name)
+        editor.record_takes_with_tempo(track, &new, &name, &facts.tempo)
     })?;
     Ok(true)
 }

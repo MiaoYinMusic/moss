@@ -179,7 +179,7 @@ impl Editor {
         let clip = self.find_clip(clip)?;
         check_one_recording(&clip)?;
         let (Some(recording), Some(edges)) = (
-            self.project.recording(clip.source).copied(),
+            self.project.recording(clip.source).cloned(),
             self.project.flex_edges(&clip),
         ) else {
             return Err(EditError::WrongKind("only audio has flex markers"));
@@ -230,7 +230,11 @@ impl Editor {
         }
         // Who puts hits on the grid wants them to stay there.
         let is_first = flexing.map.is_empty() && !points.is_empty();
-        if is_first && !clip.follow_tempo && clip.ratio == 1.0 {
+        if is_first
+            && !clip.follow_tempo
+            && clip.time.song.from(clip.start, clip.end())
+                == clip.time.source.from(clip.source_start, clip.source_end)
+        {
             self.pin(clip, clip.id, clip.source_start);
             self.put(clip.id, Field::FOLLOW_TEMPO, true);
         }

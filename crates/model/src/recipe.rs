@@ -30,6 +30,7 @@ pub enum Fit {
 /// A source that has to be rendered through the first plug-ins of a track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderJob {
+    pub tempo: crate::TempoMap,
     pub source: SourceId,
     /// The track whose plug-ins play it.
     pub sound_from: TrackId,
@@ -103,16 +104,15 @@ impl Project {
         let start = self
             .clips()
             .filter(|c| c.source == source && c.sound_from == sound_from)
-            .map(|c| c.start)
-            .min()
-            .unwrap_or(0);
-        self.recipe_at(source, sound_from, start)
+            .min_by_key(|c| (c.start, c.id));
+        let (start, offset) = start.map_or((0, 0), |c| (c.start, c.source_start));
+        self.recipe_at(source, sound_from, start, offset)
             .map(|(recipe, _)| recipe)
     }
 
     /// Includes the values left by earlier regions at this placement.
     pub fn recipe_for(&self, clip: &Clip) -> Option<Recipe> {
-        self.recipe_at(clip.source, clip.sound_from, clip.start)
+        self.recipe_at(clip.source, clip.sound_from, clip.start, clip.source_start)
             .map(|(recipe, _)| recipe)
     }
 
@@ -163,6 +163,7 @@ impl Project {
         source: SourceId,
         sound_from: TrackId,
         start: Ticks,
+        offset: Ticks,
     ) -> Option<(Recipe, BTreeMap<ControlKind, f64>)> {
         let SourceKind::Midi { signature, .. } = self.source(source)?.kind else {
             return None;
@@ -222,6 +223,8 @@ impl Project {
         } else {
             postcard::to_stdvec(&initial).ok()?
         };
+        let zero = start - offset;
+        let clock = self.tempo().from(zero, zero + self.source(source)?.end);
         let hash = |tempo: Option<f64>| {
             let mut hash = Sha256::new();
             // Another number if renders become better, and everything is rendered again.
@@ -241,21 +244,39 @@ impl Project {
                 hash.update(&carried);
             }
             hash.update(tempo.map_or([0; 8], |bpm| bpm.to_bits().to_le_bytes()));
+            if tempo.is_some() {
+                clock.hash_changes(&mut hash);
+            }
             hash.finalize().into()
         };
         Some((
             Recipe {
-                full: hash(Some(self.bpm().get())),
+                full: hash(Some(clock.bpm_at(0.).get())),
                 without_tempo: hash(None),
             },
             initial,
         ))
     }
 
+    /// Only the first pass needs a lookup in a constant song. This also
+    /// keeps the original choice of initial controller values for its loops.
+    pub fn render_passes(&self, clip: &Clip) -> impl Iterator<Item = Ticks> + use<> {
+        let count = if self.tempo.constant().is_some() {
+            1
+        } else {
+            usize::MAX
+        };
+        clip.passes().take(count).map(|(start, _)| start)
+    }
+
     /// The version that a region of notes plays when its instrument does not run
     /// live, and how well it fits. `None` if there is none, so that nothing can
     /// be heard yet, or if the track has no instrument.
     pub fn version_for(&self, clip: &Clip) -> Option<(&Version, Fit)> {
+        self.version_at(clip, clip.start)
+    }
+
+    pub fn version_at(&self, clip: &Clip, pass: Ticks) -> Option<(&Version, Fit)> {
         if let Some(version) = clip.pinned.and_then(|id| self.version(id)) {
             return Some((version, Fit::Pinned));
         }
@@ -263,7 +284,7 @@ impl Project {
         // Each step looks at the source that the one before was copied from.
         let mut source = clip.source;
         for _ in 0..20 {
-            let (recipe, _) = self.recipe_at(source, clip.sound_from, clip.start)?;
+            let (recipe, _) = self.recipe_at(source, clip.sound_from, pass, clip.source_start)?;
             let is_original = source == clip.source;
             if let Some(version) = self.by_recipe(&recipe) {
                 let fit = if is_original {
@@ -330,20 +351,25 @@ impl Project {
         let mut jobs = Vec::new();
         let (mut done, mut planned) = (HashSet::new(), HashSet::new());
         for clip in clips {
-            // Copies that begin with the same values sound the same. A recipe reads
-            // all notes, and a loop can have hundreds of copies.
-            let initial = self.initial_values(clip.source, clip.sound_from, clip.start);
-            let initial: Vec<_> = (initial.iter())
-                .map(|(kind, value)| (*kind, value.to_bits()))
-                .collect();
-            if !done.insert((clip.source, clip.sound_from, initial)) {
-                continue;
-            }
-            if let Some(job) = self.render_job(clip)
-                && !self.versions.by_recipe.contains_key(&job.recipe.full)
-                && planned.insert(job.recipe.full)
-            {
-                jobs.push(job);
+            for pass in self.render_passes(clip) {
+                // Copies that begin with the same values sound the same. A recipe reads
+                // all notes, and a loop can have hundreds of copies.
+                let initial = self.initial_values(clip.source, clip.sound_from, pass);
+                let initial: Vec<_> = (initial.iter())
+                    .map(|(kind, value)| (*kind, value.to_bits()))
+                    .collect();
+                let zero = pass - clip.source_start;
+                let end = zero + self.source(clip.source).map_or(0, |s| s.end);
+                let tempo = self.tempo.steady(zero, end).map(|b| b.get().to_bits());
+                if tempo.is_some() && !done.insert((clip.source, clip.sound_from, initial, tempo)) {
+                    continue;
+                }
+                if let Some(job) = self.render_job_at(clip, pass)
+                    && !self.versions.by_recipe.contains_key(&job.recipe.full)
+                    && planned.insert(job.recipe.full)
+                {
+                    jobs.push(job);
+                }
             }
         }
         jobs
@@ -351,8 +377,15 @@ impl Project {
 
     /// Also used when the musician explicitly asks for a new render.
     pub fn render_job(&self, clip: &Clip) -> Option<RenderJob> {
-        let (recipe, initial) = self.recipe_at(clip.source, clip.sound_from, clip.start)?;
+        self.render_job_at(clip, clip.start)
+    }
+
+    pub fn render_job_at(&self, clip: &Clip, pass: Ticks) -> Option<RenderJob> {
+        let (recipe, initial) =
+            self.recipe_at(clip.source, clip.sound_from, pass, clip.source_start)?;
+        let zero = pass - clip.source_start;
         Some(RenderJob {
+            tempo: self.tempo.from(zero, zero + self.source(clip.source)?.end),
             source: clip.source,
             sound_from: clip.sound_from,
             slots: self

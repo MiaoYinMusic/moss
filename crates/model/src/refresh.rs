@@ -179,7 +179,12 @@ impl Project {
                     let last = birth.effects.last();
                     let slot = last.and_then(|(slot, _)| self.slots.get(slot));
                     dirty.tracks.extend(slot.map(|slot| slot.track));
-                    self.prints.insert(PrintId(id), record.created(), birth);
+                    self.prints.insert(
+                        PrintId(id),
+                        record.created(),
+                        birth,
+                        record.tempo(birth.bpm),
+                    );
                     dirty.other = true;
                 }
                 Some(Birth::Person) => {
@@ -203,6 +208,7 @@ impl Project {
             let changed = self.refresh_routes();
             dirty.tracks.extend(changed);
         }
+        let tempo_changed = self.bpm != old_bpm || points.contains_key(&Automated::Tempo);
         for (of, ids) in points {
             self.refresh_points(of, ids, document);
             dirty.tracks.extend(self.track_of(of));
@@ -283,7 +289,25 @@ impl Project {
             clips.extend(all.copied().filter(plays_one));
         }
 
-        if self.bpm != old_bpm {
+        if tempo_changed {
+            let points = self.points(Automated::Tempo);
+            self.bends.clear();
+            for p in points.iter() {
+                if let Some(bend) = document.record(p.id.0).and_then(|r| r.number(Field::BEND)) {
+                    self.bends.insert(p.id, bend.clamp(-1., 1.));
+                }
+            }
+            let values = points
+                .iter()
+                .filter_map(|p| Some((p.tick, Bpm::new(p.value)?, self.bend(p.id))));
+            self.tempo = crate::TempoMap::new(self.bpm, values);
+            if let Some(lane) = self.points.get_mut(&Automated::Tempo) {
+                let steps = std::iter::once((0, self.bpm.get()))
+                    .chain(self.tempo.changes().map(|(t, b)| (t, b.get())));
+                if let Some(curve) = crate::Curve::new(crate::Motion::Step, steps) {
+                    lane.curve = curve;
+                }
+            }
             dirty.time = true;
             clips.extend(self.clips.keys());
         } else if !sources.is_empty() {
@@ -378,11 +402,16 @@ impl Project {
                     frames: birth.frames,
                     beat_zero: birth.beat_zero,
                     bpm: Bpm::new(birth.bpm).unwrap_or_default(),
+                    tempo: record.tempo(birth.bpm),
                     author: birth.author,
                 };
                 let samples_per_tick = recording.bpm.samples_per_tick(SAMPLE_RATE);
-                let start = -(recording.beat_zero as f64) / samples_per_tick;
-                let end = start + recording.frames as f64 / samples_per_tick;
+                let start = recording.tick_of(0.);
+                let end = if recording.tempo.constant().is_some() {
+                    start + recording.frames as f64 / samples_per_tick
+                } else {
+                    recording.tick_of(recording.frames as f64)
+                };
                 let kind = SourceKind::Recording(recording);
                 (kind, start.ceil() as Ticks, end.floor() as Ticks)
             }
@@ -443,14 +472,22 @@ impl Project {
         };
         let source = self.source(source)?;
         let follow_tempo = record.flag(Field::FOLLOW_TEMPO);
-        let (kind, ratio) = match &source.kind {
-            SourceKind::Midi { .. } => (TrackKind::Instrument, 1.0),
-            SourceKind::Recording(_) if follow_tempo => (TrackKind::Audio, 1.0),
+        let (kind, time) = match &source.kind {
+            SourceKind::Midi { .. } => (TrackKind::Instrument, crate::tempo::ClipTime::default()),
+            SourceKind::Recording(_) if follow_tempo => {
+                (TrackKind::Audio, crate::tempo::ClipTime::default())
+            }
             // It keeps its length in seconds, so it covers more beats if the
             // project is faster now.
             SourceKind::Recording(recording) => {
-                let bpm = takes.map_or(recording.bpm, |(_, folder)| folder.bpm);
-                (TrackKind::Audio, self.bpm.get() / bpm.get())
+                let source = takes.map_or(&recording.tempo, |(_, folder)| &folder.tempo);
+                (
+                    TrackKind::Audio,
+                    crate::tempo::ClipTime {
+                        song: self.tempo.clone(),
+                        source: source.clone(),
+                    },
+                )
             }
         };
         let (whole_start, whole_end) = takes.map_or((source.start, source.end), |(_, folder)| {
@@ -477,16 +514,23 @@ impl Project {
             from = from.min(to - 1);
         }
 
-        let scale = |ticks: Ticks| (ticks as f64 * ratio).round() as Ticks;
         let source_tick = placement.source_tick.clamp(-MAX_TIME, MAX_TIME);
-        let mut start = placement.at.clamp(-MAX_TIME, MAX_TIME) + scale(from - source_tick);
+        let at = placement.at.clamp(-MAX_TIME, MAX_TIME);
+        let mut start = match time.ratio() {
+            Some(ratio) => at + ((from - source_tick) as f64 * ratio).round() as Ticks,
+            None => time.edge(at, source_tick, from),
+        };
         // Adjacent slices must round their common edge the same way.
-        let mut end = start + (scale(to) - scale(from)).max(1);
+        let mut end = time.edge(start, from, to).max(start + 1);
         if start < 0 {
             // Somebody moved it to the start while somebody else pulled out its
             // left edge. What lies before the start of the project is not heard.
             if end > 0 {
-                from = (from - (start as f64 / ratio).round() as Ticks).min(to - 1);
+                from = match time.ratio() {
+                    Some(ratio) => from - (start as f64 / ratio).round() as Ticks,
+                    None => time.source(start, from, 0.).round() as Ticks,
+                }
+                .min(to - 1);
             } else {
                 end -= start;
             }
@@ -526,7 +570,7 @@ impl Project {
             follow_tempo,
             pinned,
             layer: placement.layer,
-            ratio,
+            time,
         })
     }
 
@@ -730,6 +774,7 @@ fn version(id: VersionId, birth: &VersionBirth, record: &Record) -> Version {
             _ => 1.0,
         },
         bpm: Bpm::new(birth.bpm).unwrap_or_default(),
+        tempo: record.tempo(birth.bpm),
         beat_zero: birth.beat_zero,
         frames: birth.frames,
         length: birth.length,

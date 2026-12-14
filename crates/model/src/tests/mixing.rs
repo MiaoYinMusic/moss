@@ -1155,3 +1155,69 @@ fn concurrent_edits_outside_the_write_keep_their_slope() {
         assert!((old.at(tick) - new.at(tick)).abs() < 1e-9);
     }
 }
+
+#[test]
+fn two_people_edit_tempo_independently_and_undo_their_own_points() {
+    let mut band = Band::new(2);
+    let lane = Automated::Tempo;
+    let a = &mut band.editors[0];
+    let track = a.synth_track("Keys");
+    let clip = a.chords(track, 0, BAR);
+    band.sync_all();
+    let a = &mut band.editors[0];
+    a.take_dirty();
+    let point = a.add_points(lane, &[(BEAT, 140.)]).unwrap()[0];
+    assert!(a.take_dirty().time);
+    assert!(a.bend_points(lane, &[point], Some(f64::NAN)).is_err());
+    a.bend_points(lane, &[point], Some(0.)).unwrap();
+    band.editors[1]
+        .add_points(lane, &[(3 * BEAT, 80.)])
+        .unwrap();
+    band.sync_all();
+    let keys = recipes(&band, clip);
+    assert_eq!(keys[0], keys[1]);
+    for e in &band.editors {
+        let p = e.project();
+        assert_eq!(p.track_of(lane), None);
+        assert_eq!(p.tempo().bpm_at((2 * BEAT) as f64).get(), 110.);
+        assert_eq!(p.heard_curve(lane).unwrap().at((2 * BEAT) as f64), 110.);
+    }
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_ne!(recipes(&band, clip)[0], keys[0]);
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_eq!(curve(&band.editors[0], lane), [(3 * BEAT, 80.)]);
+
+    fn recipes(band: &Band, id: ClipId) -> Vec<crate::Recipe> {
+        band.editors
+            .iter()
+            .map(|e| {
+                let p = e.project();
+                p.recipe_for(p.clip(id).unwrap()).unwrap()
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn changing_the_current_tempo_respects_zero_and_limits() {
+    let mut e = editor(0);
+    let lane = Automated::Tempo;
+    let ids = e
+        .add_points(lane, &[(0, 37.), (BEAT, 0.), (2 * BEAT, 500.)])
+        .unwrap();
+    assert!(e.add_points(lane, &[(-1, 120.)]).is_err());
+    assert_eq!(e.project().tempo().bpm_at(0.), crate::Bpm::default());
+    assert_eq!(curve(&e, lane), [(0, 37.), (BEAT, 20.), (2 * BEAT, 400.)]);
+    e.set_tempo_at(10, crate::Bpm::new(88.).unwrap()).unwrap();
+    e.set_tempo_at(BEAT + 1, crate::Bpm::new(99.).unwrap())
+        .unwrap();
+    e.bend_points(lane, &ids[1..2], Some(2.)).unwrap();
+    assert_eq!(e.project().bend(ids[1]), Some(1.));
+    assert_eq!(e.project().bpm().get(), 88.);
+    assert_eq!(e.project().tempo().bpm_at(BEAT as f64).get(), 99.);
+    e.delete_points(lane, &ids).unwrap();
+    assert_eq!(e.project().tempo().constant(), Some(e.project().bpm()));
+    check(&e);
+}

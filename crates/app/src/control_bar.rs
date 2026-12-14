@@ -22,7 +22,7 @@ use crate::entry::Subject;
 use crate::icons::Icon;
 use crate::layout::{CONTROL_BAR_HEIGHT, Lower, Side};
 use crate::menus::Popup;
-use crate::musical_time::{Position, seconds_per_tick, time_text};
+use crate::musical_time::{Position, time_text};
 use crate::shell::Shell;
 use crate::workspace;
 use crate::{theme, ui};
@@ -595,8 +595,8 @@ impl Shell {
         if let Some(field) = self.lcd_field(|s| s == Subject::Time, 136.0) {
             return field;
         }
-        let bpm = self.document.read(cx).project().bpm();
-        let text = time_text(self.status.playhead, bpm);
+        let tempo = self.document.read(cx).project().tempo();
+        let text = time_text(self.status.playhead, tempo);
         let parts: Vec<_> = text.split([':', '.']).map(str::to_owned).collect();
         let numbers = [
             ("lcd-hours", "Hr", Number::Hours),
@@ -790,7 +790,7 @@ impl Shell {
         self.number_drag = Some(drag);
         let project = self.document.read(cx).project();
         let division = self.timeline.read(cx).grid.division_length();
-        let to = playhead_after(drag, project.bars(), division, project.bpm());
+        let to = playhead_after(drag, project.bars(), division, project.tempo());
         if let Some(tick) = to {
             self.timeline
                 .update(cx, |timeline, cx| timeline.go_to(tick, cx));
@@ -865,11 +865,21 @@ impl Shell {
 }
 
 /// Where a drag has moved the playhead. `None` if it is not about that.
-fn playhead_after(drag: NumberDrag, bars: &Bars, division: Ticks, bpm: Bpm) -> Option<Ticks> {
+fn playhead_after(
+    drag: NumberDrag,
+    bars: &Bars,
+    division: Ticks,
+    tempo: &moss_model::TempoMap,
+) -> Option<Ticks> {
     let NumberDrag { from, steps, .. } = drag;
     let bar = bars.at(from);
     let time = |unit: Duration| {
-        from + (steps as f64 * unit.as_secs_f64() / seconds_per_tick(bpm)).round() as Ticks
+        from + tempo
+            .after_frames(
+                from,
+                steps as f64 * unit.as_secs_f64() * moss_model::SAMPLE_RATE,
+            )
+            .round() as Ticks
     };
     let to = match drag.number {
         Number::Bar => {

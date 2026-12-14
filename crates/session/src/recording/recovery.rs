@@ -9,7 +9,7 @@ use moss_model::{Bpm, Project};
 
 use super::api::InterruptedRecording;
 use super::notes;
-use super::place::{Facts, seconds};
+use super::place::Facts;
 use super::take::note_of;
 
 /// Where files go that nobody wants.
@@ -56,8 +56,11 @@ impl Unfinished {
     /// How long the music is, without the count-in.
     fn seconds(&self) -> f64 {
         let stretches = self.facts.stretches(self.frames);
-        let ticks: i64 = stretches.iter().map(|s| s.end - s.start).sum();
-        seconds(ticks as f64, self.facts.bpm)
+        stretches
+            .iter()
+            .map(|s| self.facts.tempo.frames_between(s.start, s.end))
+            .sum::<f64>()
+            / crate::SAMPLE_RATE
     }
 }
 
@@ -72,7 +75,7 @@ pub(super) fn look_at(path: &Path, project: &Project) -> Option<InterruptedRecor
     let (seconds, track) = match has_notes(path) {
         true => {
             let take = notes::read(path, project.bars()).ok()?;
-            (seconds(take.length() as f64, bpm), take.track_name)
+            (take.seconds(project.tempo()), take.track_name)
         }
         false => {
             let unfinished = Unfinished::read(path, bpm).ok()?;

@@ -15,9 +15,9 @@ use moss_engine::{
     PlanPrints, PlanSend, PlanTrack, Tap,
 };
 use moss_model::{
-    AudioSpan, Automated, Bars, Bpm, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap,
-    FlexMode, Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind,
-    Version, VersionId, gain_of,
+    AudioSpan, Automated, Bars, Clip, ClipId, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
+    Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
+    VersionId, gain_of,
 };
 
 pub(crate) use prints::{Behind, PrintPlan};
@@ -53,6 +53,7 @@ pub(crate) trait Material {
 
 #[derive(Clone)]
 pub(crate) struct Samples {
+    pub map: Option<FlexMap>,
     /// Interleaved stereo at [`SAMPLE_RATE`].
     pub data: Arc<[f32]>,
     /// Where the first pair comes from, on the file clock before changing speed.
@@ -67,6 +68,10 @@ impl Samples {
         // Round both absolute positions on the output clock. Subtracting
         // before rounding can lose a frame at a fractional tempo.
         let output = |frame: f64| (frame / self.speed).round() as u64;
+        let frame = self
+            .map
+            .as_ref()
+            .map_or(frame, |map| map.output_frame(frame));
         output(frame)
             .saturating_sub(output(self.start as f64))
             .min((self.data.len() / 2) as u64)
@@ -201,6 +206,7 @@ pub enum RegionSound {
 
 #[derive(Default)]
 pub(crate) struct Planner {
+    bouncing: bool,
     tracks: HashMap<TrackId, Planned>,
     song: Song,
 }
@@ -208,7 +214,7 @@ pub(crate) struct Planner {
 /// What stays the same during a recording, whatever others do.
 #[derive(Clone, Default)]
 struct Song {
-    bpm: Bpm,
+    tempo: moss_model::TempoMap,
     bars: Bars,
     tracks: Vec<(TrackId, TrackKind)>,
 }
@@ -228,6 +234,13 @@ struct Planned {
 }
 
 impl Planner {
+    pub fn for_bounce() -> Self {
+        Self {
+            bouncing: true,
+            ..Self::default()
+        }
+    }
+
     /// Computes these again in the next plan: what an edit has changed, tracks
     /// that use `files`, and `tracks` whose instrument has come or gone.
     pub fn forget(&mut self, dirty: &Dirty, files: &[FileHash], tracks: &[TrackId]) {
@@ -258,7 +271,7 @@ impl Planner {
         if !is_held {
             let tracks = project.strips_in_order();
             self.song = Song {
-                bpm: project.bpm(),
+                tempo: project.tempo().clone(),
                 bars: project.bars().clone(),
                 tracks: (tracks.iter().filter(|track| track.kind.has_clips()))
                     .map(|track| (track.id, track.kind))
@@ -272,7 +285,7 @@ impl Planner {
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
             let planned = (self.tracks.entry(id))
-                .or_insert_with(|| Planned::new(project, material, id, kind))
+                .or_insert_with(|| Planned::new(project, material, id, kind, self.bouncing))
                 .clone();
             let overlay = overlay.filter(|overlay| overlay.track == id);
             let (notes, controls) = match overlay {
@@ -291,7 +304,7 @@ impl Planner {
         });
         Plan {
             tracks: tracks.chain(buses).collect(),
-            bpm: self.song.bpm,
+            tempo: self.song.tempo.clone(),
             bars: self.song.bars.clone(),
             master_gain: gain_of(mix.master_db),
         }
@@ -443,9 +456,15 @@ impl Overlay {
 }
 
 impl Planned {
-    fn new(project: &Project, material: &impl Material, track: TrackId, kind: TrackKind) -> Self {
+    fn new(
+        project: &Project,
+        material: &impl Material,
+        track: TrackId,
+        kind: TrackKind,
+        bouncing: bool,
+    ) -> Self {
         match kind {
-            TrackKind::Instrument => Self::of_notes(project, material, track),
+            TrackKind::Instrument => Self::of_notes(project, material, track, bouncing),
             _ => Self::of_audio(project, material, track),
         }
     }
@@ -483,8 +502,34 @@ impl Planned {
         .with(prints)
     }
 
-    fn of_notes(project: &Project, material: &impl Material, track: TrackId) -> Self {
-        let is_live = material.plays_live(track);
+    fn of_notes(
+        project: &Project,
+        material: &impl Material,
+        track: TrackId,
+        bouncing: bool,
+    ) -> Self {
+        // At a fractional pass boundary the live instrument and a render
+        // rounded from beat zero can differ by one sample. Share the exact
+        // files for the bounce when the whole instrument is available.
+        let use_files = || {
+            bouncing
+                && project.tempo().constant().is_none()
+                && project
+                    .first_segment(track)
+                    .iter()
+                    .all(|s| !material.is_in_hand(s.id))
+                && project
+                    .clips_on(track)
+                    .filter(|c| !c.muted && plays_here(c))
+                    .all(|clip| {
+                        project.render_passes(clip).all(|pass| {
+                            project.version_at(clip, pass).is_some_and(|(v, fit)| {
+                                fit == Fit::Exact && material.is_here(v.file)
+                            })
+                        })
+                    })
+        };
+        let is_live = material.plays_live(track) && !use_files();
         let prints = Prints::new(project, material, track);
         let is_printed = |clip: &Clip| {
             let prints = prints.as_ref();
@@ -503,15 +548,22 @@ impl Planned {
             .filter(|clip| !clip.muted && !(is_live && plays_here(clip)) && !is_printed(clip));
         let (mut windows, mut needs) = (Vec::new(), Vec::new());
         for clip in from_files {
-            let Some((right, _)) = project.version_for(clip) else {
-                continue;
-            };
-            let right_ones = FileWindow::of(project, clip, right);
-            needs.extend(right_ones.iter().map(|window| window.need.clone()));
-            windows.extend(match stand_in(project, material, clip, right) {
-                Some(older) => FileWindow::of(project, clip, older),
-                None => right_ones,
-            });
+            let known = project
+                .tempo()
+                .constant()
+                .map(|_| project.version_for(clip));
+            for pass in clip.passes() {
+                let zero = pass.0 - clip.source_start;
+                let Some((right, _)) = known.unwrap_or_else(|| project.version_at(clip, pass.0))
+                else {
+                    continue;
+                };
+                let window = |v| FileWindow::new(project, v, zero, pass, clip.gain_db);
+                let current = window(right);
+                needs.push(current.need.clone());
+                let older = stand_in(project, material, clip, right, zero);
+                windows.push(older.map_or(current, window));
+            }
         }
         merge(&mut windows);
         needs.extend(windows.iter().map(|window| window.need.clone()));
@@ -632,9 +684,10 @@ fn stand_in<'a>(
     material: &impl Material,
     clip: &Clip,
     right: &Version,
+    zero: Ticks,
 ) -> Option<&'a Version> {
     let is_loaded = |version: &Version| {
-        let shape = Shape::faster(speed_of(project, version));
+        let shape = version_shape(project, version, zero);
         material.samples(version.file, &shape).is_some()
     };
     if is_loaded(right) {
@@ -662,6 +715,13 @@ fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
     let Some((mode, map)) = &span.flex else {
         return Shape::faster(span.speed);
     };
+    if map.changes_tempo() {
+        return Shape {
+            speed: 1.,
+            flex: span.flex.clone(),
+            part: Part::WHOLE,
+        };
+    }
     let edges = (project.clip(span.clip)).and_then(|clip| project.span_edges(clip, span));
     let part = edges.map_or(Part::WHOLE, |(first, last)| {
         // audio_spans can join several contiguous regions. Its clip is the
@@ -686,9 +746,18 @@ fn shape_of(project: &Project, span: &AudioSpan) -> Shape {
     }
 }
 
-/// How much faster than its file a version plays.
-fn speed_of(project: &Project, version: &Version) -> f64 {
-    project.bpm().get() / version.bpm.get()
+fn version_shape(project: &Project, version: &Version, zero: Ticks) -> Shape {
+    let target = project.tempo().from(zero, zero + version.length);
+    if let (Some(from), Some(to)) = (version.tempo.constant(), target.constant()) {
+        return Shape::faster(to.get() / from.get());
+    }
+    let mut shape = Shape::faster(1.);
+    if target != version.tempo {
+        let map =
+            FlexMap::default().retimed(&version.tempo, &target, version.beat_zero, version.frames);
+        shape.flex = Some((FlexMode::Polyphonic, map));
+    }
+    shape
 }
 
 /// A part of the file that stands for some notes, on the timeline.
@@ -705,22 +774,10 @@ struct FileWindow {
     /// tick of the project. `None` if the window ends in the middle of the source,
     /// and the sound with it.
     tail: Option<(f64, f64)>,
+    tempo: moss_model::TempoMap,
 }
 
 impl FileWindow {
-    fn of(project: &Project, clip: &Clip, version: &Version) -> Vec<Self> {
-        let window = |pass: (Ticks, Ticks)| {
-            Self::new(
-                project,
-                version,
-                pass.0 - clip.source_start,
-                pass,
-                clip.gain_db,
-            )
-        };
-        clip.passes().map(window).collect()
-    }
-
     /// `zero` is where beat zero of the source lies.
     fn new(
         project: &Project,
@@ -732,19 +789,21 @@ impl FileWindow {
         // Of the file. `samples_per_tick` counts at the rate of the model, as the
         // frames of a version do.
         let per_tick = version.bpm.samples_per_tick(moss_model::SAMPLE_RATE);
-        let speed = speed_of(project, version);
+        let shape = version_shape(project, version, zero);
+        let speed = shape.speed;
         let length = version.frames as f64 - version.beat_zero as f64;
         Self {
             need: Need {
                 file: version.file,
-                shape: Shape::faster(speed),
+                shape,
                 start,
                 end,
             },
             version: version.id,
             zero,
             gain: version.gain * 10f64.powf(gain_db / 20.0),
-            first_frame: version.beat_zero as f64 + (start - zero) as f64 * per_tick,
+            tempo: project.tempo().clone(),
+            first_frame: version.beat_zero as f64 + version.tempo.frames_at((start - zero) as f64),
             tail: (end - zero >= version.length).then_some((length, per_tick / speed)),
         }
     }
@@ -753,7 +812,12 @@ impl FileWindow {
         let samples = material.samples(self.need.file, &self.need.shape)?;
         // After the notes, the sound dies away.
         let tail = self.tail.map_or(0, |(frames, per_tick)| {
-            self.zero + (frames / samples.speed / per_tick).ceil() as Ticks
+            if self.tempo.constant().is_some() && self.need.shape.flex.is_none() {
+                return self.zero + (frames / samples.speed / per_tick).ceil() as Ticks;
+            }
+            let from = samples.first_frame(self.first_frame);
+            let left = (samples.data.len() / 2).saturating_sub(from as usize);
+            self.need.start + self.tempo.after_frames(self.need.start, left as f64).ceil() as Ticks
         });
         Some(PlanClip {
             start: self.need.start,
@@ -825,10 +889,27 @@ fn sound_before_effects(project: &Project, material: &impl Material, clip: &Clip
     if plays_here(clip) && material.plays_live(clip.track) {
         return RegionSound::UpToDate;
     }
-    match project.version_for(clip) {
+    let mut state = RegionSound::UpToDate;
+    for pass in project.render_passes(clip) {
+        match pass_sound(project, material, clip, pass) {
+            RegionSound::UpToDate => (),
+            RegionSound::Older => state = RegionSound::Older,
+            other => return other,
+        }
+    }
+    state
+}
+
+fn pass_sound(
+    project: &Project,
+    material: &impl Material,
+    clip: &Clip,
+    pass: Ticks,
+) -> RegionSound {
+    match project.version_at(clip, pass) {
         None => RegionSound::NoSound,
         Some((right, _)) if material.file_state(right.file) != FileState::Ready => {
-            let older = stand_in(project, material, clip, right);
+            let older = stand_in(project, material, clip, right, pass - clip.source_start);
             match older.map(|version| material.file_state(version.file)) {
                 Some(FileState::Ready) => RegionSound::Older,
                 _ => RegionSound::Loading,

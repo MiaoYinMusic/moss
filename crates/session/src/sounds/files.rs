@@ -113,6 +113,27 @@ impl Work {
             })
             .collect();
         let input = &self.input[2 * start..2 * end];
+        if map.changes_tempo() {
+            // warp_at keeps the input length. Give a slower performance room
+            // to finish, then keep precisely the new duration.
+            let frames = map.output_frame((input.len() / 2) as f64).round() as usize;
+            let size = frames.checked_mul(2)?;
+            let mut padded = Vec::new();
+            let input = if size > input.len() {
+                padded.try_reserve_exact(size).ok()?;
+                padded.extend_from_slice(input);
+                padded.resize(size, 0.);
+                &padded
+            } else {
+                input
+            };
+            let data = moss_stretch::warp_at(input, &points, start, speed, method(mode), report)?;
+            return Some(if data.len() == size {
+                data
+            } else {
+                data.get(..size)?.into()
+            });
+        }
         let all = moss_stretch::warp_at(input, &points, start, speed, method(mode), report)?;
         let place = |frame: usize| (frame as f64 / speed).round() as usize;
         let at = |frame| (2 * (place(frame) - place(start))).min(all.len());
@@ -595,12 +616,14 @@ impl Files {
         {
             return Some(Samples {
                 data: ready.data.clone(),
+                map: old.flex.as_ref().map(|(_, map)| map.clone()),
                 start: ready.part.start,
                 speed: f64::from_bits(old.speed),
             });
         }
         Some(Samples {
             data: sound.samples.clone(),
+            map: None,
             start: 0,
             speed: 1.0,
         })

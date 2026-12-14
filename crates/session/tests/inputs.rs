@@ -130,7 +130,7 @@ fn a_band_is_recorded_at_the_same_time() {
         assert_eq!((clip.start, clip.name.as_str()), (0, name));
         assert_eq!(clip.length, clips[0].length);
         // To the sample, or microphones around one instrument would sound hollow.
-        let recording = |clip: &Clip| *band.rig.project().recording(clip.source).unwrap();
+        let recording = |clip: &Clip| band.rig.project().recording(clip.source).unwrap().clone();
         assert_eq!(recording(clip).beat_zero, recording(&clips[0]).beat_zero);
         assert_eq!(recording(clip).frames, recording(&clips[0]).frames);
     }

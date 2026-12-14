@@ -35,7 +35,9 @@ mod recipe;
 mod refresh;
 mod table;
 mod takes;
+mod tempo;
 mod time;
+pub use tempo::TempoMap;
 mod value;
 
 pub use bars::{Bar, Bars, Beat};

@@ -65,6 +65,48 @@ impl Editor {
         AutomationPass(self.history.steps.len())
     }
 
+    /// Changes the last tempo point at or before the playhead.
+    pub fn set_tempo_at(&mut self, tick: Ticks, bpm: crate::Bpm) -> Result<(), EditError> {
+        let of = Automated::Tempo;
+        let list = self.project.points(of);
+        match list.iter().rev().find(|p| p.tick > 0 && p.tick <= tick) {
+            Some(p) => self.change_points(
+                of,
+                &[Point {
+                    value: bpm.get(),
+                    ..*p
+                }],
+                "Change Tempo",
+            ),
+            None => self.set_bpm(bpm),
+        }
+    }
+
+    /// None holds the value until the next point. Zero makes a linear ramp.
+    pub fn bend_points(
+        &mut self,
+        of: Automated,
+        ids: &[PointId],
+        bend: Option<f64>,
+    ) -> Result<(), EditError> {
+        if of != Automated::Tempo {
+            return Err(EditError::WrongKind(
+                "choose tempo points to make a tempo ramp",
+            ));
+        }
+        let bend = bend.map(finite).transpose()?.map(|b| b.clamp(-1., 1.));
+        self.edit(ChangeKind::Edit, "Change Tempo Ramp", |editor| {
+            for &id in ids {
+                if crate::mixing::point(id, of, &editor.document).is_some()
+                    && editor.project.bend(id) != bend
+                {
+                    editor.put(id, Field::BEND, bend);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Adds points to a curve, as times and values.
     pub fn add_points(
         &mut self,
@@ -353,6 +395,7 @@ impl Editor {
 
     fn check_automated(&self, of: Automated) -> Result<Option<RegionLane>, EditError> {
         match of {
+            Automated::Tempo => {}
             Automated::Volume(track) | Automated::Pan(track) | Automated::Mute(track) => {
                 self.find_track(track)?;
             }

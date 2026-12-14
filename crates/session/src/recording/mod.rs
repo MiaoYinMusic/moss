@@ -282,7 +282,7 @@ impl Recording {
                 track: *track,
                 track_name: name(*track),
                 from,
-                bpm: project.bpm(),
+                tempo: project.tempo().clone(),
                 cycle: core.transport.active_cycle(),
                 first_pass,
                 rate: SAMPLE_RATE,
@@ -1136,7 +1136,8 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         pass,
         previous: None,
     };
-    let per_tick = facts.bpm.samples_per_tick(facts.rate);
+    let frames =
+        |a, b| (facts.tempo.frames_between(a, b) * facts.rate / SAMPLE_RATE).round() as u64;
     stretches.retain(|stretch| stretch.pass + 1 == pass);
     preview.previous = stretches.pop().map(|stretch| {
         // Also what is not in the file yet.
@@ -1145,7 +1146,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
             start: stretch.start,
             end,
             first_frame: stretch.frame.max(0.0).round() as u64,
-            frames: ((end - stretch.start) as f64 * per_tick).round() as u64,
+            frames: frames(stretch.start, end),
         }
     });
     // The file is a moment behind what is heard, also when the cycle jumps.
@@ -1153,7 +1154,7 @@ fn preview_of_audio(take: &AudioTake, heard: Option<Heard>) -> RecordingPreview 
         preview.start = last.start;
         preview.end = end.max(last.start);
         preview.first_frame = last.frame.max(0.0).round() as u64;
-        preview.frames = ((preview.end - preview.start) as f64 * per_tick).round() as u64;
+        preview.frames = frames(preview.start, preview.end);
     }
     preview
 }

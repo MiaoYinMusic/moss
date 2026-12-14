@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use moss_engine::{Heard, host_time_from_nanos};
 use moss_host::ParameterEdit;
-use moss_model::{Automated, Editor, MAX_TIME, SlotId, TICKS_PER_QUARTER, Ticks, TrackId};
+use moss_model::{Automated, Editor, MAX_TIME, SlotId, Ticks, TrackId};
 
 use crate::automation::{Pass, RAMP, TOLERANCE};
 use crate::state::Core;
@@ -401,12 +401,11 @@ impl Ride {
                 return Ok(());
             };
             let fixed = self.fixed.unwrap_or(first.points[0].1);
-            let ramp =
-                (RAMP * editor.project().bpm().get() / 60.0 * TICKS_PER_QUARTER as f64) as Ticks;
             for (i, pass) in self.passes.iter().enumerate() {
                 let return_time = match self.mode {
                     AutomationMode::Touch if i + 1 == self.passes.len() => {
                         let last = pass.last();
+                        let ramp = editor.project().tempo().ticks_for_seconds(last, RAMP) as Ticks;
                         cycle
                             .filter(|(_, end)| last < *end)
                             .map_or(ramp, |(_, end)| ramp.min(end - last))

@@ -47,7 +47,7 @@ impl Shell {
                 let division = self.timeline.read(cx).grid.division_length();
                 Position::of(playhead as Ticks, project.bars(), division).to_string()
             }
-            Subject::Time => time_text(playhead, project.bpm()),
+            Subject::Time => time_text(playhead, project.tempo()),
             Subject::Tempo => project.bpm().get().to_string(),
             Subject::Signature { start } => project.bars().at(start).signature.to_string(),
         };
@@ -102,7 +102,7 @@ impl Shell {
         let command = match subject {
             Subject::Position | Subject::Time => {
                 let division = self.timeline.read(cx).grid.division_length();
-                let to = parse_position(text, project.bars(), division, project.bpm());
+                let to = parse_position(text, project.bars(), division, project.tempo());
                 if let Some(tick) = to {
                     self.timeline
                         .update(cx, |timeline, cx| timeline.go_to(tick, cx));

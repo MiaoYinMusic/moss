@@ -3,7 +3,7 @@
 use std::fmt;
 
 use moss_model::{
-    Bars, Bpm, MAX_TIME, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks, TimeSignature,
+    Bars, Bpm, MAX_TIME, SAMPLE_RATE, TICKS_PER_SHOWN_TICK, TempoMap, Ticks, TimeSignature,
 };
 
 /// Bar, beat, division and tick, all counted from one, as Logic Pro shows them.
@@ -55,9 +55,9 @@ impl fmt::Display for Position {
 
 /// Reads a musical position such as "5", "5 3" or "5.3.1.120", or a time such
 /// as "1:02.5". What is left out at the end is the beginning of the rest.
-pub fn parse_position(text: &str, bars: &Bars, division: Ticks, bpm: Bpm) -> Option<Ticks> {
+pub fn parse_position(text: &str, bars: &Bars, division: Ticks, tempo: &TempoMap) -> Option<Ticks> {
     if text.contains([':', '：']) {
-        return parse_time(text, bpm);
+        return parse_time(text, tempo);
     }
     // Also keeps the products below from overflowing.
     let number = |part: &str| part.parse().ok().filter(|n| (1..=MAX_TIME).contains(n));
@@ -79,7 +79,7 @@ pub fn parse_position(text: &str, bars: &Bars, division: Ticks, bpm: Bpm) -> Opt
 
 /// Reads "minutes:seconds" or "hours:minutes:seconds". The seconds may have
 /// decimals.
-fn parse_time(text: &str, bpm: Bpm) -> Option<Ticks> {
+fn parse_time(text: &str, tempo: &TempoMap) -> Option<Ticks> {
     let text = text.replace('：', ":").replace('。', ".");
     let parts: Vec<_> = text.trim().split(':').collect();
     let (seconds, whole) = parts.split_last()?;
@@ -94,13 +94,13 @@ fn parse_time(text: &str, bpm: Bpm) -> Option<Ticks> {
     if !(0.0..60.0).contains(&seconds) {
         return None;
     }
-    let ticks = (total + seconds) / seconds_per_tick(bpm);
+    let ticks = tempo.tick_at((total + seconds) * SAMPLE_RATE);
     Some((ticks.round() as Ticks).min(MAX_TIME))
 }
 
 /// "hours:minutes:seconds.milliseconds"
-pub fn time_text(tick: f64, bpm: Bpm) -> String {
-    let millis = (tick.max(0.0) * seconds_per_tick(bpm) * 1e3).round() as u64;
+pub fn time_text(tick: f64, tempo: &TempoMap) -> String {
+    let millis = (tempo.frames_at(tick.max(0.0)) / SAMPLE_RATE * 1e3).round() as u64;
     let (seconds, millis) = (millis / 1_000, millis % 1_000);
     format!(
         "{}:{:02}:{:02}.{millis:03}",
@@ -108,10 +108,6 @@ pub fn time_text(tick: f64, bpm: Bpm) -> String {
         seconds / 60 % 60,
         seconds % 60
     )
-}
-
-pub fn seconds_per_tick(bpm: Bpm) -> f64 {
-    60.0 / (bpm.get() * TICKS_PER_QUARTER as f64)
 }
 
 pub fn parse_tempo(text: &str) -> Option<Bpm> {
@@ -137,6 +133,7 @@ pub fn parse_signature(text: &str) -> Option<TimeSignature> {
 mod tests {
     use super::*;
 
+    use moss_model::TICKS_PER_QUARTER;
     const SIXTEENTH: Ticks = TICKS_PER_QUARTER / 4;
     const T: Ticks = TICKS_PER_SHOWN_TICK;
 
@@ -170,7 +167,7 @@ mod tests {
 
     #[test]
     fn reads_typed_positions_and_times() {
-        let parse = |text| parse_position(text, &bars(), SIXTEENTH, Bpm::default());
+        let parse = |text| parse_position(text, &bars(), SIXTEENTH, &TempoMap::default());
         assert_eq!(parse("2"), Some(3_840 * T));
         assert_eq!(parse("3 2"), Some((7_680 + 480) * T));
         assert_eq!(parse(" 2.3.2.11 "), Some((3_840 + 2 * 960 + 250) * T));
@@ -212,7 +209,7 @@ mod tests {
 
     #[test]
     fn times_have_milliseconds() {
-        let bpm = Bpm::default();
+        let bpm = &TempoMap::default();
         assert_eq!(time_text(0.0, bpm), "0:00:00.000");
         assert_eq!(
             time_text(2.0 * 3_725.5 * TICKS_PER_QUARTER as f64, bpm),

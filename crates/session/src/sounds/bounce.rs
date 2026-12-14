@@ -113,7 +113,7 @@ impl Bouncing {
                 if !sounds.slots.is_settled() && self.since.elapsed() < PATIENCE {
                     return Ok(None);
                 }
-                let mut planner = Planner::default();
+                let mut planner = Planner::for_bounce();
                 planner.plan(core.editor.project(), sounds, &mix, None, false);
                 let mut needs = planner.needs(start);
                 needs.retain(|need| need.start < end && need.end > start);
@@ -124,7 +124,7 @@ impl Bouncing {
                     return Ok(None);
                 }
                 let project = core.editor.project();
-                let mut planner = Planner::default();
+                let mut planner = Planner::for_bounce();
                 let plan = planner.plan(project, sounds, &mix, None, false);
                 // The tempo or the version may have changed during a long stretch.
                 *needs = planner.needs(start);
@@ -141,10 +141,12 @@ impl Bouncing {
                         track.clips.iter().chain(prints)
                     });
                     // A sound that is cut fades a moment longer than its region.
-                    let per_tick = project.bpm().samples_per_tick(SAMPLE_RATE);
-                    let moment = (0.005 * SAMPLE_RATE / per_tick).ceil() as Ticks;
                     let silent_from = clips.map(|clip| {
-                        let frames = (clip.end - clip.start) as f64 * per_tick;
+                        let moment = project
+                            .tempo()
+                            .after_frames(clip.end, 0.005 * SAMPLE_RATE)
+                            .ceil() as Ticks;
+                        let frames = project.tempo().frames_between(clip.start, clip.end);
                         let goes_on = clip.first_frame as f64 + frames;
                         let is_cut = goes_on + 1.0 < (clip.samples.len() / 2) as f64;
                         clip.end + if is_cut { moment } else { 0 }

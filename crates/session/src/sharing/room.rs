@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use moss_model::{Bpm, MAX_TIME, PersonId, Project, TICKS_PER_QUARTER, Ticks};
+use moss_model::{MAX_TIME, PersonId, Project, TICKS_PER_QUARTER, TempoMap, Ticks};
 use moss_sync::{Client, Room as Command};
 
 use crate::SAMPLE_RATE;
@@ -50,7 +50,8 @@ pub(super) struct Room {
     /// Comes back after leaving the room.
     own_cycle: Option<(Cycle, bool)>,
     /// The tempo that somebody else has set. They tell the room about it.
-    tempo_of_others: Option<Bpm>,
+    tempo_of_others: Option<TempoMap>,
+    playing_tempo: Option<TempoMap>,
 }
 
 /// Playing begins at `tick` when the clock of the server is at `at`.
@@ -126,7 +127,7 @@ impl Room {
         *self = Self {
             command: self.command,
             unanswered: self.unanswered,
-            tempo_of_others: self.tempo_of_others,
+            tempo_of_others: self.tempo_of_others.clone(),
             ..Self::default()
         };
     }
@@ -185,8 +186,9 @@ impl Room {
         let Some(command) = self.command.filter(|_| self.is_in_step) else {
             return;
         };
-        let bpm = core.editor.project().bpm();
-        let has_tempo = bpm.get() == command.bpm || self.tempo_of_others == Some(bpm);
+        let tempo = core.editor.project().tempo();
+        let has_tempo = self.playing_tempo.as_ref() == Some(tempo)
+            || self.tempo_of_others.as_ref() == Some(tempo);
         let has_cycle = core.transport.active_cycle() == cycle_of(&command);
         if !has_cycle {
             self.own_cycle = Some((core.transport.cycle, core.transport.cycle_is_on));
@@ -199,8 +201,8 @@ impl Room {
     }
 
     /// Changes of others have arrived, and with them this tempo.
-    pub fn others_have_set(&mut self, bpm: Bpm) {
-        self.tempo_of_others = Some(bpm);
+    pub fn others_have_set(&mut self, tempo: TempoMap) {
+        self.tempo_of_others = Some(tempo);
     }
 
     /// Makes what this computer does the command of the room, without a jump here.
@@ -211,7 +213,7 @@ impl Room {
             Some(start) if !start.is_correction => start.tick,
             _ if playing => {
                 let now = command(core, true, here as Ticks, 0);
-                position(&now, AHEAD).round() as Ticks
+                position(&now, AHEAD, core.editor.project().tempo()).round() as Ticks
             }
             _ => here.round() as Ticks,
         };
@@ -244,6 +246,7 @@ impl Room {
 
     fn obey(&mut self, core: &mut Core, now: i64) {
         let Some(command) = self.command else { return };
+        self.playing_tempo = Some(core.editor.project().tempo().clone());
         (self.is_in_step, self.wrong_since) = (true, None);
         let own = (core.transport.cycle, core.transport.cycle_is_on);
         self.own_cycle.get_or_insert(own);
@@ -261,7 +264,16 @@ impl Room {
             return;
         }
         let plays = core.transport.playing && self.start.is_none();
-        if plays && ahead(&command, core.engine.playhead(), now).abs() <= LIMIT {
+        if plays
+            && ahead(
+                &command,
+                core.engine.playhead(),
+                now,
+                core.editor.project().tempo(),
+            )
+            .abs()
+                <= LIMIT
+        {
             return;
         }
         self.start = Some(Start {
@@ -297,7 +309,16 @@ impl Room {
             return;
         };
         let heard = now + lead(core);
-        if let Some(start) = self.start {
+        let has_tempo = core
+            .editor
+            .project()
+            .tempo()
+            .bpm_at(ticks(command.beat) as f64)
+            .get()
+            == command.bpm;
+        if let Some(start) = self.start
+            && has_tempo
+        {
             if heard < start.at - NOW {
                 return;
             }
@@ -311,14 +332,19 @@ impl Room {
             };
             let is_late = (heard - start.at) as f64 > grace;
             let tick = match is_late {
-                true => position(&command, heard).round() as Ticks,
+                true => position(&command, heard, core.editor.project().tempo()).round() as Ticks,
                 false => start.tick,
             };
             core.play_from(tick);
             return;
         }
-        let has_tempo = core.editor.project().bpm().get() == command.bpm;
-        let error = ahead(&command, core.engine.playhead(), now).abs();
+        let error = ahead(
+            &command,
+            core.engine.playhead(),
+            now,
+            core.editor.project().tempo(),
+        )
+        .abs();
         if has_tempo && error <= DRIFT {
             self.wrong_since = None;
             return;
@@ -337,7 +363,9 @@ impl Room {
             }
         } else if since > Duration::from_millis(200) {
             if error > FAR {
-                core.play_from(position(&command, heard).round() as Ticks);
+                core.play_from(
+                    position(&command, heard, core.editor.project().tempo()).round() as Ticks,
+                );
                 self.wrong_since = None;
             } else {
                 self.start = Some(next_seam(&command, core.editor.project(), now));
@@ -372,7 +400,7 @@ fn command(core: &Core, playing: bool, tick: Ticks, at: i64) -> Command {
         playing,
         beat: beat(tick),
         server_time_us: at,
-        bpm: core.editor.project().bpm().get(),
+        bpm: core.editor.project().tempo().bpm_at(tick as f64).get(),
         cycle: cycle.map(|(start, end)| (beat(start), beat(end))),
         // The server counts.
         number: 0,
@@ -393,40 +421,39 @@ fn cycle_of(command: &Command) -> Cycle {
     (start < end).then_some((start, end))
 }
 
-fn micros_per_tick(command: &Command) -> f64 {
-    60e6 / (command.bpm * TICKS_PER_QUARTER as f64)
-}
-
 /// The position in ticks that everybody hears `at` a time. Before the start, as if
 /// it had been playing already.
-fn position(command: &Command, at: i64) -> f64 {
-    let start = command.beat * TICKS_PER_QUARTER as f64;
+fn position(command: &Command, at: i64, tempo: &TempoMap) -> f64 {
+    let start = tempo.frames_at(ticks(command.beat) as f64);
     let elapsed = at.saturating_sub(command.server_time_us) as f64;
-    let tick = start + elapsed / micros_per_tick(command);
+    let tick = start + elapsed * SAMPLE_RATE / 1e6;
     let tick = match cycle_of(command) {
         // As in the engine: what starts behind the cycle plays on.
-        Some((from, to)) if start < to as f64 && tick >= to as f64 => {
-            from as f64 + (tick - from as f64) % (to - from) as f64
+        Some((from, to))
+            if start < tempo.frames_at(to as f64) && tick >= tempo.frames_at(to as f64) =>
+        {
+            let from = tempo.frames_at(from as f64);
+            from + (tick - from) % (tempo.frames_at(to as f64) - from)
         }
         _ => tick,
     };
-    tick.clamp(0.0, MAX_TIME as f64)
+    tempo.tick_at(tick).clamp(0.0, MAX_TIME as f64)
 }
 
 /// How far somebody who hears `tick` is ahead of the room, in microseconds.
-fn ahead(command: &Command, tick: f64, at: i64) -> f64 {
-    let here = position(command, at);
-    let mut difference = tick - here;
+fn ahead(command: &Command, tick: f64, at: i64, tempo: &TempoMap) -> f64 {
+    let here = position(command, at, tempo);
+    let mut difference = tempo.frames_at(tick) - tempo.frames_at(here);
     if let Some((from, to)) = cycle_of(command) {
         let range = from as f64..to as f64;
         let start = command.beat * TICKS_PER_QUARTER as f64;
         // One of the two has jumped back already and the other one will.
         if range.contains(&tick) && (range.contains(&here) || range.contains(&start)) {
-            let length = (to - from) as f64;
+            let length = tempo.frames_between(from, to);
             difference -= length * (difference / length).round();
         }
     }
-    difference * micros_per_tick(command)
+    difference * 1e6 / SAMPLE_RATE
 }
 
 /// The next place where a correction is heard least: where the cycle jumps anyway, or
@@ -435,7 +462,7 @@ fn next_seam(command: &Command, project: &Project, now: i64) -> Start {
     // Look past the scheduling margin first. Otherwise a cycle shorter than
     // the margin would always be too close to its next jump.
     let earliest = now.saturating_add(100_000);
-    let here = position(command, earliest);
+    let here = position(command, earliest, project.tempo());
     let (seam, tick) = match cycle_of(command) {
         Some((from, to)) if here < to as f64 => (to, from),
         _ => {
@@ -443,7 +470,8 @@ fn next_seam(command: &Command, project: &Project, now: i64) -> Start {
             (line, line)
         }
     };
-    let wait = (seam as f64 - here) * micros_per_tick(command);
+    let wait = (project.tempo().frames_at(seam as f64) - project.tempo().frames_at(here)) * 1e6
+        / SAMPLE_RATE;
     Start {
         tick,
         at: earliest.saturating_add(wait.round() as i64),
@@ -472,7 +500,7 @@ mod tests {
     }
 
     fn beat_at(command: &Command, second: f64) -> f64 {
-        position(command, (second * 1e6) as i64) / BEAT
+        position(command, (second * 1e6) as i64, &TempoMap::default()) / BEAT
     }
 
     #[test]
@@ -498,11 +526,28 @@ mod tests {
     }
 
     #[test]
+    fn cycles_repeat_in_seconds_across_a_tempo_change() {
+        let command = playing(Some((4., 6.)));
+        let tempo = TempoMap::new(
+            moss_model::Bpm::default(),
+            [(
+                5 * TICKS_PER_QUARTER,
+                moss_model::Bpm::new(60.).unwrap(),
+                None,
+            )],
+        );
+        let at = |us| position(&command, command.server_time_us + us, &tempo) / BEAT;
+        assert_eq!(at(SECOND), 5.5);
+        assert_eq!(at(1_500_000), 4.);
+        assert_eq!(at(4_000_000), 5.5);
+    }
+
+    #[test]
     fn a_distance_knows_the_jump() {
         let command = playing(Some((3.0, 6.0)));
         let ahead = |beat: f64, second: f64| {
             let at = (second * 1e6) as i64;
-            (ahead(&command, beat * BEAT, at) / 1e3).round()
+            (ahead(&command, beat * BEAT, at, &TempoMap::default()) / 1e3).round()
         };
         assert_eq!(ahead(5.1, 10.5), 50.0);
         // The room has jumped to 3.0, and this one is still at 5.9.
@@ -513,7 +558,12 @@ mod tests {
             beat: 3.2,
             ..command
         };
-        let before = super::ahead(&command, 5.6 * BEAT, 10 * SECOND - 300_000);
+        let before = super::ahead(
+            &command,
+            5.6 * BEAT,
+            10 * SECOND - 300_000,
+            &TempoMap::default(),
+        );
         assert!(before.abs() < 1.0, "{before}");
     }
 
@@ -551,7 +601,7 @@ mod tests {
         let heard = seam.at + 25_000;
         let at = heard - lead(&rig.core);
         room.tick_at(&mut rig.core, at, None);
-        let gap = ahead(&command, rig.playhead(), heard);
+        let gap = ahead(&command, rig.playhead(), heard, &TempoMap::default());
         assert!(gap.abs() < 1_000.0, "{gap} us");
     }
 
@@ -576,7 +626,11 @@ mod tests {
             ..playing(None)
         };
         assert_eq!(cycle_of(&command), None);
-        assert!((0.0..=MAX_TIME as f64).contains(&position(&command, i64::MAX)));
+        assert!((0.0..=MAX_TIME as f64).contains(&position(
+            &command,
+            i64::MAX,
+            &TempoMap::default()
+        )));
         assert_eq!(ticks(command.beat), 0);
     }
 }

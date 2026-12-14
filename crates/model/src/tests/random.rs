@@ -911,7 +911,12 @@ fn of_audio_regions_the_one_that_starts_last_is_heard() {
             let expected = top.map(|clip| {
                 let recording = project.recording(clip.source).unwrap();
                 let into_pass = (tick - clip.start) % clip.length;
-                let source_tick = clip.source_start as f64 + into_pass as f64 / clip.ratio;
+                let ratio = if clip.follow_tempo {
+                    1.
+                } else {
+                    project.bpm().get() / recording.bpm.get()
+                };
+                let source_tick = clip.source_start as f64 + into_pass as f64 / ratio;
                 let per_tick = recording.bpm.samples_per_tick(crate::SAMPLE_RATE);
                 let frame = recording.beat_zero as f64 + source_tick * per_tick;
                 (recording.file, frame)

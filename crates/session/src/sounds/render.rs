@@ -316,17 +316,20 @@ impl Renders {
         let recipe = render.work.job.recipe();
         let published = match render.work.job {
             Work::Notes(job) => (core.editor)
-                .publish_version(NewVersion {
-                    source: job.source,
-                    slots: job.slots,
-                    recipe: job.recipe,
-                    file: written.file,
-                    gain: written.gain,
-                    bpm: render.bpm,
-                    beat_zero: 0,
-                    frames: written.frames,
-                    length: job.length,
-                })
+                .publish_version_with_tempo(
+                    NewVersion {
+                        source: job.source,
+                        slots: job.slots,
+                        recipe: job.recipe,
+                        file: written.file,
+                        gain: written.gain,
+                        bpm: render.bpm,
+                        beat_zero: 0,
+                        frames: written.frames,
+                        length: job.length,
+                    },
+                    &job.tempo,
+                )
                 .map(|_| ()),
             Work::Effects(job) => (core.editor)
                 .publish_print(&NewPrint {
@@ -550,7 +553,9 @@ impl Waiting {
                     clip.source == job.source
                         && clip.sound_from == job.sound_from
                         && clip.pinned.is_none()
-                        && project.render_job(clip).as_ref() == Some(&*job)
+                        && project
+                            .render_passes(clip)
+                            .any(|pass| project.render_job_at(clip, pass).as_ref() == Some(&*job))
                 });
                 is_heard.then_some(self)
             }
@@ -603,7 +608,10 @@ impl Render {
             }
         };
         Some(Self {
-            bpm: project.bpm(),
+            bpm: match &work.job {
+                Work::Notes(job) => job.tempo.bpm_at(0.),
+                Work::Effects(job) => job.tempo.bpm_at(0.),
+            },
             has_notes,
             ensemble: Ensemble::new(parts?),
             step,
@@ -665,7 +673,11 @@ fn again(project: &Project, track: TrackId, asked: &Asked) -> Vec<RenderJob> {
         .filter(|clip| {
             clip.kind == TrackKind::Instrument && clip.sound_from == track && clip.pinned.is_none()
         })
-        .filter_map(|clip| project.render_job(clip))
+        .flat_map(|clip| {
+            project
+                .render_passes(clip)
+                .filter_map(move |pass| project.render_job_at(clip, pass))
+        })
         .filter(|job| !asked.done.contains(&job.recipe.full))
         .collect()
 }
@@ -731,7 +743,7 @@ fn plan(project: &Project, job: &RenderJob) -> Option<Plan> {
             },
             ..PlanTrack::default()
         }],
-        bpm: project.bpm(),
+        tempo: job.tempo.clone(),
         bars,
         master_gain: 1.0,
     })

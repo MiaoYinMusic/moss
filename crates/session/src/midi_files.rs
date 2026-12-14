@@ -68,7 +68,7 @@ impl Session {
                     .collect()
             })
         })?;
-        let tempos = song.tempos.len().saturating_sub(usize::from(empty));
+        let tempos = if empty { 0 } else { song.tempos.len() };
         for (count, what) in [
             (tempos, "tempo events"),
             (
@@ -142,16 +142,24 @@ fn conductor(
     time: FileTime,
     skipped: &mut Vec<String>,
 ) -> Result<(), EditError> {
-    if let Some(&(_, micros)) = song.tempos.first() {
+    let mut tempos = BTreeMap::new();
+    for &(at, micros) in &song.tempos {
         let bpm = 60_000_000.0 / f64::from(micros);
         if !(Bpm::MIN..=Bpm::MAX).contains(&bpm) {
             return Err(EditError::OutOfRange(
-                "the first MIDI tempo must be between 20 and 400 BPM. Adjust it before importing",
+                "each MIDI tempo must be between 20 and 400 BPM. Adjust it before importing",
             ));
         }
-        if let Some(bpm) = Bpm::new(bpm) {
-            editor.set_bpm(bpm)?;
-        }
+        tempos.insert(time.tick(at)?, bpm);
+    }
+    if let Some(bpm) = tempos.remove(&0).and_then(Bpm::new) {
+        editor.set_bpm(bpm)?;
+    }
+    if !tempos.is_empty() {
+        editor.add_points(
+            moss_model::Automated::Tempo,
+            &tempos.into_iter().collect::<Vec<_>>(),
+        )?;
     }
     let mut changes = BTreeMap::new();
     let mut unsupported = 0;
@@ -260,7 +268,15 @@ fn export(project: &Project, ids: &[ClipId]) -> Result<Song, EditError> {
     };
     let mut song = Song {
         division: DIVISION,
-        tempos: vec![(0, (60_000_000.0 / project.bpm().get()).round() as u32)],
+        tempos: std::iter::once((bar.start, project.tempo().bpm_at(bar.start as f64)))
+            .chain(
+                project
+                    .tempo()
+                    .changes()
+                    .filter(|(t, _)| *t > bar.start && *t < end),
+            )
+            .map(|(at, bpm)| (tick(at), (60_000_000.0 / bpm.get()).round() as u32))
+            .collect(),
         ..Song::default()
     };
     let changes = project
@@ -376,7 +392,9 @@ mod tests {
             assert_eq!((note.start, note.end(), note.velocity), (2194, Q, 93));
             assert_eq!(after.controls(clip.source).len(), 5);
         }
-        assert!(r.tick().notices.join(" ").contains("tempo events (2)"));
+        assert!(!r.tick().notices.join(" ").contains("tempo events"));
+        assert_eq!(after.tempo().bpm_at(Q as f64).get(), 120.);
+        assert_eq!(after.tempo().bpm_at((2 * Q) as f64).get(), 150.);
         assert_eq!(r.undo(UndoScope::Edits).unwrap(), "Import MIDI File");
         // Deleted sources remain available for redo.
         assert_eq!(r.project().bars(), before.bars());
@@ -538,7 +556,7 @@ mod tests {
         let path = a.folder().join("selection.mid");
         a.export_midi_file(&ids, &path).unwrap();
         let song = midi_file::read(&path).unwrap();
-        assert_eq!(song.tempos, [(0, 600_000)]);
+        assert_eq!(song.tempos, [(0, 600_000), (960, 500_000), (1920, 400_000)]);
         assert_eq!(song.tracks.len(), 2);
         assert_eq!(song.tracks[1].name, "Bass");
         assert_eq!(song.tracks[1].notes[0].end, 960);

@@ -568,12 +568,14 @@ impl Timeline {
                     if c.id != drag.id {
                         continue;
                     }
-                    let ms = project.bpm().samples_per_tick(1000.);
+                    let ms = |a, b| {
+                        project.tempo().frames_between(a, b) * 1000. / moss_model::SAMPLE_RATE
+                    };
                     let offset = (snapped - c.start).clamp(0, c.length);
                     if drag.part == Part::FadeIn {
-                        shown.fade_in_ms = offset as f64 * ms;
+                        shown.fade_in_ms = ms(c.start, c.start + offset);
                     } else {
-                        shown.fade_out_ms = (c.length - offset) as f64 * ms;
+                        shown.fade_out_ms = ms(c.start + offset, c.end());
                     }
                 }
             }

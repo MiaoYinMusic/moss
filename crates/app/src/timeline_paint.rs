@@ -556,10 +556,10 @@ fn paint_clip(
         }
         if let Some(sections) = sections.as_ref().filter(|_| stride == 1) {
             takes_paint::comp(t, w, &body, c, sections, start - c.start, p);
-            body.fades(c, project.bpm().samples_per_tick(1000.), p);
+            body.fades(c, start, project.tempo(), p);
         } else if let Some(wave) = wave {
-            body.wave(wave, start, end, p);
-            body.fades(c, project.bpm().samples_per_tick(1000.), p);
+            body.wave(wave.at_pass(start), start, end, p);
+            body.fades(c, start, project.tempo(), p);
         }
         if let Some(color) = stripe {
             let at = point(body.visible.left(), body.bounds.top());
@@ -631,7 +631,13 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
         let palette = colors(row, colour, false);
         if let Some(body) = region(t, lane, start, end, palette, false, p) {
             let frames = previous.first_frame..previous.first_frame + previous.frames;
-            let wave = Waveform::preview(peaks, frames, end - start, p.column_ticks(t));
+            let wave = Waveform::preview(
+                peaks,
+                frames,
+                start..end,
+                w.project().tempo(),
+                p.column_ticks(t),
+            );
             body.wave(wave, start, end, p);
             body.title([].into_iter(), format!("Take {}", take - 1), 0., p);
         }
@@ -645,7 +651,8 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
         let wave = Waveform::preview(
             peaks,
             preview.first_frame..preview.first_frame + preview.frames,
-            preview.end - preview.start,
+            preview.start..preview.end,
+            w.project().tempo(),
             p.column_ticks(t),
         );
         body.wave(wave, preview.start, preview.end, p);
@@ -877,7 +884,7 @@ impl Body<'_> {
         }
     }
 
-    fn fades(&self, c: &Clip, ms: f64, p: &mut Painter) {
+    fn fades(&self, c: &Clip, start: Ticks, tempo: &moss_model::TempoMap, p: &mut Painter) {
         let b = self.bounds;
         for (duration, edge, direction) in [
             (c.fade_in_ms, b.left(), 1.),
@@ -886,7 +893,16 @@ impl Body<'_> {
             if duration <= 0. {
                 continue;
             }
-            let width = px((duration / ms / self.viewport.ticks_per_px()) as f32).min(b.size.width);
+            let at = if direction > 0. {
+                start
+            } else {
+                start + c.length
+            };
+            let ticks = tempo.after_frames(
+                at,
+                duration * direction as f64 * moss_model::SAMPLE_RATE / 1000.,
+            );
+            let width = px((ticks.abs() / self.viewport.ticks_per_px()) as f32).min(b.size.width);
             let steps = f32::from(width.max(b.size.height)).ceil() as usize;
             let visible = b.intersect(&self.lanes);
             // A long fade at high zoom can start millions of pixels away.

@@ -94,7 +94,7 @@ pub enum SourceKind {
     Recording(Recording),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Recording {
     pub file: FileHash,
     /// Length of the file. All frames are counted at
@@ -104,6 +104,7 @@ pub struct Recording {
     pub beat_zero: i64,
     /// The tempo that it was recorded at.
     pub bpm: Bpm,
+    pub tempo: crate::TempoMap,
     pub author: PersonId,
 }
 
@@ -184,8 +185,7 @@ pub struct Clip {
     /// The version that it stays with. `None`: the newest.
     pub pinned: Option<VersionId>,
     pub(crate) layer: i64,
-    /// Ticks of the timeline per tick of the source.
-    pub(crate) ratio: f64,
+    pub(crate) time: crate::tempo::ClipTime,
 }
 
 impl Clip {
@@ -208,19 +208,32 @@ impl Clip {
     /// The time in the source that is heard at `tick` of the timeline, in the
     /// first pass of a loop.
     pub fn to_source(&self, tick: Ticks) -> Ticks {
-        self.source_start + ((tick - self.start) as f64 / self.ratio).round() as Ticks
+        match self.time.ratio() {
+            Some(ratio) => {
+                self.source_start + ((tick - self.start) as f64 / ratio).round() as Ticks
+            }
+            None => self.source_at(self.start, tick as f64).round() as Ticks,
+        }
+    }
+
+    pub(crate) fn source_at(&self, pass: Ticks, tick: f64) -> f64 {
+        self.time.source(pass, self.source_start, tick)
     }
 
     /// The opposite of [`Self::to_source`].
     pub fn to_timeline(&self, source_tick: Ticks) -> Ticks {
-        self.start + ((source_tick - self.source_start) as f64 * self.ratio).round() as Ticks
+        match self.time.ratio() {
+            Some(ratio) => {
+                self.start + ((source_tick - self.source_start) as f64 * ratio).round() as Ticks
+            }
+            None => self.edge_at(source_tick),
+        }
     }
 
     /// Where a cut at this time of the source would lie on the timeline. What is on
     /// both sides of it ends and begins there.
     pub fn edge_at(&self, source_tick: Ticks) -> Ticks {
-        let scale = |ticks: Ticks| (ticks as f64 * self.ratio).round() as Ticks;
-        self.start + scale(source_tick) - scale(self.source_start)
+        self.time.edge(self.start, self.source_start, source_tick)
     }
 
     /// Where it is, said with its left edge.
@@ -248,6 +261,7 @@ pub struct Version {
     pub gain: f64,
     /// The tempo that it was rendered at.
     pub bpm: Bpm,
+    pub tempo: crate::TempoMap,
     /// The frame that lies on beat zero of the source.
     pub beat_zero: i64,
     pub frames: u64,
@@ -291,6 +305,8 @@ pub(crate) struct Versions {
 pub struct Project {
     pub(crate) name: String,
     pub(crate) bpm: Bpm,
+    pub(crate) tempo: crate::TempoMap,
+    pub(crate) bends: BTreeMap<crate::PointId, f64>,
     pub(crate) bars: Bars,
     /// Without the main output.
     pub(crate) tracks: BTreeMap<TrackId, Track>,
@@ -357,6 +373,14 @@ impl Dirty {
 impl Project {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn tempo(&self) -> &crate::TempoMap {
+        &self.tempo
+    }
+
+    pub fn bend(&self, id: crate::PointId) -> Option<f64> {
+        self.bends.get(&id).copied()
     }
 
     pub fn bpm(&self) -> Bpm {

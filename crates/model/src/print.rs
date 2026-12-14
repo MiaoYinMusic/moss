@@ -64,6 +64,7 @@ pub enum PassageSound {
 /// A file with the sound of a passage behind some effects.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Print {
+    pub tempo: crate::TempoMap,
     pub id: PrintId,
     pub file: FileHash,
     /// Multiply the samples by this: files are turned down before they clip.
@@ -107,6 +108,7 @@ pub struct Printed {
 /// A passage that has to be printed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PrintJob {
+    pub tempo: crate::TempoMap,
     pub passage: Passage,
     pub segment: Segment,
     /// The sound behind the segments before. `None`: there are none, so it is the
@@ -247,25 +249,32 @@ impl Project {
         let mut versions = HashMap::new();
         let mut passages: Vec<Passage> = Vec::new();
         for clip in clips {
-            let key = (clip.source, clip.sound_from, clip.pinned);
-            let found = versions
-                .entry(key)
-                .or_insert_with(|| self.version_for(clip).map(|(v, fit)| (v.id, fit)));
-            let Some((version, fit)) = *found else {
-                continue;
-            };
-            passages.extend(clip.passes().map(|(start, end)| Passage {
-                track,
-                start,
-                end,
-                clips: vec![clip.id],
-                sound: PassageSound::Notes {
-                    version,
-                    fit,
-                    zero: start - clip.source_start,
-                    gain_db: clip.gain_db,
-                },
-            }));
+            for (start, end) in clip.passes() {
+                let at = self
+                    .tempo
+                    .constant()
+                    .is_none()
+                    .then_some((start, clip.source_start));
+                let key = (clip.source, clip.sound_from, clip.pinned, at);
+                let found = versions
+                    .entry(key)
+                    .or_insert_with(|| self.version_at(clip, start).map(|(v, fit)| (v.id, fit)));
+                let Some((version, fit)) = *found else {
+                    continue;
+                };
+                passages.push(Passage {
+                    track,
+                    start,
+                    end,
+                    clips: vec![clip.id],
+                    sound: PassageSound::Notes {
+                        version,
+                        fit,
+                        zero: start - clip.source_start,
+                        gain_db: clip.gain_db,
+                    },
+                });
+            }
         }
         // The halves of a split region play on, and nothing sounds twice after two
         // people have split the same one.
@@ -314,7 +323,7 @@ impl Project {
         let ingredients = Ingredients {
             pieces: self.hashed_pieces(passage)?,
             length: end - start,
-            bpm: self.bpm().get().to_bits(),
+            bpm: self.tempo.bpm_at(start as f64).get().to_bits(),
             signatures: first.chain(later).map(signature).collect(),
             effects: effects.iter().map(|(_, hash)| *hash).collect(),
         };
@@ -322,6 +331,7 @@ impl Project {
         // Another number if prints become better, and everything is printed again.
         hash.update(b"moss print 1\0");
         hash.update(postcard::to_stdvec(&ingredients).ok()?);
+        self.tempo.from(start, end).hash_changes(&mut hash);
         Some((hash.finalize().into(), effects))
     }
 
@@ -362,7 +372,9 @@ impl Project {
                     first_frame: passage.start - zero,
                     frames: 0,
                     gain: gain_db.to_bits(),
-                    speed: (self.bpm().get() / version.bpm.get()).to_bits(),
+                    speed: (self.tempo.bpm_at(passage.start as f64).get()
+                        / version.tempo.bpm_at((passage.start - zero) as f64).get())
+                    .to_bits(),
                     fades: [0; 4],
                     // Whether it rings on at its end.
                     seams: [false, passage.end - zero < version.length],
@@ -465,7 +477,7 @@ impl Project {
             for piece in &pieces {
                 let part = print.part(piece, passage.start)?;
                 match parts.last_mut() {
-                    Some(last) if last.goes_on_in(&part, print, self.bpm()) => {
+                    Some(last) if last.goes_on_in(&part, print, self.tempo()) => {
                         last.end = part.end;
                         last.fade_out_ms = part.fade_out_ms;
                         last.last_frame = part.last_frame;
@@ -501,8 +513,8 @@ impl Project {
                 ..
             } => {
                 let version = self.version(*version)?;
-                let per_tick = version.bpm.samples_per_tick(SAMPLE_RATE);
-                let frame = |tick: Ticks| ((tick - zero) as f64 * per_tick).round() as i64;
+                let frame =
+                    |tick: Ticks| version.tempo.frames_at((tick - zero) as f64).round() as i64;
                 let (first, last) = (frame(passage.start), frame(passage.end));
                 vec![PrintPiece {
                     file: version.file,
@@ -511,7 +523,8 @@ impl Project {
                     first_frame: version.beat_zero + first,
                     frames: last.saturating_sub(first).unsigned_abs(),
                     gain_db: *gain_db,
-                    speed: self.bpm().get() / version.bpm.get(),
+                    speed: self.tempo.bpm_at(passage.start as f64).get()
+                        / version.tempo.bpm_at((passage.start - zero) as f64).get(),
                     fade_in_ms: 0.0,
                     fade_out_ms: 0.0,
                     flex: None,
@@ -564,6 +577,7 @@ impl Project {
                     // Whoever comes later in the strip waits for this one.
                     if is_mine(segment) && planned.insert(recipe) {
                         jobs.push(PrintJob {
+                            tempo: self.tempo.from(passage.start, passage.end),
                             passage: passage.clone(),
                             segment: segment.clone(),
                             input,
@@ -634,7 +648,7 @@ impl Print {
         let (own_first, own_last) = (own.first_frame, own.first_frame + own.frames as i64);
         let starts = first.abs_diff(own_first) <= 1;
         let ends = last.abs_diff(own_last) <= 1;
-        let begin = own.start as f64 * self.bpm.samples_per_tick(SAMPLE_RATE);
+        let begin = self.tempo.frames_at(own.start as f64);
         let offset = (first - own_first).max(0) as f64 / piece.speed;
         let is_last = index + 1 == self.pieces.len();
         Some(Printed {
@@ -661,9 +675,8 @@ impl Print {
 
 impl Printed {
     /// Whether `next` is the same sound going on, so that no seam may be heard.
-    fn goes_on_in(&self, next: &Self, print: &Print, bpm: Bpm) -> bool {
-        let per_tick = bpm.samples_per_tick(SAMPLE_RATE);
-        let end = self.first_frame as f64 + (self.end - self.start) as f64 * per_tick;
+    fn goes_on_in(&self, next: &Self, print: &Print, tempo: &crate::TempoMap) -> bool {
+        let end = self.first_frame as f64 + tempo.frames_between(self.start, self.end);
         self.print == print.id
             && self.end == next.start
             && (end - next.first_frame as f64).abs() <= 2.0
@@ -694,8 +707,15 @@ impl Prints {
         self.all.keys().copied()
     }
 
-    pub fn insert(&mut self, id: PrintId, created: ChangeId, birth: &PrintBirth) {
+    pub fn insert(
+        &mut self,
+        id: PrintId,
+        created: ChangeId,
+        birth: &PrintBirth,
+        tempo: crate::TempoMap,
+    ) {
         let print = Print {
+            tempo,
             id,
             file: birth.file,
             gain: match birth.gain {
