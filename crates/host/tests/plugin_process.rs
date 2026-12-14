@@ -76,7 +76,10 @@ fn main() -> ExitCode {
         log,
     });
 
-    let tests: [Test; 20] = [
+    let tests: [Test; 23] = [
+        ("parameter requests and edits", parameter_requests),
+        ("sample accurate automation", automation),
+        ("window gestures", gestures),
         ("mapped controllers and reset", controllers_and_reset),
         ("offline rendering and failure", offline_rendering),
         ("a render waits for sounds", a_render_waits_for_sounds),
@@ -279,6 +282,184 @@ fn control(offset: u32, controller: u8, value: f32) -> NoteEvent {
         key: 0,
         kind: NoteKind::Control { controller, value },
     }
+}
+
+fn point(offset: u32, id: u32, value: f32) -> NoteEvent {
+    NoteEvent {
+        offset,
+        key: 0,
+        kind: NoteKind::Parameter { id, value },
+    }
+}
+
+fn parameter_requests(plugins: &Plugins) {
+    let rig = plugins.load(OBEDIENT).unwrap();
+    let plugin = &rig.process;
+    let list = wait_for(plugin.parameters(), LONG).unwrap().unwrap();
+    assert_eq!(list.len(), 20_000);
+    assert_eq!(list.last().unwrap().id, 21000);
+    let level = &list[0];
+    assert_eq!(level.id, 1001);
+    assert_eq!(level.title, "Level");
+    assert_eq!(level.short_title, "Lvl");
+    assert_eq!(level.units, "dB");
+    assert_eq!(level.default_normalized, 0.75);
+    assert!(level.can_automate && !level.is_read_only && !level.is_hidden);
+    assert!(list[1].is_list && list[1].step_count == 3);
+    assert!(list[2].is_read_only && list[2].is_hidden && !list[2].can_automate);
+    assert!(list[3].is_bypass && list[3].step_count == 1);
+    assert_eq!(list[4].title, "Parameter 1005");
+    assert_eq!(list[4].short_title.chars().count(), 128);
+    assert_eq!(list[4].units, "");
+    assert_eq!(list[4].default_normalized, 0.0);
+    assert_eq!(list[4].step_count, 0);
+    assert_eq!(list[5].title, "Parameter 1006");
+    let text = plugin.text_of(1001, 0.5);
+    let value = plugin.value_of(1001, "-6.0 dB");
+    assert_eq!(wait_for(value, LONG).unwrap(), Ok(0.5));
+    assert_eq!(wait_for(text, LONG).unwrap().unwrap(), "-6.0 dB");
+    assert!(
+        wait_for(plugin.value_of(1001, "NaN dB"), LONG)
+            .unwrap()
+            .is_err()
+    );
+    assert!(
+        wait_for(plugin.value_of(1001, &"a".repeat(128)), LONG)
+            .unwrap()
+            .is_err()
+    );
+    assert!(wait_for(plugin.text_of(1002, 0.5), LONG).unwrap().is_err());
+    assert!(
+        wait_for(plugin.parameter_values(&[0]), LONG)
+            .unwrap()
+            .is_err()
+    );
+    let before = plugin.changes();
+    for (id, v) in [(1003, 0.1), (0, 0.2), (1009, 0.7), (1001, f64::NAN)] {
+        assert!(matches!(
+            wait_for(plugin.set_parameter(id, v), LONG),
+            Some(Err(PluginError::Refused(_)))
+        ));
+    }
+    assert_eq!(before, plugin.changes());
+    // No real blocks. 1007 reads the component and 1010 the controller.
+    drop(plugin.set_parameter(1001, 0.625));
+    assert_eq!(
+        wait_for(plugin.parameter_values(&[1007, 1010, 1001]), LONG)
+            .unwrap()
+            .unwrap(),
+        [0.625; 3]
+    );
+    assert_eq!(plugin.changes(), before + 1);
+    let old = plugin.parameter_revision();
+    wait_for(plugin.set_parameter(1004, 2.0), LONG)
+        .unwrap()
+        .unwrap();
+    wait_until("a parameter restart", || plugin.parameter_revision() != old);
+    assert_eq!(
+        wait_for(plugin.parameters(), LONG).unwrap().unwrap()[0].title,
+        "Trim"
+    );
+    assert_eq!(
+        wait_for(plugin.parameter_values(&[1004]), LONG)
+            .unwrap()
+            .unwrap(),
+        [1.0]
+    );
+    assert_eq!(plugin.changes(), before + 2);
+    let crash = plugin.text_of(1008, 0.5);
+    let pending = plugin.parameters();
+    assert!(matches!(
+        wait_for(crash, LONG),
+        Some(Err(PluginError::Ended(_)))
+    ));
+    assert!(matches!(
+        wait_for(pending, LONG),
+        Some(Err(PluginError::Ended(_)))
+    ));
+}
+
+fn automation(plugins: &Plugins) {
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    let values = |plugin: &PluginProcess| {
+        wait_for(plugin.parameter_values(&[1010, 1003]), LONG)
+            .unwrap()
+            .unwrap()
+    };
+    // Drain the change the test plugin reports during initialization.
+    values(&rig.process);
+    rig.process.take_edits();
+    let before = rig.process.changes();
+    let (_, right) = rig.block(
+        Instant::now() + LONG,
+        &[
+            point(0, 1001, -2.0),
+            point(1, 1001, 0.25),
+            control(1, 1, 0.5),
+            point(2, 1002, 3.0),
+            point(3, 1001, f32::NAN),
+            point(4, 1001, 0.75),
+        ],
+    );
+    assert_eq!(&right[..5], &[1.0, 1.25, 3.0, 0.0, 1.75]);
+    let start = Instant::now();
+    for _ in 0..64 {
+        rig.block(Instant::now() + LONG, &[point(0, 1001, 0.25)]);
+    }
+    rig.block(Instant::now() + LONG, &[point(8, 1001, 0.5)]);
+    wait_until("last value on controller", || {
+        values(&rig.process)[0] == 0.5
+    });
+    let displays = values(&rig.process)[1] * 1000.0;
+    assert!(displays >= 1.0 && displays <= 2.0 + start.elapsed().as_secs_f64() * 31.0);
+    assert_eq!(rig.process.changes(), before);
+    assert!(rig.process.take_edits().is_empty());
+    // A complete live block must still fit after a missed block.
+    let full = std::array::from_fn::<_, { moss_engine::MAX_EVENTS }, _>(|i| {
+        point(1, 2000 + i as u32, 0.5)
+    });
+    rig.play_within(Duration::ZERO, &[point(7, 1001, 0.25)]);
+    let (_, right) = rig.block(Instant::now() + LONG, &full);
+    assert_eq!(right[0], 1.25);
+    assert_eq!(
+        right[1],
+        (0..full.len()).map(|i| 1000.5 + i as f32).sum::<f32>()
+    );
+}
+
+fn gestures(plugins: &Plugins) {
+    use moss_host::ParameterEdit::*;
+    let mut rig = plugins.load(OBEDIENT).unwrap();
+    let plugin = &rig.process;
+    wait_for(plugin.parameter_values(&[1001]), LONG)
+        .unwrap()
+        .unwrap();
+    plugin.take_edits();
+    let start = moss_engine::host_time();
+    wait_for(plugin.open_editor(), LONG).unwrap().unwrap();
+    let mut edits = Vec::new();
+    wait_until("worker edit", || {
+        edits.extend(plugin.take_edits());
+        edits.last().is_some_and(|e| e.edit == Moved(1002, 0.75))
+    });
+    let end = moss_engine::host_time();
+    assert_eq!(
+        edits.iter().map(|e| e.edit).collect::<Vec<_>>(),
+        [
+            Touched(1001),
+            Moved(1001, 0.5),
+            Released(1001),
+            Moved(1002, 0.75)
+        ]
+    );
+    assert!(edits.windows(2).all(|p| p[0].host_nanos <= p[1].host_nanos));
+    for e in edits {
+        assert!((start..=end).contains(&moss_engine::host_time_from_nanos(e.host_nanos)));
+    }
+    assert!(plugin.is_editor_open());
+    let (_, right) = rig.block(Instant::now() + LONG, &[]);
+    assert_eq!(right[0], 1.5 + 2.75);
+    assert_eq!(right[1..], [0.0; FRAMES - 1]);
 }
 
 fn controllers_and_reset(plugins: &Plugins) {
@@ -559,8 +740,21 @@ fn a_late_plugin_catches_up(plugins: &Plugins) {
     let missed = [note(60, false), note(64, true), note(67, true)];
     assert_eq!(rig.play(&missed).0, (0.0, 0.0));
     assert_eq!(rig.process.timing().late, late + 2);
+    rig.play(&[point(3, 1001, 0.125), point(5, 1002, 0.25)]);
+    rig.play(&[point(6, 1001, 0.5), point(7, 1002, f32::NAN)]);
     rig.input = 0.5;
-    assert_eq!(rig.hear(&[]).0, 0.75);
+    let mut block = None;
+    wait_until("the stalled block", || {
+        let result = rig.block(Instant::now() + LONG, &[]);
+        if result.0[0] == 0.0 {
+            return false;
+        }
+        block = Some(result);
+        true
+    });
+    let (left, right) = block.unwrap();
+    assert_eq!(left[0], 0.75);
+    assert_eq!(right[0], 1.5 + 2.25);
 }
 
 fn a_plugin_without_time_is_left_alone(plugins: &Plugins) {

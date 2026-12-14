@@ -53,6 +53,7 @@ pub struct Instance {
     states_loaded: AtomicU32,
     active: bool,
     pub midi: MidiMapping,
+    pub playback: crate::playback::Playback,
     pub process_mode: i32,
     _factory: Factory,
 }
@@ -85,6 +86,7 @@ impl Instance {
             states_loaded: AtomicU32::new(0),
             active: false,
             midi: MidiMapping::default(),
+            playback: crate::playback::Playback::default(),
             process_mode: kRealtime as i32,
             _factory: factory,
         };

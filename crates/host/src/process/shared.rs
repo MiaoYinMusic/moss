@@ -19,7 +19,8 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::KeyQueue;
-use moss_engine::{MAX_BLOCK, MAX_EVENTS, NoteEvent, Transport};
+use crate::processor::BLOCK_EVENTS;
+use moss_engine::{MAX_BLOCK, NoteEvent, Transport};
 
 /// An arbitrary nonzero word could be damage from a crash.
 pub const QUIT: u32 = u32::from_le_bytes(*b"QUIT");
@@ -47,6 +48,11 @@ pub struct Shared {
     pub plugin_nanos: AtomicU64,
     pub latency: AtomicU32,
     pub keys: KeyQueue,
+    pub edits: crate::gestures::EditQueue,
+    pub parameter_revision: AtomicU32,
+    /// Change number of an outstanding parameter edit, or zero. The processor
+    /// can hang in a parameter flush with no ordinary block outstanding.
+    pub setting: AtomicU32,
     /// Counts up while the main thread handles events.
     pub heartbeat: AtomicU32,
     pub editor_open: AtomicU32,
@@ -62,7 +68,7 @@ struct Block {
     deadline: Instant,
     frames: usize,
     note_count: usize,
-    notes: [NoteEvent; MAX_EVENTS],
+    notes: [NoteEvent; BLOCK_EVENTS],
     left: [f32; MAX_BLOCK],
     right: [f32; MAX_BLOCK],
 }
@@ -88,7 +94,7 @@ impl SharedMemory {
     }
 
     /// Hands a block to the plugin. Returns `false`, and does nothing, if it is
-    /// still busy. Takes at most [`MAX_EVENTS`] notes and [`MAX_BLOCK`] frames.
+    /// still busy. Takes at most [`BLOCK_EVENTS`] notes and [`MAX_BLOCK`] frames.
     ///
     /// Only one thread may call this and [`receive_result`](Self::receive_result).
     pub fn send(
@@ -113,7 +119,7 @@ impl SharedMemory {
             (&raw mut (*block).frames).write(frames);
             let slots = (&raw mut (*block).notes).cast::<NoteEvent>();
             let mut note_count = 0;
-            for note in notes.take(MAX_EVENTS) {
+            for note in notes.take(BLOCK_EVENTS) {
                 slots.add(note_count).write(note);
                 note_count += 1;
             }
@@ -523,10 +529,10 @@ mod tests {
     #[test]
     fn too_many_notes_are_cut_off() {
         let (app, plugin) = pair();
-        let notes = std::iter::repeat_n(NOTE, MAX_EVENTS + 9);
+        let notes = std::iter::repeat_n(NOTE, BLOCK_EVENTS + 9);
         assert!(app.send(&TRANSPORT, notes, soon(), &[0.0], &[0.0]));
         assert!(plugin.serve(Duration::ZERO, |block| {
-            assert_eq!(block.notes.len(), MAX_EVENTS);
+            assert_eq!(block.notes.len(), BLOCK_EVENTS);
         }));
     }
 

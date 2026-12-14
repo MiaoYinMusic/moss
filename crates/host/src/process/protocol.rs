@@ -9,7 +9,9 @@ use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 
 use crate::com::MemoryStream;
-use crate::{AudioConfig, PluginInfo};
+use crate::{AudioConfig, MAX_PARAMETERS, ParameterInfo, PluginInfo};
+
+const MAX_TEXT: usize = 128 * 3;
 
 // A component and a controller, plus the header and both lengths.
 const MAX_STATE: u64 = 2 * MemoryStream::MAX_SIZE + 8 + 4 + 16 + 2 * 8;
@@ -24,6 +26,11 @@ pub enum Request {
     /// The reply is the state.
     SaveState,
     LoadState(Vec<u8>),
+    Parameters,
+    Values(Vec<u32>),
+    TextOf(u32, f64),
+    ValueOf(u32, String),
+    SetParameter(u32, f64),
 }
 
 /// The result, which is empty for most requests, or why it did not work.
@@ -32,7 +39,11 @@ pub type Reply = Result<Vec<u8>, String>;
 impl Request {
     pub fn reply_limit(&self) -> u64 {
         match self {
-            Self::Load(..) => 0,
+            Self::Parameters => (MAX_PARAMETERS * (17 + 3 * (2 + MAX_TEXT))) as u64,
+            Self::Values(ids) => ids.len() as u64 * 8,
+            Self::TextOf(..) => MAX_TEXT as u64,
+            Self::ValueOf(..) => 8,
+            Self::Load(..) | Self::SetParameter(..) => 0,
             Self::SaveState => MAX_STATE,
             Self::OpenEditor | Self::CloseEditor | Self::LoadState(_) => 0,
         }
@@ -47,11 +58,34 @@ impl Request {
             Request::CloseEditor => write_message(to, 2, &[]),
             Request::SaveState => write_message(to, 3, &[]),
             Request::LoadState(state) => write_message(to, 4, state),
+            Request::Parameters => write_message(to, 6, &[]),
+            Request::Values(ids) => {
+                let body: Vec<_> = ids.iter().flat_map(|id| id.to_le_bytes()).collect();
+                write_message(to, 7, &body)
+            }
+            Request::TextOf(id, value) | Request::SetParameter(id, value) => {
+                let tag = if matches!(self, Request::TextOf(..)) {
+                    8
+                } else {
+                    10
+                };
+                let mut body = id.to_le_bytes().to_vec();
+                body.extend_from_slice(&value.to_le_bytes());
+                write_message(to, tag, &body)
+            }
+            Request::ValueOf(id, text) => {
+                let mut body = id.to_le_bytes().to_vec();
+                body.extend_from_slice(text.as_bytes());
+                write_message(to, 9, &body)
+            }
         }
     }
 
     pub fn read(from: &mut impl Read) -> io::Result<Self> {
         let (tag, length) = read_header(from)?;
+        if tag >= 6 && length > (4 * MAX_PARAMETERS) as u64 {
+            return Err(damaged());
+        }
         let body = read_body(from, length)?;
         Ok(match tag {
             0 | 5 => {
@@ -62,6 +96,32 @@ impl Request {
             2 => Request::CloseEditor,
             3 => Request::SaveState,
             4 => Request::LoadState(body),
+            6 if body.is_empty() => Request::Parameters,
+            7 if body.len().is_multiple_of(4) => Request::Values(
+                body.as_chunks()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_le_bytes)
+                    .collect(),
+            ),
+            8 | 10 if length == 12 => {
+                let (id, rest) = body.split_first_chunk().ok_or_else(damaged)?;
+                let id = u32::from_le_bytes(*id);
+                let value = decode_value(rest).ok_or_else(damaged)?;
+                if tag == 8 {
+                    Request::TextOf(id, value)
+                } else {
+                    Request::SetParameter(id, value)
+                }
+            }
+            9 if body.len() <= MAX_TEXT + 4 => {
+                let (id, rest) = body.split_first_chunk().ok_or_else(damaged)?;
+                Request::ValueOf(
+                    u32::from_le_bytes(*id),
+                    String::from_utf8(rest.to_vec()).map_err(|_| damaged())?,
+                )
+            }
             _ => return Err(damaged()),
         })
     }
@@ -158,6 +218,66 @@ fn decode_load(mut body: &[u8]) -> Option<(PluginInfo, AudioConfig)> {
     Some((info, config))
 }
 
+pub fn decode_value(bytes: &[u8]) -> Option<f64> {
+    let value = f64::from_le_bytes(*bytes.as_array()?);
+    (0.0..=1.0).contains(&value).then_some(value)
+}
+
+pub fn encode_parameters(parameters: &[ParameterInfo]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in parameters {
+        out.extend_from_slice(&p.id.to_le_bytes());
+        out.extend_from_slice(&p.step_count.to_le_bytes());
+        out.extend_from_slice(&p.default_normalized.to_le_bytes());
+        out.push(
+            p.can_automate as u8
+                | (p.is_read_only as u8) << 1
+                | (p.is_hidden as u8) << 2
+                | (p.is_list as u8) << 3
+                | (p.is_bypass as u8) << 4,
+        );
+        for field in [&p.title, &p.short_title, &p.units] {
+            out.extend_from_slice(&(field.len() as u16).to_le_bytes());
+            out.extend_from_slice(field.as_bytes());
+        }
+    }
+    out
+}
+
+pub fn decode_parameters(mut body: &[u8]) -> Option<Vec<ParameterInfo>> {
+    let mut parameters = Vec::new();
+    while !body.is_empty() {
+        if parameters.len() == MAX_PARAMETERS {
+            return None;
+        }
+        let id = u32::from_le_bytes(*body.split_off(..4)?.as_array()?);
+        let step_count = u32::from_le_bytes(*body.split_off(..4)?.as_array()?);
+        let default_normalized = decode_value(body.split_off(..8)?)?;
+        let flags = *body.split_off_first()?;
+        let mut text = || {
+            let len = u16::from_le_bytes(*body.split_off(..2)?.as_array()?) as usize;
+            if len > MAX_TEXT {
+                return None;
+            }
+            String::from_utf8(body.split_off(..len)?.to_vec()).ok()
+        };
+        parameters.push(ParameterInfo {
+            id,
+            step_count,
+            default_normalized,
+            title: text()?,
+            short_title: text()?,
+            units: text()?,
+            can_automate: flags & 1 != 0,
+            is_read_only: flags & 2 != 0,
+            is_hidden: flags & 4 != 0,
+            is_list: flags & 8 != 0,
+            is_bypass: flags & 16 != 0,
+        });
+    }
+    Some(parameters)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,10 +318,32 @@ mod tests {
             Request::CloseEditor,
             Request::SaveState,
             Request::LoadState(b"state".into()),
+            Request::Parameters,
+            Request::Values(vec![0, u32::MAX]),
+            Request::TextOf(4, 0.5),
+            Request::ValueOf(1, "−6 dB".into()),
+            Request::SetParameter(2, 0.25),
         ] {
             let received = Request::read(&mut &send(&request)[..]).unwrap();
             assert_eq!(format!("{received:?}"), format!("{request:?}"));
         }
+    }
+
+    #[test]
+    fn rejects_damaged_parameter_replies() {
+        assert_eq!(decode_value(&f64::NAN.to_le_bytes()), None);
+        assert_eq!(decode_value(&1.1f64.to_le_bytes()), None);
+        let mut body = vec![0; 17];
+        body.extend_from_slice(&[1, 0, b'a', 0, 0, 0, 0]);
+        assert_eq!(decode_parameters(&body).unwrap()[0].title, "a");
+        for end in 1..body.len() {
+            assert!(decode_parameters(&body[..end]).is_none());
+        }
+        body[19] = 0xff;
+        assert!(decode_parameters(&body).is_none());
+        body[17] = 0xff;
+        body[18] = 0xff;
+        assert!(decode_parameters(&body).is_none());
     }
 
     #[test]

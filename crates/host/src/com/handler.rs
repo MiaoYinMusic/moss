@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use vst3::Class;
 use vst3::Steinberg::Vst::RestartFlags_::kParamValuesChanged;
@@ -9,6 +9,8 @@ use vst3::Steinberg::Vst::{
 use vst3::Steinberg::{FIDString, TBool, int32, kNotImplemented, kResultOk, tresult};
 
 use crate::edits::PendingEdits;
+use crate::gestures::{EditQueue, ParameterEdit};
+use crate::parameters::normalized;
 
 /// Receives what the plugin's controller and editor have to say.
 ///
@@ -17,6 +19,8 @@ use crate::edits::PendingEdits;
 #[derive(Default)]
 pub struct ComponentHandler {
     pub edits: PendingEdits,
+    pub gestures: EditQueue,
+    setting: AtomicU64,
     restart_flags: AtomicI32,
     changes: AtomicU32,
 }
@@ -32,7 +36,20 @@ impl ComponentHandler {
         self.changes.load(Ordering::Relaxed)
     }
 
-    fn count_change(&self) {
+    /// Some controllers call the handler back from setParamNormalized.
+    /// Only the main thread calls this, but echoes can come from another.
+    pub fn setting<T>(&self, id: u32, set: impl FnOnce() -> T) -> T {
+        self.setting.store(u64::from(id) + 1, Ordering::Release);
+        let result = set();
+        self.setting.store(0, Ordering::Release);
+        result
+    }
+
+    fn echo(&self, id: u32) -> bool {
+        self.setting.load(Ordering::Acquire) == u64::from(id) + 1
+    }
+
+    pub fn count_change(&self) {
         self.changes.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -42,23 +59,33 @@ impl Class for ComponentHandler {
 }
 
 impl IComponentHandlerTrait for ComponentHandler {
-    unsafe fn beginEdit(&self, _id: ParamID) -> tresult {
+    unsafe fn beginEdit(&self, id: ParamID) -> tresult {
+        if !self.echo(id) {
+            self.gestures.record(ParameterEdit::Touched(id));
+        }
         kResultOk
     }
 
     unsafe fn performEdit(&self, id: ParamID, value: ParamValue) -> tresult {
-        self.edits.record(id, value);
-        self.count_change();
+        if !self.echo(id)
+            && let Some(value) = normalized(value)
+        {
+            self.gestures.record(ParameterEdit::Moved(id, value));
+            self.count_change();
+        }
         kResultOk
     }
 
-    unsafe fn endEdit(&self, _id: ParamID) -> tresult {
+    unsafe fn endEdit(&self, id: ParamID) -> tresult {
+        if !self.echo(id) {
+            self.gestures.record(ParameterEdit::Released(id));
+        }
         kResultOk
     }
 
     unsafe fn restartComponent(&self, flags: int32) -> tresult {
         self.restart_flags.fetch_or(flags, Ordering::Relaxed);
-        if flags & kParamValuesChanged != 0 {
+        if flags & kParamValuesChanged != 0 && self.setting.load(Ordering::Acquire) == 0 {
             self.count_change();
         }
         kResultOk
@@ -68,7 +95,7 @@ impl IComponentHandlerTrait for ComponentHandler {
 impl IComponentHandler2Trait for ComponentHandler {
     /// Some plugins report changes that are not parameters only here.
     unsafe fn setDirty(&self, state: TBool) -> tresult {
-        if state != 0 {
+        if state != 0 && self.setting.load(Ordering::Acquire) == 0 {
             self.count_change();
         }
         kResultOk

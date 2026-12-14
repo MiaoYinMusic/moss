@@ -23,8 +23,9 @@ use super::protocol::{self, Reply, Request};
 use super::remote::{RemoteProcessor, Timing, TimingCounters};
 use super::shared::{QUIT, SharedMemory};
 use super::{CLOSING_TIME, KeyPress, VARIABLE};
+use crate::parameters::normalized;
 use crate::state::State;
-use crate::{AudioConfig, PluginInfo};
+use crate::{AudioConfig, MAX_PARAMETERS, ParameterInfo, PluginInfo, TimedEdit};
 
 const OFFLINE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -145,7 +146,12 @@ impl PluginProcess {
         }
         let shared = &process.shared;
         let heartbeat = shared.heartbeat.load(Ordering::Relaxed);
-        let unfinished = (!shared.is_idle()).then(|| shared.finished());
+        let setting = shared.setting.load(Ordering::Relaxed);
+        let unfinished = if !shared.is_idle() {
+            Some(shared.finished())
+        } else {
+            (setting != 0).then_some(setting)
+        };
         // Both have to look every time.
         if self.main_thread.is_stuck(Some(heartbeat)) | self.audio_thread.is_stuck(unfinished) {
             Health::NotResponding
@@ -214,6 +220,99 @@ impl PluginProcess {
         async { reply.await.map(drop) }
     }
 
+    /// Changes when the plugin asks to refresh parameter titles or values.
+    pub fn parameter_revision(&self) -> u32 {
+        self.link
+            .process
+            .shared
+            .parameter_revision
+            .load(Ordering::Acquire)
+    }
+
+    /// Editor callbacks since the last poll. A move can arrive without a touch.
+    pub fn take_edits(&self) -> Vec<TimedEdit> {
+        self.link.process.shared.edits.take()
+    }
+
+    /// The first 20,000 parameter slots, omitting unusable or repeated ids.
+    pub fn parameters(
+        &self,
+    ) -> impl Future<Output = Result<Vec<ParameterInfo>, PluginError>> + use<> {
+        let reply = self.link.request(Request::Parameters);
+        async move { protocol::decode_parameters(&reply.await?).ok_or_else(bad_parameter_reply) }
+    }
+
+    /// Current normalized values in request order. Unknown ids fail the request.
+    pub fn parameter_values(
+        &self,
+        ids: &[u32],
+    ) -> impl Future<Output = Result<Vec<f64>, PluginError>> + use<> {
+        let count = ids.len();
+        let reply =
+            (count <= MAX_PARAMETERS).then(|| self.link.request(Request::Values(ids.to_vec())));
+        async move {
+            let bytes = reply
+                .ok_or_else(|| {
+                    PluginError::Refused("Request at most 20,000 parameters at once.".into())
+                })?
+                .await?;
+            if bytes.len() != 8 * count {
+                return Err(bad_parameter_reply());
+            }
+            bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|bytes| protocol::decode_value(bytes))
+                .collect::<Option<_>>()
+                .ok_or_else(bad_parameter_reply)
+        }
+    }
+
+    /// Format a normalized value using the plugin's display units.
+    pub fn text_of(
+        &self,
+        id: u32,
+        value: f64,
+    ) -> impl Future<Output = Result<String, PluginError>> + use<> {
+        let reply = normalized(value).map(|v| self.link.request(Request::TextOf(id, v)));
+        async move {
+            let bytes = reply.ok_or_else(bad_value)?.await?;
+            String::from_utf8(bytes).map_err(|_| bad_parameter_reply())
+        }
+    }
+
+    /// Parse display text to a normalized value using the plugin.
+    pub fn value_of(
+        &self,
+        id: u32,
+        text: &str,
+    ) -> impl Future<Output = Result<f64, PluginError>> + use<> {
+        let reply =
+            (text.len() <= 127 * 3 && !text.contains('\0') && text.encode_utf16().count() <= 127)
+                .then(|| self.link.request(Request::ValueOf(id, text.to_owned())));
+        async move {
+            let bytes = reply
+                .ok_or_else(|| {
+                    PluginError::Refused(
+                        "Enter at most 127 UTF-16 units without null characters.".into(),
+                    )
+                })?
+                .await?;
+            protocol::decode_value(&bytes).ok_or_else(bad_parameter_reply)
+        }
+    }
+
+    /// Edit a writable parameter. Finite values are clamped to 0..=1.
+    pub fn set_parameter(
+        &self,
+        id: u32,
+        value: f64,
+    ) -> impl Future<Output = Result<(), PluginError>> + use<> {
+        let reply = normalized(value).map(|v| self.link.request(Request::SetParameter(id, v)));
+        async move { reply.ok_or_else(bad_value)?.await.map(drop) }
+    }
+
     /// Asks for the plugin's settings, for [`load_state`](Self::load_state).
     ///
     /// Two saves of the same settings can differ, so do not compare the bytes.
@@ -249,6 +348,16 @@ impl PluginProcess {
     pub fn kill(&self) {
         self.link.process.kill();
     }
+}
+
+fn bad_value() -> PluginError {
+    PluginError::Refused("Enter a finite parameter value between 0 and 1.".into())
+}
+
+fn bad_parameter_reply() -> PluginError {
+    PluginError::Refused(
+        "The plug-in returned damaged parameter data. Reload it and try again.".into(),
+    )
 }
 
 /// A removed plugin may still be in the engine's queue when the stream fails.
@@ -661,6 +770,25 @@ mod tests {
             processor.begin_callback(size);
             assert_eq!(frames.load(Ordering::Relaxed), size as u32);
         }
+    }
+
+    #[test]
+    fn idle_edits_only_count_as_stuck_when_the_same_one_is_pending() {
+        let plugin = plugin();
+        let shared = &plugin.link.process.shared;
+        shared.setting.store(1, Ordering::Relaxed);
+        assert_eq!(plugin.health(), Health::Running);
+        let age = || {
+            let watch = &plugin.audio_thread.seen;
+            watch.set((watch.get().0, Instant::now() - 2 * PATIENCE));
+        };
+        age();
+        shared.setting.store(2, Ordering::Relaxed);
+        assert_eq!(plugin.health(), Health::Running);
+        age();
+        assert_eq!(plugin.health(), Health::NotResponding);
+        shared.setting.store(0, Ordering::Relaxed);
+        assert_eq!(plugin.health(), Health::Running);
     }
 
     #[test]
