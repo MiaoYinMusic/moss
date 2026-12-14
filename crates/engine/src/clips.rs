@@ -68,6 +68,8 @@ impl Fades {
 struct Placed<'a> {
     clip: &'a PlanClip,
     fades: Fades,
+    mix_in: i64,
+    mix_out: i64,
     start: i64,
     end: i64,
     /// Where the sound has faded out or run out: `end`, or a moment later if a
@@ -91,6 +93,8 @@ impl<'a> Placed<'a> {
         Self {
             clip,
             fades,
+            mix_in: fades.at(clip.fade_in),
+            mix_out: fades.at(clip.fade_out),
             start,
             end,
             silent_from,
@@ -103,7 +107,7 @@ impl<'a> Placed<'a> {
         if self.start < 0 {
             from.max(self.fades.jump)
         } else if self.is_cut_at_start() {
-            from.max(self.start + self.fades.at(self.clip.fade_in))
+            from.max(self.start + self.mix_in)
         } else {
             from
         }
@@ -126,7 +130,7 @@ impl<'a> Placed<'a> {
     }
 
     fn is_cut_at_start(&self) -> bool {
-        self.clip.first_frame > 0 && self.clip.fade_in.is_cut()
+        (self.clip.first_frame > 0 || self.clip.fade_in.is_seam) && self.clip.fade_in.is_cut()
     }
 
     fn fade_at(&self, frame: i64) -> f32 {
@@ -136,14 +140,14 @@ impl<'a> Placed<'a> {
             // Playback started in the middle of the clip.
             gain *= ramp(frame, self.fades.jump);
         } else if self.is_cut_at_start() {
-            gain *= ramp(frame - self.start, self.fades.at(fade_in));
+            gain *= ramp(frame - self.start, self.mix_in);
         }
         if frame < self.fades_in_until() {
             let into = frame - self.start + i64::from(fade_in.beyond);
             gain *= into as f32 / fade_in.frames as f32;
         }
         if frame >= self.end {
-            gain *= 1.0 - ramp(frame - self.end, self.fades.at(fade_out));
+            gain *= 1.0 - ramp(frame - self.end, self.mix_out);
         }
         if frame > self.fades_out_from() && fade_out.frames > 0 {
             let left = (self.silence() - frame).max(0);
@@ -227,10 +231,26 @@ pub(crate) fn add_started_clips(
 ) {
     let from = from as i64;
     let until = from + left.len() as i64;
-    for clip in clips {
-        let clip = Placed::new(clip, stretch, fades);
+    let mut seam = None;
+    for (i, current) in clips.iter().enumerate() {
+        let mut clip = Placed::new(current, stretch, fades);
         if clip.start >= until.min(before) {
             break;
+        }
+        if let Some(length) = seam.take() {
+            clip.mix_in = length;
+        }
+        // Both ramps need the same number of frames. The old file can
+        // run out, or the next stroke can end before the ten ms are up.
+        if current.fade_out.is_seam
+            && let Some(next) = clips.get(i + 1)
+            && next.fade_in.is_seam
+            && current.end == next.start
+        {
+            let until = stretch.frame_of(next.end as f64);
+            clip.silent_from = clip.silent_from.min(until);
+            clip.mix_out = clip.silent_from.saturating_sub(clip.end).max(0);
+            seam = Some(clip.mix_out);
         }
         let (first, last) = (clip.start.max(from), clip.silent_from.min(until));
         if first < last {
@@ -365,6 +385,44 @@ mod tests {
         let parts = play(&parts, &STRETCH, 1_000, 37);
         for (frame, (a, b)) in whole.iter().zip(&parts).enumerate() {
             assert!((a - b).abs() < 1e-3, "{frame}: {a}, {b}");
+        }
+    }
+
+    #[test]
+    fn a_punch_beginning_at_frame_zero_does_not_double_the_level() {
+        let mut before = clip(100, 300, 0);
+        let mut after = clip(300, 500, 0);
+        before.fade_out.is_seam = true;
+        after.fade_in.is_seam = true;
+        let clips = [before, after];
+        let mut left = [0.0; 480];
+        let mut right = [0.0; 480];
+        let violations = crate::realtime::violations_on_this_thread();
+        {
+            let _guard = crate::realtime::AudioThreadGuard::enter();
+            add_clips(&clips, &STRETCH, 0, FADES, &mut left, &mut right);
+        }
+        assert_eq!(crate::realtime::violations_on_this_thread(), violations);
+        assert!(left[100..].iter().all(|s| (s - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn a_short_tail_or_a_short_stroke_does_not_change_the_level() {
+        for (first_frame, length) in [(800, 100), (790, 100), (0, 10)] {
+            let mut clips = [
+                clip(100, 300, first_frame),
+                clip(300, 300 + length, 50),
+                clip(300 + length, 600, 50),
+            ];
+            clips[0].fade_out.is_seam = true;
+            clips[1].fade_in.is_seam = true;
+            clips[1].fade_out.is_seam = true;
+            clips[2].fade_in.is_seam = true;
+            let out = play(&clips, &STRETCH, 600, 7);
+            assert!(
+                out[250..550].iter().all(|s| (s - 1.0).abs() < 1e-6),
+                "{first_frame}, {length}"
+            );
         }
     }
 

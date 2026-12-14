@@ -25,6 +25,11 @@ impl ObjectId {
     /// the same place, so these ids follow from the time.
     const SIGNATURES: u64 = u64::MAX;
 
+    /// So must two people who record over the same region at the same time, or
+    /// only one of them would be heard. See [`Self::folder_of`].
+    const TAKE_FOLDERS: u64 = u64::MAX - 1;
+    const ORIGINAL_TAKES: u64 = u64::MAX - 2;
+
     pub(crate) fn signature_at(tick: crate::Ticks) -> Self {
         Self {
             session: Self::SIGNATURES,
@@ -35,6 +40,33 @@ impl ObjectId {
     /// The opposite of [`Self::signature_at`].
     pub(crate) fn as_signature(self) -> Option<crate::Ticks> {
         (self.session == Self::SIGNATURES).then_some(self.number as crate::Ticks)
+    }
+
+    /// The take folder that a region becomes. `since` is the change that made an
+    /// ordinary region of it, if it has had takes before.
+    pub(crate) fn folder_of(clip: Self, since: ChangeId) -> Self {
+        // FNV-1a. It must be the same in every version of Moss.
+        let parts = [clip.session, clip.number, since.time, since.session];
+        let bytes = parts.iter().flat_map(|part| part.to_le_bytes());
+        let number = bytes.fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        Self {
+            session: Self::TAKE_FOLDERS,
+            number,
+        }
+    }
+
+    /// The take in such a folder that the region had before.
+    pub(crate) fn original_take(folder: Self) -> Self {
+        Self {
+            session: Self::ORIGINAL_TAKES,
+            number: folder.number,
+        }
+    }
+
+    pub(crate) fn is_original_take(self) -> bool {
+        self.session == Self::ORIGINAL_TAKES
     }
 
     pub const fn from_raw(raw: u128) -> Self {
@@ -55,10 +87,10 @@ impl fmt::Debug for ObjectId {
     }
 }
 
-/// Random bits for a session number. Zero and the largest number have a meaning
-/// of their own.
+/// Random bits for a session number. Zero and the largest three numbers have a
+/// meaning of their own.
 pub(crate) fn random_session() -> u64 {
-    (Ulid::generate().random() as u64).clamp(1, u64::MAX - 1)
+    (Ulid::generate().random() as u64).clamp(1, u64::MAX - 3)
 }
 
 macro_rules! entity_id {

@@ -98,7 +98,12 @@ impl Editor {
         Ok(clip)
     }
 
-    fn new_clip(&mut self, source: SourceId, placement: Placement, name: &str) -> ClipId {
+    pub(super) fn new_clip(
+        &mut self,
+        source: SourceId,
+        placement: Placement,
+        name: &str,
+    ) -> ClipId {
         let clip = ClipId(self.new_id());
         self.put(clip, Field::BIRTH, Birth::Clip);
         self.put(clip, Field::SOURCE, Value::Object(source.0));
@@ -539,6 +544,10 @@ impl Editor {
                 return Err(EditError::Impossible(
                     "no selected region lies under the playhead",
                 ));
+            }
+            editor.settle();
+            for clip in clips.iter().chain(&halves) {
+                editor.put_fallback(*clip)?;
             }
             Ok(halves)
         })

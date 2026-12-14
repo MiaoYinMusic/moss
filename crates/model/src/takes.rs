@@ -8,12 +8,12 @@
 //! A comp is written as strokes, one over the other. Two people who choose
 //! different parts at the same time both get what they wanted.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::table::Record;
 use crate::value::Birth;
 use crate::{
-    Bpm, Clip, CompId, Document, Field, FileHash, ObjectId, PersonId, Project, SourceId,
+    Bpm, Clip, CompId, Document, Field, FileHash, ObjectId, PersonId, Project, SourceId, Stroke,
     TakeFolderId, TakeId, Ticks,
 };
 
@@ -133,6 +133,20 @@ impl TakeFolder {
         comps.chain(self.takes.iter().rev().map(|take| Choice::Take(take.id)))
     }
 
+    /// The part of a stroke where its take has something to play.
+    pub(crate) fn usable(&self, stroke: &Stroke) -> Option<Stroke> {
+        let (first, last) = match stroke.take {
+            None => (self.start, self.end),
+            Some(id) => self.take(id).map(|take| (take.start, take.end))?,
+        };
+        let (start, end) = (stroke.start.max(first), stroke.end.min(last));
+        (start < end).then_some(Stroke {
+            start,
+            end,
+            take: stroke.take,
+        })
+    }
+
     /// What is meant by what is written. The newest take stands in for something
     /// that is deleted.
     fn choice(&self, written: ObjectId) -> Option<Choice> {
@@ -163,33 +177,36 @@ pub(crate) fn cover(parts: &mut Vec<CompPart>, start: Ticks, end: Ticks, take: O
     if end <= start {
         return;
     }
-    let mut after = Vec::with_capacity(parts.len() + 2);
-    for part in parts.iter() {
-        let left = CompPart {
-            end: part.end.min(start),
-            ..*part
-        };
-        let right = CompPart {
-            start: part.start.max(end),
-            ..*part
-        };
-        after.extend(
-            [left, right]
-                .into_iter()
-                .filter(|part| part.start < part.end),
-        );
-    }
-    after.extend(take.map(|take| CompPart { start, end, take }));
-    after.sort_by_key(|part| part.start);
-    // The same take going on is no seam.
-    after.dedup_by(|next, part| {
-        let goes_on = part.take == next.take && part.end == next.start;
-        if goes_on {
-            part.end = next.end;
+    // Only the two ends of the stroke can leave fragments. Include
+    // touching parts so the same take going on never makes a seam.
+    let first = parts.partition_point(|part| part.end < start);
+    let last = parts.partition_point(|part| part.start <= end);
+    let covered = &parts[first..last];
+    let mut left = covered
+        .first()
+        .filter(|p| p.start < start)
+        .map(|p| CompPart { end: start, ..*p });
+    let mut right = covered
+        .last()
+        .filter(|p| p.end > end)
+        .map(|p| CompPart { start: end, ..*p });
+    let middle = take.map(|take| {
+        let mut part = CompPart { start, end, take };
+        if let Some(before) = left
+            && before.take == take
+        {
+            part.start = before.start;
+            left = None;
         }
-        goes_on
+        if let Some(after) = right
+            && after.take == take
+        {
+            part.end = after.end;
+            right = None;
+        }
+        part
     });
-    *parts = after;
+    parts.splice(first..last, [left, middle, right].into_iter().flatten());
 }
 
 /// "A" to "Z", then "AA".
@@ -227,6 +244,12 @@ impl Project {
     /// What a region plays between its edges. Where a take folder has nothing to
     /// play, there is none.
     pub fn sections(&self, clip: &Clip) -> Vec<Section> {
+        self.sections_with(clip, &[])
+    }
+
+    /// The same as it would be after [`Editor::comp`](crate::Editor::comp) with
+    /// these strokes.
+    pub fn sections_with(&self, clip: &Clip, strokes: &[Stroke]) -> Vec<Section> {
         let (first, last) = (clip.source_start, clip.source_end);
         let Some((folder, chosen)) = self.takes_of(clip).zip(clip.chosen) else {
             return vec![Section {
@@ -236,8 +259,11 @@ impl Project {
                 take: None,
             }];
         };
-        let parts = folder.parts(chosen.choice).into_iter();
-        let sections = parts.filter_map(|part| {
+        let mut parts = folder.parts(chosen.choice);
+        for stroke in strokes.iter().filter_map(|stroke| folder.usable(stroke)) {
+            cover(&mut parts, stroke.start, stroke.end, stroke.take);
+        }
+        let sections = parts.into_iter().filter_map(|part| {
             Some(Section {
                 start: part.start.max(first),
                 end: part.end.min(last),
@@ -255,20 +281,36 @@ impl Project {
             None => vec![clip.source],
         };
         let mut files = Vec::new();
+        let mut seen = HashSet::new();
         for recording in sources.iter().filter_map(|source| self.recording(*source)) {
-            if !files.contains(&recording.file) {
+            if seen.insert(recording.file) {
                 files.push(recording.file);
             }
         }
         files
     }
 
-    /// Finds out again what is in this folder.
-    pub(crate) fn refresh_take_folder(&mut self, id: TakeFolderId, document: &Document) {
-        match self.describe_take_folder(id, document) {
-            Some(folder) => drop(self.take_folders.insert(id, folder)),
-            None => drop(self.take_folders.remove(&id)),
-        }
+    /// Returns whether only names changed. A different flex map can still
+    /// change the sound, so the caller checks for source edits separately.
+    pub(crate) fn refresh_take_folder(&mut self, id: TakeFolderId, document: &Document) -> bool {
+        let Some(folder) = self.describe_take_folder(id, document) else {
+            self.take_folders.remove(&id);
+            return false;
+        };
+        let take = |t: &Take| (t.id, t.source, t.start, t.end);
+        let renamed = self.take_folder(id).is_some_and(|old| {
+            old.bpm == folder.bpm
+                && old.takes.iter().map(take).eq(folder.takes.iter().map(take))
+                && old.comps.len() == folder.comps.len()
+                && old
+                    .comps
+                    .iter()
+                    .zip(&folder.comps)
+                    .all(|(a, b)| a.id == b.id && a.parts == b.parts)
+                && *old != folder
+        });
+        self.take_folders.insert(id, folder);
+        renamed
     }
 
     fn describe_take_folder(&self, id: TakeFolderId, document: &Document) -> Option<TakeFolder> {
@@ -277,12 +319,27 @@ impl Project {
         };
         let members = self.members.get(&id)?;
         let takes = in_order(members.takes.iter().map(|id| id.0), document);
-        let takes = takes.into_iter().enumerate();
+        let takes = takes.iter().copied().enumerate();
         // Numbers go on counting what is deleted, so that nothing changes its name.
-        let takes: Vec<_> = takes
+        let mut visible: Vec<_> = takes
+            .clone()
             .filter(|(_, (_, record))| !record.is_deleted())
             .filter_map(|(index, (id, record))| self.describe_take(TakeId(id), index, record))
             .collect();
+        // Two people can each delete what looked like the next-to-last
+        // take. Keep the newest usable one, without changing the document.
+        if visible.is_empty() && !document.record(id.0)?.is_deleted() {
+            let newest = takes.rev().find_map(|(index, (id, record))| {
+                // A recording taken back with Undo never belonged here.
+                let deletion = record.entry(Field::DELETED)?;
+                if deletion.origin == record.created() {
+                    return None;
+                }
+                self.describe_take(TakeId(id), index, record)
+            })?;
+            visible.push(newest);
+        }
+        let takes = visible;
         let start = takes.iter().map(|take| take.start).min()?;
         let end = takes.iter().map(|take| take.end).max()?;
 
@@ -378,11 +435,12 @@ pub(crate) fn folder_of(id: ObjectId, document: &Document) -> Option<TakeFolderI
 }
 
 /// The oldest first. All computers must agree about it.
+/// Whoever came first is first, after what a region had before it got takes.
 fn in_order(ids: impl Iterator<Item = ObjectId>, document: &Document) -> Vec<(ObjectId, &Record)> {
     let mut records: Vec<_> = ids
         .filter_map(|id| Some((id, document.record(id)?)))
         .collect();
-    records.sort_by_key(|(id, record)| (record.created(), *id));
+    records.sort_by_key(|(id, record)| (!id.is_original_take(), record.created(), *id));
     records
 }
 

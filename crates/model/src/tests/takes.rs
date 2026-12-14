@@ -246,7 +246,11 @@ fn a_comp_is_made_of_strokes() {
     );
     // The same comp goes on, beyond the end of the take, and with silence.
     let strokes = [stroke(1.5, 9.0, Some(b)), stroke(3.0, 3.5, None)];
+    let region = e.project().clip(clip).unwrap();
+    let expected = e.project().sections_with(region, &strokes);
     assert_eq!(e.comp(clip, &strokes).unwrap(), comp);
+    let region = e.project().clip(clip).unwrap();
+    assert_eq!(e.project().sections(region), expected);
     let heard = [
         (0.0, 1.0, 1, 8.0),
         (1.0, 1.5, 1, 1.0),
@@ -632,7 +636,9 @@ fn an_older_moss_plays_what_is_heard_for_the_longest_time() {
 /// stays as it was.
 #[test]
 fn recording_never_changes_what_was_not_recorded() {
-    for seed in 0..1_000 {
+    let seeds = std::env::var("MOSS_SEEDS").ok();
+    let seeds = seeds.and_then(|text| text.parse().ok()).unwrap_or(1_000);
+    for seed in 0..seeds {
         let mut rng = SplitMix64(seed);
         let mut e = editor(0);
         let track = e.audio_track();
@@ -722,6 +728,30 @@ fn recording_never_changes_what_was_not_recorded() {
 }
 
 #[test]
+fn a_copied_region_can_be_pasted_after_it_is_gone() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 4.0), (0.0, 4.0)]))[0];
+    let a = e.take(clip, 0);
+    let choice = e.comp(clip, &[stroke(1.0, 2.0, Some(a))]).unwrap();
+    e.trim_right(&[(clip, 3 * BAR)]).unwrap();
+    let heard = e.heard(track);
+    let copied = e.project().clip(clip).unwrap().clone();
+    let parts = e.takes(clip).parts(choice);
+    // Changed since then, and cut.
+    e.comp(clip, &[stroke(0.0, 4.0, Some(a))]).unwrap();
+    e.delete_clips(&[clip]).unwrap();
+    let pasted = e.paste_takes(&copied, &parts, track, 0).unwrap();
+    assert_eq!(e.heard(track), heard);
+    assert_eq!(e.takes(pasted).takes.len(), 2);
+    e.trim_right(&[(pasted, 9 * BAR)]).unwrap();
+    assert_eq!(e.span(pasted), (0, 4 * BAR));
+    // Without the recording there is nothing to paste.
+    while e.undo(UndoScope::Edits).is_ok() {}
+    assert!(e.paste_takes(&copied, &parts, track, 0).is_err());
+}
+
+#[test]
 fn strokes_are_kept_as_they_were_made() {
     let mut e = editor(0);
     let track = e.audio_track();
@@ -738,4 +768,509 @@ fn strokes_are_kept_as_they_were_made() {
     e.undo(UndoScope::Edits).unwrap();
     let parts = [part(0.0, 2.0, a), part(2.0, 4.0, b)];
     assert_eq!(e.takes(clip).comps[0].parts, parts);
+}
+
+#[test]
+fn deleting_different_takes_offline_still_leaves_one() {
+    let mut band = Band::new(3);
+    let track = band.editors[0].audio_track();
+    let clip = band.editors[0].record(track, &passes(1, &[(0.0, 2.0)]))[0];
+    band.sync_all();
+    band.editors[1].record(track, &passes(2, &[(0.0, 2.0)]));
+    band.sync_all();
+    for (who, e) in band.editors.iter_mut().take(2).enumerate() {
+        e.delete_take(Choice::Take(e.take(clip, who))).unwrap();
+    }
+    band.sync_all();
+    let e = &band.editors[2];
+    assert_eq!(e.takes(clip).takes.len(), 1);
+    assert_eq!(e.heard(track).len(), 1);
+}
+
+#[test]
+fn a_comp_id_cannot_be_used_to_delete_somebody_elses_take() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    let clip = band.editors[0].record(track, &passes(1, &[(0.0, 2.0); 2]))[0];
+    band.sync_all();
+    let e = &mut band.editors[1];
+    let id = crate::CompId::from_raw(e.take(clip, 0).raw());
+    assert!(e.delete_take(Choice::Comp(id)).is_err());
+    assert_eq!(e.takes(clip).takes.len(), 2);
+}
+
+#[test]
+fn undoing_a_stroke_frees_the_comp_for_undo() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 2.0); 2]))[0];
+    let first = e.take(clip, 0);
+    e.new_comp(clip).unwrap();
+    band.sync_all();
+    band.editors[1]
+        .comp(clip, &[stroke(0.0, 0.5, Some(first))])
+        .unwrap();
+    band.sync_all();
+    assert!(matches!(
+        band.editors[0].undo(UndoScope::Edits),
+        Err(EditError::UndoBlocked { .. })
+    ));
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert!(band.editors[0].takes(clip).comps.is_empty());
+}
+
+#[test]
+fn recording_in_three_four_uses_the_length_of_that_bar() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.set_signature(0, crate::TimeSignature::new(3, 4)).unwrap();
+    let clip = e.record(track, &passes(1, &[(1.0, 3.0)]))[0];
+    e.record(track, &passes(2, &[(0.0, 1.75)]));
+    assert_eq!(e.heard(track), [(0.0, 1.75, 2, 0.0), (1.75, 3.0, 1, 0.75)]);
+    assert_eq!(e.takes(clip).takes.len(), 2);
+}
+
+#[test]
+fn a_short_punch_still_plays_the_new_take() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.record(track, &passes(1, &[(0.0, 1.0)]));
+    let mut new = passes(2, &[(0.0, 1.0)]);
+    new.takes[0].end = crate::TICKS_PER_SHOWN_TICK;
+    e.record(track, &new);
+    assert_eq!(e.project().audio_spans(track)[0].file, hash(2));
+}
+
+#[test]
+fn recording_over_a_following_region_when_the_tempo_changed() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 4.0)]))[0];
+    e.set_follow_tempo(&[clip], true).unwrap();
+    e.set_bpm(Bpm::new(60.0).unwrap()).unwrap();
+    // Two bars sung at 120 now occupy one bar of the timeline.
+    e.record(track, &passes(2, &[(1.0, 2.0)]));
+    let spans = e.project().audio_spans(track);
+    assert_eq!((spans[1].start, spans[1].end), (BAR, 2 * BAR));
+    assert_eq!(spans[1].frames, 192_000);
+    assert_eq!(spans[1].speed, 1.0);
+}
+
+#[test]
+fn a_punch_at_the_project_end_does_not_move_the_region_left() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let start = crate::MAX_TIME - BAR;
+    let clip = e
+        .add_recording(
+            track,
+            NewRecording {
+                frames: BAR_FRAMES as u64,
+                ..two_bars(1)
+            },
+            start,
+            start,
+            "",
+        )
+        .unwrap();
+    let mut new = passes(2, &[(0.0, 2.0)]);
+    new.takes[0].start = start;
+    new.takes[0].end = start + 2 * BAR;
+    e.record(track, &new);
+    assert_eq!(e.span(clip), (start, crate::MAX_TIME));
+}
+
+#[test]
+fn deleting_the_longest_take_updates_the_old_player() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 4.0)]))[0];
+    e.record(track, &passes(2, &[(0.0, 3.0)]));
+    let first = e.takes(clip).takes[0].source;
+    e.delete_take(Choice::Take(e.take(clip, 1))).unwrap();
+    assert_eq!(
+        e.document()
+            .record(clip.into())
+            .unwrap()
+            .object(crate::Field::SOURCE),
+        Some(first.into())
+    );
+}
+
+#[test]
+fn simultaneous_overdubs_of_a_plain_region_keep_both_files() {
+    let mut band = Band::new(3);
+    let track = band.editors[0].audio_track();
+    let clip = band.editors[0].record(track, &passes(1, &[(0.0, 4.0)]))[0];
+    band.sync_all();
+    band.editors[1].record(track, &passes(2, &[(0.0, 4.0)]));
+    band.editors[2].record(track, &passes(3, &[(0.0, 4.0)]));
+    band.sync_all();
+    let project = band.editors[0].project();
+    let mut files = project.files_of(project.clip(clip).unwrap());
+    files.sort();
+    assert_eq!(files, [hash(1), hash(2), hash(3)]);
+    // What the region had before is there once, and comes first.
+    let takes = project.takes_of(project.clip(clip).unwrap()).unwrap();
+    assert_eq!(takes.takes.len(), 3);
+    assert_eq!(takes.takes[0].author, band.editors[0].me());
+
+    // Undo would take the other recording away. Deleting a take does not.
+    for editor in &mut band.editors[1..] {
+        let undone = editor.undo(UndoScope::Edits);
+        assert!(
+            matches!(undone, Err(EditError::UndoBlocked { .. })),
+            "{undone:?}"
+        );
+        assert_eq!(editor.takes(clip).takes.len(), 3);
+    }
+    let own = band.editors[1].take(clip, 1);
+    band.editors[1].delete_take(Choice::Take(own)).unwrap();
+    band.sync_all();
+    band.editors[2].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(editor.heard(track), [(0.0, 4.0, 1, 0.0)]);
+    }
+}
+
+#[test]
+fn undoing_a_recording_does_not_take_one_away_that_nobody_knew_of() {
+    for first in [1, 2] {
+        let mut band = Band::new(3);
+        let track = band.editors[0].audio_track();
+        let clip = band.editors[0].record(track, &passes(1, &[(0.0, 4.0)]))[0];
+        band.sync_all();
+        band.editors[first].record(track, &passes(2, &[(0.0, 4.0)]));
+        band.editors[first].undo(UndoScope::Edits).unwrap();
+        // Once more, after the region was an ordinary one again.
+        band.editors[first].record(track, &passes(4, &[(0.0, 4.0)]));
+        band.editors[first].undo(UndoScope::Edits).unwrap();
+        // A moment later.
+        band.editors[3 - first].set_clock_correction(1_000);
+        band.editors[3 - first].record(track, &passes(3, &[(0.0, 4.0)]));
+        band.sync_all();
+        assert_eq!(band.editors[0].heard(track), [(0.0, 4.0, 3, 0.0)]);
+        assert_eq!(band.editors[0].takes(clip).takes.len(), 1);
+        let redone = band.editors[first].redo(UndoScope::Edits);
+        assert!(matches!(redone, Err(EditError::UndoBlocked { .. })));
+    }
+}
+
+#[test]
+fn simultaneous_first_strokes_make_two_comps_to_choose_from() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    let clip = band.editors[0].record(track, &passes(1, &[(0.0, 4.0); 2]))[0];
+    let first = band.editors[0].take(clip, 0);
+    band.sync_all();
+    band.editors[0]
+        .comp(clip, &[stroke(0.0, 1.0, Some(first))])
+        .unwrap();
+    band.editors[1]
+        .comp(clip, &[stroke(3.0, 4.0, Some(first))])
+        .unwrap();
+    band.sync_all();
+    // The later one is heard.
+    let takes = band.editors[0].takes(clip).clone();
+    let [a, b] = &takes.comps[..] else { panic!() };
+    assert_eq!([a.name.as_str(), b.name.as_str()], ["Comp A", "Comp B"]);
+    assert_eq!([a.parts.len(), b.parts.len()], [2, 2]);
+    assert_eq!(band.editors[0].heard(track).len(), 2);
+}
+
+#[test]
+fn packing_does_not_cover_a_region_in_the_gap() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let below = e
+        .add_recording(
+            track,
+            NewRecording {
+                frames: 6 * BAR_FRAMES as u64,
+                ..two_bars(1)
+            },
+            0,
+            0,
+            "",
+        )
+        .unwrap();
+    let a = e.add_recording(track, two_bars(2), BAR, BAR, "").unwrap();
+    let b = e
+        .add_recording(track, two_bars(3), 4 * BAR, 4 * BAR, "")
+        .unwrap();
+    let before = e.heard(track);
+    let refused = e.pack_takes(&[a, b]);
+    assert!(
+        matches!(refused, Err(EditError::Impossible(_))),
+        "{refused:?}"
+    );
+    assert_eq!(e.heard(track), before);
+    // Not heard, or in the folder as well.
+    e.mute_clips(&[below], true).unwrap();
+    let before = e.heard(track);
+    e.pack_takes(&[a, b]).unwrap();
+    assert_eq!(e.heard(track), before);
+    e.undo(UndoScope::Edits).unwrap();
+    e.undo(UndoScope::Edits).unwrap();
+    let before = e.heard(track);
+    e.pack_takes(&[a, b, below]).unwrap();
+    assert_eq!(e.heard(track), before);
+}
+
+#[test]
+fn a_split_keeps_the_old_player_on_the_take_heard_in_each_half() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 4.0)]))[0];
+    e.record(track, &passes(2, &[(0.0, 3.0)]));
+    let right = e.split_clips(&[clip], 3 * BAR).unwrap()[0];
+    let first = e.takes(clip).takes[0].source;
+    assert_eq!(
+        e.document()
+            .record(right.into())
+            .unwrap()
+            .object(crate::Field::SOURCE),
+        Some(first.into())
+    );
+}
+
+#[test]
+fn a_new_recording_near_the_project_end_plays_from_its_first_frame() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let start = crate::MAX_TIME - BAR;
+    let mut new = passes(1, &[(0.0, 2.0)]);
+    new.frames = 2 * BAR_FRAMES as u64;
+    new.takes[0].start = start;
+    new.takes[0].end = start + 2 * BAR;
+    e.record(track, &new);
+    let spans = e.project().audio_spans(track);
+    assert_eq!(
+        (spans[0].start, spans[0].end, spans[0].first_frame),
+        (start, crate::MAX_TIME, 0)
+    );
+}
+
+#[test]
+fn comping_an_alias_updates_both_old_players() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 4.0); 2]))[0];
+    e.new_comp(clip).unwrap();
+    let alias = e
+        .copy_clips(
+            &[ClipTarget {
+                clip,
+                track,
+                start: 5 * BAR,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    let first = e.takes(clip).takes[0].clone();
+    e.comp(alias, &[stroke(0.0, 3.0, Some(first.id))]).unwrap();
+    assert_eq!(
+        e.document()
+            .record(clip.into())
+            .unwrap()
+            .object(crate::Field::SOURCE),
+        Some(first.source.into())
+    );
+}
+
+#[test]
+fn deleting_a_take_while_somebody_flexes_it_keeps_their_edit_for_undo() {
+    let mut band = Band::new(3);
+    let e = &mut band.editors[0];
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 4.0); 2]))[0];
+    let take = e.takes(clip).takes[1].clone();
+    band.sync_all();
+    let point = FlexPoint::new(5 * BAR_FRAMES, 5 * BAR_FRAMES + 4_000);
+    band.editors[1].flex(clip, &[point], "Move").unwrap();
+    band.editors[0].delete_take(Choice::Take(take.id)).unwrap();
+    band.editors[2].delete_clips(&[clip]).unwrap();
+    band.sync_all();
+    assert!(band.editors[1].project().clip(clip).is_none());
+    band.editors[2].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[0].plays(clip), "Take 1");
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    let e = &band.editors[1];
+    assert_eq!(e.plays(clip), "Take 2");
+    assert!(e.project().flex(take.source).points().contains(&point));
+}
+
+#[test]
+fn split_and_comp_at_the_same_time_keep_the_shared_comp() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 4.0); 2]))[0];
+    let first = e.take(clip, 0);
+    e.new_comp(clip).unwrap();
+    band.sync_all();
+    band.editors[0].split_clips(&[clip], 2 * BAR).unwrap();
+    band.editors[1]
+        .comp(clip, &[stroke(2.5, 3.5, Some(first))])
+        .unwrap();
+    band.sync_all();
+    let before = band.editors[0].heard(track);
+    assert_eq!(before[1], (2.5, 3.5, 1, 2.5));
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[0].heard(track), before);
+    band.editors[0].redo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[1].heard(track), before);
+}
+
+#[test]
+fn broken_strokes_and_missing_folder_members_are_safe_to_read() {
+    use crate::value::Birth;
+    use crate::{CompId, Field, TakeFolderId, Value};
+
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 2.0); 2]))[0];
+    let Choice::Comp(comp) = e.new_comp(clip).unwrap() else {
+        panic!()
+    };
+    let folder = e.takes(clip).id;
+    let before = e.heard(track);
+    let missing = TakeFolderId::from_raw(900);
+    let other = CompId::from_raw(901);
+    let no_source = TakeId::from_raw(902);
+    e.group("Broken folder", |e| {
+        e.put(other, Field::BIRTH, Birth::Comp { folder: missing });
+        e.put(no_source, Field::BIRTH, Birth::Take { folder });
+        for (comp, start, end) in [(comp, BAR, 0), (other, 0, BAR)] {
+            let id = e.new_id();
+            e.put(
+                id,
+                Field::BIRTH,
+                Birth::CompPart {
+                    comp,
+                    start,
+                    end,
+                    take: Some(no_source),
+                },
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
+    check(&e);
+    assert_eq!(e.heard(track), before);
+    assert_eq!(e.takes(clip).takes.len(), 2);
+    e.group("Missing folder", |e| {
+        e.put(clip, Field::TAKE, Value::Object(other.into()));
+        Ok(())
+    })
+    .unwrap();
+    check(&e);
+    assert!(e.project().clip(clip).unwrap().chosen.is_none());
+    assert_eq!(e.heard(track), before);
+    e.undo(UndoScope::Edits).unwrap();
+    check(&e);
+    assert_eq!(e.heard(track), before);
+}
+
+#[test]
+fn undo_describes_a_broken_stroke_without_following_its_target() {
+    use crate::value::Birth;
+    use crate::{CompId, Field};
+    for cyclic in [false, true] {
+        let mut band = Band::new(2);
+        let e = &mut band.editors[0];
+        let track = e.audio_track();
+        let id = e.new_id();
+        e.group("Broken stroke", |e| {
+            e.put(
+                id,
+                Field::BIRTH,
+                Birth::CompPart {
+                    comp: CompId(if cyclic { id } else { track.0 }),
+                    start: 0,
+                    end: BAR,
+                    take: None,
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+        band.sync_all();
+        band.editors[1]
+            .group("Name", |e| {
+                e.put(id, Field::NAME, "A");
+                Ok(())
+            })
+            .unwrap();
+        band.sync_all();
+        let error = band.editors[0].undo(UndoScope::Edits).unwrap_err();
+        assert!(error.to_string().contains("comp"), "{error}");
+    }
+}
+
+#[test]
+fn invalid_passes_do_not_replace_a_region() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    e.record(track, &passes(1, &[(0.0, 4.0)]));
+    let before = e.project().clone();
+    for (start, end, frame) in [(0, BAR, f64::NAN), (0, BAR, 4_000_000.0), (BAR, 0, 0.0)] {
+        let mut new = passes(2, &[(0.0, 2.0)]);
+        new.takes[0] = NewTake { start, end, frame };
+        assert!(e.record_takes(track, &new, "Voice").is_err());
+        assert_eq!(e.project(), &before);
+    }
+}
+
+#[test]
+fn a_late_take_birth_resolves_the_clip_even_alongside_a_rename() {
+    use crate::{Field, Value, value::Birth};
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let clip = e.record(track, &passes(1, &[(0.0, 2.0); 2]))[0];
+    let folder = e.takes(clip);
+    let late = e.new_id();
+    e.group("Choice arrived first", |e| {
+        e.put(clip, Field::TAKE, Value::Object(late));
+        Ok(())
+    })
+    .unwrap();
+    assert!(e.project().clip(clip).unwrap().chosen.is_none());
+    e.group("Still waiting for the recording", |e| {
+        e.put(late, Field::BIRTH, Birth::Take { folder: folder.id });
+        e.put(folder.takes[0].id, Field::NAME, "Warm up");
+        Ok(())
+    })
+    .unwrap();
+    assert!(e.project().clip(clip).unwrap().chosen.is_some());
+    check(&e);
+}
+
+#[test]
+fn extending_a_stack_to_the_left_keeps_the_order_after_the_punch() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let long = NewRecording {
+        frames: 6 * BAR_FRAMES as u64,
+        ..two_bars(1)
+    };
+    e.add_recording(track, long, BAR, BAR, "").unwrap();
+    e.add_recording(track, two_bars(2), BAR, BAR, "").unwrap();
+    e.add_recording(track, two_bars(3), 2 * BAR, 2 * BAR, "")
+        .unwrap();
+    e.record(track, &passes(4, &[(0.0, 2.0)]));
+    assert_eq!(
+        e.heard(track),
+        [(0.0, 2.0, 4, 0.0), (2.0, 4.0, 3, 0.0), (4.0, 7.0, 1, 3.0)]
+    );
 }

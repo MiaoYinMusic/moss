@@ -7,7 +7,7 @@ use crate::table::{Entry, Record};
 use crate::value::Birth;
 use crate::{
     Author, Change, ChangeId, ChangeKind, ClipId, CompId, Document, Field, ObjectId, PersonId,
-    SourceId, TrackId, Value,
+    SourceId, Take, TakeFolderId, TrackId, Value,
 };
 
 #[derive(Default)]
@@ -427,13 +427,11 @@ impl Editor {
         let Some(step) = self.history.step(id) else {
             return Ok(());
         };
-        let theirs = |origin: ChangeId| {
-            let is_mine = match with_agent {
-                true => self.is_mine(origin) || self.is_my_agent(origin),
-                false => self.is_mine(origin),
-            };
-            origin > id && !is_mine
+        let is_mine = |origin: ChangeId| match with_agent {
+            true => self.is_mine(origin) || self.is_my_agent(origin),
+            false => self.is_mine(origin),
         };
+        let theirs = |origin: ChangeId| origin > id && !is_mine(origin);
         let check = |object: ObjectId, entry: &Entry| {
             if !theirs(entry.origin) {
                 return Ok(());
@@ -478,9 +476,28 @@ impl Editor {
                         .into_iter()
                         .try_for_each(|marker| check_all(marker.id.0))?;
                 }
+                Some(Birth::TakeFolder { .. }) => {
+                    // Also what was recorded over the same region at the same time.
+                    let folder = self.project.take_folder(TakeFolderId(object));
+                    let takes = folder.into_iter().flat_map(|folder| &folder.takes);
+                    let created = |take: &Take| {
+                        let record = self.document.record(take.id.0)?;
+                        Some(record.created())
+                    };
+                    let mut others = takes.filter_map(created).filter(|it| !is_mine(*it));
+                    if let Some(other) = others.next() {
+                        let what = "has recorded another take".to_owned();
+                        return Err(self.blocked(Some(other), what));
+                    }
+                }
                 Some(Birth::Comp { .. }) => {
                     let parts = self.project.comp_parts.get(&CompId(object));
-                    (parts.into_iter().flatten()).try_for_each(|part| check_all(*part))?;
+                    let mut live = parts.into_iter().flatten().filter(|part| {
+                        self.document
+                            .record(**part)
+                            .is_some_and(|record| !record.is_deleted())
+                    });
+                    live.try_for_each(|part| check_all(*part))?;
                 }
                 Some(Birth::Track(_)) => {
                     let slots = self.project.slots(TrackId(object));
@@ -575,7 +592,13 @@ impl Editor {
             Some(Birth::TakeFolder { .. }) => return "the take folder".to_owned(),
             Some(Birth::Take { .. }) => "the take",
             Some(Birth::Comp { .. }) => "the comp",
-            Some(Birth::CompPart { comp, .. }) => return self.describe(comp.0),
+            Some(Birth::CompPart { comp, .. }) => {
+                // A damaged stroke could even point back to itself.
+                return match self.birth(comp.0) {
+                    Some(Birth::Comp { .. }) => self.describe(comp.0),
+                    _ => "the comp".to_owned(),
+                };
+            }
             Some(Birth::Version(_)) => "the version",
             Some(Birth::Person) => "the name",
             None => "it",

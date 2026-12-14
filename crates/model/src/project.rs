@@ -198,7 +198,7 @@ impl Clip {
 
     /// Where a cut at this time of the source would lie on the timeline. What is on
     /// both sides of it ends and begins there.
-    pub(crate) fn edge_at(&self, source_tick: Ticks) -> Ticks {
+    pub fn edge_at(&self, source_tick: Ticks) -> Ticks {
         let scale = |ticks: Ticks| (ticks as f64 * self.ratio).round() as Ticks;
         self.start + scale(source_tick) - scale(self.source_start)
     }

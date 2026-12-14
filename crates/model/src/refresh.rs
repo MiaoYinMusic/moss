@@ -47,6 +47,8 @@ impl Project {
         let mut controls: BTreeMap<SourceId, Vec<ControlId>> = BTreeMap::new();
         let mut markers: BTreeMap<SourceId, Vec<FlexId>> = BTreeMap::new();
         let mut take_folders = BTreeSet::new();
+        // A clip can arrive before the take or comp it refers to.
+        let mut new_member = false;
         // Whether a clip that is hidden may have got what it was missing.
         let mut arrived = false;
         let old_bpm = self.bpm;
@@ -114,12 +116,12 @@ impl Project {
                 }
                 Some(Birth::Take { folder }) => {
                     let members = self.members.entry(*folder).or_default();
-                    members.takes.insert(TakeId(id));
+                    new_member |= members.takes.insert(TakeId(id));
                     take_folders.insert(*folder);
                 }
                 Some(Birth::Comp { folder }) => {
                     let members = self.members.entry(*folder).or_default();
-                    members.comps.insert(CompId(id));
+                    new_member |= members.comps.insert(CompId(id));
                     take_folders.insert(*folder);
                 }
                 Some(Birth::CompPart { comp, .. }) => {
@@ -214,9 +216,13 @@ impl Project {
             let affected = members.filter(|(_, members)| members.takes.iter().any(is_affected));
             take_folders.extend(affected.map(|(folder, _)| *folder));
         }
-        for folder in &take_folders {
-            self.refresh_take_folder(*folder, document);
-        }
+        take_folders.retain(|folder| {
+            if self.refresh_take_folder(*folder, document) && sources.is_empty() && !new_member {
+                dirty.other = true;
+                return false;
+            }
+            true
+        });
         if !take_folders.is_empty() {
             let plays_one = |clip: &ClipId| {
                 let record = document.record(clip.0);
@@ -365,7 +371,7 @@ impl Project {
             Some((chosen, folder)) => {
                 let first = match chosen.choice {
                     Choice::Take(take) => Some(take),
-                    Choice::Comp(_) => folder.parts(chosen.choice).first().map(|part| part.take),
+                    Choice::Comp(id) => folder.comp(id)?.parts.first().map(|part| part.take),
                 };
                 let take = first.and_then(|take| folder.take(take));
                 take.or(folder.takes.last())?.source
