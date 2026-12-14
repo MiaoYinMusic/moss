@@ -9,6 +9,7 @@
 //! * `slots.rs`: which plugins run here, and where in the engine. `live.rs` is one
 //!   of them, `seat.rs` the way of its processor into the engine and out again,
 //!   and `keeper.rs` puts its settings into the project.
+//! * `own.rs`: Moss's own effects, which need no plugin.
 //! * `files.rs`: audio files, from the disk into memory.
 //! * `render.rs` makes files of notes, `bounce.rs` one of everything. Both use
 //!   plugins of their own, from `offline.rs`.
@@ -21,6 +22,7 @@ mod import;
 mod keeper;
 mod live;
 mod offline;
+mod own;
 mod plugins;
 mod render;
 mod seat;
@@ -153,6 +155,11 @@ impl Sounds {
         self.slots.state(core, slot)
     }
 
+    /// The knobs and levels of one of Moss's own effects, while it runs.
+    pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
+        self.slots.controls(slot)
+    }
+
     /// Opens the window of a plugin or brings it to the front.
     pub fn open_window(&mut self, core: &mut Core, slot: SlotId) -> Result<(), SessionError> {
         self.slots.open_window(core, slot)
@@ -247,6 +254,10 @@ impl Material for Sounds {
 
     fn is_here(&self, file: FileHash) -> bool {
         self.files.is_here(file)
+    }
+
+    fn place_of(&self, slot: SlotId) -> Option<usize> {
+        self.slots.place_of(slot)
     }
 }
 

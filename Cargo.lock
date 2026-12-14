@@ -3127,6 +3127,7 @@ dependencies = [
 name = "moss-session"
 version = "0.2.1"
 dependencies = [
+ "moss-effects",
  "moss-engine",
  "moss-host",
  "moss-media",

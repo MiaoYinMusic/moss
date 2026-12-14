@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 use moss_engine::{AudioProcessor, TrackKey};
 use moss_host::Health;
 use moss_media::Store;
-use moss_model::{FileHash, Plugin};
+use moss_model::{Device, FileHash};
 
 use super::keeper::read_settings;
 use super::live::{Loaded, reason};
+use super::own;
 use super::plugins::{LoadedPlugin, Reply, answer};
 use super::slots::{STARTING, config};
 use super::task::Task;
@@ -22,9 +23,11 @@ const PATIENCE: Duration = Duration::from_secs(60);
 pub(super) struct Part {
     pub track: TrackKey,
     pub place: usize,
-    pub plugin: Plugin,
+    pub device: Device,
     /// `None` is how it starts.
     pub settings: Option<FileHash>,
+    /// Of one of Moss's own effects.
+    pub knobs: Vec<(u16, f64)>,
 }
 
 /// Why a render cannot go on.
@@ -78,8 +81,7 @@ impl Ensemble {
         if busy < STARTING
             && let Some(member) = self.members.iter_mut().find(is_waiting)
         {
-            let reply = core.plugins.load(&member.part.plugin, config(core), true);
-            (member.step, member.since) = (Step::Starting(reply), Instant::now());
+            member.start(core)?;
         }
         for member in &mut self.members {
             member.prepare(&core.store)?;
@@ -97,7 +99,7 @@ impl Ensemble {
     /// Why what they have rendered cannot be used.
     pub fn problem(&self) -> Option<String> {
         self.members.iter().find_map(|member| {
-            let (name, plugin) = (&member.part.plugin.name, member.plugin.as_ref()?);
+            let (name, plugin) = (member.part.device.name(), member.plugin.as_ref()?);
             match plugin.health() {
                 Health::Ended(how) => return Some(format!("“{name}” {how}.")),
                 Health::NotResponding => return Some(format!("“{name}” does not respond.")),
@@ -110,8 +112,22 @@ impl Ensemble {
 }
 
 impl Member {
+    fn start(&mut self, core: &Core) -> Result<(), Problem> {
+        self.since = Instant::now();
+        self.step = match &self.part.device {
+            Device::Vst3(plugin) => Step::Starting(core.plugins.load(plugin, config(core), true)),
+            Device::BuiltIn(device) => {
+                let loaded = own::load(device, &self.part.knobs);
+                let ((plugin, processor), _) = loaded.map_err(Problem::Failed)?;
+                (self.plugin, self.processor) = (Some(plugin), Some(processor));
+                Step::Ready
+            }
+        };
+        Ok(())
+    }
+
     fn prepare(&mut self, store: &Store) -> Result<(), Problem> {
-        let name = &self.part.plugin.name;
+        let name = self.part.device.name().to_owned();
         let failed = |why: String| Err(Problem::Failed(format!("“{name}” {why}.")));
         loop {
             self.step = match &mut self.step {

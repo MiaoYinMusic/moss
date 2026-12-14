@@ -153,6 +153,33 @@ impl Editor {
         })
     }
 
+    /// Deletes the points without which the curve has the same course, to within
+    /// `tolerance` of the height in which it is drawn. Returns how many those were.
+    pub fn thin_automation(
+        &mut self,
+        curves: &[Automated],
+        tolerance: f64,
+    ) -> Result<usize, EditError> {
+        self.edit(ChangeKind::Edit, "Thin Out Automation", |editor| {
+            let mut dropped = 0;
+            for of in curves {
+                editor.check_automated(*of)?;
+                let points = editor.project.points(*of);
+                let course: Vec<_> = points.iter().map(|p| (p.tick, p.value)).collect();
+                let mut kept = of.thinned(&course, tolerance).into_iter().peekable();
+                // In order, so each point is either the next one to keep or goes.
+                let goes = points.iter().filter(|point| {
+                    let place = (point.tick, point.value);
+                    kept.next_if(|next| *next == place).is_none()
+                });
+                let goes: BTreeSet<_> = goes.map(|point| point.id).collect();
+                dropped += goes.len();
+                editor.drop_points(*of, |point| goes.contains(&point.id));
+            }
+            Ok(dropped)
+        })
+    }
+
     /// Whether the faders and knobs of tracks follow their curves.
     pub fn ignore_automation(
         &mut self,

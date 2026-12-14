@@ -1,13 +1,15 @@
-//! One plugin that runs here for a slot of the project.
+//! One plugin, or one of Moss's own effects, that runs here for a slot of the
+//! project.
 
 use std::time::{Duration, Instant};
 
 use moss_engine::{AudioProcessor, MAX_LATENCY};
 use moss_host::{Health, PluginError};
 use moss_media::Store;
-use moss_model::{FileHash, Plugin, SlotId, TrackId};
+use moss_model::{Device, FileHash, SlotId, TrackId};
 
 use super::keeper::{Keeper, read_settings};
+use super::own::{self, OwnEffect};
 use super::plugins::{LoadedPlugin, Reply, answer};
 use super::seat::{Place, Seat};
 use super::task::Task;
@@ -21,7 +23,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(1);
 pub(super) struct Live {
     // What the project wants.
     pub slot: SlotId,
-    pub plugin: Plugin,
+    pub device: Device,
     pub track: TrackId,
     pub track_name: String,
     /// `None` if the track has too many effects.
@@ -30,10 +32,14 @@ pub(super) struct Live {
     /// An effect that is in the files of the track. See `Project::first_segment`.
     pub is_in_files: bool,
     pub settings: Option<FileHash>,
+    /// Of one of Moss's own effects.
+    pub knobs: Vec<(u16, f64)>,
 
     // What there is.
     pub phase: Phase,
     pub seat: Seat,
+    /// While one of Moss's own effects runs.
+    pub own: Option<OwnEffect>,
 }
 
 pub(super) enum Phase {
@@ -100,18 +106,20 @@ pub(super) enum Event {
 
 impl Live {
     /// The caller says where it belongs.
-    pub fn new(slot: SlotId, plugin: &Plugin, track: TrackId) -> Self {
+    pub fn new(slot: SlotId, device: &Device, track: TrackId) -> Self {
         Self {
             slot,
-            plugin: plugin.clone(),
+            device: device.clone(),
             track,
             track_name: String::new(),
             place: None,
             bypassed: false,
             is_in_files: false,
             settings: None,
+            knobs: Vec::new(),
             phase: Phase::Waiting,
             seat: Seat::Nowhere,
+            own: None,
         }
     }
 
@@ -119,6 +127,7 @@ impl Live {
     pub fn stop(&mut self, next: Phase) -> Option<Leaving> {
         let seat = std::mem::replace(&mut self.seat, Seat::Nowhere);
         let phase = std::mem::replace(&mut self.phase, next);
+        self.own = None;
         match phase {
             Phase::Running(running) if seat.place().is_some() => Some((seat, running.plugin)),
             _ => None,
@@ -221,18 +230,7 @@ impl Live {
                     let why = reason(error);
                     return vec![self.failure(format!("It did not start: {why}."))];
                 }
-                Some(Ok((plugin, processor))) => {
-                    self.seat = Seat::Waiting(processor);
-                    self.phase = Phase::Running(Box::new(Running {
-                        plugin,
-                        settings: None,
-                        restore: None,
-                        keeper: None,
-                        opening: None,
-                        late_blocks: 0,
-                        late_at: None,
-                    }));
-                }
+                Some(Ok(loaded)) => self.run(loaded),
             }
         }
         let Phase::Running(running) = &mut self.phase else {
@@ -243,7 +241,8 @@ impl Live {
                 why: format!("It {how}. Start it again; its settings are kept."),
                 notice: format!(
                     "“{}” on “{}” {how}. Its settings are kept: start it again in its slot.",
-                    self.plugin.name, self.track_name
+                    self.device.name(),
+                    self.track_name
                 ),
             }];
         }
@@ -266,15 +265,43 @@ impl Live {
                 running.settings = self.settings;
                 return vec![Event::Notice(format!(
                     "“{}” on “{}” keeps the sound that it had. {why}.",
-                    self.plugin.name, self.track_name
+                    self.device.name(),
+                    self.track_name
                 ))];
             }
         }
         self.keep(store, now).into_iter().collect()
     }
 
+    fn run(&mut self, (plugin, processor): Loaded) {
+        self.seat = Seat::Waiting(processor);
+        self.phase = Phase::Running(Box::new(Running {
+            plugin,
+            settings: None,
+            restore: None,
+            keeper: None,
+            opening: None,
+            late_blocks: 0,
+            late_at: None,
+        }));
+    }
+
+    /// One of Moss's own effects does not have to wait for its turn.
+    pub fn start_own(&mut self) {
+        let (Phase::Waiting, Some(device)) = (&self.phase, self.device.built_in()) else {
+            return;
+        };
+        match own::load(device, &self.knobs) {
+            Ok((loaded, own)) => {
+                self.run(loaded);
+                self.own = Some(own);
+            }
+            Err(why) => self.phase = Phase::Failed(why),
+        }
+    }
+
     fn failure(&self, why: String) -> Event {
-        let (plugin, track) = (&self.plugin.name, &self.track_name);
+        let (plugin, track) = (self.device.name(), &self.track_name);
         Event::Failed {
             notice: format!("“{plugin}” on “{track}” does not run. {why}"),
             why,
@@ -294,7 +321,8 @@ impl Live {
             Err(why) => Some(Event::Notice(format!(
                 "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
                  Until then, a bounce sounds as before the last changes.",
-                self.plugin.name, self.track_name
+                self.device.name(),
+                self.track_name
             ))),
         }
     }
@@ -355,7 +383,7 @@ impl Live {
         let result = answer(running.opening.as_mut()?)?;
         running.opening = None;
         let why = reason(result.err()?);
-        Some(format!("“{}” has no window: {why}.", self.plugin.name))
+        Some(format!("“{}” has no window: {why}.", self.device.name()))
     }
 
     pub fn close_window(&mut self) {

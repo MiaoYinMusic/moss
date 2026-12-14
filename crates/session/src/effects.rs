@@ -1,0 +1,123 @@
+//! The effects that Moss brings along: what their knobs mean in a project.
+
+use moss_effects::Effect;
+use moss_model::{Automated, BuiltIn, Device, EditError, Editor, Project, Slot, SlotId, TrackId};
+
+use crate::{Session, SessionError};
+
+/// `None` if a newer Moss has put it there.
+pub(crate) fn effect_of(device: &BuiltIn) -> Option<Effect> {
+    Effect::from_number(device.effect)
+}
+
+/// As a project remembers it.
+pub(crate) fn device_of(effect: Effect) -> Device {
+    Device::BuiltIn(BuiltIn {
+        effect: effect.number(),
+        name: effect.name().to_owned(),
+    })
+}
+
+/// Where the knobs stand that have been turned, in their own units.
+pub(crate) fn knobs_of(slot: &Slot) -> Vec<(u16, f64)> {
+    slot.knobs.iter().map(|(id, value)| (*id, *value)).collect()
+}
+
+/// Where a fader, a knob or a switch stands while no curve moves it, in the units
+/// of [`Automated`]. `None` for what is not there.
+pub(crate) fn standing_at(project: &Project, of: Automated) -> Option<f64> {
+    let Automated::Knob(slot, id) = of else {
+        return project.fixed_value(of);
+    };
+    let slot = project.slot(slot)?;
+    let parameter = effect_of(slot.device.built_in()?)?.parameter(id)?;
+    let value = slot.knobs.get(&id).copied();
+    Some(parameter.to_unit(value.unwrap_or(parameter.default)))
+}
+
+/// Puts it there for everybody.
+pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), EditError> {
+    match of {
+        Automated::Volume(track) => editor.set_volume(track, value),
+        Automated::Pan(track) => editor.set_pan(track, value),
+        Automated::Mute(track) => editor.mute_tracks(&[track], value >= 0.5),
+        Automated::Level(send) => editor.set_send_level(send, value),
+        Automated::Knob(slot, id) => {
+            let parameter = (editor.project().slot(slot))
+                .and_then(|slot| effect_of(slot.device.built_in()?)?.parameter(id));
+            let parameter = parameter.ok_or(EditError::NoSuchSlot(slot))?;
+            editor.turn_knobs(slot, &[(id, Some(parameter.from_unit(value)))])
+        }
+    }
+}
+
+impl Session {
+    /// Puts one of Moss's own effects into a strip. `index` counts the effects
+    /// there, and `None` is behind the last one.
+    pub fn insert_effect(
+        &mut self,
+        track: TrackId,
+        effect: Effect,
+        index: Option<usize>,
+    ) -> Result<SlotId, SessionError> {
+        Ok((self.core.editor).add_slot(track, device_of(effect), index, None)?)
+    }
+
+    /// The new effect has a slot of its own at the same place.
+    pub fn replace_with_effect(
+        &mut self,
+        slot: SlotId,
+        effect: Effect,
+    ) -> Result<SlotId, SessionError> {
+        Ok((self.core.editor).replace_slot(slot, device_of(effect), None)?)
+    }
+
+    /// What is in a slot, if it is one of Moss's own effects that this version
+    /// knows.
+    pub fn effect(&self, slot: SlotId) -> Option<Effect> {
+        effect_of(self.project().slot(slot)?.device.built_in()?)
+    }
+
+    /// Where a knob of one of Moss's own effects is heard now, in its own unit.
+    pub fn knob(&self, slot: SlotId, id: u16) -> Option<f64> {
+        let parameter = self.effect(slot)?.parameter(id)?;
+        if let Some(position) = self.moved_to(Automated::Knob(slot, id)) {
+            return Some(parameter.from_unit(position));
+        }
+        // Not by way of its position, which would round it.
+        let value = self.project().slot(slot)?.knobs.get(&id);
+        Some(value.copied().unwrap_or(parameter.default))
+    }
+
+    /// Turns knobs of one of Moss's own effects, in their own units. `None` puts a
+    /// knob back where it was at first. What is out of range stops at the end.
+    pub fn turn_knobs(
+        &mut self,
+        slot: SlotId,
+        knobs: &[(u16, Option<f64>)],
+    ) -> Result<(), SessionError> {
+        let Some(effect) = self.effect(slot) else {
+            return Err(SessionError::say("This is none of Moss's own effects."));
+        };
+        let limited = knobs.iter().map(|(id, value)| {
+            let parameter = effect.parameter(*id);
+            let parameter = parameter.ok_or_else(|| SessionError::say("There is no such knob."))?;
+            Ok((*id, value.map(|value| parameter.clamp(value))))
+        });
+        let limited = limited.collect::<Result<Vec<_>, SessionError>>()?;
+        Ok(self.core.editor.turn_knobs(slot, &limited)?)
+    }
+
+    /// The levels at one of Moss's own effects, while it runs.
+    pub fn effect_meters(&self, slot: SlotId) -> Option<moss_effects::Meters> {
+        Some(self.sounds.controls(slot)?.meters())
+    }
+
+    /// What comes out of one of Moss's own effects, for a spectrum: the last frames,
+    /// mono, the oldest first. Returns how many there are. The first call may find
+    /// none, because nobody keeps them until somebody asks.
+    pub fn effect_output(&self, slot: SlotId, into: &mut [f32]) -> usize {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.recent(into))
+    }
+}

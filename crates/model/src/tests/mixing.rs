@@ -385,6 +385,21 @@ fn what_is_written_changes_nothing_outside_of_its_range() {
 }
 
 #[test]
+fn redundant_points_go() {
+    let mut e = editor(0);
+    let of = Automated::Pan(e.audio_track());
+    let points: Vec<_> = (0..=100)
+        .map(|i| (i * 100, (i % 51) as f64 / 50.0))
+        .collect();
+    e.add_points(of, &points).unwrap();
+    assert_eq!(e.thin_automation(&[of], 0.001).unwrap(), 97);
+    let expected = [points[0], points[50], points[51], points[100]];
+    assert_eq!(curve(&e, of), expected);
+    assert_eq!(e.thin_automation(&[of], 0.001).unwrap(), 0);
+    check(&e);
+}
+
+#[test]
 fn both_automate_one_track_at_the_same_time() {
     let (mut band, track) = duo();
     let of = Automated::Volume(track);

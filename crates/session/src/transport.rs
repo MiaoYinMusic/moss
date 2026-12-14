@@ -31,6 +31,7 @@ impl Transport {
 impl Core {
     /// Plays from `tick`, on this computer only.
     pub fn play_from(&mut self, tick: Ticks) {
+        self.jumps += 1;
         self.engine.seek(tick);
         self.engine.play();
         self.transport.playing = true;
@@ -38,9 +39,16 @@ impl Core {
     }
 
     pub fn stop_playing(&mut self) {
+        self.jumps += 1;
         self.engine.stop();
         self.transport.playing = false;
         self.changed.transport = true;
+    }
+
+    /// Moves the playhead, whether it plays or not.
+    pub fn seek(&mut self, tick: Ticks) {
+        self.jumps += 1;
+        self.engine.seek(tick);
     }
 
     /// The cycle of the user, or that of the room while following it.
@@ -114,7 +122,7 @@ impl Session {
         let tick = tick.clamp(0, moss_model::MAX_TIME);
         self.punch_out();
         if !self.sharing.seek(&mut self.core, tick) {
-            self.core.engine.seek(tick);
+            self.core.seek(tick);
         }
     }
 

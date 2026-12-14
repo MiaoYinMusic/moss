@@ -93,6 +93,46 @@ impl Motion {
     }
 }
 
+/// The same course with as few points as possible: where it is drawn, nothing is
+/// further than `tolerance` from where it was. The ends stay.
+///
+/// `height` says how far up a value lies, from 0 to 1. The points are sorted.
+pub fn thinned(
+    points: &[(Ticks, f64)],
+    motion: Motion,
+    height: impl Fn(f64) -> f64,
+    tolerance: f64,
+) -> Vec<(Ticks, f64)> {
+    if motion == Motion::Step {
+        let mut steps = points.to_vec();
+        steps.dedup_by(|next, kept| next.1 == kept.1);
+        return steps;
+    }
+    let mut stays = vec![false; points.len()];
+    // Between two points that stay, the one that is the furthest from a straight
+    // line has to stay, too, and then each half is looked at.
+    let mut spans = vec![(0, points.len().saturating_sub(1))];
+    while let Some((first, last)) = spans.pop() {
+        let Some((from, to)) = points.get(first).zip(points.get(last)) else {
+            break;
+        };
+        (stays[first], stays[last]) = (true, true);
+        let (start, end) = (height(from.1), height(to.1));
+        let length = (to.0 - from.0).max(1) as f64;
+        let distance = |(tick, value): (Ticks, f64)| {
+            let share = (tick - from.0) as f64 / length;
+            (height(value) - start - (end - start) * share).abs()
+        };
+        let between = (first + 1..last).map(|index| (index, distance(points[index])));
+        let furthest = between.max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((index, _)) = furthest.filter(|(_, distance)| *distance > tolerance) {
+            spans.extend([(first, index), (index, last)]);
+        }
+    }
+    let kept = points.iter().zip(stays).filter(|(_, stays)| *stays);
+    kept.map(|(point, _)| *point).collect()
+}
+
 /// How far up a fader is for this volume, from 0 to 1.
 ///
 /// The lower third of its travel covers silence to -20 dB. The upper part gives
@@ -133,6 +173,34 @@ mod tests {
 
     fn curve(motion: Motion, points: &[(Ticks, f64)]) -> Curve {
         Curve::new(motion, points.iter().copied()).unwrap()
+    }
+
+    #[test]
+    fn a_curve_needs_few_points() {
+        let height = |value: f64| value;
+        let line: Vec<_> = (0..1_000).map(|i| (i * 10, i as f64 / 1_000.0)).collect();
+        let thin = |points: &[(Ticks, f64)], motion| thinned(points, motion, height, 0.002);
+        assert_eq!(
+            thin(&line, Motion::Straight),
+            [line[0], *line.last().unwrap()]
+        );
+        let bend: Vec<_> = (0..1_000)
+            .map(|i| (i * 10, (i as f64 / 160.0).sin() / 2.0 + 0.5))
+            .collect();
+        let few = thin(&bend, Motion::Straight);
+        assert!(few.len() < 60, "{}", few.len());
+        let curve = curve(Motion::Straight, &few);
+        for (tick, value) in bend {
+            assert!((curve.at(tick as f64) - value).abs() <= 0.002);
+        }
+        let steps = [(0, 0.0), (10, 0.0), (20, 1.0), (30, 1.0), (40, 0.0)];
+        let expected = [steps[0], steps[2], steps[4]];
+        assert_eq!(thin(&steps, Motion::Step), expected);
+        assert_eq!(thin(&steps[..1], Motion::Straight), steps[..1]);
+        assert!(thin(&[], Motion::Straight).is_empty());
+        // A jump between two neighbours stays one.
+        let jump = [(0, 0.2), (99, 0.2), (100, 0.9), (200, 0.9)];
+        assert_eq!(thin(&jump, Motion::Straight), jump);
     }
 
     #[test]

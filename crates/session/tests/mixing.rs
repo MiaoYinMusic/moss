@@ -1,0 +1,503 @@
+//! Automation, buses, sends and Moss's own effects, as they are heard.
+
+mod support;
+
+use std::path::Path;
+use std::time::Duration;
+
+use moss_media::{Sound, Store, write_wav};
+use moss_model::{
+    Automated, FileHash, MIN_VOLUME_DB, NewRecording, TICKS_PER_QUARTER as BEAT, Tap, Ticks,
+    TrackId, TrackKind, UndoScope, gain_of,
+};
+use moss_session::{AutomationMode, BounceRange, Effect, FileState, Format, SharingStatus};
+use support::{Rig, TICK, peak, until};
+
+const BAR: Ticks = 4 * BEAT;
+/// At 120 bpm.
+const BAR_TIME: Duration = Duration::from_secs(2);
+const LEVEL: f32 = 0.25;
+
+// ---- helpers ------------------------------------------------------------------
+
+/// A track with a sound that is the same everywhere, for 16 bars. Whatever the
+/// mixer does with it can be read from a single frame.
+fn steady(rig: &mut Rig, name: &str) -> TrackId {
+    let frames = 16 * 96_000;
+    let samples = vec![LEVEL; 2 * frames];
+    let path = rig.folder().join("steady.wav");
+    write_wav(&path, &samples, 48_000.0, 2, Format::Float32).unwrap();
+    let store = Store::open(rig.song().join("files")).unwrap();
+    let file = FileHash(store.put_file(&path).unwrap().0);
+    let recording = NewRecording {
+        file,
+        frames: frames as u64,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    let track = rig.edit(|editor| {
+        editor.group("Record", |editor| {
+            let track = editor.add_track(TrackKind::Audio, name, None)?;
+            editor.add_recording(track, recording, 0, 0, name)?;
+            Ok(track)
+        })
+    });
+    rig.until("the sound is there", |session| {
+        session.file_state(file) == FileState::Ready
+    });
+    track.unwrap()
+}
+
+/// What is heard at the end of this time, as a share of the steady sound. Left and
+/// right.
+fn heard(rig: &mut Rig, time: Duration) -> [f32; 2] {
+    let sound = rig.play_for(time);
+    [sound[sound.len() - 2], sound[sound.len() - 1]].map(|sample| sample / LEVEL)
+}
+
+#[track_caller]
+fn assert_heard(rig: &mut Rig, expected: f32) {
+    let found = heard(rig, Duration::from_millis(150));
+    for side in found {
+        assert!((side - expected).abs() < 0.01, "{found:?}, not {expected}");
+    }
+}
+
+fn samples(path: &Path) -> Vec<f32> {
+    let sound = Sound::load(path, 48_000.0, |_| true).unwrap();
+    sound.samples.to_vec()
+}
+
+fn values(rig: &Rig, of: Automated) -> Vec<f64> {
+    let points = rig.project().points(of);
+    points.iter().map(|point| point.value).collect()
+}
+
+fn at(rig: &Rig, of: Automated, tick: Ticks) -> f64 {
+    let curve = rig.project().curve(of).expect("it has a curve");
+    curve.at(tick as f64)
+}
+
+/// Moves a fader in a straight line while the song plays.
+fn ride(rig: &mut Rig, of: Automated, from: f64, to: f64, time: Duration) {
+    let steps = (time.as_secs_f64() / TICK.as_secs_f64()).round() as usize;
+    for step in 0..steps {
+        let share = step as f64 / (steps - 1) as f64;
+        rig.hold(of, from + (to - from) * share);
+        rig.play_for(TICK);
+    }
+}
+
+// ---- faders and curves -----------------------------------------------------------
+
+#[test]
+fn without_a_curve_a_fader_stays_where_it_is_left() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let volume = Automated::Volume(track);
+    for mode in [AutomationMode::Read, AutomationMode::Touch] {
+        rig.set_automation_mode(&[track], mode);
+        rig.hold(volume, -12.0);
+        rig.release(volume).unwrap();
+        assert_eq!(rig.project().track(track).unwrap().volume_db, -12.0);
+        assert!(rig.project().curve(volume).is_none());
+        rig.edit(|e| e.set_volume(track, 0.0)).unwrap();
+    }
+    rig.play_from(0);
+    assert_heard(&mut rig, 1.0);
+    rig.hold(volume, -12.0);
+    assert_heard(&mut rig, gain_of(-12.0));
+    rig.cancel_hold(volume);
+    assert_heard(&mut rig, 1.0);
+}
+
+#[test]
+fn a_curve_moves_the_fader_and_read_never_writes() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let volume = Automated::Volume(track);
+    rig.edit(|e| e.add_points(volume, &[(0, -20.0), (BAR, -20.0), (BAR + 1, 0.0)]))
+        .unwrap();
+    rig.play_from(0);
+    assert_heard(&mut rig, gain_of(-20.0));
+    assert_eq!(rig.value_of(volume), Some(-20.0));
+    rig.hold(volume, -6.0);
+    assert_heard(&mut rig, gain_of(-6.0));
+    rig.release(volume).unwrap();
+    assert_heard(&mut rig, gain_of(-20.0));
+    rig.play_for(BAR_TIME);
+    assert_heard(&mut rig, 1.0);
+    assert_eq!(rig.value_of(volume), Some(0.0));
+    rig.stop();
+    assert_eq!(values(&rig, volume), [-20.0, -20.0, 0.0]);
+
+    rig.edit(|e| e.ignore_automation(&[track], true)).unwrap();
+    rig.edit(|e| e.set_volume(track, -3.0)).unwrap();
+    rig.play_from(0);
+    assert_heard(&mut rig, gain_of(-3.0));
+}
+
+#[test]
+fn touch_writes_while_the_fader_is_held() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let volume = Automated::Volume(track);
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    let begin = rig.playhead() as Ticks;
+    ride(&mut rig, volume, 0.0, -18.0, BAR_TIME);
+    assert!(rig.is_writing(volume) && rig.project().curve(volume).is_none());
+    let end = rig.playhead() as Ticks;
+    rig.release(volume).unwrap();
+    assert!(!rig.is_writing(volume));
+    let points = rig.project().points(volume).len();
+    assert!(points < 12, "{points} points for a straight line");
+    assert_eq!(at(&rig, volume, begin - 100), 0.0);
+    assert_eq!(at(&rig, volume, end + BEAT), 0.0, "it has gone back");
+    for share in [0.25, 0.5, 0.75] {
+        let tick = begin + ((end - begin) as f64 * share) as Ticks;
+        let found = at(&rig, volume, tick);
+        assert!((found + 18.0 * share).abs() < 0.5, "{share}: {found}");
+    }
+    assert_eq!(rig.project().track(track).unwrap().volume_db, 0.0);
+
+    // It sounds as it did, and it was one step.
+    rig.stop();
+    rig.play_from(end - 10);
+    let found = heard(&mut rig, Duration::from_millis(10))[0];
+    assert!((found - gain_of(-18.0)).abs() < 0.03, "{found}");
+    rig.stop();
+    rig.undo(UndoScope::Edits).unwrap();
+    assert!(rig.project().curve(volume).is_none());
+}
+
+#[test]
+fn latch_goes_on_until_the_song_stops() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let pan = Automated::Pan(track);
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.hold(pan, 0.5);
+    rig.play_for(TICK);
+    rig.release(pan).unwrap();
+    rig.play_for(BAR_TIME);
+    assert_eq!(rig.value_of(pan), Some(0.5));
+    assert!(rig.project().curve(pan).is_none());
+    rig.stop();
+    rig.tick();
+    assert_eq!(at(&rig, pan, 2 * BAR - 100), 0.5);
+    assert_eq!(at(&rig, pan, 0), 0.0);
+    assert_eq!(at(&rig, pan, 3 * BAR), 0.0);
+    assert!(!rig.is_writing(pan));
+}
+
+#[test]
+fn write_also_writes_over_what_nobody_touches() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let (volume, pan) = (Automated::Volume(track), Automated::Pan(track));
+    let zigzag: Vec<_> = (0..32)
+        .map(|i| (i * BEAT, -f64::from(i as u8 % 2)))
+        .collect();
+    rig.edit(|e| e.add_points(volume, &zigzag)).unwrap();
+    rig.edit(|e| e.add_points(pan, &zigzag)).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.play_from(BAR);
+    rig.play_for(TICK);
+    rig.hold(volume, -9.0);
+    rig.play_for(2 * BAR_TIME);
+    rig.stop();
+    rig.tick();
+    // The fader is still in the hand, and nothing plays any more.
+    rig.cancel_hold(volume);
+    assert_eq!(at(&rig, volume, 2 * BAR), -9.0);
+    assert_eq!(at(&rig, volume, 2 * BAR + BEAT / 2), -9.0);
+    assert!(at(&rig, pan, 2 * BAR).abs() < 0.05);
+    assert!(at(&rig, pan, 2 * BAR + BEAT).abs() < 0.05);
+    // Before and after it, all is as it was.
+    for tick in [BEAT, 5 * BAR + BEAT] {
+        assert_eq!((at(&rig, volume, tick), at(&rig, pan, tick)), (-1.0, -1.0));
+    }
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(values(&rig, pan).len(), 32, "both in one step");
+    assert_eq!(values(&rig, volume).len(), 32);
+}
+
+#[test]
+fn a_ride_around_the_cycle_is_written_for_each_pass() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let volume = Automated::Volume(track);
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.play();
+    rig.play_for(BAR_TIME / 2);
+    rig.hold(volume, -6.0);
+    rig.play_for(BAR_TIME / 4);
+    rig.play_for(BAR_TIME / 2);
+    // It went around, and the first pass is there.
+    assert_eq!(at(&rig, volume, 2 * BAR - 100), -6.0);
+    assert_eq!(at(&rig, volume, BAR + BEAT), 0.0);
+    assert_eq!(at(&rig, volume, 2 * BAR + 1), 0.0);
+    rig.hold(volume, -12.0);
+    rig.play_for(BAR_TIME / 8);
+    rig.stop();
+    rig.tick();
+    rig.release(volume).unwrap();
+    assert_eq!(at(&rig, volume, BAR + BEAT / 2), -6.0, "the second pass");
+    assert_eq!(at(&rig, volume, 2 * BAR - 100), -6.0);
+    assert_eq!(at(&rig, volume, 2 * BAR + 1), 0.0);
+}
+
+#[test]
+fn when_nothing_plays_a_fader_puts_one_point() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let volume = Automated::Volume(track);
+    rig.edit(|e| e.add_points(volume, &[(0, 0.0)])).unwrap();
+    rig.seek(BAR);
+    rig.tick();
+    rig.hold(volume, -6.0);
+    rig.release(volume).unwrap();
+    assert_eq!(values(&rig, volume), [0.0], "not in Read");
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    for db in [-6.0, -9.0] {
+        rig.hold(volume, db);
+        rig.release(volume).unwrap();
+        assert_eq!(values(&rig, volume), [0.0, db]);
+    }
+    assert_eq!(rig.project().points(volume)[1].tick, BAR);
+}
+
+#[test]
+fn a_mute_is_written_until_the_next_click() {
+    let mut rig = Rig::new("Anna");
+    let track = steady(&mut rig, "Voice");
+    let mute = Automated::Mute(track);
+    rig.set_value(mute, 1.0).unwrap();
+    assert!(rig.project().track(track).unwrap().muted);
+    rig.set_value(mute, 0.0).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.set_value(mute, 1.0).unwrap();
+    assert_heard(&mut rig, 0.0);
+    rig.play_for(BAR_TIME);
+    rig.set_value(mute, 0.0).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.stop();
+    rig.tick();
+    let curve: Vec<_> = (0..8).map(|i| at(&rig, mute, i * BAR / 2 + BEAT)).collect();
+    assert_eq!(curve, [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    rig.play_from(0);
+    assert_heard(&mut rig, 1.0);
+    rig.play_for(BAR_TIME + BAR_TIME / 4);
+    assert_heard(&mut rig, 0.0);
+}
+
+// ---- ways --------------------------------------------------------------------------
+
+#[test]
+fn buses_and_sends_are_heard() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let group = rig.edit(|e| e.group_into_bus(&[voice], "Group")).unwrap();
+    rig.edit(|e| e.set_volume(group, -6.0)).unwrap();
+    rig.play_from(0);
+    assert_heard(&mut rig, gain_of(-6.0));
+    let (send, echo) = rig.edit(|e| e.add_send_to_new_bus(voice, "Echo")).unwrap();
+    assert_heard(&mut rig, gain_of(-6.0));
+    rig.edit(|e| e.set_send_level(send, -12.0)).unwrap();
+    assert_heard(&mut rig, gain_of(-6.0) + gain_of(-12.0));
+
+    // Only before the fader does it matter where that is.
+    rig.edit(|e| e.set_volume(voice, MIN_VOLUME_DB)).unwrap();
+    assert_heard(&mut rig, 0.0);
+    rig.edit(|e| e.set_send_tap(send, Tap::PreFader)).unwrap();
+    assert_heard(&mut rig, gain_of(-12.0));
+    rig.edit(|e| e.set_volume(voice, 0.0)).unwrap();
+
+    rig.solo_tracks(&[echo], true);
+    assert_heard(&mut rig, gain_of(-12.0));
+    assert!(!rig.track_state(voice).silenced_by_solo);
+    assert!(rig.track_state(group).silenced_by_solo);
+    rig.solo_tracks(&[echo], false);
+    rig.solo_tracks(&[voice], true);
+    assert_heard(&mut rig, gain_of(-6.0) + gain_of(-12.0));
+    rig.solo_nothing();
+
+    rig.edit(|e| e.set_volume(TrackId::OUTPUT, -20.0)).unwrap();
+    assert_heard(&mut rig, (gain_of(-6.0) + gain_of(-12.0)) * gain_of(-20.0));
+    rig.edit(|e| e.delete_tracks(&[group, echo])).unwrap();
+    assert_heard(&mut rig, gain_of(-20.0));
+}
+
+#[test]
+fn a_bounce_has_the_whole_mix_but_not_how_loud_it_is_played_here() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let group = rig.edit(|e| e.group_into_bus(&[voice], "Group")).unwrap();
+    let gain = rig.insert_effect(group, Effect::Gain, None).unwrap();
+    rig.turn_knobs(gain, &[(0, Some(-6.0))]).unwrap();
+    let volume = Automated::Volume(TrackId::OUTPUT);
+    let fade = [(0, 0.0), (BAR, 0.0), (BAR + 1, -20.0)];
+    rig.edit(|e| e.add_points(volume, &fade)).unwrap();
+    rig.set_master_volume(-40.0);
+    rig.hold(Automated::Volume(voice), -50.0);
+    let path = rig.folder().join("Mix.wav");
+    let range = BounceRange::Ticks(0, 2 * BAR);
+    rig.bounce(&path, range, Format::Float32).unwrap();
+    rig.until("the bounce is done", |session| session.jobs().is_empty());
+    let sound = samples(&path);
+    let level = |frame: usize| sound[2 * frame] / LEVEL;
+    assert!((level(48_000) - gain_of(-6.0)).abs() < 0.01);
+    assert!((level(150_000) - gain_of(-26.0)).abs() < 0.01);
+}
+
+// ---- Moss's own effects ---------------------------------------------------------------
+
+#[test]
+fn knobs_are_heard_at_once_and_can_move_by_themselves() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let gain = rig.insert_effect(voice, Effect::Gain, None).unwrap();
+    assert_eq!(rig.effect(gain), Some(Effect::Gain));
+    assert_eq!(rig.project().slot(gain).unwrap().owner, None);
+    rig.play_from(0);
+    assert_heard(&mut rig, 1.0);
+    rig.turn_knobs(gain, &[(0, Some(-6.0))]).unwrap();
+    assert_heard(&mut rig, gain_of(-6.0));
+    assert!(rig.effect_meters(gain).unwrap().output[0] > 0.0);
+    rig.turn_knobs(gain, &[(0, Some(-900.0))]).unwrap();
+    assert_eq!(rig.knob(gain, 0), Some(-96.0), "to the end and not further");
+    rig.turn_knobs(gain, &[(0, None)]).unwrap();
+    assert_eq!(rig.knob(gain, 0), Some(0.0));
+
+    let knob = Automated::Knob(gain, 0);
+    let parameter = Effect::Gain.parameter(0).unwrap();
+    let position = |db| parameter.to_unit(db);
+    rig.hold(knob, position(-9.0));
+    assert_heard(&mut rig, gain_of(-9.0));
+    assert!((rig.knob(gain, 0).unwrap() + 9.0).abs() < 1e-6);
+    rig.cancel_hold(knob);
+    assert_heard(&mut rig, 1.0);
+
+    let curve = [(0, position(-20.0)), (4 * BAR, position(-20.0))];
+    rig.edit(|e| e.add_points(knob, &curve)).unwrap();
+    assert_heard(&mut rig, gain_of(-20.0));
+    assert!((rig.knob(gain, 0).unwrap() + 20.0).abs() < 1e-6);
+    rig.edit(|e| e.delete_automation(&[knob])).unwrap();
+    assert_heard(&mut rig, 1.0);
+    assert_heard(&mut rig, 1.0);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_heard(&mut rig, gain_of(-20.0));
+
+    // A second one in front of it: its curve goes along.
+    let first = rig.insert_effect(voice, Effect::Gain, Some(0)).unwrap();
+    rig.turn_knobs(first, &[(0, Some(-6.0))]).unwrap();
+    rig.play_for(Duration::from_millis(100));
+    assert_heard(&mut rig, gain_of(-26.0));
+    rig.bypass_plugin(gain, true).unwrap();
+    assert_heard(&mut rig, gain_of(-6.0));
+}
+
+#[test]
+fn an_effect_of_a_newer_moss_is_left_alone() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let device = moss_model::Device::BuiltIn(moss_model::BuiltIn {
+        effect: 999,
+        name: "Time Machine".into(),
+    });
+    let slot = rig.edit(|e| e.add_slot(voice, device, None, None)).unwrap();
+    rig.tick();
+    let moss_session::SlotStatus::Crashed(why) = rig.slot_state(slot).status else {
+        panic!("{:?}", rig.slot_state(slot));
+    };
+    assert!(why.contains("Update Moss"), "{why}");
+    assert!(rig.turn_knobs(slot, &[(0, Some(1.0))]).is_err());
+    rig.play_from(0);
+    assert_heard(&mut rig, 1.0);
+}
+
+// ---- two people -----------------------------------------------------------------------
+
+/// Anna shares her project, and Ben has joined it.
+fn together() -> (Rig, Rig, TrackId) {
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    let voice = steady(&mut a, "Voice");
+    a.share().unwrap();
+    a.until("Anna can copy the invitation", |a| {
+        a.sharing().status == SharingStatus::Connected && a.sharing().unsent == 0
+    });
+    b.join(&a.sharing().invite.clone().unwrap());
+    agree(&mut a, &mut b);
+    (a, b, voice)
+}
+
+/// Waits until both have the same project and all files.
+fn agree(a: &mut Rig, b: &mut Rig) {
+    until([a, b], "both have the same project", |[a, b]| {
+        let is_done = |rig: &Rig| {
+            rig.sharing().status == SharingStatus::Connected
+                && rig.sharing().unsent == 0
+                && rig.jobs().is_empty()
+                && rig.files_on_their_way() == 0
+        };
+        is_done(a) && is_done(b) && a.editor().document() == b.editor().document()
+    });
+    for _ in 0..5 {
+        a.tick();
+        b.tick();
+    }
+    assert_eq!(a.project(), b.project());
+}
+
+#[test]
+fn both_hear_the_same_mix_and_both_can_change_it() {
+    let (mut a, mut b, voice) = together();
+    // Ben has none of it on his computer, and mixes.
+    let (send, hall) = b.edit(|e| e.add_send_to_new_bus(voice, "Hall")).unwrap();
+    b.edit(|e| e.set_send_level(send, -6.0)).unwrap();
+    b.insert_effect(hall, Effect::Reverb, None).unwrap();
+    let eq = b.insert_effect(voice, Effect::Eq, None).unwrap();
+    agree(&mut a, &mut b);
+
+    // Both turn knobs of the same effect, and each writes a curve of their own.
+    a.turn_knobs(eq, &[(0, Some(-3.0))]).unwrap();
+    b.turn_knobs(eq, &[(301, Some(400.0)), (302, Some(6.0))])
+        .unwrap();
+    a.set_automation_mode(&[voice], AutomationMode::Touch);
+    a.play_from(BAR);
+    let volume = Automated::Volume(voice);
+    ride(&mut a, volume, 0.0, -18.0, BAR_TIME);
+    a.release(volume).unwrap();
+    a.stop();
+    assert_eq!(b.automation_mode(voice), AutomationMode::Read);
+    let width = Automated::Level(send);
+    b.edit(|e| e.add_points(width, &[(0, -30.0), (4 * BAR, 0.0)]))
+        .unwrap();
+    agree(&mut a, &mut b);
+
+    let mix = |rig: &mut Rig| {
+        let path = rig.folder().join("Mix.wav");
+        let range = BounceRange::Ticks(0, 4 * BAR);
+        rig.bounce(&path, range, Format::Float32).unwrap();
+        rig.until("the bounce is done", |session| session.jobs().is_empty());
+        samples(&path)
+    };
+    let (anna, ben) = (mix(&mut a), mix(&mut b));
+    assert!(peak(&anna) > 0.1);
+    assert!(anna == ben, "the same, to the last bit");
+
+    // Ben takes his own work back, and not hers.
+    b.undo(UndoScope::Edits).unwrap();
+    agree(&mut a, &mut b);
+    assert!(a.project().curve(width).is_none());
+    assert!(a.project().curve(volume).is_some());
+}

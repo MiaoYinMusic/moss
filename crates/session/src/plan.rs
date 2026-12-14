@@ -2,15 +2,19 @@
 //!
 //! Computing a track takes longer than everything else here, so it is done only
 //! when something about it has changed, and the result is shared between plans.
-//! Volume, pan and mute are cheap and come from the project each time.
+//! Faders, their curves and the ways between strips are cheap and come from the
+//! project each time.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use moss_engine::{Fade, NoteKind, Plan, PlanClip, PlanControl, PlanNote, PlanTrack};
+use moss_engine::{
+    Fade, NoteKind, Plan, PlanAutomation, PlanClip, PlanControl, PlanNote, PlanParameter, PlanSend,
+    PlanTrack, Tap,
+};
 use moss_model::{
-    AudioSpan, Bars, Bpm, Clip, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
-    MIN_VOLUME_DB, Performance, Project, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
+    AudioSpan, Automated, Bars, Bpm, Clip, ControlKind, Dirty, FileHash, Fit, FlexMap, FlexMode,
+    Performance, Project, SlotId, SourceId, SourceKind, Ticks, TrackId, TrackKind, Version,
     VersionId, gain_of,
 };
 
@@ -32,6 +36,9 @@ pub(crate) trait Material {
 
     /// Whether the file is on this computer, though perhaps not in memory.
     fn is_here(&self, file: FileHash) -> bool;
+
+    /// Where in the engine the effect of a slot is, if it runs.
+    fn place_of(&self, slot: SlotId) -> Option<usize>;
 }
 
 #[derive(Clone)]
@@ -218,8 +225,9 @@ impl Planner {
         });
     }
 
-    /// `is_held` keeps the notes, regions and the tempo of the last plan. Mute, solo
-    /// and the faders work all the same.
+    /// `is_held` keeps the notes, regions and the tempo of the last plan. Mute, solo,
+    /// the faders, their automation and all ways between the strips work all the
+    /// same.
     pub fn plan(
         &mut self,
         project: &Project,
@@ -229,14 +237,19 @@ impl Planner {
         is_held: bool,
     ) -> Plan {
         if !is_held {
-            let tracks = project.tracks_in_order();
+            let tracks = project.strips_in_order();
             self.song = Song {
                 bpm: project.bpm(),
                 bars: project.bars().clone(),
-                tracks: tracks.iter().map(|track| (track.id, track.kind)).collect(),
+                tracks: (tracks.iter().filter(|track| track.kind.has_clips()))
+                    .map(|track| (track.id, track.kind))
+                    .collect(),
             };
             self.tracks.retain(|id, _| project.track(*id).is_some());
         }
+        let buses = project.strips_in_order().into_iter();
+        let buses = buses.filter(|strip| !strip.kind.has_clips());
+        let buses = buses.map(|bus| mix.strip(project, material, bus.id));
         let tracks = self.song.tracks.clone();
         let tracks = tracks.into_iter().map(|(id, kind)| {
             let planned = (self.tracks.entry(id))
@@ -247,21 +260,16 @@ impl Planner {
                 Some(overlay) => overlay.onto(&planned),
                 None => (planned.notes, planned.controls),
             };
-            let (volume_db, pan, muted) = mix.of(project, id);
             PlanTrack {
-                key: key_of(id),
                 is_instrument: kind == TrackKind::Instrument,
-                gain: gain_of(volume_db),
-                pan: pan as f32,
-                muted,
                 notes,
                 controls,
                 clips: planned.clips,
-                ..PlanTrack::default()
+                ..mix.strip(project, material, id)
             }
         });
         Plan {
-            tracks: tracks.collect(),
+            tracks: tracks.chain(buses).collect(),
             bpm: self.song.bpm,
             bars: self.song.bars.clone(),
             master_gain: gain_of(mix.master_db),
@@ -301,22 +309,74 @@ impl Need {
 }
 
 impl Mix {
-    /// Volume in dB, pan, and whether the track is silent.
-    fn of(&self, project: &Project, id: TrackId) -> (f64, f64, bool) {
+    /// Everything about a strip that is not on the timeline.
+    fn strip(&self, project: &Project, material: &impl Material, id: TrackId) -> PlanTrack {
+        let key = key_of(id);
         // Deleted by somebody during a recording.
         let Some(track) = project.track(id) else {
-            return (MIN_VOLUME_DB, 0.0, true);
+            return PlanTrack {
+                key,
+                muted: true,
+                ..PlanTrack::default()
+            };
         };
-        let dragged = self.dragged.get(&id).copied().unwrap_or_default();
-        (
-            dragged.volume_db.unwrap_or(track.volume_db),
-            dragged.pan.unwrap_or(track.pan),
-            track.muted || self.is_silenced_by_solo(id) || self.recorded.contains(&id),
-        )
-    }
-
-    pub fn is_silenced_by_solo(&self, track: TrackId) -> bool {
-        !self.soloed.is_empty() && !self.soloed.contains(&track)
+        let held = |of: Automated| self.held.get(&of).copied();
+        let curve = |of: Automated| match self.held.contains_key(&of) {
+            true => None,
+            false => project.heard_curve(of).cloned(),
+        };
+        let (volume, pan, mute) = (
+            Automated::Volume(id),
+            Automated::Pan(id),
+            Automated::Mute(id),
+        );
+        let mute_curve = curve(mute);
+        // The curve counts instead of the switch.
+        let is_muted = held(mute).map_or(track.muted && mute_curve.is_none(), |on| on >= 0.5);
+        let sends = project.sends(id).iter().map(|send| {
+            let level = Automated::Level(send.id);
+            PlanSend {
+                to: key_of(send.to),
+                gain: gain_of(held(level).unwrap_or(send.level_db)),
+                curve: curve(level),
+                tap: match send.tap {
+                    moss_model::Tap::PostPan => Tap::PostPan,
+                    moss_model::Tap::PostFader => Tap::PostFader,
+                    moss_model::Tap::PreFader => Tap::PreFader,
+                },
+                is_off: send.bypassed || !self.solo.lets_through(id, send.to),
+            }
+        });
+        let knobs = project.automated(id).into_iter().filter_map(|of| {
+            let Automated::Knob(slot, knob) = of else {
+                return None;
+            };
+            Some(PlanParameter {
+                slot: material.place_of(slot)?,
+                parameter: knob.into(),
+                curve: curve(of)?,
+            })
+        });
+        let mut parameters: Vec<_> = knobs.collect();
+        parameters.sort_by_key(|knob| (knob.slot, knob.parameter));
+        PlanTrack {
+            key,
+            gain: gain_of(held(volume).unwrap_or(track.volume_db)),
+            pan: held(pan).unwrap_or(track.pan) as f32,
+            muted: is_muted || self.solo.silences(id) || self.recorded.contains(&id),
+            output: track.output.map(key_of),
+            output_is_off: track
+                .output
+                .is_some_and(|to| !self.solo.lets_through(id, to)),
+            sends: sends.collect(),
+            automation: PlanAutomation {
+                volume: curve(volume),
+                pan: curve(pan),
+                mute: mute_curve,
+                parameters: parameters.into(),
+            },
+            ..PlanTrack::default()
+        }
     }
 }
 
@@ -335,8 +395,8 @@ impl Overlay {
 impl Planned {
     fn new(project: &Project, material: &impl Material, track: TrackId, kind: TrackKind) -> Self {
         match kind {
-            TrackKind::Audio => Self::of_audio(project, material, track),
             TrackKind::Instrument => Self::of_notes(project, material, track),
+            _ => Self::of_audio(project, material, track),
         }
     }
 

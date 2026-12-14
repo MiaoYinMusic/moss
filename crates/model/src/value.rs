@@ -248,6 +248,11 @@ impl Automated {
         }
     }
 
+    /// The same course with fewer points. See [`thinned`](crate::thinned).
+    pub fn thinned(self, points: &[(Ticks, f64)], tolerance: f64) -> Vec<(Ticks, f64)> {
+        crate::thinned(points, self.motion(), |value| self.height(value), tolerance)
+    }
+
     /// How far up this value lies where the curve is drawn, from 0 to 1. Lines
     /// between two points are straight there.
     pub fn height(self, value: f64) -> f64 {

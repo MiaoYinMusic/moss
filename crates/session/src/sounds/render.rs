@@ -16,6 +16,7 @@ use super::offline::{Ensemble, Part, Problem};
 use super::slots::{Slots, WhyNot, why_not_here};
 use super::task::{Signals, Task};
 use super::temporary::TemporaryFile;
+use crate::effects::{effect_of, knobs_of};
 use crate::plan::{plan_controls, plan_notes};
 use crate::state::{Core, file_hash, key_of};
 use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
@@ -130,7 +131,7 @@ impl Renders {
             self.touched.extend(touched);
         }
         if dirty.time {
-            let all = project.tracks_in_order();
+            let all = project.strips_in_order();
             self.touched.extend(all.iter().map(|track| (track.id, now)));
         }
         if is_new || !dirty.is_empty() || !around.arrived.is_empty() {
@@ -194,13 +195,13 @@ impl Renders {
     /// those who are not there.
     fn jobs_to_do(&self, core: &Core) -> Vec<RenderJob> {
         let (project, me) = (core.editor.project(), core.editor.me());
-        let is_installed = |device: &Device| {
-            let Device::Vst3(plugin) = device;
-            core.plugins.is_installed(plugin)
+        let is_installed = |device: &Device| match device {
+            Device::Vst3(plugin) => core.plugins.is_installed(plugin),
+            Device::BuiltIn(effect) => effect_of(effect).is_some(),
         };
-        let has_same_version = |device: &Device| {
-            let Device::Vst3(plugin) = device;
-            core.plugins.has_same_version(plugin)
+        let has_same_version = |device: &Device| match device {
+            Device::Vst3(plugin) => core.plugins.has_same_version(plugin),
+            Device::BuiltIn(effect) => effect_of(effect).is_some(),
         };
         let is_online = |person| self.online.contains(&person);
         let asked = self.asked.iter();
@@ -384,9 +385,10 @@ impl Renders {
         for slot in slots {
             let why = why_not_here(core, slot.id);
             let is_away = slot.owner.is_none_or(|owner| !self.online.contains(&owner));
-            let Device::Vst3(plugin) = &slot.device;
+            let plugin = slot.device.vst3();
             // Somebody who is not there leaves it to whoever has the same plug-in.
-            let can_stand_in = is_away && core.plugins.has_same_version(plugin);
+            let can_stand_in =
+                is_away && plugin.is_none_or(|plugin| core.plugins.has_same_version(plugin));
             if let Some(why) = why
                 && !(matches!(why, WhyNot::SomebodyElses { .. }) && can_stand_in)
             {
@@ -449,12 +451,12 @@ impl Render {
         let plan = plan(project, job)?;
         let part = |(place, slot): (usize, &SlotId)| {
             let slot = project.slot(*slot)?;
-            let Device::Vst3(plugin) = &slot.device;
             Some(Part {
                 track: key_of(job.sound_from),
                 place,
-                plugin: plugin.clone(),
+                device: slot.device.clone(),
                 settings: slot.state,
+                knobs: knobs_of(slot),
             })
         };
         // There is no room for more, also while it plays.

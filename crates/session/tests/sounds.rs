@@ -830,7 +830,8 @@ fn the_bounce_says_what_is_wrong_with_it() {
     rig.edit(|editor| editor.rename_clips(&[clip], "Verse"))
         .unwrap();
     rig.edit(|editor| editor.set_volume(track, 6.0)).unwrap();
-    rig.set_master_volume(6.0);
+    rig.edit(|editor| editor.set_volume(TrackId::OUTPUT, 6.0))
+        .unwrap();
     for (beat, key) in [(0, 60), (0, 64), (0, 67), (0, 71)] {
         let source = rig.project().clip(clip).unwrap().source;
         let notes = [note(beat, BEAT, key)];

@@ -8,13 +8,15 @@ use std::time::{Duration, Instant};
 
 use moss_engine::{Engine, MAX_SLOTS};
 use moss_host::AudioConfig;
-use moss_model::{Device, EditError, FileHash, SlotId, TrackId};
+use moss_model::{EditError, FileHash, SlotId, TrackId};
 
 use super::keeper::Keeper;
 use super::live::{Event, Leaving, Live, Phase};
 use super::offline::Part;
+use super::own::Places;
 use super::seat::{Seat, places};
 use super::{SlotState, SlotStatus};
+use crate::effects::knobs_of;
 use crate::state::{Core, key_of};
 use crate::{SAMPLE_RATE, SessionError};
 
@@ -45,6 +47,8 @@ pub(super) struct Slots {
     to_open: BTreeSet<SlotId>,
     /// What the window was told.
     shown: BTreeMap<SlotId, SlotState>,
+    /// What the plan was told.
+    places: Places,
 }
 
 impl Slots {
@@ -64,6 +68,9 @@ impl Slots {
         }
         self.start_next(core, now);
         for live in &mut self.live {
+            if live.place.is_some() {
+                live.start_own();
+            }
             if live.has_to_start_again() {
                 self.leaving.extend(live.stop(Phase::Waiting));
             }
@@ -78,7 +85,8 @@ impl Slots {
             }
         }
         self.seat(&mut core.engine, now);
-        let playing = self.live.iter().filter(|live| live.plugin.is_instrument);
+        self.turn_knobs(core, has_edits, now);
+        let playing = self.live.iter().filter(|live| live.device.is_instrument());
         let playing = playing.filter(|live| live.is_playing());
         let playing: BTreeSet<_> = playing.map(|live| live.track).collect();
         let old = std::mem::replace(&mut self.playing, playing);
@@ -94,36 +102,37 @@ impl Slots {
         let old = self.live.drain(..).map(|live| (live.slot, live));
         let mut old: BTreeMap<_, _> = old.collect();
         self.to_open.retain(|slot| project.slot(*slot).is_some());
-        for track in project.tracks_in_order() {
+        for track in project.strips_in_order() {
             let first = self.live.len();
             let in_files: BTreeSet<_> = (project.first_segment(track.id).iter())
                 .filter(|slot| !slot.device.is_instrument())
                 .map(|slot| slot.id)
                 .collect();
             for slot in project.slots(track.id) {
-                let Device::Vst3(plugin) = &slot.device;
                 // The others hear a file of it. So I hear that, too, even if I have
                 // the same plugin.
                 if slot.owner.is_some_and(|owner| owner != me) {
                     continue;
                 }
-                if !core.plugins.is_installed(plugin) {
+                let plugin = slot.device.vst3();
+                if plugin.is_some_and(|plugin| !core.plugins.is_installed(plugin)) {
                     self.look_at = Some(now + LOOK_AGAIN);
                     continue;
                 }
                 let known = old.remove(&slot.id);
-                let mut live = known.unwrap_or_else(|| Live::new(slot.id, plugin, track.id));
+                let mut live = known.unwrap_or_else(|| Live::new(slot.id, &slot.device, track.id));
                 live.track = track.id;
                 live.track_name.clone_from(&track.name);
                 live.bypassed = slot.bypassed;
                 live.is_in_files = in_files.contains(&slot.id);
                 live.settings = slot.state;
+                live.knobs = knobs_of(slot);
                 // Effects get theirs below.
                 live.place = Some(0);
                 self.live.push(live);
             }
             let effects = self.live[first..].iter_mut();
-            let mut effects: Vec<_> = effects.filter(|l| !l.plugin.is_instrument).collect();
+            let mut effects: Vec<_> = effects.filter(|l| !l.device.is_instrument()).collect();
             let places_now = effects.iter().map(|live| {
                 let place = live.seat.place().filter(|place| place.track == track.id);
                 place.map(|place| place.index)
@@ -153,13 +162,19 @@ impl Slots {
         if self.live.iter().filter(is_starting).count() >= STARTING {
             return;
         }
-        let waits = |live: &Live| matches!(live.phase, Phase::Waiting) && live.place.is_some();
+        let waits = |live: &Live| {
+            matches!(live.phase, Phase::Waiting)
+                && live.place.is_some()
+                && live.device.vst3().is_some()
+        };
         // What the user wants to play comes first.
         let is_selected = |live: &Live| Some(live.track) == core.mix.selected && waits(live);
         let next = self.live.iter().position(is_selected);
-        if let Some(next) = next.or_else(|| self.live.iter().position(waits)) {
-            let live = &mut self.live[next];
-            let reply = core.plugins.load(&live.plugin, config(core), false);
+        if let Some(next) = next.or_else(|| self.live.iter().position(waits))
+            && let live = &mut self.live[next]
+            && let Some(plugin) = live.device.vst3()
+        {
+            let reply = core.plugins.load(plugin, config(core), false);
             live.phase = Phase::Starting(reply, now);
         }
     }
@@ -189,6 +204,27 @@ impl Slots {
                     }
                 }
                 live.seat.take(place, engine);
+            }
+        }
+    }
+
+    /// Of Moss's own effects. The plan has the curves of those that move by
+    /// themselves.
+    fn turn_knobs(&mut self, core: &mut Core, has_edits: bool, now: Instant) {
+        let places = self.live.iter().filter(|live| live.own.is_some());
+        let places = places.filter_map(|live| Some((live.slot, live.seat.place()?.index)));
+        let places: Places = places.collect();
+        let has_moved = places != self.places;
+        self.places = places;
+        core.mix.is_new |= has_moved;
+        let is_due = has_edits || core.mix.is_new;
+        for live in &mut self.live {
+            let Some(own) = &mut live.own else {
+                continue;
+            };
+            own.tick(now);
+            if let Some(slot) = core.editor.project().slot(live.slot).filter(|_| is_due) {
+                own.follow(core, slot, now);
             }
         }
     }
@@ -237,6 +273,15 @@ impl Slots {
         }
     }
 
+    pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
+        let live = self.live.iter().find(|live| live.slot == slot)?;
+        Some(&live.own.as_ref()?.controls)
+    }
+
+    pub fn place_of(&self, slot: SlotId) -> Option<usize> {
+        self.places.get(&slot).copied()
+    }
+
     pub fn plays_live(&self, track: TrackId) -> bool {
         self.playing.contains(&track)
     }
@@ -266,8 +311,9 @@ impl Slots {
             Some(Part {
                 track: key_of(live.track),
                 place: live.place?,
-                plugin: live.plugin.clone(),
+                device: live.device.clone(),
                 settings: live.settings,
+                knobs: live.knobs.clone(),
             })
         };
         heard.filter_map(part).collect()
@@ -315,7 +361,7 @@ impl Slots {
         if let Some(live) = self.live.iter().find(|live| live.slot == slot)
             && let SlotStatus::Crashed(why) = live.state().status
         {
-            let name = &live.plugin.name;
+            let name = live.device.name();
             return Err(SessionError::Say(format!(
                 "“{name}” has no window now. {why}"
             )));
@@ -388,7 +434,8 @@ pub(super) fn why_not_here(core: &Core, slot: SlotId) -> Option<WhyNot> {
     let Some(slot) = project.slot(slot) else {
         return Some(WhyNot::Removed);
     };
-    let Device::Vst3(plugin) = &slot.device;
+    // Moss's own effects run everywhere.
+    let plugin = slot.device.vst3()?;
     if let Some(owner) = slot.owner.filter(|owner| *owner != core.editor.me()) {
         let name = project.person(owner).map(|person| person.name.clone());
         return Some(WhyNot::SomebodyElses {

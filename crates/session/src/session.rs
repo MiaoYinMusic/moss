@@ -12,11 +12,12 @@ use moss_model::{
     UndoScope,
 };
 
+use crate::automation::Automation;
 use crate::plan::{Need, Overlay, Planner};
 use crate::recording::Recording;
 use crate::sharing::Sharing;
 use crate::sounds::{News, Sounds, Surroundings};
-use crate::state::{Changed, Core, Dragged, Mix, Output, Preferences, Setup, TrackState, key_of};
+use crate::state::{Changed, Core, Mix, Output, Preferences, Setup, TrackState, key_of};
 use crate::{SAMPLE_RATE, SessionError, Transport};
 
 /// An open project with everything that makes it sound. See the
@@ -27,6 +28,7 @@ use crate::{SAMPLE_RATE, SessionError, Transport};
 /// without the errors.
 pub struct Session {
     pub(crate) core: Core,
+    pub(crate) automation: Automation,
     pub(crate) sounds: Sounds,
     pub(crate) recording: Recording,
     pub(crate) sharing: Sharing,
@@ -92,7 +94,7 @@ impl Session {
             }
         };
         let everything = Dirty {
-            tracks: (editor.project().tracks_in_order().iter())
+            tracks: (editor.project().strips_in_order().iter())
                 .map(|track| track.id)
                 .collect(),
             time: true,
@@ -116,8 +118,10 @@ impl Session {
                     inputs,
                     ..Mix::default()
                 },
+                jumps: 0,
                 changed: Changed::default(),
             },
+            automation: Automation::default(),
             sounds: Sounds::default(),
             recording: Recording::default(),
             sharing: Sharing::default(),
@@ -213,6 +217,7 @@ impl Session {
             return Ok(());
         }
         self.recording.close(&mut self.core);
+        self.automation.close(&mut self.core);
         self.core.engine.stop();
         let mut lost = self.recording.lost();
         lost.extend(self.sounds.close(&mut self.core));
@@ -322,7 +327,7 @@ impl Session {
             selected: mix.selected == Some(track),
             soloed: mix.soloed.contains(&track),
             armed: mix.armed.contains(&track),
-            silenced_by_solo: mix.is_silenced_by_solo(track),
+            silenced_by_solo: mix.solo.silences(track),
         }
     }
 
@@ -334,7 +339,7 @@ impl Session {
                 false => self.core.mix.soloed.remove(track),
             };
         }
-        self.core.mix.is_new = true;
+        self.core.mix.update_solo(self.core.editor.project());
         self.core.changed.tracks = true;
     }
 
@@ -343,28 +348,8 @@ impl Session {
         self.solo_tracks(&all, false);
     }
 
-    /// While a fader is dragged: is heard, but is in no project. Then write the
-    /// value with [`edit`](Self::edit), and give `None` twice. Without the edit, that
-    /// cancels the drag.
-    pub fn drag_fader(&mut self, track: TrackId, volume_db: Option<f64>, pan: Option<f64>) {
-        let found = self.core.editor.project().track(track);
-        let now = found.map_or((0.0, 0.0), |track| (track.volume_db, track.pan));
-        let dragged = &mut self.core.mix.dragged;
-        if (volume_db, pan) == (None, None) {
-            dragged.remove(&track);
-        } else {
-            let before = dragged.get(&track).map_or(now, |dragged| dragged.before);
-            let new = Dragged {
-                volume_db,
-                pan,
-                before,
-            };
-            dragged.insert(track, new);
-        }
-        self.core.mix.is_new = true;
-    }
-
-    /// Only for this computer, and for a bounce. In dB, -96 is silence.
+    /// How loud this computer plays. A bounce does not depend on it. In dB, -96 is
+    /// silence.
     pub fn set_master_volume(&mut self, db: f64) {
         let db = db.clamp(moss_model::MIN_VOLUME_DB, moss_model::MAX_VOLUME_DB);
         self.core.mix.master_db = db;
@@ -442,6 +427,7 @@ impl Session {
         self.sharing.receive(core);
         let arrived = self.sharing.take_arrived();
         self.recording.tick(core);
+        self.automation.tick(core);
 
         let mut dirty = core.editor.take_dirty();
         add(&mut self.unseen, &dirty);
@@ -531,21 +517,12 @@ impl Session {
 }
 
 impl Core {
-    /// Forgets what this computer has set on tracks that are gone, and dragged
-    /// faders whose new value has come. Returns whether the first has happened.
+    /// Forgets what this computer has set on tracks that are gone. Returns whether
+    /// there was something.
     fn tidy_up(&mut self, dirty: &Dirty) -> bool {
         let project = self.editor.project();
         let mix = &mut self.mix;
         mix.is_new |= !dirty.tracks.is_empty();
-        mix.dragged.retain(|id, dragged| {
-            // Other changes, such as a new region, do not move the fader.
-            project.track(*id).is_some_and(|track| {
-                let (volume_db, pan) = dragged.before;
-                dragged.volume_db.take_if(|_| track.volume_db != volume_db);
-                dragged.pan.take_if(|_| track.pan != pan);
-                (dragged.volume_db, dragged.pan) != (None, None)
-            })
-        });
         let is_there = |track: &TrackId| project.track(*track).is_some();
         let soloed: BTreeSet<_> = mix.soloed.iter().copied().filter(is_there).collect();
         let is_audio = |track: &TrackId| {
@@ -554,10 +531,15 @@ impl Core {
         };
         let armed: BTreeSet<_> = mix.armed.iter().copied().filter(is_audio).collect();
         let selected = mix.selected.filter(is_there);
-        if (&soloed, &armed, selected) == (&mix.soloed, &mix.armed, mix.selected) {
+        mix.modes.retain(|track, _| is_there(track));
+        let is_same = (&soloed, &armed, selected) == (&mix.soloed, &mix.armed, mix.selected);
+        (mix.soloed, mix.armed, mix.selected) = (soloed, armed, selected);
+        if !dirty.tracks.is_empty() {
+            mix.update_solo(project);
+        }
+        if is_same {
             return false;
         }
-        (mix.soloed, mix.armed, mix.selected) = (soloed, armed, selected);
         mix.is_new = true;
         self.changed.tracks = true;
         true

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use moss_model::{Bpm, EditError, Editor, TICKS_PER_QUARTER, TrackKind, UndoScope};
+use moss_model::{Automated, Bpm, EditError, Editor, TICKS_PER_QUARTER, TrackKind, UndoScope};
 
 use crate::support::{Rig, TempFolder, effect, instrument, peak};
 use crate::{Session, SessionError};
@@ -173,31 +173,32 @@ fn plugins_are_edits_that_can_be_refused() {
 }
 
 #[test]
-fn a_dragged_fader_stays_until_its_value_comes() {
+fn a_fader_in_a_hand_stays_there_whatever_happens_around_it() {
     let mut rig = Rig::new("Anna");
     let (track, _) = rig.add_instrument("Keys");
     rig.tick();
-    let heard = |rig: &Rig| {
-        let dragged = rig.core.mix.dragged.get(&track);
-        dragged.map(|it| (it.volume_db, it.pan))
-    };
-    rig.drag_fader(track, Some(-20.0), Some(0.5));
-    // Work on the same track, by anybody, and a render that has arrived.
+    let (volume, pan) = (Automated::Volume(track), Automated::Pan(track));
+    let changes = rig.history().len();
+    rig.hold(volume, -20.0);
+    rig.hold(pan, 0.5);
+    assert_eq!(rig.history().len(), changes, "nobody else knows");
+    // Work on the same track, by anybody.
     rig.edit(|e| e.add_midi_clip(track, 0, BAR, "Verse"))
         .unwrap();
-    rig.edit(|e| e.mute_tracks(&[track], true)).unwrap();
+    rig.edit(|e| e.set_volume(track, -3.0)).unwrap();
     rig.tick();
-    assert_eq!(heard(&rig), Some((Some(-20.0), Some(0.5))));
-    rig.drag_fader(track, Some(-21.0), Some(0.5));
-    // One of the two is set. The other one is still in the hand.
-    rig.edit(|e| e.set_volume(track, -21.0)).unwrap();
-    rig.tick();
-    assert_eq!(heard(&rig), Some((None, Some(0.5))));
-    rig.drag_fader(track, None, None);
-    assert_eq!(heard(&rig), None);
+    assert_eq!(rig.value_of(volume), Some(-20.0));
+    rig.release(volume).unwrap();
+    assert_eq!(rig.project().track(track).unwrap().volume_db, -20.0);
+    rig.cancel_hold(pan);
+    assert_eq!(rig.value_of(pan), Some(0.0));
+    assert_eq!(rig.project().track(track).unwrap().pan, 0.0);
 
-    rig.drag_fader(track, Some(-30.0), None);
+    rig.hold(volume, -30.0);
     rig.edit(|e| e.delete_tracks(&[track])).unwrap();
     rig.tick();
-    assert_eq!(heard(&rig), None);
+    assert!(rig.core.mix.held.is_empty());
+    rig.release(volume).unwrap();
+    rig.hold(volume, 0.0);
+    assert!(rig.core.mix.held.is_empty() && rig.value_of(volume).is_none());
 }

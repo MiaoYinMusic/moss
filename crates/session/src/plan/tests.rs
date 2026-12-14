@@ -20,6 +20,7 @@ struct Fake {
     live: HashSet<TrackId>,
     /// On the disk, and not loaded.
     here: HashSet<FileHash>,
+    places: HashMap<SlotId, usize>,
     asked: Cell<usize>,
 }
 
@@ -58,6 +59,10 @@ impl Material for Fake {
 
     fn is_here(&self, file: FileHash) -> bool {
         self.here.contains(&file)
+    }
+
+    fn place_of(&self, slot: SlotId) -> Option<usize> {
+        self.places.get(&slot).copied()
     }
 }
 
@@ -125,8 +130,15 @@ fn add_note(editor: &mut Editor, clip: &Clip, key: u8) {
     editor.add_notes(clip.source, &[note]).unwrap();
 }
 
+/// Only of the tracks. The main output is always there, too.
 fn plan(planner: &mut Planner, editor: &Editor, material: &Fake) -> Plan {
-    planner.plan(editor.project(), material, &Mix::default(), None, false)
+    let mut plan = planner.plan(editor.project(), material, &Mix::default(), None, false);
+    let output = plan.tracks.pop().expect("the main output");
+    assert_eq!(
+        (output.key, output.clips.len()),
+        (key_of(TrackId::OUTPUT), 0)
+    );
+    plan
 }
 
 #[test]
@@ -369,11 +381,13 @@ fn during_a_recording_others_change_nothing_that_is_heard() {
         notes: [played].into(),
         controls: [].into(),
     };
-    let soloed = Mix {
+    let mut soloed = Mix {
         soloed: [TrackId::from_raw(9)].into(),
         ..Mix::default()
     };
-    let held = planner.plan(editor.project(), &material, &soloed, Some(&overlay), true);
+    soloed.update_solo(editor.project());
+    let mut held = planner.plan(editor.project(), &material, &soloed, Some(&overlay), true);
+    held.tracks.pop().expect("the main output");
     assert_eq!(held.bpm.get(), 120.0);
     assert_eq!(held.tracks.len(), 1);
     let keys: Vec<_> = held.tracks[0].notes.iter().map(|note| note.key).collect();
@@ -676,4 +690,203 @@ fn renaming_a_take_reuses_the_plan_of_a_large_comp() {
     planner.forget(&e.take_dirty(), &[], &[]);
     let after = plan(&mut planner, &e, &material);
     assert!(Arc::ptr_eq(&before.tracks[0].clips, &after.tracks[0].clips));
+}
+
+// ---- the mixer -------------------------------------------------------------
+
+/// A voice that goes to a bus and sends to a reverb, next to a guitar.
+struct Desk {
+    editor: Editor,
+    voice: TrackId,
+    guitar: TrackId,
+    choir: TrackId,
+    reverb: TrackId,
+    send: moss_model::SendId,
+}
+
+fn desk() -> Desk {
+    let mut editor = editor();
+    let mut add = |name| editor.add_track(TrackKind::Audio, name, None).unwrap();
+    let (voice, guitar) = (add("Voice"), add("Guitar"));
+    let choir = editor.group_into_bus(&[voice], "Choir").unwrap();
+    let (send, reverb) = editor.add_send_to_new_bus(voice, "Reverb").unwrap();
+    editor.set_send_level(send, -6.0).unwrap();
+    Desk {
+        editor,
+        voice,
+        guitar,
+        choir,
+        reverb,
+        send,
+    }
+}
+
+impl Desk {
+    fn plan(&self, mix: &mut Mix) -> Plan {
+        mix.update_solo(self.editor.project());
+        let fake = Fake::default();
+        Planner::default().plan(self.editor.project(), &fake, mix, None, false)
+    }
+
+    /// Where something is heard of while these are soloed: the ways that are open,
+    /// and whether the first strip is silent.
+    fn ways(&self, soloed: &[TrackId]) -> Vec<(&'static str, &'static str)> {
+        let mut mix = Mix {
+            soloed: soloed.iter().copied().collect(),
+            ..Mix::default()
+        };
+        let plan = self.plan(&mut mix);
+        let name = |key| {
+            let named = [
+                (self.voice, "voice"),
+                (self.guitar, "guitar"),
+                (self.choir, "choir"),
+                (self.reverb, "reverb"),
+                (TrackId::OUTPUT, "out"),
+            ];
+            named.iter().find(|(id, _)| key_of(*id) == key).unwrap().1
+        };
+        let mut ways = Vec::new();
+        for track in &plan.tracks {
+            let output = track.output.filter(|_| !track.output_is_off);
+            let sends = track.sends.iter().filter(|send| !send.is_off);
+            let to: Vec<_> = output
+                .into_iter()
+                .chain(sends.map(|send| send.to))
+                .collect();
+            assert!(!track.muted || to.is_empty(), "{}", name(track.key));
+            ways.extend(to.into_iter().map(|to| (name(track.key), name(to))));
+        }
+        ways.sort();
+        ways
+    }
+}
+
+fn strip(plan: &Plan, id: TrackId) -> &PlanTrack {
+    plan.tracks.iter().find(|t| t.key == key_of(id)).unwrap()
+}
+
+#[test]
+fn the_plan_has_all_strips_and_the_ways_between_them() {
+    let mut desk = desk();
+    let plan = desk.plan(&mut Mix::default());
+    assert_eq!(plan.tracks.len(), 5);
+    let voice = strip(&plan, desk.voice);
+    assert_eq!(voice.output, Some(key_of(desk.choir)));
+    assert_eq!(voice.sends[0].to, key_of(desk.reverb));
+    assert_eq!(voice.sends[0].gain, gain_of(-6.0));
+    assert_eq!(strip(&plan, TrackId::OUTPUT).output, None);
+
+    let send = desk.send;
+    desk.editor.bypass_send(send, true).unwrap();
+    let plan = desk.plan(&mut Mix::default());
+    assert!(strip(&plan, desk.voice).sends[0].is_off);
+    desk.editor
+        .delete_tracks(&[desk.choir, desk.reverb])
+        .unwrap();
+    let plan = desk.plan(&mut Mix::default());
+    let voice = strip(&plan, desk.voice);
+    assert_eq!(voice.output, Some(key_of(TrackId::OUTPUT)));
+    assert!(voice.sends.is_empty());
+}
+
+#[test]
+fn a_solo_takes_its_ways_along_and_nothing_else() {
+    let desk = desk();
+    let everything = [
+        ("choir", "out"),
+        ("guitar", "out"),
+        ("reverb", "out"),
+        ("voice", "choir"),
+        ("voice", "reverb"),
+    ];
+    assert_eq!(desk.ways(&[]), everything);
+    let without_guitar = [everything[0], everything[2], everything[3], everything[4]];
+    assert_eq!(desk.ways(&[desk.voice]), without_guitar);
+    assert_eq!(desk.ways(&[desk.reverb]), [everything[2], everything[4]]);
+    assert_eq!(desk.ways(&[desk.choir]), [everything[0], everything[3]]);
+    assert_eq!(desk.ways(&[desk.guitar]), [everything[1]]);
+    assert_eq!(desk.ways(&[TrackId::OUTPUT]), everything);
+    assert_eq!(desk.ways(&[desk.guitar, desk.voice]), everything);
+}
+
+#[test]
+fn a_hand_counts_more_than_a_curve_and_a_curve_more_than_the_fader() {
+    let mut desk = desk();
+    let voice = desk.voice;
+    let (volume, level) = (Automated::Volume(voice), Automated::Level(desk.send));
+    let (mute, pan) = (Automated::Mute(voice), Automated::Pan(voice));
+    desk.editor.mute_tracks(&[voice], true).unwrap();
+    for of in [volume, level, mute, pan] {
+        desk.editor.add_points(of, &[(0, 0.0), (BAR, 1.0)]).unwrap();
+    }
+    let mut mix = Mix::default();
+    let plan = desk.plan(&mut mix);
+    let track = strip(&plan, voice);
+    let curve = |of| desk.editor.project().curve(of).cloned();
+    assert_eq!(track.automation.volume, curve(volume));
+    assert_eq!(track.automation.pan, curve(pan));
+    assert_eq!(track.automation.mute, curve(mute));
+    assert!(!track.muted, "the curve says when");
+    assert_eq!(track.sends[0].curve, curve(level));
+
+    mix.held = [(volume, -10.0), (level, -20.0), (mute, 1.0), (pan, 0.5)].into();
+    let plan = desk.plan(&mut mix);
+    let track = strip(&plan, voice);
+    assert_eq!(track.automation, PlanAutomation::default());
+    assert_eq!(
+        (track.gain, track.pan, track.muted),
+        (gain_of(-10.0), 0.5, true)
+    );
+    let send = &track.sends[0];
+    assert_eq!((send.gain, &send.curve), (gain_of(-20.0), &None));
+
+    desk.editor.ignore_automation(&[voice], true).unwrap();
+    let plan = desk.plan(&mut Mix::default());
+    let track = strip(&plan, voice);
+    assert_eq!(track.automation, PlanAutomation::default());
+    assert!(track.muted, "and here the switch");
+}
+
+#[test]
+fn the_mixer_goes_on_during_a_recording_while_the_song_stands_still() {
+    let mut desk = desk();
+    let mut planner = Planner::default();
+    let (mut mix, fake) = (Mix::default(), Fake::default());
+    planner.plan(desk.editor.project(), &fake, &mix, None, false);
+    // Somebody else goes on with the mix.
+    let new = desk
+        .editor
+        .add_track(TrackKind::Audio, "New", None)
+        .unwrap();
+    let delay = desk.editor.group_into_bus(&[desk.guitar], "Delay").unwrap();
+    let choir = desk.choir;
+    desk.editor.delete_tracks(&[desk.voice, choir]).unwrap();
+    mix.update_solo(desk.editor.project());
+    let plan = planner.plan(desk.editor.project(), &fake, &mix, None, true);
+    let has = |id| plan.tracks.iter().any(|track| track.key == key_of(id));
+    assert!(!has(new) && !has(choir) && has(delay));
+    assert!(strip(&plan, desk.voice).muted);
+    assert_eq!(strip(&plan, desk.guitar).output, Some(key_of(delay)));
+}
+
+#[test]
+fn curves_of_knobs_go_to_where_the_effect_is() {
+    let mut desk = desk();
+    let eq = crate::effects::device_of(moss_effects::Effect::Eq);
+    let slot = desk.editor.add_slot(desk.voice, eq, None, None).unwrap();
+    let knobs = [201, 102].map(|id| Automated::Knob(slot, id));
+    for of in knobs {
+        desk.editor.add_points(of, &[(0, 0.5)]).unwrap();
+    }
+    let mut fake = Fake::default();
+    let parameters = |fake: &Fake| -> Vec<_> {
+        let mix = Mix::default();
+        let plan = Planner::default().plan(desk.editor.project(), fake, &mix, None, false);
+        let found = &strip(&plan, desk.voice).automation.parameters;
+        found.iter().map(|it| (it.slot, it.parameter)).collect()
+    };
+    assert!(parameters(&fake).is_empty(), "it does not run yet");
+    fake.places.insert(slot, 3);
+    assert_eq!(parameters(&fake), [(3, 102), (3, 201)]);
 }

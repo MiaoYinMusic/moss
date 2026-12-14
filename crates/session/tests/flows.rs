@@ -19,8 +19,8 @@ use moss_engine::AudioProcessor;
 use moss_media::Sound;
 use moss_midi::Message;
 use moss_model::{
-    Bpm, Clip, ClipId, ClipTarget, EditError, Fit, Loop, NewNote, Plugin, SlotId, SourceId,
-    TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
+    Automated, Bpm, Clip, ClipId, ClipTarget, EditError, Fit, Loop, NewNote, Plugin, SlotId,
+    SourceId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_session::{
     AudioConfig, BounceRange, FileState, Format, JobKind, LiveEvent, LoadedPlugin, MidiEvent,
@@ -571,11 +571,10 @@ fn one_person_makes_a_song() {
 
     // The mixer: a fader moves, and its place is written when it is let go.
     for db in [-1.0, -2.0, -3.0] {
-        anna.drag_fader(keys_track, Some(db), None);
+        anna.hold(Automated::Volume(keys_track), db);
         anna.play_for(TICK);
     }
-    anna.edit(|editor| editor.set_volume(keys_track, -3.0))
-        .unwrap();
+    anna.release(Automated::Volume(keys_track)).unwrap();
     anna.edit(|editor| editor.set_pan(voice_track, 0.3))
         .unwrap();
 

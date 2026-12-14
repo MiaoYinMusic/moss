@@ -284,7 +284,7 @@ impl Transfer {
 /// Settings come first. They are small, and a plugin of mine on another computer
 /// does not play without them.
 pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
-    let mut files: Vec<_> = (project.tracks_in_order().iter())
+    let mut files: Vec<_> = (project.strips_in_order().iter())
         .flat_map(|track| project.slots(track.id))
         .filter_map(|slot| slot.state)
         .collect();
@@ -311,7 +311,7 @@ fn name_of(project: &Project, file: FileHash) -> String {
             || (project.versions_of(clip.source)).any(|version| version.file == file)
     });
     let slot = || {
-        let tracks = project.tracks_in_order().into_iter();
+        let tracks = project.strips_in_order().into_iter();
         let mut slots = tracks.flat_map(|track| project.slots(track.id));
         slots.find(|slot| slot.state == Some(file))
     };
