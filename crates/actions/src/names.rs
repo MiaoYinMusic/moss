@@ -45,6 +45,24 @@ impl Names {
         name
     }
 
+    /// Keep IDs quoted in an error, even if the failed request also assigned
+    /// temporary IDs to objects that have since been rolled back.
+    pub fn keep_existing(&mut self, attempted: Self, project: &moss_model::Project) {
+        for (thing, name) in attempted.by_thing {
+            if self.by_thing.contains_key(&thing) {
+                continue;
+            }
+            let letter = match thing {
+                Thing::Track(id) if project.track(id).is_some() => 't',
+                Thing::Region(id) if project.clip(id).is_some() => 'r',
+                _ => continue,
+            };
+            self.counts.insert(letter, attempted.counts[&letter]);
+            self.by_thing.insert(thing, name.clone());
+            self.by_name.insert(name, thing);
+        }
+    }
+
     pub fn find(&self, name: &str) -> Option<Thing> {
         self.by_name.get(name.trim()).copied()
     }

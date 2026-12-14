@@ -256,12 +256,7 @@ pub fn quantizing(
     let struck = struck(session, clips)?;
     Ok(move |e: &mut Editor| {
         at_least_one(&struck, |(clip, analysis)| {
-            e.quantize_audio(clip.id, &hits(analysis), grid, 1.0)?;
-            let track = e.project().track(clip.track);
-            match track.is_some_and(|track| track.flex.is_none()) {
-                true => e.set_track_flex(clip.track, Some(analysis.mode)),
-                false => Ok(()),
-            }
+            e.quantize_recording(clip.id, &hits(analysis), grid, analysis.mode)
         })
     })
 }

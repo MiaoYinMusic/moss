@@ -53,6 +53,33 @@ impl Editor {
         })
     }
 
+    /// Quantize the recording and make the result audible in the same edit.
+    pub fn quantize_recording(
+        &mut self,
+        clip: ClipId,
+        transients: &[i64],
+        grid: Ticks,
+        mode: FlexMode,
+    ) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Quantize Audio", |editor| {
+            let track = editor.find_clip(clip)?.track;
+            editor.quantize_audio(clip, transients, grid, 1.)?;
+            editor.enable_timing(track, mode)
+        })
+    }
+
+    pub(super) fn enable_timing(
+        &mut self,
+        track: TrackId,
+        mode: FlexMode,
+    ) -> Result<(), EditError> {
+        if self.find_track(track)?.flex.is_none() {
+            self.project.check_timing(track)?;
+            self.set_track_flex(track, Some(mode))?;
+        }
+        Ok(())
+    }
+
     /// Puts flex markers at these places of the file, or moves those that are
     /// there. What lies behind the next marker, and behind the edges of the
     /// region, stays where it is. The markers must not pass each other.
@@ -182,7 +209,7 @@ impl Editor {
             let Some(lines) = SwingGrid::new(grid, SwingGrid::STRAIGHT) else {
                 return Err(EditError::OutOfRange("there is no such grid"));
             };
-            let to_the_grid = |at: f64| {
+            let to_the_grid = |_, at: f64| {
                 let line = lines.nearest(editor.project.bars(), at);
                 at + (line - at) * strength
             };
@@ -381,7 +408,7 @@ impl Editor {
         &self,
         flexing: &Flexing,
         transients: &[i64],
-        to: &dyn Fn(f64) -> f64,
+        to: &dyn Fn(i64, f64) -> f64,
     ) -> Vec<(FlexPoint, f64)> {
         let (first, last) = flexing.edges;
         let markers = flexing.map.points().iter().map(|point| point.frame);
@@ -393,7 +420,7 @@ impl Editor {
         let mut hits: Vec<(FlexPoint, f64)> = Vec::new();
         for frame in frames {
             let tick = flexing.tick_of(frame);
-            let wanted = to(tick);
+            let wanted = to(frame, tick);
             let heard_at = (flexing.clip.frame_of_tick(&flexing.recording, wanted)).round() as i64;
             // A hit does not leave its region. What was right before the end stays.
             if heard_at < first.heard_at || heard_at > last.heard_at - CLOSEST {

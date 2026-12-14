@@ -2222,3 +2222,92 @@ fn midi_fx_are_in_annas_instrument_version_and_locked_like_the_notes() {
     let common = wet.len().min(fast.len());
     assert!(difference(&wet[..common], &fast[..common]) > 0.005);
 }
+
+fn check_slices(start: Ticks, end: Ticks, frame: i64) {
+    let mut rig = Rig::new("Anna");
+    let (track, clip) = sing(&mut rig, 1);
+    rig.edit(|e| {
+        e.move_clips(&[to(clip, track, start)])?;
+        if end > start + BAR {
+            e.loop_clips(&[clip], moss_model::Loop::Until(end))?;
+        }
+        e.flex(
+            clip,
+            &[moss_model::FlexPoint {
+                frame,
+                heard_at: frame,
+            }],
+            "Marker",
+        )
+    })
+    .unwrap();
+    let before = bounce(&mut rig);
+    rig.take_finished();
+    rig.slice_region(clip, moss_session::SliceAt::Flex).unwrap();
+    done(&mut rig);
+    let result = rig.take_finished().pop().unwrap().1.unwrap();
+    let new = rig.project().clip(result.regions[0]).unwrap();
+    assert_eq!((new.start, new.repeats_until), (start, end));
+    assert_same_sound(&before, &bounce(&mut rig));
+}
+
+#[test]
+fn slices_start_on_beat_two() {
+    check_slices(BEAT, BEAT + BAR, 24000);
+}
+
+#[test]
+fn slices_keep_repeats() {
+    check_slices(0, 3 * BAR, 24000);
+}
+
+#[test]
+fn slices_share_the_note_frame() {
+    check_slices(0, BAR, 24005);
+}
+
+#[test]
+fn missing_sampler_layer_is_reported_and_kept() {
+    let mut rig = Rig::new("Anna");
+    let (_, audio) = sing(&mut rig, 1);
+    let source = rig.project().clip(audio).unwrap().source;
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Layers", None))
+        .unwrap();
+    let slot = rig
+        .insert_instrument(track, moss_session::Instrument::Sampler)
+        .unwrap();
+    rig.add_zone_from_recording(slot, source).unwrap();
+    let clip = play_notes(&mut rig, track, 0, &[60]);
+    let mut layer = moss_model::Zone::new(FileHash([81; 32]), 48000);
+    layer.keys = (61, 61);
+    let id = rig.add_zone(slot, layer).unwrap();
+    bounce(&mut rig);
+    let remarks = rig
+        .take_finished()
+        .pop()
+        .unwrap()
+        .1
+        .unwrap()
+        .remarks
+        .join(" ");
+    assert!(!remarks.contains("missing"), "{remarks}");
+    layer.keys = (60, 60);
+    rig.change_zone(id, layer).unwrap();
+    rig.bounce_in_place(BounceSource::Regions(vec![clip]), InPlaceOptions::default())
+        .unwrap();
+    done(&mut rig);
+    let remarks = rig
+        .take_finished()
+        .pop()
+        .unwrap()
+        .1
+        .unwrap()
+        .remarks
+        .join(" ");
+    assert!(
+        remarks.contains("missing") && remarks.contains("Line"),
+        "{remarks}"
+    );
+    assert!(!rig.project().clip(clip).unwrap().muted);
+}

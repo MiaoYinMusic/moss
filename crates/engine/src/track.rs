@@ -531,6 +531,7 @@ impl Track {
         }
         if !tail && !self.carries_input && (stop_live || !self.performance.is_played_live()) {
             self.processors().for_each(|processor| processor.reset());
+            self.performance.processors_reset();
         }
     }
 

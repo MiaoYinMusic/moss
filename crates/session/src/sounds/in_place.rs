@@ -148,6 +148,12 @@ fn sources_to_change(
                 }
             }
             for &id in &piece.clips {
+                if snapshot.missing.contains(&id) {
+                    if let Some(clip) = before.clip(id) {
+                        keep_tracks.insert(clip.track);
+                    }
+                    continue;
+                }
                 if let Some(clip) = current.clip(id) {
                     if checked.get(&clip.track) == Some(&true) && same_clip(before, current, clip) {
                         clips.push(id);

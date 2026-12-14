@@ -1225,6 +1225,8 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
     }
 }
 
+const CLAUDE_COMMAND: &str = "claude mcp add --scope user --transport stdio moss --";
+
 fn quoted(path: &std::path::Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
@@ -1255,11 +1257,7 @@ impl SettingsWindow {
                 .map(|p| format!(" --profile {}", quoted(p)))
                 .unwrap_or_default();
             for (client, prefix, id) in [
-                (
-                    "Claude Code",
-                    "claude mcp add --transport stdio moss --",
-                    "claude",
-                ),
+                ("Claude Code", CLAUDE_COMMAND, "claude"),
                 ("Codex", "codex mcp add moss --", "codex"),
             ] {
                 let command = format!("{prefix} {} mcp{profile}", quoted(&path));
@@ -1330,6 +1328,11 @@ mod tests {
     use super::*;
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn claude_connects_in_every_folder() {
+        assert!(CLAUDE_COMMAND.contains("--scope user "));
+    }
 
     struct Rig<'a> {
         view: Entity<SettingsWindow>,

@@ -25,7 +25,7 @@ use crate::{
 /// leaves no trace.
 pub struct Editor {
     pub(crate) me: PersonId,
-    agent: Option<Agent>,
+    pub(crate) agent: Option<Agent>,
     session: u64,
     next_number: u64,
     clock: Clock,

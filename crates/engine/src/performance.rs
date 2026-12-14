@@ -144,6 +144,16 @@ impl Performance {
         self.chase = true;
     }
 
+    /// A reset may have cleared any controller. Keep the values that let_go
+    /// still needs to release explicitly before the next chase.
+    pub fn processors_reset(&mut self) {
+        for (id, value) in self.controls.iter_mut().enumerate() {
+            if !PEDALS.contains(&id) && id != PRESSURE && id != PITCH_BEND {
+                *value = f32::NAN;
+            }
+        }
+    }
+
     /// With the next block, the plan lets go of keys, pedals and the pitch wheel.
     pub fn release_plan(&mut self) {
         self.release_plan = true;
