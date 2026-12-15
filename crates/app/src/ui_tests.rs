@@ -4,6 +4,7 @@
 mod audio;
 mod automation;
 mod globals;
+mod loops;
 mod stacks;
 mod takes;
 
@@ -2252,7 +2253,8 @@ fn text_clipboard_actions_do_not_change_the_region_clipboard(cx: &mut TestAppCon
     r.press("cmd-v", false);
     let pasted = r.selected()[0];
     assert_ne!(pasted, MIDI);
-    assert_eq!(r.clip(pasted).1, BAR);
+    let end = r.project(|p| p.clip(MIDI).unwrap().end());
+    assert_eq!(r.clip(pasted).1, end, "the playhead was in the original");
     assert_eq!(r.project(|p| p.clips().len()), 41);
 }
 

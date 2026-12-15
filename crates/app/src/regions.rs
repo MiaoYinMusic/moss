@@ -1,5 +1,7 @@
 //! Region selection and gestures. Only the preview moves until mouse-up.
 
+use std::ops::Range;
+
 use crate::globals::Selected;
 use crate::region_clipboard::Clipboard;
 use crate::timeline::{Gesture, OpenEditor, Timeline, Tool, passed_threshold};
@@ -133,6 +135,33 @@ pub struct RegionDrag {
     stretch: Option<f64>,
 }
 
+/// Regions that were copied, or pasted together. The next copy does not land on them,
+/// see [`Timeline::paste`].
+#[derive(Debug)]
+pub struct Pasted {
+    ids: Vec<ClipId>,
+    track: TrackId,
+    /// How the playhead moved.
+    start: Ticks,
+    end: Ticks,
+    /// Not after undo.
+    is_there: bool,
+}
+
+impl Pasted {
+    /// Where they are now. Somebody else may have moved or deleted them.
+    fn range(&self, project: &Project) -> Option<Range<Ticks>> {
+        let clips = self.ids.iter().filter_map(|id| project.clip(*id));
+        clips
+            .map(|c| match c.looped {
+                // A loop without an end of its own stops at the next region.
+                Loop::UntilNext => c.start..c.end(),
+                _ => c.start..c.repeats_until,
+            })
+            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+    }
+}
+
 impl RegionDrag {
     /// Selection follows the press. A crossing on either side edits
     /// the outgoing region, which need not be selected.
@@ -164,6 +193,10 @@ impl RegionDrag {
             Part::Loop => CursorStyle::PointingHand,
             _ => CursorStyle::ResizeLeftRight,
         }
+    }
+
+    pub fn is_loop(self) -> bool {
+        self.part == Part::Loop
     }
 
     pub fn label(self) -> &'static str {
@@ -388,6 +421,14 @@ impl Timeline {
             return;
         }
         self.clipboard = Clipboard::copy(w);
+        let copied = w.selection().track.filter(|_| !cut).map(|track| Pasted {
+            ids: w.selection().regions.clone(),
+            track,
+            start: 0,
+            end: 0,
+            is_there: true,
+        });
+        self.pasted = copied.into_iter().collect();
         self.automation.copied.clear();
         self.globals.copied.clear();
         cx.notify();
@@ -404,23 +445,65 @@ impl Timeline {
         if !self.automation.copied.is_empty() {
             return self.paste_points(at, cx);
         }
-        self.document.update(cx, |w, cx| {
-            let Some(track) = w.selection().track else {
-                return;
-            };
+        let Some(track) = self.document.read(cx).selection().track else {
+            return;
+        };
+        // Never on top of what was copied, or of another copy. While stopped, the
+        // playhead already waits behind the last one.
+        let project = self.document.read(cx).project();
+        let before = self.pasted.iter().filter(|p| p.track == track);
+        let at = before
+            .filter_map(|p| p.range(project))
+            .fold(at, |at, p| if p.contains(&at) { p.end } else { at });
+        let pasted = self.document.update(cx, |w, cx| {
             if !w.session().closed(track, false)
                 && w.project()
                     .track(track)
                     .is_some_and(|t| !t.kind.has_clips())
             {
-                return w.complain(NO_REGIONS, cx);
+                w.complain(NO_REGIONS, cx);
+                return None;
             }
-            if let Some(ids) = w.edit(cx, |e| self.clipboard.paste(e, track, at))
-                && !ids.is_empty()
-            {
-                w.select(Some(track), ids, cx);
-            }
+            let ids = w.edit(cx, |e| self.clipboard.paste(e, track, at))?;
+            let mut pasted = Pasted {
+                ids,
+                track,
+                start: at,
+                end: at,
+                is_there: true,
+            };
+            pasted.end = pasted.range(w.project())?.end;
+            w.select(Some(track), pasted.ids.clone(), cx);
+            Some(pasted)
         });
+        if let Some(pasted) = pasted {
+            if !self.playing {
+                self.go_to(pasted.end, cx);
+            }
+            self.pasted.push(pasted);
+        }
+    }
+
+    /// After undo, the playhead is again where the region was pasted. After redo, it is
+    /// behind it.
+    pub(crate) fn follow_history(&mut self, cx: &mut Context<Self>) {
+        let before = self.playhead(cx);
+        let mut at = before;
+        let project = self.document.read(cx).project();
+        for p in &mut self.pasted {
+            let is_there = p.range(project).is_some();
+            if is_there != std::mem::replace(&mut p.is_there, is_there) {
+                let (from, to) = if is_there {
+                    (p.start, p.end)
+                } else {
+                    (p.end, p.start)
+                };
+                at = if at == from { to } else { at };
+            }
+        }
+        if at != before && !self.playing {
+            self.go_to(at, cx);
+        }
     }
 
     pub fn track_under(&self, p: Pt, cx: &App) -> Option<TrackId> {
@@ -526,7 +609,8 @@ impl Timeline {
             };
         }
         let is_title = y < clip_title_bottom(self.viewport.track_height());
-        if is_title && (right || c.repeats_until as f64 - tick < edge) {
+        let at_loop = c.repeats_until as f64 - tick < edge;
+        if is_title && at_loop {
             return Part::Loop;
         }
         if y > self.viewport.track_height() - 16. {
@@ -554,7 +638,49 @@ impl Timeline {
         {
             return Part::Pitch(note);
         }
-        Part::Move
+        // As in Logic Pro, the rest of the right edge loops in its upper half. The
+        // lower half of both edges trims.
+        let upper = y < self.viewport.track_height() / 2.;
+        if at_loop && (upper || c.looped != Loop::Off) {
+            return Part::Loop;
+        }
+        match (upper, left, right) {
+            (false, true, _) => Part::Left,
+            (false, _, true) => Part::Right,
+            _ => Part::Move,
+        }
+    }
+
+    /// The region that a drag from here would loop.
+    pub fn loop_edge_under(&self, p: Pt, cx: &Context<Self>) -> Option<ClipId> {
+        if self.tool == Tool::Scissors
+            || self.block_under(p, cx).is_some()
+            || self.curve_cursor(p, cx).is_some()
+            || self.take_cursor(p, cx).is_some()
+        {
+            return None;
+        }
+        let c = self.clip_under(p, cx)?;
+        (self.part(c, p, Modifiers::default(), cx) == Part::Loop).then_some(c.id)
+    }
+
+    /// Where to show that dragging loops a region: under the pointer, as long as
+    /// nothing was scrolled, zoomed or moved away from it.
+    pub fn loop_handle(&self, cx: &Context<Self>) -> Option<ClipId> {
+        let (id, p) = self.loop_edge?;
+        (self.loop_edge_under(p, cx) == Some(id)).then_some(id)
+    }
+
+    /// Whole passes attract the end of a loop, also where they are not on the grid.
+    fn loop_end(&self, c: &Clip, tick: f64, m: Modifiers, cx: &Context<Self>) -> Ticks {
+        let passes = ((tick - c.start as f64) / c.length as f64).round().max(1.);
+        let whole = c.start + passes as Ticks * c.length;
+        let is_near = (whole as f64 - tick).abs() < 8. * self.viewport.ticks_per_px();
+        if is_near && self.grid.is_on && !m.control {
+            whole.min(MAX_TIME)
+        } else {
+            self.snapped(tick, m, cx)
+        }
     }
 
     pub fn region_cursor(&self, p: Pt, cx: &Context<Self>) -> Option<CursorStyle> {
@@ -777,7 +903,11 @@ impl Timeline {
         } else {
             at as f64 + self.tick_under(drag.now) - self.tick_under(drag.pressed)
         };
-        let snapped = self.snapped(tick, event.modifiers, cx);
+        let snapped = if drag.part == Part::Loop {
+            self.loop_end(anchor, tick, event.modifiers, cx)
+        } else {
+            self.snapped(tick, event.modifiers, cx)
+        };
         let mut delta = snapped - at;
         drag.stretch = None;
         if event.modifiers.alt && matches!(drag.part, Part::Left | Part::Right) {
@@ -822,11 +952,13 @@ impl Timeline {
         self.preview.clear();
         let extra = (!w.is_selected(anchor.id)).then_some(anchor);
         for c in w.selected_regions().chain(extra) {
-            if matches!(
-                drag.part,
-                Part::Curve { .. } | Part::Fade { .. } | Part::Loop
-            ) && c.id != anchor.id
-            {
+            let takes_part = match drag.part {
+                Part::Curve { .. } | Part::Fade { .. } => false,
+                // Such as all microphones of the drums. Others keep their loops.
+                Part::Loop => c.repeats_until == anchor.repeats_until,
+                _ => true,
+            };
+            if !takes_part && c.id != anchor.id {
                 continue;
             }
             let mut shown = c.clone();
@@ -867,9 +999,13 @@ impl Timeline {
                     }
                 }
                 Part::Loop => {
-                    shown.repeats_until = snapped.max(c.end());
-                    shown.looped = if snapped > c.end() {
-                        Loop::Until(snapped)
+                    // It stops at the next region, and does not play over it.
+                    let next = project.clips_on(c.track).map(|o| o.start);
+                    let next = next.filter(|start| *start > c.start).min();
+                    let until = next.map_or(snapped, |next| snapped.min(next));
+                    shown.repeats_until = until.max(c.end());
+                    shown.looped = if until > c.end() {
+                        Loop::Until(until)
                     } else {
                         Loop::Off
                     };
@@ -1044,7 +1180,22 @@ impl Timeline {
                     });
                 }
                 Part::Loop => {
-                    w.edit(cx, |e| e.loop_clips(&[drag.id], anchor.looped));
+                    let label = match anchor.looped {
+                        Loop::Off => "Turn Off Loop",
+                        _ => "Loop Region",
+                    };
+                    let changed = preview.iter().filter(|c| {
+                        (w.project().clip(c.id)).is_some_and(|old| old.looped != c.looped)
+                    });
+                    let changed: Vec<_> = changed.map(|c| (c.id, c.looped)).collect();
+                    if !changed.is_empty() {
+                        w.edit(cx, |e| {
+                            e.group(label, |e| {
+                                (changed.iter())
+                                    .try_for_each(|(id, looped)| e.loop_clips(&[*id], *looped))
+                            })
+                        });
+                    }
                 }
                 Part::Curve { incoming, .. } => {
                     let curve = if incoming {

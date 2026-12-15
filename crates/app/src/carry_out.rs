@@ -190,12 +190,14 @@ impl Shell {
                 root.on_action(in_shell::<Undo>(cx, |this, cx| {
                     this.timeline.update(cx, Timeline::cancel_before_history);
                     this.document.update(cx, |document, cx| document.undo(cx));
+                    this.timeline.update(cx, Timeline::follow_history);
                 }))
             })
             .when(can_redo, |root| {
                 root.on_action(in_shell::<Redo>(cx, |this, cx| {
                     this.timeline.update(cx, Timeline::cancel_before_history);
                     this.document.update(cx, |document, cx| document.redo(cx));
+                    this.timeline.update(cx, Timeline::follow_history);
                 }))
             });
         // Menus dispatch actions directly, without checking key contexts.

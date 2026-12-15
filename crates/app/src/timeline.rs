@@ -18,7 +18,7 @@ use crate::globals::{BoxDrag, Globals, Selected, TempoDrag, Visible};
 use crate::grid::Grid;
 use crate::menus::{OpenMenu, Popup};
 use crate::region_clipboard::Clipboard;
-use crate::regions::{Band, RegionDrag};
+use crate::regions::{Band, Pasted, RegionDrag};
 use crate::ruler::{Cycle, CycleDrag, SignatureDrag};
 use crate::takes::{Swipe, Takes};
 use crate::timeline_paint::TimelineElement;
@@ -58,6 +58,8 @@ pub struct Timeline {
     pub levels: HashMap<TrackId, [f32; 2]>,
     pub preview: Vec<Clip>,
     pub clipboard: Clipboard,
+    /// Since the last copy, in this order.
+    pub pasted: Vec<Pasted>,
     pub before_drag: Selection,
     pub moving_tracks: Vec<TrackId>,
     pub focus: gpui::FocusHandle,
@@ -71,6 +73,8 @@ pub struct Timeline {
     pub gesture: Option<Gesture>,
     /// For what is under the pointer.
     pub cursor: Option<CursorStyle>,
+    /// A region whose loop handle is under the pointer there.
+    pub loop_edge: Option<(ClipId, Point<Pixels>)>,
 
     /// As in the session, see [`Workspace::session`].
     pub cycle: Cycle,
@@ -83,7 +87,7 @@ pub struct Timeline {
     /// the last clip, and one must be able to scroll there. Never shrinks, or
     /// the view would jump on a seek back.
     reached: Ticks,
-    playing: bool,
+    pub playing: bool,
     /// A command has moved the playhead, maybe out of view.
     has_jumped: bool,
     /// The view before and after the last zoom to fit.
@@ -213,6 +217,7 @@ impl Timeline {
             levels: HashMap::new(),
             preview: Vec::new(),
             clipboard: Clipboard::default(),
+            pasted: Vec::new(),
             before_drag: Selection::default(),
             moving_tracks: Vec::new(),
             focus: cx.focus_handle(),
@@ -224,6 +229,7 @@ impl Timeline {
             hover: None,
             gesture: None,
             cursor: None,
+            loop_edge: None,
             cycle: Cycle::default(),
             grid: Grid::default(),
             catch: true,
@@ -709,7 +715,13 @@ impl Timeline {
             let hover = self
                 .clip_under(event.position, cx)
                 .map(|c| (c.id, event.position));
-            if cursor != self.cursor || hover.map(|h| h.0) != self.hover.map(|h| h.0) {
+            let loop_edge = self.loop_edge_under(event.position, cx);
+            let had_handle = self.loop_handle(cx);
+            self.loop_edge = loop_edge.map(|id| (id, event.position));
+            if cursor != self.cursor
+                || hover.map(|h| h.0) != self.hover.map(|h| h.0)
+                || loop_edge != had_handle
+            {
                 self.hover = hover;
                 self.cursor = cursor;
                 cx.notify();
