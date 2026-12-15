@@ -1,7 +1,7 @@
 //! Only the writer drains outgoing records. A read can generate a TLS reply
 //! (for example a key update), which goes with the next write or heartbeat.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
@@ -95,6 +95,8 @@ pub(crate) struct Connection {
     socket: TcpStream,
     closed: AtomicBool,
     tls: Option<Mutex<ClientConnection>>,
+    // Arrived from the socket, but not yet taken by TLS. Only the reader uses it.
+    received: Mutex<VecDeque<u8>>,
 }
 
 fn remaining(until: Instant) -> io::Result<Duration> {
@@ -264,6 +266,7 @@ impl Connection {
         Ok(Self {
             socket,
             tls,
+            received: Default::default(),
             closed: Default::default(),
         })
     }
@@ -343,25 +346,33 @@ impl wire::Input for Connection {
         let Some(tls) = &self.tls else {
             return self.socket.read_until(bytes, deadline);
         };
+        let mut received = self.received.lock().expect("received");
         loop {
-            match tls.lock().expect("TLS").reader().read(bytes) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                result => return result,
+            {
+                let mut tls = tls.lock().expect("TLS");
+                loop {
+                    match tls.reader().read(bytes) {
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                        result => return result,
+                    }
+                    if received.is_empty() {
+                        break;
+                    }
+                    // TLS refuses more input while it holds a whole record
+                    // of plaintext, so hand it over in turns with the reader.
+                    if tls.read_tls(&mut *received)? == 0 {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                    tls.process_new_packets().map_err(invalid)?;
+                }
             }
-            // Read outside the lock so the writer can always send a ping.
+            // Read outside the TLS lock so the writer can always send a ping.
             let mut encrypted = [0; 8192];
             let n = self.socket.read_until(&mut encrypted, deadline)?;
             if n == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            let mut input = &encrypted[..n];
-            let mut tls = tls.lock().expect("TLS");
-            while !input.is_empty() {
-                if tls.read_tls(&mut input)? == 0 {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-                tls.process_new_packets().map_err(invalid)?;
-            }
+            received.extend(&encrypted[..n]);
         }
     }
 }

@@ -2409,6 +2409,45 @@ fn a_download_cannot_move_the_clock_even_when_the_last_chunk_precedes_the_pong()
 }
 
 #[test]
+fn tls_records_that_arrive_back_to_back_are_read_in_order() {
+    if !test_relay::available() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let sent: Vec<u8> = (0..4_000_000u32).map(|i| (i / 7) as u8).collect();
+    let bytes = sent.clone();
+    // A real TLS endpoint sends what it has without a pause. So a full record
+    // and a short one arrive together, which is more than TLS wants to hold.
+    let sender = thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        let tls = rustls::ServerConnection::new(test_relay::server_config()).unwrap();
+        let mut stream = rustls::StreamOwned::new(tls, socket);
+        for part in bytes.chunks(17_000) {
+            stream.write_all(part).unwrap();
+        }
+        stream.flush().unwrap();
+    });
+    let tls = TlsOptions {
+        extra_root_pem: Some(test_relay::certificate().to_vec()),
+        resolve: Some(("relay.moss.test".into(), addr)),
+    };
+    let until = Instant::now() + LIMIT;
+    let address = "relay.moss.test:8443".parse().unwrap();
+    let connection =
+        connection::Connection::connect(&address, &tls, &Default::default(), until).unwrap();
+    let mut received = Vec::new();
+    let mut buffer = [0; 5000];
+    while received.len() < sent.len() {
+        let n = wire::Input::read_until(&connection, &mut buffer, until).unwrap();
+        assert!(n > 0, "closed after {} bytes", received.len());
+        received.extend_from_slice(&buffer[..n]);
+    }
+    assert!(received == sent);
+    sender.join().unwrap();
+}
+
+#[test]
 fn five_thousand_changes_cross_the_relay_in_order_once() {
     if !test_relay::available() {
         return;
