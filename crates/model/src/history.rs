@@ -568,17 +568,22 @@ impl Editor {
             step.is_some_and(|step| step.change.kind == ChangeKind::Automatic)
         };
         let theirs = |origin: ChangeId| origin > id && !is_mine(origin) && !is_automatic(origin);
-        let check = |object: ObjectId, entry: &Entry| {
+        let check = |object: ObjectId, field: Field, entry: &Entry| {
             if !theirs(entry.origin) {
                 return Ok(());
             }
-            let what = format!("has changed {} since", self.describe(object));
+            let name = if field == Field::KEY_SIGNATURE && object.as_signature().is_some() {
+                "the key signature".to_owned()
+            } else {
+                self.describe(object)
+            };
+            let what = format!("has changed {name} since");
             Err(self.blocked(Some(entry.origin), what))
         };
         let check_all = |object: ObjectId| {
             let record = self.document.record(object);
             let mut entries = record.into_iter().flat_map(Record::entries);
-            entries.try_for_each(|(_, entry)| check(object, entry))
+            entries.try_for_each(|(field, entry)| check(object, field, entry))
         };
 
         let mut born = step.born();
@@ -619,7 +624,7 @@ impl Editor {
                 // The same holds for the parts of a pitch note.
                 check_all(object)?;
             } else if let Some(entry) = self.document.entry(object, write.field) {
-                check(object, entry)?;
+                check(object, write.field, entry)?;
             }
         }
         if hides_regions {
@@ -909,6 +914,13 @@ impl Editor {
             Some(Birth::Point { .. }) => return "the automation".to_owned(),
             Some(Birth::Version(_)) => "the version",
             Some(Birth::Print(_)) => "the render",
+            Some(Birth::Chord { chord, .. }) => {
+                let chord = match self.document.value(object, Field::CHORD) {
+                    Value::Chord(value) => value,
+                    _ => chord,
+                };
+                return format!("the chord “{chord}”");
+            }
             Some(Birth::Marker { .. }) => "the marker",
             Some(Birth::SongSection { .. }) => "the arrangement section",
             Some(Birth::Person) => "the name",
@@ -996,7 +1008,7 @@ impl Editor {
         }
         let mut values = Vec::new();
         for (object, record) in self.document.objects() {
-            // Only the project itself, the main output and time signatures are never
+            // Only the project itself, the main output and signatures are never
             // created.
             let is_fixed = object == ObjectId::PROJECT
                 || object == TrackId::OUTPUT.0

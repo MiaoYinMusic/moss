@@ -497,6 +497,9 @@ pub struct Project {
     pub(crate) bends: BTreeMap<PointId, f64>,
     pub(crate) start_bend: Option<f64>,
     pub(crate) bars: Bars,
+    pub(crate) keys: crate::Keys,
+    pub(crate) chords: Vec<crate::ChordSpan>,
+    pub(crate) hidden_chords: BTreeMap<Ticks, Vec<crate::ChordId>>,
     pub(crate) markers: Vec<crate::Marker>,
     pub(crate) song_sections: Vec<crate::SongSection>,
     /// Without the main output.
@@ -550,7 +553,7 @@ pub struct Dirty {
     pub tracks: BTreeSet<TrackId>,
     /// The tempo or the time signatures.
     pub time: bool,
-    /// People, versions, markers, arrangement sections, the name of the project.
+    /// People, versions, global lanes without sound, the name of the project.
     pub other: bool,
 }
 

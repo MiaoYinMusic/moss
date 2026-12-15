@@ -5,6 +5,7 @@
 
 mod arrange;
 mod automation;
+mod chords;
 mod clips;
 mod flex;
 mod midifx;

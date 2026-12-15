@@ -383,6 +383,53 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_before_keys_and_chords_can_forward_them_unchanged() {
+        use crate::value::Birth;
+
+        let mut change = change();
+        change.writes.clear();
+        let chord = crate::Chord::parse("F#m7b5/C").unwrap();
+        let birth = Birth::Chord {
+            start: 0,
+            length: 100,
+            chord,
+            author: change.author.person,
+        };
+        let id = ObjectId::from_raw(9);
+        for (object, field, value, tag) in [
+            (
+                ObjectId::signature_at(0),
+                Field::KEY_SIGNATURE,
+                Value::Key(crate::KeySignature::default()),
+                16,
+            ),
+            (id, Field::BIRTH, Value::Birth(birth), 11),
+            (id, Field::CHORD, Value::Chord(chord), 17),
+        ] {
+            let bytes = value.to_bytes();
+            assert_eq!(bytes[0], tag);
+            if tag == 11 {
+                assert_eq!(bytes[1], 23);
+            }
+            change.writes.push(Write {
+                object,
+                field,
+                value,
+                origin: None,
+            });
+        }
+        change.finish(1);
+        let bytes = change.to_bytes();
+        assert_eq!(bytes[0], EXTENDED);
+        let mut old = change.clone();
+        for write in &mut old.writes {
+            write.value = Value::Raw(write.value.to_bytes().into());
+        }
+        assert_eq!(old.to_bytes(), bytes);
+        assert_eq!(Change::from_bytes(&old.to_bytes()).unwrap(), change);
+    }
+
+    #[test]
     fn damaged_bytes_are_an_error() {
         let good = change().to_bytes();
         for length in 0..good.len() {

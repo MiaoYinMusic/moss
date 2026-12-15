@@ -306,3 +306,34 @@ fn a_borrowed_instrument_supplies_its_own_lanes_and_invalidates_the_borrower() {
     assert!(a.take_dirty().tracks.contains(&other));
     band.sync_all();
 }
+
+#[test]
+fn harmony_and_colours_leave_the_render_alone() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let clip = e.chords(track, 0, BAR);
+    let source = e.project().clip(clip).unwrap().source;
+    let original = e.project().recipe(source, track).unwrap();
+    render(&mut e, 1);
+    let marker = e.add_marker(0, "").unwrap();
+    let section = e.add_song_section("", BAR).unwrap();
+    e.set_signature(BEAT, crate::TimeSignature::new(3, 4))
+        .unwrap();
+    e.take_dirty();
+    e.add_chord(BEAT, None, crate::Chord::parse("F").unwrap())
+        .unwrap();
+    e.set_key(BEAT, crate::KeySignature::parse("G"), true)
+        .unwrap();
+    e.colour_markers(&[marker], Some(0x123456)).unwrap();
+    e.colour_song_sections(&[section], Some(0x123456)).unwrap();
+    assert_eq!(
+        e.take_dirty(),
+        crate::Dirty {
+            other: true,
+            ..Default::default()
+        }
+    );
+    assert_eq!(e.project().recipe(source, track), Some(original));
+    assert_eq!(heard(&e, clip), Some((1, Fit::Exact)));
+    assert!(render(&mut e, 2).is_empty());
+}

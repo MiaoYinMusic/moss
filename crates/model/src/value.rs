@@ -28,6 +28,8 @@ impl Field {
     pub const BPM: Self = Self(10);
     /// Of an object whose id is made from the time at which it starts.
     pub const SIGNATURE: Self = Self(11);
+    pub const KEY_SIGNATURE: Self = Self(12);
+    pub const CHORD: Self = Self(13);
 
     // Tracks.
     pub const ORDER: Self = Self(20);
@@ -184,6 +186,8 @@ pub enum Value {
         ticks: Ticks,
     },
     Zone(Box<crate::Zone>),
+    Key(crate::KeySignature),
+    Chord(crate::Chord),
     /// Bytes of a newer version of Moss.
     #[serde(skip)]
     Raw(Box<[u8]>),
@@ -303,6 +307,12 @@ pub enum Birth {
     Membership {
         group: ObjectId,
         track: TrackId,
+    },
+    Chord {
+        start: Ticks,
+        length: Ticks,
+        chord: crate::Chord,
+        author: PersonId,
     },
 }
 

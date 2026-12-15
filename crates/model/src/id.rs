@@ -21,7 +21,7 @@ impl ObjectId {
     /// The project itself: its name and its tempo.
     pub(crate) const PROJECT: Self = Self::from_raw(0);
 
-    /// Two people who change the time signature of the same bar must write to
+    /// Two people who change a signature at the same tick must write to
     /// the same place, so these ids follow from the time.
     const SIGNATURES: u64 = u64::MAX;
 
@@ -141,6 +141,7 @@ macro_rules! entity_id {
     };
 }
 
+entity_id!(ChordId);
 entity_id!(MarkerId);
 entity_id!(SongSectionId);
 entity_id!(
