@@ -316,6 +316,7 @@ enum Action<'a> {
     Window(&'a str),
     Key(&'a str, Keystroke),
     Type(&'a str),
+    PasteFile(&'a str),
     Mouse(&'a str, Target<'a>, Modifiers),
     Drag(Target<'a>, Target<'a>, Modifiers, Duration),
     Scroll(Target<'a>, Position, Modifiers),
@@ -418,11 +419,13 @@ fn parse(mut line: &str) -> Result<Action<'_>> {
     let verb = word(&mut line)?;
     let action = match verb {
         "windows" => Action::Windows,
-        "window" | "type" | "choose" | "shot" | "text" | "state" | "project" | "clock" => {
+        "window" | "type" | "paste-file" | "choose" | "shot" | "text" | "state" | "project"
+        | "clock" => {
             ensure!(!line.is_empty(), "Supply an argument for {verb}.");
             return Ok(match verb {
                 "window" => Action::Window(line),
                 "type" => Action::Type(line),
+                "paste-file" => Action::PasteFile(line),
                 "choose" => Action::Choose(line),
                 _ => Action::Save(verb, line),
             });
@@ -709,6 +712,17 @@ impl Driver {
             Action::Type(text) => {
                 self.frame(cx)?;
                 self.update(cx, |w, cx| type_text(w, cx, text))??;
+            }
+            Action::PasteFile(path) => {
+                // Only TestPlatform has a private clipboard. Keep the contents
+                // out of the command file and the replies, even on failure.
+                ensure!(
+                    cx.update(|cx| cx.has_global::<Hidden>()),
+                    "Use --drive-hidden to paste a file."
+                );
+                let text = fs::read_to_string(path)?;
+                cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
+                self.press("key", key("cmd-v")?, cx).await?;
             }
             Action::Size(size) => {
                 self.update(cx, |w, cx| {
@@ -1186,6 +1200,7 @@ mod tests {
             "click 2,4 bad",
             "key cmd-z more",
             "type",
+            "paste-file",
             "window",
             "wait-gone unquoted",
             "quit x",
@@ -1262,6 +1277,11 @@ mod tests {
         };
         assert!(is_playing(&mut cx));
         let dir = folder.display();
+        fs::write(
+            folder.join("link"),
+            format!("moss+server://relay.moss.test:8443/{key}"),
+        )
+        .unwrap();
         let mut append = File::options().append(true).open(&path).unwrap();
         writeln!(
             append,
@@ -1290,7 +1310,7 @@ wait-for "青苔" 0
 shot {dir}/name.png
 click #Sharing
 click #add-server
-type moss+server://relay.moss.test:8443/{key}
+paste-file {dir}/link
 text {dir}/sharing
 window main
 wait-gone "General" 0
@@ -1331,6 +1351,9 @@ quit"#
         let (settings, _) = crate::settings::Settings::load(&folder).unwrap();
         assert_eq!(settings.name, "青苔工作室");
         let sharing = read("sharing");
+        // Pasting a link hides the separate key row.
+        assert!(sharing.contains("#check-server"));
+        assert!(!sharing.contains("#paste-server-key"));
         assert!(sharing.contains("[private]"));
         assert!(!sharing.contains(&key));
         for image in ["main.png", "name.png"] {

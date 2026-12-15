@@ -11,7 +11,11 @@ folder=$(cd "$1" && pwd)
 story=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/.."
 if [[ ${MOSS_DRIVE_BUILD:-1} != 0 ]]; then
-    cargo build --offline -j 4 --release -p moss --features drive
+    if [[ ${story##*/} == drive-server.py ]]; then
+        cargo build --offline -j 4 --release -p moss --features drive -p moss-sync --bin moss --bin moss-server
+    else
+        cargo build --offline -j 4 --release -p moss --features drive
+    fi
 fi
 umask 077
 exec python3 -I -u - "${CARGO_TARGET_DIR:-target}/release/moss" "$folder" "$story" <<'PY'
@@ -30,6 +34,7 @@ import time
 import wave
 
 binary, folder, story = sys.argv[1:]
+server_story = Path(story).name == "drive-server.py"
 # Never reopen the last project or compare yesterday's bounces.
 root = Path(tempfile.mkdtemp(prefix="pair-", dir=folder))
 print(root)
@@ -69,10 +74,10 @@ class Player:
         # for it in the state that Moss otherwise keeps without the secret.
         env = dict(os.environ, HOME=str(self.folder),
                    MOSS_DRIVE_SETTINGS=str(self.folder / "settings"),
-                   MOSS_DRIVE_INCLUDE_INVITE="1")
+                   MOSS_DRIVE_INCLUDE_INVITE="0" if server_story else "1")
         # One can have plug-ins that the other does not have.
         env["MOSS_DRIVE_PLUGINS"] = os.getenv("MOSS_DRIVE_PLUGINS_" + self.name.upper(), "")
-        if Path(story).name == "drive-everything.py":
+        if server_story or Path(story).name == "drive-everything.py":
             env.update(MOSS_DRIVE_PLUGINS="", MOSS_DRIVE_APPLE_AU="0")
         args = [os.path.abspath(binary), "--mute", "--drive-hidden", "--drive-strict",
                 "--drive", self.script, *options]
@@ -95,8 +100,7 @@ class Player:
         if not select.select([pipe], [], [], max(0, deadline - time.monotonic()))[0]:
             raise TimeoutError(f"{self.name} timed out on command {self.number}")
         line = pipe.readline().decode("utf8").rstrip()
-        # The driver echoes even the text typed in the invitation field.
-        line = re.sub(r"moss://\S+", "[private]", line)
+        line = re.sub(r"moss(?:\+tls|\+server)?://\S+", "[private]", line)
         with (self.folder / "stdout.log").open("a", encoding="utf8") as log:
             print(line, file=log)
         if not line.startswith(f"ok {self.number} "):
@@ -232,9 +236,10 @@ def join():
 
 
 try:
-    anna = Player("anna", "--demo", "--clips", "0")
+    anna = Player("anna") if server_story else Player("anna", "--demo", "--clips", "0")
     ben = Player("ben")
-    join()
+    if not server_story:
+        join()
     runpy.run_path(story, dict(anna=anna, ben=ben, agree=agree, compare=compare, expect=expect,
                                together=together),
                    run_name="__main__")

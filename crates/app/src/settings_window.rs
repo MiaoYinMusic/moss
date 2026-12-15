@@ -1347,7 +1347,19 @@ impl SettingsWindow {
     }
 
     fn check_draft(&mut self, cx: &mut Context<Self>) {
-        let result = SavedServer::parse(self.address.read(cx).text(), self.key.read(cx).text());
+        let address = self.address.read(cx).text();
+        let key = self.key.read(cx).text();
+        // Settings normally requires TLS. Hidden tests use the same checked
+        // loopback address as a server link, with a separate key field.
+        #[cfg(feature = "drive")]
+        let link = (cx.has_global::<crate::drive::Hidden>()
+            && address
+                .parse::<std::net::SocketAddrV4>()
+                .is_ok_and(|a| *a.ip() == std::net::Ipv4Addr::LOCALHOST))
+        .then(|| format!("moss+server://{address}/{key}"));
+        #[cfg(feature = "drive")]
+        let address = link.as_deref().unwrap_or(address);
+        let result = SavedServer::parse(address, key);
         match result {
             Ok(server) => self.check_server(server, true, cx),
             Err(error) => {
@@ -1417,7 +1429,7 @@ impl SettingsWindow {
                 .child(
                     row("Key")
                         .child(
-                            div()
+                            ui::findable(div().relative(), "server-key", "")
                                 .debug_selector(|| "server-key".into())
                                 .w(px(344.))
                                 .child(self.key.clone()),
