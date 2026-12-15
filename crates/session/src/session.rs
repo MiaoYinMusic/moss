@@ -56,6 +56,8 @@ pub struct Session {
     last_agent_task: u64,
     agent_seen: Option<u64>,
     groups_active: bool,
+    /// Their edges cannot be saved. Do not try again in every tick.
+    loops_failed: bool,
     pub stack_view: StackView,
     pub(crate) strip_selection: BTreeSet<TrackId>,
     // A bus selected in the mixer may never have had a row in the tracks area.
@@ -155,8 +157,7 @@ impl Session {
         Self::new(editor, setup)
     }
 
-    fn new(mut editor: Editor, setup: Setup) -> Result<Self, SessionError> {
-        editor.save_loop_edges()?;
+    fn new(editor: Editor, setup: Setup) -> Result<Self, SessionError> {
         let temporary = editor.folder().is_none().then(temporary_folder);
         let store = open_store(&editor, temporary.as_deref())?;
         let is_offline = setup.output == Output::Offline;
@@ -214,6 +215,7 @@ impl Session {
             last_agent_task: 0,
             agent_seen: None,
             groups_active: true,
+            loops_failed: false,
             stack_view: StackView::default(),
             strip_selection: BTreeSet::new(),
             hidden_strips: BTreeSet::new(),
@@ -1337,14 +1339,10 @@ impl Session {
         self.automation.tick(core);
 
         let mut dirty = core.editor.take_dirty();
-        // A peer or a history change can bring back an old loop. The plan
-        // keeps the dirty tracks until recording stops.
-        if !core.transport.recording
-            && (!dirty.tracks.is_empty() || !self.unplanned.0.tracks.is_empty())
-        {
-            if let Err(error) = core.editor.save_loop_edges() {
-                core.notice(SessionError::from(error).to_string());
-            }
+        // Loops of 0.2.3 are there from the start, come from others or with undo.
+        // They sound right without this until somebody edits their notes.
+        if !core.transport.recording && !self.loops_failed && self.sharing.is_quiet() {
+            self.loops_failed = core.editor.save_loop_edges().is_err();
             add(&mut dirty, &core.editor.take_dirty());
         }
         add(&mut self.unseen, &dirty);

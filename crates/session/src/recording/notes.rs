@@ -678,24 +678,27 @@ fn lay(
         editor.make_independent(&[id])?;
     }
     let seam = into.and_then(|clip| seam(editor, clip, end));
-    let fixed = into
+    let edges = into
         .and_then(|id| editor.project().clip(id))
         .filter(|c| c.looped != Loop::Off || !c.is_open_ended)
-        .map(|c| c.start..seam.unwrap_or_else(|| c.end().max(end)));
-    let mut here = Vec::new();
-    let mut later_notes = Vec::new();
-    for note in notes {
-        // Snapping across an edge can hide an attack or put it in another pass.
-        if fixed.as_ref().is_some_and(|pass| {
-            pass.contains(&note.played.start) && !pass.contains(&note.snapped.start)
-        }) {
-            here.push(note.played);
-        } else if seam.is_some_and(|at| note.snapped.start >= at) {
-            later_notes.push(note);
-        } else {
-            here.push(note.snapped);
-        }
-    }
+        .map(|c| (c.start, c.end().max(end)));
+    // Nobody would hear an attack that is moved over an edge.
+    let is_lost = |note: &RecordedNote| {
+        edges.is_some_and(|(left, right)| {
+            note.snapped.start >= right || (note.snapped.start < left && note.played.start >= left)
+        })
+    };
+    let (later_notes, here): (Vec<_>, Vec<_>) =
+        (notes.into_iter()).partition(|n| seam.is_some_and(|at| n.snapped.start >= at));
+    let here: Vec<_> = (here.iter())
+        .map(|note| {
+            if is_lost(note) {
+                note.played
+            } else {
+                note.snapped
+            }
+        })
+        .collect();
     let Some(seam) = seam else {
         editor.record_midi(track, into, start, end, &here, &controls)?;
         return Ok(());

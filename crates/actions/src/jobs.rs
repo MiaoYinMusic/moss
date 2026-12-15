@@ -377,7 +377,7 @@ impl Act for Export {
 }
 
 /// Measure LUFS, peak, RMS and spectrum for a mix or track after pan, including region gain and fades.
-/// A region alone excludes gain, fades and spectrum. Send alone.
+/// A region alone excludes gain, fades and spectrum. MIDI notes that began before from stay silent. Send alone.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Measure {

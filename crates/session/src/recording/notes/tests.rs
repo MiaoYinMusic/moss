@@ -247,3 +247,37 @@ fn quantizing_after_a_seam_respects_the_next_region_too() {
     player.play(NoteKind::Off, 60, heard(0, end));
     assert_eq!(player.played(), [(start, end, 60)]);
 }
+
+#[test]
+fn quantizing_over_a_seam_plays_what_the_preview_showed() {
+    let mut player = Player::new(0, true, None);
+    for start in [0, BAR] {
+        let id = player
+            .editor
+            .add_midi_clip(player.track, start, BAR, "")
+            .unwrap();
+        player.editor.loop_clips(&[id], Loop::UntilNext).unwrap();
+    }
+    player.take.grid = Some(BEAT);
+    player.play(ON, 60, heard(0, BAR - BEAT / 4));
+    player.play(NoteKind::Off, 60, heard(0, BAR + BEAT / 2));
+    let shown: Vec<_> = (player.take.notes().iter()).map(|n| n.start).collect();
+    assert_eq!(shown, [BAR]);
+    let played: Vec<_> = player.played().iter().map(|n| n.0).collect();
+    assert_eq!(played, shown);
+}
+
+#[test]
+fn quantizing_an_early_note_over_a_whole_short_loop_does_not_lose_it() {
+    let start = 3 * BEAT / 4;
+    let mut player = Player::new(start, true, None);
+    let id = player
+        .editor
+        .add_midi_clip(player.track, start, BEAT / 4, "")
+        .unwrap();
+    player.editor.loop_clips(&[id], Loop::UntilNext).unwrap();
+    player.take.grid = Some(BEAT);
+    player.play(ON, 60, heard(0, 5 * BEAT / 8));
+    player.play(NoteKind::Off, 60, heard(0, 7 * BEAT / 8));
+    assert!(!player.played().is_empty());
+}

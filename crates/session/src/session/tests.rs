@@ -311,6 +311,7 @@ fn old_loop_edges_are_saved_on_open_and_when_they_reappear() {
     assert!(rig.project().clip(id).unwrap().is_open_ended);
     let before = rig.history().last().unwrap().id;
     rig.open();
+    rig.tick();
     assert!(!rig.project().clip(id).unwrap().is_open_ended);
     assert_eq!(
         rig.history().last().unwrap().kind,

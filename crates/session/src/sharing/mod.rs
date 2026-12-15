@@ -45,6 +45,9 @@ use room::Room;
 /// After an error that has ended the client.
 const RETRY: Duration = Duration::from_secs(5);
 
+/// After so long without a change, the history of the others has arrived.
+const QUIET: Duration = Duration::from_secs(2);
+
 /// How long a project that closes waits for the server to confirm the last edits.
 /// They are safe without that, too.
 const FAREWELL: Duration = Duration::from_millis(500);
@@ -76,6 +79,8 @@ pub(crate) struct Sharing {
     client: Option<Client>,
     /// When to make another client, after an error.
     retry_at: Option<Instant>,
+    /// When it connected, or the last change of others came in.
+    heard_at: Option<Instant>,
     /// My changes that the server has not numbered yet.
     unsent: BTreeSet<ChangeId>,
     // Cancel can be followed by another Close before the next tick.
@@ -391,6 +396,7 @@ impl Sharing {
         }
         match event {
             Event::Connected => {
+                self.heard_at = Some(Instant::now());
                 self.files.connected();
                 self.state.status = SharingStatus::Connected;
                 core.changed.sharing = true;
@@ -459,7 +465,10 @@ impl Sharing {
                 self.give_up(core, SharingStatus::Refused(why));
             }
             Event::ChangesPaused { reason } => core.notice(reason),
-            Event::Changes(changes) => self.take_changes(core, changes),
+            Event::Changes(changes) => {
+                self.heard_at = Some(Instant::now());
+                self.take_changes(core, changes);
+            }
             // My own changes also come back among the others, with their numbers.
             Event::Acknowledged { .. } => {}
             Event::People(people) => {
@@ -795,6 +804,15 @@ impl Sharing {
 
     pub fn is_shared(&self) -> bool {
         self.invite.is_some()
+    }
+
+    /// Whether what others did is probably all here. What Moss writes by itself
+    /// is newer than any of it, and must not win against a person.
+    pub fn is_quiet(&self) -> bool {
+        match self.is_shared() || self.previously_shared {
+            true => self.is_connected() && self.heard_at.is_some_and(|at| at.elapsed() >= QUIET),
+            false => true,
+        }
     }
 
     /// Those who are there now, without me.

@@ -951,29 +951,30 @@ impl Editor {
             .collect()
     }
 
-    /// Changes that wrote the same value as somebody else's, while neither knew
-    /// of the other, also if one has been undone since. The history window marks
-    /// them, because one of the two did not get what they wanted.
+    /// Changes that gave something another value than somebody else did, while
+    /// neither knew of the other, also if one has been undone since. The history
+    /// window marks them, because one of the two did not get what they wanted.
     ///
     /// It reads the whole history.
     pub fn conflicts(&self) -> HashSet<ChangeId> {
         let mut conflicts = HashSet::new();
-        let mut writers: HashMap<(ObjectId, Field), Vec<&Step>> = HashMap::new();
+        let mut writers: HashMap<(ObjectId, Field), Vec<(&Step, &Value)>> = HashMap::new();
         for step in self.history.in_order() {
             let change = &step.change;
             for write in &change.writes {
                 let writers = writers.entry((write.object, write.field)).or_default();
                 // They are in the order of the server, so the first one that the
                 // author knew ends the search.
-                for other in writers.iter().rev() {
+                for (other, value) in writers.iter().rev() {
                     if other.number.is_some_and(|number| number <= change.seen) {
                         break;
                     }
-                    if other.change.author.person != change.author.person {
+                    if other.change.author.person != change.author.person && **value != write.value
+                    {
                         conflicts.extend([other.change.id, change.id]);
                     }
                 }
-                writers.push(step);
+                writers.push((step, &write.value));
             }
         }
         conflicts

@@ -428,6 +428,12 @@ fn the_history_marks_what_two_people_changed_at_once() {
     let expected = [verse, chorus, undone].into();
     assert_eq!(band.editors[0].conflicts(), expected);
     assert_eq!(band.editors[1].conflicts(), expected);
+    // Both got what they wanted.
+    for editor in &mut band.editors {
+        editor.rename_clips(&[clip], "Outro").unwrap();
+    }
+    band.sync_all();
+    assert_eq!(band.editors[0].conflicts(), expected);
     // Now Ben knows what Anna did.
     band.editors[1].rename_clips(&[clip], "Bridge").unwrap();
     band.sync_all();
