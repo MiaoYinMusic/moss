@@ -8,6 +8,7 @@ members = [
     "crates/host",
     "crates/media",
     "crates/midi",
+    "crates/direct",
     "crates/sync",
     "crates/stretch",
     "crates/session",
@@ -30,6 +31,7 @@ moss-instruments = { path = "crates/instruments" }
 moss-host = { path = "crates/host" }
 moss-media = { path = "crates/media" }
 moss-midi = { path = "crates/midi" }
+moss-direct = { path = "crates/direct" }
 moss-sync = { path = "crates/sync" }
 moss-stretch = { path = "crates/stretch" }
 moss-session = { path = "crates/session" }
@@ -59,6 +61,12 @@ sha2 = "0.11.3"  # names of audio files, and checks of updates; in the dependenc
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1.0.12"
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
+
+# Direct connections to a sharing server through home routers. Only `moss-direct`
+# uses these three. The relay runs inside the server, see crates/direct.
+iroh = { version = "=1.7.0", default-features = false, features = ["tls-ring", "fast-apple-datapath"] }
+iroh-relay = { version = "=1.7.0", default-features = false, features = ["server"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
 
 # What agents send and get. Both are in the dependency tree through GPUI already.
 serde_json = "1.0.157"
