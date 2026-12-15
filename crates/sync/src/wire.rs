@@ -124,12 +124,13 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
 
 // Do not send Hello until the server accepts our version. Closing a
 // socket with unread bytes can reset TCP and discard the v1 refusal.
-pub fn greet<T: Input>(mut socket: &T, hello: &Hello, until: Instant) -> io::Result<Reply>
-where
-    for<'a> &'a T: TimedWrite,
-{
+pub fn greet<T: Input>(
+    mut socket: impl TimedWrite + Copy + std::ops::Deref<Target = T>,
+    hello: &Hello,
+    until: Instant,
+) -> io::Result<Reply> {
     socket.write_all_until(PREFACE, until)?;
-    match read(socket, 1024, until)? {
+    match read(&*socket, 1024, until)? {
         Reply::Ready => {
             write_until(socket, &encode(hello)?, until)?;
             let limit = if hello.seen == LIST_SESSIONS {
@@ -137,7 +138,7 @@ where
             } else {
                 1024
             };
-            read(socket, limit, until)
+            read(&*socket, limit, until)
         }
         Reply::Refused(reason) => Ok(Reply::Refused(reason)),
         _ => Err(invalid(
@@ -173,8 +174,8 @@ impl<W: Write> TimedWrite for W {
 }
 
 #[derive(Clone, Copy)]
-pub struct Output<'a>(pub &'a TcpStream, pub &'a AtomicBool);
-impl TimedWrite for Output<'_> {
+pub struct Output<'a, S = &'a TcpStream>(pub S, pub &'a AtomicBool);
+impl<S: Write> TimedWrite for Output<'_, S> {
     fn write_until(&mut self, bytes: &[u8], until: Instant) -> io::Result<usize> {
         let until = until.min(Instant::now() + SILENCE);
         loop {
@@ -254,6 +255,14 @@ impl From<Instant> for Deadline {
 
 pub trait Input {
     fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize>;
+}
+
+impl Input for std::os::unix::net::UnixStream {
+    fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        self.set_read_timeout(Some(remaining(deadline)?))?;
+        let mut socket = self;
+        socket.read(bytes)
+    }
 }
 
 impl Input for TcpStream {

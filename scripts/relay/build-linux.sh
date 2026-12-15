@@ -23,15 +23,15 @@ root=$PWD
 work=$(mktemp -d "${TMPDIR:-/tmp}/moss-build.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/crates"
-/bin/cp -R crates/sync "$work/crates/"
+/bin/cp -R crates/sync crates/direct "$work/crates/"
 /bin/cp Cargo.lock rust-toolchain.toml "$work/"
 awk '
-    BEGIN { print "[workspace]\nresolver = \"3\"\nmembers = [\"crates/sync\"]" }
+    BEGIN { print "[workspace]\nresolver = \"3\"\nmembers = [\"crates/sync\", \"crates/direct\"]" }
     /^\[/ { section = $0 }
     section == "[workspace.package]" && !/^#/ { print }
     $0 == "[workspace.dependencies]" { print }
     section == "[workspace.dependencies]" &&
-        /^(libc|serde|postcard|subtle|sha2|rustls|webpki-roots|rustls-pki-types)[[:space:]]*=/ { print }
+        /^(moss-direct|iroh|iroh-relay|tokio|serde_json|libc|serde|postcard|subtle|sha2|rustls|webpki-roots|rustls-pki-types)[[:space:]]*=/ { print }
 ' Cargo.toml > "$work/Cargo.toml"
 
 cd "$work"
@@ -77,7 +77,8 @@ done
 if $local_build; then
     export CARGO_HOME="$work/cargo"
     cargo fetch --offline --locked --target x86_64-unknown-linux-gnu
-    cargo build --offline --locked --release -p moss-sync --bin moss-server --target-dir "$root/target/relay"
+    # test-local.py also needs the UDP endpoints confined to loopback.
+    cargo build --offline --locked --release -p moss-sync --features test-relay --bin moss-server --target-dir "$root/target/relay"
     echo "$root/target/relay/release/moss-server"
     exit 0
 fi

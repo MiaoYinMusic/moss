@@ -760,6 +760,19 @@ fn cannot_queue_a_room_takeover_while_disconnected() {
     assert!(client.set_room(room()).is_err());
 }
 
+// 0.2.2 reads six bytes, refuses an unknown version and closes.
+fn refuse_http(listener: &TcpListener) {
+    let (socket, _) = listener.accept().unwrap();
+    let mut preface = [0; 6];
+    wire::read_exact(&socket, &mut preface, Instant::now() + LIMIT).unwrap();
+    assert_eq!(&preface, b"GET /.");
+    wire::write(&socket, &Reply::Refused(wire::VERSION_ERROR.into())).unwrap();
+    // Closing with the rest of the request unread could reset the connection
+    // before the refusal is out.
+    let _ = socket.shutdown(Shutdown::Write);
+    let _ = (&socket).read_to_end(&mut Vec::new());
+}
+
 pub(crate) fn accept_hello(listener: &TcpListener) -> (TcpStream, Hello) {
     let deadline = Instant::now() + LIMIT;
     listener.set_nonblocking(true).unwrap();
@@ -1543,6 +1556,7 @@ fn a_tls_client_reconnects_without_the_creation_key() {
         key: Some([1; 32]),
         ..config(addr, 1)
     }));
+    refuse_http(&listener);
     let (first, hello) = accept_hello(&listener);
     assert!(hello.create && hello.key.is_some());
     wire::write(&first, &Reply::Welcome).unwrap();
@@ -1857,6 +1871,7 @@ fn dns_changes_and_short_connections_back_off() {
         None,
         resolver,
     ));
+    refuse_http(&first);
     let mut start = Instant::now();
     for (listener, minimum) in [(&first, 0), (&second, 190), (&second, 390)] {
         let (socket, _) = accept_hello(listener);
@@ -1884,6 +1899,17 @@ fn fragmented_tls_and_close_notify_interrupt_a_blocked_upload() {
         },
         ..config(addr, 1)
     });
+    {
+        let (socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(LIMIT)).unwrap();
+        let mut tls = StreamOwned::new(
+            ServerConnection::new(test_relay::server_config()).unwrap(),
+            socket,
+        );
+        let mut prefix = [0; 4];
+        tls.read_exact(&mut prefix).unwrap();
+        assert_eq!(&prefix, b"GET ");
+    }
     let (socket, _) = listener.accept().unwrap();
     socket.set_read_timeout(Some(LIMIT)).unwrap();
     socket.set_write_timeout(Some(LIMIT)).unwrap();
@@ -2449,13 +2475,17 @@ fn tls_records_that_arrive_back_to_back_are_read_in_order() {
         resolve: Some(("relay.moss.test".into(), addr)),
     };
     let until = Instant::now() + LIMIT;
-    let address = "relay.moss.test:8443".parse().unwrap();
-    let connection =
-        connection::Connection::connect(&address, &tls, &Default::default(), until).unwrap();
+    let connection = connection::Connection::tls(
+        TcpStream::connect(addr).unwrap(),
+        "relay.moss.test",
+        &tls,
+        until,
+    )
+    .unwrap();
     let mut received = Vec::new();
     let mut buffer = [0; 5000];
     while received.len() < sent.len() {
-        let n = wire::Input::read_until(&connection, &mut buffer, until).unwrap();
+        let n = wire::Input::read_until(connection.as_ref(), &mut buffer, until).unwrap();
         assert!(n > 0, "closed after {} bytes", received.len());
         received.extend_from_slice(&buffer[..n]);
     }
@@ -2699,6 +2729,7 @@ fn a_large_pending_change_does_not_skew_the_first_ping_on_reconnect() {
         tls: relay.options(),
         ..config(addr, 1)
     });
+    refuse_http(&listener);
     let (first, _) = accept_hello(&listener);
     wire::write(&first, &Reply::Welcome).unwrap();
     guest.wait(|e| matches!(e, Event::Connected));
@@ -2795,6 +2826,7 @@ fn replay_on_an_older_relay_does_not_promote_chunks_or_freeze_the_clock() {
     });
     let hash = [2; 32];
     guest.client.download(hash, &temp.0);
+    refuse_http(&listener);
     let (socket, _) = accept_hello(&listener);
     wire::write(&socket, &Reply::Welcome).unwrap();
     wire::write(
@@ -3553,3 +3585,6 @@ fn listing_rejects_invalid_wire_names_and_a_full_server_can_still_unlist() {
     ));
     assert!(!temp.folder().join("listing").exists());
 }
+
+#[path = "../tests/relay/direct.rs"]
+mod direct;

@@ -27,7 +27,8 @@ if LC_ALL=C grep -a -q '/Users/' "$binary"; then
     exit 1
 fi
 
-/bin/cp -f THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
+# Include licences for the exact dependency tree built above.
+python3 scripts/notices.py --output "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
 [ -f assets/Moss.icns ] && /bin/cp -f assets/Moss.icns "$app/Contents/Resources/Moss.icns"
 
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -47,6 +48,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>Moss connects directly to your sharing server when it is in the same network.</string>
     <key>NSMicrophoneUsageDescription</key><string>Moss records what you sing or play into the tracks that you arm.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
