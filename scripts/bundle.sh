@@ -8,12 +8,26 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 
-cargo build --release -p moss
+# Keep source locations in panics without naming the person who built Moss.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
+cargo build --offline --locked --release -p moss
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app=target/Moss.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-/bin/cp -f target/release/moss "$app/Contents/MacOS/moss"
+binary="$app/Contents/MacOS/moss"
+/bin/cp -f target/release/moss "$binary"
+# The Mach-O debug map contains absolute object paths. Keep it in the local
+# build and keep function symbols in both copies for crash reports.
+strip -S "$binary"
+
+# Nothing that names the person who built it may ship.
+if LC_ALL=C grep -a -q '/Users/' "$binary"; then
+    echo "Moss still contains a /Users/ path. Check the build flags before distributing it." >&2
+    exit 1
+fi
+
+/bin/cp -f THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
 [ -f assets/Moss.icns ] && /bin/cp -f assets/Moss.icns "$app/Contents/Resources/Moss.icns"
 
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -25,6 +39,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key><string>com.miaoyinmusic.moss</string>
     <key>CFBundleName</key><string>Moss</string>
     <key>CFBundleDisplayName</key><string>Moss</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Moss contributors</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
@@ -56,9 +71,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Without an Apple Developer account. macOS therefore takes each build for a new
-# app, which may ask for the microphone again, and does not open one that a
-# browser has downloaded.
+# Sign ad hoc after stripping and copying the resources.
 codesign --force --sign - "$app"
 echo "$app"
 if [ "${1:-}" = "--open" ]; then open -n "$app"; fi

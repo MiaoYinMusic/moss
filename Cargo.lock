@@ -3041,7 +3041,7 @@ dependencies = [
 
 [[package]]
 name = "moss"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "gpui",
@@ -3067,7 +3067,7 @@ dependencies = [
 
 [[package]]
 name = "moss-actions"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "moss-effects",
  "moss-engine",
@@ -3082,14 +3082,14 @@ dependencies = [
 
 [[package]]
 name = "moss-effects"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "moss-engine",
 ]
 
 [[package]]
 name = "moss-engine"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cpal",
  "moss-model",
@@ -3099,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "moss-host"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "futures-channel",
  "libc",
@@ -3116,7 +3116,7 @@ dependencies = [
 
 [[package]]
 name = "moss-instruments"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "moss-effects",
  "moss-engine",
@@ -3126,7 +3126,7 @@ dependencies = [
 
 [[package]]
 name = "moss-media"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "objc2-audio-toolbox",
  "objc2-core-audio-types",
@@ -3136,7 +3136,7 @@ dependencies = [
 
 [[package]]
 name = "moss-midi"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "libc",
  "objc2-core-foundation",
@@ -3145,7 +3145,7 @@ dependencies = [
 
 [[package]]
 name = "moss-model"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "postcard",
  "serde",
@@ -3155,7 +3155,7 @@ dependencies = [
 
 [[package]]
 name = "moss-session"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "moss-effects",
  "moss-engine",
@@ -3172,14 +3172,14 @@ dependencies = [
 
 [[package]]
 name = "moss-stretch"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "moss-sync"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "libc",
  "postcard",

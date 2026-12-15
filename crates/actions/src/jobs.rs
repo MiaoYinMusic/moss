@@ -35,12 +35,12 @@ pub(crate) const ACTIONS: &[Action] = &[
     action::<Audio>(
         "import_audio",
         "Files",
-        r#"{"path":"/Users/me/Music/Clicks.wav","at":"1"}"#,
+        r#"{"path":"/path/to/Clicks.wav","at":"1"}"#,
     ),
     action::<Midi>(
         "import_midi",
         "Files",
-        r#"{"path":"/Users/me/Music/Keys.mid","at":"1"}"#,
+        r#"{"path":"/path/to/Keys.mid","at":"1"}"#,
     ),
     action::<Bounce>(
         "bounce_in_place",
