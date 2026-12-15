@@ -32,6 +32,8 @@ pub struct ShareData {
     pub invite: Option<String>,
     pub people: Vec<PersonData>,
     pub is_host: bool,
+    pub listed: Option<bool>,
+    pub listing_error: Option<String>,
 }
 
 impl ShareData {
@@ -83,6 +85,7 @@ impl ShareData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShareEvent {
     Share,
+    SetListed(bool),
     Retry,
     Join,
     StopSharing,
@@ -277,6 +280,33 @@ impl ShareDialog {
             )
     }
 
+    fn listing(&self, listed: bool, cx: &Context<Self>) -> Div {
+        let hint = if listed {
+            "Everyone who has joined the server can open this project."
+        } else {
+            "Only people with the invitation can join."
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                ui::checkbox("show-session", listed)
+                    .child("Show in the server's session list")
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(ShareEvent::SetListed(!listed))),
+                    ),
+            )
+            .child(div().text_xs().text_color(theme::text_dim()).child(hint))
+            .children(
+                self.data
+                    .listing_error
+                    .clone()
+                    .map(|reason| div().text_xs().text_color(theme::alarm()).child(reason)),
+            )
+    }
+
     fn actions(&self, cx: &Context<Self>) -> Div {
         let row = div()
             .flex_none()
@@ -309,7 +339,7 @@ impl ShareDialog {
         }
         let row = row
             .child(
-                ui::button("share-join", "Join with Invite…")
+                ui::button("share-join", "Join…")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Join))),
             )
             .child(div().flex_1());
@@ -370,6 +400,7 @@ impl Render for ShareDialog {
             })
             .when(!self.confirming && self.data.invite.as_deref().is_some_and(|link| link.starts_with("moss://")), |dialog| dialog.child(div().text_xs().text_color(theme::text_dim())
                 .child("This invite works on this Mac only.")))
+            .children(self.data.listed.filter(|_| !self.confirming).map(|listed| self.listing(listed, cx)))
             .child(self.actions(cx));
         div()
             .absolute()
@@ -445,6 +476,7 @@ mod tests {
                         is_host: host,
                         invite: Some(link.into()),
                         people: vec![],
+                        ..Default::default()
                     },
                     cx,
                 )
@@ -499,5 +531,30 @@ mod tests {
         assert_eq!(events.try_recv().unwrap(), ShareEvent::StopSharing);
         assert_eq!(events.try_recv().unwrap(), ShareEvent::Close);
         assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn the_listing_switch_uses_the_sessions_choice(cx: &mut TestAppContext) {
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut events = cx.events(&dialog);
+        assert!(cx.debug_bounds("show-session").is_none());
+        for (state, listed) in [
+            (ShareState::NotShared, true),
+            (ShareState::Connected, false),
+        ] {
+            dialog.update(cx, |d, cx| {
+                d.set_data(
+                    ShareData {
+                        state,
+                        listed: Some(listed),
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            click(cx, "show-session");
+            assert_eq!(events.try_recv().unwrap(), ShareEvent::SetListed(!listed));
+        }
     }
 }

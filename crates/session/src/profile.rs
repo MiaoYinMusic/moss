@@ -9,6 +9,91 @@ use std::path::{Path, PathBuf};
 use moss_model::{Person, PersonId};
 
 use crate::SessionError;
+use moss_sync::{Address, ServerLink, TlsOptions};
+
+const MAX_SERVERS: usize = 16;
+
+/// A checked address and a syntactically valid key, if supplied.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SavedServer {
+    address: Address,
+    key: Option<[u8; 32]>,
+}
+
+impl std::fmt::Debug for SavedServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedServer")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SavedServer {
+    pub fn parse(text: &str, key: &str) -> Result<Self, SessionError> {
+        let text = text.trim();
+        if text.starts_with("moss+server://") {
+            return text
+                .parse::<ServerLink>()
+                .map(Self::from)
+                .map_err(SessionError::say);
+        }
+        let address = text.parse().map_err(SessionError::say)?;
+        let key = (!key.trim().is_empty())
+            .then(|| moss_sync::parse_key(key))
+            .transpose()
+            .map_err(SessionError::say)?;
+        Ok(Self { address, key })
+    }
+
+    fn stored(address: &str, key: &str) -> Option<Self> {
+        // A server link may also point at a loopback listener.
+        if key.is_empty() {
+            Self::parse(address, "").ok()
+        } else {
+            Self::parse(&format!("moss+server://{address}/{key}"), "").ok()
+        }
+    }
+
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    pub fn link(&self) -> Option<ServerLink> {
+        Some(ServerLink {
+            address: self.address.clone(),
+            key: self.key?,
+        })
+    }
+
+    fn key_text(&self) -> String {
+        use std::fmt::Write;
+        let mut text = String::new();
+        if let Some(key) = self.key {
+            for byte in key {
+                // Writing to a String cannot fail.
+                let _ = write!(text, "{byte:02x}");
+            }
+        }
+        text
+    }
+
+    /// Blocks on the network. Run on a worker.
+    pub fn check(&self, tls: &TlsOptions) -> io::Result<()> {
+        match &self.key {
+            Some(key) => moss_sync::check_key(&self.address, key, tls),
+            None => moss_sync::check_server(&self.address, tls),
+        }
+    }
+}
+
+impl From<ServerLink> for SavedServer {
+    fn from(link: ServerLink) -> Self {
+        Self {
+            address: link.address,
+            key: Some(link.key),
+        }
+    }
+}
 
 const FILE: &str = "profile.txt";
 const LOCK: &str = "profile.lock";
@@ -34,8 +119,8 @@ pub struct Profile {
 struct Data {
     me: Person,
     server_port: Option<u16>,
-    server_address: String,
-    server_key: String,
+    servers: Vec<SavedServer>,
+    chosen: Option<usize>,
     server_incomplete: bool,
     connections: BTreeMap<(u128, String), bool>,
     /// Lines of a newer version of Moss.
@@ -117,56 +202,122 @@ impl Profile {
 }
 
 impl Profile {
-    /// An empty address means this Mac only if the settings are saved.
-    pub fn server_address(&self) -> String {
+    pub fn servers(&self) -> Vec<SavedServer> {
+        self.data.borrow().servers.clone()
+    }
+
+    pub(crate) fn has_server_key(&self) -> bool {
+        let data = self.data.borrow();
+        !self.server_unsaved() && data.chosen.is_some_and(|i| data.servers[i].key.is_some())
+    }
+
+    pub fn chosen_server(&self) -> Option<SavedServer> {
         if self.server_unsaved() {
-            return String::new();
+            return None;
         }
-        self.data.borrow().server_address.clone()
+        let data = self.data.borrow();
+        Some(data.servers[data.chosen?].clone())
+    }
+
+    pub fn server_address(&self) -> String {
+        self.chosen_server()
+            .map(|s| s.address.to_string())
+            .unwrap_or_default()
     }
 
     pub fn server_key(&self) -> String {
-        if self.server_unsaved() {
-            return String::new();
-        }
-        self.data.borrow().server_key.clone()
+        self.chosen_server()
+            .map(|s| s.key_text())
+            .unwrap_or_default()
     }
 
     pub fn server_unsaved(&self) -> bool {
         self.server_save_failed.get() || self.data.borrow().server_incomplete
     }
 
-    /// An empty address here explicitly selects This Mac.
-    pub fn set_server(&self, address: &str, key: &str) -> Result<(), SessionError> {
-        let (address, key) = (address.trim(), key.trim());
-        self.server_save_failed.set(true);
-        if address.is_empty() {
-            return self.save_server("", "", false);
-        }
-        validate_server(address, key)?;
-        self.save_server(address, key, false)
+    /// The first server is the default. Adding another leaves the choice alone,
+    /// including an explicit choice of This Mac.
+    pub fn add_server(&self, server: SavedServer) -> Result<(), SessionError> {
+        let first = self.data.borrow().servers.is_empty();
+        self.store_server(server, first)
     }
 
-    /// While editing A server, even an empty field is a remote choice.
-    /// Forget the previous destination on disk without storing partial keys.
-    pub fn edit_server(&self, address: &str, key: &str) -> Result<(), SessionError> {
-        let (address, key) = (address.trim(), key.trim());
-        if let Err(error) = validate_server(address, key) {
-            self.save_server("", "", true)?;
-            return Err(error);
+    fn store_server(&self, server: SavedServer, choose: bool) -> Result<(), SessionError> {
+        let address = server.address.to_string();
+        let index = self.data.borrow().index(&address);
+        if index.is_none() && self.data.borrow().servers.len() >= MAX_SERVERS {
+            return Err(SessionError::say(
+                "Remove a server first. Moss can remember up to 16 servers.",
+            ));
         }
-        self.save_server(address, key, false)
-    }
-
-    fn save_server(&self, address: &str, key: &str, incomplete: bool) -> Result<(), SessionError> {
-        self.server_save_failed.set(true);
         self.change(|data| {
-            data.server_address = address.to_owned();
-            data.server_key = key.to_owned();
-            data.server_incomplete = incomplete;
+            let i = index.unwrap_or(data.servers.len());
+            if i == data.servers.len() {
+                data.servers.push(server);
+            } else {
+                data.servers[i] = server;
+            }
+            if choose {
+                data.chosen = Some(i);
+                data.server_incomplete = false;
+            }
+        })?;
+        if choose {
+            self.server_save_failed.set(false);
+        }
+        Ok(())
+    }
+
+    pub fn remove_server(&self, address: &str) -> Result<(), SessionError> {
+        self.change(|data| {
+            if let Some(i) = data.index(address) {
+                data.servers.remove(i);
+                data.chosen = data
+                    .chosen
+                    .filter(|&n| n != i)
+                    .map(|n| if n > i { n - 1 } else { n });
+            }
+        })
+    }
+
+    /// An empty address selects This Mac.
+    pub fn choose_server(&self, address: &str) -> Result<(), SessionError> {
+        let index = self.data.borrow().index(address);
+        if index.is_none() && !address.is_empty() {
+            return Err(SessionError::say("Add this server first."));
+        }
+        self.change(|data| {
+            data.chosen = index;
+            data.server_incomplete = false;
         })?;
         self.server_save_failed.set(false);
         Ok(())
+    }
+
+    /// Add and choose in one write.
+    pub fn set_server(&self, address: &str, key: &str) -> Result<(), SessionError> {
+        self.server_save_failed.set(true);
+        if address.trim().is_empty() {
+            return self.choose_server("");
+        }
+        self.store_server(SavedServer::parse(address, key)?, true)
+    }
+
+    /// For callers editing the chosen server in place. A draft in Add Server
+    /// doesn't change the destination until it is confirmed.
+    pub fn edit_server(&self, address: &str, key: &str) -> Result<(), SessionError> {
+        match SavedServer::parse(address, key) {
+            Ok(server) => self.store_server(server, true),
+            Err(error) => {
+                self.change(|data| {
+                    if let Some(i) = data.chosen.take() {
+                        data.servers.remove(i);
+                    }
+                    data.server_incomplete = true;
+                })?;
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn connection(&self, invite: &moss_sync::Invite) -> Option<bool> {
@@ -255,16 +406,6 @@ impl Profile {
     }
 }
 
-fn validate_server(address: &str, key: &str) -> Result<(), SessionError> {
-    address
-        .parse::<moss_sync::Address>()
-        .map_err(SessionError::say)?;
-    if !key.is_empty() {
-        moss_sync::parse_key(key).map_err(SessionError::say)?;
-    }
-    Ok(())
-}
-
 fn connection_id(invite: &moss_sync::Invite) -> (u128, String) {
     (
         u128::from_be_bytes(invite.project),
@@ -281,12 +422,18 @@ impl Data {
                 colour: None,
             },
             server_port: None,
-            server_address: String::new(),
-            server_key: String::new(),
+            servers: Vec::new(),
+            chosen: None,
             server_incomplete: false,
             connections: BTreeMap::new(),
             unknown: Vec::new(),
         }
+    }
+
+    fn index(&self, address: &str) -> Option<usize> {
+        self.servers
+            .iter()
+            .position(|s| s.address.to_string().eq_ignore_ascii_case(address.trim()))
     }
 
     fn encode(&self) -> String {
@@ -296,8 +443,25 @@ impl Data {
         ];
         lines.extend(self.me.colour.map(|c| format!("me.colour = {c:06x}")));
         lines.extend(self.server_port.map(|port| format!("server.port = {port}")));
-        lines.push(format!("server.address = {}", self.server_address));
-        lines.push(format!("server.key = {}", self.server_key));
+        // 0.2.2 reads just this pair and preserves the other lines verbatim.
+        let chosen = self.chosen.map(|i| &self.servers[i]);
+        lines.push(format!(
+            "server.address = {}",
+            chosen.map(|s| s.address.to_string()).unwrap_or_default()
+        ));
+        lines.push(format!(
+            "server.key = {}",
+            chosen.map(SavedServer::key_text).unwrap_or_default()
+        ));
+        for (i, server) in self.servers.iter().enumerate() {
+            if Some(i) != self.chosen {
+                lines.push(
+                    format!("server.other = {} {}", server.address, server.key_text())
+                        .trim_end()
+                        .to_owned(),
+                );
+            }
+        }
         if self.server_incomplete {
             lines.push("server.incomplete = true".into());
         }
@@ -312,6 +476,7 @@ impl Data {
     fn parse(text: &str) -> Option<Self> {
         let mut data = Self::new();
         let mut has_id = false;
+        let (mut address, mut secret) = ("", "");
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
             let (key, value) = line.split_once('=')?;
             let value = value.trim();
@@ -322,8 +487,17 @@ impl Data {
                 }
                 "me.name" => data.me.name = value.into(),
                 "me.colour" => data.me.colour = Some(u32::from_str_radix(value, 16).ok()?),
-                "server.address" => data.server_address = value.into(),
-                "server.key" => data.server_key = value.into(),
+                "server.address" => address = value,
+                "server.key" => secret = value,
+                "server.other" => {
+                    let (host, key) = value.split_once(' ').unwrap_or((value, ""));
+                    if data.servers.len() < MAX_SERVERS
+                        && data.index(host).is_none()
+                        && let Some(server) = SavedServer::stored(host, key)
+                    {
+                        data.servers.push(server);
+                    }
+                }
                 "server.incomplete" => data.server_incomplete = value.parse().ok()?,
                 "server.connect" => {
                     let (project, rest) = value.split_once(' ')?;
@@ -334,6 +508,19 @@ impl Data {
                 }
                 "server.port" => data.server_port = Some(value.parse().ok()?),
                 _ => data.unknown.push(line.into()),
+            }
+        }
+        if !address.is_empty() {
+            if let Some(chosen) = SavedServer::stored(address, secret) {
+                // An older Moss may have chosen one of the preserved servers.
+                if let Some(i) = data.index(address) {
+                    data.servers.remove(i);
+                }
+                data.servers.insert(0, chosen);
+                data.servers.truncate(MAX_SERVERS);
+                data.chosen = Some(0);
+            } else {
+                data.server_incomplete = true;
             }
         }
         has_id.then_some(data)
@@ -501,5 +688,69 @@ mod tests {
         let (profile, _) = Profile::open(folder.path()).unwrap();
         profile.set_me(&"冬".repeat(100), None).unwrap();
         assert_eq!(profile.me().name, "冬".repeat(42));
+    }
+
+    #[test]
+    fn old_profiles_keep_the_chosen_pair_and_preserve_unknown_lines() {
+        let folder = TempFolder::new("old-profile");
+        let path = folder.path().join(FILE);
+        let key = "ab".repeat(32);
+        fs::write(&path, format!("me.id = 00000000000000000000000000000001\nme.name = Jo\nserver.address = Band.test:443\nserver.key = {key}\n")).unwrap();
+        let (profile, repair) = Profile::open(folder.path()).unwrap();
+        assert!(repair.is_none());
+        assert_eq!(profile.servers().len(), 1);
+        assert_eq!(profile.server_address(), "Band.test:443");
+        let other = SavedServer::parse("studio.test:8443", "").unwrap();
+        profile.add_server(other.clone()).unwrap();
+        let replacement = "cd".repeat(32);
+        profile
+            .add_server(SavedServer::parse("band.TEST:443", &replacement).unwrap())
+            .unwrap();
+        assert!(!format!("{:?}", profile.servers()).contains(&replacement));
+        assert_eq!(profile.servers().len(), 2);
+        assert_eq!(profile.server_key(), replacement);
+        drop(profile);
+        let text = fs::read_to_string(&path).unwrap();
+        // These are the lines the 0.2.2 reader accepts. It keeps unknown
+        // key/value lines when the user changes a setting.
+        for line in text.lines() {
+            assert!(line.split_once('=').is_some());
+        }
+        assert!(text.contains(&format!(
+            "server.address = band.TEST:443\nserver.key = {replacement}\n"
+        )));
+        assert!(text.contains("server.other = studio.test:8443\n"));
+        assert!(!text.contains(&key));
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        profile.choose_server("STUDIO.TEST:8443").unwrap();
+        assert_eq!(profile.chosen_server(), Some(other));
+        profile.remove_server("BAND.test:443").unwrap();
+        assert_eq!(profile.server_address(), "studio.test:8443");
+        profile.remove_server("studio.test:8443").unwrap();
+        assert!(profile.chosen_server().is_none());
+        assert!(profile.servers().is_empty());
+        assert!(profile.choose_server("missing.test:80").is_err());
+    }
+
+    #[test]
+    fn a_full_list_still_accepts_replacements_and_keeps_this_mac() {
+        let folder = TempFolder::new("server-limit");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        let server = |n| SavedServer::parse(&format!("studio.test:{n}"), "").unwrap();
+        profile.add_server(server(1)).unwrap();
+        assert_eq!(profile.chosen_server(), Some(server(1)));
+        profile.choose_server("").unwrap();
+        for n in 2..=16 {
+            profile.add_server(server(n)).unwrap();
+        }
+        assert!(profile.add_server(server(17)).is_err());
+        profile
+            .add_server(SavedServer::parse("Studio.test:1", &"ab".repeat(32)).unwrap())
+            .unwrap();
+        drop(profile);
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert!(profile.chosen_server().is_none());
+        assert_eq!(profile.servers().len(), 16);
+        assert!(profile.servers()[0].link().is_some());
     }
 }

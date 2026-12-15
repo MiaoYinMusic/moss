@@ -1117,10 +1117,16 @@ mod tests {
             "moss+tls://relay.moss.test:8443/{}/{secret}",
             "ab".repeat(16)
         );
-        cx.simulate_input(&invite);
-        let text = cx.update(|window, cx| dump(&draw(window, cx)));
-        assert!(!text.contains(&secret));
-        assert!(text.contains("[private]"));
+        for text in [
+            invite,
+            format!("moss+server://relay.moss.test:8443/{secret}"),
+        ] {
+            cx.simulate_keystrokes("cmd-a");
+            cx.simulate_input(&text);
+            let text = cx.update(|window, cx| dump(&draw(window, cx)));
+            assert!(!text.contains(&secret));
+            assert!(text.contains("[private]"));
+        }
     }
 
     #[gpui::test]
@@ -1283,6 +1289,8 @@ type 青苔工作室
 wait-for "青苔" 0
 shot {dir}/name.png
 click #Sharing
+click #add-server
+type moss+server://relay.moss.test:8443/{key}
 text {dir}/sharing
 window main
 wait-gone "General" 0

@@ -312,6 +312,7 @@ impl Session {
         self.sounds.store_changed(&self.core);
         self.sharing.follow(&mut self.core, false);
         self.sharing.close(None);
+        self.sharing.open(&mut self.core);
         self.core.changed.sharing = true;
         self.unseen.other = true;
         Ok(())

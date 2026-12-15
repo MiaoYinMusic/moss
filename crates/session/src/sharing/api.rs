@@ -9,9 +9,12 @@ use crate::{Session, SessionError, Setup};
 use super::invite;
 
 /// The connection, for the Share dialog.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct SharingState {
     pub status: SharingStatus,
+    /// The checkbox, including any unconfirmed change. None hides it.
+    pub listed: Option<bool>,
+    pub listing_error: Option<String>,
     /// What the others paste into Join. `None` while the project is not shared.
     pub invite: Option<String>,
     /// The server runs in this copy of Moss. While it is closed, the others work
@@ -24,6 +27,20 @@ pub struct SharingState {
     pub uploads: Option<usize>,
     /// Failed or skipped files and scan errors for the Share dialog.
     pub upload_errors: Vec<String>,
+}
+
+impl std::fmt::Debug for SharingState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharingState")
+            .field("status", &self.status)
+            .field("listed", &self.listed)
+            .field("listing_error", &self.listing_error)
+            .field("is_host", &self.is_host)
+            .field("unsent", &self.unsent)
+            .field("uploads", &self.uploads)
+            .field("upload_errors", &self.upload_errors)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -69,6 +86,13 @@ pub struct FollowState {
     pub leader: Option<PersonId>,
 }
 
+/// Identity of a recent copy. Leaving a project keeps the history on disk.
+pub struct SharedCopy {
+    pub server: String,
+    pub project: moss_sync::Id,
+    pub left: bool,
+}
+
 /// Only an explicit, checked Join can grant permission without prompting.
 pub struct PreparedJoin(moss_model::Editor);
 
@@ -107,6 +131,16 @@ impl Session {
     /// When connected, retry failed uploads without reconnecting.
     pub fn begin_share(&mut self) -> Result<(), SessionError> {
         self.sharing.begin_share(&mut self.core)
+    }
+
+    /// Choose before sharing, or change the listing for everybody.
+    pub fn set_listed(&mut self, listed: bool) -> Result<(), SessionError> {
+        self.sharing.set_listed(&mut self.core, listed)
+    }
+
+    /// Identify a recent copy without locking it or replaying its history.
+    pub fn shared_project(path: &Path) -> Option<SharedCopy> {
+        invite::shared_project(path)
     }
 
     /// Ends the connection. Everybody keeps a copy of the project.

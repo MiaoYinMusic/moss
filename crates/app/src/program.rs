@@ -360,6 +360,7 @@ fn open_start(
 ) -> gpui::Task<gpui::Result<WindowHandle<StartWindow>>> {
     let program = cx.global::<Program>();
     let has_project = program.project.is_some();
+    let profile = program.profile.clone();
     let options = WindowOptions {
         window_bounds: Some(centered(START_WINDOW, cx)),
         window_min_size: Some(START_WINDOW),
@@ -371,7 +372,8 @@ fn open_start(
     };
     cx.open_window(options, move |window, cx| {
         macos::colour_title_bar(window, theme::panel());
-        let start = cx.new(|cx| StartWindow::new(data, has_project, window, cx));
+        let start =
+            cx.new(|cx| StartWindow::new(data, has_project, window, cx).with_profile(profile));
         if let Some(page) = page {
             start.update(cx, |start, cx| start.select(page, window, cx));
         }
@@ -424,7 +426,10 @@ pub fn perform(event: StartEvent, cx: &mut App) {
             })
             .detach();
         }
-        StartEvent::New { .. } | StartEvent::Open { .. } | StartEvent::Join { .. } => {
+        StartEvent::New { .. }
+        | StartEvent::Open { .. }
+        | StartEvent::Join { .. }
+        | StartEvent::Rejoin { .. } => {
             if let Err(problem) = check(&event) {
                 return tell(problem, cx);
             }
@@ -454,10 +459,14 @@ fn check(event: &StartEvent) -> Result<(), String> {
         StartEvent::New { folder, name } | StartEvent::Join { folder, name, .. } => {
             ProjectStore::destination(folder, name).map(drop)
         }
-        StartEvent::Open { path } if !path.join("changes.log").is_file() => Err(format!(
-            "{} is not a Moss project. Choose a folder that ends in .moss.",
-            path.display()
-        )),
+        StartEvent::Open { path } | StartEvent::Rejoin { path, .. }
+            if !path.join("changes.log").is_file() =>
+        {
+            Err(format!(
+                "{} is not a Moss project. Choose a folder that ends in .moss.",
+                path.display()
+            ))
+        }
         _ => Ok(()),
     }
 }

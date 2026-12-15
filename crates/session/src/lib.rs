@@ -41,12 +41,14 @@ pub use automation::{AutomationMode, Movable};
 pub use error::SessionError;
 pub use moss_instruments::{Instrument, PADS};
 pub use plan::RegionSound;
-pub use profile::Profile;
+pub use profile::{Profile, SavedServer};
 pub use recording::{
     InterruptedRecording, Keyboards, LiveEvent, MONITORING_NOTICE, PreviousPass, RecordingPreview,
 };
 pub use session::{AgentEdit, Session, StackView};
-pub use sharing::{FollowState, PersonState, PreparedJoin, SharingState, SharingStatus};
+pub use sharing::{
+    FollowState, PersonState, PreparedJoin, SharedCopy, SharingState, SharingStatus,
+};
 pub use sounds::{
     Analysis, BounceRange, BounceResult, BounceSource, Destination, ExportOptions, FileImport,
     FileState, FilesPerBounce, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,

@@ -421,7 +421,7 @@ impl Client {
     }
 
     /// Use None for invitation only. Keep the latest wish until confirmed.
-    /// After a failure, retry on reconnect or when called again.
+    /// Retry an unanswered request on reconnect. A refusal is final.
     /// Older servers receive nothing.
     pub fn set_listed(&self, name: Option<String>) -> io::Result<()> {
         if name.as_deref().is_some_and(|n| !valid_listing(n)) {
@@ -901,6 +901,13 @@ impl Worker {
                     }
                     Reply::ListingFailed(reason) if awaiting_listing => {
                         awaiting_listing = false;
+                        // The switch reverts on refusal. Never publish on a later
+                        // reconnect, but keep a newer choice still waiting to go.
+                        let mut wish = self.shared.listing.lock().expect("listing");
+                        if wish.as_ref().is_some_and(|w| w.sent) {
+                            *wish = None;
+                        }
+                        drop(wish);
                         self.emit(Event::ListingFailed { reason });
                     }
                     Reply::Refused(reason)

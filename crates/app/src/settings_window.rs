@@ -12,6 +12,10 @@ use gpui::{
 };
 use moss_midi::{InputId, InputInfo, Message, MidiInput};
 use moss_model::InputChannels;
+use moss_session::SavedServer;
+
+const LINK_HINT: &str =
+    "Anyone with the link can see and join listed sessions and share new projects on this server.";
 
 use crate::macos::{self, MicrophoneAccess};
 use crate::piano_roll::key_name;
@@ -267,7 +271,7 @@ impl Tab {
             Self::Midi => 328.0,
             Self::Plugins => 504.0,
             Self::Agents => 464.,
-            Self::Sharing => 376.,
+            Self::Sharing => 408.,
         }
     }
 }
@@ -280,7 +284,8 @@ pub(crate) struct SettingsWindow {
     popup: Option<&'static str>,
     name: Entity<TextField>,
     delay: Entity<TextField>,
-    remote: bool,
+    adding: bool,
+    failed: Option<SavedServer>,
     address: Entity<TextField>,
     key: Entity<TextField>,
     check: Option<Task<()>>,
@@ -306,6 +311,12 @@ impl SettingsWindow {
         focus.focus(window, cx);
         let prefs = cx.global::<Preferences>();
         let devices = prefs.devices.clone();
+        cx.observe_window_activation(window, |this, _, cx| {
+            if this.tab == Tab::Sharing {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.on_release(|this, cx| {
             if this.testing {
                 let _ = this.devices.test_input(false, cx);
@@ -319,13 +330,14 @@ impl SettingsWindow {
         let name = cx.new(|cx| TextField::with_value(name, cx));
         let delay = cx.new(|cx| TextField::with_value(delay, cx));
         let profile = devices.profile();
-        let address = profile.map(|p| p.server_address()).unwrap_or_default();
         let unsaved = profile.is_some_and(|p| p.server_unsaved());
-        let remote = unsaved || !address.is_empty();
-        let address = cx.new(|cx| TextField::with_value(address, cx));
+        let address = cx.new(|cx| {
+            let mut field = TextField::new("Server link or host:port", cx);
+            field.sensitive = true;
+            field
+        });
         let key = cx.new(|cx| {
-            let mut field =
-                TextField::with_value(profile.map(|p| p.server_key()).unwrap_or_default(), cx);
+            let mut field = TextField::new("Optional", cx);
             field.masked = true;
             field
         });
@@ -335,6 +347,9 @@ impl SettingsWindow {
                 window,
                 |this, field, event, window, cx| match event {
                     TextFieldEvent::Changed => this.edit(field, cx),
+                    TextFieldEvent::Confirmed if field == &this.address || field == &this.key => {
+                        this.check_draft(cx)
+                    }
                     TextFieldEvent::Confirmed => this.focus.focus(window, cx),
                     TextFieldEvent::Cancelled => this.close(window, cx),
                 },
@@ -360,7 +375,8 @@ impl SettingsWindow {
             current,
             name,
             delay,
-            remote,
+            adding: false,
+            failed: None,
             address,
             key,
             check: None,
@@ -391,12 +407,18 @@ impl SettingsWindow {
 
     fn edit(&mut self, field: &Entity<TextField>, cx: &mut Context<Self>) {
         if field == &self.address || field == &self.key {
+            if !self.adding {
+                return;
+            }
+            self.check = None;
+            self.failed = None;
+            self.server_message = None;
             // Even a partially typed key belongs to the previous address.
             if field == &self.address {
                 self.key
                     .update(cx, |field, cx| field.set_value(String::new(), false, cx));
             }
-            self.save_server(cx);
+            cx.notify();
             return;
         }
         let text = field.read(cx).text();
@@ -1205,7 +1227,31 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
         eprintln!("Supply --mute to capture Settings.");
         return ExitCode::FAILURE;
     }
-    let devices = Rc::new(fixtures::Fake::default());
+    let folder = std::env::temp_dir().join(format!("moss-sharing-preview-{}", std::process::id()));
+    let profile = if tab == "sharing" {
+        let prepare = || -> Result<_, moss_session::SessionError> {
+            std::fs::create_dir(&folder).map_err(|e| {
+                moss_session::SessionError::Io("Cannot create the preview folder", e)
+            })?;
+            let (profile, _) = moss_session::Profile::open(&folder)?;
+            profile.set_server("studio.moss.test:8443", &"ab".repeat(32))?;
+            profile.add_server(SavedServer::parse("band.moss.test:443", &"cd".repeat(32))?)?;
+            Ok(profile)
+        };
+        match prepare() {
+            Ok(profile) => Some(profile),
+            Err(error) => {
+                eprintln!("Cannot prepare Sharing. {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+    let devices = Rc::new(fixtures::Fake {
+        profile,
+        ..Default::default()
+    });
     devices.inputs.borrow_mut().push(fixtures::keyboard());
     devices.denied.set(tab == "denied");
     let empty = tab == "library-empty";
@@ -1260,6 +1306,9 @@ pub fn capture(args: &crate::args::Args, tab: &str) -> std::process::ExitCode {
                 window.render_to_image()
             })?
         });
+    if tab == Tab::Sharing {
+        let _ = std::fs::remove_dir_all(folder);
+    }
     match result.and_then(|image| Ok(image.save(path)?)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -1275,108 +1324,265 @@ fn quoted(path: &std::path::Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 impl SettingsWindow {
-    fn save_server(&mut self, cx: &mut Context<Self>) {
+    fn reset_server_form(&mut self, cx: &mut Context<Self>) {
+        self.adding = false;
         self.check = None;
-        let address = self.address.read(cx).text().trim();
-        self.server_message = match self.devices.profile() {
-            None => Some("Open a Moss profile to change sharing settings.".into()),
-            Some(profile) => {
-                let result = if self.remote {
-                    profile.edit_server(address, self.key.read(cx).text())
-                } else {
-                    profile.set_server("", "")
-                };
-                result.err().map(|e| format!("Settings not saved. {e}"))
-            }
-        };
+        self.failed = None;
+        self.server_message = None;
+        for field in [&self.address, &self.key] {
+            field.update(cx, |field, cx| field.set_value(String::new(), false, cx));
+        }
         cx.notify();
     }
 
-    fn check_server(&mut self, cx: &mut Context<Self>) {
-        // Retry a failed save first. A connection result must never replace
-        // the error while the destination is still unsaved.
-        self.save_server(cx);
-        if self.server_message.is_some() {
+    fn save_server(&mut self, server: SavedServer, cx: &mut Context<Self>) {
+        let Some(profile) = self.devices.profile() else {
             return;
-        }
-        let address = match self
-            .address
-            .read(cx)
-            .text()
-            .trim()
-            .parse::<moss_sync::Address>()
-        {
-            Ok(address) => address,
-            Err(message) => {
-                self.server_message = Some(message.into());
-                cx.notify();
-                return;
-            }
         };
+        match profile.add_server(server) {
+            Ok(()) => self.reset_server_form(cx),
+            Err(error) => self.server_message = Some(format!("Settings not saved. {error}")),
+        }
+        cx.notify();
+    }
+
+    fn check_draft(&mut self, cx: &mut Context<Self>) {
+        let result = SavedServer::parse(self.address.read(cx).text(), self.key.read(cx).text());
+        match result {
+            Ok(server) => self.check_server(server, true, cx),
+            Err(error) => {
+                self.server_message = Some(error.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    fn check_server(&mut self, server: SavedServer, add: bool, cx: &mut Context<Self>) {
         let Some(profile) = self.devices.profile() else {
             return;
         };
         let tls = profile.tls_options();
-        self.server_message = Some("Checking the certificate and Moss version…".into());
+        self.failed = None;
+        self.server_message = Some(format!("Checking {}…", server.address()));
         self.check = Some(cx.spawn(async move |this, cx| {
-            let message = cx.background_spawn(async move {
-                match moss_sync::check_server(&address, &tls) {
-                    Ok(()) => format!("Connected to {address}. The certificate is valid and the server supports Moss protocol 2."),
-                    Err(error) => error.to_string(),
-                }
-            }).await;
+            let (server, result) = cx
+                .background_spawn(async move {
+                    let result = server.check(&tls);
+                    (server, result)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
-                this.server_message = Some(message);
+                this.check = None;
+                match result {
+                    Ok(()) => {
+                        let message = format!("Connected to {}.", server.address());
+                        if add {
+                            this.save_server(server, cx);
+                            if this.adding {
+                                return;
+                            }
+                        }
+                        this.server_message = Some(message);
+                    }
+                    Err(error) => {
+                        this.server_message = Some(error.to_string());
+                        if add {
+                            this.failed = Some(server);
+                        }
+                    }
+                }
                 cx.notify();
             });
         }));
         cx.notify();
     }
 
-    fn sharing(&self, cx: &Context<Self>) -> Div {
-        let choice = |id, label, remote| {
-            ui::toggle(id, label, self.remote == remote).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.remote = remote;
-                    if !remote {
-                        this.key
-                            .update(cx, |field, cx| field.set_value(String::new(), false, cx));
-                    }
-                    this.save_server(cx);
-                },
-            ))
-        };
-        let page = section("New shared projects")
-            .child(
-                row("Share through")
-                    .child(choice("share-local", "This Mac", false))
-                    .child(choice("share-server", "A server", true)),
-            )
-            .child(hint("Projects already shared keep their server."));
-        let page = if self.remote {
-            let paste =
-                ui::button("paste-server-key", "Paste").on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        this.key.update(cx, |field, cx| {
-                            field.set_value(text.trim().to_owned(), true, cx)
-                        });
-                    }
-                }));
-            page.child(row("Address")
-                .child(div().debug_selector(|| "server-address".into()).w(px(306.)).child(self.address.clone()))
-                .child(ui::button("check-server", "Check").on_click(cx.listener(|this, _, _, cx| this.check_server(cx)))))
-                .child(row("Key")
-                    .child(div().debug_selector(|| "server-key".into()).w(px(306.)).child(self.key.clone()))
-                    .child(paste))
-                .child(hint("Leave the key empty if the server does not require one. Check verifies the connection without sending the key."))
-        } else {
-            page.child(hint("Only copies of Moss on this Mac can join. Keep this project open while others work."))
-        };
-        page.children(
-            self.server_message
-                .clone()
-                .map(|message| hint(message).text_color(theme::text())),
+    fn server_form(&self, cx: &Context<Self>) -> Div {
+        let link = self
+            .address
+            .read(cx)
+            .text()
+            .trim()
+            .starts_with("moss+server://");
+        let mut form = div().flex().flex_col().gap_2().py_1().child(
+            row("Link or Address").child(
+                div()
+                    .debug_selector(|| "server-address".into())
+                    .w(px(344.))
+                    .child(self.address.clone()),
+            ),
+        );
+        if !link {
+            form = form
+                .child(
+                    row("Key")
+                        .child(
+                            div()
+                                .debug_selector(|| "server-key".into())
+                                .w(px(344.))
+                                .child(self.key.clone()),
+                        )
+                        .child(
+                            ui::button("paste-server-key", "Paste").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    if let Some(text) =
+                                        cx.read_from_clipboard().and_then(|item| item.text())
+                                    {
+                                        this.key.update(cx, |field, cx| {
+                                            field.set_value(text.trim().to_owned(), true, cx)
+                                        });
+                                    }
+                                },
+                            )),
+                        ),
+                )
+                .child(row("").child(hint("Leave the key empty if the server doesn’t need one.")));
+        }
+        form.child(
+            row("")
+                .child(ui::button("cancel-server", "Cancel").on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.reset_server_form(cx);
+                    },
+                )))
+                .when(self.check.is_none(), |row| {
+                    row.child(
+                        ui::primary("check-server", "Check & Add")
+                            .on_click(cx.listener(|this, _, _, cx| this.check_draft(cx))),
+                    )
+                })
+                .when(self.failed.is_some(), |row| {
+                    row.child(ui::button("add-anyway", "Add Anyway").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            if let Some(server) = this.failed.clone() {
+                                this.save_server(server, cx);
+                            }
+                        },
+                    )))
+                }),
         )
+    }
+
+    fn server_row(&self, i: usize, server: SavedServer, cx: &Context<Self>) -> Div {
+        let address = server.address().to_string();
+        let check = server.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .py_1()
+            .child(
+                ui::text("saved-server", address.clone())
+                    .flex_1()
+                    .truncate(),
+            )
+            .children(server.link().map(|link| {
+                ui::button(format!("copy-link-{i}"), "Copy Link")
+                    .tooltip(ui::tip(LINK_HINT))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.to_string()));
+                        this.server_message = Some("Server link copied.".into());
+                        cx.notify();
+                    }))
+            }))
+            .child(
+                ui::button(format!("check-server-{i}"), "Check").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.check_server(check.clone(), false, cx);
+                    },
+                )),
+            )
+            .child(
+                ui::button(format!("remove-server-{i}"), "Remove").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(profile) = this.devices.profile() {
+                            this.check = None;
+                            this.server_message =
+                                profile.remove_server(&address).err().map(|e| e.to_string());
+                            cx.notify();
+                        }
+                    },
+                )),
+            )
+    }
+
+    fn sharing(&self, cx: &Context<Self>) -> Div {
+        let Some(profile) = self.devices.profile() else {
+            return hint("Open a Moss profile to change sharing settings.");
+        };
+        let servers = profile.servers();
+        let mut choices = vec![(String::new(), "This Mac".to_owned())];
+        choices.extend(servers.iter().map(|s| {
+            let address = s.address().to_string();
+            (address.clone(), address)
+        }));
+        let menu = self.menu(
+            "share-through",
+            choices,
+            &profile.server_address(),
+            cx,
+            |this, address, cx| {
+                if let Some(profile) = this.devices.profile() {
+                    this.server_message =
+                        profile.choose_server(&address).err().map(|e| e.to_string());
+                    cx.notify();
+                }
+            },
+        );
+        let keyed = servers.iter().any(|s| s.link().is_some());
+        let rows = servers
+            .into_iter()
+            .enumerate()
+            .map(|(i, server)| self.server_row(i, server, cx));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child("Share new projects through")
+                    .child(div().w(px(332.)).child(menu)),
+            )
+            .child(hint(
+                "Projects already shared keep their server, even if you remove it here.",
+            ))
+            .child(
+                section("Servers")
+                    .when(self.adding, |page| page.child(self.server_form(cx)))
+                    .children(
+                        self.server_message
+                            .clone()
+                            .map(|message| hint(message).text_color(theme::text())),
+                    )
+                    .children(rows)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .py_1()
+                            .text_color(theme::text_dim())
+                            .child("Moss Server")
+                            .child(hint("Coming soon")),
+                    )
+                    .when(!self.adding, |page| {
+                        page.child(div().flex().child(
+                            ui::button("add-server", "Add Server…").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.reset_server_form(cx);
+                                    this.adding = true;
+                                    this.address.focus_handle(cx).focus(window, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        ))
+                    })
+                    .when(keyed, |page| page.child(hint(LINK_HINT).mt_1())),
+            )
     }
 
     fn agents(&self, cx: &Context<Self>) -> Div {
@@ -1547,10 +1753,15 @@ mod tests {
     }
 
     #[gpui::test]
-    fn clearing_the_server_drops_the_saved_destination(cx: &mut TestAppContext) {
+    fn clearing_a_draft_keeps_the_saved_destination(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
+        rig.devices
+            .profile()
+            .unwrap()
+            .set_server("original.test:8443", "")
+            .unwrap();
         rig.click("Sharing");
-        rig.click("share-server");
+        rig.click("add-server");
         rig.click("server-address");
         rig.cx.simulate_input("relay.moss.test:8443");
         rig.click("server-key");
@@ -1558,16 +1769,9 @@ mod tests {
         rig.click("server-address");
         rig.cx.simulate_keystrokes("cmd-a backspace");
         let profile = rig.devices.profile().unwrap();
-        assert!(profile.server_address().is_empty());
+        assert_eq!(profile.server_address(), "original.test:8443");
         assert!(profile.server_key().is_empty());
-        assert!(rig.cx.read(|cx| {
-            rig.view
-                .read(cx)
-                .server_message
-                .as_deref()
-                .unwrap()
-                .contains("not saved")
-        }));
+        assert_eq!(profile.servers().len(), 1);
     }
 
     #[gpui::test]
@@ -1583,7 +1787,7 @@ mod tests {
             .unwrap()
             .set_tls_options(relay.options());
         rig.click("Sharing");
-        rig.click("share-server");
+        rig.click("add-server");
         std::fs::create_dir(rig.folder.join("profile.new")).unwrap();
         rig.click("server-address");
         rig.cx.simulate_input(&relay.address().to_string());
@@ -1607,7 +1811,7 @@ mod tests {
         let server = moss_sync::Server::start(rig.folder.join("relay"), 0).unwrap();
         let relay = moss_sync::test_relay::Relay::start(server.address(), false);
         rig.click("Sharing");
-        rig.click("share-server");
+        rig.click("add-server");
         rig.click("server-address");
         rig.cx.simulate_input(&relay.address().to_string());
         for trusted in [true, false] {
@@ -1616,12 +1820,16 @@ mod tests {
                 tls.extra_root_pem = None;
             }
             rig.devices.profile().unwrap().set_tls_options(tls);
-            rig.click("check-server");
+            rig.click(if trusted {
+                "check-server"
+            } else {
+                "check-server-0"
+            });
             rig.cx.run_until_parked();
             let message = rig
                 .cx
                 .read(|cx| rig.view.read(cx).server_message.clone().unwrap());
-            assert_eq!(message.contains("protocol 2"), trusted, "{message}");
+            assert_eq!(message.contains("Connected to"), trusted, "{message}");
             assert_eq!(
                 message.contains("could not verify the certificate"),
                 !trusted,
@@ -1638,7 +1846,7 @@ mod tests {
     fn a_masked_key_has_no_undo_or_redo(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
         rig.click("Sharing");
-        rig.click("share-server");
+        rig.click("add-server");
         rig.click("server-key");
         rig.cx.simulate_input(&"ab".repeat(32));
         rig.cx.simulate_keystrokes("cmd-a backspace cmd-z");
@@ -1657,7 +1865,7 @@ mod tests {
     fn changing_address_discards_even_an_unsaved_key(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
         rig.click("Sharing");
-        rig.click("share-server");
+        rig.click("add-server");
         rig.click("server-key");
         rig.cx.simulate_input(&"ab".repeat(32));
         assert_eq!(
@@ -1681,11 +1889,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn sharing_saves_the_address_and_masks_the_pasted_key(cx: &mut TestAppContext) {
+    fn sharing_checks_the_address_and_masks_the_pasted_key(cx: &mut TestAppContext) {
         let mut rig = Rig::new(cx);
         rig.click("Sharing");
         assert!(rig.cx.debug_bounds("server-key").is_none());
-        rig.click("share-server");
+        rig.click("add-server");
         rig.click("server-address");
         rig.cx.simulate_input("127.0.0.1:8443");
         rig.click("check-server");
@@ -1705,8 +1913,12 @@ mod tests {
             .write_to_clipboard(gpui::ClipboardItem::new_string(format!(" {key}\n")));
         rig.click("paste-server-key");
         let profile = rig.devices.profile().unwrap();
-        assert_eq!(profile.server_address(), "relay.moss.test:8443");
-        assert_eq!(profile.server_key(), key);
+        assert!(profile.servers().is_empty());
+        assert_eq!(
+            rig.cx
+                .read(|cx| rig.view.read(cx).key.read(cx).text().to_owned()),
+            key
+        );
         assert!(rig.cx.read(|cx| rig.view.read(cx).key.read(cx).masked));
         rig.click("server-key");
         rig.cx
@@ -1716,7 +1928,7 @@ mod tests {
             rig.cx.read_from_clipboard().unwrap().text().unwrap(),
             "untouched"
         );
-        rig.click("share-local");
+        rig.click("cancel-server");
         assert!(rig.devices.profile().unwrap().server_address().is_empty());
         assert!(rig.cx.debug_bounds("server-key").is_none());
     }
@@ -1920,5 +2132,61 @@ mod tests {
         assert_eq!(rig.saved().disabled_midi[&-7], "Keys 2");
         rig.click("midi--7");
         assert_eq!(*rig.devices.disabled.borrow(), [42]);
+    }
+
+    #[gpui::test]
+    fn a_server_link_can_be_checked_copied_chosen_or_forgotten(cx: &mut TestAppContext) {
+        let mut rig = Rig::new(cx);
+        let server =
+            moss_sync::Server::start_with_key(rig.folder.join("relay"), 0, Some([3; 32])).unwrap();
+        let link = moss_sync::ServerLink {
+            address: server.address().into(),
+            key: [3; 32],
+        };
+        rig.click("Sharing");
+        rig.click("add-server");
+        rig.cx.simulate_input(&link.to_string());
+        assert!(rig.cx.debug_bounds("server-key").is_none());
+        rig.click("check-server");
+        rig.cx.run_until_parked();
+        assert_eq!(rig.devices.profile().unwrap().servers().len(), 1);
+        rig.click("copy-link-0");
+        assert_eq!(
+            rig.cx.read_from_clipboard().unwrap().text().unwrap(),
+            link.to_string()
+        );
+        rig.click("share-through");
+        rig.click("share-through-0");
+        assert!(rig.devices.profile().unwrap().chosen_server().is_none());
+        rig.click("share-through");
+        rig.click("share-through-1");
+        assert_eq!(
+            rig.devices.profile().unwrap().server_address(),
+            server.address().to_string()
+        );
+        rig.click("remove-server-0");
+        assert!(rig.devices.profile().unwrap().servers().is_empty());
+        let wrong = moss_sync::ServerLink {
+            key: [4; 32],
+            ..link
+        };
+        rig.click("add-server");
+        rig.cx.simulate_input(&wrong.to_string());
+        rig.click("check-server");
+        rig.cx.run_until_parked();
+        assert!(rig.devices.profile().unwrap().servers().is_empty());
+        assert!(rig.cx.read(|cx| {
+            !rig.view
+                .read(cx)
+                .server_message
+                .as_ref()
+                .unwrap()
+                .contains(&"04".repeat(32))
+        }));
+        rig.click("add-anyway");
+        assert_eq!(
+            rig.devices.profile().unwrap().servers()[0].link(),
+            Some(wrong)
+        );
     }
 }

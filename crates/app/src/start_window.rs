@@ -7,8 +7,14 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 
+use crate::bridge::projects::ProjectStore;
+use crate::people_panel::PersonData;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::{theme, ui};
+use moss_session::{Profile, SavedServer, SharedCopy};
+use moss_sync::{Invite, ListedSession, ServerLink};
+use std::rc::Rc;
+use std::time::{Duration, UNIX_EPOCH};
 
 pub struct Recent {
     pub path: PathBuf,
@@ -16,6 +22,7 @@ pub struct Recent {
     pub when: String,
     pub shared_with: Vec<String>,
     pub missing: bool,
+    pub shared: Option<SharedCopy>,
 }
 
 pub struct StartData {
@@ -64,6 +71,10 @@ pub enum StartEvent {
     Open {
         path: PathBuf,
     },
+    Rejoin {
+        path: PathBuf,
+        invite: String,
+    },
     OpenPanel,
     ChooseFolder,
     ReopenLast(bool),
@@ -85,7 +96,41 @@ pub enum StartPage {
     Join,
 }
 
+type SessionKey = (String, moss_sync::Id);
+
+struct Group {
+    server: SavedServer,
+    sessions: Vec<ListedSession>,
+    error: Option<String>,
+    request: Option<gpui::Task<()>>,
+}
+
+impl Group {
+    fn new(server: SavedServer) -> Self {
+        Self {
+            server,
+            sessions: Vec::new(),
+            error: None,
+            request: None,
+        }
+    }
+
+    fn key(&self, song: &ListedSession) -> SessionKey {
+        (
+            self.server.address().to_string().to_ascii_lowercase(),
+            song.project,
+        )
+    }
+}
+
 pub struct StartWindow {
+    profile: Option<Rc<Profile>>,
+    groups: Vec<Group>,
+    refresh: Option<gpui::Task<()>>,
+    checking: Option<gpui::Task<()>>,
+    selected_session: Option<SessionKey>,
+    session_invite: Option<Invite>,
+    suggestion: Option<gpui::Task<()>>,
     data: StartData,
     project_open: bool,
     focus: FocusHandle,
@@ -109,21 +154,44 @@ impl StartWindow {
     ) -> Self {
         let name = cx.new(|cx| TextField::with_value(data.suggested_name.clone(), cx));
         let invite = cx.new(|cx| {
-            let mut field = TextField::new("Paste a Moss invite", cx);
+            let mut field = TextField::new("Paste an invitation or server link", cx);
             field.sensitive = true;
             field
         });
         for field in [&name, &invite] {
-            cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
-                TextFieldEvent::Confirmed => this.confirm(window, cx),
-                TextFieldEvent::Cancelled if this.project_open => cx.emit(StartEvent::Close),
-                TextFieldEvent::Changed if this.error.take().is_some() => cx.notify(),
-                _ => {}
-            })
+            cx.subscribe_in(
+                field,
+                window,
+                |this, field, event, window, cx| match event {
+                    TextFieldEvent::Confirmed => this.confirm(window, cx),
+                    TextFieldEvent::Cancelled if this.project_open => cx.emit(StartEvent::Close),
+                    TextFieldEvent::Changed => {
+                        if field == &this.invite {
+                            this.checking = None;
+                        }
+                        this.error = None;
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            )
             .detach();
         }
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && this.page == StartPage::Join {
+                this.refresh_sessions(cx);
+            }
+        })
+        .detach();
         name.focus_handle(cx).focus(window, cx);
         Self {
+            profile: None,
+            groups: Vec::new(),
+            refresh: None,
+            checking: None,
+            suggestion: None,
+            selected_session: None,
+            session_invite: None,
             data,
             project_open,
             focus: cx.focus_handle(),
@@ -135,6 +203,11 @@ impl StartWindow {
             naming_copy: false,
             error: None,
         }
+    }
+
+    pub fn with_profile(mut self, profile: Rc<Profile>) -> Self {
+        self.profile = Some(profile);
+        self
     }
 
     pub fn folder(&self) -> &std::path::Path {
@@ -173,6 +246,39 @@ impl StartWindow {
     }
 
     pub fn select(&mut self, page: StartPage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.naming_copy {
+            self.name.update(cx, |field, cx| {
+                field.set_value(self.data.suggested_name.clone(), true, cx)
+            });
+        }
+        self.refresh = None;
+        self.checking = None;
+        self.selected_session = None;
+        self.session_invite = None;
+        self.suggestion = None;
+        if page == StartPage::Join && self.profile.is_some() {
+            self.refresh_sessions(cx);
+            self.refresh = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_secs(10))
+                        .await;
+                    if this
+                        .update_in(cx, |this, window, cx| {
+                            if window.is_window_active() {
+                                this.refresh_sessions(cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+        if self.page != page {
+            self.scroll = ScrollHandle::new();
+        }
         self.page = page;
         self.selected = None;
         self.naming_copy = false;
@@ -192,6 +298,9 @@ impl StartWindow {
         if let Some(i) = self.selected {
             self.scroll.scroll_to_item(i);
             self.focus.focus(window, cx);
+        } else if let Some(key) = &self.selected_session {
+            self.scroll_to_session(key);
+            self.focus.focus(window, cx);
         } else if let Some(field) = self.field() {
             field.focus_handle(cx).focus(window, cx);
         } else {
@@ -210,11 +319,18 @@ impl StartWindow {
             }
             return;
         }
+        if let Some(key) = self.selected_session.clone() {
+            return self.open_session(&key, window, cx);
+        }
         if self.page == StartPage::Open {
             return cx.emit(StartEvent::OpenPanel);
         }
         if self.page == StartPage::Join && !self.naming_copy {
-            match check_invite(self.invite.read(cx).text().trim()) {
+            let text = self.invite.read(cx).text().trim();
+            if text.starts_with("moss+server://") {
+                return self.add_link(text.parse(), window, cx);
+            }
+            match check_invite(text) {
                 Ok(()) => {
                     self.naming_copy = true;
                     self.focus_selection(window, cx);
@@ -243,7 +359,11 @@ impl StartWindow {
         }
         let folder = self.data.default_folder.clone();
         if self.page == StartPage::Join {
-            let invite = self.invite.read(cx).text().trim().to_owned();
+            let invite = self
+                .session_invite
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| self.invite.read(cx).text().trim().to_owned());
             cx.emit(StartEvent::Join {
                 invite,
                 folder,
@@ -276,6 +396,10 @@ impl StartWindow {
             "enter" if !event.is_held => self.confirm(window, cx),
             "escape" | "enter" => {}
             "down" | "up" => {
+                if self.page == StartPage::Join {
+                    self.browse_sessions(key == "down", window, cx);
+                    return cx.stop_propagation();
+                }
                 let len = self.data.recents.len();
                 self.selected = match (key, self.selected) {
                     ("down", None) => (len > 0).then_some(0),
@@ -365,14 +489,18 @@ impl StartWindow {
     fn form(&self, cx: &Context<Self>) -> Div {
         let asking = self.page == StartPage::Join && !self.naming_copy;
         let title = if asking {
-            "Invite"
+            "Link"
         } else if self.naming_copy {
             "Folder Name"
         } else {
             "Name"
         };
         let hint = if asking {
-            "Paste the full moss:// or moss+tls:// link from Share Project.".into()
+            if self.checking.is_some() {
+                "Checking the server…".into()
+            } else {
+                "Use an invitation from Share Project or a link from the server owner.".into()
+            }
         } else {
             format!("Location  {}", shown(&self.data.default_folder))
         };
@@ -395,6 +523,8 @@ impl StartWindow {
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
                                     this.selected = None;
+                                    this.selected_session = None;
+                                    this.suggestion = None;
                                     cx.notify();
                                 }),
                             )
@@ -420,6 +550,373 @@ impl StartWindow {
                     .clone()
                     .map(|error| div().text_xs().text_color(theme::alarm()).child(error)),
             )
+    }
+}
+
+impl StartWindow {
+    fn add_link(
+        &mut self,
+        link: Result<ServerLink, &'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.checking.is_some() {
+            return;
+        }
+        self.invite
+            .focus_handle(cx)
+            .dispatch_action(&crate::text_field::SelectAll, window, cx);
+        let link = match link {
+            Ok(link) => link,
+            Err(reason) => return self.set_error(reason, cx),
+        };
+        let Some(profile) = self.profile.clone() else {
+            return self.set_error("Open a Moss profile to add a server.", cx);
+        };
+        let server = SavedServer::from(link);
+        let tls = profile.tls_options();
+        self.error = None;
+        self.checking = Some(cx.spawn(async move |this, cx| {
+            let checked = cx
+                .background_spawn(async move {
+                    server
+                        .check(&tls)
+                        .map(|()| server)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.checking = None;
+                match checked
+                    .and_then(|server| profile.add_server(server).map_err(|e| e.to_string()))
+                {
+                    Ok(()) => {
+                        this.invite
+                            .update(cx, |field, cx| field.set_value(String::new(), false, cx));
+                        this.refresh_sessions(cx);
+                    }
+                    Err(reason) => this.set_error(reason, cx),
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
+        let Some(profile) = &self.profile else { return };
+        let mut old = std::mem::take(&mut self.groups);
+        self.groups = profile
+            .servers()
+            .into_iter()
+            .map(|server| match old.iter().position(|g| g.server == server) {
+                Some(i) => old.remove(i),
+                None => Group::new(server),
+            })
+            .collect();
+        for i in 0..self.groups.len() {
+            self.fetch(i, cx);
+        }
+        self.keep_selection();
+        cx.notify();
+    }
+
+    fn fetch(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(profile) = &self.profile else { return };
+        let group = &mut self.groups[index];
+        if group.request.is_some() {
+            return;
+        }
+        let Some(link) = group.server.link() else {
+            return;
+        };
+        let tls = profile.tls_options();
+        // Each blocking probe has its own worker, even on a single-thread executor.
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new()
+            .name("Moss sessions".into())
+            .spawn(move || {
+                let result = moss_sync::list_sessions(&link, &tls).map_err(|e| e.to_string());
+                let _ = send.send(result);
+            });
+        if let Err(error) = worker {
+            group.error = Some(format!("Couldn’t check this server. {error}"));
+            return;
+        }
+        group.error = None;
+        let server = group.server.clone();
+        group.request = Some(cx.spawn(async move |this, cx| {
+            use std::sync::mpsc::TryRecvError;
+            let result = loop {
+                match receive.try_recv() {
+                    Ok(result) => break result,
+                    Err(TryRecvError::Disconnected) => {
+                        break Err("Couldn’t check this server.".into());
+                    }
+                    Err(TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(40))
+                            .await
+                    }
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(group) = this.groups.iter_mut().find(|g| g.server == server) {
+                    group.request = None;
+                    match result {
+                        Ok(mut songs) => {
+                            songs.sort_by_key(|song| std::cmp::Reverse(song.changed));
+                            group.sessions = songs;
+                        }
+                        Err(reason) => {
+                            group.error = Some(reason);
+                            group.sessions.clear();
+                        }
+                    }
+                    this.keep_selection();
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn sessions(&self) -> impl Iterator<Item = (&Group, &ListedSession)> {
+        self.groups
+            .iter()
+            .flat_map(|group| group.sessions.iter().map(move |song| (group, song)))
+    }
+
+    fn keep_selection(&mut self) {
+        if let Some(key) = &self.selected_session {
+            if self.sessions().any(|(group, song)| group.key(song) == *key) {
+                self.scroll_to_session(key);
+            } else {
+                self.selected_session = None;
+                self.suggestion = None;
+            }
+        }
+    }
+
+    fn scroll_to_session(&self, key: &SessionKey) {
+        let mut index = 0;
+        for group in &self.groups {
+            index += usize::from(self.groups.len() > 1);
+            if let Some(i) = group.sessions.iter().position(|s| group.key(s) == *key) {
+                return self.scroll.scroll_to_item(index + i);
+            }
+            index += group.sessions.len().max(1);
+        }
+    }
+
+    fn browse_sessions(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let keys: Vec<_> = self.sessions().map(|(g, s)| g.key(s)).collect();
+        let current = keys
+            .iter()
+            .position(|key| Some(key) == self.selected_session.as_ref());
+        self.selected_session = match (current, down) {
+            (None, true) => keys.first(),
+            (Some(i), true) => keys.get((i + 1).min(keys.len() - 1)),
+            (Some(i), false) => i.checked_sub(1).and_then(|i| keys.get(i)),
+            _ => None,
+        }
+        .cloned();
+        self.suggestion = None;
+        self.focus_selection(window, cx);
+    }
+
+    fn local_copy(&self, key: &SessionKey) -> Option<(&Path, bool)> {
+        self.data.recents.iter().find_map(|recent| {
+            let copy = recent.shared.as_ref()?;
+            (!recent.missing && copy.server == key.0 && copy.project == key.1)
+                .then_some((recent.path.as_path(), copy.left))
+        })
+    }
+
+    fn open_session(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((group, song)) = self.sessions().find(|(g, s)| g.key(s) == *key) else {
+            return;
+        };
+        let invite = Invite {
+            address: group.server.address().clone(),
+            project: song.project,
+            secret: song.secret,
+        };
+        if let Some((path, left)) = self.local_copy(key) {
+            let path = path.to_owned();
+            return cx.emit(if left {
+                StartEvent::Rejoin {
+                    path,
+                    invite: invite.to_string(),
+                }
+            } else {
+                StartEvent::Open { path }
+            });
+        }
+        let title = song.name.clone();
+        let folder = self.data.default_folder.clone();
+        self.suggestion = Some(cx.spawn_in(window, async move |this, cx| {
+            let name = cx
+                .background_spawn(async move { ProjectStore::copy_name(&folder, &title) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.suggestion = None;
+                match name {
+                    Ok(name) => {
+                        this.name
+                            .update(cx, |field, cx| field.set_value(name, true, cx));
+                        this.session_invite = Some(invite);
+                        this.naming_copy = true;
+                        this.selected_session = None;
+                        this.focus_selection(window, cx);
+                    }
+                    Err(reason) => this.set_error(reason, cx),
+                }
+            });
+        }));
+    }
+
+    fn session_list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let mut list = div()
+            .id("sessions")
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        if self.groups.is_empty() {
+            return list.child(dim("Paste a server link to see its sessions.".into()));
+        }
+        let mut row = 0;
+        for (i, group) in self.groups.iter().enumerate() {
+            if self.groups.len() > 1 {
+                list = list.child(dim(group.server.address().to_string()).mt_2().mb_1());
+            }
+            if let Some(reason) = &group.error {
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(theme::cycle())
+                                .child(reason.clone()),
+                        )
+                        .child(
+                            ui::button(format!("retry-sessions-{i}"), "Try Again")
+                                .on_click(cx.listener(move |this, _, _, cx| this.fetch(i, cx))),
+                        ),
+                );
+            } else if group.sessions.is_empty() {
+                let message = if group.server.link().is_none() {
+                    "Add this server with a key to see its sessions."
+                } else if group.request.is_some() {
+                    "Loading sessions…"
+                } else {
+                    "No sessions on this server yet. Projects that are shared through it appear here."
+                };
+                list = list.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::text_dim())
+                        .py_2()
+                        .child(message),
+                );
+            }
+            for song in &group.sessions {
+                list = list.child(self.session_row(row, group.key(song), song, cx));
+                row += 1;
+            }
+        }
+        list
+    }
+
+    fn session_row(
+        &self,
+        i: usize,
+        key: SessionKey,
+        song: &ListedSession,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let selected = self.selected_session.as_ref() == Some(&key);
+        let local = self.local_copy(&key).is_some();
+        let mut detail = div().flex().items_center().gap_1().min_w_0();
+        if song.people.is_empty() {
+            if let Some(time) = UNIX_EPOCH.checked_add(Duration::from_secs(song.changed)) {
+                let (day, clock) = crate::history_panel::local_time(time);
+                detail = detail.child(dim(format!("{day} · {clock}")));
+            }
+        } else {
+            for person in song.people.iter().take(3) {
+                let badge = online_person(person).badge();
+                detail = detail.child(badge);
+            }
+            let names = song
+                .people
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            detail = detail.child(dim(names).min_w_0());
+        }
+        let row = div()
+            .id(SharedString::from(format!(
+                "{}-{:032x}",
+                key.0,
+                u128::from_be_bytes(key.1)
+            )))
+            .debug_selector(move || format!("session-{i}"))
+            .relative();
+        ui::findable(row, "session", song.name.clone())
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(58.))
+            .rounded_md()
+            .cursor_pointer()
+            .when(selected, |row| row.bg(theme::accent_soft()))
+            .when(!selected, |row| row.hover(|s| s.bg(theme::control())))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().child(song.name.clone()))
+                    .child(detail),
+            )
+            .when(local, |row| {
+                row.child(dim("On this Mac".into()).flex_none())
+            })
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                this.suggestion = None;
+                this.selected_session = Some(key.clone());
+                this.focus_selection(window, cx);
+                if click.click_count() == 2 {
+                    this.confirm(window, cx);
+                }
+            }))
+    }
+}
+
+fn online_person(person: &moss_sync::Person) -> PersonData {
+    let colour = if person.colour == 0 {
+        theme::track(
+            moss_model::PersonId::from_bytes(person.id).raw() as usize % theme::TRACK_COLOURS,
+        )
+        .wave
+    } else {
+        gpui::rgb(person.colour).into()
+    };
+    PersonData {
+        id: person.id,
+        name: person.name.clone(),
+        colour,
+        you: false,
+        online: true,
+        together: false,
+        status: String::new(),
     }
 }
 
@@ -457,6 +954,7 @@ impl Render for StartWindow {
             )
         };
         let label = match (self.selected, self.page) {
+            _ if self.selected_session.is_some() => "Open",
             (Some(_), _) => "Open",
             (_, StartPage::New) => "Create",
             (_, StartPage::Open) => "Open…",
@@ -489,46 +987,67 @@ impl Render for StartWindow {
                     .flex_wrap()
                     .child(tab(StartPage::New, "new-project", "New Project"))
                     .child(tab(StartPage::Open, "open-panel", "Open…"))
-                    .child(tab(StartPage::Join, "join-invite", "Join with Invite")),
+                    .child(tab(StartPage::Join, "join-invite", "Join")),
             )
             .child(self.form(cx))
-            .child(
-                div()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme::border())
-                    .text_xs()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .child("Recent Projects")
+            .when(self.page == StartPage::Join, |chooser| {
+                chooser
                     .child(
-                        ui::toggle("reopen-last", "Reopen Last Project", self.data.reopen_last)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.emit(StartEvent::ReopenLast(!this.data.reopen_last))
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .id("recents")
-                    .track_scroll(&self.scroll)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .when(self.data.recents.is_empty(), |list| {
-                        list.child(dim("No recent projects.".into()))
-                    })
-                    .children(
-                        self.data
-                            .recents
-                            .iter()
-                            .enumerate()
-                            .map(|(i, r)| self.recent(i, r, cx)),
-                    ),
-            )
+                        div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .text_xs()
+                            .child("Sessions"),
+                    )
+                    .child(self.session_list(cx))
+            })
+            .when(self.page != StartPage::Join, |chooser| {
+                chooser
+                    .child(
+                        div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .text_xs()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .child("Recent Projects")
+                            .child(
+                                ui::toggle(
+                                    "reopen-last",
+                                    "Reopen Last Project",
+                                    self.data.reopen_last,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        cx.emit(StartEvent::ReopenLast(!this.data.reopen_last))
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("recents")
+                            .track_scroll(&self.scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .when(self.data.recents.is_empty(), |list| {
+                                list.child(dim("No recent projects.".into()))
+                            })
+                            .children(
+                                self.data
+                                    .recents
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, r)| self.recent(i, r, cx)),
+                            ),
+                    )
+            })
             .child(
                 div()
                     .flex_none()
@@ -618,11 +1137,13 @@ pub(crate) mod preview {
         let (width, height) = match name {
             "field" | "field-selection" => (352., 196.),
             "field-narrow" => (184., 196.),
-            "start" | "join" => (640., 500.),
+            "start" | "join" | "join-empty" | "join-failed" => (640., 500.),
             "start-empty" | "start-narrow" | "join-error" => (380., 420.),
             "people" | "history" | "history-hover" => (280., 540.),
             "people-empty" | "history-empty" | "people-narrow" | "history-narrow" => (202., 400.),
-            "share" | "share-new" | "offline" | "refused" => (466., 480.),
+            "share" | "share-new" | "share-server" | "share-server-new" | "offline" | "refused" => {
+                (466., 480.)
+            }
             "roll" => (920., 340.),
             "roll-empty" | "roll-narrow" => (470., 300.),
             "typing" => (670., 248.),
@@ -702,7 +1223,8 @@ pub(crate) mod preview {
             "field" | "field-selection" | "field-narrow" => {
                 crate::text_field::preview(name, window, cx)
             }
-            "start" | "start-empty" | "start-narrow" | "join" | "join-error" => {
+            "start" | "start-empty" | "start-narrow" | "join" | "join-empty" | "join-failed"
+            | "join-error" => {
                 let mut recents: Vec<_> = [
                     "Pacific Avenue",
                     "Summer Demo with a rather long project title and an alternate ending",
@@ -720,6 +1242,7 @@ pub(crate) mod preview {
                         vec![]
                     },
                     missing: i == 2,
+                    shared: None,
                 })
                 .collect();
                 if name == "start-empty" {
@@ -735,9 +1258,57 @@ pub(crate) mod preview {
                     let mut view = StartWindow::new(data, name.starts_with("join"), window, cx);
                     if name.starts_with("join") {
                         view.select(StartPage::Join, window, cx);
-                        view.invite.update(cx, |field, cx| {
-                            field.set_value("moss://127.0.0.1".into(), false, cx)
-                        });
+                        if name == "join-error" {
+                            view.invite.update(cx, |field, cx| {
+                                field.set_value("moss://127.0.0.1".into(), false, cx)
+                            });
+                        }
+                        if matches!(name, "join" | "join-failed") {
+                            let mut studio = Group::new(
+                                SavedServer::parse("studio.moss.test:8443", &"ab".repeat(32))
+                                    .expect("fixture address"),
+                            );
+                            let mut band = Group::new(
+                                SavedServer::parse("band.moss.test:443", &"cd".repeat(32))
+                                    .expect("fixture address"),
+                            );
+                            let song = |id, title: &str, names: &[&str]| ListedSession {
+                                project: [id; 16],
+                                name: title.into(),
+                                secret: [0; 32],
+                                changed: 1797160800 - u64::from(id) * 3600,
+                                people: names
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, name)| moss_sync::Person {
+                                        id: [i as u8; 16],
+                                        name: (*name).into(),
+                                        colour: theme::person(i + id as usize),
+                                        status: vec![],
+                                    })
+                                    .collect(),
+                            };
+                            studio.sessions.push(song(
+                                1,
+                                "Pacific Avenue",
+                                &["Jamie Rivera", "Sam Lee"],
+                            ));
+                            studio.sessions.push(song(2, "Summer Demo", &[]));
+                            view.data.recents[0].shared = Some(SharedCopy {
+                                server: "studio.moss.test:8443".into(),
+                                project: [1; 16],
+                                left: false,
+                            });
+                            if name == "join-failed" {
+                                band.error = Some(
+                                    "Couldn’t reach the sharing server. Check your connection."
+                                        .into(),
+                                );
+                            } else {
+                                band.sessions.push(song(3, "Ferry Song", &["Max Reyes"]));
+                            }
+                            view.groups = vec![studio, band];
+                        }
                     }
                     view
                 })
@@ -841,7 +1412,7 @@ pub(crate) mod preview {
             "typing" | "typing-narrow" => cx.new(|cx| MusicalTyping::new(window, cx)).into(),
             _ => {
                 let state = match name {
-                    "share-new" => ShareState::NotShared,
+                    "share-new" | "share-server-new" => ShareState::NotShared,
                     "offline" => ShareState::Offline {
                         reason: "The host disconnected.".into(),
                     },
@@ -850,7 +1421,8 @@ pub(crate) mod preview {
                     },
                     _ => ShareState::Connected,
                 };
-                let is_host = name != "refused";
+                let remote = name.starts_with("share-server");
+                let is_host = !remote && name != "refused";
                 let invite = is_host.then(|| {
                     format!(
                         "moss://127.0.0.1:4050/{}/{}",
@@ -858,7 +1430,16 @@ pub(crate) mod preview {
                         "0".repeat(64)
                     )
                 });
-                bar = Some(if name == "share-new" {
+                let invite = if name == "share-server" {
+                    Some(format!(
+                        "moss+tls://studio.moss.test:8443/{}/{}",
+                        "a".repeat(32),
+                        "0".repeat(64)
+                    ))
+                } else {
+                    invite
+                };
+                bar = Some(if state == ShareState::NotShared {
                     vec![]
                 } else {
                     people.clone()
@@ -874,6 +1455,8 @@ pub(crate) mod preview {
                             invite,
                             people,
                             is_host,
+                            listed: remote.then_some(true),
+                            listing_error: None,
                         },
                         cx,
                     );
@@ -899,6 +1482,7 @@ mod tests {
                 name: title.into(),
                 path: Path::new("Music").join(title),
                 missing: title == "Chorus",
+                shared: None,
                 when: "Today".into(),
                 shared_with: vec![],
             })
@@ -1015,5 +1599,267 @@ mod tests {
                 }
         );
         assert!(events.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use crate::bridge::projects::{self, Outcome, ProjectStore};
+    use crate::bridge::support::Rig;
+    use gpui::{ClipboardItem, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext};
+    use std::time::Instant;
+
+    fn wait_for(
+        view: &Entity<StartWindow>,
+        cx: &mut VisualTestContext,
+        ready: impl Fn(&StartWindow) -> bool,
+    ) {
+        let start = Instant::now();
+        while !cx.read(|cx| ready(view.read(cx))) {
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "session list didn't update"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            cx.executor().advance_clock(Duration::from_millis(40));
+            cx.run_until_parked();
+        }
+    }
+
+    fn double_click(cx: &mut VisualTestContext) {
+        let position = cx.debug_bounds("session-0").unwrap().center();
+        cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers: Default::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(MouseUpEvent {
+            position,
+            modifiers: Default::default(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+    }
+
+    #[gpui::test]
+    async fn a_link_lists_joins_and_reopens_the_local_copy_while_another_server_is_silent(
+        cx: &mut TestAppContext,
+    ) {
+        let mut owner = Rig::new("Jo");
+        let server =
+            moss_sync::Server::start_with_key(owner.folder().join("server"), 0, Some([7; 32]))
+                .unwrap();
+        let link = ServerLink {
+            address: server.address().into(),
+            key: [7; 32],
+        };
+        owner.profile.add_server(link.clone().into()).unwrap();
+        owner.share().unwrap();
+        owner.until("listed", |s| {
+            s.sharing().listed == Some(true)
+                && s.sharing().unsent == 0
+                && !moss_sync::list_sessions(&link, &Default::default())
+                    .unwrap()
+                    .is_empty()
+        });
+        let rig = Rig::without_project("Sam");
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = silent.local_addr().unwrap();
+        rig.profile
+            .add_server(
+                ServerLink {
+                    address: address.into(),
+                    key: [8; 32],
+                }
+                .into(),
+            )
+            .unwrap();
+        let store = ProjectStore {
+            profile: rig.profile.folder().to_owned(),
+            projects: rig.folder().to_owned(),
+        };
+        std::fs::create_dir(rig.song()).unwrap();
+        let data = store.start_data(None).unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            StartWindow::new(data, false, window, cx).with_profile(rig.profile.clone())
+        });
+        let mut events = cx.events(&view);
+        let tab = cx.debug_bounds("join-invite").unwrap().center();
+        cx.simulate_click(tab, Default::default());
+        for key in [[4; 32], link.key] {
+            let value = ServerLink {
+                address: link.address.clone(),
+                key,
+            };
+            cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
+            cx.simulate_keystrokes("cmd-a cmd-v enter");
+            cx.run_until_parked();
+            if key != link.key {
+                assert_eq!(rig.profile.servers().len(), 1);
+                assert!(cx.read(|cx| {
+                    view.read(cx)
+                        .error()
+                        .is_some_and(|e| !e.contains(&"04".repeat(32)))
+                }));
+            }
+        }
+        wait_for(&view, cx, |v| v.sessions().count() == 1);
+        assert!(cx.read(|cx| view.read(cx).groups[0].request.is_some()));
+        assert_eq!(rig.profile.server_address(), address.to_string());
+        assert!(cx.read(|cx| view.read(cx).invite.read(cx).text().is_empty()));
+        double_click(cx);
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| view.read(cx).name.read(cx).text().to_owned()),
+            "Song 2"
+        );
+        cx.simulate_keystrokes("enter");
+        let event = events.try_recv().unwrap();
+        let result = cx
+            .update(|_, cx| projects::start_event(&store, &event, None, rig.setup(), cx))
+            .await
+            .unwrap();
+        let Outcome::Opened { session, .. } = result else {
+            panic!("expected a join")
+        };
+        let copy = session.path().unwrap();
+        assert_eq!(copy, rig.folder().join("Song 2.moss"));
+        session.close().unwrap();
+        let data = store.start_data(None).unwrap();
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.set_data(data, window, cx);
+                v.select(StartPage::Join, window, cx);
+            })
+        });
+        cx.simulate_keystrokes("down enter");
+        let event = events.try_recv().unwrap();
+        assert!(matches!(&event, StartEvent::Open {path} if path == &copy.canonicalize().unwrap()));
+        let result = cx
+            .update(|_, cx| projects::start_event(&store, &event, None, rig.setup(), cx))
+            .await
+            .unwrap();
+        let Outcome::Opened { mut session, .. } = result else {
+            panic!("expected to open the copy")
+        };
+        session.stop_sharing().unwrap();
+        session.close().unwrap();
+        let data = store.start_data(None).unwrap();
+        cx.update(|window, cx| view.update(cx, |v, cx| v.set_data(data, window, cx)));
+        cx.simulate_keystrokes("enter");
+        let event = events.try_recv().unwrap();
+        assert!(
+            matches!(&event, StartEvent::Rejoin {path, ..} if path == &copy.canonicalize().unwrap())
+        );
+        let result = cx
+            .update(|_, cx| projects::start_event(&store, &event, None, rig.setup(), cx))
+            .await
+            .unwrap();
+        let Outcome::Opened { session, .. } = result else {
+            panic!("expected to rejoin")
+        };
+        assert_eq!(session.sharing().invite, owner.sharing().invite);
+        drop(silent);
+        wait_for(&view, cx, |v| v.groups[0].error.is_some());
+        assert!(cx.debug_bounds("retry-sessions-0").is_some());
+    }
+
+    #[gpui::test]
+    fn refresh_keeps_the_project_and_server_even_if_the_order_changes(cx: &mut TestAppContext) {
+        let mut data = StartData::without_recents("Music".into());
+        data.recents.push(Recent {
+            name: "Local".into(),
+            path: "Local.moss".into(),
+            when: String::new(),
+            missing: false,
+            shared_with: vec![],
+            shared: Some(SharedCopy {
+                server: "b.test:443".into(),
+                project: [1; 16],
+                left: false,
+            }),
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = StartWindow::new(data, false, window, cx);
+            view.select(StartPage::Join, window, cx);
+            view.groups = ["a.test:443", "b.test:443"]
+                .map(|address| {
+                    let mut group =
+                        Group::new(SavedServer::parse(address, &"ab".repeat(32)).unwrap());
+                    group.sessions = [1, 2]
+                        .map(|id| ListedSession {
+                            project: [id; 16],
+                            secret: [0; 32],
+                            name: "Same name".into(),
+                            people: Vec::new(),
+                            changed: 1,
+                        })
+                        .into();
+                    group
+                })
+                .into();
+            view
+        });
+        let mut events = cx.events(&view);
+        cx.simulate_keystrokes("down down down");
+        view.update(cx, |v, cx| {
+            v.groups.reverse();
+            v.groups[0].sessions.reverse();
+            v.keep_selection();
+            cx.notify();
+        });
+        cx.simulate_keystrokes("enter");
+        assert!(
+            matches!(events.try_recv(), Ok(StartEvent::Open {path}) if path == Path::new("Local.moss"))
+        );
+        view.update(cx, |v, cx| {
+            v.groups[0].sessions.pop();
+            v.keep_selection();
+            assert!(v.selected_session.is_none());
+            cx.notify();
+        });
+        cx.simulate_keystrokes("enter");
+        assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn join_refreshes_every_ten_seconds_only_while_active(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Sam");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            StartWindow::new(
+                StartData::without_recents("Music".into()),
+                false,
+                window,
+                cx,
+            )
+            .with_profile(rig.profile.clone())
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| window.is_window_active()));
+        let tab = cx.debug_bounds("join-invite").unwrap().center();
+        cx.simulate_click(tab, Default::default());
+        // Keyless addresses exercise the timer without starting a connection.
+        rig.profile.set_server("first.test:443", "").unwrap();
+        let advance = |cx: &mut VisualTestContext, secs| {
+            cx.executor().advance_clock(Duration::from_secs(secs));
+            cx.run_until_parked();
+            cx.read(|cx| view.read(cx).groups.len())
+        };
+        assert_eq!(advance(cx, 9), 0);
+        assert_eq!(advance(cx, 1), 1);
+        cx.deactivate_window();
+        rig.profile.set_server("second.test:443", "").unwrap();
+        assert_eq!(advance(cx, 10), 1);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(advance(cx, 0), 2);
+        let tab = cx.debug_bounds("new-project").unwrap().center();
+        cx.simulate_click(tab, Default::default());
+        rig.profile.set_server("third.test:443", "").unwrap();
+        assert_eq!(advance(cx, 10), 2);
     }
 }
