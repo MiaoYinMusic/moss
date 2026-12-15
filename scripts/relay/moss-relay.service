@@ -7,8 +7,18 @@ Restart=on-failure
 RestartSec=3s
 UMask=0077
 NoNewPrivileges=yes
-PrivateTmp=yes
-RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictAddressFamilies=AF_INET
+SystemCallArchitectures=native
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+# 64 greetings, 32 clients with three threads each, four shared threads.
+TasksMax=192
+# 32 clients with 4 MiB outboxes, 2 MiB upload queues and frame buffers.
+# Leave room for history indexes and thread stacks.
+MemoryMax=2G
 LimitCORE=0
 
 [Install]

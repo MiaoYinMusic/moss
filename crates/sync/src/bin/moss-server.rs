@@ -3,6 +3,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::{env, fs, io, thread};
 
+#[cfg(target_os = "linux")]
+#[path = "../isolation.rs"]
+mod isolation;
+
 const GB: u64 = 1_000_000_000;
 const USAGE: &str = "Usage: moss-server <folder> <port or IP:port> [--key-file <file>] [--max-gb <n>] [--reserve-gb <n>] [--project-gb <n>] [--project-changes <n>] [--project-connections <n>]
        moss-server --check <IP:port>
@@ -104,6 +108,13 @@ fn run() -> io::Result<()> {
     } else {
         None
     };
+    #[cfg(target_os = "linux")]
+    {
+        fs::create_dir_all(&args.folder)?;
+        isolation::restrict_files(&args.folder).map_err(|e| {
+            io::Error::other(format!("Cannot apply Landlock to the server folder. {e}"))
+        })?;
+    }
     let server = moss_sync::Server::start_with_quotas(
         args.folder,
         args.address,
@@ -116,6 +127,9 @@ fn run() -> io::Result<()> {
             changes: args.project_changes,
         },
     )?;
+    #[cfg(target_os = "linux")]
+    isolation::restrict_calls()
+        .map_err(|e| io::Error::other(format!("Cannot apply the server's seccomp filter. {e}")))?;
     println!("Moss listening on {}", server.address());
     loop {
         thread::park();
