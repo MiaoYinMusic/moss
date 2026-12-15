@@ -619,6 +619,30 @@ fn who_has_the_effect_prints_for_an_owner_who_is_away() {
 }
 
 #[test]
+fn an_edit_goes_through_effects_that_take_turns() {
+    let mut anna = Rig::new("Anna");
+    let (track, clip) = sing(&mut anna, 1);
+    add_effect(&mut anna, track, effect(), 128);
+    let mut ben = share(&mut anna);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut ben, track, bens_effect(), 64);
+    agree(&mut anna, &mut ben);
+    add_effect(&mut anna, track, effect(), 32);
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    let chain = left(128) * left(64) * left(32);
+    assert_loud(&sound, 0, 4, 0.4 * chain);
+
+    // Hers, his and hers again have to be printed one after the other. Both have the
+    // old print of all three until then.
+    anna.edit(|editor| editor.set_clip_gain(&[clip], -6.0))
+        .unwrap();
+    agree(&mut anna, &mut ben);
+    let sound = hear_the_same(&mut anna, &mut ben);
+    assert_loud(&sound, 0, 4, 0.4 * 10f32.powf(-6.0 / 20.0) * chain);
+}
+
+#[test]
 fn a_print_that_arrives_after_the_next_setting_is_heard_until_there_is_a_newer_one() {
     let mut anna = Rig::new("Anna");
     let (track, clip) = sing(&mut anna, 1);

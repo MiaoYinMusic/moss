@@ -53,6 +53,8 @@ pub(super) struct Renders {
     waiting_for_keys: BTreeSet<String>,
     /// Settings of others that are needed and not here yet.
     missing: BTreeMap<FileHash, RecipeHash>,
+    /// What goes into the effects of the queue and is not here yet.
+    inputs: BTreeSet<FileHash>,
     is_shared: bool,
     online: BTreeSet<PersonId>,
     /// Files that are in the store now.
@@ -118,11 +120,13 @@ impl Renders {
         self.look_around(core, around, now);
         if !self.is_shared && self.asked.is_empty() {
             (self.queue, self.current, self.look_at) = (Vec::new(), None, None);
+            self.inputs.clear();
             return;
         }
         if self.look_at.is_some_and(|at| now >= at) {
             self.look_at = None;
             self.look(core);
+            self.inputs = self.find_inputs(core.editor.project(), sounds);
             self.report_missing_keys(core, sounds);
         }
         if let Some(render) = self.current.take() {
@@ -131,6 +135,16 @@ impl Renders {
             self.start_next(core, sounds, now);
         }
         self.finish_asked(core);
+    }
+
+    fn find_inputs(&self, project: &Project, sounds: &Sounds) -> BTreeSet<FileHash> {
+        let jobs = self.queue.iter().filter_map(|work| match &work.job {
+            Work::Effects(job) => Some(job),
+            Work::Notes(_) => None,
+        });
+        let needs = jobs.flat_map(|job| PrintPlan::needs(project, job));
+        let files = needs.map(|need| need.file);
+        files.filter(|file| !sounds.files.is_here(*file)).collect()
     }
 
     fn report_missing_keys(&mut self, core: &mut Core, sounds: &Sounds) {
@@ -211,6 +225,7 @@ impl Renders {
         }
         for file in around.arrived {
             self.missing.remove(file);
+            self.inputs.remove(file);
         }
         self.touched
             .retain(|track, _| project.track(*track).is_some());
@@ -576,6 +591,12 @@ impl Renders {
     /// Settings without which something cannot be rendered.
     pub fn missing(&self) -> impl Iterator<Item = FileHash> {
         self.missing.keys().copied()
+    }
+
+    /// What has to go through the effects here, and is not here. Perhaps nobody hears
+    /// it: there can be an older print of the whole chain.
+    pub fn inputs(&self) -> impl Iterator<Item = FileHash> {
+        self.inputs.iter().copied()
     }
 
     pub fn jobs(&self, project: &Project) -> Vec<Job> {
