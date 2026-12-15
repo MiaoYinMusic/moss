@@ -1,3 +1,6 @@
+#[path = "moss-server/door.rs"]
+mod door;
+use moss_direct::Lookup;
 use std::ffi::OsString;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -9,12 +12,13 @@ use std::{env, fs, io, panic};
 mod isolation;
 
 const GB: u64 = 1_000_000_000;
-const USAGE: &str = "Usage: moss-server <folder> <port or IP:port> [--key-file <file>] [--max-gb <n>] [--reserve-gb <n>] [--project-gb <n>] [--project-changes <n>] [--project-connections <n>]
+const USAGE: &str = "Usage: moss-server <folder> <port or IP:port> [--direct [--direct-lookup none|iroh]] [--key-file <file>] [--max-gb <n>] [--reserve-gb <n>] [--project-gb <n>] [--project-changes <n>] [--project-connections <n>]
        moss-server --check <IP:port>
 Defaults are 50 GB for the folder, 5 GB kept free, and 10 GB, 1,000,000 changes and 8 connections (1–31) per project.
 The check waits up to 5 seconds for a protocol 2 reply.";
 
 struct Options {
+    direct: Option<Lookup>,
     folder: PathBuf,
     address: String,
     key: Option<PathBuf>,
@@ -41,10 +45,23 @@ fn options(mut args: impl Iterator<Item = OsString>) -> io::Result<Options> {
     let (mut key, mut max, mut reserve, mut project) = (None, None, None, None);
     let mut connections = None;
     let mut changes = None;
+    let mut direct = false;
+    let mut lookup = None;
     while let Some(flag) = args.next() {
+        if flag == "--direct" && !direct {
+            direct = true;
+            continue;
+        }
         let value = args.next().ok_or_else(usage)?;
         let bytes = || value.to_str()?.parse::<u64>().ok()?.checked_mul(GB);
         match flag.to_str() {
+            Some("--direct-lookup") if lookup.is_none() => {
+                lookup = Some(match value.to_str() {
+                    Some("none") => Lookup::None,
+                    Some("iroh") => Lookup::Iroh,
+                    _ => return Err(usage()),
+                });
+            }
             Some("--project-changes") if changes.is_none() => {
                 changes = Some(
                     value
@@ -68,7 +85,11 @@ fn options(mut args: impl Iterator<Item = OsString>) -> io::Result<Options> {
             _ => return Err(usage()),
         }
     }
+    if !direct && lookup.is_some() {
+        return Err(usage());
+    }
     Ok(Options {
+        direct: direct.then(|| lookup.unwrap_or_default()),
         folder,
         address,
         key,
@@ -111,6 +132,10 @@ fn exit_on_panic() {
 
 fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|s| s == "--moss-door") {
+        exit_on_panic();
+        return door::run();
+    }
     if args.peek().is_some_and(|s| s == "--check") {
         args.next();
         let address = args
@@ -136,7 +161,21 @@ fn run() -> io::Result<()> {
         None
     };
     fs::create_dir_all(&args.folder)?;
-    let listener = TcpListener::bind(moss_sync::Server::parse_address(args.address)?)?;
+    let address = moss_sync::Server::parse_address(args.address)?;
+    if args.direct.is_some() && !address.ip().is_loopback() {
+        return Err(io::Error::other(
+            "Use a loopback address such as 127.0.0.1:18795 with --direct.",
+        ));
+    }
+    let listener = TcpListener::bind(address)?;
+    let public = listener.local_addr()?;
+    let (listener, pipe) = if let Some(lookup) = args.direct {
+        let songs = TcpListener::bind("127.0.0.1:0")?;
+        let pipe = door::spawn(&args.folder, listener, songs.local_addr()?.port(), lookup)?;
+        (songs, Some(pipe))
+    } else {
+        (listener, None)
+    };
     #[cfg(target_os = "linux")]
     {
         isolation::restrict_files(&args.folder).map_err(|e| {
@@ -146,6 +185,7 @@ fn run() -> io::Result<()> {
             io::Error::other(format!("Cannot apply the server's seccomp filter. {e}"))
         })?;
     }
+    let ready = pipe.map(door::monitor).transpose()?;
     let server = moss_sync::Server::serve(
         args.folder,
         listener,
@@ -158,7 +198,10 @@ fn run() -> io::Result<()> {
             changes: args.project_changes,
         },
     )?;
-    println!("Moss listening on {}", server.address());
+    if let Some(ready) = ready {
+        door::wait_ready(ready)?;
+    }
+    println!("Moss listening on {public}");
     let _ = server.wait();
     Err(io::Error::other(
         "The Moss server stopped unexpectedly. Check the server log.",
@@ -236,6 +279,10 @@ mod tests {
         assert_eq!(custom.project, 3 * GB);
         assert_eq!(custom.key, Some("secret".into()));
         for bad in [
+            "--direct --direct",
+            "--direct-lookup none",
+            "--direct --direct-lookup unknown",
+            "--direct --direct-lookup none --direct-lookup iroh",
             "--max-gb -1",
             "--reserve-gb",
             "--max-gb 18446744074",

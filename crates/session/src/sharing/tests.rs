@@ -35,6 +35,20 @@ fn on_server() -> (Rig, moss_sync::Server, moss_sync::test_relay::Relay) {
 }
 
 #[test]
+fn the_dialog_learns_how_the_server_is_reached() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    assert_eq!(shared().sharing().route, None);
+    let (mut rig, server, _relay) = on_server();
+    rig.until("a route", |s| {
+        s.sharing().route == Some(moss_sync::Route::Entrance)
+    });
+    drop(server);
+    rig.until("no route", |s| s.sharing().route.is_none());
+}
+
+#[test]
 fn save_as_it_is_does_not_consent_to_interrupt_an_upload() {
     if !moss_sync::test_relay::available() {
         return;
@@ -199,19 +213,24 @@ fn a_busy_window_cannot_create_after_slow_connection_setup() {
     let deadline = s.sharing.creating.as_ref().unwrap().until;
     listener.set_nonblocking(true).unwrap();
     let mut socket = loop {
-        if let Ok((socket, _)) = listener.accept() {
+        assert!(Instant::now() < deadline);
+        let Ok((mut socket, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut preface = [0; 6];
+        socket.read_exact(&mut preface).unwrap();
+        if &preface == b"MOSS\0\x02" {
             break socket;
         }
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(1));
+        // Moss first asks for a direct way. Answer like a server without one.
+        assert_eq!(&preface, b"GET /.");
+        let _ = socket.write_all(b"\0\0\0\x01\x0f");
     };
-    socket.set_nonblocking(false).unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    let mut preface = [0; 6];
-    socket.read_exact(&mut preface).unwrap();
-    assert_eq!(&preface, b"MOSS\0\x02");
     // No tick to cancel the client. Ready arrives after the original budget
     // but before a fresh timeout starting at the end of TLS would expire.
     std::thread::sleep(
@@ -462,6 +481,60 @@ fn unsaved_settings_block_new_shares() {
 }
 
 #[test]
+fn a_failed_destination_change_blocks_sharing_until_a_choice_is_saved() {
+    use crate::SavedServer;
+    let mut rig = Rig::new("Anna");
+    let a = "a.test:443";
+    let b = "b.test:443";
+    let key = "ab".repeat(32);
+    let obstacle = rig.profile.folder().join("profile.new");
+    fs::create_dir(&obstacle).unwrap();
+    assert!(
+        rig.profile
+            .add_server(SavedServer::parse(a, &key).unwrap())
+            .is_err()
+    );
+    assert!(rig.profile.server_unsaved());
+    assert!(rig.begin_share().is_err());
+    fs::remove_dir(&obstacle).unwrap();
+    rig.profile.set_server(a, &key).unwrap();
+    rig.profile
+        .add_server(SavedServer::parse(b, &key).unwrap())
+        .unwrap();
+    fs::create_dir(&obstacle).unwrap();
+    assert!(
+        rig.profile
+            .add_server(SavedServer::parse("c.test:443", &key).unwrap())
+            .is_err()
+    );
+    assert!(rig.profile.remove_server(b).is_err());
+    assert_eq!(rig.profile.server_address(), a);
+    for action in 0..6 {
+        let p = &rig.profile;
+        let result = match action {
+            0 => p.choose_server(b),
+            1 => p.edit_server(b, &key),
+            2 => p.edit_server("", ""),
+            3 => p.set_server("c.test:443", &key),
+            4 => p.add_server(SavedServer::parse(a, &"cd".repeat(32)).unwrap()),
+            _ => p.remove_server(a),
+        };
+        assert!(result.is_err());
+        assert!(
+            p.server_unsaved() && p.chosen_server().is_none(),
+            "{action}"
+        );
+        assert!(rig.begin_share().is_err());
+        assert!(rig.sharing.client.is_none());
+        rig.profile.choose_server(a).unwrap();
+        assert_eq!(rig.profile.server_address(), a);
+    }
+    fs::remove_dir(obstacle).unwrap();
+    rig.profile.remove_server(a).unwrap();
+    assert!(!rig.profile.server_unsaved());
+}
+
+#[test]
 fn local_creation_returns_before_the_welcome_and_keeps_the_error() {
     let mut rig = Rig::new("Lee");
     let s: &mut Session = &mut rig;
@@ -475,4 +548,261 @@ fn local_creation_returns_before_the_welcome_and_keeps_the_error() {
     );
     assert!(refusal(s).contains("Disk full"));
     assert!(s.sharing().invite.is_none());
+}
+
+#[test]
+fn a_delayed_creation_welcome_cannot_list_on_the_next_connection() {
+    use std::time::Duration;
+    let mut rig = Rig::new("Anna");
+    let folder = rig.folder().join("relay");
+    let server = moss_sync::Server::start_with_key(&folder, 0, Some([7; 32])).unwrap();
+    let address = server.address();
+    let link = moss_sync::ServerLink {
+        address: address.into(),
+        key: [7; 32],
+    };
+    rig.profile.add_server(link.clone().into()).unwrap();
+    rig.begin_share().unwrap();
+    // Let the worker reconnect before the window processes the first welcome.
+    let client = rig.sharing.client.as_ref().unwrap();
+    let wait = |ready| {
+        let start = Instant::now();
+        while client.can_list() != ready {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    wait(true);
+    drop(server);
+    wait(false);
+    let _again = moss_sync::Server::start_with_key(&folder, address, Some(link.key)).unwrap();
+    wait(true);
+    rig.until("reconnected and caught up", |s| {
+        s.sharing().listed.is_some()
+            && s.sharing().unsent == 0
+            && s.editor().unsent().next().is_none()
+    });
+    assert_eq!(rig.sharing().listed, Some(false));
+    assert!(rig.sharing.listing_wish.is_none());
+    assert!(
+        moss_sync::list_sessions(&link, &Default::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_new_share_is_listed_once_and_the_server_keeps_the_choice() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let mut owner = Rig::new("Anna");
+    let server =
+        moss_sync::Server::start_with_key(owner.folder().join("relay"), 0, Some([0xab; 32]))
+            .unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    let tls = relay.options();
+    let link = moss_sync::ServerLink {
+        address: relay.address(),
+        key: [0xab; 32],
+    };
+    let list = || moss_sync::list_sessions(&link, &tls).unwrap();
+    owner.profile.set_tls_options(tls.clone());
+    owner.profile.add_server(link.clone().into()).unwrap();
+    owner.tick();
+    assert_eq!(owner.sharing().listed, Some(true));
+    owner.share().unwrap();
+    owner.until("server confirmed the listing", |s| {
+        s.sharing.listed_on_server
+    });
+    let songs = list();
+    assert_eq!(songs.len(), 1);
+    assert_eq!(songs[0].name, "Song");
+    let invite = owner.sharing().invite.clone().unwrap();
+    assert!(!format!("{:?}", owner.sharing()).contains(&invite));
+    let mut guest = Rig::without_project("Ben");
+    guest.profile.set_tls_options(tls.clone());
+    guest.join(&invite);
+    guest.until("listing received", |s| s.sharing().listed == Some(true));
+    assert_eq!(list()[0].people.len(), 2);
+    guest.set_listed(false).unwrap();
+    assert_eq!(guest.sharing().listed, Some(false));
+    guest.until("invitation only confirmed", |s| {
+        s.sharing.listing_wish.is_none()
+    });
+    owner.until("owner sees guest's choice", |s| {
+        s.sharing().listed == Some(false)
+    });
+    assert!(list().is_empty());
+    owner.close();
+    owner.open();
+    owner.until("old project is invitation only", |s| {
+        s.sharing().listed == Some(false)
+    });
+    assert!(owner.sharing.listing_wish.is_none());
+    assert!(list().is_empty());
+    owner
+        .profile
+        .remove_server(&link.address.to_string())
+        .unwrap();
+    owner.set_listed(true).unwrap();
+    guest.until("still connected after removal", |s| {
+        s.sharing().listed == Some(true)
+    });
+    assert_eq!(list().len(), 1);
+    owner.until("all changes arrived", |s| {
+        s.sharing().unsent == 0 && s.sharing().uploads == Some(0)
+    });
+    let copy = owner.folder().join("Copy.moss");
+    owner.save_as(&copy).unwrap();
+    assert_eq!(owner.sharing().status, SharingStatus::NotShared);
+    assert_eq!(owner.sharing().listed, None);
+    assert!(Session::shared_project(&copy).is_none());
+    assert_eq!(list()[0].name, "Song");
+}
+
+#[test]
+fn closing_warns_until_the_server_confirms_removal_even_after_a_refusal() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let mut rig = Rig::new("Anna");
+    let root = rig.folder().join("relay");
+    let server = moss_sync::Server::start_with_key(&root, 0, Some([9; 32])).unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    rig.profile.set_tls_options(relay.options());
+    rig.profile
+        .set_server(&relay.address().to_string(), &"09".repeat(32))
+        .unwrap();
+    rig.share().unwrap();
+    rig.until("listed and saved", |s| {
+        s.sharing.listed_on_server && s.sharing().uploads == Some(0) && s.sharing().unsent == 0
+    });
+    let project = rig.sharing.invite.as_ref().unwrap().project;
+    let obstacle = root
+        .join(format!("{:032x}", u128::from_be_bytes(project)))
+        .join("listing.tmp");
+    fs::create_dir(&obstacle).unwrap();
+    rig.set_listed(false).unwrap();
+    let warning = "This project is still in the server's session list.";
+    assert_eq!(rig.prepare_to_disconnect().as_deref(), Some(warning));
+    rig.until("refused", |s| s.sharing().listing_error.is_some());
+    assert_eq!(rig.sharing().listed, Some(true));
+    assert_eq!(rig.prepare_to_disconnect().as_deref(), Some(warning));
+    fs::remove_dir(obstacle).unwrap();
+    let addr = server.address();
+    drop(server);
+    rig.until("offline", |s| {
+        matches!(s.sharing().status, SharingStatus::Offline(_))
+    });
+    assert_eq!(rig.prepare_to_disconnect().as_deref(), Some(warning));
+    let _server = moss_sync::Server::start_with_key(&root, addr, Some([9; 32])).unwrap();
+    rig.until("removed", |s| {
+        !s.sharing.listed_on_server
+            && s.sharing.listing_wish.is_none()
+            && s.sharing().uploads == Some(0)
+    });
+    assert_eq!(rig.sharing().listed, Some(false));
+    assert_eq!(rig.prepare_to_disconnect(), None);
+}
+
+#[test]
+fn invitation_only_survives_join_resume_and_a_failed_listing() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let mut owner = Rig::new("Anna");
+    let server =
+        moss_sync::Server::start_with_key(owner.folder().join("relay"), 0, Some([9; 32])).unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    let link = moss_sync::ServerLink {
+        address: relay.address(),
+        key: [9; 32],
+    };
+    owner.profile.set_tls_options(relay.options());
+    owner.profile.add_server(link.clone().into()).unwrap();
+    owner.set_listed(false).unwrap();
+    owner.share().unwrap();
+    owner.until("initial snapshot", |s| s.sharing().listed == Some(false));
+    assert!(owner.sharing.listing_wish.is_none());
+    let mut guest = Rig::without_project("Ben");
+    guest.profile.set_tls_options(relay.options());
+    guest.profile.add_server(link.clone().into()).unwrap();
+    guest.join(owner.sharing().invite.as_deref().unwrap());
+    guest.until("unlisted", |s| s.sharing().listed == Some(false));
+    guest.stop_sharing().unwrap();
+    guest.tick();
+    assert_eq!(guest.sharing().listed, None);
+    guest.share().unwrap();
+    guest.until("unlisted again", |s| s.sharing().listed == Some(false));
+    assert!(guest.sharing.listing_wish.is_none());
+    let folder = owner.folder().join("relay").join(format!(
+        "{:032x}",
+        u128::from_be_bytes(owner.sharing.invite.as_ref().unwrap().project)
+    ));
+    fs::create_dir(folder.join("listing.tmp")).unwrap();
+    guest.set_listed(true).unwrap();
+    assert_eq!(guest.sharing().listed, Some(true));
+    guest.until("failure explained", |s| s.sharing().listing_error.is_some());
+    assert_eq!(guest.sharing().listed, Some(false));
+    assert!(
+        moss_sync::list_sessions(&link, &relay.options())
+            .unwrap()
+            .is_empty()
+    );
+    fs::remove_dir(folder.join("listing.tmp")).unwrap();
+    // Once the switch has gone back to invitation only, reconnecting must
+    // not publish the project behind the user's back.
+    let address = server.address();
+    drop(server);
+    guest.until("offline", |s| {
+        matches!(s.sharing().status, SharingStatus::Offline(_))
+    });
+    let _again =
+        moss_sync::Server::start_with_key(owner.folder().join("relay"), address, Some([9; 32]))
+            .unwrap();
+    guest.until("connected again", |s| s.sharing().listed.is_some());
+    guest.save().unwrap();
+    guest.tick();
+    guest.until("a later edit was acknowledged", |s| s.sharing().unsent == 0);
+    assert!(
+        moss_sync::list_sessions(&link, &relay.options())
+            .unwrap()
+            .is_empty(),
+        "a failed listing was retried on reconnect"
+    );
+    guest.set_listed(true).unwrap();
+    guest.until("retry confirmed", |s| s.sharing.listed_on_server);
+    assert!(guest.sharing().listing_error.is_none());
+}
+
+#[test]
+fn this_mac_has_no_session_list() {
+    let mut owner = shared();
+    assert!(owner.sharing().listed.is_none());
+    assert!(owner.set_listed(true).is_err());
+    let mut guest = Rig::without_project("Ben");
+    guest.join(owner.sharing().invite.as_deref().unwrap());
+    guest.until("connected", |s| {
+        s.sharing().status == SharingStatus::Connected
+    });
+    assert!(guest.sharing().listed.is_none());
+}
+
+#[test]
+fn listing_names_come_from_the_folder_and_fit_between_characters() {
+    let rig = Rig::without_project("Ben");
+    for (name, expected) in [
+        ("  A:\nB🎻  ".to_owned(), "A:B🎻".to_owned()),
+        ("\t".to_owned(), "Untitled".to_owned()),
+        ("a".repeat(200), "a".repeat(128)),
+        (
+            format!("a{}", "🎸".repeat(40)),
+            format!("a{}", "🎸".repeat(31)),
+        ),
+    ] {
+        let session =
+            Session::create(&rig.folder().join(format!("{name}.moss")), rig.setup()).unwrap();
+        assert_eq!(super::listing_name(&session.core), expected);
+    }
 }

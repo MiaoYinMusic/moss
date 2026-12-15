@@ -547,3 +547,235 @@ fn check_busy_room(address: SocketAddr, sender: &Client, receiver: &Client, extr
     receiver.set_room(stop).unwrap();
     wait_for(sender, |e| *e == Event::Room(stop));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn door_isolation_on_all_threads() {
+    use std::net::{TcpListener, ToSocketAddrs, UdpSocket};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    if let Some(root) = env::var_os("MOSS_DOOR_ISOLATION") {
+        let root = PathBuf::from(root);
+        let listener = TcpListener::bind(LOCAL).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = TcpListener::bind(LOCAL).unwrap();
+        let other = TcpListener::bind(LOCAL).unwrap();
+        let path = root.join("socket");
+        let _unix = UnixListener::bind(&path).unwrap();
+        let relay_addr = relay.local_addr().unwrap();
+        let restricted =
+            isolation::restrict_door(addr.port(), relay_addr.port(), moss_direct::Lookup::Iroh)
+                .unwrap();
+        let check = || {
+            assert!(fs::read(root.join("song")).is_err());
+            assert!(fs::read_dir(&root).is_err());
+            assert!(fs::write(root.join("new"), b"x").is_err());
+            assert!(fs::write(root.join("song"), b"x").is_err());
+            assert!(fs::remove_file(root.join("song")).is_err());
+            assert!(Command::new("/bin/true").spawn().is_err());
+            // SAFETY: Signal zero only checks permission, and getpid has no arguments.
+            assert_eq!(unsafe { libc::kill(libc::getpid(), 0) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EPERM)
+            );
+            assert_eq!(
+                UnixStream::connect(&path).unwrap_err().raw_os_error(),
+                Some(libc::EPERM)
+            );
+            UnixStream::pair().unwrap();
+            assert!(
+                ("localhost", 0)
+                    .to_socket_addrs()
+                    .unwrap()
+                    .any(|a| a.ip().is_loopback())
+            );
+            TcpStream::connect_timeout(&relay_addr, WAIT).unwrap();
+            relay.accept().unwrap();
+            let result = TcpStream::connect_timeout(&other.local_addr().unwrap(), WAIT);
+            // SAFETY: The call takes plain integers and must not return a descriptor.
+            let mptcp = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 262) };
+            assert_eq!(mptcp, -1);
+            if restricted {
+                assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::EACCES));
+                assert_eq!(
+                    TcpListener::bind(LOCAL).unwrap_err().raw_os_error(),
+                    Some(libc::EACCES)
+                );
+            } else {
+                result.unwrap();
+                other.accept().unwrap();
+            }
+            let udp = UdpSocket::bind(LOCAL).unwrap();
+            udp.send_to(b"x", udp.local_addr().unwrap()).unwrap();
+            let mut client = TcpStream::connect_timeout(&addr, WAIT).unwrap();
+            client.write_all(b"x").unwrap();
+            listener.accept().unwrap().0.read_exact(&mut [0]).unwrap();
+        };
+        check();
+        thread::scope(|s| s.spawn(check).join().unwrap());
+        return;
+    }
+    let temp = Temp::new("door-isolation");
+    fs::write(temp.0.join("song"), b"song").unwrap();
+    let status = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "door_isolation_on_all_threads",
+            "--test-threads=1",
+        ])
+        .env("MOSS_DOOR_ISOLATION", &temp.0)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn direct_requires_loopback_and_a_valid_identity() {
+    let temp = Temp::new("bad-door");
+    fs::write(temp.0.join("door.key"), b"short").unwrap();
+    for (address, reason) in [("0.0.0.0:0", "loopback"), (LOCAL, "door.key")] {
+        let output = Command::new(SERVER)
+            .arg(&temp.0)
+            .args([address, "--direct", "--direct-lookup", "none"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+    }
+    assert_eq!(fs::read(temp.0.join("door.key")).unwrap(), b"short");
+}
+
+fn child_pid(parent: u32) -> i32 {
+    #[cfg(target_os = "linux")]
+    let children = fs::read_to_string(format!("/proc/{parent}/task/{parent}/children")).unwrap();
+    #[cfg(not(target_os = "linux"))]
+    let children = String::from_utf8(
+        Command::new("pgrep")
+            .args(["-P", &parent.to_string()])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    children.trim().parse().unwrap()
+}
+
+fn process_details(pid: i32) -> Vec<u8> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut data = fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+        data.extend(fs::read(format!("/proc/{pid}/environ")).unwrap());
+        data
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let result = Command::new("ps")
+            .args(["eww", "-p", &pid.to_string(), "-o", "command="])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        result.stdout
+    }
+}
+
+#[test]
+fn direct_peers_die_together_and_keep_their_keys_private() {
+    use moss_direct::{Auth, Welcome, request, response};
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new("door-pair");
+    let key = temp.0.join("key");
+    let folder = temp.0.join("songs");
+    fs::write(&key, "ab".repeat(32)).unwrap();
+    let mut previous = None;
+    for kill_parent in [false, true] {
+        let (mut parent, addr) = start(
+            Command::new(SERVER)
+                .arg(&folder)
+                .args([LOCAL, "--direct", "--direct-lookup", "none", "--key-file"])
+                .arg(&key)
+                .stderr(Stdio::piped()),
+        );
+        let pid = child_pid(parent.0.id());
+        let path = folder.join("door.key");
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), 32);
+        assert_eq!(
+            fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        if let Some(old) = previous.replace(bytes.clone()) {
+            assert!(bytes == old);
+        }
+        let private = |data: &[u8]| {
+            let text = String::from_utf8_lossy(data).to_lowercase();
+            assert!(!text.contains(&"ab".repeat(32)));
+            assert!(!text.contains(&"ba".repeat(32)));
+            let mut hex = String::new();
+            for b in &bytes {
+                write!(hex, "{b:02x}").unwrap();
+            }
+            assert!(!text.contains(&hex));
+            assert!(!data.windows(32).any(|part| part == bytes));
+        };
+        private(&process_details(parent.0.id() as i32));
+        let child = process_details(pid);
+        assert!(String::from_utf8_lossy(&child).contains("--moss-door"));
+        private(&child);
+        let probe = |auth| {
+            let mut client = TcpStream::connect_timeout(&addr, WAIT).unwrap();
+            client.set_read_timeout(Some(WAIT)).unwrap();
+            client
+                .write_all(&request(Some(&auth), "relay.moss.test"))
+                .unwrap();
+            let mut reply = vec![];
+            client.read_to_end(&mut reply).unwrap();
+            response(&reply).unwrap()
+        };
+        assert!(matches!(probe(Auth::Key([0xab; 32])), Welcome::Offer(_)));
+        assert!(
+            matches!(probe(Auth::Key([0xba;32])), Welcome::Refused(reason) if reason.contains("server key"))
+        );
+        let project = Auth::Project {
+            id: [0; 16],
+            secret: [0; 32],
+        };
+        assert!(matches!(probe(project), Welcome::Refused(reason) if reason.contains("invite")));
+        assert!(
+            Command::new(SERVER)
+                .arg("--check")
+                .arg(addr.to_string())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        // Both share stderr. EOF proves that even an orphaned child has exited.
+        let mut log = parent.0.stderr.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = vec![];
+            log.read_to_end(&mut bytes).unwrap();
+            tx.send(bytes).unwrap();
+        });
+        let until = Instant::now() + Duration::from_secs(2);
+        if kill_parent {
+            parent.0.kill().unwrap();
+        } else {
+            // SAFETY: This is the sole verified child of our test server.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        }
+        private(
+            &rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+                .unwrap(),
+        );
+        loop {
+            if let Some(status) = parent.0.try_wait().unwrap() {
+                assert!(!status.success());
+                break;
+            }
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(TcpStream::connect(addr).is_err());
+    }
+}

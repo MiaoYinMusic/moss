@@ -32,7 +32,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use moss_model::{Change, ChangeError, ChangeId, FileHash, PersonId, Ticks, TrackId};
 use moss_sync::{Address, Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
-pub use api::{FollowState, PersonState, PreparedJoin, SharingState, SharingStatus};
+pub use api::{FollowState, PersonState, PreparedJoin, SharedCopy, SharingState, SharingStatus};
 
 use crate::ownership::Belongings;
 use crate::state::{Core, media_hash};
@@ -57,6 +57,14 @@ const UNREACHABLE: &str = "The copy of Moss that shares this project does not an
 #[derive(Default)]
 pub(crate) struct Sharing {
     state: SharingState,
+    // A former invitation must never pick up the default for a new share.
+    previously_shared: bool,
+    invitation_only: bool,
+    listed_on_server: bool,
+    listing_wish: Option<bool>,
+    route_at: Option<Instant>,
+    // Only needed when Share Again replaces the client with a new one.
+    retry_unlisting: bool,
     invite: Option<Invite>,
     // Kept separate so ticks and automatic retries cannot send anything yet.
     pending: Option<Invite>,
@@ -124,6 +132,9 @@ impl Sharing {
     /// Once, when the project is there. If it is shared, starts the server again
     /// if it ran here, and connects.
     pub fn open(&mut self, core: &mut Core) {
+        self.previously_shared =
+            core.editor.seen() > 0 || core.editor.folder().and_then(invite::last_known).is_some();
+        self.new_listing(core);
         let invite = core.editor.folder().map(|folder| &folder.local().invite);
         let Some(Some(text)) = invite else { return };
         match invite::read(text) {
@@ -138,6 +149,42 @@ impl Sharing {
             Err(error) => self.state.status = SharingStatus::Refused(error.to_string()),
         }
         core.changed.sharing = true;
+    }
+
+    fn new_listing(&mut self, core: &mut Core) {
+        if self.invite.is_none() && !self.previously_shared {
+            let listed = core
+                .profile
+                .has_server_key()
+                .then_some(!self.invitation_only);
+            core.changed.sharing |= self.state.listed != listed;
+            self.state.listed = listed;
+        }
+    }
+
+    fn set_listed(&mut self, core: &mut Core, listed: bool) -> Result<(), SessionError> {
+        self.new_listing(core);
+        if self.invite.is_none() && self.state.listed.is_some() {
+            self.invitation_only = !listed;
+            self.new_listing(core);
+            return Ok(());
+        }
+        let Some(client) = connected(&self.client, &self.state)
+            .filter(|client| client.can_list() && self.state.listed.is_some())
+        else {
+            return Err(SessionError::say(
+                "Connect to a server with a session list first.",
+            ));
+        };
+        client
+            .set_listed(listed.then(|| listing_name(core)))
+            .map_err(|e| SessionError::say(e.to_string()))?;
+        self.retry_unlisting = false;
+        self.listing_wish = Some(listed);
+        self.state.listed = Some(listed);
+        self.state.listing_error = None;
+        core.changed.sharing = true;
+        Ok(())
     }
 
     // ---- the connection -----------------------------------------------------
@@ -179,6 +226,7 @@ impl Sharing {
         self.state.is_host = self.host.is_some();
         self.state.invite = Some(invite.to_string());
 
+        self.retry_unlisting = self.listing_wish == Some(false);
         self.client = Some(Client::join(Self::config(core, &invite)));
         self.start_files(core, &invite);
         self.catch_up(core);
@@ -219,6 +267,10 @@ impl Sharing {
 
     fn disconnect(&mut self, core: &mut Core) {
         (self.client, self.retry_at) = (None, None);
+        self.state.listed = None;
+        if self.listing_wish == Some(true) {
+            self.listing_wish = None;
+        }
         self.people.forget();
         self.room.connection_lost(core);
         core.changed.sharing = true;
@@ -240,6 +292,8 @@ impl Sharing {
     /// arrived into `core.store`. Both can be in there when this returns. In the
     /// room, the transport follows.
     pub fn receive(&mut self, core: &mut Core) {
+        self.new_listing(core);
+        self.follow_route(core);
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
             self.connect(core);
         }
@@ -278,8 +332,25 @@ impl Sharing {
         self.room.tick(core, self.client.as_ref(), is_connected);
     }
 
+    /// A connection can start through the entrance and become direct, or go back.
+    fn follow_route(&mut self, core: &mut Core) {
+        let now = Instant::now();
+        if self.route_at.is_some_and(|at| now < at) {
+            return;
+        }
+        self.route_at = Some(now + Duration::from_millis(500));
+        let route = self.client.as_ref().and_then(Client::route);
+        core.changed.sharing |= self.state.route != route;
+        self.state.route = route;
+    }
+
     fn creation_failed(&mut self, core: &mut Core, reason: String) {
-        *self = Self::default();
+        let invitation_only = self.invitation_only;
+        *self = Self {
+            invitation_only,
+            ..Self::default()
+        };
+        self.new_listing(core);
         self.state.status = SharingStatus::Refused(reason);
         core.changed.sharing = true;
     }
@@ -296,8 +367,18 @@ impl Sharing {
                         }
                         self.state.invite = Some(invite.to_string());
                     }
+                    self.previously_shared = true;
                     self.creating = None;
                     self.catch_up(core);
+                    // Publish only after the invitation is safe on disk. The
+                    // client waits for a snapshot before sending the request.
+                    if self.listing_wish == Some(true)
+                        && let Some(client) = &self.client
+                        && let Err(error) = client.set_initial_listing(listing_name(core))
+                    {
+                        self.listing_wish = None;
+                        self.state.listing_error = Some(error.to_string());
+                    }
                 }
                 Event::Disconnected { reason } if self.state.is_host => {
                     return self.creation_failed(core, format!("{LOCAL_START_FAILED} {reason}"));
@@ -314,12 +395,58 @@ impl Sharing {
                 self.state.status = SharingStatus::Connected;
                 core.changed.sharing = true;
             }
+            Event::Listed(name) => {
+                // A copy hosted in Moss also speaks the protocol but has no list.
+                // On loopback only a saved server link identifies a session list.
+                if self.through_server()
+                    && let Some(client) = &self.client
+                    && (client.is_remote()
+                        || self.invite.as_ref().is_some_and(|invite| {
+                            core.profile
+                                .servers()
+                                .iter()
+                                .any(|s| s.address() == &invite.address)
+                        }))
+                {
+                    self.listed_on_server = name.is_some();
+                    if self.retry_unlisting && client.can_list() {
+                        match client.set_listed(None) {
+                            Ok(()) => self.retry_unlisting = false,
+                            Err(error) => self.state.listing_error = Some(error.to_string()),
+                        }
+                    } else if !self.retry_unlisting
+                        && self.listing_wish == Some(self.listed_on_server)
+                        && !client.unlisting_pending()
+                    {
+                        self.listing_wish = None;
+                        self.state.listing_error = None;
+                    }
+                    self.state.listed = Some(if self.state.listing_error.is_some() {
+                        self.listed_on_server
+                    } else {
+                        self.listing_wish.unwrap_or(self.listed_on_server)
+                    });
+                    core.changed.sharing = true;
+                }
+            }
+            Event::ListingFailed { reason } => {
+                if self.listing_wish == Some(true) {
+                    self.listing_wish = None;
+                }
+                self.state.listed = Some(self.listed_on_server);
+                self.state.listing_error = Some(reason);
+                core.changed.sharing = true;
+            }
             Event::Disconnected { reason } => {
+                self.state.listed = None;
+                if self.listing_wish == Some(true) {
+                    self.listing_wish = None;
+                }
                 self.people.forget();
                 self.room.connection_lost(core);
                 let why = if self.through_server() {
                     format!(
-                        "The sharing server disconnected. Moss will try again automatically. {reason}"
+                        "The sharing server disconnected. You can go on working. Moss will try again automatically. {reason}"
                     )
                 } else {
                     format!("{UNREACHABLE} ({reason})")
@@ -549,21 +676,15 @@ impl Sharing {
                 "Sharing settings are not saved. In Settings → Sharing, enter a valid server or select This Mac.",
             ));
         }
-        let (address, key, host) = if core.profile.server_address().is_empty() {
+        let (address, key, host) = if let Some(server) = core.profile.chosen_server() {
+            (
+                server.address().clone(),
+                server.link().map(|link| link.key),
+                None,
+            )
+        } else {
             let host = Host::start(&core.profile)?;
             (host.address().into(), None, Some(host))
-        } else {
-            let address = core
-                .profile
-                .server_address()
-                .parse::<Address>()
-                .map_err(SessionError::say)?;
-            let text = core.profile.server_key();
-            let key = (!text.is_empty())
-                .then(|| moss_sync::parse_key(&text))
-                .transpose()
-                .map_err(SessionError::say)?;
-            (address, key, None)
         };
         let invite = Invite::new(address)
             .map_err(|error| SessionError::Io("The project could not be shared", error))?;
@@ -579,6 +700,9 @@ impl Sharing {
             },
             until,
         );
+        // Joining, resuming and reconnecting never inherit this default.
+        self.listing_wish = (key.is_some() && !self.invitation_only).then_some(true);
+        self.state.listed = None;
         self.start_files(core, &invite);
         self.creating = Some(Creation::new(&client, until));
         self.client = Some(client);
@@ -604,6 +728,7 @@ impl Sharing {
         }
         self.room.leave(core);
         self.close(None);
+        self.previously_shared = true;
         core.changed.sharing = true;
         core.changed.jobs = true;
         Ok(())
@@ -619,12 +744,20 @@ impl Sharing {
         let mut original = original.filter(|_| self.through_server());
         let start = Instant::now();
         while let Some(client) = connected(&self.client, &self.state)
-            && (!self.unsent.is_empty() || (original.is_some() && self.files.uploads() != Some(0)))
+            && (!self.unsent.is_empty()
+                || (client.can_list() && self.listing_wish.is_some())
+                || (original.is_some() && self.files.uploads() != Some(0)))
             && start.elapsed() < FAREWELL
         {
             for event in client.poll() {
                 if let Event::Acknowledged { id, .. } = event {
                     self.unsent.remove(&ChangeId::from_bytes(id));
+                } else if let Event::Listed(name) = event {
+                    if self.listing_wish == Some(name.is_some()) && !client.unlisting_pending() {
+                        self.listing_wish = None;
+                    }
+                } else if matches!(event, Event::ListingFailed { .. }) {
+                    self.listing_wish = None;
                 } else if let Some(core) = original.as_deref_mut() {
                     self.files.handle(core, event);
                 }
@@ -657,9 +790,7 @@ impl Sharing {
     }
 
     fn through_server(&self) -> bool {
-        self.invite
-            .as_ref()
-            .is_some_and(|i| matches!(i.address, Address::Tls { .. }))
+        self.is_shared() && !self.state.is_host
     }
 
     pub fn is_shared(&self) -> bool {
@@ -768,6 +899,24 @@ impl Sharing {
     }
 }
 
+fn listing_name(core: &Core) -> String {
+    let name = core
+        .editor
+        .folder()
+        .and_then(|f| f.path().file_name())
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let name = name.strip_suffix(".moss").unwrap_or(&name);
+    let clean: String = name.chars().filter(|c| !c.is_control()).collect();
+    let clean = clean.trim();
+    let clean = clean[..clean.floor_char_boundary(moss_sync::MAX_NAME)].trim_end();
+    if clean.is_empty() {
+        "Untitled".into()
+    } else {
+        clean.into()
+    }
+}
+
 /// The client, if what it is told now arrives now. Commands for the room that it
 /// keeps until later would do harm.
 fn connected<'a>(client: &'a Option<Client>, state: &SharingState) -> Option<&'a Client> {
@@ -776,3 +925,41 @@ fn connected<'a>(client: &'a Option<Client>, state: &SharingState) -> Option<&'a
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn the_initial_snapshot_keeps_the_publication_checked_until_confirmed() {
+    let mut rig = crate::support::Rig::new("Anna");
+    let server =
+        moss_sync::Server::start_with_key(rig.folder().join("relay"), 0, Some([7; 32])).unwrap();
+    rig.profile
+        .add_server(
+            moss_sync::ServerLink {
+                address: server.address().into(),
+                key: [7; 32],
+            }
+            .into(),
+        )
+        .unwrap();
+    let session: &mut crate::Session = &mut rig;
+    session.begin_share().unwrap();
+    let sharing = &mut session.sharing;
+    // Deliver one event at a time, as if the server paused after the snapshot.
+    let client = sharing.client.as_ref().unwrap();
+    let creation = sharing.creating.as_mut().unwrap();
+    loop {
+        if !creation.poll(client).unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    sharing.handle(&mut session.core, Event::Connected);
+    assert_eq!(sharing.state.listed, None);
+    sharing.handle(&mut session.core, Event::Listed(None));
+    assert_eq!(sharing.state.listed, Some(true));
+    sharing.handle(&mut session.core, Event::Listed(Some("Song".into())));
+    assert_eq!(sharing.state.listed, Some(true));
+    assert_eq!(sharing.listing_wish, None);
+    sharing.handle(&mut session.core, Event::Listed(None));
+    assert_eq!(sharing.state.listed, Some(false));
+}

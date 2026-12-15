@@ -14,6 +14,9 @@ mod files {
     // linux/landlock.h. ABI 3 handles every right through REFER and TRUNCATE.
     const CREATE_RULESET_VERSION: u32 = 1;
     const RULE_PATH_BENEATH: u32 = 1;
+    const RULE_NET_PORT: u32 = 2;
+    const BIND_TCP: u64 = 1;
+    const CONNECT_TCP: u64 = 1 << 1;
     const ALL_FS: u64 = (1 << 15) - 1;
     const EXECUTE: u64 = 1;
     const READ_FILE: u64 = 1 << 2;
@@ -56,6 +59,10 @@ mod files {
 
     /// Call before creating threads so that every worker inherits the rules.
     pub fn restrict_files(folder: &Path) -> io::Result<()> {
+        restrict(Some(folder), &[]).map(|_| ())
+    }
+
+    pub(super) fn restrict(folder: Option<&Path>, ports: &[u16]) -> io::Result<bool> {
         // SAFETY: PR_SET_NO_NEW_PRIVS takes one unsigned long and three zeroes.
         if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1u64, 0u64, 0u64, 0u64) } != 0 {
             return Err(io::Error::last_os_error());
@@ -75,13 +82,19 @@ mod files {
             ));
         }
 
-        let handled_access_fs = ALL_FS;
-        // SAFETY: The ABI 3 ruleset attribute is just one u64, handled_access_fs.
+        // Both listeners are already bound. Only grant outbound connections.
+        let network = folder.is_none() && abi >= 4;
+        let attributes = [ALL_FS, BIND_TCP | CONNECT_TCP];
+        // SAFETY: ABI 3 reads just the first u64. Both words live through the call.
         let fd = unsafe {
             libc::syscall(
                 libc::SYS_landlock_create_ruleset,
-                &raw const handled_access_fs,
-                size_of::<u64>(),
+                attributes.as_ptr(),
+                if network {
+                    size_of::<[u64; 2]>()
+                } else {
+                    size_of::<u64>()
+                },
                 0u32,
             )
         };
@@ -90,14 +103,51 @@ mod files {
         }
         // SAFETY: A successful creation returns a new, owned file descriptor.
         let rules = unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) };
-        let excluded = EXECUTE | MAKE_CHAR | MAKE_BLOCK | MAKE_SOCK | MAKE_FIFO | MAKE_SYM;
-        allow(&rules, folder, ALL_FS & !excluded)?;
-        allow(&rules, Path::new("/dev/urandom"), READ_FILE)?;
+        if let Some(folder) = folder {
+            let excluded = EXECUTE | MAKE_CHAR | MAKE_BLOCK | MAKE_SOCK | MAKE_FIFO | MAKE_SYM;
+            allow(&rules, folder, ALL_FS & !excluded)?;
+            allow(&rules, Path::new("/dev/urandom"), READ_FILE)?;
+        } else {
+            // glibc can resolve names with a subset of these. Interface
+            // discovery uses route netlink. Optional file probes may fail.
+            for path in [
+                "/etc/hosts",
+                "/etc/resolv.conf",
+                "/etc/nsswitch.conf",
+                "/etc/host.conf",
+                "/etc/gai.conf",
+            ] {
+                if let Err(e) = allow(&rules, Path::new(path), READ_FILE)
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(e);
+                }
+            }
+        }
+        if network {
+            for &port in ports {
+                // landlock_net_port_attr has two u64 fields in host byte order.
+                let rule = [CONNECT_TCP, u64::from(port)];
+                // SAFETY: The ruleset and both words live through the call.
+                let result = unsafe {
+                    libc::syscall(
+                        libc::SYS_landlock_add_rule,
+                        rules.as_raw_fd(),
+                        RULE_NET_PORT,
+                        rule.as_ptr(),
+                        0u32,
+                    )
+                };
+                if result < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
         // SAFETY: The ruleset stays open until the kernel has applied it.
         if unsafe { libc::syscall(libc::SYS_landlock_restrict_self, rules.as_raw_fd(), 0u32) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(())
+        Ok(network)
     }
 }
 
@@ -213,7 +263,42 @@ fn futex() -> Vec<Instruction> {
     code
 }
 
-fn filter(arch: u32) -> Vec<Instruction> {
+fn socket_types(types: &[u32]) -> Vec<Instruction> {
+    // SOCK_NONBLOCK and SOCK_CLOEXEC may accompany any type.
+    let mut code = vec![arg(1), instruction(AND, !0x80800, 0, 0)];
+    for &kind in types {
+        case(&mut code, kind, &[ret(ALLOW)]);
+    }
+    code.push(ret(DENY));
+    code
+}
+
+fn sockets(pair: bool) -> Vec<Instruction> {
+    let mut code = vec![arg(0)];
+    if pair {
+        case(&mut code, 1, &socket_types(&[1, 2])); // AF_UNIX
+        code.push(ret(DENY));
+        return code;
+    }
+    // Landlock's port rules know TCP only, so leave no MPTCP or SCTP.
+    let mut internet = vec![arg(2)];
+    for protocol in [0, 6, 17] {
+        case(&mut internet, protocol, &socket_types(&[1, 2]));
+    }
+    internet.push(ret(DENY));
+    for family in [2, 10] {
+        // INET, INET6
+        case(&mut code, family, &internet);
+    }
+    let mut route = vec![arg(2)];
+    case(&mut route, 0, &socket_types(&[2, 3])); // NETLINK_ROUTE
+    route.push(ret(DENY));
+    case(&mut code, 16, &route);
+    code.push(ret(DENY));
+    code
+}
+
+fn filter(arch: u32, door: bool) -> Vec<Instruction> {
     let mut code = vec![load(4), instruction(EQUAL, arch, 1, 0), ret(KILL), load(0)];
     // Linux syscall numbers in x86_64 and aarch64 order. Compare the
     // complete number throughout, so x32 never matches a native entry.
@@ -276,6 +361,64 @@ fn filter(arch: u32) -> Vec<Instruction> {
         case(&mut code, 87, &[ret(ALLOW)]); // unlink
     }
 
+    if door {
+        case(&mut code, nr(41, 198), &sockets(false));
+        case(&mut code, nr(53, 199), &sockets(true)); // socketpair
+        for number in [
+            nr(42, 203),
+            nr(49, 200),
+            nr(52, 205), // connect, bind, getpeername
+            nr(54, 208),
+            nr(55, 209), // setsockopt, getsockopt
+            nr(45, 207),
+            nr(47, 212),
+            nr(299, 243), // recvfrom, recvmsg, recvmmsg
+            nr(291, 20),
+            nr(233, 21),
+            nr(281, 22),
+            441, // epoll
+            nr(290, 19),
+            nr(271, 73),
+            nr(270, 72), // eventfd2, ppoll, pselect6
+            nr(19, 65),
+            nr(17, 67),
+            nr(267, 78), // readv, pread64, readlinkat
+            nr(35, 101),
+            nr(230, 115),
+            nr(96, 169), // sleep, clock_nanosleep, gettimeofday
+            nr(102, 174),
+            nr(107, 175),
+            nr(104, 176),
+            nr(108, 177), // user/group IDs
+            nr(63, 160),
+            nr(99, 179), // uname, sysinfo
+        ] {
+            case(&mut code, number, &[ret(ALLOW)]);
+        }
+        // MSG_FASTOPEN connects without asking Landlock.
+        for (number, flags) in [(nr(44, 206), 3), (nr(46, 211), 2), (nr(307, 269), 3)] {
+            // sendto, sendmsg, sendmmsg
+            case(&mut code, number, &flag(flags, 0x2000_0000, DENY, ALLOW));
+        }
+        if arch == X86_64 {
+            for number in [7, 23, 89, 232] {
+                // poll, select, readlink, epoll_wait
+                case(&mut code, number, &[ret(ALLOW)]);
+            }
+        }
+        // FIONBIO, FIONREAD and read-only interface queries.
+        case(
+            &mut code,
+            nr(16, 29),
+            &one_of(
+                1,
+                &[
+                    0x5421, 0x541b, 0x8910, 0x8912, 0x8913, 0x8915, 0x8921, 0x8933,
+                ],
+            ),
+        );
+    }
+
     // clone3 takes an indirect argument block. Ask glibc to use clone,
     // whose CLONE_THREAD bit we can inspect directly.
     case(&mut code, 435, &[ret(UNIMPLEMENTED)]);
@@ -287,10 +430,12 @@ fn filter(arch: u32) -> Vec<Instruction> {
     }
 
     case(&mut code, nr(72, 25), &descriptor_flags()); // fcntl
-    case(&mut code, nr(16, 29), &one_of(1, &[0x5421])); // ioctl(FIONBIO)
-    case(&mut code, nr(54, 208), &socket_options());
-    case(&mut code, nr(44, 206), &send_to());
-    case(&mut code, nr(45, 207), &one_of(3, &[0])); // recvfrom without flags
+    if !door {
+        case(&mut code, nr(16, 29), &one_of(1, &[0x5421])); // ioctl(FIONBIO)
+        case(&mut code, nr(54, 208), &socket_options());
+        case(&mut code, nr(44, 206), &send_to());
+        case(&mut code, nr(45, 207), &one_of(3, &[0])); // recvfrom without flags
+    }
     case(&mut code, nr(202, 98), &futex());
     code.push(ret(DENY));
     code
@@ -299,11 +444,36 @@ fn filter(arch: u32) -> Vec<Instruction> {
 /// Install before starting any threads. All descendants inherit the filter.
 #[cfg(target_os = "linux")]
 pub fn restrict_calls() -> std::io::Result<()> {
+    install(false)
+}
+
+fn door_ports(server: u16, relay: u16, lookup: moss_direct::Lookup) -> Vec<u16> {
+    // With no public lookup both destinations are numeric loopback addresses.
+    let mut ports = vec![server, relay];
+    if matches!(lookup, moss_direct::Lookup::Iroh) {
+        ports.push(53); // Names too long for a datagram. Public lookups use UDP.
+    }
+    ports
+}
+
+#[cfg(target_os = "linux")]
+pub fn restrict_door(
+    server: u16,
+    relay: u16,
+    lookup: moss_direct::Lookup,
+) -> std::io::Result<bool> {
+    let network = files::restrict(None, &door_ports(server, relay, lookup))?;
+    install(true)?;
+    Ok(network)
+}
+
+#[cfg(target_os = "linux")]
+fn install(door: bool) -> std::io::Result<()> {
     use std::io;
     #[cfg(target_arch = "x86_64")]
-    let mut code = filter(X86_64);
+    let mut code = filter(X86_64, door);
     #[cfg(target_arch = "aarch64")]
-    let mut code = filter(AARCH64);
+    let mut code = filter(AARCH64, door);
     let program = libc::sock_fprog {
         len: u16::try_from(code.len()).map_err(io::Error::other)?,
         filter: code.as_mut_ptr(),
@@ -362,9 +532,101 @@ mod tests {
     }
 
     #[test]
+    fn only_public_lookup_adds_the_dns_port() {
+        use moss_direct::Lookup;
+        assert_eq!(door_ports(1234, 2345, Lookup::None), [1234, 2345]);
+        assert_eq!(door_ports(1234, 2345, Lookup::Iroh), [1234, 2345, 53]);
+    }
+
+    #[test]
+    fn door_allows_networking_but_no_process_control() {
+        for (arch, index) in [(X86_64, 0), (AARCH64, 1)] {
+            let code = filter(arch, true);
+            let check = |numbers: [u32; 2], args: &[u64], expected| {
+                let n = numbers[index];
+                assert_eq!(
+                    run(&code, arch, n, args),
+                    expected,
+                    "{arch:x} {n} {args:x?}"
+                );
+                assert_eq!(run(&code, arch, n | (1 << 30), args), DENY);
+                assert_eq!(run(&code, 0x4000_0003, n, args), KILL);
+            };
+            for call in [
+                [42, 203],
+                [49, 200],
+                [44, 206],
+                [46, 211],
+                [47, 212],
+                [291, 20],
+                [288, 242],
+                [299, 243],
+                [307, 269],
+            ] {
+                check(call, &[], ALLOW);
+            }
+            for call in [
+                [59, 221],
+                [322, 281],
+                [101, 117],
+                [310, 270],
+                [311, 271],
+                [62, 129],
+                [200, 130],
+                [234, 131],
+                [165, 40],
+                [321, 280],
+                [425; 2],
+                [426; 2],
+                [427; 2],
+                [175, 105],
+                [176, 106],
+                [313, 273],
+                [248, 217],
+                [249, 218],
+                [250, 219],
+                [424; 2],
+                [438; 2],
+                [u32::MAX; 2],
+            ] {
+                check(call, &[], DENY);
+            }
+            let socket = [41, 198];
+            let pair = [53, 199];
+            for kind in [1, 0x80802] {
+                check(pair, &[1, kind], ALLOW);
+                check(socket, &[1, kind], DENY);
+                for family in [2, 10] {
+                    check(socket, &[family, kind], ALLOW);
+                    check(pair, &[family, kind], DENY);
+                    check(socket, &[family, 3], DENY);
+                }
+            }
+            check(pair, &[1, 3], DENY);
+            check(socket, &[16, 0x80003, 0], ALLOW);
+            check(socket, &[16, 3, 1], DENY);
+            check(socket, &[17, 2], DENY);
+            check(socket, &[2, 5], DENY);
+            for family in [2, 10] {
+                check(socket, &[family, 1, 6], ALLOW);
+                check(socket, &[family, 0x80802, 17], ALLOW);
+                check(socket, &[family, 1, 262], DENY); // MPTCP
+                check(socket, &[family, 1, 132], DENY); // SCTP
+            }
+            for (call, flags) in [([44, 206], 3), ([46, 211], 2), ([307, 269], 3)] {
+                let mut args = [0; 4];
+                args[flags] = 0x4040; // MSG_NOSIGNAL and MSG_DONTWAIT
+                check(call, &args, ALLOW);
+                args[flags] |= 0x2000_0000;
+                check(call, &args, DENY);
+            }
+        }
+    }
+
+    #[test]
     fn only_native_calls_with_safe_arguments_pass() {
         for (arch, index) in [(0xc000_003e, 0), (0xc000_00b7, 1)] {
-            let code = filter(arch);
+            let code = filter(arch, false);
             let check = |numbers: [u32; 2], args: &[u64], expected| {
                 let number = numbers[index];
                 assert_eq!(

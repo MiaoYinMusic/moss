@@ -9,9 +9,14 @@ use crate::{Session, SessionError, Setup};
 use super::invite;
 
 /// The connection, for the Share dialog.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct SharingState {
     pub status: SharingStatus,
+    /// How the server is reached now. None while offline or on this Mac.
+    pub route: Option<moss_sync::Route>,
+    /// The checkbox, including any unconfirmed change. None hides it.
+    pub listed: Option<bool>,
+    pub listing_error: Option<String>,
     /// What the others paste into Join. `None` while the project is not shared.
     pub invite: Option<String>,
     /// The server runs in this copy of Moss. While it is closed, the others work
@@ -24,6 +29,21 @@ pub struct SharingState {
     pub uploads: Option<usize>,
     /// Failed or skipped files and scan errors for the Share dialog.
     pub upload_errors: Vec<String>,
+}
+
+impl std::fmt::Debug for SharingState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SharingState")
+            .field("status", &self.status)
+            .field("route", &self.route)
+            .field("listed", &self.listed)
+            .field("listing_error", &self.listing_error)
+            .field("is_host", &self.is_host)
+            .field("unsent", &self.unsent)
+            .field("uploads", &self.uploads)
+            .field("upload_errors", &self.upload_errors)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -69,6 +89,32 @@ pub struct FollowState {
     pub leader: Option<PersonId>,
 }
 
+/// Identity of a recent copy. Leaving a project keeps the history on disk.
+pub struct SharedCopy {
+    pub server: String,
+    pub project: moss_sync::Id,
+    pub left: bool,
+}
+
+impl SharedCopy {
+    /// Recheck the chooser's entry before opening can repair or write the folder.
+    pub fn check(path: &Path, invite: &moss_sync::Invite, left: bool) -> Result<(), SessionError> {
+        if Session::shared_project(path).is_some_and(|copy| {
+            copy.project == invite.project
+                && copy.left == left
+                && copy
+                    .server
+                    .eq_ignore_ascii_case(&invite.address.to_string())
+        }) && path.join("changes.log").is_file()
+        {
+            return Ok(());
+        }
+        Err(SessionError::say(
+            "This folder now holds another project. Choose a session again from the refreshed list.",
+        ))
+    }
+}
+
 /// Only an explicit, checked Join can grant permission without prompting.
 pub struct PreparedJoin(moss_model::Editor);
 
@@ -109,6 +155,19 @@ impl Session {
         self.sharing.begin_share(&mut self.core)
     }
 
+    /// Choose before sharing, or change the listing for everybody.
+    /// A new share can publish only on its creation connection. Repeating
+    /// that choice could override someone else's removal. Moss retries
+    /// removal on reconnect until the server confirms it.
+    pub fn set_listed(&mut self, listed: bool) -> Result<(), SessionError> {
+        self.sharing.set_listed(&mut self.core, listed)
+    }
+
+    /// Identify a recent copy without locking it or replaying its history.
+    pub fn shared_project(path: &Path) -> Option<SharedCopy> {
+        invite::shared_project(path)
+    }
+
     /// Ends the connection. Everybody keeps a copy of the project.
     pub fn stop_sharing(&mut self) -> Result<(), SessionError> {
         self.sharing.stop_sharing(&mut self.core)
@@ -138,7 +197,17 @@ impl Session {
         me: moss_model::Person,
         tls: moss_sync::TlsOptions,
     ) -> Result<PreparedJoin, SessionError> {
-        invite::prepare_join(text, path, me, tls).map(PreparedJoin)
+        invite::prepare_join(&invite::read(text)?, path, me, tls, false).map(PreparedJoin)
+    }
+
+    /// Rejoin a copy selected from the session list. Run on a worker.
+    pub fn prepare_rejoin(
+        invite: &moss_sync::Invite,
+        path: &Path,
+        me: moss_model::Person,
+        tls: moss_sync::TlsOptions,
+    ) -> Result<PreparedJoin, SessionError> {
+        invite::prepare_join(invite, path, me, tls, true).map(PreparedJoin)
     }
 
     pub fn finish_join(join: PreparedJoin, setup: Setup) -> Result<Self, SessionError> {
@@ -150,6 +219,7 @@ impl Session {
         Self::with_editor(join.0, setup)
     }
 
+    /// Another process hosts this share, including a server on loopback.
     /// Includes a new server share still waiting for its invitation.
     pub fn sharing_through_server(&self) -> bool {
         self.sharing.through_server()
@@ -158,12 +228,17 @@ impl Session {
     /// Capture deferred plug-in edits before Close, Quit or Save As. Returns
     /// the reason to ask before disconnecting from the sharing server.
     pub fn prepare_to_disconnect(&mut self) -> Option<String> {
+        let removing = self.sharing.listing_wish == Some(false);
+        let warning = "This project is still in the server's session list.";
         if !self.sharing_through_server() {
-            return None;
+            return removing.then(|| warning.to_owned());
         }
         self.sharing.pending_settings |= self.sounds.finish_settings(&mut self.core, false);
         let sharing = self.sharing();
         let mut pending = Vec::new();
+        if removing {
+            pending.push(warning.to_owned());
+        }
         if sharing.invite.is_none() {
             pending.push("Moss is still starting the share.".to_owned());
         }
@@ -196,7 +271,14 @@ impl Session {
                 "Moss still needs to check or upload {count} files."
             )),
             None if pending.is_empty() => {
-                pending.push("Moss hasn’t finished checking files for upload.".to_owned())
+                // Even a text edit schedules a rescan. An empty folder has
+                // nothing to upload while the worker catches up.
+                let empty = self.editor().folder().is_some_and(|folder| {
+                    std::fs::read_dir(folder.files()).is_ok_and(|mut files| files.next().is_none())
+                });
+                if !empty {
+                    pending.push("Moss hasn’t finished checking files for upload.".to_owned());
+                }
             }
             None => {}
         }
@@ -226,4 +308,44 @@ impl Session {
     pub fn follow_state(&self) -> FollowState {
         self.sharing.follow_state()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn loopback_uploads_warn_before_closing_even_without_a_saved_server() {
+    use crate::support::Rig;
+    let mut owner = Rig::new("Anna");
+    let server =
+        moss_sync::Server::start_with_key(owner.folder().join("relay"), 0, Some([7; 32])).unwrap();
+    owner
+        .profile
+        .add_server(
+            moss_sync::ServerLink {
+                address: server.address().into(),
+                key: [7; 32],
+            }
+            .into(),
+        )
+        .unwrap();
+    owner.begin_share().unwrap();
+    assert!(owner.sharing_through_server());
+    owner.until("invitation", |s| s.sharing().invite.is_some());
+    let mut guest = Rig::without_project("Ben");
+    guest.join(owner.sharing().invite.as_deref().unwrap());
+    guest.until("caught up", |s| {
+        s.sharing().unsent == 0 && s.sharing().uploads == Some(0)
+    });
+    guest.core.store.put_bytes(b"recording", "wav").unwrap();
+    guest.sharing.files.look_again();
+    guest.until("only audio left", |s| {
+        s.sharing().uploads == Some(1) && s.sharing().unsent == 0
+    });
+    assert!(
+        guest
+            .prepare_to_disconnect()
+            .unwrap()
+            .contains("upload 1 file")
+    );
+    guest.until("audio sent", |s| s.sharing().uploads == Some(0));
+    assert!(guest.prepare_to_disconnect().is_none());
 }

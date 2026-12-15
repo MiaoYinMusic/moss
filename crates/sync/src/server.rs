@@ -1,20 +1,23 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs::{self, File};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::log::{self, Log};
 use crate::space::{self, Space};
-use crate::wire::{self, Hello, Reply, Request, invalid};
-use crate::{Id, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room, files, hex};
+use crate::wire::{self, BAD_INVITE, Hello, Reply, Request, invalid};
+use crate::{
+    Id, ListedSession, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room, files, hex, valid_listing,
+};
 
 const QUEUE: usize = 128;
 // Two full download windows. Small control replies have their own count limit.
@@ -60,7 +63,7 @@ impl Server {
         Self::start_with_limits(folder, address, None, u64::MAX, 0)
     }
 
-    /// A key restricts creation only. Existing folders keep their project secrets.
+    /// A key restricts creation and enables listing. Each project keeps its own secret.
     pub fn start_with_key(
         folder: impl AsRef<Path>,
         address: impl ToString,
@@ -417,6 +420,8 @@ fn accept(listener: TcpListener, projects: &Projects) {
 struct ProjectSlot {
     key: Mutex<Option<[u8; 32]>>,
     project: Mutex<Option<Arc<Project>>>,
+    // Listing presence must not wait for history indexing.
+    live: Arc<Mutex<Live>>,
 }
 
 #[derive(Default)]
@@ -429,6 +434,14 @@ struct Projects {
     root: PathBuf,
     stop: Arc<AtomicBool>,
     registry: Mutex<Registry>,
+    scanning: Mutex<Scan>,
+    scan_finished: Condvar,
+}
+
+#[derive(Default)]
+struct Scan {
+    busy: bool,
+    waiting: usize,
 }
 
 #[derive(Default)]
@@ -440,7 +453,10 @@ struct Registry {
 
 const NEED_KEY: &str =
     "This server needs its server key to share a new project. Enter it in Settings → Sharing.";
-const BAD_INVITE: &str = "Cannot join. Check the invite and try again.";
+const NO_KEY: &str = "This server has no server key, so it cannot list its sessions. Ask the owner to configure a server key or send a project invitation.";
+const LIST_BUSY: &str = "The sharing server is busy listing sessions. Try again in a moment.";
+const LIST_ERROR: &str =
+    "Cannot list sessions. Ask the owner to check the server folder and its permissions.";
 
 // A lost key must never let a new invite claim old files.
 fn unclaimed(folder: &Path) -> io::Result<bool> {
@@ -543,6 +559,15 @@ impl Registry {
 }
 
 impl Projects {
+    fn accepts_key(&self, hello: &Hello) -> bool {
+        self.key.as_ref().is_none_or(|expected| {
+            hello
+                .key
+                .as_ref()
+                .is_some_and(|given| same_key(expected, given))
+        })
+    }
+
     fn get(
         &self,
         hello: &Hello,
@@ -554,12 +579,7 @@ impl Projects {
             if hello.seen != 0 {
                 return Ok(Err(BAD_INVITE));
             }
-            if let Some(expected) = &self.key
-                && !hello
-                    .key
-                    .as_ref()
-                    .is_some_and(|given| same_key(expected, given))
-            {
+            if !self.accepts_key(hello) {
                 return Ok(Err(NEED_KEY));
             }
         }
@@ -578,16 +598,177 @@ impl Projects {
             return Ok(Ok(project.clone()));
         }
         let log = Log::open_in(&folder.join("changes"), space.clone())?;
+        // Welcome covers the project directory, its key and the new history.
+        // Retry both syncs even if the names survived a previous failed attempt.
+        space.sync_folder(&folder)?;
+        space.sync_folder(&self.root)?;
         let project = Arc::new(Project {
             published: AtomicU64::new(log.count()),
             log: Mutex::new(log),
+            listing: Mutex::new(space.clone()),
             files: files::Store::open(folder.clone(), self.stop.clone(), space),
             folder,
-            live: Mutex::default(),
+            live: slot.live.clone(),
         });
         *entry = Some(project.clone());
         Ok(Ok(project))
     }
+
+    fn list(&self, wait: Duration) -> Result<Vec<ListedSession>, &'static str> {
+        let mut scan = self.scanning.lock().expect("list sessions");
+        // Leave workers free for greetings even during a slow disk scan.
+        if scan.busy {
+            if scan.waiting >= 8 {
+                return Err(LIST_BUSY);
+            }
+            scan.waiting += 1;
+            scan = self
+                .scan_finished
+                .wait_timeout_while(scan, wait, |scan| scan.busy)
+                .expect("list sessions")
+                .0;
+            scan.waiting -= 1;
+            if scan.busy {
+                return Err(LIST_BUSY);
+            }
+        }
+        scan.busy = true;
+        drop(scan);
+        let result = self.scan();
+        self.scanning.lock().expect("list sessions").busy = false;
+        self.scan_finished.notify_one();
+        result.map_err(|_| LIST_ERROR)
+    }
+
+    fn scan(&self) -> io::Result<Vec<ListedSession>> {
+        let mut newest = BTreeMap::new();
+        for entry in fs::read_dir(&self.root)? {
+            if self.stop.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let entry = entry?;
+            let file_name = entry.file_name();
+            let Some(id) = file_name.to_str().and_then(|s| crate::decode::<16>(s).ok()) else {
+                continue;
+            };
+            if file_name != hex(&id).as_str() || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let folder = entry.path();
+            let Ok(Some((secret, name))) = read_listing(&folder) else {
+                continue;
+            };
+            // Never open or repair a log just to find its last edit.
+            let Ok(changed) = fs::metadata(folder.join("changes")).and_then(|m| m.modified())
+            else {
+                continue;
+            };
+            newest.insert(
+                (changed, id),
+                ListedSession {
+                    project: id,
+                    secret,
+                    name,
+                    people: Vec::new(),
+                    changed: changed
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                },
+            );
+            if newest.len() > wire::MAX_SESSIONS {
+                newest.pop_first();
+            }
+        }
+        let mut sessions: Vec<_> = newest.into_values().rev().collect();
+        self.add_people(&mut sessions);
+        Ok(sessions)
+    }
+
+    fn add_people(&self, sessions: &mut [ListedSession]) {
+        let rooms: HashMap<_, _> = self
+            .registry
+            .lock()
+            .expect("project registry")
+            .entries
+            .iter()
+            .map(|(id, slot)| (*id, slot.live.clone()))
+            .collect();
+        for session in sessions {
+            if let Some(live) = rooms.get(&session.project) {
+                session.people = live
+                    .lock()
+                    .expect("room")
+                    .people()
+                    .map(|p| Person {
+                        id: p.id,
+                        name: p.name.clone(),
+                        colour: p.colour,
+                        status: vec![],
+                    })
+                    .collect();
+            }
+        }
+    }
+}
+
+// A damaged or stale listing must not disclose a different project's secret.
+fn read_listing(folder: &Path) -> io::Result<Option<([u8; 32], String)>> {
+    fn small_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_file() || meta.len() > limit {
+            return Err(invalid(LIST_ERROR));
+        }
+        let mut bytes = Vec::new();
+        File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(invalid(LIST_ERROR));
+        }
+        Ok(bytes)
+    }
+    let key = small_file(&folder.join("key"), 32)?
+        .try_into()
+        .map_err(|_| invalid(LIST_ERROR))?;
+    let bytes = match small_file(&folder.join("listing"), (32 + 2 + MAX_NAME) as u64) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    let (secret, name): ([u8; 32], String) = wire::decode(&bytes)?;
+    if !valid_listing(&name) || !same_key(&key, &Sha256::digest(secret).into()) {
+        return Err(invalid(LIST_ERROR));
+    }
+    Ok(Some((secret, name)))
+}
+
+fn write_listing(
+    folder: &Path,
+    space: &Space,
+    secret: &[u8; 32],
+    name: Option<&str>,
+) -> io::Result<()> {
+    let path = folder.join("listing");
+    let temp = folder.join("listing.tmp");
+    space.replace_listing(&temp, None)?;
+    let Some(name) = name else {
+        space.replace_listing(&path, None)?;
+        // A retry after a failed sync may already see the name gone.
+        return space.sync_folder(folder);
+    };
+    let bytes = wire::encode(&(secret, name))?;
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = space
+        .grow(bytes.len() as u64, None, || file.write_all(&bytes))
+        .and_then(|_| file.sync_all())
+        .and_then(|_| space.replace_listing(&path, Some(&temp)));
+    if result.is_err() {
+        let _ = space.replace_listing(&temp, None);
+    }
+    result?;
+    space.sync_folder(folder)
 }
 
 fn same_key(a: &[u8; 32], b: &[u8; 32]) -> bool {
@@ -596,10 +777,70 @@ fn same_key(a: &[u8; 32], b: &[u8; 32]) -> bool {
 
 struct Project {
     folder: PathBuf,
+    // Serialize subscription snapshots, writes and broadcasts, without
+    // holding the room lock over a disk operation.
+    listing: Mutex<Space>,
     log: Mutex<Log>,
     published: AtomicU64,
     files: files::Store,
-    live: Mutex<Live>,
+    live: Arc<Mutex<Live>>,
+}
+
+impl Project {
+    fn subscribe(&self, socket: &Arc<TcpStream>) -> io::Result<bool> {
+        let _listing = self.listing.lock().expect("listing");
+        let Ok(listing) = read_listing(&self.folder) else {
+            // No snapshot is safer than claiming a public project is private.
+            return Ok(false);
+        };
+        let name = listing.map(|(_, name)| name);
+        let mut live = self.live.lock().expect("room");
+        let peer = live
+            .peers
+            .iter_mut()
+            .find(|p| Arc::ptr_eq(&p.socket, socket))
+            .ok_or(io::ErrorKind::ConnectionAborted)?;
+        peer.listing = true;
+        enqueue(
+            &peer.tx,
+            Reply::Listed {
+                name,
+                confirmed: false,
+            },
+        )?;
+        Ok(true)
+    }
+
+    fn set_listed(
+        &self,
+        socket: &Arc<TcpStream>,
+        secret: &[u8; 32],
+        name: Option<String>,
+    ) -> Result<(), &'static str> {
+        if name.as_deref().is_some_and(|n| !valid_listing(n)) {
+            return Err(crate::INVALID_LISTING);
+        }
+        let space = self.listing.lock().expect("listing");
+        if let Err(e) = write_listing(&self.folder, &space, secret, name.as_deref()) {
+            return Err(if space::full(&e) {
+                space::reason(&e)
+            } else {
+                "Cannot save the listing. Ask the owner to check the server folder and its permissions."
+            });
+        }
+        for peer in &self.live.lock().expect("room").peers {
+            if peer.listing {
+                let reply = Reply::Listed {
+                    name: name.clone(),
+                    confirmed: Arc::ptr_eq(&peer.socket, socket),
+                };
+                if enqueue(&peer.tx, reply).is_err() {
+                    let _ = peer.socket.shutdown(Shutdown::Both);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -629,7 +870,10 @@ impl Outbox {
                         .map(|p| p.name.capacity() + p.status.capacity())
                         .sum::<usize>()
             }
-            Reply::Refused(reason) => reason.capacity(),
+            Reply::Refused(reason) | Reply::ListingFailed(reason) => reason.capacity(),
+            Reply::Listed {
+                name: Some(name), ..
+            } => name.capacity(),
             Reply::Change(_, change) => change.bytes.capacity(),
             _ => 0,
         }
@@ -678,6 +922,7 @@ impl Outbox {
 }
 
 struct Peer {
+    listing: bool,
     person: Person,
     socket: Arc<TcpStream>,
     tx: Outbox,
@@ -693,14 +938,18 @@ impl Live {
         }
     }
 
-    fn presence(&self) {
+    fn people(&self) -> impl Iterator<Item = &Person> {
         // One row per person. Keep every connection subscribed and fall
         // back to its previous status if the most active copy leaves.
         let mut people = BTreeMap::new();
         for peer in &self.peers {
             people.insert(peer.person.id, &peer.person);
         }
-        self.broadcast(Reply::People(people.into_values().cloned().collect()));
+        people.into_values()
+    }
+
+    fn presence(&self) {
+        self.broadcast(Reply::People(self.people().cloned().collect()));
     }
 }
 
@@ -708,6 +957,14 @@ impl Live {
 struct Refusals(HashMap<&'static str, (Instant, u64)>);
 
 impl Refusals {
+    fn report(&mut self, prefix: &str, reason: &'static str) {
+        if let Some(skipped) = self.record(Instant::now(), reason) {
+            report(format!(
+                "{prefix} refused: {reason} ({skipped} similar refusals omitted)"
+            ));
+        }
+    }
+
     fn record(&mut self, at: Instant, kind: &'static str) -> Option<u64> {
         if let Some((last, skipped)) = self.0.get_mut(kind) {
             if at.duration_since(*last) < Duration::from_secs(60) {
@@ -744,16 +1001,11 @@ fn log_queue(mut output: impl Write + Send + 'static) -> mpsc::SyncSender<String
 
 fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io::Result<()> {
     let refuse = |prefix: &str, reason: &'static str| {
-        let skipped = projects
+        projects
             .refusals
             .lock()
             .expect("refusals")
-            .record(Instant::now(), reason);
-        if let Some(skipped) = skipped {
-            report(format!(
-                "{prefix} refused: {reason} ({skipped} similar refusals omitted)"
-            ));
-        }
+            .report(prefix, reason);
         wire::write(socket.as_ref(), &Reply::Refused(reason.into()))
     };
     // Accepted sockets can inherit O_NONBLOCK on macOS.
@@ -786,6 +1038,21 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     // Settings probes have no project and must leave the server folder untouched.
     if hello.seen == wire::CHECK_SERVER {
         return wire::write(socket.as_ref(), &Reply::Checked);
+    }
+    if matches!(hello.seen, wire::LIST_SESSIONS | wire::CHECK_KEY) {
+        if !projects.accepts_key(&hello) {
+            return refuse("--------", NEED_KEY);
+        }
+        if hello.seen == wire::CHECK_KEY {
+            return wire::write(socket.as_ref(), &Reply::Checked);
+        }
+        if projects.key.is_none() {
+            return refuse("--------", NO_KEY);
+        }
+        return match projects.list(Duration::from_secs(5)) {
+            Ok(sessions) => wire::write(socket.as_ref(), &Reply::Sessions(sessions)),
+            Err(reason) => refuse("--------", reason),
+        };
     }
     let prefix = hex(&hello.project[..4]);
     let deny = |reason| refuse(&prefix, reason);
@@ -823,14 +1090,14 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
     };
     wire::write(socket.as_ref(), &Reply::Welcome)?;
     report(format!("{prefix} joined"));
-    let id = hello.person.id;
     {
         let mut live = project.live.lock().expect("room");
         if let Some(room) = live.room {
             enqueue(&tx, Reply::Room(room))?;
         }
         live.peers.push(Peer {
-            person: hello.person,
+            listing: false,
+            person: hello.person.clone(),
             socket: socket.clone(),
             tx: tx.clone(),
         });
@@ -861,7 +1128,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
             }
         });
         if writer.is_ok() && uploader.is_ok() {
-            let _ = read_loop(socket, id, &project, &tx, uploads);
+            let _ = read_loop(socket, &hello, &project, &tx, uploads, &projects.refusals);
         } else {
             drop(uploads);
         }
@@ -922,27 +1189,49 @@ fn write_loop(
 
 fn read_loop(
     socket: &Arc<TcpStream>,
-    id: Id,
+    hello: &Hello,
     project: &Project,
     tx: &Outbox,
     uploads: mpsc::SyncSender<Request>,
+    refusals: &Mutex<Refusals>,
 ) -> io::Result<()> {
     let mut reader = wire::Reader::new(socket);
     let mut read_already = None;
     let mut refused = None;
+    let mut first_ping = true;
+    let mut wants_listing = false;
+    let mut subscribed = false;
     loop {
         let request = match read_already.take() {
             Some(request) => request,
             None => reader.read(wire::FRAME_LIMIT, || enqueue(tx, Reply::Alive))?,
         };
         match request {
-            Request::Ping { t0 } => enqueue(
-                tx,
-                Reply::Pong {
-                    t0: t0.saturating_abs(),
-                    time: wire::now(),
-                },
-            )?,
+            Request::Ping { t0 } => {
+                enqueue(
+                    tx,
+                    Reply::Pong {
+                        t0: t0.saturating_abs(),
+                        time: wire::now(),
+                    },
+                )?;
+                if first_ping {
+                    wants_listing = t0 == wire::LIST_PING;
+                    first_ping = false;
+                }
+                if wants_listing && !subscribed {
+                    subscribed = project.subscribe(socket)?;
+                }
+            }
+            Request::SetListed(name) if subscribed => {
+                if let Err(reason) = project.set_listed(socket, &hello.secret, name) {
+                    refusals
+                        .lock()
+                        .expect("refusals")
+                        .report(&hex(&hello.project[..4]), reason);
+                    enqueue(tx, Reply::ListingFailed(reason.into()))?;
+                }
+            }
             Request::Send(change) if change.bytes.len() <= MAX_CHANGE => {
                 // Ignore only the edits already in flight behind a refused
                 // batch. Reads and heartbeats must still get an answer.
@@ -1002,7 +1291,7 @@ fn read_loop(
             Request::Room(mut room) if room.valid() => {
                 let mut live = project.live.lock().expect("room");
                 room.number = live.room.map_or(1, |last| last.number + 1);
-                room.controller = id;
+                room.controller = hello.person.id;
                 live.room = Some(room);
                 live.broadcast(Reply::Room(room));
             }
@@ -1208,6 +1497,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_eight_list_requests_wait_for_the_scan() {
+        let temp = crate::tests::Temp::new();
+        let projects = Projects {
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        projects.scanning.lock().unwrap().busy = true;
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| assert!(projects.list(Duration::from_secs(3)).is_ok()));
+            }
+            let start = Instant::now();
+            while projects.scanning.lock().unwrap().waiting < 8 {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                thread::sleep(Duration::from_millis(1));
+            }
+            let start = Instant::now();
+            let ninth = projects.list(Duration::from_secs(1));
+            let elapsed = start.elapsed();
+            projects.scanning.lock().unwrap().busy = false;
+            projects.scan_finished.notify_one();
+            assert_eq!(ninth, Err(LIST_BUSY));
+            assert!(elapsed < Duration::from_millis(500));
+        });
+        assert_eq!(projects.scanning.lock().unwrap().waiting, 0);
+    }
+
+    #[test]
+    fn listing_waits_for_one_scan_and_releases_the_slot_on_error() {
+        let temp = crate::tests::Temp::new();
+        let projects = Projects {
+            root: temp.0.join("missing"),
+            ..Projects::default()
+        };
+        let wait = Duration::from_millis(20);
+        projects.scanning.lock().unwrap().busy = true;
+        let start = Instant::now();
+        assert_eq!(projects.list(wait), Err(LIST_BUSY));
+        assert!(start.elapsed() >= wait);
+        projects.scanning.lock().unwrap().busy = false;
+        assert_eq!(projects.list(wait), Err(LIST_ERROR));
+        fs::create_dir(&projects.root).unwrap();
+        assert!(projects.list(wait).unwrap().is_empty());
+    }
+
     fn hello() -> Hello {
         Hello {
             project: [1; 16],
@@ -1221,6 +1556,83 @@ mod tests {
                 status: Vec::new(),
             },
             seen: 0,
+        }
+    }
+
+    #[test]
+    fn directory_sync_errors_prevent_confirmation_even_on_retry() {
+        let temp = crate::tests::Temp::new();
+        let mut projects = Projects {
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        let hello = hello();
+        let folder = temp.0.join(hex(&hello.project));
+        for path in [&temp.0, &folder] {
+            projects.space.fail_sync = Some(path.clone());
+            assert!(projects.get(&hello, || Ok(())).is_err());
+        }
+        projects.space.fail_sync = None;
+        let project = projects.get(&hello, || Ok(())).unwrap().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let list = |name: Option<&str>| {
+            project.set_listed(&socket, &hello.secret, name.map(str::to_owned))
+        };
+        list(Some("Song")).unwrap();
+        project.listing.lock().unwrap().fail_sync = Some(folder.clone());
+        assert!(list(Some("Renamed")).is_err());
+        assert!(list(None).is_err());
+        assert!(!folder.join("listing").exists());
+        assert!(list(None).is_err());
+        project.listing.lock().unwrap().fail_sync = None;
+        list(None).unwrap();
+
+        projects.space.fail_sync = Some(folder.clone());
+        let store = files::Store::open(folder, projects.stop.clone(), projects.space);
+        let hash = Sha256::digest(b"x").into();
+        assert!(store.put(hash, 1, 0, b"x".to_vec()).is_err());
+        assert!(matches!(store.offer(hash, 1).unwrap(), Reply::Resume(_, 1)));
+    }
+
+    #[test]
+    fn unreadable_listing_or_key_waits_for_another_ping_on_the_same_connection() {
+        for file in ["listing", "key"] {
+            let temp = crate::tests::Temp::new();
+            let server = Server::start(&temp.0, 0).unwrap();
+            let socket = TcpStream::connect(server.address()).unwrap();
+            let deadline = Instant::now() + GREETING;
+            let next = || wire::read::<Reply>(&socket, wire::FRAME_LIMIT, deadline).unwrap();
+            let hello = hello();
+            assert!(matches!(
+                wire::greet(&socket, &hello, deadline).unwrap(),
+                Reply::Welcome
+            ));
+            assert!(matches!(next(), Reply::People(_)));
+            let folder = temp.0.join(hex(&hello.project));
+            write_listing(&folder, &Space::default(), &hello.secret, Some("Song")).unwrap();
+            let path = folder.join(file);
+            let saved = folder.join("saved");
+            fs::rename(&path, &saved).unwrap();
+            fs::create_dir(&path).unwrap();
+            wire::write(
+                &socket,
+                &Request::Ping {
+                    t0: wire::LIST_PING,
+                },
+            )
+            .unwrap();
+            assert!(matches!(next(), Reply::Pong { .. }));
+            // The status echo follows the snapshot attempt.
+            wire::write(&socket, &Request::Status(vec![1])).unwrap();
+            assert!(matches!(next(), Reply::People(_)));
+            fs::remove_dir(&path).unwrap();
+            fs::rename(saved, path).unwrap();
+            wire::write(&socket, &Request::Ping { t0: 7 }).unwrap();
+            assert!(matches!(next(), Reply::Pong { t0: 7, .. }));
+            assert!(
+                matches!(next(), Reply::Listed { name: Some(name), confirmed: false } if name == "Song")
+            );
         }
     }
 
@@ -1291,7 +1703,15 @@ mod tests {
                 }
                 client.shutdown(Shutdown::Write).unwrap();
             });
-            let error = read_loop(&socket, [0; 16], &project, &tx, uploads).unwrap_err();
+            let error = read_loop(
+                &socket,
+                &hello(),
+                &project,
+                &tx,
+                uploads,
+                &projects.refusals,
+            )
+            .unwrap_err();
             assert!(
                 matches!(requests.recv(), Ok(Request::Put { bytes, .. }) if bytes.len() == crate::CHUNK_SIZE)
             );
