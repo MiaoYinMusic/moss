@@ -101,6 +101,10 @@ COPYFILE_DISABLE=1 tar -czf - . | ssh "$1" "channel=$channel;" '
         cargo build --offline --locked --release -p moss-sync --bin moss-server
     server="$HOME/moss-relay/bin/moss-server"
     install -m 755 "$work/target/release/moss-server" "$work/server"
+    if ! "$work/server" 2>&1 | grep -q "Landlock and seccomp"; then
+        echo "Kept the installed server. The new build does not isolate itself." >&2
+        exit 1
+    fi
     if [ -x "$server" ] && [ ! -e "$server.previous" ]; then
         install -m 755 "$server" "$work/previous"
         ln "$work/previous" "$server.previous"

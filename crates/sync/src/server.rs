@@ -30,6 +30,24 @@ pub struct ProjectLimits {
     pub changes: u64,
 }
 
+impl ProjectLimits {
+    fn validate(&self) -> io::Result<()> {
+        if !(1..wire::MAX_CLIENTS).contains(&self.connections) {
+            return Err(invalid(format!(
+                "Choose between 1 and {} connections per project.",
+                wire::MAX_CLIENTS - 1
+            )));
+        }
+        Ok(())
+    }
+
+    fn open(&self, root: &Path, max: u64, reserve: u64) -> io::Result<Space> {
+        let mut space = Space::open(root, max, reserve, self.bytes)?;
+        space.max_changes = self.changes;
+        Ok(space)
+    }
+}
+
 pub struct Server {
     address: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -124,11 +142,47 @@ impl Server {
         reserve: u64,
         project: ProjectLimits,
     ) -> io::Result<Self> {
-        Self::start_in(folder, address, key, project.connections, |root| {
-            let mut space = Space::open(root, max, reserve, project.bytes)?;
-            space.max_changes = project.changes;
-            Ok(space)
-        })
+        project.validate()?;
+        let address = Self::parse_address(address)?;
+        fs::create_dir_all(&folder)?;
+        Self::start_in(
+            folder,
+            || TcpListener::bind(address),
+            key,
+            project.connections,
+            |root| project.open(root, max, reserve),
+        )
+    }
+
+    /// A bare port listens on loopback. Never resolve a host name.
+    pub fn parse_address(address: impl ToString) -> io::Result<SocketAddr> {
+        let address = address.to_string();
+        match address.parse::<u16>() {
+            Ok(port) => Ok(SocketAddr::from(([127, 0, 0, 1], port))),
+            Err(_) => address
+                .parse()
+                .map_err(|_| invalid("Use a port or an IP address and port.")),
+        }
+    }
+
+    /// Like start_with_quotas, with an existing folder and a bound listener.
+    /// The standalone server can give up the right to bind before starting threads.
+    pub fn serve(
+        folder: impl AsRef<Path>,
+        listener: TcpListener,
+        key: Option<[u8; 32]>,
+        max: u64,
+        reserve: u64,
+        project: ProjectLimits,
+    ) -> io::Result<Self> {
+        project.validate()?;
+        Self::start_in(
+            folder,
+            || Ok(listener),
+            key,
+            project.connections,
+            |root| project.open(root, max, reserve),
+        )
     }
 
     /// Exercise a full history in session tests without writing a million records.
@@ -154,32 +208,18 @@ impl Server {
 
     fn start_in(
         folder: impl AsRef<Path>,
-        address: impl ToString,
+        listen: impl FnOnce() -> io::Result<TcpListener>,
         key: Option<[u8; 32]>,
         project_connections: usize,
         open_space: impl FnOnce(&Path) -> io::Result<Space>,
     ) -> io::Result<Self> {
-        if !(1..wire::MAX_CLIENTS).contains(&project_connections) {
-            return Err(invalid(format!(
-                "Choose between 1 and {} connections per project.",
-                wire::MAX_CLIENTS - 1
-            )));
-        }
-        let address = address.to_string();
-        let address = match address.parse::<u16>() {
-            Ok(port) => SocketAddr::from(([127, 0, 0, 1], port)),
-            Err(_) => address
-                .parse()
-                .map_err(|_| invalid("Use a port or an IP address and port."))?,
-        };
         let root = folder.as_ref().to_owned();
-        fs::create_dir_all(&root)?;
         let guard = File::create(root.join("server.lock"))?;
         guard
             .try_lock()
             .map_err(|_| io::Error::other("Close the other Moss server using this folder."))?;
         let space = open_space(&root)?;
-        let listener = TcpListener::bind(address)?;
+        let listener = listen()?;
         let address = listener.local_addr()?;
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -203,6 +243,11 @@ impl Server {
             stop,
             thread: Some(thread),
         })
+    }
+
+    /// Wait for the accept thread without asking it to stop.
+    pub fn wait(mut self) -> thread::Result<()> {
+        self.thread.take().expect("running server").join()
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -1432,7 +1477,14 @@ mod tests {
         let extra = temp.0.join("extra");
         fs::write(&extra, [0; 4096]).unwrap();
         let space = Space::open(&temp.0, 4160, 0, 4160).unwrap();
-        let server = Server::start_in(&temp.0, 0, None, 8, |_| Ok(space.clone())).unwrap();
+        let server = Server::start_in(
+            &temp.0,
+            || TcpListener::bind("127.0.0.1:0"),
+            None,
+            8,
+            |_| Ok(space.clone()),
+        )
+        .unwrap();
         let client = Client::create(tests::config(server.address(), 1));
         let send = |n| {
             client

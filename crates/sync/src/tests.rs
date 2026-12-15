@@ -762,6 +762,8 @@ pub(crate) fn accept_hello(listener: &TcpListener) -> (TcpStream, Hello) {
         }
     };
     socket.set_nonblocking(false).unwrap();
+    // As the server does. Linux otherwise holds a reply back for 40 ms.
+    socket.set_nodelay(true).unwrap();
     let mut preface = [0; 6];
     wire::read_exact(&socket, &mut preface, deadline).unwrap();
     assert_eq!(&preface, wire::PREFACE);
