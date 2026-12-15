@@ -26,6 +26,7 @@ pub enum ShareState {
 #[derive(Default, Clone, PartialEq)]
 pub struct ShareData {
     pub state: ShareState,
+    pub route: Option<moss_sync::Route>,
     pub unsent: usize,
     pub uploads: Option<usize>,
     pub upload_errors: Vec<String>,
@@ -190,6 +191,22 @@ impl ShareDialog {
             .gap_2()
             .min_h_0()
             .child(div().text_color(colour).child(message))
+            .children(
+                self.data
+                    .route
+                    .filter(|_| self.data.state == ShareState::Connected)
+                    .map(|route| {
+                        div()
+                            .text_xs()
+                            .text_color(theme::text_dim())
+                            .child(match route {
+                                moss_sync::Route::Direct => "Direct connection to the server.",
+                                moss_sync::Route::Entrance => {
+                                    "Through the server’s entrance. Large files can take longer."
+                                }
+                            })
+                    }),
+            )
             .when(!self.data.upload_errors.is_empty(), |shared| {
                 shared.child(
                     div()

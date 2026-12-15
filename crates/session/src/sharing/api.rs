@@ -12,6 +12,8 @@ use super::invite;
 #[derive(Clone, Default, PartialEq)]
 pub struct SharingState {
     pub status: SharingStatus,
+    /// How the server is reached now. None while offline or on this Mac.
+    pub route: Option<moss_sync::Route>,
     /// The checkbox, including any unconfirmed change. None hides it.
     pub listed: Option<bool>,
     pub listing_error: Option<String>,
@@ -33,6 +35,7 @@ impl std::fmt::Debug for SharingState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SharingState")
             .field("status", &self.status)
+            .field("route", &self.route)
             .field("listed", &self.listed)
             .field("listing_error", &self.listing_error)
             .field("is_host", &self.is_host)

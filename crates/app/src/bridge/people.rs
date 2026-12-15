@@ -379,6 +379,7 @@ fn presence(
         .collect::<Vec<_>>();
     let share = ShareData {
         state,
+        route: sharing.route,
         unsent: sharing.unsent,
         uploads: sharing.uploads,
         upload_errors: sharing.upload_errors.clone(),

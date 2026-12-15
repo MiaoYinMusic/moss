@@ -62,6 +62,7 @@ pub(crate) struct Sharing {
     invitation_only: bool,
     listed_on_server: bool,
     listing_wish: Option<bool>,
+    route_at: Option<Instant>,
     // Only needed when Share Again replaces the client with a new one.
     retry_unlisting: bool,
     invite: Option<Invite>,
@@ -292,6 +293,7 @@ impl Sharing {
     /// room, the transport follows.
     pub fn receive(&mut self, core: &mut Core) {
         self.new_listing(core);
+        self.follow_route(core);
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
             self.connect(core);
         }
@@ -328,6 +330,18 @@ impl Sharing {
         }
         let is_connected = self.is_connected();
         self.room.tick(core, self.client.as_ref(), is_connected);
+    }
+
+    /// A connection can start through the entrance and become direct, or go back.
+    fn follow_route(&mut self, core: &mut Core) {
+        let now = Instant::now();
+        if self.route_at.is_some_and(|at| now < at) {
+            return;
+        }
+        self.route_at = Some(now + Duration::from_millis(500));
+        let route = self.client.as_ref().and_then(Client::route);
+        core.changed.sharing |= self.state.route != route;
+        self.state.route = route;
     }
 
     fn creation_failed(&mut self, core: &mut Core, reason: String) {

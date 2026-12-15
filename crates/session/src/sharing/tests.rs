@@ -35,6 +35,20 @@ fn on_server() -> (Rig, moss_sync::Server, moss_sync::test_relay::Relay) {
 }
 
 #[test]
+fn the_dialog_learns_how_the_server_is_reached() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    assert_eq!(shared().sharing().route, None);
+    let (mut rig, server, _relay) = on_server();
+    rig.until("a route", |s| {
+        s.sharing().route == Some(moss_sync::Route::Entrance)
+    });
+    drop(server);
+    rig.until("no route", |s| s.sharing().route.is_none());
+}
+
+#[test]
 fn save_as_it_is_does_not_consent_to_interrupt_an_upload() {
     if !moss_sync::test_relay::available() {
         return;
@@ -199,19 +213,24 @@ fn a_busy_window_cannot_create_after_slow_connection_setup() {
     let deadline = s.sharing.creating.as_ref().unwrap().until;
     listener.set_nonblocking(true).unwrap();
     let mut socket = loop {
-        if let Ok((socket, _)) = listener.accept() {
+        assert!(Instant::now() < deadline);
+        let Ok((mut socket, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(1));
+            continue;
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut preface = [0; 6];
+        socket.read_exact(&mut preface).unwrap();
+        if &preface == b"MOSS\0\x02" {
             break socket;
         }
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(1));
+        // Moss first asks for a direct way. Answer like a server without one.
+        assert_eq!(&preface, b"GET /.");
+        let _ = socket.write_all(b"\0\0\0\x01\x0f");
     };
-    socket.set_nonblocking(false).unwrap();
-    socket
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    let mut preface = [0; 6];
-    socket.read_exact(&mut preface).unwrap();
-    assert_eq!(&preface, b"MOSS\0\x02");
     // No tick to cancel the client. Ready arrives after the original budget
     // but before a fresh timeout starting at the end of TLS would expire.
     std::thread::sleep(

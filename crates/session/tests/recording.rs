@@ -1166,7 +1166,7 @@ fn the_level_is_shown_before_recording() {
     assert_eq!(singer.rig.input_levels(), [0.0]);
     singer.rig.test_input(false).unwrap();
     let mut nobody = Rig::new("Anna");
-    assert_eq!(nobody.input_levels(), []);
+    assert!(nobody.input_levels().is_empty());
     assert!(nobody.test_input(true).is_err());
 }
 

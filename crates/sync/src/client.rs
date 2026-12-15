@@ -705,7 +705,13 @@ impl Worker {
             match result {
                 Ok(()) => break,
                 Err(e) if !self.stopped() => self.emit(Event::Disconnected {
-                    reason: e.to_string(),
+                    reason: match e.kind() {
+                        // The socket's own words name a resource and a number.
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                            "It stopped answering.".into()
+                        }
+                        _ => e.to_string(),
+                    },
                 }),
                 Err(_) => break,
             }

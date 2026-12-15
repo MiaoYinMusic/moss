@@ -1472,6 +1472,7 @@ pub(crate) mod preview {
                             invite,
                             people,
                             is_host,
+                            route: remote.then_some(moss_sync::Route::Direct),
                             listed: remote.then_some(true),
                             listing_error: None,
                         },
