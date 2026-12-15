@@ -93,13 +93,20 @@ def deployment(folder, address, unavailable):
     failures = []
     probe = """#!/bin/bash
 version=VERSION
-if [[ $# == 0 ]]; then exec "$SERVER"; fi
+if [[ $# == 0 ]]; then
+    # The local binary runs on macOS. Model the extra Linux usage line.
+    "$SERVER" 2>&1 | grep -vF 'Landlock'
+    if [[ $MODE != unsafe_new && ( $MODE != unsafe_old || $version != old ) ]]; then
+        echo 'On Linux, Moss isolates the server with Landlock and seccomp before starting any threads.'
+    fi
+    exit 1
+fi
 [[ $* == '--check 127.0.0.1:18795' ]] || exit 2
 echo "$version" >> "$HOME/probes"
 target=$LISTENER
 case $MODE in
     slow) [[ $(wc -l < "$HOME/probes") -ge 2 ]] || target=$UNAVAILABLE ;;
-    rollback|stopped) [[ $version == old ]] || target=$UNAVAILABLE ;;
+    rollback|stopped|unsafe_old) [[ $version == old ]] || target=$UNAVAILABLE ;;
     never|legacy) target=$UNAVAILABLE ;;
 esac
 "$SERVER" --check "$target" || exit 1
@@ -182,6 +189,7 @@ timeout() {
     if [[ $MODE == stall_linger && $2 == loginctl ]]; then return 124; fi
     if [[ $MODE == stall_usage && $2 == "$HOME/moss-relay/bin/moss-server" && $# == 2 ]]; then
         echo "--key-file --check"
+        echo 'On Linux, Moss isolates the server with Landlock and seccomp before starting any threads.'
         return 124
     fi
     if [[ $MODE == "stall-$2" ]] && grep -q restart "$HOME/service"; then
@@ -231,6 +239,8 @@ fake_funnel() {
             failures.append(f"published before protocol check on {mode}")
         if mode in ("never", "legacy", "replaced") and "Funnel remains off" not in result.stderr:
             failures.append("did not report Funnel was left off")
+        if mode in ("unsafe_new", "unsafe_old") and "Landlock and seccomp" not in result.stderr:
+            failures.append(f"missing isolation warning on {mode}")
         if mode.endswith("_linger") and "loginctl enable-linger" not in result.stderr:
             failures.append(f"missing linger instructions on {mode}")
         calls = home / "calls"
@@ -262,6 +272,16 @@ fake_funnel() {
     ok, calls = run("install.sh", original, "stall_usage")
     if ok or calls or not marker.exists() or (home / "service").exists():
         failures.append("accepted partial usage from a timed-out server")
+    reset()
+    marker.write_text(ownership)
+    ok, calls = run("install.sh", original, "unsafe_new", "--funnel")
+    assert not ok and not calls and marker.read_text() == ownership and not (home / "service").exists()
+    reset()
+    marker.write_text(ownership)
+    ok, calls = run("install.sh", original, "unsafe_old")
+    assert not ok and calls == ["off"] and not marker.exists()
+    assert (home / "probes").read_text().split()[-1] == "old"
+    assert (home / "ready").exists() and "stop" not in (home / "service").read_text()
     for mode in ["no_linger", "unknown_linger", "stall_linger"]:
         reset()
         ok, calls = run("install.sh", other, mode, "--funnel")

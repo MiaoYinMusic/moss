@@ -1,7 +1,8 @@
 use std::ffi::OsString;
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::{env, fs, io, thread};
+use std::{env, fs, io, panic};
 
 #[cfg(target_os = "linux")]
 #[path = "../isolation.rs"]
@@ -25,7 +26,13 @@ struct Options {
 }
 
 fn options(mut args: impl Iterator<Item = OsString>) -> io::Result<Options> {
-    let usage = || io::Error::other(USAGE);
+    let usage = || {
+        let mut message = USAGE.to_owned();
+        if cfg!(target_os = "linux") {
+            message.push_str("\nOn Linux, Moss isolates the server with Landlock and seccomp before starting any threads.");
+        }
+        io::Error::other(message)
+    };
     let folder = args.next().ok_or_else(usage)?.into();
     let address = args
         .next()
@@ -83,6 +90,25 @@ fn main() -> ExitCode {
     }
 }
 
+// A scoped worker can panic while its siblings wait for it or a lock it
+// holds. Do not wait for scope cleanup or take the logger's stderr lock.
+fn exit_on_panic() {
+    panic::set_hook(Box::new(|info| {
+        let message = format!("Moss server {info}\n");
+        // SAFETY: Use the live buffer for one best-effort write. A full log
+        // pipe must not prevent a restart. Restore shared descriptor flags.
+        unsafe {
+            let fd = libc::STDERR_FILENO;
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0 {
+                libc::write(fd, message.as_ptr().cast(), message.len());
+                libc::fcntl(fd, libc::F_SETFL, flags);
+            }
+            libc::_exit(1);
+        }
+    }));
+}
+
 fn run() -> io::Result<()> {
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|s| s == "--check") {
@@ -101,6 +127,7 @@ fn run() -> io::Result<()> {
         return Ok(());
     }
     let args = options(args)?;
+    exit_on_panic();
     let key = if let Some(path) = args.key {
         let text = fs::read_to_string(path)
             .map_err(|e| io::Error::other(format!("Check the server key file. {e}")))?;
@@ -108,16 +135,20 @@ fn run() -> io::Result<()> {
     } else {
         None
     };
+    fs::create_dir_all(&args.folder)?;
+    let listener = TcpListener::bind(moss_sync::Server::parse_address(args.address)?)?;
     #[cfg(target_os = "linux")]
     {
-        fs::create_dir_all(&args.folder)?;
         isolation::restrict_files(&args.folder).map_err(|e| {
             io::Error::other(format!("Cannot apply Landlock to the server folder. {e}"))
         })?;
+        isolation::restrict_calls().map_err(|e| {
+            io::Error::other(format!("Cannot apply the server's seccomp filter. {e}"))
+        })?;
     }
-    let server = moss_sync::Server::start_with_quotas(
+    let server = moss_sync::Server::serve(
         args.folder,
-        args.address,
+        listener,
         key,
         args.max,
         args.reserve,
@@ -127,18 +158,57 @@ fn run() -> io::Result<()> {
             changes: args.project_changes,
         },
     )?;
-    #[cfg(target_os = "linux")]
-    isolation::restrict_calls()
-        .map_err(|e| io::Error::other(format!("Cannot apply the server's seccomp filter. {e}")))?;
     println!("Moss listening on {}", server.address());
-    loop {
-        thread::park();
-    }
+    let _ = server.wait();
+    Err(io::Error::other(
+        "The Moss server stopped unexpectedly. Check the server log.",
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_panic_exits_without_waiting_for_the_logger() {
+        const CHILD: &str = "MOSS_PANIC_TEST";
+        if env::var_os(CHILD).is_some() {
+            exit_on_panic();
+            #[cfg(target_os = "linux")]
+            {
+                isolation::restrict_files(&env::current_dir().unwrap()).unwrap();
+                isolation::restrict_calls().unwrap();
+            }
+            let _lock = io::stderr().lock();
+            std::thread::scope(|scope| {
+                scope.spawn(|| panic!("failed in a worker"));
+            });
+            return;
+        }
+        let mut child = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "--test-threads=1",
+                "tests::worker_panic_exits_without_waiting_for_the_logger",
+            ])
+            .env(CHILD, "1")
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the server hung after a worker panic");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("failed in a worker"));
+    }
 
     #[test]
     fn disk_options_are_whole_decimal_gb_in_any_order() {

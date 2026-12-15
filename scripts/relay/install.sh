@@ -26,8 +26,15 @@ fi
 server_usage() {
     before_deadline "$server" 2>&1 || [[ $? == 1 ]]
 }
+has_isolation() {
+    grep -Fxq 'On Linux, Moss isolates the server with Landlock and seccomp before starting any threads.' <<< "$1"
+}
 if ! usage=$(server_usage) || [[ $usage != *--key-file* || $usage != *--check* ]]; then
     echo "Build a version of moss-server with --key-file and --check support before installing." >&2
+    exit 1
+fi
+if ! has_isolation "$usage"; then
+    echo "Build moss-server with Landlock and seccomp isolation before installing." >&2
     exit 1
 fi
 
@@ -173,6 +180,11 @@ if ! systemctl --user "$action" moss-relay.service || ! wait_for_server || ! ver
         # Older servers interpret --check as a data folder.
         if usage=$(server_usage) && [[ $usage == *--check* ]] &&
                 systemctl --user restart moss-relay.service && wait_for_server && verify_listener; then
+            if $public && ! has_isolation "$usage"; then
+                rm -f "$previous"
+                echo "Update failed. Restored the previous server on loopback only. Funnel remains off because this build does not advertise Landlock and seccomp isolation. Rebuild before publishing." >&2
+                exit 1
+            fi
             if $public; then publish; fi
             rm -f "$previous"
             echo "Update failed. Restored the previous Moss server. Check the new build." >&2
