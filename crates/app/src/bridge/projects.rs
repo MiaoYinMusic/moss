@@ -68,6 +68,11 @@ impl Entry {
             })
             .unwrap_or_default();
         Recent {
+            shared: if missing {
+                None
+            } else {
+                Session::shared_project(&self.path)
+            },
             path: self.path,
             name,
             when,
@@ -157,6 +162,27 @@ impl ProjectStore {
         .map_err(|e| format!("Choose another project folder. {e}"))?;
         data.reopen_last = list.reopen_last;
         Ok(data)
+    }
+
+    /// Leave room for a suffix and .moss, even for names from other clients.
+    pub fn copy_name(folder: &Path, title: &str) -> Result<String, String> {
+        let clean = title.replace(|c: char| c.is_control() || matches!(c, '/' | ':'), " ");
+        let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+        let clean = clean.trim_end_matches(".moss").trim_matches([' ', '.']);
+        let clean = clean[..clean.floor_char_boundary(220)].trim_end();
+        let base = if clean.is_empty() { "Untitled" } else { clean };
+        let mut name = base.to_owned();
+        let mut number = 1_u64;
+        loop {
+            match fs::symlink_metadata(folder.join(format!("{name}.moss"))) {
+                Ok(_) => {
+                    number += 1;
+                    name = format!("{base} {number}");
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(name),
+                Err(e) => return Err(format!("Choose another project folder. {e}")),
+            }
+        }
     }
 
     pub fn destination(folder: &Path, name: &str) -> Result<PathBuf, String> {
@@ -324,6 +350,33 @@ pub fn start_event(
                     .await?;
                 notices.extend(notice);
                 Session::with_editor(editor, setup)
+            }
+            StartEvent::OpenSession {
+                path,
+                invite,
+                left: false,
+            } => {
+                let (editor, notice) = cx
+                    .background_spawn(async move {
+                        moss_session::SharedCopy::check(&path, &invite, false).map_err(sentence)?;
+                        ProjectStore::open(&path, me)
+                    })
+                    .await?;
+                notices.extend(notice);
+                Session::with_editor(editor, setup)
+            }
+            StartEvent::OpenSession {
+                path,
+                invite,
+                left: true,
+            } => {
+                let tls = setup.profile.tls_options();
+                let editor = cx
+                    .background_spawn(async move {
+                        Session::prepare_rejoin(&invite, &path, me, tls).map_err(sentence)
+                    })
+                    .await?;
+                Session::finish_join(editor, setup)
             }
             StartEvent::Join {
                 invite,
@@ -647,5 +700,20 @@ mod tests {
             cx.simulate_prompt_answer(answer);
             assert_eq!(task.await, expected);
         }
+    }
+
+    #[test]
+    fn copy_names_are_safe_free_and_fit_in_one_component() {
+        use std::os::unix::fs::symlink;
+        let rig = Rig::without_project("folder");
+        let name = |text: &str| ProjectStore::copy_name(rig.folder(), text).unwrap();
+        assert_eq!(name("../A:/\t🎹\n B.moss"), "A 🎹 B");
+        assert_eq!(name("..:/"), "Untitled");
+        assert_eq!(name(&"a".repeat(200)), "a".repeat(200));
+        assert_eq!(name(&"🥁".repeat(200)), "🥁".repeat(55));
+        std::fs::create_dir(rig.song()).unwrap();
+        symlink("absent", rig.folder().join("Song 2.moss")).unwrap();
+        assert_eq!(name("Song"), "Song 3");
+        assert_eq!(name("Song.moss.moss"), "Song 3");
     }
 }

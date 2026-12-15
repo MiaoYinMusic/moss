@@ -34,12 +34,15 @@ pub(super) fn refusal(reason: &str) -> String {
 }
 
 pub(super) fn prepare_join(
-    text: &str,
+    invite: &Invite,
     path: &Path,
     me: Person,
     tls: TlsOptions,
+    rejoin: bool,
 ) -> Result<Editor, SessionError> {
-    let invite = read(text)?;
+    if rejoin {
+        super::SharedCopy::check(path, invite, true)?;
+    }
     crate::session::check_media_folder(&path.join("files"))?;
     invite.check(&tls).map_err(|error| {
         if matches!(invite.address, Address::Local(_)) && error.kind() != std::io::ErrorKind::InvalidData {
@@ -50,36 +53,51 @@ pub(super) fn prepare_join(
         }
         SessionError::say(refusal(&error.to_string()))
     })?;
-    let mut editor = match Editor::create(path, me.clone()) {
-        // Somebody who was here before, with a new invitation: the port is another
-        // one. What they have done since is in this copy only.
-        Err(FolderError::AlreadyExists(taken)) => {
-            let (editor, _) = Editor::open(path, me.clone()).map_err(|error| match error {
-                FolderError::InUse(_) => error,
-                _ => FolderError::AlreadyExists(taken.clone()),
-            })?;
-            let known = editor.folder().and_then(last_known);
-            // A changed local port is allowed. A different relay would
-            // assign its own numbers to the same history.
-            if !known.is_some_and(|known| {
-                known.project == invite.project
-                    && (known.address == invite.address
-                        || matches!(
-                            (&known.address, &invite.address),
-                            (Address::Local(_), Address::Local(_))
-                        ))
-            }) {
-                return Err(FolderError::AlreadyExists(taken).into());
-            }
-            editor
+    // The folder may have changed while the server answered.
+    let mut editor = if rejoin {
+        super::SharedCopy::check(path, invite, true)?;
+        open_copy(path, me.clone(), invite, false)?
+    } else {
+        match Editor::create(path, me.clone()) {
+            Err(FolderError::AlreadyExists(_)) => open_copy(path, me.clone(), invite, true)?,
+            made => made?,
         }
-        made => made?,
     };
     if let Some(folder) = editor.folder_mut() {
-        remember(folder, &invite)?;
+        remember(folder, invite)?;
     }
     if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
         editor.introduce(&me)?;
+    }
+    Ok(editor)
+}
+
+fn open_copy(
+    path: &Path,
+    me: Person,
+    invite: &Invite,
+    allow_port_change: bool,
+) -> Result<Editor, SessionError> {
+    let (editor, _) = Editor::open(path, me).map_err(|error| match error {
+        FolderError::InUse(_) => error,
+        _ => FolderError::AlreadyExists(path.to_owned()),
+    })?;
+    // Check the locked copy too. Only a pasted invitation can change the
+    // local port. A different relay would number the same history again.
+    let known = editor.folder().and_then(last_known);
+    if !known.is_some_and(|known| {
+        known.project == invite.project
+            && (known
+                .address
+                .to_string()
+                .eq_ignore_ascii_case(&invite.address.to_string())
+                || (allow_port_change
+                    && matches!(
+                        (&known.address, &invite.address),
+                        (Address::Local(_), Address::Local(_))
+                    )))
+    }) {
+        return Err(FolderError::AlreadyExists(path.to_owned()).into());
     }
     Ok(editor)
 }
@@ -110,4 +128,37 @@ pub(super) fn last_known(folder: &ProjectFolder) -> Option<Invite> {
 
 fn former(folder: &ProjectFolder) -> PathBuf {
     folder.path().join(FORMER)
+}
+
+/// The same header and Local record as ProjectFolder. Ignore unknown formats
+/// and never put the invitation secret into the recent projects list.
+pub(super) fn shared_project(path: &Path) -> Option<super::SharedCopy> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    project_file::open(&path.join("local"))
+        .ok()?
+        .take(4 * 1024 * 1024)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let bytes = bytes.strip_prefix(b"MOSSLOC\x01")?;
+    let (local, _) = postcard::take_from_bytes::<moss_model::Local>(bytes).ok()?;
+    let left = local.invite.is_none();
+    let text = match local.invite {
+        Some(text) => text,
+        None => {
+            let mut text = String::new();
+            project_file::open(&path.join(FORMER))
+                .ok()?
+                .take(1024)
+                .read_to_string(&mut text)
+                .ok()?;
+            text
+        }
+    };
+    let invite = read(&text).ok()?;
+    Some(super::SharedCopy {
+        server: invite.address.to_string().to_ascii_lowercase(),
+        project: invite.project,
+        left,
+    })
 }

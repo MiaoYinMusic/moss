@@ -26,23 +26,24 @@ pub enum ShareState {
 #[derive(Default, Clone, PartialEq)]
 pub struct ShareData {
     pub state: ShareState,
+    pub route: Option<moss_sync::Route>,
     pub unsent: usize,
     pub uploads: Option<usize>,
     pub upload_errors: Vec<String>,
     pub invite: Option<String>,
     pub people: Vec<PersonData>,
     pub is_host: bool,
+    pub listed: Option<bool>,
+    pub listing_error: Option<String>,
 }
 
 impl ShareData {
-    fn remote(&self) -> bool {
-        self.invite
-            .as_deref()
-            .is_some_and(|link| link.starts_with("moss+tls://"))
+    fn through_server(&self) -> bool {
+        self.invite.is_some() && !self.is_host
     }
 
     fn can_disconnect(&self) -> bool {
-        self.is_host || self.remote()
+        self.is_host || self.through_server()
     }
 
     fn can_retry(&self) -> bool {
@@ -63,7 +64,8 @@ impl ShareData {
             ShareState::Refused { reason } => format!("Not connected. {reason}"),
         };
         match self.unsent {
-            0 if self.state == ShareState::Connected && self.remote() => match self.uploads {
+            0 if self.state == ShareState::Connected && self.through_server() => match self.uploads
+            {
                 None => format!("{status} · Checking files…"),
                 Some(0) if !self.upload_errors.is_empty() => {
                     format!("{status} · Some files weren’t shared")
@@ -83,6 +85,7 @@ impl ShareData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShareEvent {
     Share,
+    SetListed(bool),
     Retry,
     Join,
     StopSharing,
@@ -150,13 +153,14 @@ impl ShareDialog {
             self.is_complete = false;
         }
         // A reconnect can arrive in the same tick as the disconnect.
-        if data.remote() && (data.state != ShareState::Connected || data.uploads != Some(0)) {
+        if data.through_server() && (data.state != ShareState::Connected || data.uploads != Some(0))
+        {
             self.is_complete = false;
             self.copied = false;
         }
         self.is_complete |= data.state == ShareState::Connected
             && data.unsent == 0
-            && (!data.remote() || data.uploads == Some(0));
+            && (!data.through_server() || data.uploads == Some(0));
         self.confirming &= data.can_disconnect();
         self.data = data;
         cx.notify();
@@ -187,6 +191,22 @@ impl ShareDialog {
             .gap_2()
             .min_h_0()
             .child(div().text_color(colour).child(message))
+            .children(
+                self.data
+                    .route
+                    .filter(|_| self.data.state == ShareState::Connected)
+                    .map(|route| {
+                        div()
+                            .text_xs()
+                            .text_color(theme::text_dim())
+                            .child(match route {
+                                moss_sync::Route::Direct => "Direct connection to the server.",
+                                moss_sync::Route::Entrance => {
+                                    "Through the server’s entrance. Large files can take longer."
+                                }
+                            })
+                    }),
+            )
             .when(!self.data.upload_errors.is_empty(), |shared| {
                 shared.child(
                     div()
@@ -223,6 +243,12 @@ impl ShareDialog {
                     .as_ref()
                     .filter(|_| self.is_complete)
                     .map(|invite| {
+                        #[cfg(feature = "drive")]
+                        let invite = if cx.has_global::<crate::drive::Hidden>() {
+                            "Invitation hidden"
+                        } else {
+                            invite.as_str()
+                        };
                         div()
                             .flex_none()
                             .flex()
@@ -238,7 +264,7 @@ impl ShareDialog {
                                     .py_1()
                                     .text_xs()
                                     .truncate()
-                                    .child(invite.clone()),
+                                    .child(invite.to_owned()),
                             )
                             .child(
                                 ui::button(
@@ -277,6 +303,37 @@ impl ShareDialog {
             )
     }
 
+    fn listing(&self, listed: bool, cx: &Context<Self>) -> Div {
+        let hint = if listed {
+            "Everyone who has joined the server can open this project."
+        } else {
+            "Only people with the invitation can join."
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                ui::checkbox("show-session", listed)
+                    .child("Show in the server's session list")
+                    .on_click(
+                        cx.listener(move |_, _, _, cx| cx.emit(ShareEvent::SetListed(!listed))),
+                    ),
+            )
+            .child(
+                ui::text("listing-hint", hint)
+                    .text_xs()
+                    .text_color(theme::text_dim()),
+            )
+            .children(
+                self.data
+                    .listing_error
+                    .clone()
+                    .map(|reason| div().text_xs().text_color(theme::alarm()).child(reason)),
+            )
+    }
+
     fn actions(&self, cx: &Context<Self>) -> Div {
         let row = div()
             .flex_none()
@@ -309,7 +366,7 @@ impl ShareDialog {
         }
         let row = row
             .child(
-                ui::button("share-join", "Join with Invite…")
+                ui::button("share-join", "Join…")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareEvent::Join))),
             )
             .child(div().flex_1());
@@ -370,6 +427,7 @@ impl Render for ShareDialog {
             })
             .when(!self.confirming && self.data.invite.as_deref().is_some_and(|link| link.starts_with("moss://")), |dialog| dialog.child(div().text_xs().text_color(theme::text_dim())
                 .child("This invite works on this Mac only.")))
+            .children(self.data.listed.filter(|_| !self.confirming).map(|listed| self.listing(listed, cx)))
             .child(self.actions(cx));
         div()
             .absolute()
@@ -445,6 +503,7 @@ mod tests {
                         is_host: host,
                         invite: Some(link.into()),
                         people: vec![],
+                        ..Default::default()
                     },
                     cx,
                 )
@@ -499,5 +558,55 @@ mod tests {
         assert_eq!(events.try_recv().unwrap(), ShareEvent::StopSharing);
         assert_eq!(events.try_recv().unwrap(), ShareEvent::Close);
         assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn leave_is_available_for_a_loopback_session_even_when_unlisted(cx: &mut TestAppContext) {
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut events = cx.events(&dialog);
+        for listed in [None, Some(true), Some(false)] {
+            let data = ShareData {
+                state: ShareState::Connected,
+                invite: Some("moss://127.0.0.1:1234/example".into()),
+                listed,
+                uploads: Some(1),
+                ..Default::default()
+            };
+            assert!(data.connection().contains("1 file left"));
+            dialog.update(cx, |d, cx| d.set_data(data, cx));
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("leave-project").is_some());
+            assert!(cx.debug_bounds("copy-invite").is_none());
+            assert_eq!(cx.debug_bounds("show-session").is_some(), listed.is_some());
+            assert!(cx.debug_bounds("stop-sharing").is_none());
+        }
+        click(cx, "leave-project");
+        click(cx, "confirm-stop");
+        assert_eq!(events.try_recv().unwrap(), ShareEvent::StopSharing);
+    }
+
+    #[gpui::test]
+    fn the_listing_switch_uses_the_sessions_choice(cx: &mut TestAppContext) {
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut events = cx.events(&dialog);
+        assert!(cx.debug_bounds("show-session").is_none());
+        for (state, listed) in [
+            (ShareState::NotShared, true),
+            (ShareState::Connected, false),
+        ] {
+            dialog.update(cx, |d, cx| {
+                d.set_data(
+                    ShareData {
+                        state,
+                        listed: Some(listed),
+                        ..Default::default()
+                    },
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            click(cx, "show-session");
+            assert_eq!(events.try_recv().unwrap(), ShareEvent::SetListed(!listed));
+        }
     }
 }

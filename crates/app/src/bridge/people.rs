@@ -190,6 +190,7 @@ impl People {
         match event {
             // The others get the sounds of the plugins as they are saved.
             ShareEvent::Share => session.save().and_then(|()| session.begin_share()),
+            ShareEvent::SetListed(listed) => session.set_listed(*listed),
             ShareEvent::Retry => session.begin_share(),
             ShareEvent::StopSharing => session.stop_sharing(),
             ShareEvent::Close | ShareEvent::Join => Ok(()),
@@ -378,12 +379,15 @@ fn presence(
         .collect::<Vec<_>>();
     let share = ShareData {
         state,
+        route: sharing.route,
         unsent: sharing.unsent,
         uploads: sharing.uploads,
         upload_errors: sharing.upload_errors.clone(),
         invite: sharing.invite.clone(),
         people: people.clone(),
         is_host: sharing.is_host,
+        listed: sharing.listed,
+        listing_error: sharing.listing_error.clone(),
     };
     let total = jobs.iter().filter(|j| j.kind == JobKind::Rendering).count();
     let mut current = 0;

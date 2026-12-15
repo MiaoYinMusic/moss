@@ -79,7 +79,7 @@ scripts/bundle.sh --open
    scripts/second-moss.sh
    ```
 
-3. 在第二个启动窗口点 **Join with Invite**，粘贴邀请，点 **Continue**。给本地副本起个名字，点 **Join**。
+3. 在第二个启动窗口点 **Join**，粘贴邀请，点 **Continue**。给本地副本起个名字，点 **Join**。
 4. 在第二个窗口里挪一个片段，看看第一个窗口里它是不是也跟着动了。想一起听，点右上角的 **Play together**。之后谁按空格，两边就一起播放。
 
 第二个 Moss 里的用户名默认是 **Second**，可以在 **Settings → General** 里改。

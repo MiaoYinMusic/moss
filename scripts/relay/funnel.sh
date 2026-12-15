@@ -45,7 +45,9 @@ host = rule.get("TerminateTLS") if isinstance(rule, dict) else None
 if (any(conflicts(child) for key, child in config.items() if key not in ("TCP", "AllowFunnel"))
         or any(conflicts(child) for port, child in tcp.items() if port != "8443")):
     print("occupied")
-elif "8443" not in tcp and not hosts:
+elif "8443" not in tcp:
+    # Tailscale keeps the permission in AllowFunnel after a TCP rule is turned
+    # off. Without a rule it forwards nothing.
     print("free")
 elif (isinstance(host, str) and re.fullmatch(r"[a-zA-Z0-9.-]+", host)
       and hosts == [host + ":8443"] and public[hosts[0]] is True

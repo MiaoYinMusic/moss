@@ -79,7 +79,7 @@ To share across Macs, [set up a sharing server](docs/relay.md) so your collabora
    scripts/second-moss.sh
    ```
 
-3. In the second start window, choose **Join with Invite**, paste the invite and click **Continue**. Name the local copy and click **Join**.
+3. In the second start window, choose **Join**, paste the invite and click **Continue**. Name the local copy and click **Join**.
 4. Move a region in the second window and watch it move in the first. To listen together, click **Play together** at the top right. Whoever presses Space then plays for both.
 
 The second profile starts out as **Second**. Change its name in **Settings → General**.

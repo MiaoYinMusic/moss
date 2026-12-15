@@ -6,16 +6,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{Change, Hash, Id, MAX_CHANGE, Person, Room};
+use crate::{Change, Hash, Id, ListedSession, MAX_CHANGE, Person, Room};
 
 pub const PREFACE: &[u8; 6] = b"MOSS\x00\x02";
 pub const TOO_MANY_CONNECTIONS: &str =
     "This project has too many open connections on the sharing server.";
 pub const VERSION_ERROR: &str =
     "The server runs a different version of Moss. Update Moss on both sides.";
-// Unreachable history positions reserve two read-only probes in Hello.
+// Unreachable history positions reserve read-only probes in Hello.
+pub const LIST_SESSIONS: u64 = u64::MAX - 3;
+pub const CHECK_KEY: u64 = u64::MAX - 2;
 pub const CHECK_SERVER: u64 = u64::MAX - 1;
 pub const CHECK_INVITE: u64 = u64::MAX;
+pub const MAX_SESSIONS: usize = 500;
+// Also ask for short chunks. 0.2.2 only sends a Pong with the magnitude.
+pub const LIST_PING: i64 = -i64::MAX;
+pub const BAD_INVITE: &str = "Cannot join. Check the invite and try again.";
 pub const MAX_CLIENTS: usize = 32;
 pub const FRAME_LIMIT: usize = MAX_CHANGE + 128;
 pub const SILENCE: Duration = Duration::from_secs(10);
@@ -58,6 +64,7 @@ pub enum Request {
         hash: Hash,
         offset: u64,
     },
+    SetListed(Option<String>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -90,6 +97,13 @@ pub enum Reply {
     Ready,
     UploadFull(Hash),
     ProjectFull(Hash),
+    Sessions(Vec<ListedSession>),
+    Listed {
+        name: Option<String>,
+        // Another member's update must never retire our own pending request.
+        confirmed: bool,
+    },
+    ListingFailed(String),
 }
 
 pub fn invalid(message: impl ToString) -> io::Error {
@@ -110,15 +124,21 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
 
 // Do not send Hello until the server accepts our version. Closing a
 // socket with unread bytes can reset TCP and discard the v1 refusal.
-pub fn greet<T: Input>(mut socket: &T, hello: &Hello, until: Instant) -> io::Result<Reply>
-where
-    for<'a> &'a T: TimedWrite,
-{
+pub fn greet<T: Input>(
+    mut socket: impl TimedWrite + Copy + std::ops::Deref<Target = T>,
+    hello: &Hello,
+    until: Instant,
+) -> io::Result<Reply> {
     socket.write_all_until(PREFACE, until)?;
-    match read(socket, 1024, until)? {
+    match read(&*socket, 1024, until)? {
         Reply::Ready => {
             write_until(socket, &encode(hello)?, until)?;
-            read(socket, 1024, until)
+            let limit = if hello.seen == LIST_SESSIONS {
+                FRAME_LIMIT
+            } else {
+                1024
+            };
+            read(&*socket, limit, until)
         }
         Reply::Refused(reason) => Ok(Reply::Refused(reason)),
         _ => Err(invalid(
@@ -154,8 +174,8 @@ impl<W: Write> TimedWrite for W {
 }
 
 #[derive(Clone, Copy)]
-pub struct Output<'a>(pub &'a TcpStream, pub &'a AtomicBool);
-impl TimedWrite for Output<'_> {
+pub struct Output<'a, S = &'a TcpStream>(pub S, pub &'a AtomicBool);
+impl<S: Write> TimedWrite for Output<'_, S> {
     fn write_until(&mut self, bytes: &[u8], until: Instant) -> io::Result<usize> {
         let until = until.min(Instant::now() + SILENCE);
         loop {
@@ -235,6 +255,14 @@ impl From<Instant> for Deadline {
 
 pub trait Input {
     fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize>;
+}
+
+impl Input for std::os::unix::net::UnixStream {
+    fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        self.set_read_timeout(Some(remaining(deadline)?))?;
+        let mut socket = self;
+        socket.read(bytes)
+    }
 }
 
 impl Input for TcpStream {
@@ -367,6 +395,25 @@ pub fn now() -> i64 {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn even_full_rooms_fit_in_one_listing_frame() {
+        let person = Person {
+            id: [255; 16],
+            name: "x".repeat(crate::MAX_NAME),
+            colour: u32::MAX,
+            status: vec![],
+        };
+        let song = ListedSession {
+            project: [255; 16],
+            secret: [255; 32],
+            name: person.name.clone(),
+            changed: u64::MAX,
+            people: vec![person; MAX_CLIENTS],
+        };
+        let reply = Reply::Sessions(vec![song; MAX_SESSIONS]);
+        assert!(encode(&reply).unwrap().len() <= FRAME_LIMIT);
+    }
 
     #[test]
     fn frame_budget_allows_a_slow_maximum_change() {

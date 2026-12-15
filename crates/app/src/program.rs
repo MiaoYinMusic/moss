@@ -360,6 +360,7 @@ fn open_start(
 ) -> gpui::Task<gpui::Result<WindowHandle<StartWindow>>> {
     let program = cx.global::<Program>();
     let has_project = program.project.is_some();
+    let profile = program.profile.clone();
     let options = WindowOptions {
         window_bounds: Some(centered(START_WINDOW, cx)),
         window_min_size: Some(START_WINDOW),
@@ -371,7 +372,8 @@ fn open_start(
     };
     cx.open_window(options, move |window, cx| {
         macos::colour_title_bar(window, theme::panel());
-        let start = cx.new(|cx| StartWindow::new(data, has_project, window, cx));
+        let start =
+            cx.new(|cx| StartWindow::new(data, has_project, window, cx).with_profile(profile));
         if let Some(page) = page {
             start.update(cx, |start, cx| start.select(page, window, cx));
         }
@@ -424,7 +426,10 @@ pub fn perform(event: StartEvent, cx: &mut App) {
             })
             .detach();
         }
-        StartEvent::New { .. } | StartEvent::Open { .. } | StartEvent::Join { .. } => {
+        StartEvent::New { .. }
+        | StartEvent::Open { .. }
+        | StartEvent::Join { .. }
+        | StartEvent::OpenSession { .. } => {
             if let Err(problem) = check(&event) {
                 return tell(problem, cx);
             }
@@ -523,6 +528,14 @@ fn open_project(event: StartEvent, cx: &mut App) {
         // Closing our own project to join it would stop the server we need.
         let is_same = match &event {
             StartEvent::Open { path } => session.path().as_ref() == Some(path),
+            StartEvent::OpenSession {
+                path,
+                invite,
+                left: false,
+            } => {
+                session.path().as_ref() == Some(path)
+                    && session.sharing().invite.as_deref() == Some(&invite.to_string())
+            }
             StartEvent::Join { invite, .. } => {
                 session.sharing().invite.as_deref() == Some(invite.trim())
             }
@@ -554,6 +567,11 @@ fn replace_project(event: StartEvent, cx: &mut App) {
             match outcome {
                 Ok(Outcome::Opened { session, notices }) => show(*session, notices, cx),
                 Ok(_) => {}
+                Err(problem) if matches!(event, StartEvent::OpenSession { .. }) => {
+                    // Refresh both the local identities and the server lists.
+                    close_start(cx);
+                    show_chooser(Some(problem), Some(StartPage::Join), cx);
+                }
                 Err(problem) => show_start(Some(problem), cx),
             }
         });
@@ -1705,6 +1723,67 @@ mod tests {
         });
         assert_eq!(problems, 3);
         assert!(start_window(cx).is_none());
+    }
+
+    #[gpui::test]
+    fn a_replaced_session_copy_is_never_opened_or_repaired(cx: &mut TestAppContext) {
+        use std::fs;
+        use std::io::Write;
+        let mut owner = Rig::new("Al");
+        owner.share().unwrap();
+        let text = owner.sharing().invite.clone().unwrap();
+        let mut rig = Rig::without_project("Ben");
+        rig.join(&text);
+        rig.close();
+        begin(&rig, &[], cx);
+        let path = rig.song();
+        fs::rename(&path, rig.folder().join("Moved.moss")).unwrap();
+        let mut replacement = Session::create(&path, rig.setup()).unwrap();
+        replacement.share().unwrap();
+        replacement.close().unwrap();
+        for left in [false, true] {
+            if left {
+                rig.open();
+                rig.stop_sharing().unwrap();
+                rig.close();
+            }
+            let log = path.join("changes.log");
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&log)
+                .unwrap()
+                .write_all(&[1])
+                .unwrap();
+            let before = fs::read(&log).unwrap();
+            let local = fs::read(path.join("local")).unwrap();
+            let chooser = start_window(cx).unwrap();
+            perform_and_wait(
+                StartEvent::OpenSession {
+                    path: path.clone(),
+                    invite: text.parse().unwrap(),
+                    left,
+                },
+                cx,
+            );
+            assert_eq!(fs::read(&log).unwrap(), before);
+            assert_eq!(fs::read(path.join("local")).unwrap(), local);
+            assert_eq!(open_project_name(cx), None);
+            let refreshed = start_window(cx).unwrap();
+            assert!(refreshed != chooser);
+            assert!(cx.update(|cx| {
+                refreshed
+                    .read(cx)
+                    .unwrap()
+                    .error()
+                    .is_some_and(|e| e.contains("This folder now holds another project."))
+            }));
+            fs::OpenOptions::new()
+                .write(true)
+                .open(log)
+                .unwrap()
+                .set_len(before.len() as u64 - 1)
+                .unwrap();
+        }
     }
 
     #[gpui::test]
