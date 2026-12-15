@@ -152,6 +152,37 @@ fn a_cycle_that_is_joined_on_the_way_is_filled_from_its_start() {
 }
 
 #[test]
+fn quantizing_a_recording_keeps_the_attack_inside_the_pass() {
+    for looping in [true, false] {
+        let mut player = Player::new(0, true, None);
+        let region = player
+            .editor
+            .add_midi_clip(player.track, 0, BAR, "")
+            .unwrap();
+        let edge = if looping {
+            player
+                .editor
+                .loop_clips(&[region], Loop::Until(4 * BAR))
+                .unwrap();
+            BAR
+        } else {
+            let edge = BAR - BEAT / 16;
+            player.editor.trim_right(&[(region, edge)]).unwrap();
+            edge
+        };
+        player.take.grid = Some(BEAT);
+        let start = BAR - BEAT / 4;
+        let end = BAR - BEAT / 8;
+        player.play(ON, 60, heard(0, start));
+        player.play(NoteKind::Off, 60, heard(0, end));
+        let played = player.played();
+        assert_eq!(played.len(), if looping { 4 } else { 1 });
+        assert_eq!(played[0], (start, end, 60));
+        assert_eq!(player.regions(), [(0, edge)]);
+    }
+}
+
+#[test]
 fn recording_behind_a_loop_does_not_make_the_loop_longer() {
     let mut player = Player::new(0, true, None);
     let region = player.editor.add_midi_clip(player.track, 0, BAR, "");
@@ -197,4 +228,22 @@ fn messages_that_are_no_controllers_are_not_recorded() {
     player.play(all_notes_off, 0, heard(0, BEAT));
     assert!(!player.take.land(&mut player.editor).unwrap());
     assert!(player.regions().is_empty());
+}
+
+#[test]
+fn quantizing_after_a_seam_respects_the_next_region_too() {
+    let mut player = Player::new(0, true, None);
+    for start in [0, BAR] {
+        let id = player
+            .editor
+            .add_midi_clip(player.track, start, BAR, "")
+            .unwrap();
+        player.editor.loop_clips(&[id], Loop::UntilNext).unwrap();
+    }
+    player.take.grid = Some(BEAT);
+    let start = 2 * BAR - BEAT / 4;
+    let end = 2 * BAR - BEAT / 8;
+    player.play(ON, 60, heard(0, start));
+    player.play(NoteKind::Off, 60, heard(0, end));
+    assert_eq!(player.played(), [(start, end, 60)]);
 }

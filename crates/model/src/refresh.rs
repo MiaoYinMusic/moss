@@ -777,7 +777,12 @@ impl Project {
         self.end = self.clips.values().map(own_end).max().unwrap_or(0);
 
         let mut starts: BTreeMap<TrackId, Vec<Ticks>> = BTreeMap::new();
+        self.open_loops.clear();
         for clip in self.clips.values() {
+            if clip.looped != Loop::Off && clip.kind == TrackKind::Instrument && clip.is_open_ended
+            {
+                self.open_loops.push((clip.id, clip.source_end));
+            }
             if clip.looped == Loop::UntilNext {
                 starts.entry(clip.track).or_default();
             }

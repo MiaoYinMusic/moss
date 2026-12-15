@@ -67,8 +67,14 @@ impl Position {
 pub(crate) fn bar_ticks(at: Ticks, count: f64, bars: &Bars) -> Ticks {
     let first = bars.at(at);
     // Bound the index before multiplying by a bar length in Bars::get.
-    let last = bars.get(first.index + (count as i64).min(MAX_TIME));
-    last.start - first.start + (count.fract() * (last.end - last.start) as f64).round() as Ticks
+    // Going backwards, half a bar from a bar line uses the preceding bar.
+    let whole = count.floor();
+    let index = first.index + (whole as i64).clamp(-MAX_TIME, MAX_TIME);
+    let last = bars.get(index);
+    let length = last.end - last.start;
+    // Bars::get stops at zero. Keep distances before the song negative.
+    let start = last.start + index.min(0) * length;
+    start - first.start + ((count - whole) * length as f64).round() as Ticks
 }
 
 impl Length {

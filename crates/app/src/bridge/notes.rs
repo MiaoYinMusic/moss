@@ -529,7 +529,10 @@ fn edit(
         // dropped beyond the pass asks for more room, just like a paste.
         let placed = match event {
             RollEvent::Add { .. } | RollEvent::Copy { .. } => true,
-            RollEvent::Move { ticks, .. } => *ticks != 0,
+            RollEvent::Move { ticks, .. }
+            | RollEvent::Resize {
+                left: true, ticks, ..
+            } => *ticks != 0,
             _ => false,
         };
         if placed && clip.looped != moss_model::Loop::Off {
@@ -1004,24 +1007,28 @@ mod tests {
             0,
             RollEvent::Add {
                 start: 3 * Q,
-                length: Q,
+                length: 2 * Q,
                 key: 60,
                 velocity: 90,
             },
         );
-        apply(
-            &mut rig,
-            id,
-            0,
+        for event in [
             RollEvent::Move {
-                ids,
+                ids: ids.clone(),
                 ticks: Q,
                 keys: 0,
             },
-        );
-        assert_eq!(rig.project().clip(id).unwrap().length, 8 * Q);
-        rig.undo(UndoScope::Edits).unwrap();
-        assert_eq!(rig.project().clip(id).unwrap().length, 4 * Q);
+            RollEvent::Resize {
+                ids,
+                ticks: Q,
+                left: true,
+            },
+        ] {
+            apply(&mut rig, id, 0, event);
+            assert_eq!(rig.project().clip(id).unwrap().length, 8 * Q);
+            rig.undo(UndoScope::Edits).unwrap();
+            assert_eq!(rig.project().clip(id).unwrap().length, 4 * Q);
+        }
     }
 
     #[gpui::test]

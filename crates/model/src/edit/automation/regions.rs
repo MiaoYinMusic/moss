@@ -97,7 +97,6 @@ impl RegionLane {
         let (clip, tick) = self.at(editor, tick)?;
         let source = clip.source;
         let amount = finite(value)?.clamp(0.0, 1.0) as f32;
-        editor.edit_notes(source)?;
         let id = editor.put_control(
             source,
             &NewControl {

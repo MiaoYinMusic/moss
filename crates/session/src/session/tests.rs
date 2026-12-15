@@ -281,3 +281,56 @@ fn both_people_can_draw_effect_curves_even_when_only_one_hears_the_effect() {
     }
     assert!(b.notices().is_empty(), "{:?}", b.notices());
 }
+
+#[test]
+fn old_loop_edges_are_saved_on_open_and_when_they_reappear() {
+    let mut rig = Rig::new("Anna");
+    // Undoing a trim that predates a loop leaves the same open edge as 0.2.3.
+    let (track, _) = rig.add_instrument("Keys");
+    let id = rig
+        .edit(|e| {
+            let id = e.add_midi_clip(track, 0, BAR, "")?;
+            e.trim_right(&[(id, BAR / 2)])?;
+            e.set_agent(Some(moss_model::Agent {
+                name: "Helper".into(),
+                task: 1,
+            }));
+            e.loop_clips(&[id], moss_model::Loop::UntilNext)?;
+            e.set_agent(None);
+            Ok(id)
+        })
+        .unwrap();
+    rig.undo(UndoScope::Edits).unwrap();
+    let log = rig.song().join("changes.log");
+    let permissions = log.metadata().unwrap().permissions();
+    let mut locked = permissions.clone();
+    locked.set_readonly(true);
+    std::fs::set_permissions(&log, locked).unwrap();
+    rig.tick();
+    std::fs::set_permissions(&log, permissions).unwrap();
+    assert!(rig.project().clip(id).unwrap().is_open_ended);
+    let before = rig.history().last().unwrap().id;
+    rig.open();
+    assert!(!rig.project().clip(id).unwrap().is_open_ended);
+    assert_eq!(
+        rig.history().last().unwrap().kind,
+        moss_model::ChangeKind::Automatic
+    );
+    rig.redo(UndoScope::Edits).unwrap();
+    assert_eq!(rig.project().clip(id).unwrap().length, BAR / 2);
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.tick();
+    assert!(!rig.project().clip(id).unwrap().is_open_ended);
+    rig.select_track(Some(track));
+    rig.record().unwrap();
+    rig.edit(|e| e.go_back_to(before)).unwrap();
+    rig.tick();
+    assert!(rig.project().clip(id).unwrap().is_open_ended);
+    rig.cancel_recording();
+    rig.tick();
+    assert!(!rig.project().clip(id).unwrap().is_open_ended);
+    let count = rig.history().len();
+    rig.tick();
+    rig.open();
+    assert_eq!(rig.history().len(), count);
+}

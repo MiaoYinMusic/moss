@@ -4,7 +4,7 @@ use crate::{
     Problem,
     names::Thing,
     stage::{Stage, TrackRef},
-    words::{Length, Pitch, Position},
+    words::{Length, Pitch, Position, bar_ticks},
 };
 use moss_model::{Bars, Clip, NewNote, Ticks, TrackKind};
 use schemars::JsonSchema;
@@ -27,6 +27,7 @@ pub(super) const ACTIONS: &[Action] = &[
 ];
 
 /// Add a MIDI region to an instrument track, optionally with notes and drums.
+/// Notes can ring past the specified length. past_end lists their numbers in read region.
 #[derive(Deserialize, JsonSchema)]
 struct AddRegion {
     track: TrackRef,
@@ -90,7 +91,32 @@ impl Act for AddRegion {
             .cloned()
             .ok_or_else(|| Problem::new("choose a shorter region"))?;
         let n = self.phrase.write(s, &c)?;
-        Ok(json!({"region":name,"notes":n}))
+        let mut answer = json!({"region":name,"notes":n});
+        let tails: Vec<_> = s
+            .project()
+            .notes(c.source)
+            .iter()
+            .enumerate()
+            .filter_map(|(i, note)| (note.end() > c.source_end).then_some(i + 1))
+            .collect();
+        if !tails.is_empty() {
+            // trim_right cannot cut a region shorter than one displayed tick.
+            if length < moss_model::TICKS_PER_SHOWN_TICK {
+                return Err(Problem::new(
+                    "give at least one tick for a region that cuts off a note",
+                ));
+            }
+            // At the project limit the longer source can temporarily move the
+            // whole region back. Trim to the original edge in source time.
+            let grown = s
+                .project()
+                .clip(id)
+                .ok_or(moss_model::EditError::NoSuchClip(id))?;
+            let end = grown.to_timeline(c.source_end);
+            s.editor.trim_right(&[(id, end)])?;
+            answer["past_end"] = json!(tails);
+        }
+        Ok(answer)
     }
 }
 impl Act for AddNotes {
@@ -138,11 +164,20 @@ impl Phrase {
                     ));
                 }
                 for pass in 0..count {
-                    let tick = at + offset(pass);
-                    if self.repeat_bars.is_some() && tick >= c.start + offset(pass + 1) {
-                        return Err(Problem::new(
-                            "move this note earlier to fit the shorter repeated bar",
-                        ));
+                    let bar = bars.get(first.index + pass);
+                    let tick = at + (bar.start - first.start);
+                    if self.repeat_bars.is_some() {
+                        let room = bar.end - bar.start;
+                        if c.start - first.start >= room {
+                            return Err(Problem::new(
+                                "start the region on a bar line so the shorter bar can repeat",
+                            ));
+                        }
+                        if at - c.start >= room {
+                            return Err(Problem::new(
+                                "move this note earlier to fit the shorter repeated bar",
+                            ));
+                        }
                     }
                     let start = c.to_source(tick);
                     let length = duration.read(tick, bars)?;
@@ -185,6 +220,7 @@ impl Phrase {
         }
         let duration = self.step.unwrap_or_else(|| Length("1/16".into()));
         let step = duration.read(c.start, bars)?;
+        let step_bars = duration.bar_count();
         for (drum, pattern) in self.drums {
             let key = drum_key(&drum)?;
             if let Some(slot) = s.project().instrument(c.sound_from)
@@ -210,7 +246,11 @@ impl Phrase {
                         )));
                     }
                 };
-                add(c.start + i as i64 * step, &duration, key, velocity)
+                let by = match step_bars {
+                    Some(count) => bar_ticks(c.start, count * i as f64, bars),
+                    None => i as i64 * step,
+                };
+                add(c.start + by, &duration, key, velocity)
                     .map_err(|e| Problem::new(format!("{drum} step {}: {e}", i + 1)))?;
             }
         }

@@ -96,7 +96,7 @@ impl Editor {
     ) -> Result<Vec<NoteId>, EditError> {
         let label = title("Add", notes.len(), "Note");
         self.edit(ChangeKind::Edit, &label, |editor| {
-            editor.edit_notes(source)?;
+            editor.find_notes(source)?;
             let notes = notes.iter();
             notes.map(|note| editor.put_note(source, note)).collect()
         })
@@ -111,22 +111,6 @@ impl Editor {
         self.check_notes(source)
     }
 
-    /// Older loops followed the end of their source. Save each pass as it
-    /// appears here, including aliases playing a different pinned version.
-    pub(super) fn edit_notes(&mut self, source: SourceId) -> Result<(), EditError> {
-        self.find_notes(source)?;
-        let edges: Vec<_> = self
-            .project
-            .clips()
-            .filter(|c| c.source == source && c.is_open_ended && c.looped != crate::Loop::Off)
-            .map(|c| (c.id, c.source_end))
-            .collect();
-        for (id, end) in edges {
-            self.put(id, Field::RIGHT, end);
-        }
-        Ok(())
-    }
-
     /// Gives notes the values that they have in `notes`. This is the general
     /// edit; the functions below are for single gestures.
     pub fn change_notes(
@@ -136,7 +120,7 @@ impl Editor {
         label: &str,
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, label, |editor| {
-            editor.edit_notes(source)?;
+            editor.find_notes(source)?;
             let old = editor.project.notes(source);
             let mut known: Vec<_> = old.iter().map(|note| note.id).collect();
             known.sort_unstable();
@@ -367,7 +351,7 @@ impl Editor {
         let notes = self.changed(source, ids, |note| *note);
         let label = title("Delete", notes.len(), "Note");
         self.edit(ChangeKind::Edit, &label, |editor| {
-            editor.edit_notes(source)?;
+            editor.find_notes(source)?;
             for note in &notes {
                 editor.put(note.id, Field::DELETED, true);
             }
@@ -381,7 +365,7 @@ impl Editor {
         controls: &[NewControl],
     ) -> Result<Vec<ControlId>, EditError> {
         self.edit(ChangeKind::Edit, "Add Controller Events", |editor| {
-            editor.edit_notes(source)?;
+            editor.find_notes(source)?;
             let controls = controls.iter();
             controls
                 .map(|control| editor.put_control(source, control))
@@ -425,7 +409,7 @@ impl Editor {
         ids: &[ControlId],
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Delete Controller Events", |editor| {
-            editor.edit_notes(source)?;
+            editor.find_notes(source)?;
             let controls = editor.project.controls(source);
             let ids: BTreeSet<_> = ids.iter().copied().collect();
             for control in controls.iter().filter(|c| ids.contains(&c.id)) {
@@ -443,7 +427,7 @@ impl Editor {
         label: &str,
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, label, |editor| {
-            editor.edit_notes(source)?;
+            editor.find_notes(source)?;
             let old = editor.project.controls(source);
             let known: BTreeMap<_, _> = old.iter().map(|c| (c.id, c)).collect();
             let mut seen = BTreeSet::new();
@@ -551,7 +535,7 @@ impl Editor {
         steps: &[(Ticks, f64)],
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Draw Controller Events", |editor| {
-            editor.edit_notes(source)?;
+            editor.find_notes(source)?;
             if kind.motion() != Motion::Step {
                 return Err(EditError::WrongKind(
                     "plug-in parameters move in lines, not in steps. Draw their automation",
@@ -624,7 +608,7 @@ impl Editor {
         fixed: f64,
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Write Automation", |editor| {
-            editor.edit_notes(source)?;
+            editor.find_notes(source)?;
             check_amount(kind, fixed)?;
             if range.is_empty() || range.start < 0 || range.end > MAX_TIME {
                 return Err(EditError::OutOfRange(
@@ -692,7 +676,7 @@ impl Editor {
         kind: ControlKind,
     ) -> Result<(), EditError> {
         self.edit(ChangeKind::Edit, "Delete Controller Events", |editor| {
-            editor.edit_notes(source)?;
+            editor.find_notes(source)?;
             check_amount(kind, 0.0)?;
             for c in editor
                 .project
@@ -725,7 +709,7 @@ impl Editor {
         tolerance: f64,
     ) -> Result<usize, EditError> {
         self.edit(ChangeKind::Edit, "Thin Out Controller Events", |editor| {
-            editor.edit_notes(source)?;
+            editor.find_notes(source)?;
             check_amount(kind, 0.0)?;
             if !(0.0..=1.0).contains(&tolerance) {
                 return Err(EditError::OutOfRange(

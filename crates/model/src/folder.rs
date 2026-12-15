@@ -339,6 +339,16 @@ impl ProjectFolder {
         Ok(())
     }
 
+    pub(crate) fn is_read_only(&self) -> bool {
+        self.log
+            .metadata()
+            .is_ok_and(|m| m.permissions().readonly())
+            || self
+                .path
+                .metadata()
+                .is_ok_and(|m| m.permissions().readonly())
+    }
+
     pub(crate) fn append(&mut self, change: &Change) -> io::Result<()> {
         self.append_record(0, &change.to_bytes())
     }

@@ -345,6 +345,25 @@ impl Editor {
         })
     }
 
+    /// Keep the pass shown by each old MIDI loop, including pinned versions.
+    /// Call between gestures so undoing an edit cannot undo these edges.
+    pub fn save_loop_edges(&mut self) -> Result<(), EditError> {
+        if self.project.open_loops.is_empty()
+            || self.draft.is_some()
+            || self.gesture.is_some()
+            || self.agent.is_some()
+            || self.folder().is_some_and(ProjectFolder::is_read_only)
+        {
+            return Ok(());
+        }
+        self.edit(ChangeKind::Automatic, "MIDI Loop Lengths", |editor| {
+            for (id, end) in editor.project.open_loops.clone() {
+                editor.put(id, Field::RIGHT, end);
+            }
+            Ok(())
+        })
+    }
+
     /// Several edits as one gesture: one step in the history, all or nothing.
     /// Inside, every edit sees the ones before it. Undo, redo, going back and
     /// saving are steps of their own and fail inside.

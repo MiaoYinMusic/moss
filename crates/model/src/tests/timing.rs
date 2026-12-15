@@ -495,14 +495,13 @@ fn loop_pass_of_an_old_alias_uses_its_own_pinned_end() {
     e.pin_version(alias, Some(version)).unwrap();
     e.add_notes(source, &[note(BAR, BEAT, 62)]).unwrap();
     old_loop(&mut e, alias);
-    e.add_notes(source, &[note(2 * BAR, BEAT, 63)]).unwrap();
+    e.save_loop_edges().unwrap();
     assert!(!e.project().clip(alias).unwrap().is_open_ended);
-    assert_eq!(e.span(id), (0, 3 * BAR));
+    assert_eq!(e.span(id), (0, 2 * BAR));
     e.pin_version(alias, None).unwrap();
     assert_eq!(e.span(alias), (BEAT, BEAT + BAR));
     e.undo(UndoScope::Edits).unwrap();
-    e.undo(UndoScope::Edits).unwrap();
-    assert!(e.project().clip(alias).unwrap().is_open_ended);
+    assert!(!e.project().clip(alias).unwrap().is_open_ended);
 }
 
 #[test]
@@ -515,6 +514,7 @@ fn loop_pass_before_quantize_swing_humanize_and_record() {
         .add_notes(source, &[note(3 * BEAT - 6, BEAT + 6, 60)])
         .unwrap();
     old_loop(&mut e, id);
+    e.save_loop_edges().unwrap();
     for gesture in [
         "Quantize",
         "Swing",
@@ -559,7 +559,7 @@ fn loop_pass_before_quantize_swing_humanize_and_record() {
         assert_eq!(e.span(id), (0, BAR), "{gesture}");
         assert!(!e.project().clip(id).unwrap().is_open_ended, "{gesture}");
         e.undo(UndoScope::Edits).unwrap();
-        assert!(e.project().clip(id).unwrap().is_open_ended);
+        assert!(!e.project().clip(id).unwrap().is_open_ended);
     }
 }
 
@@ -619,4 +619,110 @@ fn loop_pass_in_a_copied_section_keeps_the_old_edge() {
         .unwrap();
     assert_eq!(copy.repeats_until, 8 * BAR);
     assert!(!copy.is_open_ended);
+}
+
+#[test]
+fn old_loop_pass_survives_agent_undo_after_a_longer_note_or_trim() {
+    for trim in [false, true] {
+        let mut e = editor(0);
+        let track = e.synth_track("Keys");
+        let id = e.chords(track, 0, BAR);
+        let source = e.project().clip(id).unwrap().source;
+        old_loop(&mut e, id);
+        e.save_loop_edges().unwrap();
+        let agent = crate::Agent {
+            name: "Helper".into(),
+            task: 1,
+        };
+        e.set_agent(Some(agent.clone()));
+        let mut first = e.project().notes(source)[0];
+        first.velocity = 70;
+        e.change_notes(source, &[first], "Soften").unwrap();
+        e.set_agent(None);
+        let step = e.history().last().unwrap().id;
+        if trim {
+            e.trim_right(&[(id, 3 * BEAT)]).unwrap();
+        } else {
+            e.add_notes(source, &[note(BAR, BEAT, 64)]).unwrap();
+        }
+        e.undo_agent_changes(&[step], agent, 1).unwrap();
+        assert_eq!(e.project().notes(source)[0].velocity, 100);
+        assert_eq!(e.span(id), (0, if trim { 3 * BEAT } else { BAR }));
+    }
+}
+
+#[test]
+fn old_loop_pass_is_not_part_of_a_concurrent_velocity_edit() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.synth_track("Keys");
+    let id = anna.chords(track, 0, BAR);
+    let source = anna.project().clip(id).unwrap().source;
+    old_loop(anna, id);
+    band.sync_all();
+    band.editors[1].trim_right(&[(id, 3 * BEAT)]).unwrap();
+    let anna = &mut band.editors[0];
+    anna.rename_track(track, "Organ").unwrap();
+    let mut first = anna.project().notes(source)[0];
+    first.velocity = 70;
+    anna.change_notes(source, &[first], "Soften").unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[0].span(id), (0, 3 * BEAT));
+    band.editors[0].undo(UndoScope::Edits).unwrap();
+    assert_eq!(band.editors[0].project().notes(source)[0].velocity, 100);
+}
+
+#[test]
+fn old_loop_pass_survives_a_hidden_track_and_two_simultaneous_repairs() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let track = anna.synth_track("Keys");
+    let id = anna.chords(track, 0, BAR);
+    let other = anna.synth_track("Organ");
+    let source = anna.project().clip(id).unwrap().source;
+    anna.copy_clips(
+        &[ClipTarget {
+            clip: id,
+            track: other,
+            start: 0,
+        }],
+        true,
+    )
+    .unwrap();
+    old_loop(anna, id);
+    band.sync_all();
+    for e in &mut band.editors {
+        e.save_loop_edges().unwrap();
+        assert_eq!(
+            e.history().last().unwrap().kind,
+            crate::ChangeKind::Automatic
+        );
+    }
+    band.sync_all();
+    for e in &mut band.editors {
+        e.save_loop_edges().unwrap();
+        assert!(e.take_outgoing().is_empty());
+    }
+    band.editors[1].delete_tracks(&[track]).unwrap();
+    band.sync_all();
+    band.editors[0]
+        .add_notes(source, &[note(BAR, BEAT, 64)])
+        .unwrap();
+    band.sync_all();
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[0].span(id), (0, BAR));
+}
+
+#[test]
+fn old_loop_pass_is_kept_when_looping_is_turned_off() {
+    let mut e = editor(0);
+    let track = e.synth_track("Keys");
+    let id = e.chords(track, 0, BAR);
+    let source = e.project().clip(id).unwrap().source;
+    old_loop(&mut e, id);
+    e.save_loop_edges().unwrap();
+    e.loop_clips(&[id], crate::Loop::Off).unwrap();
+    e.add_notes(source, &[note(BAR, BEAT, 64)]).unwrap();
+    assert_eq!(e.span(id), (0, BAR));
 }

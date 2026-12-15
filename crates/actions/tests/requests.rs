@@ -3228,3 +3228,116 @@ fn repeated_whole_bar_notes_end_on_each_new_bar_line() {
             .contains("shorter")
     );
 }
+
+#[test]
+fn add_region_keeps_the_requested_length_only_closing_an_overhang() {
+    let mut rig = Rig::new("Anna");
+    rig.add_instrument("Keys");
+    let mut d = Desk::new("Arranger");
+    let result = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"add_region","track":"Keys","at":"1","length":"1 bar",
+                "notes":[["1.4","2 beats",60,90],["1","1 beat",63,90]]},
+            {"do":"add_region","track":"Keys","at":"5","length":"1 bar",
+                "notes":[["5.4","1 beat",62,90]]}
+        ])),
+    )
+    .unwrap();
+    assert_eq!(result["done"][0]["past_end"], json!([2]));
+    assert!(result["done"][1].get("past_end").is_none());
+    let first = rig.project().clips().find(|c| c.start == 0).unwrap();
+    assert_eq!(first.length, 4 * BEAT);
+    assert_eq!(rig.project().notes(first.source)[1].length, 2 * BEAT);
+    assert!(!first.is_open_ended);
+    assert!(
+        rig.project()
+            .clips()
+            .find(|c| c.start > 0)
+            .unwrap()
+            .is_open_ended
+    );
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"set_region","regions":"r1","loop_until":"5"}
+        ])),
+    )
+    .unwrap();
+    let track = rig.project().clips().next().unwrap().track;
+    assert_eq!(rig.project().performance(track).notes.len(), 9);
+}
+
+#[test]
+fn drum_steps_count_real_bars_including_rests() {
+    let (mut d, rig) = piano(json!([
+        {"do":"set_signature","at":"2","signature":"3/4"},
+        {"do":"add_region","track":"Keys","at":"1","length":"3 bars",
+            "step":"1 bar","drums":{"kick":"x.x"}}
+    ]));
+    let shown = d.read_region(&rig, "r1", 0).unwrap();
+    assert_eq!(shown["events"][1][0], "3");
+    assert_eq!(shown["events"][1][1], "1 bar");
+}
+
+#[test]
+fn moving_back_a_bar_counts_the_preceding_bar() {
+    let (mut d, rig) = piano(json!([
+        {"do":"set_signature","at":"2","signature":"3/4"},
+        {"do":"add_region","track":"Keys","at":"2","length":"1 beat"},
+        {"do":"move_regions","regions":"r1","by":"-1 bar"}
+    ]));
+    assert_eq!(d.read_region(&rig, "r1", 0).unwrap()["at"], "1");
+}
+
+#[test]
+fn repeats_cannot_skip_a_bar_that_lacks_the_starting_beat() {
+    let (mut d, mut rig) = piano(json!([
+        {"do":"set_signature","at":"2","signature":"2/4"},
+        {"do":"set_signature","at":"3","signature":"4/4"}
+    ]));
+    let bad = request(json!([{"do":"add_region","track":"Keys","at":"1.4",
+        "length":"2 bars","repeat_bars":2,"relative":true,"notes":[["1","1 bar",60,90]]}]));
+    let why = perform(&mut d, &mut rig, &bad).unwrap_err();
+    assert!(why.text.contains("shorter"), "{why}");
+    assert_eq!(rig.project().clips().len(), 0);
+}
+
+#[test]
+fn change_duration_before_asking_for_a_loop_end() {
+    let (mut d, mut rig) = prepare();
+    for (field, value) in [
+        ("stretch_percent", json!(300)),
+        ("follow_tempo", json!(true)),
+    ] {
+        let mut action = json!({"do":"set_region","regions":"r3","loop_until":"8"});
+        action[field] = value;
+        let why = perform(&mut d, &mut rig, &request(json!([action]))).unwrap_err();
+        assert!(why.text.contains("loop_until"), "{why}");
+    }
+}
+
+#[test]
+fn an_overhang_cannot_push_a_new_region_back_from_the_project_limit() {
+    let (mut d, rig) = piano(json!([
+        {"do":"add_region","track":"Keys","at":"69905","length":"1 bar",
+            "notes":[["69905.4","2 beats",60,90]]}
+    ]));
+    let shown = d.read_region(&rig, "r1", 0).unwrap();
+    assert_eq!(shown["at"], "69905");
+    assert_eq!(shown["length"], "1 bar");
+}
+
+#[test]
+fn an_overhang_cannot_silently_round_up_a_fraction_of_a_tick() {
+    let mut rig = Rig::new("Anna");
+    rig.add_instrument("Keys");
+    let mut d = Desk::new("Arranger");
+    let action = request(json!([{"do":"add_region","track":"Keys","at":"1",
+        "length":"0.5 ticks","notes":[["1","1 tick",60,90]]}]));
+    let why = perform(&mut d, &mut rig, &action).unwrap_err();
+    assert!(why.text.contains("one tick"), "{why}");
+    assert_eq!(rig.project().clips().len(), 0);
+}

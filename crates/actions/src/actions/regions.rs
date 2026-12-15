@@ -97,7 +97,12 @@ impl Move {
         let by = match (self.by, self.to) {
             (Some(l), None) => {
                 if let Some(rest) = l.0.strip_prefix('-') {
-                    -Length(rest.into()).read(first, s.bars())?
+                    let length = Length(rest.into());
+                    let ticks = length.read(first, s.bars())?;
+                    match length.bar_count() {
+                        Some(count) => bar_ticks(first, -count, s.bars()),
+                        None => -ticks,
+                    }
                 } else {
                     l.read(first, s.bars())?
                 }
@@ -426,6 +431,7 @@ struct Set {
     colour: Option<String>,
     mute: Option<bool>,
     /// A position capped at the next region on this track, "next" or "off".
+    /// Change stretch_percent and follow_tempo in a separate action first.
     loop_until: Option<String>,
     gain_db: Option<f64>,
     fade_in_ms: Option<f64>,
@@ -454,6 +460,13 @@ impl Act for Set {
             Some("next") => Some(Loop::UntilNext),
             Some(p) => Some(Loop::Until(Position(p.into()).read(s.bars())?)),
         };
+        if matches!(looped, Some(Loop::Until(_) | Loop::UntilNext))
+            && (self.stretch_percent.is_some() || self.follow_tempo.is_some())
+        {
+            return Err(Problem::new(
+                "set stretch_percent or follow_tempo first, then give loop_until in a second set_region",
+            ));
+        }
         if let Some(db) = self.gain_db {
             check(db, -MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB, "gain_db")?;
         }

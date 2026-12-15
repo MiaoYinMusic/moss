@@ -534,6 +534,8 @@ pub struct Project {
     /// What has been chosen for each comp, one thing over the other.
     pub(crate) comp_parts: BTreeMap<CompId, BTreeSet<ObjectId>>,
     pub(crate) clips: BTreeMap<ClipId, Clip>,
+    /// Older MIDI loops still following their source, with the end each shows.
+    pub(crate) open_loops: Vec<(ClipId, Ticks)>,
     /// Clips whose track is deleted, or whose track or source has not arrived.
     pub(crate) hidden: BTreeSet<ClipId>,
     pub(crate) versions: Versions,

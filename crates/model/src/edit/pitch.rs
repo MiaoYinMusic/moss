@@ -709,7 +709,8 @@ impl Editor {
                 let cents = n.cents() + i32::from(clip.transpose) * 100 + i32::from(clip.fine_tune);
                 let level = f64::from(n.level.saturating_add(n.gain)) / 10.;
                 written.push(NewNote {
-                    start: a.min(b),
+                    // The last frame can round to the first tick outside the region.
+                    start: a.min(b).min(region.source_end - 1),
                     length: (a - b).abs().max(1),
                     key: (cents as f64 / 100.).round().clamp(0., 127.) as u8,
                     velocity: (127. + level * 2.).round().clamp(1., 127.) as u8,
@@ -803,6 +804,18 @@ mod tests {
         sync(&mut a, &mut b);
         let source = a.project().clip(clip).unwrap().source;
         (a, b, clip, source)
+    }
+
+    #[test]
+    fn last_frame_of_a_melody_cannot_add_a_bar_to_the_midi_region() {
+        let (mut e, _, clip, _) = voices();
+        e.set_bpm(crate::Bpm::new(60.).unwrap()).unwrap();
+        let end = e.project().clip(clip).unwrap().end();
+        let last = PitchNote::new(191999, 192000, 6000);
+        let midi = e.notes_from_audio(clip, &[last], None).unwrap();
+        let region = e.project().clip(midi).unwrap();
+        assert_eq!(region.end(), end);
+        assert!(e.project().notes(region.source)[0].start < region.source_end);
     }
 
     #[test]

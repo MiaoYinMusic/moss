@@ -155,7 +155,8 @@ impl Session {
         Self::new(editor, setup)
     }
 
-    fn new(editor: Editor, setup: Setup) -> Result<Self, SessionError> {
+    fn new(mut editor: Editor, setup: Setup) -> Result<Self, SessionError> {
+        editor.save_loop_edges()?;
         let temporary = editor.folder().is_none().then(temporary_folder);
         let store = open_store(&editor, temporary.as_deref())?;
         let is_offline = setup.output == Output::Offline;
@@ -1336,6 +1337,16 @@ impl Session {
         self.automation.tick(core);
 
         let mut dirty = core.editor.take_dirty();
+        // A peer or a history change can bring back an old loop. The plan
+        // keeps the dirty tracks until recording stops.
+        if !core.transport.recording
+            && (!dirty.tracks.is_empty() || !self.unplanned.0.tracks.is_empty())
+        {
+            if let Err(error) = core.editor.save_loop_edges() {
+                core.notice(SessionError::from(error).to_string());
+            }
+            add(&mut dirty, &core.editor.take_dirty());
+        }
         add(&mut self.unseen, &dirty);
         let before = std::mem::take(&mut self.unseen);
         let playhead = core.engine.playhead() as Ticks;

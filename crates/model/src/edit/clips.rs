@@ -181,7 +181,7 @@ impl Editor {
     ) -> Result<ClipId, EditError> {
         let mut clip = self.find_clip(clip)?;
         check_kind(self.find_track(clip.track)?, TrackKind::Instrument)?;
-        self.edit_notes(clip.source)?;
+        self.check_notes(clip.source)?;
         if clip.looped == Loop::Off && end > clip.end() {
             check_range(clip.start, end - clip.start)?;
             let end = clip.to_source(end);

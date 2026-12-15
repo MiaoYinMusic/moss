@@ -87,6 +87,13 @@ impl Hands {
     }
 }
 
+/// The destination is known only when the recording is laid across regions.
+#[derive(Clone, Copy)]
+struct RecordedNote {
+    played: NewNote,
+    snapped: NewNote,
+}
+
 struct Stroke {
     key: u8,
     velocity: u8,
@@ -346,7 +353,7 @@ impl NoteTake {
             tick: self.from,
         };
         let has_moved = self.moves.iter().any(|m| m.place >= first);
-        !has_moved && self.notes_at(self.now).is_empty()
+        !has_moved && self.notes_at(self.now).next().is_none()
     }
 
     /// The region that takes the notes, if there is one.
@@ -356,19 +363,19 @@ impl NoteTake {
 
     /// Until now, also those whose keys are down.
     pub fn notes(&self) -> Vec<NewNote> {
-        let notes = self.notes_at(self.now);
-        notes.into_iter().map(|(_, note)| note).collect()
+        self.notes_at(self.now)
+            .map(|(_, note)| note.snapped)
+            .collect()
     }
 
     /// With the time at which each begins, as if the keys that are down were
     /// released at `now`.
-    fn notes_at(&self, now: Place) -> Vec<(Place, NewNote)> {
-        let strokes = self.strokes.iter();
-        strokes.filter_map(|s| self.note(s, now)).collect()
+    fn notes_at(&self, now: Place) -> impl Iterator<Item = (Place, RecordedNote)> {
+        self.strokes.iter().filter_map(move |s| self.note(s, now))
     }
 
     /// `None` if it belongs to the time before the recording.
-    fn note(&self, stroke: &Stroke, now: Place) -> Option<(Place, NewNote)> {
+    fn note(&self, stroke: &Stroke, now: Place) -> Option<(Place, RecordedNote)> {
         let released = stroke.end.unwrap_or(now);
         let mut start = stroke.start;
         // A key that is held while the cycle jumps is released there.
@@ -391,14 +398,19 @@ impl NoteTake {
                 end = end.max(start.tick + length);
             }
         }
-        if let Some(grid) = self.grid {
-            (start, end) = self.quantized(start, end, released, grid);
-        }
-        let note = NewNote {
+        let note = |start: Place, end: Ticks| NewNote {
             start: start.tick,
             length: (end - start.tick).max(SHORTEST),
             key: stroke.key,
             velocity: stroke.velocity,
+        };
+        let played = note(start, end);
+        if let Some(grid) = self.grid {
+            (start, end) = self.quantized(start, end, released, grid);
+        }
+        let note = RecordedNote {
+            played,
+            snapped: note(start, end),
         };
         Some((start, note))
     }
@@ -477,10 +489,13 @@ impl NoteTake {
             tick: self.now.tick - SETTLED,
         };
         let held_until = Place { pass, tick: end };
-        let notes = self.notes_at(held_until).into_iter();
+        let notes = self.notes_at(held_until);
         let controls = self.controls_at(self.now, false).into_iter();
         Some((
-            notes.filter(|n| n.0 < settled).map(|n| n.1).collect(),
+            notes
+                .filter(|n| n.0 < settled)
+                .map(|n| n.1.snapped)
+                .collect(),
             controls.filter(|c| c.0 < settled).map(|c| c.1).collect(),
         ))
     }
@@ -500,7 +515,7 @@ impl NoteTake {
         if self.is_empty() {
             return Ok(false);
         }
-        let notes = self.notes_at(self.now);
+        let notes = self.notes_at(self.now).collect();
         let (start, end) = self.range();
         let end = end.max(self.from + 1);
         let controls = self.controls_at(self.now, true);
@@ -647,7 +662,7 @@ fn lay(
     shared: &BTreeSet<SourceId>,
     track: TrackId,
     (start, end): (Ticks, Ticks),
-    notes: Vec<NewNote>,
+    notes: Vec<RecordedNote>,
     controls: Vec<NewControl>,
 ) -> Result<(), EditError> {
     if notes.is_empty() && controls.is_empty() {
@@ -663,14 +678,31 @@ fn lay(
         editor.make_independent(&[id])?;
     }
     let seam = into.and_then(|clip| seam(editor, clip, end));
+    let fixed = into
+        .and_then(|id| editor.project().clip(id))
+        .filter(|c| c.looped != Loop::Off || !c.is_open_ended)
+        .map(|c| c.start..seam.unwrap_or_else(|| c.end().max(end)));
+    let mut here = Vec::new();
+    let mut later_notes = Vec::new();
+    for note in notes {
+        // Snapping across an edge can hide an attack or put it in another pass.
+        if fixed.as_ref().is_some_and(|pass| {
+            pass.contains(&note.played.start) && !pass.contains(&note.snapped.start)
+        }) {
+            here.push(note.played);
+        } else if seam.is_some_and(|at| note.snapped.start >= at) {
+            later_notes.push(note);
+        } else {
+            here.push(note.snapped);
+        }
+    }
     let Some(seam) = seam else {
-        editor.record_midi(track, into, start, end, &notes, &controls)?;
+        editor.record_midi(track, into, start, end, &here, &controls)?;
         return Ok(());
     };
-    let (notes, later_notes): (Vec<_>, _) = notes.into_iter().partition(|n| n.start < seam);
     let (controls, later_controls): (Vec<_>, _) = controls.into_iter().partition(|c| c.tick < seam);
-    if !(notes.is_empty() && controls.is_empty()) {
-        editor.record_midi(track, into, start, seam, &notes, &controls)?;
+    if !(here.is_empty() && controls.is_empty()) {
+        editor.record_midi(track, into, start, seam, &here, &controls)?;
     }
     lay(
         editor,
