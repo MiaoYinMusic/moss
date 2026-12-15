@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(3);
 
-struct Temp(PathBuf);
+pub(crate) struct Temp(pub PathBuf);
 impl Temp {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "moss-sync-{}-{}",
@@ -37,9 +37,11 @@ impl Drop for Temp {
     }
 }
 
-fn config(address: SocketAddr, n: u8) -> ClientConfig {
+pub(crate) fn config(address: SocketAddr, n: u8) -> ClientConfig {
     ClientConfig {
-        address,
+        address: address.into(),
+        key: None,
+        tls: TlsOptions::default(),
         project: [1; 16],
         secret: [2; 32],
         person: [n; 16],
@@ -76,14 +78,22 @@ struct Guest {
 
 impl Guest {
     fn new(config: ClientConfig) -> Self {
+        Self::with(Client::join(config))
+    }
+    fn with(client: Client) -> Self {
         Self {
-            client: Client::connect(config),
+            client,
             changes: vec![],
             events: vec![],
         }
     }
     fn join(address: SocketAddr, n: u8) -> Self {
-        let mut guest = Self::new(config(address, n));
+        let mut guest = Self::with(Client::join(config(address, n)));
+        guest.wait(|e| matches!(e, Event::Connected));
+        guest
+    }
+    fn create(address: SocketAddr, n: u8) -> Self {
+        let mut guest = Self::with(Client::create(config(address, n)));
         guest.wait(|e| matches!(e, Event::Connected));
         guest
     }
@@ -147,7 +157,7 @@ fn three_clients_agree_and_an_absent_client_gets_only_the_suffix() {
     let server = temp.server();
     let addr = server.address();
     assert!(addr.ip().is_loopback());
-    let mut a = Guest::join(addr, 1);
+    let mut a = Guest::create(addr, 1);
     let mut b = Guest::join(addr, 2);
     let mut c = Guest::join(addr, 3);
     for n in 0..12 {
@@ -179,10 +189,10 @@ fn three_clients_agree_and_an_absent_client_gets_only_the_suffix() {
     });
     back.history(1);
     assert_eq!(back.changes, vec![(25, change(222))]);
-    let mut other = Guest::new(ClientConfig {
+    let mut other = Guest::with(Client::create(ClientConfig {
         project: [5; 16],
         ..config(addr, 5)
-    });
+    }));
     other.client.send(change(222)).unwrap();
     other.history(1);
     assert_eq!(other.changes, vec![(1, change(222))]);
@@ -192,7 +202,7 @@ fn three_clients_agree_and_an_absent_client_gets_only_the_suffix() {
 fn restart_recovers_a_torn_tail_and_remembers_ids_and_secret() {
     let temp = Temp::new();
     let server = temp.server();
-    let mut guest = Guest::join(server.address(), 1);
+    let mut guest = Guest::create(server.address(), 1);
     guest.client.send(change(1)).unwrap();
     guest.wait(|e| matches!(e, Event::Acknowledged { number: 1, .. }));
     let path = temp.folder().join("changes");
@@ -223,7 +233,7 @@ fn room_presence_waker_and_limits() {
     let temp = Temp::new();
     let server = temp.server();
     let addr = server.address();
-    let mut a = Guest::join(addr, 1);
+    let mut a = Guest::create(addr, 1);
     let count = Arc::new(AtomicUsize::new(0));
     let wakes = count.clone();
     a.client.set_waker(move || {
@@ -266,11 +276,14 @@ fn raw(addr: SocketAddr) -> TcpStream {
     let mut socket = TcpStream::connect(addr).unwrap();
     socket.set_write_timeout(Some(LIMIT)).unwrap();
     socket.write_all(wire::PREFACE).unwrap();
+    assert!(matches!(reply(&socket), Reply::Ready));
     wire::write(
         &socket,
         &Hello {
             project: [1; 16],
             secret: [2; 32],
+            key: None,
+            create: true,
             person: Person {
                 id: [9; 16],
                 name: "Raw".into(),
@@ -294,10 +307,27 @@ fn bad_version_garbage_and_oversized_input_are_isolated() {
     let temp = Temp::new();
     let server = temp.server();
     let addr = server.address();
-    let mut a = Guest::join(addr, 1);
+    let mut a = Guest::create(addr, 1);
     let mut bad = TcpStream::connect(addr).unwrap();
-    bad.write_all(b"MOSS\0\x02").unwrap();
-    assert!(matches!(reply(&bad),Reply::Refused(s) if s.contains("version")));
+    // Version 1 sent its Hello immediately, without waiting for Ready.
+    let mut greeting = b"MOSS\0\x01".to_vec();
+    let person = Person {
+        id: [9; 16],
+        name: "Guest".into(),
+        colour: 1,
+        status: vec![],
+    };
+    wire::write(&mut greeting, &([1u8; 16], [2u8; 32], person, 0u64)).unwrap();
+    bad.write_all(&greeting).unwrap();
+    let mut response = Vec::new();
+    bad.set_read_timeout(Some(LIMIT)).unwrap();
+    bad.read_to_end(&mut response).unwrap();
+    assert_eq!(
+        response.len(),
+        4 + u32::from_be_bytes(response[..4].try_into().unwrap()) as usize
+    );
+    let refusal = wire::decode::<Reply>(&response[4..]).unwrap();
+    assert!(matches!(refusal,Reply::Refused(s) if s == wire::VERSION_ERROR));
     for frame in [
         vec![0, 0, 0, 2, 255, 255],
         u32::MAX.to_be_bytes().to_vec(),
@@ -322,7 +352,7 @@ fn bad_version_garbage_and_oversized_input_are_isolated() {
 fn missing_then_available_hash_checked_and_upload_deduplicated() {
     let temp = Temp::new();
     let server = temp.server();
-    let mut a = Guest::join(server.address(), 1);
+    let mut a = Guest::create(server.address(), 1);
     let mut b = Guest::join(server.address(), 2);
     let src = temp.0.join("audio");
     let dest = temp.0.join("cache");
@@ -365,7 +395,7 @@ fn a_stalled_download_does_not_delay_changes_or_room_commands() {
     let temp = Temp::new();
     let server = temp.server();
     let addr = server.address();
-    let mut a = Guest::join(addr, 1);
+    let mut a = Guest::create(addr, 1);
     let mut b = Guest::join(addr, 2);
     let data = vec![7; CHUNK_SIZE];
     let hash = Sha256::digest(&data).into();
@@ -479,7 +509,7 @@ fn proxy(address: SocketAddr, cuts: Vec<Cut>, test: impl FnOnce(SocketAddr)) {
 fn lost_acknowledgements_converge_through_three_seeded_cuts() {
     let temp = Temp::new();
     let server = temp.server();
-    let mut b = Guest::join(server.address(), 2);
+    let mut b = Guest::create(server.address(), 2);
     proxy(
         server.address(),
         vec![Cut::Ack, Cut::Ack, Cut::Ack, Cut::None],
@@ -521,7 +551,7 @@ fn upload_and_download_resume_after_mid_frame_disconnects() {
         server.address(),
         vec![Cut::Upload, Cut::Download, Cut::None],
         |addr| {
-            let mut a = Guest::join(addr, 1);
+            let mut a = Guest::create(addr, 1);
             a.client.upload(hash, &src);
             a.wait(|e| matches!(e, Event::Disconnected { .. }));
             a.wait(|e| e == &Event::Uploaded { hash });
@@ -547,13 +577,17 @@ fn upload_and_download_resume_after_mid_frame_disconnects() {
                         _ => None,
                     })
                     .collect();
-                let first = if uploading { 0 } else { 1 };
-                assert_eq!(
-                    progress,
-                    (first..=9)
-                        .map(|n| n * CHUNK_SIZE as u64)
-                        .collect::<Vec<_>>()
-                );
+                let chunk = CHUNK_SIZE as u64;
+                if uploading {
+                    // The server can have committed more than the last ack we
+                    // saw. The new offer must resume there, never start over.
+                    assert_eq!(progress[0], 0);
+                    assert!(progress.len() >= 2);
+                    assert!(progress.windows(2).all(|p| p[0] < p[1]));
+                    assert!(progress.iter().all(|n| n % chunk == 0 && *n <= 9 * chunk));
+                } else {
+                    assert_eq!(progress, (1..=9).map(|n| n * chunk).collect::<Vec<_>>());
+                }
             }
         },
     );
@@ -567,6 +601,7 @@ fn clock_uses_the_fastest_ping_even_with_a_delayed_return_path() {
     socket.set_nodelay(true).unwrap();
     let deadline = Instant::now() + LIMIT;
     wire::read_exact(&socket, &mut [0; 6], deadline).unwrap();
+    wire::write(&socket, &Reply::Ready).unwrap();
     let _: Hello = wire::read(&socket, 8192, deadline).unwrap();
     wire::write(&socket, &Reply::Welcome).unwrap();
     let offset = 12_000_000;
@@ -588,7 +623,7 @@ fn a_live_client_rejoins_after_restart_and_drains_offline_work() {
     let temp = Temp::new();
     let server = temp.server();
     let addr = server.address();
-    let mut a = Guest::join(addr, 1);
+    let mut a = Guest::create(addr, 1);
     a.client.send(change(1)).unwrap();
     a.history(1);
     drop(server);
@@ -609,7 +644,7 @@ fn a_burst_of_presence_preserves_other_clients_history() {
     let temp = Temp::new();
     let server = temp.server();
     let addr = server.address();
-    let a = Guest::join(addr, 1);
+    let a = Guest::create(addr, 1);
     let mut b = Guest::join(addr, 2);
     for n in 0_u16..250 {
         a.client.set_status(n.to_be_bytes().to_vec()).unwrap();
@@ -685,7 +720,7 @@ fn a_new_uploader_resumes_a_partial_file_after_server_restart() {
 fn one_person_can_edit_from_two_connections_without_duplicate_presence() {
     let temp = Temp::new();
     let server = temp.server();
-    let mut a = Guest::join(server.address(), 1);
+    let mut a = Guest::create(server.address(), 1);
     let mut b = Guest::join(server.address(), 1);
     b.client.set_status(vec![42]).unwrap();
     let people = a.wait(|e| matches!(e,Event::People(p) if p.iter().any(|p|p.status == [42])));
@@ -709,12 +744,12 @@ fn one_person_can_edit_from_two_connections_without_duplicate_presence() {
 #[test]
 fn cannot_queue_a_room_takeover_while_disconnected() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let client = Client::connect(config(listener.local_addr().unwrap(), 1));
+    let client = Client::join(config(listener.local_addr().unwrap(), 1));
     let (_socket, _) = listener.accept().unwrap();
     assert!(client.set_room(room()).is_err());
 }
 
-fn accept_hello(listener: &TcpListener) -> (TcpStream, Hello) {
+pub(crate) fn accept_hello(listener: &TcpListener) -> (TcpStream, Hello) {
     let deadline = Instant::now() + LIMIT;
     listener.set_nonblocking(true).unwrap();
     let socket = loop {
@@ -730,8 +765,21 @@ fn accept_hello(listener: &TcpListener) -> (TcpStream, Hello) {
     let mut preface = [0; 6];
     wire::read_exact(&socket, &mut preface, deadline).unwrap();
     assert_eq!(&preface, wire::PREFACE);
+    wire::write(&socket, &Reply::Ready).unwrap();
     let hello = wire::read(&socket, 8192, deadline).unwrap();
     (socket, hello)
+}
+
+#[test]
+fn listener_check_requires_checked_after_ready() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let check = thread::spawn(move || check_listener(address));
+    let (socket, hello) = accept_hello(&listener);
+    assert_eq!(hello.seen, wire::CHECK_SERVER);
+    assert!(!hello.create && hello.key.is_none());
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    assert!(check.join().unwrap().is_err());
 }
 
 #[test]
@@ -791,7 +839,7 @@ fn a_server_behind_seen_cannot_start_a_second_history() {
         guest.wait(|e| matches!(e, Event::Refused { .. }));
         if !existing {
             assert!(!temp.folder().exists());
-            let mut a = Guest::join(server.address(), 1);
+            let mut a = Guest::create(server.address(), 1);
             a.client.send(change(1)).unwrap();
             a.history(1);
         }
@@ -806,7 +854,7 @@ fn a_server_behind_seen_cannot_start_a_second_history() {
 fn a_good_upload_repairs_a_damaged_server_copy() {
     let temp = Temp::new();
     let server = temp.server();
-    let mut a = Guest::join(server.address(), 1);
+    let mut a = Guest::create(server.address(), 1);
     let path = temp.0.join("source");
     fs::write(&path, b"good").unwrap();
     let hash: Hash = Sha256::digest(b"good").into();
@@ -821,7 +869,7 @@ fn a_good_upload_repairs_a_damaged_server_copy() {
 fn a_bad_abandoned_prefix_does_not_poison_the_next_upload() {
     let temp = Temp::new();
     let server = temp.server();
-    let mut a = Guest::join(server.address(), 1);
+    let mut a = Guest::create(server.address(), 1);
     let path = temp.0.join("source");
     fs::write(&path, b"good").unwrap();
     let hash: Hash = Sha256::digest(b"good").into();
@@ -831,6 +879,17 @@ fn a_bad_abandoned_prefix_does_not_poison_the_next_upload() {
     let done = a.wait(|e| matches!(e, Event::Uploaded { .. } | Event::FileError { .. }));
     assert_eq!(done, Event::Uploaded { hash });
     assert_eq!(fs::read(published).unwrap(), b"good");
+}
+
+pub(crate) fn disk_event(t: &mut crate::transfers::Transfers) -> Event {
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        if let Some(event) = t.finished() {
+            return event;
+        }
+        assert!(Instant::now() < deadline);
+        thread::park_timeout(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -857,6 +916,7 @@ fn downloads_reject_a_changing_total_even_if_the_hash_matches() {
         bytes,
     })
     .unwrap();
+    assert!(matches!(disk_event(&mut t), Event::FileProgress { .. }));
     assert!(matches!(t.request(), Some(Ok(Request::Get { .. }))));
     let event = t
         .receive(Reply::Chunk {
@@ -866,8 +926,36 @@ fn downloads_reject_a_changing_total_even_if_the_hash_matches() {
             bytes: vec![],
         })
         .unwrap();
-    assert!(matches!(event, Some(Event::FileError { .. })));
+    assert!(event.is_none());
+    assert!(matches!(disk_event(&mut t), Event::FileError { .. }));
     assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+}
+
+#[test]
+fn availability_is_remembered_while_a_missing_reply_waits_for_disk() {
+    use crate::transfers::{Job, Transfers};
+    let temp = Temp::new();
+    let hash = [1; 32];
+    let mut t = Transfers::default();
+    t.push(Job {
+        hash,
+        path: temp.0.clone(),
+        upload: false,
+    });
+    t.request().unwrap().unwrap();
+    t.receive(Reply::Chunk {
+        hash,
+        offset: 0,
+        total: CHUNK_SIZE as u64 + 1,
+        bytes: vec![0; CHUNK_SIZE],
+    })
+    .unwrap();
+    assert!(matches!(disk_event(&mut t), Event::FileProgress { .. }));
+    t.request().unwrap().unwrap();
+    t.receive(Reply::Missing(hash)).unwrap();
+    t.receive(Reply::Available(hash)).unwrap();
+    assert_eq!(disk_event(&mut t), Event::FileMissing { hash });
+    assert!(matches!(t.request(), Some(Ok(Request::Get { hash: h, offset: 0 })) if h == hash));
 }
 
 #[test]
@@ -896,17 +984,17 @@ fn repeated_requests_for_a_missing_file_wait_only_once() {
 fn losing_the_key_file_cannot_give_away_existing_history() {
     let temp = Temp::new();
     let server = temp.server();
-    let mut a = Guest::join(server.address(), 1);
+    let mut a = Guest::create(server.address(), 1);
     a.client.send(change(1)).unwrap();
     a.history(1);
     drop(a);
     drop(server);
     fs::remove_file(temp.folder().join("key")).unwrap();
     let server = temp.server();
-    let mut b = Guest::new(ClientConfig {
+    let mut b = Guest::with(Client::create(ClientConfig {
         secret: [9; 32],
         ..config(server.address(), 2)
-    });
+    }));
     let result = b.wait(|e| {
         matches!(
             e,
@@ -915,6 +1003,42 @@ fn losing_the_key_file_cannot_give_away_existing_history() {
     });
     assert!(matches!(result, Event::Refused { .. }));
     assert!(!temp.folder().join("key").exists());
+}
+
+#[test]
+fn an_upload_refuses_links_swapped_in_after_the_offer() {
+    use crate::transfers::{Job, Transfers};
+    use std::os::unix::fs::symlink;
+
+    for replace_folder in [false, true] {
+        let temp = Temp::new();
+        let folder = temp.0.join("files");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("source");
+        fs::write(&path, b"abc").unwrap();
+        let hash = Sha256::digest(b"abc").into();
+        let mut transfers = Transfers::default();
+        transfers.push(Job {
+            hash,
+            path: path.clone(),
+            upload: true,
+        });
+        assert!(matches!(
+            transfers.request(),
+            Some(Ok(Request::Offer { .. }))
+        ));
+        transfers.receive(Reply::Resume(hash, 0)).unwrap();
+
+        // The size check alone cannot detect this replacement.
+        let original = if replace_folder { &folder } else { &path };
+        let moved = temp.0.join("moved");
+        fs::rename(original, &moved).unwrap();
+        symlink(moved, original).unwrap();
+        assert!(
+            matches!(transfers.request(), Some(Err(Event::FileError { hash: h, .. })) if h == hash)
+        );
+        assert!(transfers.request().is_none());
+    }
 }
 
 #[test]
@@ -988,7 +1112,7 @@ fn repeated_greetings_and_shutdown_with_an_incomplete_hello() {
 fn greeting_cut_twice_before_welcome_keeps_offline_changes() {
     let temp = Temp::new();
     let server = temp.server();
-    let mut a = Guest::join(server.address(), 1);
+    let mut a = Guest::create(server.address(), 1);
     a.client.send(change(1)).unwrap();
     a.history(1);
     proxy(
@@ -1016,7 +1140,7 @@ fn greeting_cut_twice_before_welcome_keeps_offline_changes() {
 fn two_uploaders_can_restore_a_deleted_file_for_a_waiting_reader() {
     let temp = Temp::new();
     let server = temp.server();
-    let mut a = Guest::join(server.address(), 1);
+    let mut a = Guest::create(server.address(), 1);
     let mut b = Guest::join(server.address(), 2);
     let mut c = Guest::join(server.address(), 3);
     let bytes = vec![51; CHUNK_SIZE * 3 + 47];
@@ -1066,7 +1190,7 @@ fn offline_status_is_a_snapshot_in_the_next_greeting() {
 #[test]
 fn dropping_a_client_releases_a_blocked_writer() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let client = Client::connect(config(listener.local_addr().unwrap(), 1));
+    let client = Client::join(config(listener.local_addr().unwrap(), 1));
     let (done, closed) = std::sync::mpsc::channel::<()>();
     client.set_waker(move || {
         let _ = &done;
@@ -1177,4 +1301,1495 @@ fn an_upload_cannot_repeat_the_same_chunk_forever() {
     let event = t.receive(Reply::Resume(hash, 0)).unwrap();
     assert!(matches!(event, Some(Event::FileError { .. })));
     assert!(t.request().is_none());
+}
+
+#[test]
+fn encrypted_invites_require_a_dns_name_and_plain_ones_stay_local() {
+    let invite = Invite::new("relay.moss.test:8443".parse::<Address>().unwrap()).unwrap();
+    let text = invite.to_string();
+    assert!(text.starts_with("moss+tls://relay.moss.test:8443/"));
+    assert_eq!(text.parse::<Invite>().unwrap(), invite);
+    for bad in [
+        "127.0.0.1:80",
+        "[::1]:443",
+        "bad name:8443",
+        "name:0",
+        "user@host:443",
+        "-host:80",
+        "host:65536",
+        "host",
+        "a..b:443",
+    ] {
+        assert!(
+            text.replace("relay.moss.test:8443", bad)
+                .parse::<Invite>()
+                .is_err(),
+            "{bad}"
+        );
+    }
+    for address in [
+        "relay.moss.test:8443",
+        "192.0.2.1:8443",
+        "[2001:db8::1]:8443",
+    ] {
+        assert_eq!(
+            text.replace(
+                "moss+tls://relay.moss.test:8443",
+                &format!("moss://{address}")
+            )
+            .parse::<Invite>(),
+            Err(UNENCRYPTED)
+        );
+    }
+    assert!(Invite::new(SocketAddr::from(([192, 0, 2, 1], 8443))).is_err());
+}
+
+#[test]
+fn tls_checks_name_trust_and_protocol_without_creating_a_project() {
+    if !test_relay::available() {
+        return;
+    }
+    let temp = Temp::new();
+    let server = temp.server();
+    let relay = test_relay::Relay::start(server.address(), false);
+    check_server(&relay.address(), &relay.options()).unwrap();
+    assert_eq!(fs::read_dir(temp.0.join("server")).unwrap().count(), 1);
+    let mut wrong = relay.options();
+    wrong.resolve.as_mut().unwrap().0 = "wrong.moss.test".into();
+    let error = check_server(&"wrong.moss.test:8443".parse().unwrap(), &wrong).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .starts_with("The certificate of wrong.moss.test is not valid for that name.")
+    );
+    assert!(error.to_string().contains("local network"));
+    assert!(connection::certificate_error(&error));
+    let mut untrusted = relay.options();
+    untrusted.extra_root_pem = None;
+    let error = check_server(&relay.address(), &untrusted).unwrap_err();
+    assert!(error.to_string().contains("could not verify"), "{error}");
+    for start in [Client::create, Client::join] {
+        let mut guest = Guest::with(start(ClientConfig {
+            address: relay.address(),
+            tls: untrusted.clone(),
+            ..config(server.address(), 1)
+        }));
+        let first = guest.wait(|_| true);
+        assert!(matches!(first, Event::Refused { reason } if reason.contains("local network")));
+    }
+}
+
+#[test]
+fn only_project_creation_needs_the_server_key() {
+    let temp = Temp::new();
+    let key = parse_key(&format!("  {}\n", "ab".repeat(32))).unwrap();
+    for bad in ["123", &"zz".repeat(32), &"a".repeat(65)] {
+        assert!(parse_key(bad).is_err());
+    }
+    let server = Server::start_with_key(temp.0.join("server"), 0, Some(key)).unwrap();
+    let addr = server.address();
+    let mut wrong = key;
+    wrong[31] ^= 1;
+    for key in [None, Some(wrong)] {
+        let mut guest = Guest::with(Client::create(ClientConfig {
+            key,
+            ..config(addr, 1)
+        }));
+        let refusal = guest.wait(|e| matches!(e, Event::Refused { .. }));
+        assert_eq!(refusal, Event::Refused { reason: "This server needs its server key to share a new project. Enter it in Settings → Sharing.".into() });
+        assert!(!temp.folder().exists());
+    }
+    let mut anna = Guest::with(Client::create(ClientConfig {
+        key: Some(key),
+        ..config(addr, 1)
+    }));
+    anna.client.send(change(1)).unwrap();
+    anna.history(1);
+    Guest::join(addr, 2).history(1);
+    drop(anna);
+    drop(server);
+    let server = Server::start_with_key(temp.0.join("server"), 0, Some(wrong)).unwrap();
+    Guest::join(server.address(), 2).history(1);
+}
+
+#[test]
+fn adding_a_key_keeps_a_preexisting_folder_readable() {
+    let temp = Temp::new();
+    let folder = temp.folder();
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("key"), Sha256::digest([2; 32])).unwrap();
+    let bytes = wire::encode(&change(7)).unwrap();
+    let mut record = (bytes.len() as u32).to_be_bytes().to_vec();
+    record.extend(&bytes);
+    record.extend(Sha256::digest(&bytes));
+    fs::write(folder.join("changes"), record).unwrap();
+    let server = Server::start_with_key(temp.0.join("server"), 0, Some([4; 32])).unwrap();
+    let mut guest = Guest::join(server.address(), 4);
+    guest.history(1);
+    assert_eq!(guest.changes, [(1, change(7))]);
+}
+
+#[test]
+fn both_transfer_directions_fill_and_bound_the_window() {
+    use crate::transfers::{Job, Transfers};
+    let temp = Temp::new();
+    let path = temp.0.join("audio");
+    let total = 12 * CHUNK_SIZE as u64;
+    fs::write(&path, vec![0; total as usize]).unwrap();
+    for upload in [true, false] {
+        let mut t = Transfers::default();
+        let hash = [5; 32];
+        t.push(Job {
+            hash,
+            upload,
+            path: if upload { path.clone() } else { temp.0.clone() },
+        });
+        t.request().unwrap().unwrap();
+        assert!(t.request().is_none());
+        let reply = if upload {
+            Reply::Resume(hash, 0)
+        } else {
+            Reply::Chunk {
+                hash,
+                total,
+                offset: 0,
+                bytes: vec![0; CHUNK_SIZE],
+            }
+        };
+        t.receive(reply).unwrap();
+        if !upload {
+            assert!(matches!(disk_event(&mut t), Event::FileProgress { .. }));
+        }
+        for i in 0..8 {
+            let offset = match t.request().unwrap().unwrap() {
+                Request::Get { offset, .. } | Request::Put { offset, .. } => offset,
+                _ => panic!("expected a chunk"),
+            };
+            assert_eq!(offset, (i + u64::from(!upload)) * CHUNK_SIZE as u64);
+        }
+        assert!(t.request().is_none());
+    }
+}
+
+#[test]
+fn the_client_explains_a_version_one_refusal() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    let (socket, _) = listener.accept().unwrap();
+    let mut preface = [0; 6];
+    wire::read_exact(&socket, &mut preface, Instant::now() + LIMIT).unwrap();
+    assert_eq!(&preface, b"MOSS\0\x02");
+    wire::write(
+        &socket,
+        &Reply::Refused(
+            "Incompatible Moss protocol version. Update Moss on both computers.".into(),
+        ),
+    )
+    .unwrap();
+    drop(socket);
+    let refusal = guest.wait(|e| matches!(e, Event::Refused { .. } | Event::Disconnected { .. }));
+    assert_eq!(
+        refusal,
+        Event::Refused {
+            reason: "The server runs a different version of Moss. Update Moss on both sides."
+                .into()
+        }
+    );
+}
+
+#[test]
+fn losing_the_welcome_does_not_repeat_creation() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let _client = Client::create(ClientConfig {
+        key: Some([1; 32]),
+        ..config(listener.local_addr().unwrap(), 1)
+    });
+    let (first, hello) = accept_hello(&listener);
+    assert!(hello.create && hello.key.is_some());
+    drop(first);
+    let (_second, hello) = accept_hello(&listener);
+    assert!(!hello.create && hello.key.is_none());
+}
+
+#[test]
+fn a_tls_client_reconnects_without_the_creation_key() {
+    if !test_relay::available() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let relay = test_relay::Relay::start(addr, false);
+    let mut guest = Guest::with(Client::create(ClientConfig {
+        address: relay.address(),
+        tls: relay.options(),
+        key: Some([1; 32]),
+        ..config(addr, 1)
+    }));
+    let (first, hello) = accept_hello(&listener);
+    assert!(hello.create && hello.key.is_some());
+    wire::write(&first, &Reply::Welcome).unwrap();
+    guest.wait(|e| matches!(e, Event::Connected));
+    drop(first);
+    let (second, hello) = accept_hello(&listener);
+    assert!(!hello.create && hello.key.is_none());
+    wire::write(&second, &Reply::Welcome).unwrap();
+    guest.wait(|e| matches!(e, Event::Connected));
+}
+
+pub(crate) fn closed(mut socket: &TcpStream, timeout: Duration) {
+    socket.set_read_timeout(Some(timeout)).unwrap();
+    match socket.read(&mut [0]) {
+        Ok(0) => (),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionReset => (),
+        result => panic!("expected closed socket, got {result:?}"),
+    }
+}
+
+#[test]
+fn oldest_incomplete_hello_yields_to_a_real_client() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let addr = server.address();
+    let mut first = Guest::create(addr, 1);
+    let mut pending = vec![];
+    for i in 0..80 {
+        let mut socket = TcpStream::connect(addr).unwrap();
+        let _ = socket.write_all(&b"MOSS\0\x02\0\0\0\x40\x01"[..i % 12]);
+        pending.push(socket);
+    }
+    let mut second = Guest::join(addr, 2);
+    closed(&pending[0], Duration::from_secs(1));
+    first.client.send(change(1)).unwrap();
+    second.history(1);
+    first.history(1);
+    assert!(
+        !first
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Disconnected { .. }))
+    );
+}
+
+#[test]
+fn hello_has_one_short_deadline_and_a_small_size_limit() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut slow = TcpStream::connect(server.address()).unwrap();
+    slow.write_all(b"M").unwrap();
+    let mut large = TcpStream::connect(server.address()).unwrap();
+    large.write_all(wire::PREFACE).unwrap();
+    assert!(matches!(reply(&large), Reply::Ready));
+    large.write_all(&8192u32.to_be_bytes()).unwrap();
+    closed(&large, Duration::from_secs(1));
+    thread::sleep(Duration::from_millis(1500));
+    slow.write_all(b"OSS\0\x02\0\0\0\x40\x01").unwrap();
+    assert!(matches!(reply(&slow), Reply::Ready));
+    closed(&slow, Duration::from_millis(2400));
+    assert!(!temp.folder().exists());
+}
+
+#[test]
+fn a_maximum_change_crosses_the_slow_tls_relay_once_in_both_directions() {
+    if !test_relay::available() {
+        return;
+    }
+    let temp = Temp::new();
+    let server = temp.server();
+    let relay = test_relay::Relay::start(server.address(), true);
+    let mut guest = Guest::with(Client::create(ClientConfig {
+        address: relay.address(),
+        tls: relay.options(),
+        ..config(server.address(), 1)
+    }));
+    guest.wait(|e| matches!(e, Event::Connected));
+    let big = Change {
+        bytes: vec![7; MAX_CHANGE],
+        ..change(1)
+    };
+    guest.client.send(big.clone()).unwrap();
+    guest.client.send(change(2)).unwrap();
+    let until = Instant::now() + Duration::from_secs(48);
+    loop {
+        guest.collect();
+        assert!(
+            !guest
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::Disconnected { .. })),
+            "{:?}",
+            guest.events
+        );
+        if guest
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Acknowledged { number: 2, .. }))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "stuck after {} changes",
+            guest.changes.len()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(guest.changes, [(1, big), (2, change(2))]);
+}
+
+#[test]
+fn wrong_and_missing_projects_have_the_same_refusal() {
+    let temp = Temp::new();
+    let key = [4; 32];
+    let server = Server::start_with_key(temp.0.join("server"), 0, Some(key)).unwrap();
+    let addr = server.address();
+    let mut owner = Guest::with(Client::create(ClientConfig {
+        key: Some(key),
+        ..config(addr, 1)
+    }));
+    owner.wait(|e| matches!(e, Event::Connected));
+    for start in [Client::join, Client::create] {
+        let refusal = |project, key| {
+            let mut guest = Guest::with(start(ClientConfig {
+                project,
+                secret: [8; 32],
+                key,
+                ..config(addr, 2)
+            }));
+            guest.wait(|e| matches!(e, Event::Refused { .. }))
+        };
+        for key in [None, Some([9; 32])] {
+            assert_eq!(refusal([1; 16], key), refusal([3; 16], key));
+        }
+    }
+}
+
+#[test]
+fn checking_an_upload_twice_skips_verified_bytes_only() {
+    let temp = Temp::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let store = files::Store::new(temp.0.clone(), stop.clone());
+    let hash: Hash = Sha256::digest(b"one").into();
+    let path = temp.0.join(hex(&hash));
+    fs::write(&path, b"one").unwrap();
+    assert!(matches!(store.offer(hash, 3).unwrap(), Reply::Uploaded(_)));
+    // Any attempt to read the body now fails.
+    stop.store(true, Ordering::Release);
+    assert!(matches!(store.offer(hash, 3).unwrap(), Reply::Uploaded(_)));
+    stop.store(false, Ordering::Release);
+    fs::write(&path, b"not one").unwrap();
+    assert!(matches!(store.offer(hash, 3).unwrap(), Reply::Resume(_, 0)));
+}
+
+#[test]
+fn reader_eof_interrupts_a_blocked_writer() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    let (socket, _) = accept_hello(&listener);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    let deadline = Instant::now() + LIMIT;
+    let _: Request = wire::read(&socket, 128, deadline).unwrap();
+    for n in 0..3 {
+        guest
+            .client
+            .send(Change {
+                bytes: vec![1; MAX_CHANGE],
+                ..change(n)
+            })
+            .unwrap();
+    }
+    wire::read_exact(&socket, &mut [0; 5], deadline).unwrap();
+    socket.shutdown(Shutdown::Write).unwrap();
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    let (_next, _) = accept_hello(&listener);
+}
+
+#[test]
+fn startup_reclaims_only_abandoned_parts() {
+    let temp = Temp::new();
+    fs::create_dir_all(temp.folder()).unwrap();
+    let old = temp.folder().join(hex(&[1; 32])).with_extension("part");
+    let young = temp.folder().join(hex(&[2; 32])).with_extension("part");
+    let published = temp.folder().join(hex(&[3; 32]));
+    for path in [&old, &young, &published] {
+        let file = fs::File::create(path).unwrap();
+        if path != &young {
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 3600))
+                .unwrap();
+        }
+    }
+    drop(temp.server());
+    assert!(old.exists(), "local shares must keep resumable uploads");
+    let _server = Server::start_with_key(temp.0.join("server"), 0, None).unwrap();
+    assert!(!old.exists());
+    assert!(young.exists() && published.exists());
+}
+
+#[test]
+fn folder_limit_and_free_reserve_refuse_both_kinds_of_growth() {
+    for (max, reserve) in [(128, 0), (u64::MAX, u64::MAX)] {
+        let temp = Temp::new();
+        let root = temp.0.join("server");
+        drop(Guest::create(temp.server().address(), 1));
+        let server = Server::start_with_limits(&root, 0, None, max, reserve).unwrap();
+        let mut guest = Guest::join(server.address(), 1);
+        let reason = "The sharing server is full. Ask its owner to make room.";
+        let src = temp.0.join("audio");
+        let hash = Sha256::digest([1; 128]).into();
+        fs::write(&src, [1; 128]).unwrap();
+        guest.client.upload(hash, src);
+        let result = guest.wait(|e| {
+            matches!(
+                e,
+                Event::FileError { .. } | Event::Uploaded { .. } | Event::ChangesPaused { .. }
+            )
+        });
+        assert_eq!(
+            result,
+            Event::FileError {
+                hash,
+                reason: reason.into()
+            }
+        );
+        guest.client.send(change(1)).unwrap();
+        let result =
+            guest.wait(|e| matches!(e, Event::ChangesPaused { .. } | Event::Acknowledged { .. }));
+        assert_eq!(
+            result,
+            Event::ChangesPaused {
+                reason: reason.into()
+            }
+        );
+        assert_eq!(
+            fs::metadata(temp.folder().join("changes")).unwrap().len(),
+            0
+        );
+    }
+}
+
+#[test]
+fn joining_with_a_fresh_invitation_does_not_send_the_server_key() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let invite = Invite::new(addr).unwrap();
+    let _client = Client::join(ClientConfig {
+        project: invite.project,
+        secret: invite.secret,
+        key: Some([1; 32]),
+        ..config(addr, 1)
+    });
+    let (_socket, hello) = accept_hello(&listener);
+    assert!(!hello.create && hello.key.is_none());
+}
+
+#[test]
+fn joining_never_creates_even_without_a_key() {
+    let temp = Temp::new();
+    let server = temp.server();
+    let config = config(server.address(), 1);
+    let mut guest = Guest::with(Client::join(config.clone()));
+    guest.wait(|e| matches!(e, Event::Refused { .. }));
+    assert!(!temp.folder().exists());
+    let mut owner = Guest::with(Client::create(config));
+    owner.wait(|e| matches!(e, Event::Connected));
+}
+
+#[test]
+fn a_full_connection_slot_retries_with_growing_pauses() {
+    let temp = Temp::new();
+    let server = Server::start_configured(&temp.0, 0, None, 5000, 0, 4000, 1).unwrap();
+    let owner = Guest::create(server.address(), 1);
+    let start = Instant::now();
+    let mut guest = Guest::new(config(server.address(), 2));
+    for minimum in [0, 190] {
+        let event = guest.wait(|e| matches!(e, Event::Disconnected { .. } | Event::Refused { .. }));
+        assert!(
+            matches!(event, Event::Disconnected { reason } if reason.contains("too many open connections"))
+        );
+        assert!(start.elapsed() >= Duration::from_millis(minimum));
+    }
+    drop(owner);
+    guest.wait(|e| matches!(e, Event::Connected));
+    assert!(start.elapsed() >= Duration::from_millis(580));
+}
+
+#[test]
+fn dns_changes_and_short_connections_back_off() {
+    if !test_relay::available() {
+        return;
+    }
+    let first = TcpListener::bind("127.0.0.1:0").unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a = test_relay::Relay::start(first.local_addr().unwrap(), false);
+    let b = test_relay::Relay::start(second.local_addr().unwrap(), false);
+    let mut tls = a.options();
+    let addresses = [
+        tls.resolve.take().unwrap().1,
+        b.options().resolve.unwrap().1,
+    ];
+    let calls = AtomicUsize::new(0);
+    let resolver = connection::Resolver::with_lookup(move || {
+        vec![addresses[calls.fetch_add(1, Ordering::SeqCst).min(1)]]
+    });
+    let mut guest = Guest::with(Client::start(
+        ClientConfig {
+            address: a.address(),
+            tls,
+            ..config(addresses[0], 1)
+        },
+        None,
+        resolver,
+    ));
+    let mut start = Instant::now();
+    for (listener, minimum) in [(&first, 0), (&second, 190), (&second, 390)] {
+        let (socket, _) = accept_hello(listener);
+        assert!(start.elapsed() >= Duration::from_millis(minimum));
+        wire::write(&socket, &Reply::Welcome).unwrap();
+        guest.wait(|e| matches!(e, Event::Connected));
+        start = Instant::now();
+        drop(socket);
+    }
+}
+
+#[test]
+fn fragmented_tls_and_close_notify_interrupt_a_blocked_upload() {
+    if !test_relay::available() {
+        return;
+    }
+    use rustls::{ServerConnection, StreamOwned};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut guest = Guest::new(ClientConfig {
+        address: "relay.moss.test:443".parse().unwrap(),
+        tls: TlsOptions {
+            resolve: Some(("relay.moss.test".into(), addr)),
+            extra_root_pem: Some(test_relay::certificate().to_vec()),
+        },
+        ..config(addr, 1)
+    });
+    let (socket, _) = listener.accept().unwrap();
+    socket.set_read_timeout(Some(LIMIT)).unwrap();
+    socket.set_write_timeout(Some(LIMIT)).unwrap();
+    socket.set_nodelay(true).unwrap();
+    let mut tls = StreamOwned::new(
+        ServerConnection::new(test_relay::server_config()).unwrap(),
+        socket,
+    );
+    let mut preface = [0; 6];
+    tls.read_exact(&mut preface).unwrap();
+    assert_eq!(&preface, wire::PREFACE);
+    wire::write(&mut tls, &Reply::Ready).unwrap();
+    fn frame(stream: &mut impl Read) -> Vec<u8> {
+        let mut len = [0; 4];
+        stream.read_exact(&mut len).unwrap();
+        let mut body = vec![0; u32::from_be_bytes(len) as usize];
+        stream.read_exact(&mut body).unwrap();
+        body
+    }
+    let _: Hello = wire::decode(&frame(&mut tls)).unwrap();
+    let mut bytes = vec![];
+    wire::write(&mut bytes, &Reply::Welcome).unwrap();
+    wire::write(&mut bytes, &Reply::Change(1, change(9))).unwrap();
+    tls.conn.writer().write_all(&bytes).unwrap();
+    let mut encrypted = vec![];
+    while tls.conn.wants_write() {
+        tls.conn.write_tls(&mut encrypted).unwrap();
+    }
+    for part in encrypted.chunks(3) {
+        tls.sock.write_all(part).unwrap();
+        thread::sleep(Duration::from_millis(1));
+    }
+    guest.history(1);
+    assert_eq!(guest.changes[0], (1, change(9)));
+    assert!(matches!(
+        wire::decode::<Request>(&frame(&mut tls)).unwrap(),
+        Request::Ping { .. }
+    ));
+    guest
+        .client
+        .send(Change {
+            bytes: vec![1; MAX_CHANGE],
+            ..change(1)
+        })
+        .unwrap();
+    tls.read_exact(&mut [0; 5]).unwrap();
+    tls.conn.send_close_notify();
+    while tls.conn.wants_write() {
+        tls.conn.write_tls(&mut tls.sock).unwrap();
+    }
+    // Keep TCP open, without consuming the rest of the large request.
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+}
+
+#[test]
+fn local_disk_failure_drains_the_window_before_the_next_job() {
+    use crate::transfers::{Job, Transfers};
+    let temp = Temp::new();
+    let src = temp.0.join("audio");
+    let total = (9 * CHUNK_SIZE) as u64;
+    fs::write(&src, vec![1; total as usize]).unwrap();
+    let hash = [1; 32];
+    let mut jobs = Transfers::default();
+    for h in [hash, [2; 32]] {
+        jobs.push(Job {
+            hash: h,
+            path: src.clone(),
+            upload: true,
+        });
+    }
+    jobs.request().unwrap().unwrap();
+    jobs.receive(Reply::Resume(hash, 0)).unwrap();
+    for _ in 0..7 {
+        jobs.request().unwrap().unwrap();
+    }
+    fs::remove_file(&src).unwrap();
+    assert!(matches!(jobs.request(), Some(Err(Event::FileError { .. }))));
+    fs::write(&src, b"next").unwrap();
+    for n in 1..=7 {
+        assert!(jobs.request().is_none());
+        assert_eq!(
+            jobs.receive(Reply::Resume(hash, n * CHUNK_SIZE as u64))
+                .unwrap(),
+            None
+        );
+    }
+    assert!(matches!(jobs.request(),Some(Ok(Request::Offer{hash:h,total:4})) if h==[2;32]));
+}
+
+#[test]
+fn two_projects_cannot_spend_the_same_remaining_space() {
+    let temp = Temp::new();
+    let root = temp.0.join("server");
+    let amount = CHUNK_SIZE * 2;
+    let max = 64 + amount as u64;
+    let server = Server::start_with_limits(&root, 0, None, max, 0).unwrap();
+    let addr = server.address();
+    let a = raw(addr);
+    assert!(matches!(reply(&a), Reply::People(_)));
+    let mut b = Guest::with(Client::create(ClientConfig {
+        project: [7; 16],
+        ..config(addr, 2)
+    }));
+    b.wait(|e| matches!(e, Event::Connected));
+    let data = vec![2; amount];
+    let hash = Sha256::digest(&data).into();
+    wire::write(
+        &a,
+        &Request::Offer {
+            hash,
+            total: amount as u64,
+        },
+    )
+    .unwrap();
+    assert!(matches!(reply(&a), Reply::Resume(_, 0)));
+    let path = temp.0.join("take");
+    fs::write(&path, &data).unwrap();
+    b.client.upload(hash, &path);
+    b.wait(|e| matches!(e, Event::Uploaded { .. }));
+    // The other project consumed the space after the offer. Both
+    // pipelined chunks must get an answer and neither may grow a part.
+    for offset in [0, CHUNK_SIZE as u64] {
+        wire::write(
+            &a,
+            &Request::Put {
+                hash,
+                total: amount as u64,
+                offset,
+                bytes: vec![2; CHUNK_SIZE],
+            },
+        )
+        .unwrap();
+    }
+    for _ in 0..2 {
+        assert!(matches!(reply(&a),Reply::UploadFull(h) if h==hash));
+    }
+    assert!(
+        !temp
+            .folder()
+            .join(hex(&hash))
+            .with_extension("part")
+            .exists()
+    );
+    wire::write(&a, &Request::Ping { t0: 9 }).unwrap();
+    assert!(matches!(reply(&a), Reply::Pong { t0: 9, .. }));
+    // A verified file already present consumes no additional space.
+    b.client.upload(hash, path);
+    b.wait(|e| matches!(e, Event::Uploaded { .. }));
+}
+
+#[test]
+fn an_unread_body_times_out_after_ten_seconds_without_progress() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (_peer, _) = listener.accept().unwrap();
+    socket.set_write_timeout(Some(wire::WRITE_WAIT)).unwrap();
+    let closed = AtomicBool::new(false);
+    let mut output = wire::Output(&socket, &closed);
+    // The kernel can keep accepting data for a while after the peer
+    // stops reading. Only the gap after the final positive send counts.
+    let mut last = Instant::now();
+    let body = [0; 64 * 1024];
+    for _ in 0..1024 {
+        match wire::TimedWrite::write_until(
+            &mut output,
+            &body,
+            Instant::now() + LIMIT + wire::SILENCE,
+        ) {
+            Ok(0) => panic!("zero write"),
+            Ok(_) => last = Instant::now(),
+            Err(error) => {
+                let idle = last.elapsed();
+                assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                assert!(
+                    (wire::SILENCE..wire::SILENCE + LIMIT).contains(&idle),
+                    "{idle:?}"
+                );
+                return;
+            }
+        }
+    }
+    panic!("the peer never stopped accepting data");
+}
+
+#[test]
+fn unlimited_server_skips_unrelated_folders() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new();
+    let path = temp.0.join("server/unrelated");
+    fs::create_dir_all(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let server = Server::start(temp.0.join("server"), 0);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(Guest::create(server.unwrap().address(), 1));
+}
+
+#[test]
+fn project_space_includes_stored_changes_and_partials_but_is_independent() {
+    let temp = Temp::new();
+    let root = temp.0.join("server");
+    {
+        let server = temp.server();
+        let mut a = Guest::create(server.address(), 1);
+        a.client.send(change(1)).unwrap();
+        a.history(1);
+    }
+    let part = temp.folder().join(hex(&[8; 32])).with_extension("part");
+    fs::write(&part, [7; 128]).unwrap();
+    let history = fs::metadata(temp.folder().join("changes")).unwrap().len();
+    let server =
+        Server::start_with_project_limit(&root, 0, None, 5000, 0, history + 128 + 32).unwrap();
+    let mut a = Guest::join(server.address(), 1);
+    a.history(1);
+    let reason =
+        "This project has reached its space on the sharing server. Ask the server's owner.";
+    let audio = temp.0.join("audio");
+    fs::write(&audio, b"x").unwrap();
+    let hash = Sha256::digest(b"x").into();
+    a.client.upload(hash, &audio);
+    assert_eq!(
+        a.wait(|e| matches!(e, Event::FileError { .. } | Event::Uploaded { .. })),
+        Event::FileError {
+            hash,
+            reason: reason.into()
+        }
+    );
+    a.client.send(change(2)).unwrap();
+    assert_eq!(
+        a.wait(|e| matches!(e, Event::ChangesPaused { .. } | Event::Acknowledged { .. })),
+        Event::ChangesPaused {
+            reason: reason.into()
+        }
+    );
+    let mut b = Guest::with(Client::create(ClientConfig {
+        project: [3; 16],
+        ..config(server.address(), 2)
+    }));
+    b.client.send(change(1)).unwrap();
+    b.history(1);
+    b.client.upload(hash, &audio);
+    b.wait(|e| matches!(e, Event::Uploaded { .. }));
+}
+
+#[test]
+fn project_counts_survive_recount_and_allow_retries() {
+    let temp = Temp::new();
+    let folder = temp.folder();
+    fs::create_dir_all(&folder).unwrap();
+    let mut space = space::Space::open(folder.parent().unwrap(), 5000, 0, 4000)
+        .unwrap()
+        .project([1; 16]);
+    space.max_changes = 2;
+    space.max_files = 1;
+    let path = folder.join("changes");
+    let mut log = log::Log::open_in(&path, space.clone()).unwrap();
+    log.append(&[change(1)]).unwrap();
+    assert!(log.append(&[change(2), change(3)]).is_err());
+    assert_eq!(log.count(), 1);
+    assert_eq!(log.append(&[change(2), change(2)]).unwrap(), [2, 2]);
+    drop(log);
+    let mut log = log::Log::open_in(&path, space.clone()).unwrap();
+    assert_eq!(log.append(&[change(2)]).unwrap(), [2]);
+    assert_eq!(
+        log.append(&[change(3)]).unwrap_err().to_string(),
+        "This project has reached its change limit on the sharing server. Ask the server’s owner to raise it."
+    );
+    let store = files::Store::open(folder, Arc::default(), space.clone());
+    let hash = Sha256::digest(b"x").into();
+    let other = Sha256::digest(b"").into();
+    store.offer(other, 0).unwrap();
+    store.put(hash, 1, 0, b"x".to_vec()).unwrap();
+    assert_eq!(
+        store.put(other, 0, 0, vec![]).unwrap_err().to_string(),
+        space::PROJECT_FULL
+    );
+    space.refresh().unwrap();
+    assert!(matches!(store.offer(hash, 1).unwrap(), Reply::Uploaded(_)));
+    assert!(store.offer(other, 0).is_err());
+}
+
+#[test]
+fn cleanup_returns_both_the_file_slot_and_the_bytes() {
+    let temp = Temp::new();
+    fs::create_dir_all(temp.folder()).unwrap();
+    let mut space = space::Space::open(&temp.0.join("server"), 1_000_000, 0, CHUNK_SIZE as u64)
+        .unwrap()
+        .project([1; 16]);
+    space.max_files = 1;
+    let store = files::Store::open(temp.folder(), Arc::default(), space.clone());
+    let old = [2; 32];
+    let other = Sha256::digest(b"x").into();
+    let path = temp.folder().join(hex(&old)).with_extension("part");
+    fs::write(&path, vec![1; CHUNK_SIZE]).unwrap();
+    space.refresh().unwrap();
+    assert!(store.offer(other, 1).is_err());
+    fs::File::open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - Duration::from_secs(25 * 3600))
+        .unwrap();
+    space.refresh().unwrap();
+    assert!(matches!(
+        store.put(other, 1, 0, vec![b'x']).unwrap(),
+        Reply::Uploaded(_)
+    ));
+}
+
+#[test]
+fn verification_cache_evicts_old_stamps() {
+    let temp = Temp::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let store = files::Store::new(temp.0.clone(), stop.clone());
+    let hash = |n: u16| Hash::from(Sha256::digest(n.to_be_bytes()));
+    for n in 0u16..=256 {
+        fs::write(temp.0.join(hex(&hash(n))), n.to_be_bytes()).unwrap();
+        store.offer(hash(n), 2).unwrap();
+    }
+    stop.store(true, Ordering::Release);
+    assert!(store.offer(hash(0), 2).is_err());
+    assert!(matches!(
+        store.offer(hash(1), 2).unwrap(),
+        Reply::Uploaded(_)
+    ));
+    assert!(matches!(
+        store.offer(hash(256), 2).unwrap(),
+        Reply::Uploaded(_)
+    ));
+}
+
+#[test]
+fn repeated_id_cannot_retry_a_refused_batch_before_its_turn() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    for n in [1, 2, 1, 3] {
+        guest.client.send(change(n)).unwrap();
+    }
+    let (socket, _) = accept_hello(&listener);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    let until = Instant::now() + LIMIT;
+    let next = || loop {
+        match wire::read(&socket, 8192, until).unwrap() {
+            Request::Ping { .. } => continue,
+            Request::Send(c) => break c,
+            _ => panic!("expected change"),
+        }
+    };
+    assert_eq!(next(), change(1));
+    assert_eq!(next(), change(2));
+    // The server refuses A+B. Only C may already be behind that batch.
+    assert_eq!(next(), change(3));
+    wire::write(&socket, &Reply::Refused(space::PROJECT_FULL.into())).unwrap();
+    guest.wait(|e| matches!(e, Event::ChangesPaused { .. }));
+    for n in 1..=3 {
+        assert_eq!(next(), change(n));
+        wire::write(&socket, &Reply::Ack(change(n).id, n.into())).unwrap();
+        wire::write(&socket, &Reply::Change(n.into(), change(n))).unwrap();
+    }
+    guest.wait(|e| matches!(e, Event::Acknowledged { number: 3, .. }));
+    assert_eq!(
+        guest.changes,
+        [(1, change(1)), (2, change(2)), (3, change(3))]
+    );
+}
+
+#[test]
+fn invite_check_retries_only_capacity_with_growing_pauses() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let invite = Invite::new(listener.local_addr().unwrap()).unwrap();
+    let check = thread::spawn(move || invite.check(&TlsOptions::default()));
+    let mut start = Instant::now();
+    for ms in [0, 190, 390] {
+        let (socket, hello) = accept_hello(&listener);
+        assert_eq!(hello.seen, wire::CHECK_INVITE);
+        assert!(start.elapsed() >= Duration::from_millis(ms));
+        start = Instant::now();
+        let reply = if ms == 390 {
+            Reply::Checked
+        } else {
+            Reply::Refused(wire::TOO_MANY_CONNECTIONS.into())
+        };
+        wire::write(&socket, &reply).unwrap();
+    }
+    check.join().unwrap().unwrap();
+}
+
+#[test]
+fn tls_interruption_after_welcome_retries_without_losing_edits() {
+    if !test_relay::available() {
+        return;
+    }
+    let temp = Temp::new();
+    let server = temp.server();
+    let relay = test_relay::Relay::start(server.address(), false);
+    let portal = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut tls = relay.options();
+    let good = tls.resolve.take().unwrap().1;
+    let bad = portal.local_addr().unwrap();
+    let calls = AtomicUsize::new(0);
+    let resolver = connection::Resolver::with_lookup(move || {
+        vec![match calls.fetch_add(1, Ordering::SeqCst) {
+            1 | 2 => bad,
+            _ => good,
+        }]
+    });
+    let mut guest = Guest::with(Client::start(
+        ClientConfig {
+            address: relay.address(),
+            tls,
+            ..config(good, 1)
+        },
+        Some(Instant::now() + LIMIT),
+        resolver,
+    ));
+    guest.wait(|e| matches!(e, Event::Connected));
+    let addr = server.address();
+    drop(server);
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    guest.client.send(change(1)).unwrap();
+    let _server = Server::start(temp.0.join("server"), addr).unwrap();
+    portal.set_nonblocking(true).unwrap();
+    let accept = || {
+        let until = Instant::now() + LIMIT;
+        loop {
+            if let Ok((socket, _)) = portal.accept() {
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(LIMIT)).unwrap();
+                return socket;
+            }
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let failure = |guest: &mut Guest| {
+        let event = guest.wait(|e| matches!(e, Event::Disconnected { .. } | Event::Refused { .. }));
+        let Event::Disconnected { reason } = event else {
+            panic!("{event:?}")
+        };
+        assert!(reason.contains("local network"), "{reason}");
+        reason
+    };
+    let mut socket = accept();
+    socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+    assert!(failure(&mut guest).contains("TLS"));
+    let start = Instant::now();
+    let mut socket = accept();
+    assert!(start.elapsed() >= Duration::from_millis(370));
+    let mut tls = rustls::ServerConnection::new(test_relay::invalid_certificate()).unwrap();
+    assert!(tls.complete_io(&mut socket).is_err());
+    assert!(failure(&mut guest).contains("certificate"));
+    let start = Instant::now();
+    guest.wait(|e| matches!(e, Event::Acknowledged { number: 1, .. }));
+    assert!(start.elapsed() >= Duration::from_millis(1900));
+    assert_eq!(guest.changes, [(1, change(1))]);
+}
+
+#[test]
+fn an_ack_opens_the_window_before_replay_catches_up() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    for n in 1..=65 {
+        guest.client.send(change(n)).unwrap();
+    }
+    let (socket, _) = accept_hello(&listener);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    let until = Instant::now() + LIMIT;
+    let next = || wire::read::<Request>(&socket, 8192, until).unwrap();
+    assert!(matches!(next(), Request::Ping { .. }));
+    for n in 1..=64 {
+        assert!(
+            matches!(next(), Request::Send(c) if c == change(n)),
+            "stalled at {n}"
+        );
+    }
+    assert!(matches!(next(), Request::Ping { .. }));
+    wire::write(&socket, &Reply::Ack(change(1).id, 1)).unwrap();
+    assert!(matches!(next(), Request::Send(c) if c == change(65)));
+    guest.collect();
+    assert!(
+        !guest
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Acknowledged { .. }))
+    );
+}
+
+#[test]
+fn a_download_cannot_move_the_clock_even_when_the_last_chunk_precedes_the_pong() {
+    let temp = Temp::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    let (socket, _) = accept_hello(&listener);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    let until = Instant::now() + LIMIT;
+    let next = || wire::read::<Request>(&socket, 8192, until).unwrap();
+    let Request::Ping { t0 } = next() else {
+        panic!()
+    };
+    thread::sleep(Duration::from_millis(80));
+    wire::write(
+        &socket,
+        &Reply::Pong {
+            t0,
+            time: t0 + 40_000,
+        },
+    )
+    .unwrap();
+    guest.until(|g| g.client.rtt_us().is_some());
+    let clean = guest.client.rtt_us();
+    let hash = Sha256::digest(b"x").into();
+    guest.client.download(hash, temp.0.clone());
+    assert!(matches!(next(), Request::Get { .. }));
+    let Request::Ping { t0 } = next() else {
+        panic!()
+    };
+    wire::write(
+        &socket,
+        &Reply::Chunk {
+            hash,
+            offset: 0,
+            total: 1,
+            bytes: vec![b'x'],
+        },
+    )
+    .unwrap();
+    guest.wait(|e| matches!(e, Event::FileReady { .. }));
+    thread::sleep(Duration::from_millis(50));
+    wire::write(
+        &socket,
+        &Reply::Pong {
+            t0,
+            // Plausible, but asymmetric. The prior offset is still possible.
+            time: t0 + 10_000,
+        },
+    )
+    .unwrap();
+    wire::write(&socket, &Reply::Room(room())).unwrap();
+    guest.wait(|e| matches!(e, Event::Room(_)));
+    assert_eq!(guest.client.rtt_us(), clean);
+    assert!((guest.client.server_time_us() - wire::now()).abs() < 20_000);
+}
+
+#[test]
+fn five_thousand_changes_cross_the_relay_in_order_once() {
+    if !test_relay::available() {
+        return;
+    }
+    let temp = Temp::new();
+    let server = temp.server();
+    let relay = test_relay::Relay::start(server.address(), true);
+    let mut guest = Guest::with(Client::create(ClientConfig {
+        address: relay.address(),
+        tls: relay.options(),
+        ..config(server.address(), 1)
+    }));
+    guest.wait(|e| matches!(e, Event::Connected));
+    let start = Instant::now();
+    let edit = |n: u64| Change {
+        id: u128::from(n).to_be_bytes(),
+        ..change(1)
+    };
+    for n in 1..=5000 {
+        guest.client.send(edit(n)).unwrap();
+    }
+    let mut acked = 0;
+    while acked < 5000 {
+        guest.collect();
+        for event in guest.events.drain(..) {
+            match event {
+                Event::Acknowledged { id, number } => {
+                    acked += 1;
+                    assert_eq!(number, acked);
+                    assert_eq!(id, edit(number).id);
+                }
+                Event::People(_) => {}
+                e => panic!("{e:?}"),
+            }
+        }
+        assert!(
+            start.elapsed() < LIMIT || acked > 128,
+            "only {acked} after 3 seconds"
+        );
+        assert!(start.elapsed() < Duration::from_secs(32), "only {acked}");
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(guest.changes.len(), 5000);
+    for (i, record) in guest.changes.into_iter().enumerate() {
+        let n = i as u64 + 1;
+        assert_eq!(record, (n, edit(n)));
+    }
+}
+
+#[test]
+fn both_clocks_stay_within_twenty_ms_during_a_relay_download() {
+    if !test_relay::available() {
+        return;
+    }
+    let temp = Temp::new();
+    let server = temp.server();
+    let relay = test_relay::Relay::start(server.address(), true);
+    let config = |person| ClientConfig {
+        address: relay.address(),
+        tls: relay.options(),
+        ..config(server.address(), person)
+    };
+    let mut a = Guest::with(Client::create(config(1)));
+    a.wait(|e| matches!(e, Event::Connected));
+    let mut b = Guest::new(config(2));
+    let bytes = vec![5; CHUNK_SIZE + 1];
+    let hash: Hash = Sha256::digest(&bytes).into();
+    fs::write(temp.folder().join(hex(&hash)), &bytes).unwrap();
+    for guest in [&mut a, &mut b] {
+        guest.client.set_in_room(true);
+        guest.until(|g| g.client.rtt_us().is_some());
+        let rtt = guest.client.rtt_us().unwrap();
+        assert!((300_000..360_000).contains(&rtt), "{rtt}");
+    }
+    b.client.download(hash, &temp.0);
+    let start = Instant::now();
+    let mut done = 0;
+    loop {
+        for client in [&a.client, &b.client] {
+            let error = client.server_time_us() - wire::now();
+            assert!(error.abs() < 20_000, "clock off by {error} us");
+        }
+        for event in b.client.poll() {
+            match event {
+                Event::FileProgress { done: offset, .. } => {
+                    done += files::SHORT_CHUNK as u64;
+                    assert_eq!(offset, done);
+                    if done == files::SHORT_CHUNK as u64 {
+                        b.client.set_room(room()).unwrap();
+                    }
+                }
+                Event::FileReady { path, .. } => {
+                    assert_eq!(fs::read(path).unwrap(), bytes);
+                    assert_eq!(done, CHUNK_SIZE as u64);
+                    a.wait(|e| matches!(e, Event::Room(_)));
+                    return;
+                }
+                Event::People(_) | Event::Room(_) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(7));
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn mixed_uploaders_share_only_the_missing_bytes() {
+    let temp = Temp::new();
+    let bytes: Vec<_> = (0..CHUNK_SIZE + files::SHORT_CHUNK + 7)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let total = bytes.len() as u64;
+    let hash = Sha256::digest(&bytes).into();
+    // Just enough for the project key and one copy of the file.
+    let server = Server::start_with_limits(temp.0.join("server"), 0, None, total + 32, 0).unwrap();
+    let short = raw(server.address());
+    let full = raw(server.address());
+    let answer = |socket: &TcpStream| loop {
+        match reply(socket) {
+            Reply::People(_) | Reply::Available(_) => continue,
+            other => break other,
+        }
+    };
+    for socket in [&short, &full] {
+        wire::write(socket, &Request::Offer { hash, total }).unwrap();
+        assert!(matches!(answer(socket), Reply::Resume(_, 0)));
+    }
+    let put = |socket: &TcpStream, start: usize, stride: usize| {
+        let end = (start + stride).min(bytes.len());
+        wire::write(
+            socket,
+            &Request::Put {
+                hash,
+                total,
+                offset: start as u64,
+                bytes: bytes[start..end].to_vec(),
+            },
+        )
+        .unwrap();
+        let reply = answer(socket);
+        if end < bytes.len() {
+            assert!(
+                matches!(reply, Reply::Resume(h, n) if h == hash && n == end as u64),
+                "{reply:?}"
+            );
+        } else {
+            assert!(
+                matches!(reply, Reply::Uploaded(h) if h == hash),
+                "{reply:?}"
+            );
+        }
+    };
+    put(&short, 0, files::SHORT_CHUNK);
+    put(&full, 0, CHUNK_SIZE);
+    for offset in (files::SHORT_CHUNK..=CHUNK_SIZE).step_by(files::SHORT_CHUNK) {
+        put(&short, offset, files::SHORT_CHUNK);
+    }
+    put(&full, CHUNK_SIZE, CHUNK_SIZE);
+    put(&short, CHUNK_SIZE + files::SHORT_CHUNK, files::SHORT_CHUNK);
+    assert_eq!(fs::read(temp.folder().join(hex(&hash))).unwrap(), bytes);
+}
+
+#[test]
+fn room_throttle_ends_with_a_newer_command() {
+    room_without_echo(true);
+}
+
+#[test]
+fn room_throttle_expires_without_an_echo() {
+    room_without_echo(false);
+}
+
+fn room_without_echo(superseded: bool) {
+    let temp = Temp::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    let (socket, _) = accept_hello(&listener);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    let next = || wire::read::<Request>(&socket, 8192, Instant::now() + LIMIT).unwrap();
+    assert!(matches!(next(), Request::Ping { .. }));
+    guest.wait(|e| matches!(e, Event::Connected));
+    guest.client.set_room(room()).unwrap();
+    assert!(matches!(next(), Request::Room(_)));
+    if superseded {
+        wire::write(
+            &socket,
+            &Reply::Room(Room {
+                playing: false,
+                number: 1,
+                ..room()
+            }),
+        )
+        .unwrap();
+        guest.wait(|e| matches!(e, Event::Room(_)));
+    } else {
+        for _ in 0..2 {
+            assert!(matches!(next(), Request::Ping { .. }));
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    let hash = [1; 32];
+    guest.client.download(hash, &temp.0);
+    assert!(matches!(next(), Request::Get { offset: 0, .. }));
+    wire::write(
+        &socket,
+        &Reply::Chunk {
+            hash,
+            offset: 0,
+            total: CHUNK_SIZE as u64 * 3,
+            bytes: vec![1; CHUNK_SIZE],
+        },
+    )
+    .unwrap();
+    for n in 1..=2 {
+        assert!(
+            matches!(next(), Request::Get { offset, .. } if offset == n * CHUNK_SIZE as u64),
+            "an unanswered room command still blocks the second request"
+        );
+    }
+}
+
+#[test]
+fn a_large_pending_change_does_not_skew_the_first_ping_on_reconnect() {
+    if !test_relay::available() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let relay = test_relay::Relay::broadband(addr);
+    let mut guest = Guest::new(ClientConfig {
+        address: relay.address(),
+        tls: relay.options(),
+        ..config(addr, 1)
+    });
+    let (first, _) = accept_hello(&listener);
+    wire::write(&first, &Reply::Welcome).unwrap();
+    guest.wait(|e| matches!(e, Event::Connected));
+    drop(first);
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    guest
+        .client
+        .send(Change {
+            bytes: vec![7; MAX_CHANGE],
+            ..change(1)
+        })
+        .unwrap();
+
+    let (socket, _) = accept_hello(&listener);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    // Answer only the first ping so later samples cannot hide a bad one.
+    let next = || wire::read(&socket, wire::FRAME_LIMIT, Instant::now() + LIMIT).unwrap();
+    let Request::Ping { t0 } = next() else {
+        panic!("expected an initial ping")
+    };
+    wire::write(
+        &socket,
+        &Reply::Pong {
+            t0: t0.abs(),
+            time: wire::now(),
+        },
+    )
+    .unwrap();
+    assert!(matches!(next(), Request::Send(c) if c.bytes.len() == MAX_CHANGE));
+    guest.until(|g| g.client.rtt_us().is_some());
+    let error = guest.client.server_time_us() - wire::now();
+    let rtt = guest.client.rtt_us().unwrap();
+    // The link takes 12 ms each way, but the change takes over half a second.
+    assert!(
+        error.abs() < 20_000,
+        "clock off by {error} us, RTT {rtt} us"
+    );
+    assert!((24_000..85_000).contains(&rtt), "{rtt}");
+}
+
+#[test]
+fn a_join_measures_the_link_before_bulk_history() {
+    if !test_relay::available() {
+        return;
+    }
+    let temp = Temp::new();
+    let server = temp.server();
+    let mut owner = Guest::create(server.address(), 1);
+    owner
+        .client
+        .send(Change {
+            bytes: vec![9; CHUNK_SIZE],
+            ..change(1)
+        })
+        .unwrap();
+    owner.history(1);
+    let relay = test_relay::Relay::delayed(server.address(), Duration::from_millis(75));
+    let mut guest = Guest::new(ClientConfig {
+        address: relay.address(),
+        tls: relay.options(),
+        ..config(server.address(), 2)
+    });
+    let bytes = vec![5; 4 * CHUNK_SIZE];
+    let hash: Hash = Sha256::digest(&bytes).into();
+    fs::write(temp.folder().join(hex(&hash)), &bytes).unwrap();
+    guest.client.download(hash, &temp.0);
+    guest.history(1);
+    guest.wait(|e| matches!(e, Event::FileProgress { .. }));
+    let error = guest.client.server_time_us() - wire::now();
+    assert!(error.abs() < 20_000, "clock off by {error} us");
+    let rtt = guest.client.rtt_us().expect("a ping before replay");
+    assert!((150_000..210_000).contains(&rtt), "{rtt}");
+    assert!(
+        guest
+            .events
+            .iter()
+            .all(|event| !matches!(event, Event::Disconnected { .. }))
+    );
+}
+
+#[test]
+fn replay_on_an_older_relay_does_not_promote_chunks_or_freeze_the_clock() {
+    if !test_relay::available() {
+        return;
+    }
+    let temp = Temp::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay =
+        test_relay::Relay::delayed(listener.local_addr().unwrap(), Duration::from_millis(75));
+    let mut guest = Guest::new(ClientConfig {
+        address: relay.address(),
+        tls: relay.options(),
+        ..config(listener.local_addr().unwrap(), 2)
+    });
+    let hash = [2; 32];
+    guest.client.download(hash, &temp.0);
+    let (socket, _) = accept_hello(&listener);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    wire::write(
+        &socket,
+        &Reply::Change(
+            1,
+            Change {
+                bytes: vec![9; CHUNK_SIZE / 2],
+                ..change(1)
+            },
+        ),
+    )
+    .unwrap();
+    let hours = 8 * 3600 * 1_000_000_i64;
+    let start = Instant::now();
+    let mut chunks = 0;
+    loop {
+        assert!(
+            start.elapsed() < Duration::from_secs(4),
+            "clock did not recover"
+        );
+        let request = wire::read(&socket, 8192, Instant::now() + LIMIT).unwrap();
+        match request {
+            Request::Ping { t0 } => wire::write(
+                &socket,
+                &Reply::Pong {
+                    t0: t0.abs(),
+                    time: wire::now() + hours,
+                },
+            )
+            .unwrap(),
+            Request::GetShort { offset, .. } => {
+                chunks += 1;
+                wire::write(
+                    &socket,
+                    &Reply::Chunk {
+                        hash,
+                        offset,
+                        total: 4 * CHUNK_SIZE as u64,
+                        bytes: vec![2; files::SHORT_CHUNK],
+                    },
+                )
+                .unwrap();
+                if chunks >= 4
+                    && (guest.client.server_time_us() - wire::now() - hours).abs() < 20_000
+                {
+                    break;
+                }
+            }
+            Request::Get { .. } => panic!("replay made a 2 Mbit/s link look fast"),
+            _ => panic!(),
+        }
+        guest.collect();
+    }
 }

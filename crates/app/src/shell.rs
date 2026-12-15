@@ -256,6 +256,7 @@ impl Shell {
 
         let focus = cx.focus_handle();
         focus.focus(window, cx);
+        ask_to_connect(&document, window, cx);
         offer_recordings(&document, window, cx);
         let housekeeping = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -708,13 +709,19 @@ impl Shell {
     }
 
     fn share_event(&mut self, event: &ShareEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if *event == ShareEvent::Close {
+        if matches!(event, ShareEvent::Close | ShareEvent::Join) {
             self.share_dialog = None;
+            if *event == ShareEvent::Join {
+                cx.defer(program::join_with_invite);
+            }
             return self.focus_tracks(window, cx);
         }
         self.document.update(cx, |w, cx| {
             w.bridge(cx, |session, _| self.people.share_event(session, event));
         });
+        if *event == ShareEvent::Share {
+            ask_to_connect(&self.document, window, cx);
+        }
     }
 
     // ---- transport -------------------------------------------------------
@@ -859,15 +866,21 @@ impl Shell {
             while this.read_with(cx, is_waiting).unwrap_or(false) {
                 cx.background_executor().timer(FILES_EVERY).await;
             }
-            let _ = this.update(cx, |this, cx| {
-                this.document.update(cx, |w, cx| {
-                    let save = |session: &mut Session| match as_it_is {
-                        true => session.save_as_it_is(&path),
-                        false => session.save_as(&path),
-                    };
-                    if !w.is_closed() && w.change(cx, save).is_some() {
-                        program::remember(w.session(), cx);
-                    }
+            // Edits and uploads can start while we wait for incoming files.
+            let Ok(document) = this.read_with(cx, |this, _| this.document.clone()) else {
+                return;
+            };
+            gpui::AsyncApp::update(cx, |cx| {
+                if program::project(cx) != Some(&document) {
+                    return;
+                }
+                program::ask_to_leave(&["Save As", "Cancel"], cx, move |cx| {
+                    document.update(cx, |w, cx| {
+                        let save = |s: &mut Session| s.save_as_confirmed(&path, as_it_is);
+                        if !w.is_closed() && w.change(cx, save).is_some() {
+                            program::remember(w.session(), cx);
+                        }
+                    });
                 });
             });
         }));
@@ -1406,6 +1419,35 @@ fn restore(w: &mut Workspace, saved: &SavedWindow, cx: &mut Context<Workspace>) 
     if let Some(track) = saved.track {
         w.select(Some(TrackId::from_raw(track)), Vec::new(), cx);
     }
+}
+
+fn ask_to_connect(document: &Entity<Workspace>, window: &mut Window, cx: &mut Context<Shell>) {
+    let Some(server) = document.read(cx).session().pending_connection() else {
+        return;
+    };
+    let answer = panels::ask(
+        &format!("This project connects to {server}. Connect?"),
+        Some(
+            "Connecting shares this project's edits and media files. Moss remembers your choice for this project and server.",
+        ),
+        &["Stay Offline", "Connect"],
+        window,
+        cx,
+    );
+    let document = document.downgrade();
+    cx.spawn(async move |_, cx| {
+        let Some(choice) = answer.await else { return };
+        let _ = document.update(cx, |w, cx| {
+            if !w.is_closed() && w.session().pending_connection().as_ref() == Some(&server) {
+                w.bridge(cx, |session, _| {
+                    session
+                        .answer_connection(choice == 1)
+                        .map_err(|e| e.to_string())
+                });
+            }
+        });
+    })
+    .detach();
 }
 
 /// Asks about recordings that a crash has interrupted.

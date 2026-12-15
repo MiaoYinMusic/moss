@@ -8,10 +8,12 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
+use crate::space::Space;
 use crate::{Change, Id, MAX_CHANGE, wire};
 use wire::invalid;
 
 pub struct Log {
+    space: Space,
     file: File,
     numbers: HashMap<Id, u64>,
     // End of record n, including the empty prefix at index 0.
@@ -22,7 +24,12 @@ pub struct Log {
 }
 
 impl Log {
+    #[cfg(test)]
     pub fn open(path: &Path) -> io::Result<Self> {
+        Self::open_in(path, Space::default())
+    }
+
+    pub fn open_in(path: &Path, space: Space) -> io::Result<Self> {
         let file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -30,6 +37,7 @@ impl Log {
             .open(path)?;
         let size = file.metadata()?.len();
         let mut log = Self {
+            space,
             file,
             numbers: HashMap::new(),
             ends: vec![0],
@@ -91,6 +99,12 @@ impl Log {
                 numbers.push(*number);
                 continue;
             }
+            if self.space.limited() && self.count() + ends.len() as u64 >= self.space.max_changes {
+                return Err(io::Error::new(
+                    io::ErrorKind::QuotaExceeded,
+                    crate::space::ChangeLimit,
+                ));
+            }
             let bytes = wire::encode(change)?;
             records.extend((bytes.len() as u32).to_be_bytes());
             records.extend(&bytes);
@@ -107,7 +121,8 @@ impl Log {
         if size > self.end() {
             self.file.set_len(self.end())?;
         }
-        self.file.write_all(&records)?;
+        self.space
+            .grow(records.len() as u64, None, || self.file.write_all(&records))?;
         self.file.sync_all()?;
         #[cfg(test)]
         {

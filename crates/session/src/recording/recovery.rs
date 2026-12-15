@@ -1,11 +1,11 @@
 //! Recordings that a crash has cut off.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use moss_model::{Bpm, Project};
+use moss_model::{Bpm, Project, project_file};
 
 use super::api::InterruptedRecording;
 use super::notes;
@@ -32,7 +32,7 @@ impl Unfinished {
     /// `bpm` is the tempo of the project, for a file without a note.
     pub fn read(path: &Path, bpm: Bpm) -> io::Result<Self> {
         let mut header = [0; HEADER as usize];
-        let mut file = File::open(path)?;
+        let mut file = project_file::open(path)?;
         file.read_exact(&mut header)?;
         // The length is written last, so it is not there after a crash.
         let bytes = file.metadata()?.len() - HEADER;
@@ -43,7 +43,9 @@ impl Unfinished {
         if &header[..4] != b"caff" || !(1.0..1e7).contains(&rate) || !(1..=2).contains(&channels) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let note = fs::read_to_string(note_of(path)).ok();
+        let note = project_file::read(&note_of(path))
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
         let facts = note.as_deref().and_then(Facts::parse);
         let facts = facts.unwrap_or_else(|| Facts::of_lost_file(rate, bpm));
         let frames = bytes / (4 * u64::from(channels));
@@ -94,8 +96,13 @@ pub(super) fn look_at(path: &Path, project: &Project) -> Option<InterruptedRecor
 /// Looks for files that were never completed. Those without any music are put away.
 pub(super) fn find(folder: &Path, project: &Project) -> Vec<InterruptedRecording> {
     // Usually there is no such folder, because nothing was recorded yet.
+    if project_file::check_directory(folder).is_err() {
+        return Vec::new();
+    }
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let files = entries.map(|entry| entry.path());
+    let files = entries
+        .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_file()))
+        .map(|entry| entry.path());
     let mut found: Vec<_> = files
         .filter(|path| has_notes(path) || path.extension().is_some_and(|it| it == AUDIO))
         .filter_map(|path| {
@@ -114,7 +121,7 @@ pub(super) fn find(folder: &Path, project: &Project) -> Vec<InterruptedRecording
 /// Moves a file with its note to where it is not found any more.
 pub(super) fn discard(path: &Path) -> io::Result<()> {
     let folder = path.parent().unwrap_or(Path::new(".")).join(DISCARDED);
-    fs::create_dir_all(&folder)?;
+    project_file::directory(&folder)?;
     for path in [path, &note_of(path)] {
         let Some(name) = path.file_name() else {
             continue;
@@ -130,13 +137,13 @@ pub(super) fn discard(path: &Path) -> io::Result<()> {
 /// Copies a file with its note into the folder of another project. Returns where the
 /// copy is.
 pub(super) fn copy(path: &Path, folder: &Path) -> io::Result<PathBuf> {
-    fs::create_dir_all(folder)?;
+    project_file::directory(folder)?;
     let copy = folder.join(path.file_name().unwrap_or_default());
     // The note first: a file without one has no place in the project.
     let note = note_of(path);
-    if note.exists() {
-        fs::copy(&note, note_of(&copy))?;
+    if note.symlink_metadata().is_ok() {
+        project_file::copy(&note, &note_of(&copy))?;
     }
-    fs::copy(path, &copy)?;
+    project_file::copy(path, &copy)?;
     Ok(copy)
 }

@@ -108,7 +108,11 @@ impl StartWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let name = cx.new(|cx| TextField::with_value(data.suggested_name.clone(), cx));
-        let invite = cx.new(|cx| TextField::new("Paste a moss:// invite", cx));
+        let invite = cx.new(|cx| {
+            let mut field = TextField::new("Paste a Moss invite", cx);
+            field.sensitive = true;
+            field
+        });
         for field in [&name, &invite] {
             cx.subscribe_in(field, window, |this, _, event, window, cx| match event {
                 TextFieldEvent::Confirmed => this.confirm(window, cx),
@@ -368,7 +372,7 @@ impl StartWindow {
             "Name"
         };
         let hint = if asking {
-            "For now only Moss windows on this Mac can join.".into()
+            "Paste the full moss:// or moss+tls:// link from Share Project.".into()
         } else {
             format!("Location  {}", shown(&self.data.default_folder))
         };
@@ -437,19 +441,7 @@ fn shown(folder: &Path) -> String {
 }
 
 pub(crate) fn check_invite(text: &str) -> Result<(), &'static str> {
-    if !text.starts_with("moss://") {
-        return Err("Paste an invite that starts with moss://.");
-    }
-    let invite = text.parse::<moss_sync::Invite>().map_err(
-        |_| "The address or invite code is incomplete. Copy the full link from Share Project.",
-    )?;
-    if !invite.address.ip().is_loopback() {
-        return Err("This invite points to another computer. Ask for an invite from this Mac.");
-    }
-    if invite.address.port() == 0 {
-        return Err("The invite has no usable port. Ask the host to share again.");
-    }
-    Ok(())
+    text.trim().parse::<moss_sync::Invite>().map(|_| ())
 }
 
 impl Render for StartWindow {
@@ -877,6 +869,8 @@ pub(crate) mod preview {
                         ShareData {
                             state,
                             unsent: if name == "offline" { 4 } else { 0 },
+                            uploads: Some(0),
+                            upload_errors: vec![],
                             invite,
                             people,
                             is_host,

@@ -19,6 +19,262 @@ fn shared() -> Rig {
     rig
 }
 
+fn on_server() -> (Rig, moss_sync::Server, moss_sync::test_relay::Relay) {
+    let mut rig = Rig::new("Anna");
+    let server = moss_sync::Server::start(rig.folder().join("relay"), 0).unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    rig.profile.set_tls_options(relay.options());
+    rig.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    rig.share().unwrap();
+    rig.until("fully shared", |s| {
+        s.sharing().unsent == 0 && s.sharing().uploads == Some(0)
+    });
+    (rig, server, relay)
+}
+
+#[test]
+fn save_as_it_is_does_not_consent_to_interrupt_an_upload() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, _relay) = on_server();
+    let copy = rig.folder().join("Copy.moss");
+    rig.core.store.put_bytes(b"take", "wav").unwrap();
+    rig.sharing.files.look_again();
+    rig.until("only the upload remains", |s| {
+        s.sharing().uploads == Some(1)
+    });
+    assert_eq!(rig.sharing().unsent, 0);
+    assert!(rig.save_as_it_is(&copy).is_err());
+    assert!(rig.save_as(&copy).is_err());
+    assert!(!copy.exists());
+    assert_eq!(rig.path(), Some(rig.song()));
+    assert!(rig.sharing_through_server());
+    rig.until("uploaded", |s| s.sharing().uploads == Some(0));
+    rig.save_as_it_is(&copy).unwrap();
+    assert_eq!(rig.path(), Some(copy));
+}
+
+#[test]
+fn cancelling_close_keeps_the_settings_warning_until_sent() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, _relay) = on_server();
+    let (_, slot) = rig.add_instrument("Keys");
+    rig.until("instrument shared", |s| {
+        s.slot_state(slot).status == crate::SlotStatus::Ready
+            && s.sharing().unsent == 0
+            && s.sharing().uploads == Some(0)
+    });
+    rig.plugin().turn_knob(42);
+    for _ in 0..2 {
+        assert!(
+            rig.prepare_to_disconnect()
+                .unwrap()
+                .contains("plug-in settings")
+        );
+    }
+    rig.until("settings shared", |s| {
+        s.sharing().unsent == 0 && s.sharing().uploads == Some(0)
+    });
+    rig.plugin().turn_knob(42);
+    assert!(
+        rig.prepare_to_disconnect().is_none(),
+        "the sound did not change"
+    );
+}
+
+#[test]
+fn shutdown_sends_the_last_plugin_settings_with_the_edit() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let (mut rig, _server, relay) = on_server();
+    let (_, slot) = rig.add_instrument("Keys");
+    rig.until("instrument shared", |s| {
+        s.slot_state(slot).status == crate::SlotStatus::Ready
+            && s.sharing().unsent == 0
+            && s.sharing().uploads == Some(0)
+    });
+    let invite = rig.sharing().invite.clone().unwrap();
+    rig.plugin().turn_knob(42);
+    rig.close();
+    let mut guest = Rig::without_project("Ben");
+    guest.profile.set_tls_options(relay.options());
+    guest.join(&invite);
+    guest.until("settings edit", |s| {
+        s.project()
+            .slot(slot)
+            .is_some_and(|slot| slot.state.is_some())
+    });
+    let hash = guest.project().slot(slot).unwrap().state.unwrap();
+    let project = fs::read_dir(rig.folder().join("relay"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|p| p.is_dir())
+        .unwrap();
+    assert_eq!(
+        fs::read(project.join(hash.to_string())).expect("settings file"),
+        [1, 42, 1]
+    );
+}
+
+#[test]
+fn this_mac_obeys_the_creation_deadline_and_explains_a_timeout() {
+    let mut rig = Rig::new("Anna");
+    let s: &mut Session = &mut rig;
+    let result = s
+        .sharing
+        .begin_share_with_timeout(&mut s.core, std::time::Duration::ZERO);
+    result.unwrap();
+    assert_eq!(s.sharing().status, SharingStatus::Connecting);
+    s.tick();
+    assert_eq!(
+        refusal(s),
+        "Moss could not start sharing on this Mac. Try again."
+    );
+    assert!(s.sharing().invite.is_none());
+    s.begin_share().unwrap();
+    assert!(s.sharing().is_host);
+    assert!(s.sharing().invite.is_none());
+    rig.until("local welcome", |s| s.sharing().invite.is_some());
+    let s = &rig;
+    assert!(
+        s.sharing()
+            .invite
+            .as_ref()
+            .unwrap()
+            .starts_with("moss://127.0.0.1:")
+    );
+}
+
+#[test]
+fn registering_the_waker_does_not_count_as_a_reply() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = silent.local_addr().unwrap();
+    let mut rig = Rig::new("Anna");
+    rig.profile.set_tls_options(moss_sync::TlsOptions {
+        resolve: Some(("silent.test".into(), address)),
+        ..Default::default()
+    });
+    rig.profile
+        .set_server(&format!("silent.test:{}", address.port()), "")
+        .unwrap();
+    rig.core.store.put_bytes(b"take", "wav").unwrap();
+    rig.begin_share().unwrap();
+    rig.until("checked before welcome", |s| s.sharing().uploads == Some(1));
+    assert_eq!(rig.sharing().status, SharingStatus::Connecting);
+    rig.sharing.creating.as_mut().unwrap().until = Instant::now();
+    rig.tick();
+    assert!(refusal(&rig).contains("Could not reach"));
+    assert!(rig.sharing.client.is_none());
+    assert!(rig.sharing().invite.is_none());
+}
+
+#[test]
+fn a_busy_window_cannot_create_after_slow_connection_setup() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    use std::io::{Read, Write};
+    use std::time::Duration;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay = moss_sync::test_relay::Relay::with_handshake_delay(
+        listener.local_addr().unwrap(),
+        false,
+        Duration::from_millis(200),
+    );
+    let mut rig = Rig::new("Anna");
+    rig.profile.set_tls_options(relay.options());
+    rig.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    let s: &mut Session = &mut rig;
+    s.sharing
+        .begin_share_with_timeout(&mut s.core, Duration::from_millis(600))
+        .unwrap();
+    let deadline = s.sharing.creating.as_ref().unwrap().until;
+    listener.set_nonblocking(true).unwrap();
+    let mut socket = loop {
+        if let Ok((socket, _)) = listener.accept() {
+            break socket;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut preface = [0; 6];
+    socket.read_exact(&mut preface).unwrap();
+    assert_eq!(&preface, b"MOSS\0\x02");
+    // No tick to cancel the client. Ready arrives after the original budget
+    // but before a fresh timeout starting at the end of TLS would expire.
+    std::thread::sleep(
+        deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(30),
+    );
+    let _ = socket.write_all(b"\0\0\0\x01\x0f");
+    // Closing with the late Ready still unread can reset TCP on macOS.
+    // Either way, no byte of a creation request may arrive.
+    match socket.read(&mut [0; 1]) {
+        Ok(0) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+        other => panic!("expected the connection to close before creation, got {other:?}"),
+    }
+    s.tick();
+    assert!(matches!(s.sharing().status, SharingStatus::Refused(_)));
+    assert!(s.sharing().invite.is_none());
+}
+
+#[test]
+fn a_busy_window_keeps_a_welcome_that_arrived_in_time() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    use std::time::Duration;
+    let folder = crate::support::TempFolder::new("busy");
+    let server = moss_sync::Server::start(folder.path(), 0).unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    for on_time in [true, false] {
+        let mut rig = Rig::new("Anna");
+        rig.profile.set_tls_options(relay.options());
+        rig.profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        rig.begin_share().unwrap();
+        let creation = rig.sharing.creating.as_mut().unwrap();
+        let start = Instant::now();
+        while creation.arrived.get().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Put the deadline on either side of the same queued event.
+        let arrived = *creation.arrived.get().unwrap();
+        creation.until = if on_time {
+            arrived + Duration::from_nanos(1)
+        } else {
+            arrived - Duration::from_nanos(1)
+        };
+        rig.tick();
+        if on_time {
+            assert_eq!(rig.sharing().status, SharingStatus::Connected);
+            assert!(rig.sharing().invite.is_some());
+        } else {
+            assert!(matches!(rig.sharing().status, SharingStatus::Refused(_)));
+            assert!(rig.sharing().invite.is_none());
+            assert!(rig.sharing.client.is_none());
+        }
+        assert_eq!(
+            rig.editor().folder().unwrap().local().invite,
+            rig.sharing().invite
+        );
+    }
+}
+
 fn refusal(session: &Session) -> &str {
     match &session.sharing().status {
         SharingStatus::Refused(why) => why,
@@ -124,6 +380,26 @@ fn an_interruption_does_not_bring_back_what_i_have_stopped() {
 }
 
 #[test]
+fn share_again_restarts_a_stopped_client_with_the_same_invite() {
+    let mut rig = shared();
+    let session: &mut Session = &mut rig;
+    let event = Event::Refused {
+        reason: "Cannot join".into(),
+    };
+    session.sharing.handle(&mut session.core, event);
+    session.tick();
+    assert!(session.sharing.client.is_none());
+    assert!(session.sharing.retry_at.is_none());
+    let invite = session.sharing().invite.clone();
+    session.share().unwrap();
+    assert_eq!(session.sharing().status, SharingStatus::Connecting);
+    assert!(session.sharing().invite == invite);
+    rig.until("connected again", |s| {
+        s.sharing().status == SharingStatus::Connected
+    });
+}
+
+#[test]
 fn a_server_that_cannot_start_is_tried_again() {
     let mut rig = shared();
     rig.close();
@@ -148,4 +424,55 @@ fn a_server_that_cannot_start_is_tried_again() {
     rig.until("the server is there", |session| {
         session.sharing().status == SharingStatus::Connected && session.sharing().unsent == 0
     });
+}
+
+#[test]
+fn leaving_replaces_a_link_without_disclosing_the_invite() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let mut rig = shared();
+    let private = rig.folder().join("private");
+    fs::write(&private, "unchanged").unwrap();
+    let former = rig.song().join("former-invitation");
+    symlink(&private, &former).unwrap();
+    rig.stop_sharing().unwrap();
+    assert_eq!(fs::read(&private).unwrap(), b"unchanged");
+    let meta = former.symlink_metadata().unwrap();
+    assert!(meta.is_file());
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn unsaved_settings_block_new_shares() {
+    let mut rig = Rig::new("Anna");
+    assert!(rig.profile.set_server("incomplete", "").is_err());
+    assert!(rig.share().is_err());
+    assert!(rig.sharing.client.is_none());
+    assert!(rig.profile.edit_server("", "").is_err());
+    assert!(rig.begin_share().is_err());
+    let obstacle = rig.profile.folder().join("profile.new");
+    fs::create_dir(&obstacle).unwrap();
+    assert!(rig.profile.set_server("", "").is_err());
+    assert!(rig.begin_share().is_err());
+    fs::remove_dir(obstacle).unwrap();
+    rig.profile.set_server("", "").unwrap();
+    rig.share().unwrap();
+    rig.stop_sharing().unwrap();
+    assert!(rig.profile.edit_server("", "").is_err());
+    rig.share().unwrap();
+}
+
+#[test]
+fn local_creation_returns_before_the_welcome_and_keeps_the_error() {
+    let mut rig = Rig::new("Lee");
+    let s: &mut Session = &mut rig;
+    s.begin_share().unwrap();
+    assert_eq!(s.sharing().status, SharingStatus::Connecting);
+    s.sharing.handle(
+        &mut s.core,
+        Event::Disconnected {
+            reason: "Disk full".into(),
+        },
+    );
+    assert!(refusal(s).contains("Disk full"));
+    assert!(s.sharing().invite.is_none());
 }

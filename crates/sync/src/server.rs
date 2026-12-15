@@ -4,21 +4,31 @@ use std::io::{self, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 use crate::log::{self, Log};
-use crate::wire::{self, Hello, Reply, Request, SILENCE, invalid};
+use crate::space::{self, Space};
+use crate::wire::{self, Hello, Reply, Request, invalid};
 use crate::{Id, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room, files, hex};
 
-const QUEUE: usize = 32;
+const QUEUE: usize = 128;
+// Two full download windows. Small control replies have their own count limit.
+const OUTBOX_BYTES: usize = 4 * 1024 * 1024;
 
 /// Changes that are written together. Their acknowledgements have to fit into the
 /// queue of the client.
 const BATCH: usize = QUEUE / 2;
+
+pub struct ProjectLimits {
+    pub bytes: u64,
+    pub connections: usize,
+    pub changes: u64,
+}
 
 pub struct Server {
     address: SocketAddr,
@@ -29,6 +39,132 @@ pub struct Server {
 impl Server {
     /// Pass a port (including 0) for loopback, or an explicit IP:port.
     pub fn start(folder: impl AsRef<Path>, address: impl ToString) -> io::Result<Self> {
+        Self::start_with_limits(folder, address, None, u64::MAX, 0)
+    }
+
+    /// A key restricts creation only. Existing folders keep their project secrets.
+    pub fn start_with_key(
+        folder: impl AsRef<Path>,
+        address: impl ToString,
+        key: Option<[u8; 32]>,
+    ) -> io::Result<Self> {
+        Self::start_with_limits(folder, address, key, 50_000_000_000, 5_000_000_000)
+    }
+
+    /// Maximum folder size and minimum remaining free space, both in bytes.
+    /// Each project gets 10 GB. Passing (u64::MAX, 0) disables all limits and scans.
+    pub fn start_with_limits(
+        folder: impl AsRef<Path>,
+        address: impl ToString,
+        key: Option<[u8; 32]>,
+        max: u64,
+        reserve: u64,
+    ) -> io::Result<Self> {
+        let project = if max == u64::MAX && reserve == 0 {
+            u64::MAX
+        } else {
+            10_000_000_000
+        };
+        Self::start_with_project_limit(folder, address, key, max, reserve, project)
+    }
+
+    /// Same folder limits, with an explicit per-project allowance in bytes.
+    pub fn start_with_project_limit(
+        folder: impl AsRef<Path>,
+        address: impl ToString,
+        key: Option<[u8; 32]>,
+        max: u64,
+        reserve: u64,
+        project: u64,
+    ) -> io::Result<Self> {
+        Self::start_configured(
+            folder,
+            address,
+            key,
+            max,
+            reserve,
+            project,
+            Self::DEFAULT_PROJECT_CONNECTIONS,
+        )
+    }
+
+    pub const DEFAULT_PROJECT_CONNECTIONS: usize = 8;
+    pub const DEFAULT_PROJECT_CHANGES: u64 = 1_000_000;
+
+    /// On a limited server, leave at least one slot for another project.
+    pub fn start_configured(
+        folder: impl AsRef<Path>,
+        address: impl ToString,
+        key: Option<[u8; 32]>,
+        max: u64,
+        reserve: u64,
+        project: u64,
+        project_connections: usize,
+    ) -> io::Result<Self> {
+        Self::start_with_quotas(
+            folder,
+            address,
+            key,
+            max,
+            reserve,
+            ProjectLimits {
+                bytes: project,
+                connections: project_connections,
+                changes: Self::DEFAULT_PROJECT_CHANGES,
+            },
+        )
+    }
+
+    /// Folder and free-space limits in bytes, plus per-project allowances.
+    pub fn start_with_quotas(
+        folder: impl AsRef<Path>,
+        address: impl ToString,
+        key: Option<[u8; 32]>,
+        max: u64,
+        reserve: u64,
+        project: ProjectLimits,
+    ) -> io::Result<Self> {
+        Self::start_in(folder, address, key, project.connections, |root| {
+            let mut space = Space::open(root, max, reserve, project.bytes)?;
+            space.max_changes = project.changes;
+            Ok(space)
+        })
+    }
+
+    /// Exercise a full history in session tests without writing a million records.
+    #[cfg(feature = "test-relay")]
+    pub fn start_with_change_limit(
+        folder: &Path,
+        address: SocketAddr,
+        changes: u64,
+    ) -> io::Result<Self> {
+        Self::start_with_quotas(
+            folder,
+            address,
+            None,
+            u64::MAX,
+            0,
+            ProjectLimits {
+                bytes: 10_000_000_000,
+                connections: Self::DEFAULT_PROJECT_CONNECTIONS,
+                changes,
+            },
+        )
+    }
+
+    fn start_in(
+        folder: impl AsRef<Path>,
+        address: impl ToString,
+        key: Option<[u8; 32]>,
+        project_connections: usize,
+        open_space: impl FnOnce(&Path) -> io::Result<Space>,
+    ) -> io::Result<Self> {
+        if !(1..wire::MAX_CLIENTS).contains(&project_connections) {
+            return Err(invalid(format!(
+                "Choose between 1 and {} connections per project.",
+                wire::MAX_CLIENTS - 1
+            )));
+        }
         let address = address.to_string();
         let address = match address.parse::<u16>() {
             Ok(port) => SocketAddr::from(([127, 0, 0, 1], port)),
@@ -36,15 +172,16 @@ impl Server {
                 .parse()
                 .map_err(|_| invalid("Use a port or an IP address and port."))?,
         };
-        let listener = TcpListener::bind(address)?;
-        let address = listener.local_addr()?;
-        listener.set_nonblocking(true)?;
         let root = folder.as_ref().to_owned();
         fs::create_dir_all(&root)?;
         let guard = File::create(root.join("server.lock"))?;
         guard
             .try_lock()
             .map_err(|_| io::Error::other("Close the other Moss server using this folder."))?;
+        let space = open_space(&root)?;
+        let listener = TcpListener::bind(address)?;
+        let address = listener.local_addr()?;
+        listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
         let thread = thread::Builder::new()
@@ -52,7 +189,10 @@ impl Server {
             .spawn(move || {
                 let _guard = guard;
                 let projects = Projects {
+                    project_connections: space.limited().then_some(project_connections),
+                    space,
                     root,
+                    key,
                     stop: stopping,
                     ..Projects::default()
                 };
@@ -80,119 +220,336 @@ impl Drop for Server {
     }
 }
 
+const GREETING: Duration = Duration::from_secs(3);
+const MAX_PENDING: usize = 64;
+
+#[derive(Default)]
+struct Clients {
+    pending: VecDeque<Pending>,
+    checking: Vec<Arc<TcpStream>>,
+    active: Vec<(Arc<TcpStream>, Id)>,
+}
+
+struct Pending {
+    socket: Arc<TcpStream>,
+    ready: bool,
+}
+
+impl Clients {
+    fn add(&mut self, socket: Arc<TcpStream>) {
+        if self.pending.len() >= MAX_PENDING {
+            // Preserve arrival order within each stage of the greeting.
+            let index = self.pending.iter().position(|p| !p.ready).unwrap_or(0);
+            if let Some(oldest) = self.pending.remove(index) {
+                let _ = oldest.socket.shutdown(Shutdown::Both);
+            }
+        }
+        self.pending.push_back(Pending {
+            socket,
+            ready: false,
+        });
+    }
+
+    fn ready(&mut self, socket: &Arc<TcpStream>) -> io::Result<()> {
+        let pending = self
+            .pending
+            .iter_mut()
+            .find(|p| Arc::ptr_eq(&p.socket, socket))
+            .ok_or(io::ErrorKind::ConnectionAborted)?;
+        pending.ready = true;
+        Ok(())
+    }
+
+    fn complete(&mut self, socket: &Arc<TcpStream>) -> bool {
+        let Some(pos) = self
+            .pending
+            .iter()
+            .position(|p| Arc::ptr_eq(&p.socket, socket))
+        else {
+            return false;
+        };
+        self.pending.remove(pos);
+        self.checking.push(socket.clone());
+        true
+    }
+
+    fn admit(
+        &mut self,
+        socket: &Arc<TcpStream>,
+        project: Id,
+        limit: Option<usize>,
+    ) -> io::Result<()> {
+        let pos = self
+            .checking
+            .iter()
+            .position(|s| Arc::ptr_eq(s, socket))
+            .ok_or(io::ErrorKind::ConnectionAborted)?;
+        if limit
+            .is_some_and(|max| self.active.iter().filter(|(_, id)| *id == project).count() >= max)
+        {
+            return Err(io::ErrorKind::ConnectionRefused.into());
+        }
+        if self.active.len() >= wire::MAX_CLIENTS {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        self.checking.swap_remove(pos);
+        self.active.push((socket.clone(), project));
+        Ok(())
+    }
+
+    fn remove(&mut self, socket: &Arc<TcpStream>) {
+        self.pending.retain(|p| !Arc::ptr_eq(&p.socket, socket));
+        self.checking.retain(|s| !Arc::ptr_eq(s, socket));
+        self.active.retain(|(s, _)| !Arc::ptr_eq(s, socket));
+    }
+}
+
 fn accept(listener: TcpListener, projects: &Projects) {
     thread::scope(|scope| {
-        let mut clients: Vec<(Arc<TcpStream>, thread::ScopedJoinHandle<'_, ()>)> = Vec::new();
+        let mut workers: Vec<thread::ScopedJoinHandle<'_, ()>> = Vec::new();
+        let maintenance = projects.space.limited().then(|| {
+            scope.spawn(|| {
+                while !projects.stop.load(Ordering::Acquire) {
+                    thread::park_timeout(Duration::from_secs(60));
+                    if !projects.stop.load(Ordering::Acquire) && projects.space.refresh().is_err() {
+                        report("Check the server folder and its permissions.".into());
+                    }
+                }
+            })
+        });
         while !projects.stop.load(Ordering::Acquire) {
             let Ok((socket, _)) = listener.accept() else {
                 thread::park_timeout(Duration::from_millis(5));
                 continue;
             };
-            clients.retain(|(_, thread)| !thread.is_finished());
-            if clients.len() >= wire::MAX_CLIENTS {
-                continue;
-            }
+            let deadline = Instant::now() + GREETING;
             let socket = Arc::new(socket);
+            projects
+                .clients
+                .lock()
+                .expect("clients")
+                .add(socket.clone());
+            // Eviction wakes a worker, but it may not have returned yet.
+            // Bound the actual thread count even during rapid churn.
+            workers.retain(|worker| !worker.is_finished());
+            while workers.len() >= MAX_PENDING + wire::MAX_CLIENTS
+                && !projects.stop.load(Ordering::Acquire)
+            {
+                thread::park_timeout(Duration::from_millis(1));
+                workers.retain(|worker| !worker.is_finished());
+            }
             let connection = socket.clone();
-            if let Ok(handle) = thread::Builder::new().spawn_scoped(scope, move || {
-                let _ = serve(&connection, projects);
+            match thread::Builder::new().spawn_scoped(scope, move || {
+                let _ = serve(&connection, projects, deadline);
                 let _ = connection.shutdown(Shutdown::Both);
+                projects
+                    .clients
+                    .lock()
+                    .expect("clients")
+                    .remove(&connection);
             }) {
-                clients.push((socket, handle));
+                Ok(worker) => workers.push(worker),
+                Err(_) => projects.clients.lock().expect("clients").remove(&socket),
             }
         }
-        for (socket, _) in clients {
+        if let Some(maintenance) = maintenance {
+            maintenance.thread().unpark();
+        }
+        let clients = projects.clients.lock().expect("clients");
+        for socket in clients
+            .pending
+            .iter()
+            .map(|p| &p.socket)
+            .chain(&clients.checking)
+            .chain(clients.active.iter().map(|(s, _)| s))
+        {
             let _ = socket.shutdown(Shutdown::Both);
         }
     });
 }
 
-type ProjectSlot = Arc<Mutex<Option<Arc<Project>>>>;
+#[derive(Default)]
+struct ProjectSlot {
+    key: Mutex<Option<[u8; 32]>>,
+    project: Mutex<Option<Arc<Project>>>,
+}
 
 #[derive(Default)]
 struct Projects {
+    project_connections: Option<usize>,
+    space: Space,
+    clients: Mutex<Clients>,
+    refusals: Mutex<Refusals>,
+    key: Option<[u8; 32]>,
     root: PathBuf,
     stop: Arc<AtomicBool>,
-    entries: Mutex<HashMap<Id, ProjectSlot>>,
+    registry: Mutex<Registry>,
 }
 
-impl Projects {
-    fn get(&self, hello: &Hello) -> io::Result<Option<Arc<Project>>> {
-        // Opening a long history must not stall joins to other projects.
-        let mut entries = self.entries.lock().expect("project registry");
-        // Bound the number of idle log handles and indexes. Never evict a
-        // slot that another thread is opening or a connected client uses.
-        if entries.len() >= 64 && !entries.contains_key(&hello.project) {
-            entries.retain(|_, slot| {
+#[derive(Default)]
+struct Registry {
+    entries: HashMap<Id, Arc<ProjectSlot>>,
+    // Concurrent attempts to create the same project must agree on its key.
+    checking: HashMap<Id, Weak<ProjectSlot>>,
+}
+
+const NEED_KEY: &str =
+    "This server needs its server key to share a new project. Enter it in Settings → Sharing.";
+const BAD_INVITE: &str = "Cannot join. Check the invite and try again.";
+
+// A lost key must never let a new invite claim old files.
+fn unclaimed(folder: &Path) -> io::Result<bool> {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        if entry?.file_name() != "key.tmp" {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+impl ProjectSlot {
+    fn authorize(
+        &self,
+        folder: &Path,
+        space: &Space,
+        hello: &Hello,
+        admit: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let mut cached = self.key.lock().expect("project key");
+        let path = folder.join("key");
+        let key: [u8; 32] = Sha256::digest(hello.secret).into();
+        if cached.is_none() {
+            match fs::read(&path) {
+                Ok(bytes) => {
+                    *cached =
+                        Some(bytes.try_into().map_err(|_| {
+                            invalid("Damaged project key. Restore the server backup.")
+                        })?);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound && hello.create => {
+                    if !unclaimed(folder)? {
+                        return Ok(false);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(e) => return Err(e),
+            }
+        }
+        if cached
+            .as_ref()
+            .is_some_and(|stored| !same_key(stored, &key))
+        {
+            return Ok(false);
+        }
+        // Reserve the connection before creating anything or opening history.
+        admit()?;
+        if cached.is_none() {
+            space.check(key.len() as u64, false)?;
+            fs::create_dir_all(folder)?;
+            let temp = folder.join("key.tmp");
+            let mut file = File::create(&temp)?;
+            space.grow(key.len() as u64, None, || file.write_all(&key))?;
+            file.sync_all()?;
+            space.publish(&temp, &path)?;
+            *cached = Some(key);
+        }
+        Ok(true)
+    }
+}
+
+impl Registry {
+    fn candidate(&mut self, id: Id) -> Arc<ProjectSlot> {
+        if let Some(slot) = self.entries.get(&id) {
+            return slot.clone();
+        }
+        // Keep only in-flight checks. Failed greetings never occupy a log slot.
+        self.checking.retain(|_, slot| slot.strong_count() > 0);
+        if let Some(slot) = self.checking.get(&id).and_then(Weak::upgrade) {
+            return slot;
+        }
+        let slot = Arc::new(ProjectSlot::default());
+        self.checking.insert(id, Arc::downgrade(&slot));
+        slot
+    }
+
+    fn admit(&mut self, id: Id, slot: &Arc<ProjectSlot>) {
+        if self.checking.remove(&id).is_none() {
+            return;
+        }
+        // Never evict a slot being opened or used by a connected client.
+        if self.entries.len() >= 64 {
+            self.entries.retain(|_, slot| {
                 Arc::strong_count(slot) > 1
                     || slot
+                        .project
                         .lock()
                         .expect("project slot")
                         .as_ref()
                         .is_some_and(|p| Arc::strong_count(p) > 1)
             });
         }
-        let slot = entries.entry(hello.project).or_default().clone();
-        drop(entries);
-        let mut entry = slot.lock().expect("project slot");
-        let key: [u8; 32] = Sha256::digest(hello.secret).into();
-        if entry.is_none() {
-            let folder = self.root.join(hex(&hello.project));
+        self.entries.insert(id, slot.clone());
+    }
+}
 
-            let path = folder.join("key");
-            let stored = match fs::read(&path) {
-                Ok(bytes) => bytes
-                    .try_into()
-                    .map_err(|_| invalid("Damaged project key. Restore the server backup."))?,
-                Err(e) if e.kind() == io::ErrorKind::NotFound && hello.seen == 0 => {
-                    // A lost key must never let a new invite claim old files.
-                    fs::create_dir_all(&folder)?;
-                    if fs::read_dir(&folder)?
-                        .any(|entry| !entry.is_ok_and(|e| e.file_name() == "key.tmp"))
-                    {
-                        return Ok(None);
-                    }
-                    let temp = folder.join("key.tmp");
-                    let mut file = File::create(&temp)?;
-                    file.write_all(&key)?;
-                    file.sync_all()?;
-                    fs::rename(temp, path)?;
-                    key
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-                Err(e) => return Err(e),
-            };
-            if !same_key(&stored, &key) {
-                return Ok(None);
+impl Projects {
+    fn get(
+        &self,
+        hello: &Hello,
+        admit: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Result<Arc<Project>, &'static str>> {
+        // Check creation authority before consulting the project registry.
+        // Otherwise an invalid key becomes a project existence probe.
+        if hello.create {
+            if hello.seen != 0 {
+                return Ok(Err(BAD_INVITE));
             }
-            let log = Log::open(&folder.join("changes"))?;
-            *entry = Some(Arc::new(Project {
-                key: stored,
-                published: AtomicU64::new(log.count()),
-                log: Mutex::new(log),
-                files: files::Store::new(folder.clone(), self.stop.clone()),
-                folder,
-                live: Mutex::default(),
-            }));
+            if let Some(expected) = &self.key
+                && !hello
+                    .key
+                    .as_ref()
+                    .is_some_and(|given| same_key(expected, given))
+            {
+                return Ok(Err(NEED_KEY));
+            }
         }
-        Ok(entry
-            .as_ref()
-            .filter(|project| same_key(&project.key, &key))
-            .cloned())
+        let registry = || self.registry.lock().expect("project registry");
+        let slot = registry().candidate(hello.project);
+        let space = self.space.project(hello.project);
+        let folder = self.root.join(hex(&hello.project));
+        if !slot.authorize(&folder, &space, hello, admit)? {
+            return Ok(Err(BAD_INVITE));
+        }
+        registry().admit(hello.project, &slot);
+        // Other authenticated joins can reserve their slots even while
+        // the first connection is indexing a long history.
+        let mut entry = slot.project.lock().expect("project slot");
+        if let Some(project) = &*entry {
+            return Ok(Ok(project.clone()));
+        }
+        let log = Log::open_in(&folder.join("changes"), space.clone())?;
+        let project = Arc::new(Project {
+            published: AtomicU64::new(log.count()),
+            log: Mutex::new(log),
+            files: files::Store::open(folder.clone(), self.stop.clone(), space),
+            folder,
+            live: Mutex::default(),
+        });
+        *entry = Some(project.clone());
+        Ok(Ok(project))
     }
 }
 
 fn same_key(a: &[u8; 32], b: &[u8; 32]) -> bool {
-    // Keep all 32 comparisons even when an earlier byte differs.
-    let mut diff = 0;
-    for i in 0..32 {
-        diff |= std::hint::black_box(a[i] ^ b[i]);
-    }
-    std::hint::black_box(diff) == 0
+    bool::from(a.ct_eq(b))
 }
 
 struct Project {
-    key: [u8; 32],
     folder: PathBuf,
     log: Mutex<Log>,
     published: AtomicU64,
@@ -217,6 +574,22 @@ struct Outbox {
 }
 
 impl Outbox {
+    fn payload(reply: &Reply) -> usize {
+        match reply {
+            Reply::Chunk { bytes, .. } => bytes.capacity(),
+            Reply::People(people) => {
+                people.capacity() * size_of::<Person>()
+                    + people
+                        .iter()
+                        .map(|p| p.name.capacity() + p.status.capacity())
+                        .sum::<usize>()
+            }
+            Reply::Refused(reason) => reason.capacity(),
+            Reply::Change(_, change) => change.bytes.capacity(),
+            _ => 0,
+        }
+    }
+
     fn push(&self, message: Arc<Reply>) -> io::Result<()> {
         let mut queue = self.messages.lock().expect("outbox");
         // A burst of cursor or transport updates must not evict a healthy
@@ -225,14 +598,34 @@ impl Outbox {
             queue.retain(|old| {
                 !matches!(
                     (&**old, &*message),
-                    (Reply::People(_), Reply::People(_)) | (Reply::Room(_), Reply::Room(_))
+                    (Reply::People(_), Reply::People(_))
+                        | (Reply::Room(_), Reply::Room(_))
+                        | (Reply::Alive, Reply::Alive)
+                        | (Reply::Pong { .. }, Reply::Pong { .. })
                 )
             });
         }
-        if queue.len() >= QUEUE {
+        // Counting the bounded queue here also accounts for replaced snapshots.
+        let bytes = Self::payload(&message);
+        if queue.len() >= QUEUE
+            || (bytes > 0
+                && bytes + queue.iter().map(|r| Self::payload(r)).sum::<usize>() > OUTBOX_BYTES)
+        {
             return Err(invalid("Client stopped reading."));
         }
-        queue.push_back(message);
+        // Preserve order among control replies (particularly refusals
+        // and acks) and among file replies, even during a disk failure.
+        if matches!(
+            *message,
+            Reply::Pong { .. } | Reply::Alive | Reply::Room(_) | Reply::Ack(..) | Reply::Refused(_)
+        ) && let Some(index) = queue
+            .iter()
+            .position(|r| matches!(**r, Reply::Chunk { .. }))
+        {
+            queue.insert(index, message);
+        } else {
+            queue.push_back(message);
+        }
         drop(queue);
         let _ = self.wake.try_send(());
         Ok(())
@@ -266,36 +659,114 @@ impl Live {
     }
 }
 
-fn refuse(socket: &TcpStream, reason: &str) -> io::Result<()> {
-    wire::write(socket, &Reply::Refused(reason.into()))
+#[derive(Default)]
+struct Refusals(HashMap<&'static str, (Instant, u64)>);
+
+impl Refusals {
+    fn record(&mut self, at: Instant, kind: &'static str) -> Option<u64> {
+        if let Some((last, skipped)) = self.0.get_mut(kind) {
+            if at.duration_since(*last) < Duration::from_secs(60) {
+                *skipped += 1;
+                return None;
+            }
+            *last = at;
+            return Some(std::mem::take(skipped));
+        }
+        self.0.insert(kind, (at, 0));
+        Some(0)
+    }
 }
 
-fn serve(socket: &Arc<TcpStream>, projects: &Projects) -> io::Result<()> {
+// A full pipe or a closed stderr must never hold up a connection or
+// server shutdown. One bounded queue serves the whole process.
+fn report(line: String) {
+    static LOG: std::sync::OnceLock<mpsc::SyncSender<String>> = std::sync::OnceLock::new();
+    let tx = LOG.get_or_init(|| log_queue(io::stderr()));
+    let _ = tx.try_send(line);
+}
+
+fn log_queue(mut output: impl Write + Send + 'static) -> mpsc::SyncSender<String> {
+    let (tx, rx) = mpsc::sync_channel(128);
+    let _ = thread::Builder::new()
+        .name("Moss server log".into())
+        .spawn(move || {
+            for line in rx {
+                let _ = writeln!(output, "{line}");
+            }
+        });
+    tx
+}
+
+fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io::Result<()> {
+    let refuse = |prefix: &str, reason: &'static str| {
+        let skipped = projects
+            .refusals
+            .lock()
+            .expect("refusals")
+            .record(Instant::now(), reason);
+        if let Some(skipped) = skipped {
+            report(format!(
+                "{prefix} refused: {reason} ({skipped} similar refusals omitted)"
+            ));
+        }
+        wire::write(socket.as_ref(), &Reply::Refused(reason.into()))
+    };
     // Accepted sockets can inherit O_NONBLOCK on macOS.
     socket.set_nonblocking(false)?;
     socket.set_nodelay(true)?;
-    socket.set_write_timeout(Some(SILENCE))?;
-    let deadline = Instant::now() + SILENCE;
+    socket.set_write_timeout(Some(wire::WRITE_WAIT))?;
     let mut preface = [0; 6];
-    wire::read_exact(socket, &mut preface, deadline)?;
+    wire::read_exact(socket.as_ref(), &mut preface, deadline)?;
     if &preface != wire::PREFACE {
-        return refuse(
-            socket,
-            "Incompatible Moss protocol version. Update Moss on both computers.",
-        );
+        refuse("--------", wire::VERSION_ERROR)?;
+        if &preface == b"MOSS\0\x01" {
+            // A v1 peer has already sent Hello. Drain that one frame so
+            // closing with unread bytes cannot reset the refusal on Linux.
+            socket.shutdown(Shutdown::Write)?;
+            let mut length = [0; 4];
+            wire::read_exact(socket.as_ref(), &mut length, deadline)?;
+            let mut discard = [0; MAX_NAME + MAX_STATUS + 128];
+            if let Some(body) = discard.get_mut(..u32::from_be_bytes(length) as usize) {
+                wire::read_exact(socket.as_ref(), body, deadline)?;
+            }
+        }
+        return Ok(());
     }
-    let hello: Hello = wire::read(socket, MAX_NAME + MAX_STATUS + 128, deadline)?;
+    projects.clients.lock().expect("clients").ready(socket)?;
+    wire::write(socket.as_ref(), &Reply::Ready)?;
+    let hello: Hello = wire::read(socket.as_ref(), MAX_NAME + MAX_STATUS + 128, deadline)?;
+    if !projects.clients.lock().expect("clients").complete(socket) {
+        return Err(io::ErrorKind::ConnectionAborted.into());
+    }
+    // Settings probes have no project and must leave the server folder untouched.
+    if hello.seen == wire::CHECK_SERVER {
+        return wire::write(socket.as_ref(), &Reply::Checked);
+    }
+    let prefix = hex(&hello.project[..4]);
+    let deny = |reason| refuse(&prefix, reason);
     if hello.person.name.len() > MAX_NAME || hello.person.status.len() > MAX_STATUS {
-        return refuse(socket, "Shorten the name or status and reconnect.");
+        return deny("Shorten the name or status and reconnect.");
     }
-    let Some(project) = projects.get(&hello)? else {
-        return refuse(socket, "Cannot join. Check the invite and try again.");
-    };
-    let Some(offset) = project.log.lock().expect("change log").offset(hello.seen) else {
-        return refuse(
+    let project = match projects.get(&hello, || {
+        projects.clients.lock().expect("clients").admit(
             socket,
-            "The server is missing changes. Check the project and server backup.",
-        );
+            hello.project,
+            projects.project_connections,
+        )
+    }) {
+        Ok(Ok(project)) => project,
+        Ok(Err(reason)) => return deny(reason),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+            return deny(wire::TOO_MANY_CONNECTIONS);
+        }
+        Err(e) if space::full(&e) => return deny(space::reason(&e)),
+        Err(e) => return Err(e),
+    };
+    if hello.seen == wire::CHECK_INVITE {
+        return wire::write(socket.as_ref(), &Reply::Checked);
+    }
+    let Some(offset) = project.log.lock().expect("change log").offset(hello.seen) else {
+        return deny("The server is missing changes. Check the project and server backup.");
     };
     let mut file = File::open(project.folder.join("changes"))?;
     file.seek(SeekFrom::Start(offset))?;
@@ -305,7 +776,8 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects) -> io::Result<()> {
         messages: messages.clone(),
         wake,
     };
-    wire::write(socket, &Reply::Welcome)?;
+    wire::write(socket.as_ref(), &Reply::Welcome)?;
+    report(format!("{prefix} joined"));
     let id = hello.person.id;
     {
         let mut live = project.live.lock().expect("room");
@@ -319,20 +791,43 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects) -> io::Result<()> {
         });
         live.presence();
     }
+    let closed = AtomicBool::new(false);
     thread::scope(|scope| {
         let writer = thread::Builder::new().spawn_scoped(scope, || {
-            let _ = write_loop(socket, &project, file, hello.seen, messages, rx);
+            let _ = write_loop(
+                wire::Output(socket, &closed),
+                &project,
+                file,
+                hello.seen,
+                messages,
+                rx,
+            );
             let _ = socket.shutdown(Shutdown::Both);
         });
-        if writer.is_ok() {
-            let _ = read_loop(socket, id, &project, &tx);
+        // A final chunk can take minutes to verify. Keep the reader free
+        // for pings and bound queued work to the upload window.
+        let (uploads, requests) = mpsc::sync_channel(8);
+        let upload_tx = tx.clone();
+        let upload_project = &project;
+        let stopped = &closed;
+        let uploader = thread::Builder::new().spawn_scoped(scope, move || {
+            if upload_loop(upload_project, &upload_tx, requests, stopped).is_err() {
+                let _ = socket.shutdown(Shutdown::Both);
+            }
+        });
+        if writer.is_ok() && uploader.is_ok() {
+            let _ = read_loop(socket, id, &project, &tx, uploads);
+        } else {
+            drop(uploads);
         }
+        closed.store(true, Ordering::Release);
         let _ = socket.shutdown(Shutdown::Both);
         let mut live = project.live.lock().expect("room");
         live.peers.retain(|p| !Arc::ptr_eq(&p.socket, socket));
         live.presence();
         drop(tx);
     });
+    report(format!("{prefix} left"));
     Ok(())
 }
 
@@ -341,17 +836,35 @@ fn enqueue(tx: &Outbox, reply: Reply) -> io::Result<()> {
 }
 
 fn write_loop(
-    socket: &TcpStream,
+    socket: wire::Output<'_>,
     project: &Project,
     mut file: File,
     mut seen: u64,
     messages: Messages,
     rx: mpsc::Receiver<()>,
 ) -> io::Result<()> {
+    // Keep the first Pong ahead of history, even if Welcome takes a
+    // round trip to answer. Passive readers still get replay after a bound.
+    let until = Instant::now() + Duration::from_secs(2);
+    let mut probing = seen < project.published.load(Ordering::Acquire);
     loop {
         let message = messages.lock().expect("outbox").pop_front();
         if let Some(reply) = &message {
             wire::write(socket, reply.as_ref())?;
+            if matches!(**reply, Reply::Pong { .. }) {
+                probing = false;
+            }
+        }
+        if probing && Instant::now() < until {
+            if message.is_none()
+                && matches!(
+                    rx.recv_timeout(until.saturating_duration_since(Instant::now())),
+                    Err(mpsc::RecvTimeoutError::Disconnected)
+                )
+            {
+                return Ok(());
+            }
+            continue;
         }
         if seen < project.published.load(Ordering::Acquire) {
             seen += 1;
@@ -362,24 +875,35 @@ fn write_loop(
     }
 }
 
-fn read_loop(socket: &Arc<TcpStream>, id: Id, project: &Project, tx: &Outbox) -> io::Result<()> {
-    let mut upload = None;
+fn read_loop(
+    socket: &Arc<TcpStream>,
+    id: Id,
+    project: &Project,
+    tx: &Outbox,
+    uploads: mpsc::SyncSender<Request>,
+) -> io::Result<()> {
     let mut reader = wire::Reader::new(socket);
     let mut read_already = None;
+    let mut refused = None;
     loop {
         let request = match read_already.take() {
             Some(request) => request,
-            None => reader.read(wire::FRAME_LIMIT, Instant::now() + SILENCE)?,
+            None => reader.read(wire::FRAME_LIMIT, || enqueue(tx, Reply::Alive))?,
         };
         match request {
             Request::Ping { t0 } => enqueue(
                 tx,
                 Reply::Pong {
-                    t0,
+                    t0: t0.saturating_abs(),
                     time: wire::now(),
                 },
             )?,
             Request::Send(change) if change.bytes.len() <= MAX_CHANGE => {
+                // Ignore only the edits already in flight behind a refused
+                // batch. Reads and heartbeats must still get an answer.
+                if refused.is_some_and(|first| first != change.id) {
+                    continue;
+                }
                 let mut changes = vec![change];
                 // Those that have arrived while the disk was busy go along. Otherwise
                 // a project that has just been shared takes seconds.
@@ -398,7 +922,15 @@ fn read_loop(socket: &Arc<TcpStream>, id: Id, project: &Project, tx: &Outbox) ->
                 }
                 let numbers = {
                     let mut log = project.log.lock().expect("change log");
-                    let numbers = log.append(&changes)?;
+                    let numbers = match log.append(&changes) {
+                        Err(e) if space::full(&e) => {
+                            enqueue(tx, Reply::Refused(space::reason(&e).into()))?;
+                            refused = Some(changes[0].id);
+                            continue;
+                        }
+                        result => result?,
+                    };
+                    refused = None;
                     project.published.store(log.count(), Ordering::Release);
                     numbers
                 };
@@ -429,38 +961,21 @@ fn read_loop(socket: &Arc<TcpStream>, id: Id, project: &Project, tx: &Outbox) ->
                 live.room = Some(room);
                 live.broadcast(Reply::Room(room));
             }
-            Request::Offer { hash, total } => {
-                let reply = project.files.offer(hash, total)?;
-                upload = match reply {
-                    Reply::Resume(_, offset) => Some((hash, total, offset)),
-                    _ => None,
+            Request::Put { ref bytes, .. } if bytes.len() > crate::CHUNK_SIZE => {
+                return Err(invalid("Upload chunk is too large."));
+            }
+            request @ (Request::Offer { .. } | Request::Put { .. }) => {
+                uploads
+                    .try_send(request)
+                    .map_err(|_| invalid("Too many outstanding upload chunks."))?;
+            }
+            Request::Get { hash, offset } | Request::GetShort { hash, offset } => {
+                let limit = if matches!(request, Request::GetShort { .. }) {
+                    files::SHORT_CHUNK
+                } else {
+                    crate::CHUNK_SIZE
                 };
-                enqueue(tx, reply)?;
-            }
-            Request::Put {
-                hash,
-                total,
-                offset,
-                bytes,
-            } => {
-                if upload.take() != Some((hash, total, offset)) {
-                    return Err(invalid("Request the current upload offset first."));
-                }
-                let reply = project.files.put(hash, total, offset, bytes)?;
-                if let Reply::Resume(_, next) = reply {
-                    upload = Some((hash, total, next));
-                }
-                if matches!(reply, Reply::Uploaded(_)) {
-                    project
-                        .live
-                        .lock()
-                        .expect("room")
-                        .broadcast(Reply::Available(hash));
-                }
-                enqueue(tx, reply)?;
-            }
-            Request::Get { hash, offset } => {
-                let reply = project.files.get(hash, offset)?;
+                let reply = project.files.get(hash, offset, limit)?;
                 let missing = matches!(reply, Reply::Missing(_));
                 enqueue(tx, reply)?;
                 // A rename and broadcast could have raced the Missing reply.
@@ -473,20 +988,187 @@ fn read_loop(socket: &Arc<TcpStream>, id: Id, project: &Project, tx: &Outbox) ->
     }
 }
 
+fn upload_refusal(hash: crate::Hash, reason: &str) -> Reply {
+    if reason == space::PROJECT_FULL {
+        Reply::ProjectFull(hash)
+    } else {
+        Reply::UploadFull(hash)
+    }
+}
+
+fn upload_loop(
+    project: &Project,
+    tx: &Outbox,
+    requests: mpsc::Receiver<Request>,
+    closed: &AtomicBool,
+) -> io::Result<()> {
+    let mut upload = None;
+    let mut refused = None;
+    for request in requests {
+        if closed.load(Ordering::Acquire) {
+            break;
+        }
+        let (hash, result) = match request {
+            Request::Offer { hash, total } => {
+                refused = None;
+                let reply = project.files.offer(hash, total);
+                upload = match reply {
+                    Ok(Reply::Resume(_, offset)) => Some((hash, total, offset)),
+                    _ => None,
+                };
+                (hash, reply)
+            }
+            Request::Put {
+                hash,
+                total,
+                offset,
+                bytes,
+            } => {
+                // Account for every request in a pipelined transfer, even
+                // if the first chunk exhausted the remaining space.
+                if let Some((h, reason)) = refused
+                    && h == hash
+                {
+                    enqueue(tx, upload_refusal(hash, reason))?;
+                    continue;
+                }
+                if upload.take() != Some((hash, total, offset)) {
+                    return Err(invalid("Request the current upload offset first."));
+                }
+                let reply = project.files.put(hash, total, offset, bytes);
+                if let Ok(Reply::Resume(_, next)) = reply {
+                    upload = Some((hash, total, next));
+                }
+                if matches!(reply, Ok(Reply::Uploaded(_))) {
+                    project
+                        .live
+                        .lock()
+                        .expect("room")
+                        .broadcast(Reply::Available(hash));
+                }
+                (hash, reply)
+            }
+            _ => return Err(invalid("Expected an upload request.")),
+        };
+        match result {
+            Err(e) if space::full(&e) => {
+                let reason = space::reason(&e);
+                refused = Some((hash, reason));
+                enqueue(tx, upload_refusal(hash, reason))?;
+            }
+            result => enqueue(tx, result?)?,
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Change;
 
     #[test]
-    fn what_arrives_together_waits_for_the_disk_once() {
-        let root = std::env::temp_dir().join(format!("moss-batch-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
+    fn controls_pass_queued_chunks_without_reordering_either() {
+        let (wake, _rx) = mpsc::sync_channel(1);
+        let tx = Outbox {
+            messages: Messages::default(),
+            wake,
+        };
+        for offset in [0, 1] {
+            enqueue(
+                &tx,
+                Reply::Chunk {
+                    hash: [0; 32],
+                    total: 2,
+                    offset,
+                    bytes: vec![0],
+                },
+            )
+            .unwrap();
+            enqueue(&tx, Reply::Ack([0; 16], offset + 1)).unwrap();
+        }
+        enqueue(&tx, Reply::Pong { t0: 1, time: 2 }).unwrap();
+        let mut messages = tx.messages.lock().unwrap();
+        let mut pop = || messages.pop_front().unwrap();
+        assert!(matches!(*pop(), Reply::Ack(_, 1)));
+        assert!(matches!(*pop(), Reply::Ack(_, 2)));
+        assert!(matches!(*pop(), Reply::Pong { .. }));
+        assert!(matches!(*pop(), Reply::Chunk { offset: 0, .. }));
+        assert!(matches!(*pop(), Reply::Chunk { offset: 1, .. }));
+    }
+
+    #[test]
+    fn blocked_or_broken_stderr_cannot_stop_workers() {
+        struct Pipe(mpsc::Sender<()>, mpsc::Receiver<()>);
+        impl Write for Pipe {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                let _ = self.0.send(());
+                let _ = self.1.recv_timeout(GREETING);
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (started, next) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let log = log_queue(Pipe(started, wait));
+        log.try_send("first".into()).unwrap();
+        next.recv_timeout(GREETING).unwrap();
+        for _ in 0..128 {
+            log.try_send("waiting".into()).unwrap();
+        }
+        assert!(matches!(
+            log.try_send(String::new()),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+        drop(release);
+        // The failed write did not kill the logger.
+        next.recv_timeout(GREETING).unwrap();
+    }
+
+    #[test]
+    fn authenticated_slots_have_their_own_limit() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-        let hello = Hello {
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let mut clients = Clients::default();
+        let mut active = Vec::new();
+        for _ in 0..wire::MAX_CLIENTS {
+            let s = Arc::new(socket.try_clone().unwrap());
+            clients.add(s.clone());
+            assert!(clients.complete(&s));
+            clients.admit(&s, [0; 16], None).unwrap();
+            active.push(s);
+        }
+        let next = Arc::new(socket);
+        clients.add(next.clone());
+        assert!(clients.complete(&next));
+        assert!(clients.admit(&next, [0; 16], None).is_err());
+        clients.remove(&active[0]);
+        clients.admit(&next, [0; 16], None).unwrap();
+    }
+
+    #[test]
+    fn refusal_counts_are_per_reason_per_minute() {
+        let now = Instant::now();
+        let mut log = Refusals::default();
+        assert_eq!(log.record(now, BAD_INVITE), Some(0));
+        for _ in 0..100 {
+            assert_eq!(log.record(now + Duration::from_secs(59), BAD_INVITE), None);
+        }
+        assert_eq!(log.record(now + Duration::from_secs(59), NEED_KEY), Some(0));
+        assert_eq!(
+            log.record(now + Duration::from_secs(60), BAD_INVITE),
+            Some(100)
+        );
+    }
+
+    fn hello() -> Hello {
+        Hello {
             project: [1; 16],
             secret: [2; 32],
+            key: None,
+            create: true,
             person: Person {
                 id: [3; 16],
                 name: "Guest".into(),
@@ -494,7 +1176,461 @@ mod tests {
                 status: Vec::new(),
             },
             seen: 0,
+        }
+    }
+
+    #[test]
+    fn unauthenticated_hellos_cannot_evict_an_idle_project() {
+        let temp = crate::tests::Temp::new();
+        let projects = Projects {
+            root: temp.0.clone(),
+            key: Some([7; 32]),
+            ..Projects::default()
         };
+        let owner = Hello {
+            key: projects.key,
+            ..hello()
+        };
+        let project = projects.get(&owner, || Ok(())).unwrap().unwrap();
+        let idle = Arc::downgrade(&project);
+        drop(project);
+        for n in 0..1000_u128 {
+            let guest = Hello {
+                project: n.to_le_bytes(),
+                create: false,
+                ..hello()
+            };
+            assert!(matches!(
+                projects.get(&guest, || panic!("admitted stranger")),
+                Ok(Err(BAD_INVITE))
+            ));
+        }
+        let reopened = projects.get(&owner, || Ok(())).unwrap().unwrap();
+        assert!(
+            idle.ptr_eq(&Arc::downgrade(&reopened)),
+            "reindexed the history"
+        );
+        assert_eq!(projects.registry.lock().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn oversized_put_never_reaches_the_upload_queue() {
+        let temp = crate::tests::Temp::new();
+        let projects = Projects {
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        let project = projects.get(&hello(), || Ok(())).unwrap().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let socket = Arc::new(listener.accept().unwrap().0);
+        let (uploads, requests) = mpsc::sync_channel(8);
+        let (wake, _rx) = mpsc::sync_channel(1);
+        let tx = Outbox {
+            messages: Messages::default(),
+            wake,
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for size in [crate::CHUNK_SIZE, crate::CHUNK_SIZE + 1] {
+                    wire::write(
+                        &client,
+                        &Request::Put {
+                            hash: [0; 32],
+                            offset: 0,
+                            total: size as u64,
+                            bytes: vec![0; size],
+                        },
+                    )
+                    .unwrap();
+                }
+                client.shutdown(Shutdown::Write).unwrap();
+            });
+            let error = read_loop(&socket, [0; 16], &project, &tx, uploads).unwrap_err();
+            assert!(
+                matches!(requests.recv(), Ok(Request::Put { bytes, .. }) if bytes.len() == crate::CHUNK_SIZE)
+            );
+            assert!(requests.try_recv().is_err(), "queued an oversized Put");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        });
+    }
+
+    #[test]
+    fn unread_chunks_are_limited_by_bytes_and_reading_frees_space() {
+        let (wake, _rx) = mpsc::sync_channel(1);
+        let tx = Outbox {
+            messages: Messages::default(),
+            wake,
+        };
+        let send = |size| {
+            enqueue(
+                &tx,
+                Reply::Chunk {
+                    hash: [0; 32],
+                    offset: 0,
+                    total: size as u64,
+                    bytes: vec![0; size],
+                },
+            )
+        };
+        for _ in 0..16 {
+            send(crate::CHUNK_SIZE).unwrap();
+        }
+        assert!(send(1).is_err(), "more than 4 MiB queued");
+        enqueue(&tx, Reply::Alive).unwrap();
+        let mut messages = tx.messages.lock().unwrap();
+        assert!(matches!(*messages.pop_front().unwrap(), Reply::Alive));
+        messages.pop_front().unwrap();
+        drop(messages);
+        for _ in 0..crate::CHUNK_SIZE / files::SHORT_CHUNK {
+            send(files::SHORT_CHUNK).unwrap();
+        }
+        assert!(send(1).is_err());
+    }
+
+    #[test]
+    fn no_project_key_is_created_without_an_authenticated_slot() {
+        let temp = crate::tests::Temp::new();
+        let projects = Projects {
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        let greeting = hello();
+        let result = projects.get(&greeting, || Err(io::ErrorKind::ConnectionAborted.into()));
+        assert!(result.is_err());
+        assert!(!temp.0.join(hex(&greeting.project)).join("key").exists());
+    }
+
+    #[test]
+    fn greeting_survives_idle_arrivals_between_ready_and_hello() {
+        let temp = crate::tests::Temp::new();
+        let server = Server::start(&temp.0, 0).unwrap();
+        let addr = server.address();
+        let mut guest = TcpStream::connect(addr).unwrap();
+        let until = Instant::now() + GREETING;
+        let next = |socket: &TcpStream| wire::read::<Reply>(socket, 1024, until).unwrap();
+        guest.write_all(wire::PREFACE).unwrap();
+        assert!(matches!(next(&guest), Reply::Ready));
+        let mut frame = Vec::new();
+        wire::write(&mut frame, &hello()).unwrap();
+        let mut idle = Vec::new();
+        for bytes in frame.chunks(frame.len().div_ceil(2)) {
+            for _ in 0..MAX_PENDING {
+                idle.push(TcpStream::connect(addr).unwrap());
+            }
+            // Wait for the server to accept the wave before continuing Hello.
+            let mut last = idle.last().unwrap();
+            last.write_all(wire::PREFACE).unwrap();
+            assert!(matches!(next(last), Reply::Ready));
+            guest.write_all(bytes).unwrap();
+        }
+        assert!(matches!(next(&guest), Reply::Welcome));
+    }
+
+    #[test]
+    fn oldest_preface_yields_when_every_pending_client_is_ready() {
+        let temp = crate::tests::Temp::new();
+        let server = Server::start(&temp.0, 0).unwrap();
+        let mut pending = Vec::new();
+        let until = Instant::now() + GREETING;
+        for _ in 0..=MAX_PENDING {
+            let mut socket = TcpStream::connect(server.address()).unwrap();
+            socket.write_all(wire::PREFACE).unwrap();
+            assert!(matches!(
+                wire::read(&socket, 1024, until).unwrap(),
+                Reply::Ready
+            ));
+            pending.push(socket);
+        }
+        crate::tests::closed(&pending[0], Duration::from_secs(1));
+        wire::write(&pending[1], &hello()).unwrap();
+        assert!(matches!(
+            wire::read(&pending[1], 1024, until).unwrap(),
+            Reply::Welcome
+        ));
+    }
+
+    #[test]
+    fn folder_lock_and_scan_precede_binding() {
+        let temp = crate::tests::Temp::new();
+        let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let start = || Server::start_with_key(&temp.0, busy.local_addr().unwrap(), None);
+        let owner = Server::start(&temp.0, 0).unwrap();
+        assert!(
+            start()
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("other Moss server")
+        );
+        drop(owner);
+
+        let old = temp.0.join(hex(&[1; 32])).with_extension("part");
+        File::create(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(start().err().unwrap().kind(), io::ErrorKind::AddrInUse);
+        assert!(!old.exists(), "the scan should finish even when bind fails");
+    }
+
+    #[test]
+    fn over_limit_history_allows_join_replay_and_retries_only() {
+        let temp = crate::tests::Temp::new();
+        let mut greeting = hello();
+        let folder = temp.0.join(hex(&greeting.project));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("key"), Sha256::digest(greeting.secret)).unwrap();
+        let change = |n| Change {
+            id: [n; 16],
+            author: [3; 16],
+            bytes: vec![n],
+        };
+        Log::open(&folder.join("changes"))
+            .unwrap()
+            .append(&[change(1), change(2)])
+            .unwrap();
+        let mut space = Space::open(&temp.0, 5000, 0, 4000).unwrap();
+        space.max_changes = 1;
+        let projects = Projects {
+            space,
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepted = Arc::new(listener.accept().unwrap().0);
+        projects.clients.lock().unwrap().add(accepted.clone());
+        greeting.create = false;
+        thread::scope(|scope| {
+            let deadline = Instant::now() + GREETING;
+            scope.spawn(|| serve(&accepted, &projects, Instant::now() + GREETING));
+            let next = || wire::read::<Reply>(&socket, 8192, deadline).unwrap();
+            let reply = wire::greet(&socket, &greeting, deadline).unwrap();
+            assert!(matches!(reply, Reply::Welcome), "{reply:?}");
+            wire::write(&socket, &Request::Ping { t0: -1 }).unwrap();
+            assert!(matches!(next(), Reply::People(_)));
+            assert!(matches!(next(), Reply::Pong { t0: 1, .. }));
+            for n in 1..=2 {
+                assert!(matches!(next(), Reply::Change(i, c) if i == n && c == change(n as u8)));
+            }
+            wire::write(&socket, &Request::Send(change(2))).unwrap();
+            assert!(matches!(next(), Reply::Ack(_, 2)));
+            wire::write(&socket, &Request::Send(change(3))).unwrap();
+            assert!(matches!(next(), Reply::Refused(reason) if reason == space::CHANGE_LIMIT));
+            wire::write(&socket, &Request::Ping { t0: 7 }).unwrap();
+            assert!(matches!(next(), Reply::Pong { t0: 7, .. }));
+            socket.shutdown(Shutdown::Both).unwrap();
+        });
+        assert_eq!(Log::open(&folder.join("changes")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn making_room_resumes_queued_edits_in_order_without_reconnecting() {
+        use crate::{Client, Event, tests};
+        let temp = tests::Temp::new();
+        let extra = temp.0.join("extra");
+        fs::write(&extra, [0; 4096]).unwrap();
+        let space = Space::open(&temp.0, 4160, 0, 4160).unwrap();
+        let server = Server::start_in(&temp.0, 0, None, 8, |_| Ok(space.clone())).unwrap();
+        let client = Client::create(tests::config(server.address(), 1));
+        let send = |n| {
+            client
+                .send(Change {
+                    id: [n; 16],
+                    author: [1; 16],
+                    bytes: vec![n; 64],
+                })
+                .unwrap()
+        };
+        let start = Instant::now();
+        for n in 1..=8 {
+            send(n);
+        }
+        let mut paused = false;
+        let mut received = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            for event in client.poll() {
+                match event {
+                    Event::ChangesPaused { .. } => {
+                        assert!(!paused, "reported the same refusal twice");
+                        paused = true;
+                        send(9);
+                        fs::remove_file(&extra).unwrap();
+                        space.refresh().unwrap();
+                    }
+                    Event::Changes(changes) => {
+                        received.extend(changes.into_iter().map(|(_, c)| c.id[0]))
+                    }
+                    Event::Acknowledged { number: 9, .. } => {
+                        assert!(paused);
+                        assert!(
+                            start.elapsed() >= Duration::from_secs(1),
+                            "retried immediately"
+                        );
+                        assert_eq!(received, (1..=9).collect::<Vec<_>>());
+                        return;
+                    }
+                    Event::Disconnected { .. } | Event::Refused { .. } => panic!("{event:?}"),
+                    _ => {}
+                }
+            }
+            assert!(Instant::now() < deadline, "received {received:?}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn ninth_connection_is_refused_only_on_a_limited_project() {
+        for (limited, count) in [(true, 8), (false, 8), (true, 2)] {
+            let temp = crate::tests::Temp::new();
+            let server = if !limited {
+                Server::start(&temp.0, 0).unwrap()
+            } else if count == 8 {
+                Server::start_with_limits(&temp.0, 0, None, 5000, 0).unwrap()
+            } else {
+                Server::start_configured(&temp.0, 0, None, 5000, 0, 4000, count).unwrap()
+            };
+            let connect = |hello: &Hello| {
+                let socket = TcpStream::connect(server.address()).unwrap();
+                let reply = wire::greet(&socket, hello, Instant::now() + GREETING).unwrap();
+                (socket, reply)
+            };
+            let mut guests = Vec::new();
+            let mut greeting = hello();
+            for _ in 0..count {
+                let (socket, reply) = connect(&greeting);
+                assert!(matches!(reply, Reply::Welcome));
+                guests.push(socket);
+                greeting.create = false;
+            }
+            let (_, reply) = connect(&greeting);
+            if limited {
+                assert!(
+                    matches!(&reply, Reply::Refused(reason) if reason == "This project has too many open connections on the sharing server."),
+                    "{reply:?}"
+                );
+                drop(guests.pop());
+                let deadline = Instant::now() + GREETING;
+                while !matches!(connect(&greeting).1, Reply::Welcome) {
+                    assert!(
+                        Instant::now() < deadline,
+                        "a closed connection must free a slot"
+                    );
+                }
+            } else {
+                assert!(matches!(reply, Reply::Welcome));
+            }
+            greeting.secret = [0; 32];
+            assert!(matches!(connect(&greeting).1, Reply::Refused(reason) if reason == BAD_INVITE));
+            greeting.create = true;
+            greeting.project = [4; 16];
+            assert!(matches!(connect(&greeting).1, Reply::Welcome));
+        }
+    }
+
+    #[test]
+    fn authenticated_join_survives_new_idle_connections_while_history_is_busy() {
+        let temp = crate::tests::Temp::new();
+        let projects = Projects {
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        let mut greeting = hello();
+        let project = projects.get(&greeting, || Ok(())).unwrap().unwrap();
+        greeting.create = false;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut guest = TcpStream::connect(addr).unwrap();
+        guest.write_all(wire::PREFACE).unwrap();
+        wire::write(&guest, &greeting).unwrap();
+        thread::scope(|scope| {
+            let history = project.log.lock().unwrap();
+            let stop = projects.stop.clone();
+            scope.spawn(|| accept(listener, &projects));
+            struct Stop(Arc<AtomicBool>);
+            impl Drop for Stop {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let _stop = Stop(stop);
+            let deadline = Instant::now() + GREETING;
+            let next = |socket: &TcpStream| wire::read::<Reply>(socket, 1024, deadline).unwrap();
+            assert!(matches!(next(&guest), Reply::Ready));
+            // The registry, this test and now the joining worker own the project.
+            while Arc::strong_count(&project) < 3 {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(1));
+            }
+            let mut idle = Vec::new();
+            for _ in 0..2 {
+                for _ in 0..MAX_PENDING {
+                    idle.push(TcpStream::connect(addr).unwrap());
+                }
+                let mut last = idle.last().unwrap();
+                last.write_all(wire::PREFACE).unwrap();
+                assert!(matches!(next(last), Reply::Ready));
+            }
+            let admitted = projects.clients.lock().unwrap().active.len();
+            drop(history);
+            assert!(matches!(next(&guest), Reply::Welcome));
+            assert_eq!(admitted, 1);
+        });
+    }
+
+    #[test]
+    fn pending_verification_does_not_block_pings_or_other_hashes() {
+        let temp = crate::tests::Temp::new();
+        let projects = Projects {
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        let hello = hello();
+        let project = projects.get(&hello, || Ok(())).unwrap().unwrap();
+        let hash = [1; 32];
+        let lock = project.files.upload(hash);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let accepted = Arc::new(listener.accept().unwrap().0);
+        projects.clients.lock().unwrap().add(accepted.clone());
+        thread::scope(|scope| {
+            scope.spawn(|| serve(&accepted, &projects, Instant::now() + GREETING));
+            let held = lock.lock().unwrap();
+            let deadline = Instant::now() + GREETING;
+            let next = || wire::read::<Reply>(&socket, wire::FRAME_LIMIT, deadline).unwrap();
+            assert!(matches!(
+                wire::greet(&socket, &hello, deadline).unwrap(),
+                Reply::Welcome
+            ));
+            assert!(matches!(next(), Reply::People(_)));
+            wire::write(&socket, &Request::Offer { hash, total: 1 }).unwrap();
+            while Arc::strong_count(&lock) < 2 {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(1));
+            }
+            wire::write(&socket, &Request::Ping { t0: 77 }).unwrap();
+            assert!(matches!(next(), Reply::Pong { t0: 77, .. }));
+            let other = Sha256::digest(b"x").into();
+            assert!(matches!(
+                project.files.put(other, 1, 0, b"x".to_vec()).unwrap(),
+                Reply::Uploaded(_)
+            ));
+            drop(held);
+            assert!(matches!(next(), Reply::Resume(_, 0)));
+            socket.shutdown(Shutdown::Both).unwrap();
+        });
+    }
+
+    #[test]
+    fn what_arrives_together_waits_for_the_disk_once() {
+        let root = std::env::temp_dir().join(format!("moss-batch-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let hello = hello();
         let change = |n: u8| Change {
             id: [n; 16],
             author: [3; 16],
@@ -517,7 +1653,10 @@ mod tests {
         };
         let (accepted, _) = listener.accept().unwrap();
         thread::scope(|scope| {
-            scope.spawn(|| serve(&Arc::new(accepted), &projects));
+            let accepted = Arc::new(accepted);
+            projects.clients.lock().unwrap().add(accepted.clone());
+            let projects = &projects;
+            scope.spawn(move || serve(&accepted, projects, Instant::now() + GREETING));
             let (mut acks, mut history, mut pong_after) = (Vec::new(), Vec::new(), None);
             while acks.len() < 10 || history.len() < 9 {
                 let deadline = Instant::now() + Duration::from_secs(3);
@@ -537,7 +1676,7 @@ mod tests {
             );
             let _ = socket.shutdown(Shutdown::Both);
         });
-        let project = projects.get(&hello).unwrap().unwrap();
+        let project = projects.get(&hello, || Ok(())).unwrap().unwrap();
         assert!(project.log.lock().unwrap().syncs <= 3);
         fs::remove_dir_all(root).unwrap();
     }

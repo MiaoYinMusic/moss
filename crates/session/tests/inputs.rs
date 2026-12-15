@@ -560,12 +560,17 @@ fn one_failed_writer_keeps_its_file_and_the_others_land_together() {
     band.rig.until("the first verse is written", |_| {
         file.metadata().is_ok_and(|info| info.len() > 4 * 120_000)
     });
-    std::fs::create_dir(note.with_extension("new")).unwrap();
+    // Block the final rename while keeping the last good note for recovery.
+    let saved = note.with_extension("saved");
+    std::fs::rename(&note, &saved).unwrap();
+    std::fs::create_dir(&note).unwrap();
     band.play(BAR_TIME);
     band.rig.until("the failing writer stops the pass", |s| {
         !s.transport().recording
     });
     band.wait();
+    std::fs::remove_dir(&note).unwrap();
+    std::fs::rename(saved, note).unwrap();
     assert_eq!(band.rig.interrupted_recordings().len(), 1);
     assert_eq!(band.rig.interrupted_recordings()[0].path, file);
     assert!(band.clips(band.voice).is_empty());

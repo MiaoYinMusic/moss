@@ -1,6 +1,7 @@
 //! What belongs to one person on this computer, whatever project is open.
 
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
+use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -23,14 +24,20 @@ pub struct Profile {
     /// Only for this launch. Never serialized with the profile.
     pub(crate) monitor_anyway: std::cell::Cell<bool>,
     data: RefCell<Data>,
+    server_save_failed: Cell<bool>,
+    tls: RefCell<moss_sync::TlsOptions>,
     /// Released by the system even if Moss crashes.
     _lock: File,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Data {
     me: Person,
     server_port: Option<u16>,
+    server_address: String,
+    server_key: String,
+    server_incomplete: bool,
+    connections: BTreeMap<(u128, String), bool>,
     /// Lines of a newer version of Moss.
     unknown: Vec<String>,
 }
@@ -76,6 +83,8 @@ impl Profile {
         let profile = Self {
             folder: folder.to_owned(),
             monitor_anyway: Default::default(),
+            tls: RefCell::default(),
+            server_save_failed: Cell::new(false),
             data: RefCell::new(parsed.unwrap_or_else(Data::new)),
             _lock: lock,
         };
@@ -108,6 +117,92 @@ impl Profile {
 }
 
 impl Profile {
+    /// An empty address means this Mac only if the settings are saved.
+    pub fn server_address(&self) -> String {
+        if self.server_unsaved() {
+            return String::new();
+        }
+        self.data.borrow().server_address.clone()
+    }
+
+    pub fn server_key(&self) -> String {
+        if self.server_unsaved() {
+            return String::new();
+        }
+        self.data.borrow().server_key.clone()
+    }
+
+    pub fn server_unsaved(&self) -> bool {
+        self.server_save_failed.get() || self.data.borrow().server_incomplete
+    }
+
+    /// An empty address here explicitly selects This Mac.
+    pub fn set_server(&self, address: &str, key: &str) -> Result<(), SessionError> {
+        let (address, key) = (address.trim(), key.trim());
+        self.server_save_failed.set(true);
+        if address.is_empty() {
+            return self.save_server("", "", false);
+        }
+        validate_server(address, key)?;
+        self.save_server(address, key, false)
+    }
+
+    /// While editing A server, even an empty field is a remote choice.
+    /// Forget the previous destination on disk without storing partial keys.
+    pub fn edit_server(&self, address: &str, key: &str) -> Result<(), SessionError> {
+        let (address, key) = (address.trim(), key.trim());
+        if let Err(error) = validate_server(address, key) {
+            self.save_server("", "", true)?;
+            return Err(error);
+        }
+        self.save_server(address, key, false)
+    }
+
+    fn save_server(&self, address: &str, key: &str, incomplete: bool) -> Result<(), SessionError> {
+        self.server_save_failed.set(true);
+        self.change(|data| {
+            data.server_address = address.to_owned();
+            data.server_key = key.to_owned();
+            data.server_incomplete = incomplete;
+        })?;
+        self.server_save_failed.set(false);
+        Ok(())
+    }
+
+    pub(crate) fn connection(&self, invite: &moss_sync::Invite) -> Option<bool> {
+        if matches!(invite.address, moss_sync::Address::Local(_)) {
+            return Some(true);
+        }
+        self.data
+            .borrow()
+            .connections
+            .get(&connection_id(invite))
+            .copied()
+    }
+
+    pub(crate) fn remember_connection(
+        &self,
+        invite: &moss_sync::Invite,
+        allow: bool,
+    ) -> Result<(), SessionError> {
+        if matches!(invite.address, moss_sync::Address::Tls { .. }) {
+            self.change(|data| {
+                data.connections.insert(connection_id(invite), allow);
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Only for this launch. Trust anchors and name overrides never travel
+    /// with an invitation or a project.
+    pub fn set_tls_options(&self, options: moss_sync::TlsOptions) {
+        self.tls.replace(options);
+    }
+
+    pub fn tls_options(&self) -> moss_sync::TlsOptions {
+        self.tls.borrow().clone()
+    }
+
     /// Where the server inside Moss keeps the projects that are shared from here.
     pub(crate) fn server_folder(&self) -> PathBuf {
         self.folder.join("server")
@@ -140,13 +235,41 @@ impl Profile {
         // lock makes this the only writer.
         let new = self.folder.join("profile.new");
         let write = || {
-            let mut file = File::create(&new)?;
+            use std::os::unix::fs::OpenOptionsExt;
+            // A previous launch could have left a public file or a link here.
+            match fs::remove_file(&new) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            let mut file = File::options()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&new)?;
             file.write_all(data.encode().as_bytes())?;
             file.sync_all()?;
             fs::rename(&new, self.folder.join(FILE))
         };
         write().map_err(|error| SessionError::Io("The profile could not be saved", error))
     }
+}
+
+fn validate_server(address: &str, key: &str) -> Result<(), SessionError> {
+    address
+        .parse::<moss_sync::Address>()
+        .map_err(SessionError::say)?;
+    if !key.is_empty() {
+        moss_sync::parse_key(key).map_err(SessionError::say)?;
+    }
+    Ok(())
+}
+
+fn connection_id(invite: &moss_sync::Invite) -> (u128, String) {
+    (
+        u128::from_be_bytes(invite.project),
+        invite.address.to_string().to_ascii_lowercase(),
+    )
 }
 
 impl Data {
@@ -158,6 +281,10 @@ impl Data {
                 colour: None,
             },
             server_port: None,
+            server_address: String::new(),
+            server_key: String::new(),
+            server_incomplete: false,
+            connections: BTreeMap::new(),
             unknown: Vec::new(),
         }
     }
@@ -169,6 +296,14 @@ impl Data {
         ];
         lines.extend(self.me.colour.map(|c| format!("me.colour = {c:06x}")));
         lines.extend(self.server_port.map(|port| format!("server.port = {port}")));
+        lines.push(format!("server.address = {}", self.server_address));
+        lines.push(format!("server.key = {}", self.server_key));
+        if self.server_incomplete {
+            lines.push("server.incomplete = true".into());
+        }
+        for ((project, server), allow) in &self.connections {
+            lines.push(format!("server.connect = {project:032x} {server} {allow}"));
+        }
         lines.extend_from_slice(&self.unknown);
         lines.join("\n") + "\n"
     }
@@ -187,6 +322,16 @@ impl Data {
                 }
                 "me.name" => data.me.name = value.into(),
                 "me.colour" => data.me.colour = Some(u32::from_str_radix(value, 16).ok()?),
+                "server.address" => data.server_address = value.into(),
+                "server.key" => data.server_key = value.into(),
+                "server.incomplete" => data.server_incomplete = value.parse().ok()?,
+                "server.connect" => {
+                    let (project, rest) = value.split_once(' ')?;
+                    let (server, allow) = rest.split_once(' ')?;
+                    let project = u128::from_str_radix(project, 16).ok()?;
+                    data.connections
+                        .insert((project, server.into()), allow.parse().ok()?);
+                }
                 "server.port" => data.server_port = Some(value.parse().ok()?),
                 _ => data.unknown.push(line.into()),
             }
@@ -219,6 +364,11 @@ mod tests {
         let id = profile.me().id;
         profile.set_me(" 冬\n天 = Anna ", Some(0x12_34_56)).unwrap();
         profile.set_server_port(4777).unwrap();
+        profile
+            .set_server("relay.moss.test:8443", &"ab".repeat(32))
+            .unwrap();
+        assert!(profile.set_server("127.0.0.1:80", "").is_err());
+        assert!(profile.set_server("other.test:81", "bad").is_err());
         let me = profile.me().clone();
         assert_eq!((me.id, &*me.name), (id, "冬天 = Anna"));
         drop(profile);
@@ -227,6 +377,66 @@ mod tests {
         assert_eq!(repaired, None);
         assert_eq!(*profile.me(), me);
         assert_eq!(profile.server_port(), Some(4777));
+        assert_eq!(profile.server_address(), "relay.moss.test:8443");
+        assert_eq!(profile.server_key(), "ab".repeat(32));
+    }
+
+    #[test]
+    fn an_empty_remote_choice_survives_reopening_without_the_old_key() {
+        let folder = TempFolder::new("unfinished-server");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        let key = "ab".repeat(32);
+        profile.set_server("relay.moss.test:8443", &key).unwrap();
+        assert!(profile.edit_server(" ", "").is_err());
+        drop(profile);
+        let text = fs::read_to_string(folder.path().join(FILE)).unwrap();
+        assert!(!text.contains("relay.moss.test") && !text.contains(&key));
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert!(profile.server_unsaved());
+        profile.set_server("", "").unwrap();
+        assert!(!profile.server_unsaved());
+    }
+
+    #[test]
+    fn a_leftover_profile_cannot_make_a_key_public() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = TempFolder::new("private");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        let old = folder.path().join("profile.new");
+        fs::write(&old, "").unwrap();
+        fs::set_permissions(&old, fs::Permissions::from_mode(0o644)).unwrap();
+        let alias = folder.path().join("alias");
+        fs::hard_link(&old, &alias).unwrap();
+        profile
+            .set_server("relay.moss.test:8443", &"ab".repeat(32))
+            .unwrap();
+        let stored = fs::metadata(folder.path().join(FILE)).unwrap();
+        assert_eq!(stored.permissions().mode() & 0o777, 0o600);
+        assert!(fs::read(alias).unwrap().is_empty());
+    }
+
+    #[test]
+    fn decisions_survive_restart_and_apply_only_to_that_project_and_server() {
+        let folder = TempFolder::new("decisions");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        let mut first = moss_sync::Invite::new(
+            "relay.moss.test:8443"
+                .parse::<moss_sync::Address>()
+                .unwrap(),
+        )
+        .unwrap();
+        let second = moss_sync::Invite::new(first.address.clone()).unwrap();
+        profile.remember_connection(&first, true).unwrap();
+        assert_eq!(profile.connection(&second), None);
+        profile.remember_connection(&second, false).unwrap();
+        drop(profile);
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert_eq!(profile.connection(&first), Some(true));
+        assert_eq!(profile.connection(&second), Some(false));
+        first.address = "relay.moss.test:9443".parse().unwrap();
+        assert_eq!(profile.connection(&first), None);
+        first.address = "other.moss.test:8443".parse().unwrap();
+        assert_eq!(profile.connection(&first), None);
     }
 
     #[test]

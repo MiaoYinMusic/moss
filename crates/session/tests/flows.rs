@@ -315,10 +315,12 @@ impl Cable {
     /// To the computer that shares this project.
     fn to(host: &Rig) -> Self {
         let mut invite: Invite = host.sharing().invite.as_ref().unwrap().parse().unwrap();
-        let server = invite.address;
+        let moss_sync::Address::Local(server) = invite.address else {
+            panic!("expected local")
+        };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        invite.address = address;
+        invite.address = address.into();
         let state = Arc::<Mutex<Wires>>::default();
         let is_slow = Arc::<AtomicBool>::default();
         let (wires, slow) = (state.clone(), is_slow.clone());
@@ -351,7 +353,7 @@ impl Cable {
 
     /// The invitation, as it comes through this cable.
     fn invite(&self) -> String {
-        assert_eq!(self.invite.address, self.address);
+        assert_eq!(self.invite.address, self.address.into());
         self.invite.to_string()
     }
 

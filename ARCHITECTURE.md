@@ -27,7 +27,7 @@ app ──► actions
 | `midi` | MIDI 键盘 | 其他 crate |
 | `stretch` | 改变音频的长度而不改变音高（Signalsmith Stretch，MIT）；按 Flex 标记逐段拉伸；找瞬态、分析单音、逐音校音和整段移调 | 其他 crate |
 | `effects` | 自带的 EQ、压缩、混响、延迟、限制器和增益：声音、旋钮的单位和编号 | UI、工程 |
-| `sync` | 在 TCP 上分享工程：修改、文件、在线的人、一起播放 | 其他 crate |
+| `sync` | 本机用回环 TCP，远程用 TLS 连接转发到服务器的入口。协议第 2 版同步修改、文件、在线的人和一起播放，服务器密钥只用于新建工程 | 其他 crate |
 | `session` | 一个打开的工程，不含窗口：把上面几个接起来 | GPUI |
 | `actions` | 给 agent 和脚本的操作、查询和后台任务，依赖 session、model 和 effects | GPUI、具体插件格式 |
 | `app` | GPUI 界面、本机 MCP 和授权 | |

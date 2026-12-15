@@ -82,7 +82,7 @@ impl AudioTake {
         store: &Store,
         start_takes: impl FnOnce() -> Result<Vec<Take>, EngineError>,
     ) -> Result<Vec<Self>, SessionError> {
-        fs::create_dir_all(folder).map_err(not_written)?;
+        moss_model::project_file::directory(folder).map_err(not_written)?;
         let files: Vec<_> = (facts.into_iter())
             .map(|facts| (folder.join(new_name("caf")), facts))
             .collect();
@@ -420,10 +420,7 @@ pub(super) fn note_of(path: &Path) -> PathBuf {
 }
 
 pub(super) fn write_note(path: &Path, facts: &Facts) -> io::Result<()> {
-    // In two steps, so that a crash leaves the old one or the new one.
-    let new = path.with_extension("new");
-    fs::write(&new, facts.encode())?;
-    fs::rename(&new, note_of(path))
+    moss_model::project_file::write(&note_of(path), facts.encode())
 }
 
 /// Removes an unfinished file with its note.

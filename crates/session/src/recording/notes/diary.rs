@@ -51,9 +51,9 @@ impl NoteTake {
     /// Makes the file. A recording does not need it, so it goes on without one if
     /// this fails.
     pub fn write_to(&mut self, folder: &Path) -> io::Result<()> {
-        fs::create_dir_all(folder)?;
+        moss_model::project_file::directory(folder)?;
         let path = folder.join(new_name(NOTES));
-        self.diary.file = Some((File::create_new(&path)?, path));
+        self.diary.file = Some((moss_model::project_file::create_new(&path)?, path));
         let name: String = (self.track_name.chars())
             .filter(|c| !c.is_control())
             .collect();
@@ -123,7 +123,7 @@ impl NoteTake {
 /// Reads a recording of which only the file is left. Without its last lines, it is
 /// only shorter.
 pub(in crate::recording) fn read(path: &Path, bars: &Bars) -> io::Result<NoteTake> {
-    let text = fs::read(path)?;
+    let text = moss_model::project_file::read(path)?;
     let text = String::from_utf8_lossy(&text);
     parse(&text, bars).ok_or_else(|| io::ErrorKind::InvalidData.into())
 }

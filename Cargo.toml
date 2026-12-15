@@ -50,7 +50,15 @@ ulid = "3.0.0"   # stable entity IDs
 # Project files and the messages between two copies of Moss.
 serde = { version = "1.0.230", features = ["derive"] }
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+subtle = "2.6.1"
 sha2 = "0.11.3"  # names of audio files, and checks of updates; in the dependency tree through GPUI
+
+# Encrypted connections to a sharing server on the internet. `ring` is the
+# crypto provider because it builds without cmake; `webpki-roots` carries
+# Mozilla's root certificates, so no keychain access is needed.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1.0.12"
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
 
 # What agents send and get. Both are in the dependency tree through GPUI already.
 serde_json = "1.0.157"

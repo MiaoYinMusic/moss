@@ -6,18 +6,20 @@
 //! a long list. Another thread looks into the folder and puts there what has
 //! arrived, because both can take a while.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use moss_media::Store;
-use moss_model::{FileHash, Project};
+use moss_model::{Editor, FileHash, Project};
 use moss_sync::{Client, Event};
 
+use super::uploads::{History, Log, Upload};
 use crate::state::{Core, extension_of, file_hash, media_hash};
 use crate::{FileState, Job, JobKind};
 
@@ -25,19 +27,49 @@ use crate::{FileState, Job, JobKind};
 const REST: Duration = Duration::from_millis(100);
 /// After an error, such as a full disk.
 const RETRY: Duration = Duration::from_secs(20);
+const LINKED: &str = " is linked to another file and was not shared.";
+
+struct Retry {
+    at: Instant,
+    delay: Duration,
+}
+
+impl Retry {
+    fn after(previous: Option<&Self>) -> Self {
+        let delay = previous.map_or(Duration::from_secs(2), |retry| {
+            (retry.delay * 2).min(Duration::from_secs(60))
+        });
+        Self {
+            at: Instant::now() + delay,
+            delay,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Files {
     worker: Option<Worker>,
     /// Something is new in the project, or perhaps in the folder.
     is_stale: bool,
+    /// Remote edits may change what we need to fetch, but cannot add a local upload.
+    needs_downloads: bool,
     /// The thread is looking now.
     is_looking: bool,
+    scan_error: Option<String>,
+    errors: BTreeMap<FileHash, String>,
+    errors_changed: bool,
+    warned_links: HashSet<FileHash>,
     looked_at: Option<Instant>,
     /// In the store of this project.
     here: HashSet<FileHash>,
-    /// On the server for certain.
-    there: HashSet<FileHash>,
+    log: Option<Log>,
+    history: History,
+    /// Confirmed or waiting for a retry on this connection.
+    checked: HashSet<FileHash>,
+    retries: HashMap<FileHash, Retry>,
+    /// A reconnect cannot fix a damaged or unsafe source file.
+    blocked: HashSet<FileHash>,
+    to_check: VecDeque<(FileHash, PathBuf)>,
     /// The small ones first: they are settings and renders, and the others can play
     /// most of the project after a moment.
     to_send: VecDeque<(FileHash, PathBuf)>,
@@ -67,22 +99,58 @@ enum Asked {
 }
 
 impl Files {
-    /// After a change by anybody, which can name new files.
+    /// A local edit can publish new media before the server sees the change.
     pub fn look_again(&mut self) {
         self.is_stale = true;
     }
 
+    pub fn project_changed(&mut self) {
+        self.needs_downloads = true;
+    }
+
+    /// The client resumes its active transfers, but a restored server can
+    /// have lost files it confirmed on the previous connection.
+    pub fn connected(&mut self) {
+        if !self.checked.is_empty() {
+            self.checked.clear();
+            self.look_again();
+        }
+    }
+
+    /// Try Again keeps the connection and files already confirmed on it.
+    pub fn retry_uploads(&mut self) {
+        self.blocked.clear();
+        for file in self.retries.keys() {
+            self.checked.remove(file);
+        }
+        self.retries.clear();
+        self.looked_at = None;
+        self.look_again();
+    }
+
+    fn retry_due(&mut self, now: Instant) {
+        for (file, retry) in &self.retries {
+            // Keep the delay until success, but only request one scan.
+            if retry.at <= now && self.checked.remove(file) {
+                self.is_stale = true;
+            }
+        }
+    }
+
     /// A new client knows nothing of what the last one was told.
-    pub fn start_again(&mut self) {
-        *self = Self {
-            // Perhaps it is still writing what has arrived.
-            worker: self.worker.take(),
-            is_looking: self.is_looking,
-            here: std::mem::take(&mut self.here),
-            arrived: std::mem::take(&mut self.arrived),
-            is_stale: true,
-            ..Self::default()
-        };
+    pub fn start_again(&mut self, log: Option<Log>) {
+        if self.worker.is_none() {
+            self.log = log;
+        }
+        self.checked.clear();
+        self.to_send.clear();
+        self.to_check.clear();
+        self.asked.clear();
+        self.failed.clear();
+        self.sending = None;
+        self.receiving = None;
+        self.looked_at = None;
+        self.look_again();
     }
 
     /// Files that others have sent since the last call. The store has them.
@@ -98,13 +166,11 @@ impl Files {
         };
         for result in results {
             match result {
-                Done::Looked(files) => {
-                    self.is_looking = false;
-                    self.here.extend(files.iter().map(|(file, _)| file));
-                    self.wanted = files_of(core.editor.project());
-                    let is_new = |file: &FileHash| !self.there.contains(file);
-                    self.to_send = files.into_iter().filter(|(file, _)| is_new(file)).collect();
-                }
+                Done::Known(history) => self.history = history,
+                Done::LogError(error) => core.notice(format!(
+                    "Moss could not remember which files reached the server. Check your settings folder. {error}"
+                )),
+                Done::Looked(result) => self.scanned(core, result),
                 Done::Kept(file, Ok(())) => {
                     self.here.insert(file);
                     self.arrived.push(file);
@@ -121,32 +187,129 @@ impl Files {
         }
     }
 
-    /// Gives the client something to do, while it is connected. `missing` is what
-    /// is heard next.
-    pub fn tick(&mut self, core: &mut Core, client: &Client, missing: &[FileHash]) {
+    fn scanned(&mut self, core: &mut Core, result: io::Result<Scan>) {
+        self.is_looking = false;
+        let scan = match result {
+            Ok(scan) => scan,
+            Err(error) => {
+                let text = format!(
+                    "Moss could not check the media folder. Check its location and permissions. Moss will try again. {error}"
+                );
+                if self.scan_error.as_ref() != Some(&text) {
+                    core.notice(&text);
+                    self.errors_changed = true;
+                    self.scan_error = Some(text);
+                }
+                self.look_again();
+                return;
+            }
+        };
+        self.scan_error = None;
+        self.errors_changed = true;
+        self.errors.clear();
+        for (file, reason) in scan.skipped {
+            self.warn_link(core, file, reason);
+        }
+        self.here.clear();
+
+        self.wanted = files_of(core.editor.project());
+        self.needs_downloads = false;
+        self.to_send.clear();
+        self.to_check.clear();
+        for (file, path) in scan.files {
+            if !self.here.insert(file) {
+                continue;
+            }
+            if let Some(Upload::Failed(reason)) = self.history.get(&file) {
+                self.errors.insert(file, reason.clone());
+            }
+            if self.checked.contains(&file)
+                || self.blocked.contains(&file)
+                || self.sending.as_ref().is_some_and(|t| t.file == file)
+            {
+                continue;
+            }
+            // A restored server may need an old file again. Check these last,
+            // without making new recordings wait behind the entire project.
+            if self.history.contains_key(&file) {
+                self.to_check.push_back((file, path));
+            } else {
+                self.to_send.push_back((file, path));
+            }
+        }
+        self.here.extend(scan.hard_links);
+    }
+
+    pub fn take_errors(&mut self) -> Option<Vec<String>> {
+        std::mem::take(&mut self.errors_changed).then(|| {
+            self.scan_error
+                .iter()
+                .chain(self.errors.values())
+                .cloned()
+                .collect()
+        })
+    }
+
+    /// Scan locally in every connection state. Only transfers need the client.
+    pub fn tick(&mut self, core: &mut Core, client: Option<&Client>, missing: Option<&[FileHash]>) {
+        if client.is_some() {
+            self.retry_due(Instant::now());
+        }
         let Some(folder) = core.editor.folder() else {
             return;
         };
         let incoming = folder.path().join("incoming");
-        let rests = self.looked_at.is_some_and(|at| at.elapsed() < REST);
+        let delay = if self.scan_error.is_some() {
+            Duration::from_secs(1)
+        } else {
+            REST
+        };
+        let rests = self.looked_at.is_some_and(|at| at.elapsed() < delay);
         if self.is_stale && !self.is_looking && !rests {
             let folder = folder.files();
             self.worker(&core.store, &incoming).look(folder);
             (self.is_stale, self.is_looking) = (false, true);
             self.looked_at = Some(Instant::now());
         }
+        if self.needs_downloads && !self.is_looking && !self.is_stale && !rests {
+            self.wanted = files_of(core.editor.project());
+            self.wanted.retain(|file| !self.here.contains(file));
+            self.needs_downloads = false;
+            self.looked_at = Some(Instant::now());
+        }
+        let Some(client) = client else { return };
+        if self.scan_error.is_some() {
+            return;
+        }
         let can_try = |file: &FileHash| {
             let failed = self.failed.get(file);
             failed.is_none_or(|at| at.elapsed() > RETRY)
         };
         if self.sending.is_none()
-            && let Some(next) = self.to_send.iter().position(|(file, _)| can_try(file))
-            && let Some((file, path)) = self.to_send.remove(next)
+            && let Some((file, path)) = self
+                .to_send
+                .pop_front()
+                .or_else(|| self.to_check.pop_front())
         {
+            // A file can wait in the queue for a long time after the scan.
+            let metadata = path
+                .parent()
+                .filter(|dir| dir.symlink_metadata().is_ok_and(|m| m.is_dir()))
+                .and_then(|_| path.symlink_metadata().ok());
+            let Some(metadata) = metadata.filter(|m| m.is_file()) else {
+                self.look_again();
+                return;
+            };
+            if metadata.nlink() != 1 {
+                self.linked(core, file, &path);
+                return;
+            }
+            self.sending = Some(Transfer::upload(&core.editor, file, &path));
             client.upload(file.0, path);
-            self.sending = Some(Transfer::new(core.editor.project(), file));
             core.changed.jobs = true;
         }
+        // On shutdown only finish uploads.
+        let Some(missing) = missing else { return };
         // Until the folder has been read, a new file of this computer looks like one
         // that is missing.
         if self.receiving.is_none() && !self.is_stale && !self.is_looking {
@@ -154,9 +317,13 @@ impl Files {
                 !self.here.contains(file) && !self.asked.contains_key(file) && can_try(file)
             });
             if let Some(&file) = next {
+                if let Err(error) = moss_model::project_file::directory(&incoming) {
+                    self.has_failed(core, file, &format!("Cannot receive this file. {error}"));
+                    return;
+                }
                 client.download(file.0, incoming);
                 self.asked.insert(file, Asked::Coming);
-                self.receiving = Some(Transfer::new(core.editor.project(), file));
+                self.receiving = Some(Transfer::new(&core.editor, file));
                 core.changed.jobs = true;
                 core.changed.files.insert(file);
             }
@@ -172,14 +339,19 @@ impl Files {
                 total,
                 uploading,
             } => {
+                let file = FileHash(hash);
+                if uploading {
+                    // Even a zero-byte Resume supersedes the last refusal.
+                    self.remember(file, None);
+                    self.errors_changed |= self.errors.remove(&file).is_some();
+                }
                 let transfer = match uploading {
                     true => &mut self.sending,
                     false => &mut self.receiving,
                 };
-                let file = FileHash(hash);
                 if transfer.as_ref().is_none_or(|it| it.file != file) {
                     // One that had to wait for the server.
-                    *transfer = Some(Transfer::new(core.editor.project(), file));
+                    *transfer = Some(Transfer::new(&core.editor, file));
                 }
                 if let Some(transfer) = transfer {
                     transfer.fraction = done as f32 / total.max(1) as f32;
@@ -188,15 +360,10 @@ impl Files {
                     core.changed.files.insert(file);
                 }
             }
-            Event::Uploaded { hash } => {
-                self.there.insert(FileHash(hash));
-                self.to_send.retain(|(file, _)| file.0 != hash);
-                self.end_transfer(FileHash(hash));
-            }
+            Event::Uploaded { hash } => self.confirmed(FileHash(hash)),
             Event::FileReady { hash, path } => {
                 let file = FileHash(hash);
-                self.there.insert(file);
-                self.end_transfer(file);
+                self.confirmed(file);
                 self.asked.insert(file, Asked::Arrived);
                 if let Some(incoming) = path.parent().map(Path::to_owned) {
                     self.worker(&core.store, &incoming).keep(file, path);
@@ -208,16 +375,108 @@ impl Files {
                 core.changed.files.insert(FileHash(hash));
             }
             Event::FileError { hash, reason } => {
-                let what = match self.sending.as_ref().map(|it| it.file) {
-                    Some(file) if file.0 == hash => "A file could not be sent to the others",
-                    _ => "A file from the others did not arrive",
-                };
-                self.end_transfer(FileHash(hash));
-                self.has_failed(core, FileHash(hash), &format!("{what}. {reason}"));
+                let file = FileHash(hash);
+                if self.sending.as_ref().is_some_and(|t| t.file == file) {
+                    self.rejected(core, file, reason);
+                } else {
+                    self.has_failed(
+                        core,
+                        file,
+                        &format!("A file from the others did not arrive. {reason}"),
+                    );
+                }
+                self.end_transfer(file);
             }
             _ => return,
         }
         core.changed.jobs = true;
+    }
+
+    fn remember(&mut self, file: FileHash, outcome: Option<Upload>) {
+        if self.history.get(&file) == outcome.as_ref() {
+            return;
+        }
+        if let Some(worker) = &self.worker {
+            let _ = worker.tasks.send(Task::Remember(file, outcome.clone()));
+        }
+        match outcome {
+            Some(upload) => {
+                self.history.insert(file, upload);
+            }
+            None => {
+                self.history.remove(&file);
+            }
+        }
+    }
+
+    fn confirmed(&mut self, file: FileHash) {
+        self.retries.remove(&file);
+        self.blocked.remove(&file);
+        self.checked.insert(file);
+        self.remember(file, Some(Upload::Confirmed));
+        self.errors_changed |= self.errors.remove(&file).is_some();
+        // An upload was already dequeued. A download may race a local import.
+        if self
+            .sending
+            .as_ref()
+            .is_none_or(|transfer| transfer.file != file)
+        {
+            self.to_send.retain(|(f, _)| *f != file);
+            self.to_check.retain(|(f, _)| *f != file);
+        }
+        self.end_transfer(file);
+    }
+
+    fn rejected(&mut self, core: &mut Core, file: FileHash, reason: String) {
+        if reason.ends_with(LINKED) {
+            self.warn_link(core, file, reason);
+            self.look_again();
+            return;
+        }
+        let name = self
+            .sending
+            .as_ref()
+            .map(|t| t.name.clone())
+            .unwrap_or_default();
+        let message = format!("A file could not be sent to the others. “{name}” — {reason}");
+        // moss-sync includes the source path before these errors.
+        let permanent = reason
+            .ends_with("Upload checksum failed. Check the source and upload again.")
+            || reason.ends_with("Check the transfer offset and file size (64 GiB maximum).");
+        if self.errors.get(&file) != Some(&message)
+            && (permanent || !self.retries.contains_key(&file))
+        {
+            core.notice(&message);
+        }
+        self.errors.insert(file, message.clone());
+        self.errors_changed = true;
+        if permanent {
+            self.retries.remove(&file);
+            self.blocked.insert(file);
+        } else {
+            let retry = Retry::after(self.retries.get(&file));
+            self.retries.insert(file, retry);
+            self.checked.insert(file);
+        }
+        self.remember(file, Some(Upload::Failed(message)));
+    }
+
+    fn linked(&mut self, core: &mut Core, file: FileHash, path: &Path) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.warn_link(core, file, format!("{name}{LINKED}"));
+    }
+
+    fn warn_link(&mut self, core: &mut Core, file: FileHash, reason: String) {
+        if reason.ends_with(LINKED) {
+            self.retries.remove(&file);
+            self.blocked.insert(file);
+            self.remember(file, Some(Upload::Failed(reason.clone())));
+        }
+        if self.warned_links.insert(file) {
+            core.notice(&reason);
+        }
+        self.errors.insert(file, reason);
+        self.errors_changed = true;
     }
 
     fn end_transfer(&mut self, file: FileHash) {
@@ -248,6 +507,15 @@ impl Files {
         }
     }
 
+    pub fn uploads(&self) -> Option<usize> {
+        if self.scan_error.is_some() {
+            return None;
+        }
+        let count = self.to_send.len() + self.to_check.len() + usize::from(self.sending.is_some());
+        // An empty queue means little until the latest scan has returned.
+        (count > 0 || (!self.is_stale && !self.is_looking)).then_some(count)
+    }
+
     pub fn jobs(&self) -> Vec<Job> {
         let job = |transfer: &Option<Transfer>, kind| {
             let transfer = transfer.as_ref()?;
@@ -257,24 +525,37 @@ impl Files {
                 fraction: Some(transfer.fraction),
             })
         };
-        let sending = job(&self.sending, JobKind::Sending);
-        sending
+        job(&self.sending, JobKind::Sending)
             .into_iter()
             .chain(job(&self.receiving, JobKind::Receiving))
             .collect()
     }
 
     fn worker(&mut self, store: &Store, incoming: &Path) -> &Worker {
-        let start = || Worker::start(store.clone(), incoming);
+        let start = || Worker::start(store.clone(), incoming, self.log.take());
         self.worker.get_or_insert_with(start)
     }
 }
 
 impl Transfer {
-    fn new(project: &Project, file: FileHash) -> Self {
+    fn upload(editor: &Editor, file: FileHash, path: &Path) -> Self {
+        let name = name_of(editor, file).unwrap_or_else(|| {
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        });
         Self {
             file,
-            name: name_of(project, file),
+            name,
+            fraction: 0.0,
+        }
+    }
+
+    fn new(editor: &Editor, file: FileHash) -> Self {
+        Self {
+            file,
+            name: name_of(editor, file).unwrap_or_else(|| "A file".into()),
             fraction: 0.0,
         }
     }
@@ -317,7 +598,8 @@ pub(super) fn files_of(project: &Project) -> Vec<FileHash> {
 }
 
 /// For the display of what is on its way.
-fn name_of(project: &Project, file: FileHash) -> String {
+fn name_of(editor: &Editor, file: FileHash) -> Option<String> {
+    let project = editor.project();
     let clip = project.clips().find(|clip| {
         project.files_of(clip).contains(&file)
             || (project.versions_of(clip.source)).any(|version| version.files().any(|f| f == file))
@@ -328,8 +610,13 @@ fn name_of(project: &Project, file: FileHash) -> String {
         slots.find(|slot| slot.state == Some(file))
     };
     match clip {
-        Some(clip) => clip.name.clone(),
-        None => slot().map_or("A file".into(), |slot| slot.device.name().into()),
+        Some(clip) => Some(
+            editor
+                .recording_file_name(clip.source)
+                .unwrap_or(&clip.name)
+                .to_owned(),
+        ),
+        None => slot().map(|slot| slot.device.name().into()),
     }
 }
 
@@ -343,29 +630,52 @@ struct Worker {
 
 enum Task {
     Look(PathBuf),
+    Remember(FileHash, Option<Upload>),
     Keep(FileHash, PathBuf),
 }
 
 enum Done {
-    Looked(Vec<(FileHash, PathBuf)>),
+    Known(History),
+    LogError(io::Error),
+    Looked(io::Result<Scan>),
     Kept(FileHash, Result<(), String>),
 }
 
 impl Worker {
-    fn start(store: Store, incoming: &Path) -> Self {
+    fn start(store: Store, incoming: &Path, log: Option<Log>) -> Self {
         let (tasks, todo) = mpsc::channel();
         let (done, results) = mpsc::channel();
         // Left over from a crash. The server still has what is in there.
         let _ = fs::remove_dir_all(incoming);
         thread::spawn(move || {
+            let mut warned = false;
+            if let Some(log) = &log {
+                let result = match log.read() {
+                    Ok(history) => Done::Known(history),
+                    Err(error) => {
+                        warned = true;
+                        Done::LogError(error)
+                    }
+                };
+                let _ = done.send(result);
+            }
             for task in todo {
                 let result = match task {
                     Task::Look(folder) => Done::Looked(files_in(&folder)),
                     Task::Keep(file, path) => Done::Kept(file, keep(&store, file, &path)),
+                    Task::Remember(file, outcome) => {
+                        let Some(log) = &log else { continue };
+                        match log.record(file, outcome) {
+                            Err(error) if !warned => {
+                                warned = true;
+                                Done::LogError(error)
+                            }
+                            _ => continue,
+                        }
+                    }
                 };
-                if done.send(result).is_err() {
-                    break;
-                }
+                // Finish queued receipts even if the project just closed.
+                let _ = done.send(result);
             }
         });
         Self { tasks, results }
@@ -381,27 +691,63 @@ impl Worker {
     }
 }
 
-/// All files of a project with their places, the smallest first. `Store::path`
-/// would read the whole folder for each of them.
-///
-/// What cannot be read does not go to the others now. The next look may find it.
-fn files_in(folder: &Path) -> Vec<(FileHash, PathBuf)> {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return Vec::new();
-    };
-    let mut files: Vec<_> = entries
-        .filter_map(|entry| {
-            let path = entry.ok()?.path();
-            // Those that are being written have other names.
-            let file: FileHash = path.file_stem()?.to_str()?.parse().ok()?;
-            path.extension()?;
-            let size = fs::metadata(&path).ok()?.len();
-            Some((size, file, path))
-        })
-        .collect();
+#[derive(Default)]
+struct Scan {
+    files: Vec<(FileHash, PathBuf)>,
+    skipped: Vec<(FileHash, String)>,
+    hard_links: Vec<FileHash>,
+}
+
+/// Never mistake a partial listing for a complete one. DirEntry::metadata
+/// inspects a link itself, even when its target is outside the project.
+fn files_in(folder: &Path) -> io::Result<Scan> {
+    moss_model::project_file::check_directory(folder)?;
+    let mut scan = Scan::default();
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let path = entry.path();
+        // Files still being written have other names.
+        let Some(file) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse().ok())
+        else {
+            continue;
+        };
+        if path.extension().is_none() {
+            continue;
+        }
+        let metadata = entry
+            .metadata()
+            .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !metadata.is_file() {
+            let kind = if metadata.is_symlink() {
+                "a symbolic link"
+            } else {
+                "not a regular file"
+            };
+            scan.skipped.push((
+                file,
+                format!(
+                    "Moss skipped {name}. It is {kind}. Replace it with a regular file to share it."
+                ),
+            ));
+        } else if metadata.nlink() != 1 {
+            scan.hard_links.push(file);
+            scan.skipped.push((file, format!("{name}{LINKED}")));
+        } else {
+            files.push((metadata.len(), file, path));
+        }
+    }
     files.sort();
-    let files = files.into_iter().map(|(_, file, path)| (file, path));
-    files.collect()
+    scan.files = files
+        .into_iter()
+        .map(|(_, file, path)| (file, path))
+        .collect();
+    Ok(scan)
 }
 
 /// Puts a file into the store that has arrived without an extension.
@@ -456,6 +802,92 @@ mod tests {
     }
 
     #[test]
+    fn hard_links_are_never_queued_for_upload() {
+        let folder = TempFolder::new("hard-links");
+        let private = folder.path().join("unrelated");
+        fs::write(&private, b"private").unwrap();
+        let path = folder.path().join(format!("{}.wav", FileHash([4; 32])));
+        fs::hard_link(&private, &path).unwrap();
+        assert!(files_in(folder.path()).unwrap().files.is_empty());
+        fs::remove_file(private).unwrap();
+        assert_eq!(files_in(folder.path()).unwrap().files.len(), 1);
+    }
+
+    #[test]
+    fn a_link_added_while_queued_is_reported_only_once_across_scans() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let folder = rig.editor().folder().unwrap().files();
+        let file = FileHash([5; 32]);
+        let name = format!("{file}.wav");
+        let path = folder.join(&name);
+        fs::write(&path, b"recording").unwrap();
+        rig.share().unwrap();
+        rig.sharing.files.to_send = files_in(&folder).unwrap().files.into();
+        fs::hard_link(&path, rig.folder().join("other")).unwrap();
+        rig.tick();
+        assert!(rig.sharing.files.sending.is_none());
+        let expected = format!("{name} is linked to another file and was not shared.");
+        assert_eq!(rig.notices(), [expected.as_str()]);
+
+        let second = format!("{}.wav", FileHash([6; 32]));
+        fs::hard_link(&path, folder.join(&second)).unwrap();
+        rig.sharing.files.look_again();
+        rig.until("the second scan", |s| {
+            !s.sharing.files.is_stale && !s.sharing.files.is_looking
+        });
+        assert_eq!(
+            rig.notices(),
+            [
+                expected,
+                format!("{second} is linked to another file and was not shared.")
+            ]
+        );
+        assert!(rig.sharing.files.to_send.is_empty());
+        assert!(rig.sharing.files.sending.is_none());
+        assert_eq!(rig.sharing().uploads, Some(0));
+        assert_eq!(rig.sharing().upload_errors, rig.notices());
+    }
+
+    #[test]
+    fn a_link_refused_during_upload_is_reported_once_per_file() {
+        let mut rig = crate::support::Rig::new("Anna");
+        rig.share().unwrap();
+        // Outside the scanned folder so only the upload can report the link.
+        let original = rig.folder().join("original");
+        fs::write(&original, b"recording").unwrap();
+        let mut expected = Vec::new();
+        for hash in [[3; 32], [4; 32]] {
+            let name = format!("{}.wav", FileHash(hash));
+            let path = rig.folder().join(&name);
+            fs::hard_link(&original, &path).unwrap();
+            expected.push(format!(
+                "{name} is linked to another file and was not shared."
+            ));
+            for _ in 0..2 {
+                rig.sharing.files.sending = Some(Transfer::new(rig.editor(), FileHash(hash)));
+                rig.sharing.client.as_ref().unwrap().upload(hash, &path);
+                rig.until("upload refusal", |s| s.sharing.files.sending.is_none());
+                assert_eq!(rig.notices(), expected);
+                rig.sharing.files.start_again(None);
+            }
+        }
+    }
+
+    #[test]
+    fn symbolic_links_are_never_queued_for_upload() {
+        use std::os::unix::fs::symlink;
+        let folder = TempFolder::new("links");
+        let outside = TempFolder::new("outside");
+        let name = format!("{}.wav", FileHash([4; 32]));
+        let private = outside.path().join(&name);
+        fs::write(&private, b"unrelated").unwrap();
+        symlink(&private, folder.path().join(name)).unwrap();
+        symlink(outside.path(), folder.path().join("files")).unwrap();
+        assert!(files_in(folder.path()).unwrap().files.is_empty());
+        assert!(files_in(&folder.path().join("files")).is_err());
+    }
+
+    #[test]
     fn the_smallest_files_go_first() {
         let folder = TempFolder::new("order");
         let store = Store::open(folder.path()).unwrap();
@@ -464,9 +896,231 @@ mod tests {
         }
         fs::write(folder.path().join("notes.txt"), b"not ours").unwrap();
         fs::write(folder.path().join(".half.tmp"), b"not complete").unwrap();
-        let lengths: Vec<_> = (files_in(folder.path()).iter())
+        let lengths: Vec<_> = (files_in(folder.path()).unwrap().files.iter())
             .map(|(_, path)| fs::metadata(path).unwrap().len())
             .collect();
         assert_eq!(lengths, [20, 300, 1_000]);
+    }
+
+    #[test]
+    fn a_failed_scan_is_incomplete_until_a_retry_succeeds() {
+        let mut rig = crate::support::Rig::new("Anna");
+        rig.share().unwrap();
+        let folder = rig.editor().folder().unwrap().files();
+        let moved = rig.folder().join("moved");
+        fs::rename(&folder, &moved).unwrap();
+        rig.tick();
+        rig.until("scan returned", |s| !s.sharing.files.is_looking);
+        assert_eq!(rig.sharing().uploads, None);
+        assert!(rig.notices().iter().any(|n| n.contains("media folder")));
+        assert_eq!(rig.sharing().upload_errors, rig.notices());
+        fs::rename(&moved, &folder).unwrap();
+        rig.sharing.files.looked_at = None;
+        rig.until("checked again", |s| s.sharing().uploads == Some(0));
+        assert!(rig.sharing().upload_errors.is_empty());
+    }
+
+    #[test]
+    fn scans_count_local_files_without_a_connection() {
+        use crate::SharingStatus::*;
+        for status in [Connecting, Offline("away".into()), Refused("no".into())] {
+            let mut rig = crate::support::Rig::new("Anna");
+            rig.share().unwrap();
+            rig.sharing.client = None;
+            rig.sharing.state.status = status;
+            rig.core.store.put_bytes(b"take", "wav").unwrap();
+            rig.tick();
+            assert!(rig.sharing.files.is_looking);
+            rig.until("scan returned", |s| !s.sharing.files.is_looking);
+            assert_eq!(rig.sharing().uploads, Some(1));
+            assert!(rig.sharing.files.sending.is_none());
+        }
+    }
+
+    #[test]
+    fn confirmed_uploads_and_downloads_need_checking_after_retry_and_reopen() {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let mut rig = crate::support::Rig::new("Anna");
+        let server = moss_sync::Server::start(rig.folder().join("relay"), 0).unwrap();
+        let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+        rig.profile.set_tls_options(relay.options());
+        rig.profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        rig.core.store.put_bytes(b"mine", "wav").unwrap();
+        rig.share().unwrap();
+        rig.until("sent", |s| s.sharing().uploads == Some(0));
+        let hash = rig.core.store.put_bytes(b"theirs", "wav").unwrap().0;
+        let path = rig.folder().join("download");
+        fs::write(&path, b"theirs").unwrap();
+        let s: &mut crate::Session = &mut rig;
+        s.sharing
+            .handle(&mut s.core, Event::FileReady { hash, path });
+        s.sharing.handle(
+            &mut s.core,
+            Event::Refused {
+                reason: "retry".into(),
+            },
+        );
+        s.begin_share().unwrap();
+        for reopen in [false, true] {
+            if reopen {
+                rig.open();
+            }
+            rig.until("first count", |s| s.sharing().uploads.is_some());
+            assert_eq!(rig.sharing().uploads, Some(2), "reopen={reopen}");
+            rig.until("both confirmed again", |s| s.sharing().uploads == Some(0));
+        }
+    }
+
+    #[test]
+    fn reconnect_checks_old_files_without_restarting_active_transfers() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let s: &mut crate::Session = &mut rig;
+        let old = file_hash(s.core.store.put_bytes(b"sent", "wav").unwrap());
+        let active = file_hash(s.core.store.put_bytes(b"sending", "wav").unwrap());
+        let files = &mut s.sharing.files;
+        files.confirmed(old);
+        files.sending = Some(Transfer::new(&s.core.editor, active));
+        files.receiving = Some(Transfer::new(&s.core.editor, FileHash([8; 32])));
+        s.sharing.handle(&mut s.core, Event::Connected);
+        let files = &mut s.sharing.files;
+        assert_eq!(files.sending.as_ref().unwrap().file, active);
+        assert!(files.receiving.is_some());
+        assert!(files.is_stale);
+        let folder = s.core.editor.folder().unwrap().files();
+        files.scanned(&mut s.core, files_in(&folder));
+        assert_eq!(files.uploads(), Some(2));
+        assert_eq!(files.to_check[0].0, old);
+    }
+
+    #[test]
+    fn resume_clears_either_receipt_and_the_old_error() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let file = FileHash([3; 32]);
+        for receipt in [Upload::Failed("full".into()), Upload::Confirmed] {
+            let mut files = Files::default();
+            files.history.insert(file, receipt);
+            files.errors.insert(file, "full".into());
+            files.handle(
+                &mut rig.core,
+                Event::FileProgress {
+                    hash: file.0,
+                    done: 0,
+                    total: 100,
+                    uploading: true,
+                },
+            );
+            assert_eq!(files.uploads(), Some(1));
+            assert!(!files.history.contains_key(&file));
+            assert_eq!(files.take_errors(), Some(vec![]));
+            assert_eq!(files.jobs()[0].kind, JobKind::Sending);
+        }
+    }
+
+    #[test]
+    fn a_temporary_read_failure_retries_without_an_edit() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let file = file_hash(rig.core.store.put_bytes(b"take", "wav").unwrap());
+        rig.share().unwrap();
+        let s: &mut crate::Session = &mut rig;
+        let files = &mut s.sharing.files;
+        files.sending = Some(Transfer::new(&s.core.editor, file));
+        files.handle(
+            &mut s.core,
+            Event::FileError {
+                hash: file.0,
+                reason: "Check take.wav and try again. Input/output error".into(),
+            },
+        );
+        rig.until("refusal", |s| {
+            !s.sharing().upload_errors.is_empty() && s.sharing().uploads == Some(0)
+        });
+        rig.sharing.files.retries.get_mut(&file).unwrap().at = Instant::now();
+        rig.until("sent after retry", |s| {
+            s.sharing().uploads == Some(0) && s.sharing().upload_errors.is_empty()
+        });
+        assert!(rig.sharing.files.retries.is_empty());
+        assert!(matches!(
+            rig.sharing.files.history[&file],
+            Upload::Confirmed
+        ));
+    }
+
+    #[test]
+    fn a_full_server_retries_with_longer_pauses_until_try_again() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let s: &mut crate::Session = &mut rig;
+        let file = FileHash([5; 32]);
+        let files = &mut s.sharing.files;
+        let reason = "The sharing server is full. Ask its owner to make room.";
+        for seconds in [2, 4, 8, 16, 32, 60, 60] {
+            files.rejected(&mut s.core, file, reason.into());
+            let retry = &files.retries[&file];
+            assert_eq!(retry.delay, Duration::from_secs(seconds));
+            let at = retry.at;
+            files.retry_due(at - Duration::from_millis(1));
+            assert!(!files.is_stale);
+            files.retry_due(at);
+            assert!(std::mem::take(&mut files.is_stale));
+            files.retry_due(at);
+            assert!(!files.is_stale);
+        }
+        files.rejected(&mut s.core, file, reason.into());
+        files.retry_uploads();
+        assert!(files.is_stale);
+        assert!(!files.checked.contains(&file));
+        assert!(files.retries.is_empty());
+    }
+
+    #[test]
+    fn unsafe_damaged_or_oversize_files_wait_for_try_again_even_across_reconnects() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let file = file_hash(rig.core.store.put_bytes(b"repaired", "wav").unwrap());
+        let folder = rig.editor().folder().unwrap().files();
+        for reason in [
+            "take.wav is linked to another file and was not shared.",
+            "Check take.wav and try again. Upload checksum failed. Check the source and upload again.",
+            "Check take.wav and try again. Check the transfer offset and file size (64 GiB maximum).",
+        ] {
+            let mut files = Files::default();
+            files.rejected(&mut rig.core, file, reason.into());
+            files.retry_due(Instant::now() + Duration::from_secs(600));
+            files.connected();
+            files.scanned(&mut rig.core, files_in(&folder));
+            assert!(files.to_send.is_empty() && files.to_check.is_empty());
+            assert!(files.errors[&file].contains(reason));
+            files.retry_uploads();
+            files.scanned(&mut rig.core, files_in(&folder));
+            assert_eq!(files.uploads(), Some(1));
+        }
+    }
+
+    #[test]
+    fn a_refused_upload_leaves_the_queue_even_after_a_rescan() {
+        let mut rig = crate::support::Rig::new("Anna");
+        let file = FileHash([42; 32]);
+        let path = rig
+            .editor()
+            .folder()
+            .unwrap()
+            .files()
+            .join(format!("{file}.wav"));
+        fs::write(path, b"wrong digest").unwrap();
+        rig.share().unwrap();
+        rig.until("sending", |s| s.sharing.files.sending.is_some());
+        rig.until("refused", |s| s.sharing.files.sending.is_none());
+        rig.sharing.files.look_again();
+        rig.until("scan returned", |s| {
+            !s.sharing.files.is_looking && !s.sharing.files.is_stale
+        });
+        assert_eq!(rig.sharing().uploads, Some(0));
+        assert!(
+            rig.notices()
+                .iter()
+                .any(|n| n.contains("checksum") && n.contains(&file.to_string()))
+        );
     }
 }

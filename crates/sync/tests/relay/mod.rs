@@ -1,0 +1,320 @@
+//! Loopback stand-in for a TLS terminator. One disposable key per test process.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::DirBuilderExt;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+
+use crate::{Address, TlsOptions};
+
+const NAME: &str = "relay.moss.test";
+struct Credentials {
+    cert: Vec<u8>,
+    key: Vec<u8>,
+}
+
+static CREDENTIALS: OnceLock<Option<Credentials>> = OnceLock::new();
+
+/// Call before starting a relay test, so other tests can run without OpenSSL.
+pub fn available() -> bool {
+    if CREDENTIALS.get_or_init(generate).is_some() {
+        return true;
+    }
+    let _ = writeln!(
+        io::stderr(),
+        "Skipping TLS relay test because openssl is missing from PATH."
+    );
+    false
+}
+
+fn credentials() -> &'static Credentials {
+    CREDENTIALS
+        .get_or_init(generate)
+        .as_ref()
+        .expect("Install openssl to run the TLS relay tests.")
+}
+
+fn generate() -> Option<Credentials> {
+    let folder = std::env::temp_dir().join(format!("moss-relay-tls-{}", std::process::id()));
+    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    // A config file also works with the LibreSSL shipped with macOS.
+    fs::write(
+        folder.join("openssl.cnf"),
+        "[req]
+prompt = no
+distinguished_name = name
+x509_extensions = extensions
+[name]
+CN = relay.moss.test
+[extensions]
+subjectAltName = DNS:relay.moss.test
+basicConstraints = critical,CA:FALSE
+extendedKeyUsage = serverAuth
+",
+    )
+    .unwrap();
+    let result = Command::new("openssl")
+        .current_dir(&folder)
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-config",
+            "openssl.cnf",
+            "-keyout",
+            "key.pem",
+        ])
+        .output();
+    let key = fs::read(folder.join("key.pem"));
+    fs::remove_dir_all(folder).unwrap();
+    let output = match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        other => other.unwrap(),
+    };
+    assert!(
+        output.status.success(),
+        "openssl failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(Credentials {
+        cert: output.stdout,
+        key: key.unwrap(),
+    })
+}
+
+pub(crate) fn certificate() -> &'static [u8] {
+    &credentials().cert
+}
+
+pub struct Relay {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Relay {
+    pub fn start(backend: SocketAddr, slow: bool) -> Self {
+        Self::with_handshake_delay(backend, slow, Duration::ZERO)
+    }
+
+    pub fn with_handshake_delay(backend: SocketAddr, slow: bool, delay: Duration) -> Self {
+        let latency = if slow {
+            Duration::from_millis(150)
+        } else {
+            Duration::ZERO
+        };
+        Self::launch(backend, latency, delay, 4000)
+    }
+
+    /// One-way propagation time, with a 2 Mbit/s link in each direction.
+    pub fn delayed(backend: SocketAddr, latency: Duration) -> Self {
+        Self::launch(backend, latency, Duration::ZERO, 4000)
+    }
+
+    /// 64 Mbit/s, with one round trip of data larger than a short chunk.
+    pub fn broadband(backend: SocketAddr) -> Self {
+        Self::launch(backend, Duration::from_millis(12), Duration::ZERO, 125)
+    }
+
+    fn launch(backend: SocketAddr, latency: Duration, delay: Duration, ns_per_byte: u64) -> Self {
+        assert_eq!(backend.ip(), std::net::Ipv4Addr::LOCALHOST);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let quit = stop.clone();
+        let config = server_config();
+        let worker = thread::spawn(move || {
+            thread::scope(|scope| {
+                while !quit.load(Ordering::Acquire) {
+                    let Ok((socket, _)) = listener.accept() else {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    };
+                    let tls = ServerConnection::new(config.clone()).unwrap();
+                    let quit = &quit;
+                    scope.spawn(move || {
+                        thread::sleep(delay);
+                        let _ = forward(socket, tls, backend, latency, ns_per_byte, quit);
+                    });
+                }
+            })
+        });
+        Self {
+            addr,
+            stop,
+            worker: Some(worker),
+        }
+    }
+
+    pub fn address(&self) -> Address {
+        format!("{NAME}:{}", self.addr.port()).parse().unwrap()
+    }
+
+    pub fn options(&self) -> TlsOptions {
+        TlsOptions {
+            extra_root_pem: Some(certificate().to_vec()),
+            resolve: Some((NAME.into(), self.addr)),
+        }
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+fn forward(
+    mut socket: TcpStream,
+    mut tls: ServerConnection,
+    backend: SocketAddr,
+    latency: Duration,
+    ns_per_byte: u64,
+    quit: &AtomicBool,
+) -> io::Result<()> {
+    socket.set_nonblocking(false)?;
+    socket.set_nodelay(true)?;
+    socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+    while tls.is_handshaking() {
+        tls.complete_io(&mut socket)?;
+    }
+    assert_eq!(tls.server_name(), Some(NAME));
+    let mut plain = TcpStream::connect(backend)?;
+    plain.set_nodelay(true)?;
+    for end in [&socket, &plain] {
+        end.set_read_timeout(Some(Duration::from_millis(1)))?;
+        end.set_write_timeout(Some(Duration::from_secs(3)))?;
+    }
+    let mut secure = StreamOwned::new(tls, socket);
+    let mut up = Link::default();
+    let mut down = Link::default();
+    while !quit.load(Ordering::Acquire) {
+        up.step(&mut secure, &mut plain, latency, ns_per_byte)?;
+        down.step(&mut plain, &mut secure, latency, ns_per_byte)?;
+    }
+    plain.shutdown(Shutdown::Both)
+}
+
+#[derive(Default)]
+struct Link {
+    pending: VecDeque<(Instant, Vec<u8>)>,
+}
+
+#[test]
+fn a_pong_in_the_same_read_as_history_arrives_before_the_bulk_data() {
+    let mut link = Link::default();
+    let mut burst = Vec::new();
+    crate::wire::write(&mut burst, &crate::wire::Reply::Pong { t0: 1, time: 2 }).unwrap();
+    let pong = burst.len();
+    burst.resize(16384, 1);
+    let mut source = &burst[..];
+    link.step(&mut source, &mut io::sink(), Duration::from_secs(1), 4000)
+        .unwrap();
+    let first = link.pending.front().unwrap().1.len();
+    assert!(
+        first >= pong && first * 4000 <= 10_000_000,
+        "{first} bytes delivered together"
+    );
+}
+
+impl Link {
+    fn step(
+        &mut self,
+        source: &mut impl Read,
+        dest: &mut impl Write,
+        latency: Duration,
+        ns_per_byte: u64,
+    ) -> io::Result<()> {
+        let mut bytes = [0; 16384];
+        // One TCP read can include both Pong and the start of replay. On a
+        // 2 Mbit/s link, delivering 16 KiB together delays Pong by 65 ms.
+        // Limit transmission time per packet while keeping the same byte window.
+        let packet = if latency.is_zero() {
+            bytes.len()
+        } else {
+            (8_000_000 / ns_per_byte).clamp(1, bytes.len() as u64) as usize
+        };
+        if self.pending.len() < 32 * bytes.len() / packet {
+            match source.read(&mut bytes[..packet]) {
+                Ok(0) => {
+                    // A refusal may still be travelling when the server closes.
+                    while let Some((at, bytes)) = self.pending.pop_front() {
+                        thread::sleep(at.saturating_duration_since(Instant::now()));
+                        dest.write_all(&bytes)?;
+                    }
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                Ok(n) if !latency.is_zero() => {
+                    // Propagation overlaps transmission in each direction.
+                    let arrival = Instant::now() + latency;
+                    let start = self
+                        .pending
+                        .back()
+                        .map_or(arrival, |(last, _)| arrival.max(*last));
+                    self.pending.push_back((
+                        start + Duration::from_nanos(n as u64 * ns_per_byte),
+                        bytes[..n].to_vec(),
+                    ));
+                }
+                Ok(n) => dest.write_all(&bytes[..n])?,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        while self
+            .pending
+            .front()
+            .is_some_and(|(at, _)| *at <= Instant::now())
+        {
+            dest.write_all(&self.pending.pop_front().unwrap().1)?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn server_config() -> Arc<ServerConfig> {
+    with_cert(CertificateDer::from_pem_slice(certificate()).unwrap())
+}
+
+#[cfg(test)]
+pub(crate) fn invalid_certificate() -> Arc<ServerConfig> {
+    let mut cert = CertificateDer::from_pem_slice(certificate())
+        .unwrap()
+        .to_vec();
+    // Keep the key and name but damage the signature.
+    *cert.last_mut().unwrap() ^= 1;
+    with_cert(cert.into())
+}
+
+fn with_cert(cert: CertificateDer<'static>) -> Arc<ServerConfig> {
+    let config = ServerConfig::builder_with_provider(crate::connection::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert],
+            PrivateKeyDer::from_pem_slice(&credentials().key).unwrap(),
+        )
+        .unwrap();
+    Arc::new(config)
+}

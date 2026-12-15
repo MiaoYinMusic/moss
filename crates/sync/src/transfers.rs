@@ -1,27 +1,80 @@
-//! Request one chunk at a time. Missing files yield their turn until
+//! Keep up to eight chunks in flight. Missing files yield their turn until
 //! Available or a new connection. A reconnect repeats the upload offer.
 
+use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::Instant;
 
 use crate::wire::{Reply, Request, invalid};
-use crate::{Event, Hash, files, hex};
+use crate::{CHUNK_SIZE, Event, Hash, files, hex};
+
+const WINDOW: u64 = 8;
+
+#[cfg(test)]
+type BeforeWrite = Box<dyn FnMut(u64) -> io::Result<()> + Send>;
 
 #[derive(Default)]
 pub struct Transfers {
+    #[cfg(test)]
+    pub(crate) before_write: Option<BeforeWrite>,
+    #[cfg(test)]
+    before_sync: Option<Box<dyn FnOnce() + Send>>,
     stop: Arc<AtomicBool>,
     queue: VecDeque<Job>,
     missing: Vec<Job>,
-    busy: bool,
+    in_flight: u64,
+    in_room: bool,
+    short: bool,
+    relay: Option<Relay>,
+    // A local disk failure can leave replies queued for the previous job.
+    draining: bool,
     upload_offset: Option<u64>,
     offered: Option<u64>,
     resumed: bool,
     retried: bool,
-    download: Option<Partial>,
+    download: Option<Download>,
+}
+
+// Entering the room cannot recall bytes already in the relay. Time the
+// first short chunk on its own, then keep about one round trip of data
+// in flight. Grow gradually so the first burst cannot bury a Play command.
+struct Relay {
+    rtt_us: u64,
+    first: Option<Instant>,
+    chunk_us: Option<u64>,
+    window: u64,
+}
+
+impl Relay {
+    fn new(rtt_us: u64) -> Self {
+        Self {
+            rtt_us,
+            first: None,
+            chunk_us: None,
+            window: 1,
+        }
+    }
+
+    fn answered(&mut self) {
+        if let Some(start) = self.first.take() {
+            let elapsed = start.elapsed().as_micros() as u64;
+            self.chunk_us = Some(elapsed.saturating_sub(self.rtt_us));
+        }
+        if let Some(us) = self.chunk_us {
+            let target = 1 + self.rtt_us.div_ceil(us.max(1));
+            self.window = (self.window + 1).min(target).min(WINDOW);
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -31,11 +84,21 @@ pub struct Job {
     pub upload: bool,
 }
 
+// Replies waiting for the disk share the network window. Keep them across
+// reconnects, since the server need only resend the requests still in flight.
+struct Download {
+    chunks: mpsc::SyncSender<(Reply, usize)>,
+    events: mpsc::Receiver<io::Result<Event>>,
+    pending: u64,
+    retry_missing: bool,
+    written: u64,
+    total: u64,
+}
+
 struct Partial {
     path: PathBuf,
     file: File,
-    total: u64,
-    offset: u64,
+    digest: Sha256,
 }
 
 impl Drop for Partial {
@@ -45,7 +108,7 @@ impl Drop for Partial {
 }
 
 impl Partial {
-    fn new(path: &Path, total: u64) -> io::Result<Self> {
+    fn new(path: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -55,8 +118,7 @@ impl Partial {
                     return Ok(Self {
                         path,
                         file,
-                        offset: 0,
-                        total,
+                        digest: Sha256::new(),
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -64,6 +126,37 @@ impl Partial {
             }
         }
     }
+}
+
+// Both the media folder and its entry can change after the session scans them.
+// Pin the folder while opening the entry, including on every resumed chunk.
+fn open_upload(path: &Path) -> io::Result<File> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| invalid("Choose a file to upload."))?;
+    let name = CString::new(name.as_bytes())?;
+    let folder = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let folder = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(folder)?;
+    let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    // SAFETY: The folder stays open, the name is NUL-terminated and no mode is required.
+    let fd = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            return Err(invalid(
+                "Replace the symbolic link with a regular file to share it.",
+            ));
+        }
+        return Err(error);
+    }
+    // SAFETY: openat returned a new descriptor owned only by this File.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 impl Job {
@@ -74,26 +167,49 @@ impl Job {
         }
     }
 
-    fn request(&self, active: &Transfers) -> io::Result<Request> {
+    fn request(&self, active: &Transfers) -> Result<Request, Event> {
         let hash = self.hash;
         if !self.upload {
-            let offset = active.download.as_ref().map_or(0, |p| p.offset);
-            return Ok(Request::Get { hash, offset });
+            let offset = active
+                .download
+                .as_ref()
+                .map_or(0, |p| active.next(p.written));
+            return Ok(if active.short {
+                Request::GetShort { hash, offset }
+            } else {
+                Request::Get { hash, offset }
+            });
         }
-        let mut file = File::open(&self.path)?;
-        let total = file.metadata()?.len();
-        files::chunk_len(0, total)?;
+        let error = |e| self.error(e);
+        let mut file = open_upload(&self.path).map_err(error)?;
+        let metadata = file.metadata().map_err(error)?;
+        if !metadata.is_file() {
+            return Err(error(invalid("Choose a regular file to upload.")));
+        }
+        if metadata.nlink() > 1 {
+            let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+            return Err(Event::FileError {
+                hash,
+                reason: format!("{name} is linked to another file and was not shared."),
+            });
+        }
+        let total = metadata.len();
+        files::chunk_len(0, total).map_err(error)?;
         match active.upload_offset {
             None => Ok(Request::Offer { hash, total }),
-            Some(_) if active.offered != Some(total) => Err(invalid(
+            Some(_) if active.offered != Some(total) => Err(error(invalid(
                 "The file changed during upload. Retry with a finished file.",
-            )),
-            Some(offset) => Ok(Request::Put {
-                hash,
-                total,
-                offset,
-                bytes: files::read_chunk(&mut file, offset, total)?,
-            }),
+            ))),
+            Some(offset) => {
+                let offset = active.next(offset);
+                Ok(Request::Put {
+                    hash,
+                    total,
+                    offset,
+                    bytes: files::read_chunk(&mut file, offset, total, active.chunk_size())
+                        .map_err(error)?,
+                })
+            }
         }
     }
 }
@@ -113,26 +229,91 @@ impl Transfers {
     }
 
     pub fn reconnect(&mut self) {
-        self.busy = false;
+        self.in_flight = 0;
+        self.relay = None;
+        self.draining = false;
         self.upload_offset = None;
         self.queue.extend(self.missing.drain(..));
+        if let Some(download) = &mut self.download {
+            download.retry_missing = true;
+        }
+    }
+
+    pub fn enable_short_chunks(&mut self, rtt_us: u64) {
+        self.relay = Some(Relay::new(rtt_us));
+    }
+
+    pub fn set_room(&mut self, in_room: bool) {
+        self.in_room = in_room;
+    }
+
+    fn window(&mut self) -> u64 {
+        // Switch back to full chunks only if one takes less than about
+        // 64 ms. Drain the previous stride before changing offsets.
+        let short = self
+            .relay
+            .as_ref()
+            .is_some_and(|relay| relay.chunk_us.is_none_or(|us| us >= 8_000));
+        if self.short != short {
+            if self.outstanding() > 0 {
+                return 1;
+            }
+            self.short = short;
+        }
+        if self.in_room {
+            1
+        } else {
+            self.relay.as_ref().map_or(WINDOW, |relay| relay.window)
+        }
+    }
+
+    fn chunk_size(&self) -> usize {
+        if self.short {
+            files::SHORT_CHUNK
+        } else {
+            CHUNK_SIZE
+        }
+    }
+
+    pub fn outstanding(&self) -> u64 {
+        self.in_flight + self.download.as_ref().map_or(0, |d| d.pending)
+    }
+
+    fn next(&self, confirmed: u64) -> u64 {
+        confirmed + self.outstanding() * self.chunk_size() as u64
     }
 
     pub fn request(&mut self) -> Option<Result<Request, Event>> {
-        if self.busy {
+        let window = self.window();
+        if self.draining || self.outstanding() >= window {
             return None;
+        }
+        // Wait for the offer or first download to tell us the length. An
+        // empty file (or a fully written part) still needs one request.
+        if self.outstanding() > 0 {
+            let (offset, total) = if let Some(part) = &self.download {
+                (part.written, part.total)
+            } else {
+                (self.upload_offset?, self.offered?)
+            };
+            if self.next(offset) >= total {
+                return None;
+            }
         }
         let job = self.queue.front()?;
         match job.request(self) {
             Ok(request) => {
                 if let Request::Offer { total, .. } = &request {
                     self.offered = Some(*total);
+                } else if let Some(relay) = &mut self.relay
+                    && relay.chunk_us.is_none()
+                {
+                    relay.first = Some(Instant::now());
                 }
-                self.busy = true;
+                self.in_flight += 1;
                 Some(Ok(request))
             }
-            Err(e) => {
-                let event = job.error(e);
+            Err(event) => {
                 self.queue.pop_front();
                 self.reset();
                 Some(Err(event))
@@ -141,6 +322,10 @@ impl Transfers {
     }
 
     fn reset(&mut self) {
+        if let Some(relay) = &mut self.relay {
+            *relay = Relay::new(relay.rtt_us);
+        }
+        self.draining = self.in_flight > 0;
         self.upload_offset = None;
         self.offered = None;
         self.resumed = false;
@@ -150,6 +335,12 @@ impl Transfers {
 
     pub fn receive(&mut self, reply: Reply) -> io::Result<Option<Event>> {
         if let Reply::Available(hash) = reply {
+            // A Missing reply can still be queued behind a disk write.
+            if let Some(download) = &mut self.download
+                && self.queue.front().is_some_and(|job| job.hash == hash)
+            {
+                download.retry_missing = true;
+            }
             let mut i = 0;
             while i < self.missing.len() {
                 if self.missing[i].hash == hash {
@@ -160,10 +351,17 @@ impl Transfers {
             }
             return Ok(None);
         }
-        if !self.busy {
+        if self.in_flight == 0 {
             return Err(invalid("Unexpected file reply."));
         }
-        self.busy = false;
+        self.in_flight -= 1;
+        if self.draining {
+            self.draining = self.in_flight > 0;
+            return Ok(None);
+        }
+        if let Some(relay) = &mut self.relay {
+            relay.answered();
+        }
         let job = self
             .queue
             .pop_front()
@@ -174,21 +372,70 @@ impl Transfers {
             && self.resumed
             && !self.retried
         {
+            self.draining = self.in_flight > 0;
             self.retried = true;
             self.upload_offset = None;
             self.queue.push_front(job);
             return Ok(None);
         }
+        if !job.upload && (self.download.is_some() || matches!(reply, Reply::Chunk { .. })) {
+            if self.download.is_none()
+                && let Err(e) = self.start_download(&job)
+            {
+                self.reset();
+                return Ok(Some(job.error(e)));
+            }
+            let size = self.chunk_size();
+            let download = self
+                .download
+                .as_mut()
+                .ok_or_else(|| invalid("Missing download."))?;
+            // A disconnected worker has already queued the disk error.
+            if let Err(mpsc::TrySendError::Full(_)) = download.chunks.try_send((reply, size)) {
+                return Err(invalid("Too many outstanding download chunks."));
+            }
+            download.pending += 1;
+            self.queue.push_front(job);
+            return Ok(None);
+        }
         let event = self.handle(&job, reply).unwrap_or_else(|e| job.error(e));
+        self.advance(job, &event);
+        Ok(Some(event))
+    }
+
+    fn advance(&mut self, job: Job, event: &Event) {
         if matches!(event, Event::FileProgress { .. }) {
             self.queue.push_front(job);
         } else {
-            self.reset();
             if matches!(event, Event::FileMissing { .. }) {
-                self.missing.push(job);
+                if self.download.as_ref().is_some_and(|d| d.retry_missing) {
+                    self.queue.push_back(job);
+                } else {
+                    self.missing.push(job);
+                }
             }
+            self.reset();
         }
-        Ok(Some(event))
+    }
+
+    pub fn finished(&mut self) -> Option<Event> {
+        let download = self.download.as_mut()?;
+        let result = match download.events.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(invalid("Download interrupted. Try again."))
+            }
+        };
+        if let Ok(Event::FileProgress { done, total, .. }) = &result {
+            download.written = *done;
+            download.total = *total;
+            download.pending -= 1;
+        }
+        let job = self.queue.pop_front()?;
+        let event = result.unwrap_or_else(|e| job.error(e));
+        self.advance(job, &event);
+        Some(event)
     }
 
     fn handle(&mut self, job: &Job, reply: Reply) -> io::Result<Event> {
@@ -200,7 +447,7 @@ impl Transfers {
                     .ok_or_else(|| invalid("Missing upload offer."))?;
                 files::chunk_len(offset, total)?;
                 if let Some(previous) = self.upload_offset {
-                    if offset <= previous {
+                    if offset != previous + self.chunk_size() as u64 || offset >= total {
                         return Err(invalid("Upload stalled. Check the server copy and retry."));
                     }
                 } else {
@@ -214,55 +461,328 @@ impl Transfers {
                     uploading: true,
                 })
             }
+            Reply::ProjectFull(h) if job.upload && h == hash => Ok(Event::FileError {
+                hash,
+                reason: crate::space::PROJECT_FULL.into(),
+            }),
+            Reply::UploadFull(h) if job.upload && h == hash => Ok(Event::FileError {
+                hash,
+                reason: crate::space::FULL.into(),
+            }),
             Reply::Uploaded(h) if job.upload && h == hash => Ok(Event::Uploaded { hash }),
             Reply::BadHash(h) if job.upload && h == hash => Err(invalid(
                 "Upload checksum failed. Check the source and upload again.",
             )),
-            Reply::BadHash(h) if !job.upload && h == hash => Err(invalid(
-                "The server file is damaged. Ask a collaborator to upload it again.",
-            )),
-            Reply::Missing(h) if !job.upload && h == hash => Ok(Event::FileMissing { hash }),
-            Reply::Chunk {
-                hash: h,
-                offset,
-                total,
-                bytes,
-            } if !job.upload && h == hash => {
-                let path = job.path.join(hex(&hash));
-                if self.download.is_none() {
-                    fs::create_dir_all(&job.path)?;
-                    self.download = Some(Partial::new(&path, total)?);
-                }
-                let part = self
-                    .download
-                    .as_mut()
-                    .ok_or_else(|| invalid("Missing partial download."))?;
-                if total != part.total
-                    || offset != part.offset
-                    || bytes.len() != files::chunk_len(offset, total)?
-                {
-                    return Err(invalid("Invalid download offset or size."));
-                }
-                part.file.write_all(&bytes)?;
-                part.offset += bytes.len() as u64;
-                if part.offset < total {
-                    return Ok(Event::FileProgress {
-                        hash,
-                        done: part.offset,
-                        total,
-                        uploading: false,
-                    });
-                }
-                part.file.sync_all()?;
-                if !files::verify(&part.path, hash, &self.stop)? {
-                    return Err(invalid(
-                        "Download checksum failed. Check the server copy and retry.",
-                    ));
-                }
-                fs::rename(&part.path, &path)?;
-                Ok(Event::FileReady { hash, path })
-            }
+            _ if !job.upload => download_error(hash, reply),
             _ => Err(invalid("Unexpected file reply. Retry the transfer.")),
+        }
+    }
+
+    fn start_download(&mut self, job: &Job) -> io::Result<()> {
+        let (chunks, replies) = mpsc::sync_channel(WINDOW as usize);
+        let (tx, events) = mpsc::sync_channel(WINDOW as usize);
+        let worker = thread::current();
+        let stop = self.stop.clone();
+        let hash = job.hash;
+        let folder = job.path.clone();
+        #[cfg(test)]
+        let before_write = self.before_write.take();
+        #[cfg(test)]
+        let before_sync = self.before_sync.take();
+        thread::Builder::new()
+            .name("Moss download".into())
+            .spawn(move || {
+                let result = write_download(
+                    &folder,
+                    hash,
+                    &stop,
+                    replies,
+                    |progress| {
+                        tx.send(Ok(progress))
+                            .map_err(|_| io::ErrorKind::Interrupted)?;
+                        worker.unpark();
+                        Ok(())
+                    },
+                    #[cfg(test)]
+                    before_write,
+                    #[cfg(test)]
+                    before_sync,
+                );
+                let _ = tx.send(result);
+                worker.unpark();
+            })?;
+        self.download = Some(Download {
+            chunks,
+            events,
+            pending: 0,
+            retry_missing: false,
+            written: 0,
+            total: 0,
+        });
+        Ok(())
+    }
+}
+
+fn write_download(
+    folder: &Path,
+    hash: Hash,
+    stop: &AtomicBool,
+    replies: mpsc::Receiver<(Reply, usize)>,
+    progress: impl Fn(Event) -> io::Result<()>,
+    #[cfg(test)] mut before_write: Option<BeforeWrite>,
+    #[cfg(test)] before_sync: Option<Box<dyn FnOnce() + Send>>,
+) -> io::Result<Event> {
+    fs::create_dir_all(folder)?;
+    let path = folder.join(hex(&hash));
+    let mut part = Partial::new(&path)?;
+    let mut done = 0;
+    let mut size = None;
+    for (reply, limit) in replies {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        let Reply::Chunk {
+            hash: h,
+            total,
+            offset,
+            bytes,
+        } = reply
+        else {
+            return download_error(hash, reply);
+        };
+        if h != hash
+            || offset != done
+            || total != *size.get_or_insert(total)
+            || bytes.len() != files::chunk_len(offset, total)?.min(limit)
+        {
+            return Err(invalid("Invalid download offset or size."));
+        }
+        #[cfg(test)]
+        if let Some(hook) = &mut before_write {
+            hook(offset)?;
+        }
+        part.file.write_all(&bytes)?;
+        part.digest.update(&bytes);
+        done += bytes.len() as u64;
+        if done < total {
+            progress(Event::FileProgress {
+                hash,
+                done,
+                total,
+                uploading: false,
+            })?;
+            continue;
+        }
+        if Hash::from(part.digest.finalize_reset()) != hash {
+            return Err(invalid(
+                "Download checksum failed. Check the server copy and retry.",
+            ));
+        }
+        #[cfg(test)]
+        if let Some(hook) = before_sync {
+            hook();
+        }
+        part.file.sync_all()?;
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        fs::rename(&part.path, &path)?;
+        return Ok(Event::FileReady { hash, path });
+    }
+    Err(io::ErrorKind::Interrupted.into())
+}
+
+fn download_error(hash: Hash, reply: Reply) -> io::Result<Event> {
+    match reply {
+        Reply::BadHash(h) if h == hash => Err(invalid(
+            "The server file is damaged. Ask a collaborator to upload it again.",
+        )),
+        Reply::Missing(h) if h == hash => Ok(Event::FileMissing { hash }),
+        _ => Err(invalid("Unexpected file reply. Retry the transfer.")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn a_fast_link_keeps_full_chunks_during_playback() {
+        let mut t = Transfers::default();
+        t.enable_short_chunks(100_000);
+        t.relay.as_mut().unwrap().chunk_us = Some(7_999);
+        t.set_room(true);
+        assert_eq!(t.window(), 1);
+        assert_eq!(t.chunk_size(), CHUNK_SIZE);
+    }
+
+    #[test]
+    fn room_allows_only_one_upload_and_switches_stride_after_the_ack() {
+        let temp = crate::tests::Temp::new();
+        let path = temp.0.join("take");
+        let hash = [3; 32];
+        fs::write(&path, vec![7; 4 * CHUNK_SIZE]).unwrap();
+        let mut t = Transfers::default();
+        t.enable_short_chunks(300_000);
+        t.set_room(true);
+        t.push(Job {
+            hash,
+            path,
+            upload: true,
+        });
+        assert!(matches!(t.request(), Some(Ok(Request::Offer { .. }))));
+        t.receive(Reply::Resume(hash, 0)).unwrap();
+        let size = files::SHORT_CHUNK as u64;
+        for n in 0..2 {
+            assert!(
+                matches!(t.request(), Some(Ok(Request::Put { offset, bytes, .. }))
+                if offset == n * size && bytes.len() == files::SHORT_CHUNK)
+            );
+            assert!(t.request().is_none());
+            if n == 0 {
+                // A slow link keeps the short stride.
+                t.relay.as_mut().unwrap().first = Some(Instant::now() - Duration::from_millis(350));
+            } else {
+                // Even a faster estimate must wait for the pending reply.
+                t.relay.as_mut().unwrap().chunk_us = Some(1_000);
+                t.set_room(false);
+                assert!(t.request().is_none());
+            }
+            t.receive(Reply::Resume(hash, (n + 1) * size)).unwrap();
+        }
+        for n in 0..2 {
+            assert!(
+                matches!(t.request(), Some(Ok(Request::Put { offset, bytes, .. }))
+                if offset == 2 * size + n * CHUNK_SIZE as u64 && bytes.len() == CHUNK_SIZE)
+            );
+        }
+    }
+
+    #[test]
+    fn hard_links_are_refused_before_the_offer_and_on_resume() {
+        let temp = crate::tests::Temp::new();
+        let original = temp.0.join("original");
+        fs::write(&original, b"private").unwrap();
+        for resume in [false, true] {
+            let path = temp.0.join("take.wav");
+            let hash = [5; 32];
+            let mut t = Transfers::default();
+            t.push(Job {
+                hash,
+                path: path.clone(),
+                upload: true,
+            });
+            if resume {
+                fs::write(&path, b"private").unwrap();
+                assert!(matches!(t.request(), Some(Ok(Request::Offer { .. }))));
+                t.receive(Reply::Resume(hash, 0)).unwrap();
+                fs::remove_file(&path).unwrap();
+            }
+            fs::hard_link(&original, &path).unwrap();
+            assert!(
+                matches!(t.request(), Some(Err(Event::FileError { hash: h, reason }))
+                if h == hash && reason == "take.wav is linked to another file and was not shared.")
+            );
+            assert!(t.request().is_none());
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn failed_chunk_does_not_advance_progress_or_lose_the_next_job() {
+        use crate::tests::disk_event;
+        let temp = crate::tests::Temp::new();
+        let mut t = Transfers {
+            before_write: Some(Box::new(|offset| {
+                if offset > 0 {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                Ok(())
+            })),
+            ..Transfers::default()
+        };
+        let hash = [1; 32];
+        let next = [2; 32];
+        for hash in [hash, next] {
+            t.push(Job {
+                hash,
+                path: temp.0.clone(),
+                upload: false,
+            });
+        }
+        let chunk = |n| Reply::Chunk {
+            hash,
+            total: 12 * CHUNK_SIZE as u64,
+            offset: n * CHUNK_SIZE as u64,
+            bytes: vec![0; CHUNK_SIZE],
+        };
+        t.request().unwrap().unwrap();
+        t.receive(chunk(0)).unwrap();
+        assert!(
+            matches!(disk_event(&mut t), Event::FileProgress { done, .. } if done == CHUNK_SIZE as u64)
+        );
+        for _ in 0..WINDOW {
+            t.request().unwrap().unwrap();
+        }
+        t.receive(chunk(1)).unwrap();
+        assert!(t.request().is_none(), "writes count towards the window");
+        assert!(matches!(disk_event(&mut t), Event::FileError { hash: h, .. } if h == hash));
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 0);
+        for n in 2..=WINDOW {
+            assert!(t.request().is_none());
+            assert!(t.receive(chunk(n)).unwrap().is_none());
+        }
+        assert!(matches!(t.request(), Some(Ok(Request::Get { hash: h, offset: 0 })) if h == next));
+    }
+
+    #[test]
+    fn final_disk_sync_leaves_the_heartbeat_worker_free() {
+        let temp = crate::tests::Temp::new();
+        let hash = Sha256::digest(b"x").into();
+        let (started, thread_id) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let timeout = Duration::from_secs(2);
+        let mut t = Transfers {
+            before_sync: Some(Box::new(move || {
+                started.send(thread::current().id()).unwrap();
+                let _ = wait.recv_timeout(timeout);
+            })),
+            ..Transfers::default()
+        };
+        t.push(Job {
+            hash,
+            path: temp.0.clone(),
+            upload: false,
+        });
+        t.request().unwrap().unwrap();
+        let event = t
+            .receive(Reply::Chunk {
+                hash,
+                total: 1,
+                offset: 0,
+                bytes: vec![b'x'],
+            })
+            .unwrap();
+        assert_ne!(
+            thread_id.recv_timeout(timeout).unwrap(),
+            thread::current().id()
+        );
+        assert!(event.is_none());
+        assert!(t.request().is_none());
+        assert!(!temp.0.join(hex(&hash)).exists());
+        t.reconnect();
+        assert!(t.request().is_none());
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if let Some(event) = t.finished() {
+                assert!(matches!(event, Event::FileReady { .. }));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::park_timeout(Duration::from_millis(10));
         }
     }
 }

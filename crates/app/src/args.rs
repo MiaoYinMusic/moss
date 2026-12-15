@@ -7,6 +7,8 @@ const USAGE: &str = "\
 usage: moss [options] [PROJECT.moss]
   --profile DIR   settings, recent projects and shared data in this folder, for a
                   second Moss next to the first
+  --server-root FILE   trust this additional PEM certificate for sharing
+  --server-resolve HOST=IP:PORT   override DNS for this sharing server
   --demo          open an invented project that is not kept
   --clips N       number of regions in the demo project (default 200)
   --buffer N      audio buffer size in frames (default: as in the settings)
@@ -19,6 +21,8 @@ usage: moss [options] [PROJECT.moss]
 pub struct Args {
     pub project: Option<PathBuf>,
     pub profile: Option<PathBuf>,
+    pub server_root: Option<PathBuf>,
+    pub server_resolve: Option<(String, std::net::SocketAddr)>,
     pub demo: bool,
     pub clips: usize,
     pub buffer_frames: Option<u32>,
@@ -39,6 +43,8 @@ impl Args {
         let mut parsed = Self {
             project: None,
             profile: None,
+            server_root: None,
+            server_resolve: None,
             demo: false,
             clips: 200,
             buffer_frames: None,
@@ -60,6 +66,19 @@ impl Args {
             };
             match name.as_str() {
                 "--profile" => parsed.profile = Some(absolute(value()?)?),
+                "--server-root" => parsed.server_root = Some(absolute(value()?)?),
+                "--server-resolve" => {
+                    let text = value()?;
+                    let error =
+                        "Use --server-resolve HOST=IP:PORT with a DNS name and a numeric address.";
+                    let (host, dest) =
+                        text.to_str().and_then(|s| s.split_once('=')).ok_or(error)?;
+                    let dest = dest.parse::<std::net::SocketAddr>().map_err(|_| error)?;
+                    format!("{host}:{}", dest.port())
+                        .parse::<moss_sync::Address>()
+                        .map_err(|_| error)?;
+                    parsed.server_resolve = Some((host.into(), dest));
+                }
                 "--demo" => parsed.demo = true,
                 "--clips" => {
                     parsed.clips = number(&name, value()?)?;
@@ -95,6 +114,12 @@ impl Args {
         let mut args = Vec::new();
         if let Some(profile) = &self.profile {
             args.extend(["--profile".into(), profile.into()]);
+        }
+        if let Some(path) = &self.server_root {
+            args.extend(["--server-root".into(), path.into()]);
+        }
+        if let Some((host, dest)) = &self.server_resolve {
+            args.extend(["--server-resolve".into(), format!("{host}={dest}").into()]);
         }
         if let Some(frames) = self.buffer_frames {
             args.extend(["--buffer".into(), frames.to_string().into()]);
@@ -153,6 +178,28 @@ mod tests {
         assert!(parse(&["--clips", "100000"]).is_ok());
         assert!(parse(&["--clips", "100001"]).is_err());
         assert!(parse(&["--nonsense"]).is_err());
+    }
+
+    #[test]
+    fn sharing_overrides_survive_restart_and_never_need_a_lookup() {
+        let args = parse(&[
+            "--server-root",
+            "/a b.pem",
+            "--server-resolve",
+            "relay.moss.test=127.0.0.1:8443",
+        ])
+        .unwrap();
+        assert_eq!(
+            Args::parse(args.for_restart(None).into_iter()).unwrap(),
+            args
+        );
+        for bad in [
+            "malformed",
+            "relay.moss.test=other.test:8443",
+            "127.0.0.1=127.0.0.1:8443",
+        ] {
+            assert!(parse(&["--server-resolve", bad]).is_err());
+        }
     }
 
     #[test]

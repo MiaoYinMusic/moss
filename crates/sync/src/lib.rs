@@ -1,14 +1,15 @@
-//! Sharing one project over TCP. Use on a trusted network only. The invite
-//! is a bearer credential and this version of the protocol is unencrypted.
+//! Sharing one project over loopback TCP or TLS. Anyone with the invite can join.
 //!
 //! The caller persists outgoing changes until acknowledged, and advances
 //! `seen` only as it commits consecutive changes (including its own).
 //! None of this API is for use from the audio callback.
 
 mod client;
+mod connection;
 mod files;
 mod log;
 mod server;
+mod space;
 mod transfers;
 mod wire;
 
@@ -19,8 +20,9 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-pub use client::{Client, ClientConfig, Event};
-pub use server::Server;
+pub use client::{Client, ClientConfig, Event, check_listener, check_server};
+pub use connection::{Address, TlsOptions, UNENCRYPTED};
+pub use server::{ProjectLimits, Server};
 
 pub type Id = [u8; 16];
 pub type Hash = [u8; 32];
@@ -66,16 +68,27 @@ pub struct Person {
     pub status: Vec<u8>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct Invite {
-    pub address: SocketAddr,
+    pub address: Address,
     pub project: Id,
     pub secret: [u8; 32],
 }
 
+impl PartialEq for Invite {
+    fn eq(&self, other: &Self) -> bool {
+        use subtle::ConstantTimeEq;
+        self.address == other.address
+            && self.project == other.project
+            && bool::from(self.secret.ct_eq(&other.secret))
+    }
+}
+
 impl Invite {
     /// Generate a fresh project and secret with the system random source.
-    pub fn new(address: SocketAddr) -> io::Result<Self> {
+    pub fn new(address: impl Into<Address>) -> io::Result<Self> {
+        let address = address.into();
+        address.validate().map_err(wire::invalid)?;
         let mut random = std::fs::File::open("/dev/urandom")?;
         let mut invite = Self {
             address,
@@ -101,7 +114,11 @@ impl fmt::Display for Invite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "moss://{}/{}/{}",
+            "{}://{}/{}/{}",
+            match self.address {
+                Address::Local(_) => "moss",
+                Address::Tls { .. } => "moss+tls",
+            },
             self.address,
             hex(&self.project),
             hex(&self.secret)
@@ -109,28 +126,37 @@ impl fmt::Display for Invite {
     }
 }
 
+const INVALID: &str = "This invitation is not complete. Copy the full moss:// or moss+tls:// link from Share Project.";
+
+fn decode<const N: usize>(s: &str) -> Result<[u8; N], &'static str> {
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) || s.len() != N * 2 {
+        return Err(INVALID);
+    }
+    let mut bytes = [0; N];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|_| INVALID)?;
+    }
+    Ok(bytes)
+}
+pub fn parse_key(text: &str) -> Result<[u8; 32], &'static str> {
+    decode(text.trim()).map_err(|_| "Enter a server key with exactly 64 hexadecimal characters.")
+}
+
 impl FromStr for Invite {
     type Err = &'static str;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        const INVALID: &str = "Paste the complete moss:// invite.";
-        fn decode<const N: usize>(s: &str) -> Result<[u8; N], &'static str> {
-            if !s.bytes().all(|b| b.is_ascii_hexdigit()) || s.len() != N * 2 {
-                return Err(INVALID);
-            }
-            let mut bytes = [0; N];
-            for (i, byte) in bytes.iter_mut().enumerate() {
-                *byte = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).map_err(|_| INVALID)?;
-            }
-            Ok(bytes)
-        }
-        let (address, rest) = s
-            .strip_prefix("moss://")
-            .and_then(|s| s.split_once('/'))
-            .ok_or(INVALID)?;
+        let (scheme, rest) = s.split_once("://").ok_or(INVALID)?;
+        let (address, rest) = rest.split_once('/').ok_or(INVALID)?;
+        let address = match scheme {
+            "moss" => Address::Local(address.parse::<SocketAddr>().map_err(|_| UNENCRYPTED)?),
+            "moss+tls" => address.parse()?,
+            _ => return Err(INVALID),
+        };
+        address.validate()?;
         let (project, secret) = rest.split_once('/').ok_or(INVALID)?;
         Ok(Self {
-            address: address.parse().map_err(|_| INVALID)?,
+            address,
             project: decode(project)?,
             secret: decode(secret)?,
         })
@@ -148,3 +174,7 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(any(test, feature = "test-relay"))]
+#[path = "../tests/relay/mod.rs"]
+pub mod test_relay;

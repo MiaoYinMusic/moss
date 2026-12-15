@@ -130,12 +130,23 @@ impl Session {
     /// some 100 ms for a large one.
     pub fn open(path: &Path, setup: Setup) -> Result<(Self, Option<String>), SessionError> {
         let me = setup.profile.me().clone();
+        let (editor, repaired) = Self::prepare_open(path, me)?;
+        Ok((Self::new(editor, setup)?, repaired))
+    }
+
+    /// Load and lock a project on a worker before calling [`Self::with_editor`].
+    pub fn prepare_open(
+        path: &Path,
+        me: moss_model::Person,
+    ) -> Result<(Editor, Option<String>), SessionError> {
+        // Editor::open creates the media directory if it seems to be missing.
+        check_media_folder(&path.join("files"))?;
         let (mut editor, repaired) = Editor::open(path, me.clone())?;
         // The folder remembers its person. The name and the colour may be new.
         if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
             editor.introduce(&me)?;
         }
-        Ok((Self::new(editor, setup)?, repaired))
+        Ok((editor, repaired))
     }
 
     /// A project that is not on disk, such as the demo. Its files are in a
@@ -216,11 +227,16 @@ impl Session {
     /// Writes a copy with all files and the history, and goes on with that. The
     /// copy is not shared. Blocks while it copies.
     ///
-    /// Refuses while files of the others are on their way, because they would never
-    /// come into the copy: see [`files_on_their_way`](Self::files_on_their_way).
+    /// Refuses while files of the others are on their way, or disconnecting
+    /// would interrupt work for the original on the sharing server.
     pub fn save_as(&mut self, path: &Path) -> Result<(), SessionError> {
+        self.check_incoming()?;
+        self.save_as_it_is(path)
+    }
+
+    fn check_incoming(&self) -> Result<(), SessionError> {
         let waits_for = match self.files_on_their_way() {
-            0 => return self.save_as_it_is(path),
+            0 => return Ok(()),
             1 => "One file of this project has".to_owned(),
             count => format!("{count} files of this project have"),
         };
@@ -238,8 +254,26 @@ impl Session {
 
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their
     /// regions stay silent in the copy. For somebody who does not want to wait, or if
-    /// nobody is there who has them.
+    /// nobody is there who has them. Still protects outgoing work.
     pub fn save_as_it_is(&mut self, path: &Path) -> Result<(), SessionError> {
+        if let Some(reason) = self.prepare_to_disconnect() {
+            return Err(SessionError::say(format!(
+                "{reason} Wait for sharing to finish before saving a copy."
+            )));
+        }
+        self.save_as_confirmed(path, true)
+    }
+
+    /// Call only after asking about [`prepare_to_disconnect`](Self::prepare_to_disconnect).
+    /// Consent to leave the original is separate from accepting missing files.
+    pub fn save_as_confirmed(
+        &mut self,
+        path: &Path,
+        allow_missing: bool,
+    ) -> Result<(), SessionError> {
+        if !allow_missing {
+            self.check_incoming()?;
+        }
         if self.core.transport.recording {
             return Err(SessionError::say("Stop recording first."));
         }
@@ -253,6 +287,10 @@ impl Session {
             return Err(SessionError::say(
                 "A recording is being recovered. Try again in a moment.",
             ));
+        }
+        // The model copies the whole tree, including files outside the store index.
+        if let Some(folder) = self.core.editor.folder() {
+            check_media_tree(&folder.files())?;
         }
         self.core.editor.save_as(path)?;
         let store = open_store(&self.core.editor, None)?;
@@ -273,7 +311,7 @@ impl Session {
         }
         self.sounds.store_changed(&self.core);
         self.sharing.follow(&mut self.core, false);
-        self.sharing.close();
+        self.sharing.close(None);
         self.core.changed.sharing = true;
         self.unseen.other = true;
         Ok(())
@@ -304,7 +342,7 @@ impl Session {
         lost.extend(self.sounds.close(&mut self.core));
         let changes = self.core.editor.take_outgoing();
         self.sharing.send(&mut self.core, changes, &[]);
-        self.sharing.close();
+        self.sharing.close(Some(&mut self.core));
         if let Some(temporary) = self.temporary.take() {
             remove_temporary(&temporary);
         }
@@ -1437,11 +1475,44 @@ impl Drop for Session {
     }
 }
 
+fn check_media_tree(folder: &Path) -> Result<(), SessionError> {
+    let error = |why| SessionError::Io("Moss could not check the media folder", why);
+    check_media_folder(folder)?;
+    for entry in std::fs::read_dir(folder).map_err(error)? {
+        let entry = entry.map_err(error)?;
+        let kind = entry.file_type().map_err(error)?;
+        if kind.is_symlink() {
+            return Err(SessionError::say(
+                "Remove symbolic links from the media folder before copying this project.",
+            ));
+        }
+        if kind.is_dir() {
+            check_media_tree(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 fn open_store(editor: &Editor, temporary: Option<&Path>) -> Result<Store, SessionError> {
     let folder = editor.folder().map(|folder| folder.files());
     let folder = folder.or(temporary.map(Path::to_owned));
     let folder = folder.unwrap_or_else(temporary_folder);
+    check_media_folder(&folder)?;
     Ok(Store::open(folder)?)
+}
+
+pub(crate) fn check_media_folder(folder: &Path) -> Result<(), SessionError> {
+    match folder.symlink_metadata() {
+        Ok(entry) if entry.is_symlink() => Err(SessionError::say(
+            "The media folder is a symbolic link. Replace it with a real files folder and reopen the project.",
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(SessionError::Io(
+            "Moss could not check the media folder",
+            error,
+        )),
+    }
 }
 
 fn temporary_folder() -> PathBuf {

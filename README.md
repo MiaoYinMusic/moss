@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/macOS%2014%2B-Apple%20silicon-40566b" alt="macOS 14 or later on Apple silicon only">
   <img src="https://img.shields.io/badge/Rust-1.100.1-995331" alt="Rust 1.100.1">
   <img src="https://img.shields.io/badge/Audio%20Units%20%2B%20VST3-Instruments%20%26%20effects-584d86" alt="Audio Units and VST3 instruments and effects">
-  <img src="https://img.shields.io/badge/Sharing-One%20Mac%20only-356658" alt="Sharing on one Mac only">
+  <img src="https://img.shields.io/badge/Sharing-Experimental-356658" alt="Experimental sharing">
 </p>
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
@@ -70,7 +70,7 @@ Press `R` to record and Space to stop and keep the performance. Moss saves edits
 
 ### Try two copies on one Mac
 
-Sharing has only been tried with two copies on one Mac. Invites currently work on that Mac only.
+To share across Macs, [set up a sharing server](docs/relay.md) so your collaborator can open the project even when Moss is closed on your Mac.
 
 1. In the project window, click **Share** at the top right, then **Share** in the dialog. When the invite appears, click **Copy**.
 2. Leave the project open. From the repository root, start a second copy with its own settings.
@@ -101,7 +101,7 @@ An agent can do the same from Terminal. It should say what happened, what you ex
 gh issue create -R MiaoYinMusic/moss --label bug --title "…" --body "…"
 ```
 
-Leave out invitations (`moss://…`): whoever has one can join the project.
+Leave out invitations (`moss://…` or `moss+tls://…`) because anyone with one can join the project.
 
 ## Features
 
@@ -187,7 +187,7 @@ If you have the same plug-in, you can **take over** the instrument. Right-click 
 | Stage | Scope |
 | --- | --- |
 | Working today | MIDI file import and export, MIDI and microphone recording, hearing your input through the effects of its track, Audio Units, VST3, arranging, tempo changes, markers and song sections, Flex Time and Flex Pitch, automation, buses, sends and side chains, groups and track stacks, built-in instruments, effects and MIDI effects, agents that edit the project over MCP, hearing the other person's plug-in effects, WAV bounce, track and region export, bounce in place and sharing between two local copies |
-| Next | Sharing across Macs |
+| Next | Test sharing across Macs through a self-hosted server |
 | Design only | [Extensions written by agents over MCP](EXTENSIONS.md) have been designed but haven't been built. |
 | Not planned | Live jamming over the internet, Dolby Atmos, a sound library or stem separation |
 

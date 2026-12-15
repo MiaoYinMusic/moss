@@ -1,0 +1,144 @@
+# 在自己的 Linux 机器上分享 Moss 工程
+
+让一台常开的 Ubuntu 机器运行 `moss-server`。工程同步完成后，你可以关掉 Mac 上的 Moss，朋友仍能用邀请打开工程、上传修改。朋友只需要兼容版本的 Moss，不需要安装 Tailscale 或加入你的 tailnet。
+
+先确认服务器版本支持 `--key-file`、`--project-gb`、`--project-changes` 和 `--check`，两台 Mac 的 Moss 都支持 `moss+tls://` 邀请和工程空间不足提示。安装脚本会拒绝缺少密钥或协议检查选项的版本。
+
+## 1. 预留 8443，允许 Funnel
+
+下列命令都在 Mac 的仓库根目录执行。把 `<ssh-host>` 换成 SSH 配置里的别名，把 `<machine>.<tailnet>.ts.net` 换成 Tailscale 显示的完整机器名。保留命令里的引号。
+
+- 服务器用 Ubuntu 24.04 x86_64，已登录 Tailscale，SSH 用户能运行 Docker、`systemctl --user` 和 Funnel。需要 Python 3、`ss`、`timeout`、`openssl` 和 `tar`，无需在机器上安装 Rust。
+- Mac 要有仓库指定的 Rust 工具链、本机 Cargo 缓存里的依赖、Python 3 和 OpenSSL 3 或 4。检查脚本会优先使用 Apple silicon 上 Homebrew 的 OpenSSL 3。
+- 请 tailnet 管理员在策略文件里给这台机器加上 `funnel` 节点属性。有标签的机器用它的标签作目标。也可以在第一次启用时把命令打印的授权链接交给管理员批准，批准后重跑安装命令。
+
+先查看已有的入口，确认 **8443 专供 Moss**。如果已有其他用途，请停在这里。只有安装脚本开启的 8443 转发才能自动关闭。
+
+```sh
+ssh '<ssh-host>' 'tailscale funnel status'
+```
+
+**不能用 443。** 这台机器的 443 已有仅供 tailnet 使用的服务。在这个端口启用 Funnel 会把它们全部公开。下面的命令只改 8443。
+
+## 2. 构建并安装
+
+```sh
+scripts/relay/build-linux.sh '<ssh-host>'
+ssh '<ssh-host>' 'loginctl enable-linger "$(id -un)"'
+scripts/relay/install.sh '<ssh-host>' --funnel
+```
+
+构建脚本只打包 `crates/sync`、精简工作区、工具链配置和锁定的依赖缓存。服务器第一次运行可能需要拉取对应版本的官方 Rust Docker 镜像。为兼容 Snap 版 Docker，脚本在服务器的 `~/moss-relay/build.XXXXXXXX` 下创建临时工作区，结束时清理。容器按 SSH 用户的 UID 和 GID 离线编译，二进制放在 `~/moss-relay/bin/moss-server`。若提示缺少缓存，请在有完整依赖缓存的 Mac 上重试。
+
+`moss-server` 用 `--key-file <文件>` 读取创建工程所需的密钥。服务默认限制数据目录总量为 50 GB（`--max-gb`），每个工程为 10 GB（`--project-gb`），并保留 5 GB 磁盘可用空间（`--reserve-gb`）。每个工程默认最多保存 1,000,000 条修改（`--project-changes <n>`）。如需调整，在 `scripts/relay/moss-relay.service` 的 `ExecStart` 行末加上对应选项和整数值，例如 `--project-gb 15`，再运行安装脚本。
+
+安装脚本创建 `~/moss-relay/data` 和仅本人可读写的 `~/moss-relay/key`，保留已有密钥，启用 systemd 用户服务。脚本确认服务只监听 `127.0.0.1:18795`，并在服务器上运行 `~/moss-relay/bin/moss-server --check 127.0.0.1:18795`，等待服务完成启动并正确回答协议检查。每次启动或回滚时，查询服务进程、核对监听端口和检查协议合计最多等 30 秒。探测命令超时后，脚本再给它 1 秒退出，随后强制结束。指定了 `--funnel` 时，检查通过后脚本会执行以下两条命令并显示状态（无需另跑）。
+
+```sh
+tailscale funnel --bg --tls-terminated-tcp=8443 tcp://127.0.0.1:18795
+tailscale funnel status --json
+```
+
+安装脚本在启停服务前检查 8443。开启 Funnel 后，脚本核对 TLS 主机名、公开的主机名和转发目标，在 `~/moss-relay/funnel` 记录一行 `<machine>.<tailnet>.ts.net:8443 tcp://127.0.0.1:18795`。请保留这个文件。旧版的空文件不能证明规则归属。升级时如有空文件，请先手动核实并关闭自己的规则，确认 8443 已空闲，再带 `--funnel` 安装。
+
+省略 `--funnel` 不会新增公网入口。更新已有公网服务时，无论是否带这个参数，脚本都会先备份运行中的程序和服务配置，关闭并确认移除了自己的规则，再重启。新版本启动或检查失败时，脚本会尝试恢复旧版本。旧版本也要通过相同的监听和协议检查才会恢复转发。如果旧版本不支持 `--check` 或检查仍未通过，8443 会保持关闭。请检查服务日志，修复后带 `--funnel` 重新安装。
+
+安装前运行 `loginctl enable-linger`，让服务在退出 SSH 后继续运行，并在开机时启动。新建或更新公网服务时，脚本会在移除原有规则和重启服务前确认该用户的 `Linger` 为 `yes`。如果未开启或查询超时，脚本会保留原来的服务和转发规则。如果没有权限，请机器管理员为该登录用户开启 linger，再带 `--funnel` 重新安装。
+
+## 3. 从 Mac 检查，再分享
+
+```sh
+scripts/relay/check.sh '<machine>.<tailnet>.ts.net:8443'
+```
+
+先看证书是否可信且匹配机器名，再看是否收到 Moss 的回答。和客户端的 **Check** 一样，脚本发送协议 2 的 `CHECK_SERVER` 探测请求，只有收到 `Checked` 才算成功。它不会创建工程，也不能验证密钥或实际同步速度。证书检查失败时核对名称、端口和 Funnel 状态。证书通过但 Moss 没有回答时，检查转发目标和服务日志。
+
+```sh
+ssh '<ssh-host>' 'tailscale funnel status'
+ssh '<ssh-host>' 'systemctl --user status moss-relay.service'
+ssh '<ssh-host>' 'journalctl --user -u moss-relay.service -n 50 --no-pager'
+```
+
+在没有录屏、无人旁观时单独读取密钥。
+
+```sh
+ssh '<ssh-host>' 'cat ~/moss-relay/key; echo'
+```
+
+1. 在自己的 Moss 打开 **Settings → Sharing**，把 **Share through** 设为 **A server**。
+2. 在 **Address** 填 `<machine>.<tailnet>.ts.net:8443`，不要加协议前缀。在 **Key** 粘贴刚才显示的 64 位十六进制密钥。
+3. 打开一个小工程，点 **Share → Share**，等修改和录音上传完成、邀请出现后再点 **Copy**。确认邀请形如 `moss+tls://<machine>.<tailnet>.ts.net:8443/<project>/<secret>`，私下只把邀请发给朋友。
+4. 朋友在启动窗口选 **Join with Invite**，粘贴邀请，点 **Continue**，给本地副本取名后点 **Join**。等音频上传完成，再关掉你的 Moss，试试朋友能否重新打开工程。
+
+Moss 在本机配置中按工程和服务器记录已上传、已下载和上传失败的文件。再次打开或点 **Try Again** 时，Moss 会先发送新文件，再在后台核对旧文件。连接中、离线或被拒绝连接时，Moss 也会检查本机媒体文件夹。如果检查失败，Moss 会提示原因并重试。关闭工程前请等录音写完、导入结束，再确认没有待传文件。
+
+如果服务器拒绝某个文件，或 Moss 跳过了硬链接、符号链接，**Share** 会显示文件名和原因。其他文件和修改发完后仍可复制邀请，但朋友可能听不到相关录音。请按提示腾出空间或换成普通文件，然后重新打开工程。
+
+工程连接数达到上限时，Moss 会自动重试，间隔逐渐增加到 5 秒。已有邀请的工程离线或被拒绝连接时，也可以在 **Share** 中点 **Try Again**。邀请或创建密钥有误时，Moss 不会自动重试。
+
+Moss 会分别提示空间不足和工程修改条数达到上限。两种情况下，已有的修改和录音仍会下载，新修改留在本机，问题解决后会按顺序补发。
+
+- `This project has reached its space on the sharing server. Ask the server's owner.` 表示工程空间不足，请提高 `--project-gb`。如果还有空间，请检查工程是否已达到 20,000 个媒体文件的上限（未传完的文件也算在内）。
+- `The sharing server is full. Ask its owner to make room.` 表示服务器空间不足。请腾出磁盘空间，或按需要提高 `--max-gb`。
+- `This project has reached its change limit on the sharing server. Ask the server’s owner to raise it.` 表示工程修改条数达到上限。请提高 `--project-changes`，例如设为 `--project-changes 2000000`。腾出磁盘空间无法增加可保存的修改条数。
+
+调整限额后重新运行安装脚本，让服务重启。请同时更新服务器和两台 Mac 上的 Moss。
+
+首次打开别人交来的工程文件夹时，如果其中保存了远程邀请，Moss 会先询问是否连接。选 **Stay Offline** 可以离线工作，之后可从 **Share** 重新确认。选择按工程 ID 和服务器地址保存在本机配置里。未完成的导入只从本机配置恢复。Moss 会忽略工程内旧的 `unfinished/imports.txt` 并提示一次，需要的文件请重新导入。
+
+清空 **A server** 的地址后，旧地址和密钥会被清除。设置未保存时不能新建分享。请填写有效的地址和密钥，或明确选择 **This Mac**。已有分享沿用各自的服务器。
+
+Funnel 还在测试阶段，有带宽限制，Tailscale 没有公布具体数值。先试短音频和少量轨道。如果传输太慢，下一步可考虑 Tailscale 节点共享。朋友需要一个免费的 Tailscale 账号，可以访问你共享的机器，无需加入你的 tailnet。
+
+## 数据和权限
+
+- **只在可信的机器上部署，并确保所有能登录的人都可信。** 服务停止时，任何能登录的人都可能抢占 18795，收到朋友经 Funnel 发来的明文数据。手动停服前，先关闭 8443 的转发并确认规则已消失。
+- 8443 对整个互联网开放。任何拿到邀请的人都能加入并编辑邀请对应的那一个工程。请勿把邀请贴到日志、工单或公开聊天中。
+- 只有持有服务器密钥的人才能创建工程。朋友加入已有工程无需这个密钥。更换服务器密钥不能撤销已发出的工程邀请。
+- Funnel 用 Let's Encrypt 证书提供 TLS。TLS 在这台机器上的 `tailscaled` 结束，再通过回环地址用明文 TCP 转给 `moss-server`。不要把 18795 转发到外网。
+- 服务器把工程和音频以明文存放在磁盘上。请保护主机、磁盘和备份，定期备份 `~/moss-relay/data` 和密钥。
+
+**不支持用旧备份恢复服务器的数据目录 `~/moss-relay/data`。** 回退到较早的版本可能让同一工程的修改历史分叉，也可能让 Moss 仍显示同步完成，却看不出服务器已经丢失了录音。
+
+如果服务器丢失了数据，请停止使用原来的邀请。Moss 在每台 Mac 上都保留本机的全部工程数据。请先核对各自的修改和录音，在有完整副本的 Mac 上选择 **File → Save As**（另存为），把副本作为新工程重新分享，再把新邀请发给合作者。
+
+## 更新、暂停和卸载
+
+Moss 更改同步协议时，先让双方完成同步，暂停分享，备份服务器数据和密钥。用与双方客户端匹配的代码重新构建并安装。构建成功后，脚本先把当前程序保存在 `~/moss-relay/bin/moss-server.previous`，再替换程序。连续构建时会保留第一份副本，避免用未经验证的版本覆盖它。即使按下面的步骤提前停服，安装脚本也能用这份副本和原服务配置回滚。启动、协议检查或最后一次监听进程核对失败时会尝试回滚。回滚只恢复程序和服务配置，数据和密钥仍沿用原文件。安装成功或成功回滚后，脚本会清理程序副本。
+
+```sh
+ssh '<ssh-host>' 'tailscale funnel --tls-terminated-tcp=8443 off'
+ssh '<ssh-host>' 'tailscale funnel status'
+# 确认 8443 的规则已消失后再继续
+ssh '<ssh-host>' 'systemctl --user stop moss-relay.service'
+# 在服务器上完成备份后继续
+scripts/relay/build-linux.sh '<ssh-host>'
+ssh '<ssh-host>' 'loginctl enable-linger "$(id -un)"'
+scripts/relay/install.sh '<ssh-host>' --funnel
+scripts/relay/check.sh '<machine>.<tailnet>.ts.net:8443'
+```
+
+只想关闭公网入口时，执行上面第一行即可。恢复时重跑带 `--funnel` 的安装命令。
+
+卸载时，脚本只在主机名、8443 端口和转发目标都与安装记录相符时关闭该规则。确认 8443 已空闲后，脚本才会停止并禁用用户服务，卸载程序，保留工程和密钥。若缺少 Tailscale、状态不明、规则不属于 Moss 或关闭失败，服务会保留。请先用 `tailscale funnel status` 核实规则归属并处理 8443，再重试。
+
+```sh
+scripts/relay/uninstall.sh '<ssh-host>'
+```
+
+只有确定要**永久删除服务器上的全部 Moss 工程和创建密钥**时，才用下面的命令代替上面的卸载命令。已下载到各台 Mac 的副本仍会保留。
+
+```sh
+scripts/relay/uninstall.sh '<ssh-host>' --delete-data
+```
+
+## 只在 Mac 上试跑
+
+下面两条命令无需 SSH。第一条在 Mac 上编译同一个精简工作区。第二条用临时目录启动服务器，在本机回环地址上测试 TLS 转发、证书名称错误和后端回答错误，最后停止服务器。
+
+```sh
+scripts/relay/build-linux.sh --local
+python3 scripts/relay/test-local.py
+```
+
+开发测试中，`state` 默认省略邀请。双人脚本需要完整邀请，请仅为这一次运行设置 `MOSS_DRIVE_INCLUDE_INVITE=1`，例如 `MOSS_DRIVE_INCLUDE_INVITE=1 scripts/drive-pair.sh target/pair scripts/drive-regions.py`。脚本读取邀请后会从状态文件里删掉这一行。请勿公开测试目录。

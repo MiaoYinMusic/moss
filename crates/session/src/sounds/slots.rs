@@ -413,14 +413,18 @@ impl Slots {
         self.is_saved() && self.live.iter().all(Live::is_settled)
     }
 
-    /// Only goes on with saving settings, when the project closes.
-    pub fn save(&mut self, core: &mut Core) {
+    /// Report a new snapshot or a save failure. Some plug-ins signal a
+    /// change even when the snapshot turns out to be identical.
+    pub fn save(&mut self, core: &mut Core) -> bool {
         let now = Instant::now();
+        let mut changed = false;
         for live in &mut self.live {
             if let Some(event) = live.keep(&core.store, now) {
+                changed = true;
                 carry_out(event, live, core);
             }
         }
+        changed
     }
 
     // ---- requests of the user ---------------------------------------------------
