@@ -415,6 +415,7 @@ fn examples() -> (Desk, Rig) {
         &mut d,
         &mut rig,
         &request(json!([
+            {"do":"add_chord","at":"1","chord":"C"},
             {"do":"add_effect","track":"Bass","effect":"Chord"},
             {"do":"add_track","name":"Sampler","kind":"instrument","instrument":"Sampler"},
             {"do":"add_zone","slot":"s5","region":"r3"},
@@ -594,6 +595,12 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "set_tempo" => ("bpm", json!(500)),
             "write_tempo" => ("changes", json!([])),
             "set_signature" => ("signature", json!("3/3")),
+            "set_key" => ("key", json!("H major")),
+            "add_chord" => ("chord", json!("H7")),
+            "set_chord" => ("symbol", json!("Am7?")),
+            "write_chords" => ("chords", json!([["1", "C"], ["1", "G"]])),
+            "copy_chords" => ("times", json!(0)),
+            "delete_chords" => ("until", json!("1")),
             "add_marker" | "split_section" => ("at", json!("0")),
             "set_marker" | "delete_marker" => ("marker", json!("m900")),
             "add_section" | "set_section" => ("length", json!("0 bars")),
@@ -659,6 +666,8 @@ fn everyday_phrases_find_an_action_in_the_first_three() {
         ("repeat the chorus", "copy_sections"),
         ("bring the tempo up gradually", "write_tempo"),
         ("change the meter to a waltz", "set_signature"),
+        ("write a chord progression", "write_chords"),
+        ("change the key signature", "set_key"),
         ("set the bpm to 96", "set_tempo"),
         ("add a marker for the solo", "add_marker"),
         ("pan hard left", "set_strip"),
@@ -883,6 +892,8 @@ fn same_song(a: &moss_model::Project, b: &moss_model::Project, action: &str) {
     );
     assert_eq!(a.name(), b.name(), "{action}");
     assert_eq!(a.bars(), b.bars(), "{action}");
+    assert_eq!(a.keys(), b.keys(), "{action}");
+    assert_eq!(a.chords(), b.chords(), "{action}");
     assert_eq!(a.tempo(), b.tempo(), "{action}");
     assert_eq!(
         a.tempo_points().collect::<Vec<_>>(),
@@ -931,6 +942,237 @@ fn same_song(a: &moss_model::Project, b: &moss_model::Project, action: &str) {
         assert_eq!(a.flex(c.source), b.flex(c.source), "{action}");
         assert_eq!(a.takes_of(c), b.takes_of(c), "{action}");
     }
+}
+
+#[test]
+fn song_examples_work_before_there_are_tracks() {
+    let mut rig = Rig::new("Mo");
+    let mut d = Desk::new("Band");
+    let setup = request(json!([
+        {"do":"add_section","name":"Verse","length":"2 bars"},
+        {"do":"add_section","name":"Bridge","length":"2 bars"},
+        {"do":"add_marker","name":"Entry","at":"1"},
+        {"do":"add_chord","chord":"C","at":"1"}
+    ]));
+    perform(&mut d, &mut rig, &setup).unwrap();
+    let before = rig.project().clone();
+    for action in all().iter().filter(|a| a.group == "Song") {
+        let mut example: Value = serde_json::from_str(action.example).unwrap();
+        example["do"] = json!(action.name);
+        let req = request(json!([example]));
+        for _ in 0..2 {
+            let answer = perform(&mut d, &mut rig, &req).unwrap();
+            if let Some(step) = answer["step"].as_u64() {
+                d.undo(&mut rig, step).unwrap();
+            }
+            same_song(&before, rig.project(), action.name);
+        }
+    }
+}
+
+#[test]
+fn harmony_and_colours_follow_a_section_and_undo_together() {
+    let mut rig = Rig::new("Mo");
+    let mut d = Desk::new("Band");
+    let before = rig.project().clone();
+    let actions = json!([
+        {"do":"add_section","name":"Intro","length":"1 bar"},
+        {"do":"add_section","name":"Verse","length":"2 bars"},
+        {"do":"set_section","section":"Verse","colour":"Purple"},
+        {"do":"add_marker","name":"Entry","at":"2.3","as":"entry"},
+        {"do":"set_marker","marker":"entry","colour":"#12ab34"},
+        {"do":"write_chords","from":"2","until":"4","chords":[["2","Am7"],["2.3","D7/F#"],["3","Gmaj7"]]},
+        {"do":"set_key","at":"2","key":"G major"},
+        {"do":"move_sections","sections":["a2"],"before":"a1"}
+    ]);
+    let answer = perform(&mut d, &mut rig, &request(actions)).unwrap();
+    assert_eq!(
+        answer["done"][5],
+        json!({"do":"write_chords","chords":3,"from":"2","until":"4"})
+    );
+    assert_eq!(answer["done"][6]["chords"], 0);
+    let p = rig.project();
+    assert_eq!(p.chord_at(2 * BEAT).unwrap().chord.to_string(), "D7/F#");
+    assert_eq!(p.song_sections()[0].colour, Some(0x9874d9));
+    let pointing = Pointing {
+        sections: p.song_sections().iter().map(|s| s.id).collect(),
+        chords: p.chords().iter().map(|c| c.id).collect(),
+        markers: vec![p.markers()[0].id],
+        ..Default::default()
+    };
+    let look = d.look(&rig, &pointing);
+    assert_eq!(look["key"], "G");
+    assert_eq!(look["keys"], 3);
+    assert_eq!(look["chords"], 3);
+    let picked = &look["pointing"];
+    assert_eq!(picked["sections"], json!(["a2", "a1"]));
+    assert_eq!(picked["markers"], json!(["m1"]));
+    assert_eq!(picked["chords"], json!(["h1", "h2", "h3"]));
+    assert_eq!(picked["from"], "1");
+    assert_eq!(picked["until"], "4");
+    assert_eq!(
+        picked["summary"],
+        "selected: 2 sections, 1 marker, 3 chords"
+    );
+    let sections = read(&mut d, &rig, json!({"kind":"sections"}));
+    assert_eq!(sections["items"][0]["chords"], "Am7 D7/F# | Gmaj7");
+    assert_eq!(sections["items"][0]["colour"], "#9874D9");
+    assert!(sections["items"][1].get("chords").is_none());
+    let markers = read(&mut d, &rig, json!({"kind":"markers"}));
+    assert_eq!(markers["items"][0]["at"], "1.3");
+    assert_eq!(markers["items"][0]["colour"], "#12AB34");
+    let chords = read(&mut d, &rig, json!({"kind":"chords","skip":1}));
+    assert_eq!(
+        chords["items"][0],
+        json!({
+            "id":"h2","at":"1.3","length":"2 beats","symbol":"D7/F#","notes":["F#","D","A","C"]
+        })
+    );
+    let keys = read(&mut d, &rig, json!({"kind":"keys"}));
+    assert_eq!(keys["items"], json!([["1", "G"], ["3", "C"], ["4", "G"]]));
+    d.undo(&mut rig, answer["step"].as_u64().unwrap()).unwrap();
+    same_song(&before, rig.project(), "move_sections");
+}
+
+#[test]
+fn a_chord_keeps_its_name_and_covers_only_its_final_span() {
+    let mut rig = Rig::new("Mo");
+    let mut d = Desk::new("Band");
+    let actions = json!([
+        {"do":"add_chord","at":"1","chord":"C","length":"2 bars","as":"first"},
+        {"do":"add_chord","at":"4","chord":"Bbmaj7"},
+        {"do":"set_chord","chord":"first","symbol":"Cm7","at":"3","length":"2 beats"},
+        {"do":"set_key","at":"4","key":"Bb major"},
+        {"do":"set_key","at":"3","key":"D","transpose_chords":true}
+    ]);
+    let answer = perform(&mut d, &mut rig, &request(actions)).unwrap();
+    assert_eq!(answer["done"][0]["chord"], "h1");
+    assert_eq!(answer["done"][2]["chord"], "h1");
+    assert_eq!(answer["done"][4]["chords"], 1);
+    assert!(rig.project().chord_at(0).is_none());
+    let chords = read(&mut d, &rig, json!({"kind":"chords"}));
+    assert_eq!(
+        chords["items"][0],
+        json!({
+            "id":"h1","at":"3","symbol":"Dm7","length":"2 beats","notes":["D","F","A","C"]
+        })
+    );
+    assert_eq!(chords["items"][1]["notes"], json!(["Bb", "D", "F", "A"]));
+    let answer = perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"set_key","at":"3","key":"remove","transpose_chords":true},
+            {"do":"delete_chords","chords":["h2"]}
+        ])),
+    )
+    .unwrap();
+    assert_eq!(answer["done"][0]["key"], "C");
+    assert_eq!(answer["done"][0]["chords"], 1);
+    assert_eq!(rig.project().chords().len(), 1);
+    assert_eq!(rig.project().chords()[0].chord.to_string(), "Cm7");
+}
+
+#[test]
+fn copying_chords_replaces_gaps_and_cuts_both_edges_from_one_snapshot() {
+    let mut rig = Rig::new("Mo");
+    let mut d = Desk::new("Band");
+    let answer = perform(&mut d, &mut rig, &request(json!([
+        {"do":"add_chord","at":"1","chord":"C","length":"7 bars"},
+        {"do":"write_chords","at":"1","chords":[["1","Dm","1 beat"],["1.3","G"],["2","N.C."],["2.3","F"]]},
+        {"do":"copy_chords","from":"1.4","until":"2.4","to":"2","times":2},
+        {"do":"delete_chords","from":"5","until":"7"}
+    ]))).unwrap();
+    assert_eq!(answer["done"][1]["until"], "3");
+    assert_eq!(
+        answer["done"][2],
+        json!({"do":"copy_chords","chords":4,"from":"2","until":"4"})
+    );
+    assert_eq!(answer["done"][3]["deleted"], 1);
+    let found: Vec<_> = rig
+        .project()
+        .chords()
+        .iter()
+        .map(|c| (c.start / BEAT, c.length / BEAT, c.chord.to_string()))
+        .collect();
+    assert_eq!(
+        json!(found),
+        json!([
+            [0, 1, "Dm"],
+            [2, 2, "G"],
+            [4, 1, "G"],
+            [7, 1, "F"],
+            [8, 1, "G"],
+            [11, 1, "F"],
+            [12, 4, "C"],
+            [24, 4, "C"]
+        ])
+    );
+}
+
+#[test]
+fn bad_chords_and_colours_roll_back_the_request() {
+    let mut rig = Rig::new("Mo");
+    let mut d = Desk::new("Band");
+    for bad in [
+        json!({"do":"write_chords","at":"1","chords":[["1","C"],["2","H13"]]}),
+        json!({"do":"write_chords","at":"1","chords":[["1","G","2 bars"],["2","N.C."]]}),
+        json!({"do":"set_marker","marker":"m1","colour":"grey"}),
+        json!({"do":"delete_chords","from":"1","until":"2","chords":["h1"]}),
+    ] {
+        let before = rig.editor().document().clone();
+        let why = perform(
+            &mut d,
+            &mut rig,
+            &request(json!([
+                {"do":"add_marker","at":"1","name":"Start"},
+                {"do":"set_key","at":"1","key":"Am"},bad
+            ])),
+        )
+        .unwrap_err();
+        if bad["chords"][1][1] == "H13" {
+            for word in ["H13", "Am7", "D7/F#", "Bbmaj7"] {
+                assert!(why.text.contains(word), "{why}");
+            }
+        }
+        assert_eq!(&before, rig.editor().document());
+    }
+}
+
+#[test]
+fn chord_pages_keep_the_overview_short() {
+    let mut rig = Rig::new("Mo");
+    let mut d = Desk::new("Band");
+    perform(
+        &mut d,
+        &mut rig,
+        &request(json!([
+            {"do":"add_chord","at":"1","chord":"C"},
+            {"do":"copy_chords","from":"1","until":"2","to":"2","times":100},
+            {"do":"add_section","name":"Verse","length":"1 bar"},
+            {"do":"add_marker","at":"1","name":"Start"},
+            {"do":"set_section","section":"a1","colour":"Blue"},
+            {"do":"set_marker","marker":"m1","colour":"red"},
+            {"do":"set_section","section":"a1","colour":"default"},
+            {"do":"set_marker","marker":"m1","colour":"default"}
+        ])),
+    )
+    .unwrap();
+    let look = d.look(&rig, &Pointing::default());
+    assert_eq!(look["key"], "C");
+    assert!(look.get("keys").is_none());
+    assert_eq!(look["chords"], 101);
+    for kind in ["markers", "sections"] {
+        assert!(
+            read(&mut d, &rig, json!({"kind":kind}))["items"][0]
+                .get("colour")
+                .is_none()
+        );
+    }
+    assert_eq!(read(&mut d, &rig, json!({"kind":"chords"}))["more"], 1);
+    let last = read(&mut d, &rig, json!({"kind":"chords","skip":100}));
+    assert_eq!(last["items"][0]["at"], "101");
+    assert_eq!(last["more"], 0);
 }
 
 #[test]
@@ -1230,6 +1472,7 @@ fn pointing_numbers_match_read_and_include_the_selected_curve() {
         playhead: BEAT,
         cycle: Some((0, 4 * BEAT)),
         cycle_is_on: true,
+        ..Default::default()
     };
     let selected = &d.look(&s, &p)["pointing"];
     assert_eq!(selected["notes"], json!({"region":"r1","numbers":[1,3]}));

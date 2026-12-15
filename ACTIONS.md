@@ -47,7 +47,7 @@ struct Quantize {
 
 | | 写法 |
 | --- | --- |
-| 轨道、片段、插件、总线 | 短编号，如 `t3`、`r12`、`s5`，发送用 `b1`、标记用 `m1`、段落用 `a1`、混音组用 `g1`、采样区用 `z1`。第一次提到时分配，同一个 Desk 里不变。轨道也可以写名字，同名时报错并列出编号 |
+| 轨道、片段、插件、总线 | 短编号，如 `t3`、`r12`、`s5`，发送用 `b1`、标记用 `m1`、段落用 `a1`、和弦用 `h1`、混音组用 `g1`、采样区用 `z1`。第一次提到时分配，同一个 Desk 里不变。轨道也可以写名字，同名时报错并列出编号 |
 | 位置 | 和控制条上一样，小节.拍.十六分.tick：`"17"`、`"17.3"`、`"17.3.2.120"` |
 | 长度 | `"2 bars"`、`"3 beats"`、`"1/16"`、`"1/8T"`、`"1/4."` |
 | 音高 | `"C3"`（中央 C，和 Logic 一样）或者 0–127 |
@@ -62,7 +62,7 @@ struct Quantize {
 
 | 工具给的 | 内容 |
 | --- | --- |
-| 工程 | 名字、速度、拍号、段落、标记、轨道（谁的、什么乐器、推子）、每条轨道有哪些片段 |
+| 工程 | 名字、速度、拍号、开头的调号、和弦数、段落、标记、轨道（谁的、什么乐器、推子）、每条轨道有哪些片段 |
 | 片段 | 音符、弯音和踏板；录音的起音（位置和强弱）；裁剪、增益、渐变 |
 | 混音 | 通道条、发送、效果器和每个旋钮现在的值、范围、单位；自动化曲线 |
 | 听 | 某条轨道或整首歌某一段的峰值、响度、频谱，改之前和改之后可以比 |
@@ -73,7 +73,9 @@ struct Quantize {
 
 | kind | 还要给什么 |
 | --- | --- |
-| `project`、`pointing`、`tempo`、`signatures`、`markers`、`sections`、`history`、`plugins` | 无。插件清单只读缓存，`format` 区分 AU 和 VST3 |
+| `project`、`pointing`、`tempo`、`signatures`、`history`、`plugins` | 无。插件清单只读缓存，`format` 区分 AU 和 VST3 |
+| `keys`、`chords` | 无。调号按位置列出，如 `["1","Am"]`。和弦有短编号、位置、和弦符号、长度和组成音，指定的低音排在最前面 |
+| `markers`、`sections` | 无。选过颜色的给出 `colour`。段落里有和弦时，`chords` 用 `\|` 分小节 |
 | `groups` | 无。给出每组的名称、颜色、成员和所有联动开关 |
 | `strip`、`automation` | `track`，如 `"t1"`。通道条列出组、Flex 模式、MIDI 效果、乐器和音频效果、侧链来源、输出对及对应通道条。Drums 的 `pads` 把鼓名映射到音名 |
 | `knobs`、`parameters`、`presets` | `slot`，如 `"s1"`。Chord 的 `knobs` 另列逐键和弦。AU 和 VST3 参数来自运行中的实例 |
@@ -90,7 +92,7 @@ struct Quantize {
 - **轨道和混音**：新建、改名、删除、复制、排列、颜色、音量、声像、静音、输出、总线、发送、效果器和旋钮、自动化曲线。
 - **片段**：移动、复制、删除、拆分、拼合、裁剪、循环、静音、增益、渐变、跟随速度、分段和合成。
 - **音符**：新增、修改、删除、移调、力度、长度、连奏、弯音和踏板。
-- **时间**：速度、拍号、标记、段落，以及下面这一组。
+- **时间**：速度、拍号、调号、和弦、标记、段落，以及下面这一组。
 - **文件**：导入录音和 MIDI、工程内导出、就地并轨、归一化和测量。
 
 `add_region` 可以直接写音符，`add_notes` 向已有的片段追加。默认用歌曲位置，`relative:true` 从片段开头按起始拍号计数。下例把第一小节重复到四小节，鼓默认每格十六分音符，`X` 是重音。
@@ -102,6 +104,20 @@ struct Quantize {
 ```
 
 `write_automation` 用 `points`、`line` 或 `hold`，音量和发送用 dB，声像从 −100 到 100。自带效果器、MIDI 效果和乐器的旋钮都用各自的单位。用 `read knobs` 读名称、范围和单位，`add_effect`、`set_effect` 的 `knobs` 和曲线用同一个名字（例如 Drums 的 `Kick Level`），AU 和 VST3 用 0 到 1。乐器轨上的 AU 和 VST3 参数曲线随片段存储，归乐器主人。
+
+### 调号、和弦和颜色
+
+`set_key` 给位置 `at` 和调号 `key`，如 `"Am"`、`"Bb major"`。`"remove"` 删掉这次变化。默认不移调，给 `transpose_chords:true` 时，从这里到下一个调号之前开始的和弦跟着移调。
+
+`write_chords` 换掉从 `at` 到 `until` 之前的和弦。每行写位置、和弦符号，还可以写长度。不写长度就到下一行，最后一个到 `until`，省略 `until` 就到小节末。`N.C.` 留空。
+
+```json
+{"do":"write_chords","at":"1","until":"5","chords":[["1","Am7"],["2","D7/F#"],["3","Gmaj7"],["4.3","N.C."]]}
+```
+
+单个和弦用 `add_chord`，`set_chord` 给短编号 `chord`，可以一起改 `symbol`、`at` 和 `length`。`copy_chords` 把 `from` 到 `until` 之前的和弦和空白一起复制到 `to`，`times` 是份数。`delete_chords` 给编号列表 `chords`，或给 `from` 和 `until`，只剪掉范围里的部分。
+
+`set_section` 和 `set_marker` 的 `colour` 可写 `#RRGGBB` 或轨道菜单里的 Red、Orange、Yellow、Green、Blue、Purple、Pink，用 `default` 恢复默认颜色。
 
 ### 插件的参数和撤销
 
@@ -166,7 +182,7 @@ struct Quantize {
 
 | 工具 | 参数和结果 |
 | --- | --- |
-| `look` | `{}`。概况里 `pointing` 有选中的轨道和片段、钢琴卷帘里音符的片段号和序号、自动化目标和选中点的序号及位置、播放头和循环范围及开关 |
+| `look` | `{}`。概况里 `pointing` 有选中的轨道和片段、段落、标记和和弦的短编号及时间范围、钢琴卷帘里音符的片段号和序号、自动化目标和选中点的序号及位置、播放头和循环范围及开关 |
 | `read` | 第 4 节的 `kind` 和目标，例如 `{"kind":"region","region":"r1"}` |
 | `find_actions` | 不传参数列出名称。`words` 里写操作名就返回这几个的参数和例子，一次可以写多个。写别的词返回最匹配的三个 |
 | `do` | 第 2 节的 `label`、`actions` 和可选字符串 `id`。需要等待分析时自动重试，客户端给了 `_meta.progressToken` 就报告进度 |
@@ -184,7 +200,7 @@ struct Quantize {
 3. 每个操作至少有一个测试，用的是 JSON，不是 Rust 结构；`find_actions` 给的例子都真的能跑。
 4. `scripts/drive-agent.py` 通过 `moss mcp` 在共享的空工程编出十六小节，包含侧链、琶音、分组、采样切片和音高校正，调到 −16 LUFS ±1。两份工程并轨后逐样本比较。
 
-## 8. 当前操作清单（91 项）
+## 8. 当前操作清单（97 项）
 
 | 类别 | 操作 |
 | --- | --- |
@@ -198,5 +214,5 @@ struct Quantize {
 | 音符与控制器 | `change_notes`、`delete_notes`、`transpose`、`legato`、`change_speed`、`write_controller`、`delete_controller` |
 | 片段 | `move_regions`、`copy_regions`、`delete_regions`、`split_regions`、`join_regions`、`trim_region`、`set_region`、`make_independent`、`duplicate_part`、`choose_take`、`comp`、`flatten_takes`、`slice_at_hits`、`reset_flex` |
 | 时间 | `quantize`、`swing`、`align`、`apply_groove`、`humanize` |
-| 歌曲 | `rename_song`、`set_tempo`、`write_tempo`、`set_signature`、`add_marker`、`set_marker`、`delete_marker`、`add_section`、`set_section`、`split_section`、`move_sections`、`copy_sections`、`clear_sections`、`remove_sections` |
+| 歌曲 | `rename_song`、`set_tempo`、`write_tempo`、`set_signature`、`set_key`、`add_chord`、`set_chord`、`write_chords`、`copy_chords`、`delete_chords`、`add_marker`、`set_marker`、`delete_marker`、`add_section`、`set_section`、`split_section`、`move_sections`、`copy_sections`、`clear_sections`、`remove_sections` |
 | 文件与测量 | `import_audio`、`import_midi`、`normalize_regions`、`bounce_in_place`、`export`、`measure` |

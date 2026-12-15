@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use moss_model::{ClipId, MarkerId, SendId, SlotId, SongSectionId, TrackId};
+use moss_model::{ChordId, ClipId, MarkerId, SendId, SlotId, SongSectionId, TrackId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Thing {
@@ -15,6 +15,7 @@ pub(crate) enum Thing {
     Send(SendId),
     Marker(MarkerId),
     Section(SongSectionId),
+    Chord(ChordId),
 }
 
 /// They are given out when something is first mentioned, and stay as long as the
@@ -40,6 +41,7 @@ impl Names {
             Thing::Send(_) => 'b',
             Thing::Marker(_) => 'm',
             Thing::Section(_) => 'a',
+            Thing::Chord(_) => 'h',
         };
         let count = self.counts.entry(letter).or_default();
         *count += 1;

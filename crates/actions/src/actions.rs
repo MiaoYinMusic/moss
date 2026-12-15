@@ -6,6 +6,7 @@ mod automation;
 pub(crate) mod effects;
 mod events;
 pub(crate) mod groups;
+mod harmony;
 pub(crate) mod notes;
 pub(crate) mod pitch;
 mod regions;
@@ -106,6 +107,7 @@ pub fn all() -> &'static [Action] {
         timing::ACTIONS,
         regions::ACTIONS,
         song::ACTIONS,
+        harmony::ACTIONS,
         effects::ACTIONS,
         automation::ACTIONS,
         crate::jobs::ACTIONS,
@@ -243,6 +245,9 @@ fn related(action: &str) -> &'static str {
         "slice_at_hits" => "chop transient slice",
         "flatten_takes" => "commit comp",
         "set_signature" => "meter waltz",
+        "set_key" => "transpose major minor",
+        "write_chords" => "harmony progression",
+        "copy_chords" => "repeat progression",
         "write_tempo" => "accelerando ritardando ramp gradually",
         "set_tempo" => "bpm",
         "move_sections" => "bridge chorus verse before rearrange",

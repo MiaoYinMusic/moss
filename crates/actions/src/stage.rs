@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use moss_model::{
-    Bars, Clip, ClipId, Editor, FileHash, Project, Retiming, Ticks, Track, TrackId, TrackKind,
+    Bars, ChordId, Clip, ClipId, Editor, FileHash, MarkerId, Project, Retiming, SongSectionId,
+    Ticks, Track, TrackId, TrackKind,
 };
 use moss_session::{Analysis, FileState};
 use schemars::JsonSchema;
@@ -19,6 +20,9 @@ use crate::words::Position;
 pub struct Pointing {
     pub regions: Vec<ClipId>,
     pub tracks: Vec<TrackId>,
+    pub sections: Vec<SongSectionId>,
+    pub markers: Vec<MarkerId>,
+    pub chords: Vec<ChordId>,
     pub notes: Option<(ClipId, Vec<moss_model::NoteId>)>,
     pub automation: Option<(moss_model::Automated, Vec<moss_model::PointId>)>,
     pub cycle_is_on: bool,
@@ -104,6 +108,7 @@ impl Stage<'_> {
             Thing::Slot(id) => self.project().slot(*id).is_some(),
             Thing::Marker(id) => self.project().markers().iter().any(|m| m.id == *id),
             Thing::Section(id) => self.project().song_sections().iter().any(|s| s.id == *id),
+            Thing::Chord(id) => self.project().chords().iter().any(|c| c.id == *id),
             Thing::Send(id) => self.project().send(*id).is_some(),
         };
         let found = self
