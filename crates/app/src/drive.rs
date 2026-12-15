@@ -510,6 +510,12 @@ impl Script {
                 }
                 Err(error) => Err(error),
             };
+            // Input can be a creation key or an invitation.
+            let line = if line.split_whitespace().next() == Some("type") {
+                "type [private]"
+            } else {
+                line
+            };
             let reply = match &result {
                 Ok(extra) => format!("ok {n} {line}{extra}"),
                 Err(error) => format!("failed {n} {line}: {error:#}"),
@@ -1058,7 +1064,11 @@ fn note_fields(window: &mut Window, cx: &mut App, controls: &mut Vec<ui::Control
             }) {
                 controls.push(ui::Control {
                     id: "text-field".into(),
-                    text: field.text().to_owned().into(),
+                    text: if field.masked || field.sensitive {
+                        "[private]".into()
+                    } else {
+                        field.text().to_owned().into()
+                    },
                     bounds,
                 });
             }
@@ -1087,6 +1097,31 @@ fn type_text(window: &mut Window, cx: &mut App, text: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn join_text_dump_keeps_the_invite_private(cx: &mut gpui::TestAppContext) {
+        use crate::start_window::{StartData, StartWindow};
+        cx.update(observe_fields);
+        let (_view, cx) = cx.add_window_view(|window, cx| {
+            StartWindow::new(
+                StartData::without_recents("Music".into()),
+                false,
+                window,
+                cx,
+            )
+        });
+        let tab = cx.debug_bounds("join-invite").unwrap();
+        cx.simulate_click(tab.center(), Modifiers::default());
+        let secret = "cd".repeat(32);
+        let invite = format!(
+            "moss+tls://relay.moss.test:8443/{}/{secret}",
+            "ab".repeat(16)
+        );
+        cx.simulate_input(&invite);
+        let text = cx.update(|window, cx| dump(&draw(window, cx)));
+        assert!(!text.contains(&secret));
+        assert!(text.contains("[private]"));
+    }
 
     #[gpui::test]
     async fn a_bounce_filename_uses_the_script_working_directory(cx: &mut gpui::TestAppContext) {
@@ -1194,6 +1229,8 @@ mod tests {
         let args = ["--mute", "--demo", "--clips", "40"].map(OsString::from);
         let args = Args::parse(args.into_iter()).unwrap();
         let (profile, _) = moss_session::Profile::open(&folder).unwrap();
+        let key = "ab".repeat(32);
+        profile.set_server("relay.moss.test:8443", &key).unwrap();
         let parts = Parts {
             profile: Rc::new(profile),
             keyboards: Rc::new(moss_session::Keyboards::none()),
@@ -1245,6 +1282,8 @@ key cmd-a
 type 青苔工作室
 wait-for "青苔" 0
 shot {dir}/name.png
+click #Sharing
+text {dir}/sharing
 window main
 wait-gone "General" 0
 quit"#
@@ -1283,6 +1322,9 @@ quit"#
         assert_eq!(project("before"), project("after"));
         let (settings, _) = crate::settings::Settings::load(&folder).unwrap();
         assert_eq!(settings.name, "青苔工作室");
+        let sharing = read("sharing");
+        assert!(sharing.contains("[private]"));
+        assert!(!sharing.contains(&key));
         for image in ["main.png", "name.png"] {
             assert!(
                 fs::read(folder.join(image))

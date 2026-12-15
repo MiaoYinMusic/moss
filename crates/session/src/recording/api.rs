@@ -255,6 +255,13 @@ impl Session {
         self.recording.previews()
     }
 
+    /// Closing can still commit a take after Stop or Recover.
+    pub fn has_pending_recording(&self) -> bool {
+        self.core.transport.recording
+            || self.recording.is_finishing()
+            || self.recording.is_recovering()
+    }
+
     /// Undo hid the previews, but the files have not reached the edit history yet.
     pub fn can_redo_recording(&self) -> bool {
         self.recording.is_undone

@@ -282,6 +282,54 @@ fn what_was_sent_is_still_known_after_a_restart() {
 }
 
 #[test]
+fn copying_refuses_a_link_at_the_destination() {
+    let scratch = Scratch::new("copy-link");
+    let source = scratch.0.join("recording");
+    let target = scratch.0.join("unrelated");
+    let dest = scratch.0.join("copy");
+    fs::write(&source, b"music").unwrap();
+    fs::write(&target, b"private").unwrap();
+    std::os::unix::fs::symlink(&target, &dest).unwrap();
+    assert!(crate::project_file::copy(&source, &dest).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"private");
+    assert_eq!(fs::read_link(&dest).unwrap(), target);
+    fs::remove_file(&dest).unwrap();
+    fs::hard_link(&target, &dest).unwrap();
+    assert!(crate::project_file::copy(&source, &dest).is_err());
+    assert_eq!(fs::read(&target).unwrap(), b"private");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn save_as_keeps_a_sparse_recording_sparse() {
+    use std::os::unix::fs::{FileExt, MetadataExt};
+    let scratch = Scratch::new("sparse");
+    let mut editor = Editor::create(&scratch.project(), person(0)).unwrap();
+    let original = editor.folder().unwrap().files().join("take.caf");
+    let file = fs::File::create(&original).unwrap();
+    file.write_all_at(b"end", 1024 * 1024 * 1024).unwrap();
+    let before = file.metadata().unwrap();
+    let start = std::time::Instant::now();
+    editor.save_as(&scratch.0.join("Copy.moss")).unwrap();
+    eprintln!(
+        "Save As with a sparse 1 GiB recording took {:?}",
+        start.elapsed()
+    );
+    let copy = editor.folder().unwrap().files().join("take.caf");
+    let after = copy.metadata().unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_ne!(after.ino(), before.ino());
+    assert_eq!(after.blocks(), before.blocks());
+    file.write_all_at(b"new", before.len() - 3).unwrap();
+    let mut end = [0; 3];
+    fs::File::open(copy)
+        .unwrap()
+        .read_exact_at(&mut end, before.len() - 3)
+        .unwrap();
+    assert_eq!(&end, b"end");
+}
+
+#[test]
 fn save_as_makes_a_project_of_its_own() {
     let scratch = Scratch::new("save-as");
     let path = scratch.project();
@@ -479,4 +527,45 @@ fn a_shared_arrangement_survives_reopening_and_an_older_reader() {
     assert_eq!(e.project(), &after);
     e.undo(UndoScope::Edits).unwrap();
     assert_eq!(e.project(), &before);
+}
+
+#[test]
+fn opening_never_writes_through_metadata_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let scratch = Scratch::new("metadata-links");
+    let path = scratch.project();
+    drop(Editor::create(&path, person(0)).unwrap());
+    let victim = scratch.0.join("private");
+    fs::write(&victim, "untouched").unwrap();
+    for name in ["local.new", "local-extra.new", "local-extra"] {
+        symlink(&victim, path.join(name)).unwrap();
+    }
+    let mut editor = open(&path);
+    editor
+        .folder_mut()
+        .unwrap()
+        .update_local(|local| local.window_extra.push(1))
+        .unwrap();
+    assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+    for name in ["local", "local-extra"] {
+        let meta = path.join(name).symlink_metadata().unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn opening_never_repairs_a_linked_log() {
+    let scratch = Scratch::new("log-link");
+    let path = scratch.project();
+    drop(Editor::create(&path, person(0)).unwrap());
+    let log = path.join("changes.log");
+    let victim = scratch.0.join("outside");
+    fs::rename(&log, &victim).unwrap();
+    let mut bytes = fs::read(&victim).unwrap();
+    bytes.extend(b"broken");
+    fs::write(&victim, &bytes).unwrap();
+    std::os::unix::fs::symlink(&victim, log).unwrap();
+    assert!(Editor::open(&path, person(1)).is_err());
+    assert_eq!(fs::read(victim).unwrap(), bytes);
 }

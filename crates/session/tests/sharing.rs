@@ -405,7 +405,9 @@ fn the_server_comes_back_on_the_same_port() {
 fn a_port_that_is_taken_gives_a_new_invitation() {
     let (mut a, mut b) = together();
     let old = invite(&a);
-    let port = old.parse::<Invite>().unwrap().address;
+    let moss_sync::Address::Local(port) = old.parse::<Invite>().unwrap().address else {
+        panic!("expected local")
+    };
     a.close();
     // The server stops on a thread of its own, so the port is not free at once.
     let soon = Instant::now() + Duration::from_secs(5);
@@ -568,7 +570,7 @@ fn a_wrong_invitation_says_what_is_wrong() {
     }
     let far = good.replace("127.0.0.1", "192.168.1.5");
     let why = refusal(&far);
-    assert!(why.contains("same Mac"), "{why}");
+    assert_eq!(why, moss_sync::UNENCRYPTED);
 
     a.close();
     let why = refusal(&good);
@@ -1051,19 +1053,7 @@ fn nobody_is_torn_out_of_what_they_play_alone() {
 #[test]
 fn nobody_misses_the_first_note() {
     let (mut a, mut b) = together();
-    let (track, slot) = b.add_instrument("Keys");
-    b.edit(|editor| {
-        let clip = editor.add_midi_clip(track, 0, 2 * BAR, "")?;
-        let source = editor.project().clip(clip).unwrap().source;
-        let note = NewNote {
-            start: BAR,
-            length: TICKS_PER_QUARTER,
-            key: 60,
-            velocity: 100,
-        };
-        editor.add_notes(source, &[note])
-    })
-    .unwrap();
+    let slot = add_downbeat(&mut b);
     b.until("the instrument is there", |b| {
         b.slot_state(slot).status == SlotStatus::Ready
     });
@@ -1096,6 +1086,23 @@ fn nobody_misses_the_first_note() {
             rigs.iter().all(|rig| rig.playhead() == 0.0)
         });
     }
+}
+
+fn add_downbeat(b: &mut Rig) -> moss_model::SlotId {
+    let (track, slot) = b.add_instrument("Keys");
+    b.edit(|editor| {
+        let clip = editor.add_midi_clip(track, 0, 2 * BAR, "")?;
+        let source = editor.project().clip(clip).unwrap().source;
+        let note = NewNote {
+            start: BAR,
+            length: TICKS_PER_QUARTER,
+            key: 60,
+            velocity: 100,
+        };
+        editor.add_notes(source, &[note])
+    })
+    .unwrap();
+    slot
 }
 
 #[test]
@@ -1323,4 +1330,598 @@ fn without_a_connection_everybody_plays_alone() {
     assert!(b.follow_state().is_following);
     b.play_from(BAR);
     play_together(&mut a, &mut b, BAR, 4 * BAR);
+}
+
+#[test]
+fn a_foreign_relay_needs_permission_before_connecting() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("permission");
+    let server = moss_sync::Server::start(folder.path(), 0).unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    let mut a = Rig::new("Anna");
+    let b = Rig::without_project("Ben");
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    a.share().unwrap();
+    a.close();
+    let (mut foreign, _) = Session::open(&a.song(), b.setup()).unwrap();
+    assert_eq!(foreign.sharing().status, SharingStatus::NotShared);
+    assert!(foreign.sharing().invite.is_none());
+    assert_eq!(
+        foreign.pending_connection(),
+        Some(relay.address().to_string())
+    );
+    foreign.answer_connection(false).unwrap();
+    foreign.close().unwrap();
+    let (mut offline, _) = Session::open(&a.song(), b.setup()).unwrap();
+    assert!(offline.pending_connection().is_none());
+    assert_eq!(offline.sharing().status, SharingStatus::NotShared);
+    offline.begin_share().unwrap();
+    assert!(offline.sharing().invite.is_none());
+    assert!(offline.pending_connection().is_some());
+    offline.answer_connection(true).unwrap();
+    assert_eq!(offline.sharing().status, SharingStatus::Connecting);
+    offline.close().unwrap();
+    let (allowed, _) = Session::open(&a.song(), b.setup()).unwrap();
+    assert!(allowed.pending_connection().is_none());
+    assert_eq!(allowed.sharing().status, SharingStatus::Connecting);
+    allowed.close().unwrap();
+    a.open();
+    a.stop_sharing().unwrap();
+    a.close();
+    // The former invitation came from the project folder too.
+    let c = Rig::without_project("Cleo");
+    c.profile.set_tls_options(relay.options());
+    let (mut retired, _) = Session::open(&a.song(), c.setup()).unwrap();
+    assert!(retired.pending_connection().is_none());
+    assert!(retired.share().is_err());
+    assert!(retired.sharing().invite.is_none());
+    assert_eq!(
+        retired.pending_connection(),
+        Some(relay.address().to_string())
+    );
+}
+
+#[test]
+fn a_link_among_the_recordings_is_skipped_and_reported() {
+    let mut rig = Rig::new("Anna");
+    let file = add_file(&mut rig, 32, 16);
+    let path = path_of(&rig, file).unwrap();
+    let private = rig.folder().join("private");
+    fs::rename(&path, &private).unwrap();
+    std::os::unix::fs::symlink(&private, path).unwrap();
+    rig.share().unwrap();
+    until([&mut rig], "notice about the skipped link", |[rig]| {
+        rig.notices().concat().contains("symbolic link")
+    });
+    let copy = rig.folder().join("Copy.moss");
+    assert!(
+        rig.save_as(&copy)
+            .unwrap_err()
+            .to_string()
+            .contains("symbolic link")
+    );
+    assert!(!copy.exists());
+}
+
+#[test]
+fn a_linked_media_folder_is_refused_before_opening_the_store() {
+    let mut rig = Rig::new("Anna");
+    rig.close();
+    let folder = rig.song().join("files");
+    fs::remove_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(rig.folder(), &folder).unwrap();
+    let error = Session::open(&rig.song(), rig.setup())
+        .err()
+        .expect("opened a link");
+    assert!(error.to_string().contains("symbolic link"));
+    fs::remove_file(&folder).unwrap();
+    std::os::unix::fs::symlink(rig.folder().join("absent"), &folder).unwrap();
+    let error = Session::open(&rig.song(), rig.setup())
+        .err()
+        .expect("opened a broken link");
+    assert!(error.to_string().contains("symbolic link"), "{error}");
+}
+
+#[test]
+fn a_fresh_join_of_a_full_history_gets_every_change_and_recording() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("full-history");
+    let server = moss_sync::Server::start(folder.path(), 0).unwrap();
+    let address = server.address();
+    let relay = moss_sync::test_relay::Relay::start(address, false);
+    let mut a = Rig::new("Anna");
+    a.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    let first = record(&mut a, 1, 1024);
+    for i in 0..150 {
+        add_track(&mut a, &format!("Track {i}"));
+    }
+    let last = record(&mut a, 2, 4096);
+    a.share().unwrap();
+    let link = invite(&a);
+    let project = fs::read_dir(folder.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.is_dir())
+        .unwrap();
+    a.until("all edits and both recordings uploaded", |s| {
+        s.sharing().unsent == 0
+            && fs::read_dir(&project)
+                .unwrap()
+                .flatten()
+                .filter(|f| f.file_name().len() == 64)
+                .count()
+                == 2
+    });
+    let seen = a.editor().seen();
+    let tracks = track_names(&a);
+    a.close();
+    drop(server);
+
+    let limit = |changes| {
+        moss_sync::Server::start_with_change_limit(folder.path(), address, changes).unwrap()
+    };
+    let limited = limit(1);
+    let mut b = Rig::without_project("Ben");
+    b.profile.set_tls_options(relay.options());
+    b.join(&link);
+    until(
+        [&mut b],
+        "history and both recordings despite refused introduction",
+        |[b]| {
+            assert!(
+                !matches!(b.sharing().status, SharingStatus::Refused(_)),
+                "refusing Introduce stopped replay at {} of {seen}",
+                b.editor().seen()
+            );
+            b.editor().seen() == seen
+                && path_of(b, first).is_some()
+                && path_of(b, last).is_some()
+                && b.notices().concat().contains("reached its change limit")
+        },
+    );
+    assert_eq!(track_names(&b), tracks);
+    assert_same_file(&a, &b, first);
+    assert_same_file(&a, &b, last);
+    assert_eq!(b.sharing().unsent, 1);
+    add_track(&mut b, "Mine");
+    b.tick();
+    assert_eq!(b.sharing().unsent, 2);
+    assert_eq!(b.editor().unsent().count(), 2);
+    assert!(is_connected(&b));
+    assert_eq!(
+        b.notices()
+            .concat()
+            .matches("reached its change limit")
+            .count(),
+        1
+    );
+
+    drop(limited);
+    let _raised = limit(seen + 2);
+    b.until("both kept changes sent after reconnect", |s| {
+        is_connected(s) && s.sharing().unsent == 0 && s.editor().seen() == seen + 2
+    });
+    a.open();
+    agree(&mut a, &mut b);
+}
+
+#[test]
+fn downloaded_media_needs_confirmation_after_reopening_offline() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("offline");
+    let server = moss_sync::Server::start(folder.path(), 0).unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    let mut owner = Rig::new("Anna");
+    owner.profile.set_tls_options(relay.options());
+    owner
+        .profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    let take = record(&mut owner, 1, 1024);
+    owner.share().unwrap();
+    owner.until("sent", |s| {
+        s.sharing().unsent == 0 && s.sharing().uploads == Some(0)
+    });
+
+    let mut guest = Rig::without_project("Ben");
+    guest.profile.set_tls_options(relay.options());
+    guest.join(&invite(&owner));
+    until([&mut guest], "downloaded", |[s]| path_of(s, take).is_some());
+    guest.close();
+    let mut untrusted = relay.options();
+    untrusted.extra_root_pem = None;
+    guest.profile.set_tls_options(untrusted);
+    guest.open();
+    guest.until("refused", |s| {
+        matches!(s.sharing().status, SharingStatus::Refused(_))
+    });
+    guest.until("checked locally", |s| s.sharing().uploads.is_some());
+    assert_eq!(guest.sharing().uploads, Some(1));
+    add_file(&mut guest, 2, 1024);
+    guest.save().unwrap();
+    guest.tick();
+    guest.until("new recording counted", |s| s.sharing().uploads == Some(2));
+    guest.profile.set_tls_options(relay.options());
+    guest.begin_share().unwrap();
+    guest.until("retry", |s| {
+        is_connected(s) && s.sharing().uploads == Some(0)
+    });
+}
+
+#[test]
+fn a_full_project_reports_the_upload_refusal_and_stays_connected() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("project-limit");
+    let server =
+        moss_sync::Server::start_with_project_limit(folder.path(), 0, None, 1_000_000, 0, 16_384)
+            .unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    let mut rig = Rig::new("Anna");
+    rig.profile.set_tls_options(relay.options());
+    rig.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    // The history fits, but the 32 KiB recording exceeds only the project limit.
+    let file = add_file(&mut rig, 32, 4096);
+    rig.share().unwrap();
+    until([&mut rig], "upload refusal", |[rig]| {
+        !rig.notices().is_empty()
+    });
+    let notice = rig.notices().concat();
+    assert!(notice.contains("A file could not be sent"), "{notice}");
+    assert!(
+        notice.contains("This project has reached its space on the sharing server"),
+        "{notice}"
+    );
+    assert!(is_connected(&rig));
+    assert_eq!(rig.sharing().uploads, Some(0));
+    assert!(notice.contains(&file.to_string()));
+    rig.open();
+    rig.until("first count after reopening", |s| {
+        s.sharing().uploads.is_some()
+    });
+    assert_eq!(rig.sharing().uploads, Some(1));
+    rig.until("refused again", |s| s.sharing().uploads == Some(0));
+    assert!(!rig.sharing().upload_errors.is_empty());
+}
+
+#[test]
+fn a_remote_server_keeps_the_project_when_anna_closes() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("relay");
+    let server = moss_sync::Server::start_with_key(folder.path(), 0, Some([0x12; 32])).unwrap();
+    let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    let address = relay.address().to_string();
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    a.profile.set_server(&address, &"ab".repeat(32)).unwrap();
+    let refusal = a.share().unwrap_err().to_string();
+    assert_eq!(
+        refusal,
+        "This server needs its server key to share a new project. Enter it in Settings → Sharing."
+    );
+    assert!(a.sharing().invite.is_none());
+    a.open();
+    assert_eq!(a.sharing().status, SharingStatus::NotShared);
+    a.profile.set_server(&address, &"12".repeat(32)).unwrap();
+    add_track(&mut a, "Piano");
+    a.begin_share().unwrap();
+    assert!(a.sharing().invite.is_none());
+    a.until("relay confirms creation", is_connected);
+    let link = invite(&a);
+    assert!(link.starts_with(&format!("moss+tls://{address}/")));
+    a.save().unwrap();
+    for key in ["12".repeat(32), "ab".repeat(32)] {
+        assert!(!link.contains(&key));
+        assert!(!a.notices().concat().contains(&key));
+        assert!(!format!("{:?}", a.history()).contains(&key));
+        for entry in fs::read_dir(a.song()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let bytes = fs::read(path).unwrap();
+                assert!(!bytes.windows(key.len()).any(|part| part == key.as_bytes()));
+                let raw = moss_sync::parse_key(&key).unwrap();
+                assert!(!bytes.windows(raw.len()).any(|part| part == raw));
+            }
+        }
+    }
+    assert!(!a.sharing().is_host);
+    assert!(!a.profile.folder().join("server").exists());
+    b.join(&link);
+    agree(&mut a, &mut b);
+    assert_eq!(track_names(&b), ["Piano"]);
+    add_track(&mut b, "Bass");
+    let take = record(&mut a, 1, 200_000);
+    agree(&mut a, &mut b);
+    until([&mut a, &mut b], "recording arrives", |[_, b]| {
+        path_of(b, take).is_some()
+    });
+    assert_same_file(&a, &b, take);
+    a.follow(true);
+    b.follow(true);
+    a.play_from(BAR);
+    play_together(&mut a, &mut b, BAR, 2 * BAR);
+    a.stop();
+    a.profile.set_server("", "").unwrap();
+    a.close();
+    b.close();
+    fs::remove_file(path_of(&b, take).unwrap()).unwrap();
+    b.join(&link);
+    b.until("Ben can fetch the recording without Anna", |s| {
+        s.sharing().status == SharingStatus::Connected && s.jobs().is_empty()
+    });
+    until([&mut b], "download after rejoining", |[b]| {
+        path_of(b, take).is_some()
+    });
+    assert_same_file(&a, &b, take);
+    add_track(&mut b, "Guitar");
+    b.until("the relay has Ben’s edit", |s| s.sharing().unsent == 0);
+    a.open();
+    agree(&mut a, &mut b);
+    assert_eq!(track_names(&a), ["Bass", "Guitar", "Piano", "Voice"]);
+    assert_eq!(invite(&a), link);
+    a.stop_sharing().unwrap();
+    a.share().unwrap();
+    assert_eq!(invite(&a), link);
+    assert!(!a.sharing().is_host);
+}
+
+#[test]
+fn joining_playing_and_fetching_four_mib_over_a_slow_relay() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("slow-relay");
+    let server = moss_sync::Server::start(folder.path(), 0).unwrap();
+    let fast = moss_sync::test_relay::Relay::start(server.address(), false);
+    let slow = moss_sync::test_relay::Relay::start(server.address(), true);
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    a.profile.set_tls_options(fast.options());
+    a.profile
+        .set_server(&fast.address().to_string(), "")
+        .unwrap();
+    b.profile.set_tls_options(slow.options());
+    a.share().unwrap();
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    a.follow(true);
+    b.follow(true);
+    let start = Instant::now();
+    b.play_from(BAR);
+    until([&mut a, &mut b], "both start on time", |rigs| {
+        rigs.iter().all(|rig| rig.playhead() > BAR as f64)
+    });
+    // A late command can seek past BAR. Observe a second position on both engines.
+    let (first, second) = (a.playhead(), b.playhead());
+    until([&mut a, &mut b], "both playheads advance", |[a, b]| {
+        a.playhead() > first && b.playhead() > second
+    });
+    let elapsed = start.elapsed();
+    // The proxy takes 150 ms each way, so the start is now 700 ms ahead.
+    assert!((650..900).contains(&elapsed.as_millis()), "{elapsed:?}");
+    assert!(distance(&[&mut a, &mut b]) < 50.0);
+    play_together(&mut a, &mut b, BAR, 2 * BAR);
+    b.stop();
+    // Outside the room several chunks can travel at once again.
+    a.follow(false);
+    b.follow(false);
+    // Stereo float32 at 8 bytes/frame. The line needs 16.78 s for the
+    // payload alone. Stop-and-wait would add at least 16 * 300 ms.
+    let file = record(&mut a, 42, 512 * 1024);
+    let start = Instant::now();
+    until([&mut a, &mut b], "four MiB", |[_, b]| {
+        path_of(b, file).is_some()
+    });
+    let elapsed = start.elapsed();
+    assert!(
+        (Duration::from_secs(16)..Duration::from_millis(19500)).contains(&elapsed),
+        "{elapsed:?}"
+    );
+    assert_same_file(&a, &b, file);
+}
+
+#[test]
+fn both_hear_the_downbeat_after_a_400_ms_round_trip() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("downbeat");
+    let server = moss_sync::Server::start(folder.path(), 0).unwrap();
+    let relay = moss_sync::test_relay::Relay::delayed(server.address(), Duration::from_millis(200));
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    a.share().unwrap();
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    let anna = add_downbeat(&mut a);
+    let ben = add_downbeat(&mut b);
+    agree(&mut a, &mut b);
+    until([&mut a, &mut b], "both instruments", |[a, b]| {
+        a.slot_state(anna).status == SlotStatus::Ready
+            && b.slot_state(ben).status == SlotStatus::Ready
+    });
+    a.follow(true);
+    b.follow(true);
+    a.play_from(BAR);
+    until([&mut a, &mut b], "the downbeat", |rigs| {
+        rigs.iter().all(|rig| rig.playhead() > BAR as f64 + 5000.)
+    });
+    for rig in [&mut a, &mut b] {
+        assert!(
+            rig.take_meters().levels.iter().any(|&level| level > 0.01),
+            "missed the first note"
+        );
+    }
+    assert!(distance(&[&mut a, &mut b]) < 50.);
+}
+
+#[test]
+fn play_together_during_a_relay_download() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    for (one_way, deadline) in [(75, 500), (150, 900)] {
+        play_during_download(
+            Duration::from_millis(one_way),
+            Duration::from_millis(deadline),
+        );
+    }
+}
+
+fn play_during_download(latency: Duration, deadline: Duration) {
+    let folder = TempFolder::new("play-download");
+    let server = moss_sync::Server::start(folder.path(), 0).unwrap();
+    let fast = moss_sync::test_relay::Relay::start(server.address(), false);
+    let slow = moss_sync::test_relay::Relay::delayed(server.address(), latency);
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    a.profile.set_tls_options(fast.options());
+    a.profile
+        .set_server(&fast.address().to_string(), "")
+        .unwrap();
+    b.profile.set_tls_options(slow.options());
+    a.share().unwrap();
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    let file = record(&mut a, 88, 160_000);
+    until(
+        [&mut a, &mut b],
+        "first chunk",
+        |[_, b]| matches!(b.file_state(file), FileState::Downloading(done) if done > 0.),
+    );
+    // The transfer was already running when they entered the room.
+    a.follow(true);
+    b.follow(true);
+    let start = Instant::now();
+    b.play_from(BAR);
+    until([&mut a, &mut b], "both start together", |rigs| {
+        assert!(start.elapsed() < deadline, "room echo missed its deadline");
+        rigs.iter().all(|rig| rig.playhead() > BAR as f64)
+    });
+    assert!(distance(&[&mut a, &mut b]) < 50.);
+    play_together(&mut a, &mut b, BAR, 2 * BAR);
+    assert!(path_of(&b, file).is_none());
+}
+
+#[test]
+fn two_stopped_listeners_upload_a_ninety_mb_take_at_link_speed() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("idle-room");
+    let server = moss_sync::Server::start(folder.path(), 0).unwrap();
+    let relay = moss_sync::test_relay::Relay::broadband(server.address());
+    let mut a = Rig::new("Anna");
+    let mut b = Rig::without_project("Ben");
+    a.profile.set_tls_options(relay.options());
+    b.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    a.share().unwrap();
+    b.join(&invite(&a));
+    agree(&mut a, &mut b);
+    a.follow(true);
+    until([&mut a, &mut b], "both listening", |[a, b]| {
+        person(a, "Ben").is_following && b.follow_state().is_following
+    });
+    let take = a.folder().join("take.wav");
+    fs::File::create(&take)
+        .unwrap()
+        .set_len(90_000_000)
+        .unwrap();
+    store(&a).put_file(take).unwrap();
+    add_track(&mut a, "Voice");
+    let start = Instant::now();
+    until([&mut a, &mut b], "the take is uploading", |[a, _]| {
+        a.sharing().uploads == Some(1)
+    });
+    until([&mut a, &mut b], "the upload is confirmed", |[a, b]| {
+        assert!(a.follow_state().is_following && b.follow_state().is_following);
+        assert!(!a.transport().playing && !b.transport().playing);
+        // 11.25 seconds of payload at 64 Mbit/s. Even full chunks sent
+        // one per round trip would need over 19 seconds.
+        assert!(
+            start.elapsed() < Duration::from_secs(16),
+            "upload stalled in the room"
+        );
+        a.sharing().uploads == Some(0)
+    });
+}
+
+#[test]
+fn play_and_stop_take_effect_only_once_on_an_eleven_hundred_ms_round_trip() {
+    if !moss_sync::test_relay::available() {
+        return;
+    }
+    let folder = TempFolder::new("long-trip");
+    let server = moss_sync::Server::start(folder.path(), 0).unwrap();
+    let relay = moss_sync::test_relay::Relay::delayed(server.address(), Duration::from_millis(550));
+    let mut a = Rig::new("Anna");
+    a.profile.set_tls_options(relay.options());
+    a.profile
+        .set_server(&relay.address().to_string(), "")
+        .unwrap();
+    a.share().unwrap();
+    a.until("the initial changes have made a round trip", |s| {
+        is_connected(s) && s.sharing().unsent == 0
+    });
+    a.follow(true);
+    let start = Instant::now();
+    a.play_from(BAR);
+    let mut last = a.playhead();
+    until([&mut a], "one scheduled start", |[a]| {
+        let elapsed = start.elapsed().as_millis();
+        let head = a.playhead();
+        assert!(head >= last, "jumped back at {elapsed} ms");
+        assert!(
+            elapsed >= 1900 || head < BAR as f64,
+            "started alone at {elapsed} ms"
+        );
+        assert!(elapsed < 2200 || head > BAR as f64, "uncapped lead");
+        last = head;
+        elapsed >= 2400 && head > BAR as f64
+    });
+
+    // Stop one beat before the bar line where drift correction would jump.
+    a.until("one beat before the bar", |a| {
+        a.playhead() >= (2 * BAR - TICKS_PER_QUARTER) as f64
+    });
+    let stopped = Instant::now();
+    a.stop();
+    assert!(!a.transport().playing);
+    a.until("Stop makes the round trip", |a| {
+        assert!(
+            !a.transport().playing,
+            "playback restarted {:?} after Stop",
+            stopped.elapsed()
+        );
+        stopped.elapsed() >= Duration::from_millis(1300)
+    });
 }

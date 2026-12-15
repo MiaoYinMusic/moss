@@ -321,18 +321,30 @@ impl Sounds {
         self.tick_parameters(core, true);
         self.renders = Renders::default();
         self.files = Files::default();
-        self.slots.hurry();
-        let start = Instant::now();
-        while !(self.slots.is_saved() && self.imports.is_empty()) && start.elapsed() < LAST_WORDS {
-            if self.slots.is_setting() {
-                self.tick_parameters(core, true);
-            }
-            self.slots.save(core);
-            self.imports.tick(core);
-            thread::sleep(Duration::from_millis(1));
-        }
+        self.finish_settings(core, true);
         self.slots = Slots::default();
         std::mem::take(&mut self.imports).close(core)
+    }
+
+    /// Before a disconnect question, capture the same settings as Close.
+    /// Leave imports and live gestures alone in case the user cancels.
+    pub fn finish_settings(&mut self, core: &mut Core, closing: bool) -> bool {
+        self.slots.hurry();
+        let mut changed = false;
+        let start = Instant::now();
+        while (!self.slots.is_saved() || (closing && !self.imports.is_empty()))
+            && start.elapsed() < LAST_WORDS
+        {
+            if self.slots.is_setting() {
+                self.tick_parameters(core, closing);
+            }
+            changed |= self.slots.save(core);
+            if closing {
+                self.imports.tick(core);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        changed || !self.slots.is_saved()
     }
 }
 

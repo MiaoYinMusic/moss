@@ -6,7 +6,7 @@ use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
 use moss_media::{Format, Sound, Store, write_wav};
-use moss_model::{FileHash, NewRecording, TrackId, TrackKind};
+use moss_model::{FileHash, NewRecording, TrackId, TrackKind, project_file};
 
 use super::task::{Signals, Task};
 use super::temporary::TemporaryFile;
@@ -30,8 +30,34 @@ struct Imported {
 impl Imports {
     /// Goes on with what was not finished when the project was closed.
     pub fn open(&mut self, core: &mut Core) {
-        let Some(list) = list_of(core) else { return };
-        let Ok(text) = fs::read_to_string(&list) else {
+        let Some(project) = core.editor.folder() else {
+            return;
+        };
+        let folder = core.profile.folder().join("imports");
+        let list = project
+            .local_id()
+            .map(|id| folder.join(format!("{id}.txt")));
+        if let Some(old) = core.unfinished_folder()
+            && project_file::check_directory(&old).is_ok()
+            && old.join("imports.txt").symlink_metadata().is_ok()
+            && !list
+                .as_ref()
+                .is_ok_and(|list| already_notified(&folder, list))
+        {
+            core.notice(IGNORED);
+        }
+        let Ok(list) = list else { return };
+        if project_file::check_directory(&folder).is_err() {
+            return;
+        }
+        let list = if list.exists() {
+            list
+        } else if let Some(old) = previous_list(&folder, &list) {
+            old
+        } else {
+            return;
+        };
+        let Ok(text) = project_file::open(&list).and_then(std::io::read_to_string) else {
             return;
         };
         // What does not work now will not work the next time, either.
@@ -50,14 +76,14 @@ impl Imports {
         let current = self.current.map(|(import, _)| import);
         let imports: Vec<_> = current.into_iter().chain(self.waiting).collect();
         // A project that is not on disk is gone with all that is in it.
-        let Some(list) = list_of(core).filter(|_| !imports.is_empty()) else {
+        let Some(project) = core.editor.folder().filter(|_| !imports.is_empty()) else {
             return Vec::new();
         };
         let text: String = imports.iter().filter_map(encode).collect();
         let write = || {
-            let folder = list.parent().unwrap_or(Path::new("."));
-            fs::create_dir_all(folder)?;
-            fs::write(&list, text)
+            let folder = core.profile.folder().join("imports");
+            project_file::directory(&folder)?;
+            project_file::write(&folder.join(format!("{}.txt", project.local_id()?)), text)
         };
         let is_written = write().is_ok();
         let lost = imports
@@ -212,11 +238,7 @@ impl FileImport {
                 .read_to_end(&mut head)
                 .map_err(problem)?;
             file.rewind().map_err(problem)?;
-            let copy = TemporaryFile::with_extension(&base.join("import"), extension_of(&head))
-                .map_err(problem)?;
-            let mut dest = File::options()
-                .write(true)
-                .open(copy.path())
+            let (copy, mut dest) = TemporaryFile::create(&base.join("import"), extension_of(&head))
                 .map_err(problem)?;
             std::io::copy(&mut file, &mut dest).map_err(problem)?;
             drop(dest);
@@ -315,10 +337,31 @@ fn open_visible(path: &Path) -> Result<File, SessionError> {
     Ok(file)
 }
 
-/// Where a project remembers its imports while it is closed.
-fn list_of(core: &Core) -> Option<PathBuf> {
-    Some(core.unfinished_folder()?.join("imports.txt"))
+// The old list can name any file on this Mac. Never even read it.
+fn already_notified(folder: &Path, list: &Path) -> bool {
+    if project_file::directory(folder).is_err() {
+        return false;
+    }
+    let marker = list.with_extension("ignored");
+    if marker.symlink_metadata().is_ok() {
+        return true;
+    }
+    let _ = project_file::write(&marker, []);
+    false
 }
+
+/// Older builds prefixed the name with the device number at shutdown.
+/// Look only in this profile, never inside a project supplied by somebody else.
+fn previous_list(folder: &Path, list: &Path) -> Option<PathBuf> {
+    let name = list.file_name()?.to_str()?;
+    fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
+        let file = entry.file_name();
+        let (device, rest) = file.to_str()?.split_once('-')?;
+        (rest == name && device.parse::<u64>().is_ok()).then(|| entry.path())
+    })
+}
+
+const IGNORED: &str = "Moss ignored the unfinished imports in this project folder. Import the files again if you need them.";
 
 /// `None` for a name that does not fit into a line of text.
 fn encode(import: &Import) -> Option<String> {
@@ -444,7 +487,11 @@ fn fetch(
     } else {
         // The store takes the extension from the name.
         let copy = scratch(extension)?;
-        std::fs::copy(path, copy.path()).map_err(problem)?;
+        if in_project {
+            project_file::copy(path, copy.path()).map_err(problem)?;
+        } else {
+            std::fs::copy(path, copy.path()).map_err(problem)?;
+        }
         store.put_file(copy.path())?
     };
     Ok(Imported {

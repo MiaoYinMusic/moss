@@ -363,3 +363,16 @@ fn a_count_in_before_bar_one_is_kept_out_of_the_comp() {
     );
     assert_eq!(spans[1].file, FileHash([1; 32]));
 }
+
+#[test]
+fn recording_notes_never_follow_a_stale_link() {
+    let folder = TempFolder::new("take-links");
+    let path = folder.path().join("voice.caf");
+    let outside = folder.path().join("private");
+    fs::write(&outside, "unchanged").unwrap();
+    std::os::unix::fs::symlink(&outside, path.with_extension("new")).unwrap();
+    let facts = Facts::of_lost_file(48_000.0, Bpm::default());
+    write_note(&path, &facts).unwrap();
+    assert_eq!(fs::read(outside).unwrap(), b"unchanged");
+    assert!(note_of(&path).symlink_metadata().unwrap().is_file());
+}

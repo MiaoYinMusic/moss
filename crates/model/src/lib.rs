@@ -37,6 +37,7 @@ pub use midifx::{
 mod play;
 mod print;
 mod project;
+pub mod project_file;
 mod recipe;
 mod refresh;
 mod stacks;

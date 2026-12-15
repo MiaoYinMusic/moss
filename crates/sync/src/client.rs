@@ -1,19 +1,24 @@
-use std::collections::VecDeque;
-use std::io::{self, Write};
-use std::net::{Shutdown, SocketAddr, TcpStream};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::connection::{Connection, Resolver};
+use crate::space;
 use crate::transfers::{Job, Transfers};
 use crate::wire::{self, Hello, Reply, Request, SILENCE, invalid, now};
+use crate::{Address, TlsOptions};
 use crate::{Change, Hash, Id, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room};
 
 #[derive(Clone)]
 pub struct ClientConfig {
-    pub address: SocketAddr,
+    pub address: Address,
+    pub tls: TlsOptions,
+    /// Used only for the initial creation request. Never included in an invitation.
+    pub key: Option<[u8; 32]>,
     pub project: Id,
     pub secret: [u8; 32],
     pub person: Id,
@@ -23,6 +28,121 @@ pub struct ClientConfig {
     pub seen: u64,
 }
 
+// A version 1 server can still send its original refusal.
+fn version_message(reason: String) -> String {
+    if reason.starts_with("Incompatible Moss protocol version") {
+        wire::VERSION_ERROR.into()
+    } else {
+        reason
+    }
+}
+
+/// Verify TLS and the protocol without creating a project or sending a key.
+/// Runs on the calling thread.
+pub fn check_server(address: &Address, tls: &TlsOptions) -> io::Result<()> {
+    if !matches!(address, Address::Tls { .. }) {
+        return Err(invalid(
+            "Enter the DNS name and port of the sharing server.",
+        ));
+    }
+    probe(address, tls, None)
+}
+
+impl crate::Invite {
+    /// Check the project and secret without joining, creating, or announcing a person.
+    pub fn check(&self, tls: &TlsOptions) -> io::Result<()> {
+        probe(&self.address, tls, Some(self))
+    }
+}
+
+/// Check the plain TCP listener before publishing it through the TLS relay.
+pub fn check_listener(address: std::net::SocketAddr) -> io::Result<()> {
+    // Leave room in the command's five seconds for startup and socket timer rounding.
+    let timeout = Duration::from_millis(4750);
+    let until = Instant::now() + timeout;
+    let socket = std::net::TcpStream::connect_timeout(&address, timeout)?;
+    socket.set_write_timeout(Some(wire::WRITE_WAIT))?;
+    socket.set_nodelay(true)?;
+    if matches!(
+        wire::greet(&socket, &probe_hello(None), until)?,
+        Reply::Checked
+    ) {
+        Ok(())
+    } else {
+        Err(invalid(
+            "Expected a Moss sharing server. Check the address and port.",
+        ))
+    }
+}
+
+fn probe_hello(invite: Option<&crate::Invite>) -> Hello {
+    Hello {
+        project: invite.map_or([0; 16], |i| i.project),
+        secret: invite.map_or([0; 32], |i| i.secret),
+        key: None,
+        create: false,
+        seen: if invite.is_some() {
+            wire::CHECK_INVITE
+        } else {
+            wire::CHECK_SERVER
+        },
+        person: Person {
+            id: [0; 16],
+            name: String::new(),
+            colour: 0,
+            status: Vec::new(),
+        },
+    }
+}
+
+fn probe(address: &Address, tls: &TlsOptions, invite: Option<&crate::Invite>) -> io::Result<()> {
+    let hello = probe_hello(invite);
+    let patience = match address {
+        Address::Local(_) => Duration::from_secs(3),
+        Address::Tls { .. } => SILENCE,
+    };
+    // The system resolver can block. Bound the entire check, including DNS.
+    let until = Instant::now() + patience;
+    match probe_reply(address, tls, &hello, until) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(e),
+        _ => Err(io::Error::other(address.unreachable())),
+    }
+}
+
+fn probe_reply(
+    address: &Address,
+    tls: &TlsOptions,
+    hello: &Hello,
+    until: Instant,
+) -> io::Result<()> {
+    let mut delay = BACKOFF;
+    loop {
+        let socket = Connection::connect(address, tls, &Resolver::default(), until)?;
+        let reply = wire::greet(&socket, hello, until);
+        drop(socket);
+        match reply {
+            Ok(Reply::Checked) => return Ok(()),
+            Ok(Reply::Refused(reason))
+                if hello.seen == wire::CHECK_INVITE && reason == wire::TOO_MANY_CONNECTIONS =>
+            {
+                if Instant::now() + delay >= until {
+                    return Err(invalid(reason));
+                }
+                thread::sleep(delay);
+                delay = next_delay(delay);
+            }
+            Ok(Reply::Refused(reason)) => return Err(invalid(version_message(reason))),
+            Err(e) if e.kind() != io::ErrorKind::InvalidData => return Err(e),
+            _ => {
+                return Err(invalid(
+                    "Expected a Moss sharing server. Check the address and port.",
+                ));
+            }
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Event {
     Connected,
@@ -30,6 +150,10 @@ pub enum Event {
         reason: String,
     },
     Refused {
+        reason: String,
+    },
+    /// Pending changes stay queued. Replay and file transfers continue.
+    ChangesPaused {
         reason: String,
     },
     Changes(Vec<(u64, Change)>),
@@ -65,7 +189,6 @@ pub enum Event {
 
 enum Command {
     Send(Change),
-    Room(u64, Room),
     Status,
     File(Job),
 }
@@ -76,14 +199,18 @@ type Waker = Arc<dyn Fn() + Send + Sync>;
 struct Shared {
     waker: Mutex<Option<Waker>>,
     stop: Arc<AtomicBool>,
-    socket: Mutex<Option<TcpStream>>,
+    socket: Mutex<Option<Arc<Connection>>>,
     status: Mutex<Option<Vec<u8>>>,
     offset: AtomicI64,
+    rtt: AtomicI64,
+    in_room: AtomicBool,
     // Odd while connected. Room commands expire with the connection.
     generation: AtomicU64,
 }
 
 pub struct Client {
+    remote: bool,
+    rooms: mpsc::Sender<(u64, Room)>,
     commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<Event>,
     shared: Arc<Shared>,
@@ -91,21 +218,53 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn connect(config: ClientConfig) -> Self {
+    /// Request creation once. Even if the welcome is lost, reconnect as a guest.
+    pub fn create(config: ClientConfig) -> Self {
+        Self::create_until(config, Instant::now() + SILENCE)
+    }
+
+    /// Include connection setup and the greeting in the caller's creation budget.
+    pub fn create_until(config: ClientConfig, until: Instant) -> Self {
+        Self::start(config, Some(until), Resolver::default())
+    }
+
+    /// Join only. Never sends a server key or creates a project.
+    pub fn join(config: ClientConfig) -> Self {
+        Self::start(config, None, Resolver::default())
+    }
+
+    pub(crate) fn start(
+        mut config: ClientConfig,
+        create_until: Option<Instant>,
+        resolver: Resolver,
+    ) -> Self {
+        let create_until = create_until.filter(|_| config.seen == 0);
+        if create_until.is_none() {
+            config.key = None;
+        }
+        let remote = matches!(config.address, Address::Tls { .. });
+        let (rooms, room_input) = mpsc::channel();
         let (commands, input) = mpsc::channel();
         let (output, events) = mpsc::sync_channel(128);
         let shared = Arc::new(Shared::default());
         let mut state = Worker {
+            resolver,
+            create_until,
             config,
             input,
+            room_input,
             output,
             shared: shared.clone(),
             pending: VecDeque::new(),
+            pending_ids: HashSet::new(),
+            pause_reason: None,
             status: Vec::new(),
             transfers: Transfers::new(shared.stop.clone()),
         };
         let worker = thread::spawn(move || state.run());
         Self {
+            remote,
+            rooms,
             commands,
             events,
             shared,
@@ -142,7 +301,8 @@ impl Client {
         Ok(())
     }
 
-    /// Queue until acknowledged. Keep a durable copy across app restarts.
+    /// Queue until acknowledged. Repeated pending IDs share one acknowledgement.
+    /// Keep a durable copy across app restarts.
     pub fn send(&self, change: Change) -> io::Result<()> {
         if change.bytes.len() > MAX_CHANGE {
             return Err(invalid("Split this change into groups of at most 4 MiB."));
@@ -180,7 +340,28 @@ impl Client {
                 "Wait for Moss to reconnect before controlling the room.",
             ));
         }
-        self.queue(Command::Room(generation, room))
+        self.rooms
+            .send((generation, room))
+            .map_err(|_| io::Error::other("Connection closed. Check the invite and reconnect."))?;
+        self.worker.thread().unpark();
+        Ok(())
+    }
+
+    /// Limit transfers during shared playback or while waiting for a room command.
+    pub fn set_in_room(&self, on: bool) {
+        if self.shared.in_room.swap(on, Ordering::Relaxed) != on {
+            self.worker.thread().unpark();
+        }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.remote
+    }
+
+    /// Best round trip of the last sixteen clean samples on this connection.
+    pub fn rtt_us(&self) -> Option<i64> {
+        let rtt = self.shared.rtt.load(Ordering::Relaxed);
+        (rtt > 0).then_some(rtt)
     }
 
     /// Replaces the last snapshot. Intermediate updates may be skipped.
@@ -209,7 +390,7 @@ impl Drop for Client {
         // Do not join a pending connect or disk operation on the UI thread.
         self.shared.stop.store(true, Ordering::Release);
         if let Some(socket) = self.shared.socket.lock().expect("connection").take() {
-            let _ = socket.shutdown(Shutdown::Both);
+            socket.close();
         }
         self.worker.thread().unpark();
     }
@@ -217,11 +398,84 @@ impl Drop for Client {
 
 #[derive(Default)]
 struct Clock {
+    outstanding: VecDeque<i64>,
+    probe: Option<i64>,
+    short_supported: bool,
+    hold_until: Option<Instant>,
+    busy_through: i64,
     samples: VecDeque<(i64, i64)>,
 }
 
 impl Clock {
-    fn sample(&mut self, t0: i64, server: i64, t1: i64) -> i64 {
+    fn ping(&mut self, probe: bool, busy: bool) -> io::Result<Request> {
+        let t0 = now();
+        track_ping(&mut self.outstanding, t0)?;
+        if busy {
+            self.busy_through = t0;
+        }
+        if probe {
+            self.probe = Some(t0);
+        }
+        Ok(Request::Ping {
+            t0: if probe { -t0 } else { t0 },
+        })
+    }
+
+    fn pong(
+        &mut self,
+        mut t0: i64,
+        time: i64,
+        received: i64,
+        transfers: &mut Transfers,
+        shared: &Shared,
+    ) -> bool {
+        // Old v2 servers echo the negative probe unchanged.
+        if self.probe == Some(t0.saturating_abs()) {
+            if t0 > 0 {
+                self.short_supported = true;
+            }
+            self.probe = None;
+            t0 = t0.saturating_abs();
+        }
+        // A long history frame can delay or coalesce pongs.
+        let Some(index) = self.outstanding.iter().position(|&t| t == t0) else {
+            return false;
+        };
+        self.outstanding.drain(..=index);
+        // The server read the ping somewhere between send and receipt.
+        // Sleep can invalidate even the fastest previous sample.
+        let bounds = time.saturating_sub(received)..=time.saturating_sub(t0);
+        if !bounds.contains(&shared.offset.load(Ordering::Relaxed)) {
+            self.samples.clear();
+        }
+        if t0 > self.busy_through && transfers.outstanding() == 0 {
+            self.hold_until = None;
+            let (rtt, offset) = self.sample(t0, time, received);
+            shared.offset.store(offset, Ordering::Relaxed);
+            shared.rtt.store(rtt, Ordering::Relaxed);
+            if self.short_supported {
+                transfers.enable_short_chunks(rtt as u64);
+                self.short_supported = false;
+            }
+        } else if self.samples.is_empty() {
+            // Use a provisional offset now, but never use a queued Pong to
+            // measure bandwidth. Drain the window for a clean heartbeat.
+            let midpoint = t0 + (received - t0) / 2;
+            shared
+                .offset
+                .store(time.saturating_sub(midpoint), Ordering::Relaxed);
+            shared.rtt.store(0, Ordering::Relaxed);
+            // A continuous stream of edits must still let files through
+            // between attempts to get a clean sample.
+            let at = Instant::now();
+            if self.hold_until.is_none_or(|until| at >= until + 2 * PING) {
+                self.hold_until = Some(at + 2 * PING);
+            }
+        }
+        true
+    }
+
+    fn sample(&mut self, t0: i64, server: i64, t1: i64) -> (i64, i64) {
         let rtt = t1 - t0;
         if self.samples.len() == 16 {
             self.samples.pop_front();
@@ -231,22 +485,56 @@ impl Clock {
         self.samples
             .iter()
             .min_by_key(|(delay, _)| delay)
-            .map_or(0, |(_, offset)| *offset)
+            .copied()
+            .unwrap_or_default()
     }
 }
 
 struct Worker {
+    create_until: Option<Instant>,
+    resolver: Resolver,
     config: ClientConfig,
     input: mpsc::Receiver<Command>,
+    room_input: mpsc::Receiver<(u64, Room)>,
     output: mpsc::SyncSender<Event>,
     shared: Arc<Shared>,
     pending: VecDeque<Change>,
+    pending_ids: HashSet<Id>,
+    pause_reason: Option<String>,
     status: Vec<u8>,
     transfers: Transfers,
 }
 
+// The first entries in pending have an ack but may still be waiting for
+// replay. Only the next unacknowledged entries occupy the sending window.
+#[derive(Default)]
+struct Window {
+    acknowledged: VecDeque<(Id, u64)>,
+    expected: HashMap<u64, Id>,
+    unacknowledged: usize,
+}
+
+const CHANGE_WINDOW: usize = 64;
+
+fn next_delay(delay: Duration) -> Duration {
+    (delay * 2).min(Duration::from_secs(5))
+}
+
 const BACKOFF: Duration = Duration::from_millis(200);
 const PING: Duration = Duration::from_secs(1);
+
+fn track_ping(outstanding: &mut VecDeque<i64>, t0: i64) -> io::Result<()> {
+    // At one ping per second this allows a maximum change in both
+    // directions at 256 kbit/s. Only a matching pong retires a ping.
+    if outstanding.len() >= 300 {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "The sharing server stopped answering. Check the connection.",
+        ));
+    }
+    outstanding.push_back(t0);
+    Ok(())
+}
 
 impl Worker {
     fn stopped(&self) -> bool {
@@ -282,24 +570,65 @@ impl Worker {
             while Instant::now() < until && !self.stopped() {
                 thread::park_timeout(until.saturating_duration_since(Instant::now()));
             }
-            delay = (delay * 2).min(Duration::from_secs(5));
+            delay = next_delay(delay);
         }
     }
 
     fn connect(&mut self, delay: &mut Duration) -> io::Result<()> {
+        // Only the first attempt may create, even if its welcome never arrives.
+        let create_until = self.create_until.take();
+        let key = self.config.key.take();
         let config = &self.config;
-        let mut socket = TcpStream::connect_timeout(&config.address, Duration::from_secs(2))?;
-        socket.set_nodelay(true)?;
-        socket.set_write_timeout(Some(SILENCE))?;
+        let socket = match Connection::connect(
+            &config.address,
+            &config.tls,
+            &self.resolver,
+            create_until.unwrap_or_else(|| Instant::now() + SILENCE),
+        ) {
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                // A new network can intercept TLS after a successful welcome.
+                // Never bypass verification or discard the queued edits.
+                if self.shared.generation.load(Ordering::Acquire) != 0 {
+                    if crate::connection::certificate_error(&e) {
+                        *delay = (*delay).max(Duration::from_secs(2));
+                    }
+                    return Err(e);
+                }
+                self.emit(Event::Refused {
+                    reason: e.to_string(),
+                });
+                return Ok(());
+            }
+            result => result?,
+        };
+        let socket = Arc::new(socket);
+        *self.shared.socket.lock().expect("connection") = Some(socket.clone());
+        let result = self.session(&socket, delay, create_until, key);
+        self.shared.socket.lock().expect("connection").take();
+        result
+    }
+
+    fn session(
+        &mut self,
+        socket: &Connection,
+        delay: &mut Duration,
+        create_until: Option<Instant>,
+        key: Option<[u8; 32]>,
+    ) -> io::Result<()> {
+        if self.stopped() {
+            return Ok(());
+        }
         if let Some(status) = self.shared.status.lock().expect("status").take() {
             self.status = status;
         }
-        socket.write_all(wire::PREFACE)?;
-        wire::write(
-            &socket,
+        let config = &self.config;
+        let welcome = wire::greet(
+            socket,
             &Hello {
                 project: config.project,
                 secret: config.secret,
+                key,
+                create: create_until.is_some(),
                 seen: config.seen,
                 person: Person {
                     id: config.person,
@@ -308,54 +637,83 @@ impl Worker {
                     status: self.status.clone(),
                 },
             },
+            create_until.unwrap_or_else(|| Instant::now() + SILENCE),
         )?;
-        let interrupt = socket.try_clone()?;
+        match welcome {
+            Reply::Welcome => (),
+            Reply::Refused(reason) if reason == wire::TOO_MANY_CONNECTIONS => {
+                return Err(io::Error::other(reason));
+            }
+            Reply::Refused(reason) => {
+                self.emit(Event::Refused {
+                    reason: version_message(reason),
+                });
+                return Ok(());
+            }
+            _ => return Err(invalid("Expected a Moss welcome.")),
+        }
         thread::scope(|scope| {
             let (tx, rx) = mpsc::sync_channel(4);
             let worker = thread::current();
-            let reader = &socket;
+            let reader = socket;
             thread::Builder::new().spawn_scoped(scope, move || {
                 loop {
-                    let message = wire::read(reader, wire::FRAME_LIMIT, Instant::now() + SILENCE);
+                    let message = wire::read(
+                        reader,
+                        wire::FRAME_LIMIT,
+                        wire::Deadline::Frame(Instant::now()),
+                    );
+                    if matches!(message, Ok(Reply::Alive)) {
+                        continue;
+                    }
                     let failed = message.is_err();
-                    let sent = tx.send(message);
+                    if failed {
+                        // Do this before sending to the bounded channel. Its
+                        // consumer might be blocked in a TLS or TCP write.
+                        reader.close();
+                    }
+                    // The worker may still be writing a large change when a Pong arrives.
+                    let sent = tx.send((message, now()));
                     worker.unpark();
                     if failed || sent.is_err() {
                         break;
                     }
                 }
             })?;
-            *self.shared.socket.lock().expect("connection") = Some(interrupt);
-            let result = self.pump(&socket, rx, delay);
-            self.shared.socket.lock().expect("connection").take();
+            let result = self.pump(socket, rx, delay);
             self.shared
                 .generation
                 .update(Ordering::Release, Ordering::Relaxed, |n| {
                     n.next_multiple_of(2)
                 });
-            let _ = socket.shutdown(Shutdown::Both);
+            socket.close();
             result
         })
     }
 
-    fn receive(&mut self, reply: Reply, sent: &mut VecDeque<(Id, Option<u64>)>) -> io::Result<()> {
+    fn receive(&mut self, reply: Reply, sent: &mut Window) -> io::Result<()> {
         match reply {
             Reply::Ack(id, number) if number > 0 => {
-                let Some((expected, ack)) = sent.iter_mut().find(|(_, ack)| ack.is_none()) else {
+                if sent.unacknowledged == 0 {
                     return Err(invalid("Unexpected acknowledgement."));
-                };
-                if *expected != id {
+                }
+                if self.pending[sent.acknowledged.len()].id != id {
                     return Err(invalid("Acknowledgement out of order."));
                 }
-                *ack = Some(number);
+                sent.unacknowledged -= 1;
+                sent.acknowledged.push_back((id, number));
+                if number > self.config.seen && sent.expected.insert(number, id).is_some() {
+                    return Err(invalid("Duplicate acknowledgement number."));
+                }
             }
             Reply::Change(number, change)
                 if self.config.seen.checked_add(1) == Some(number)
                     && change.bytes.len() <= MAX_CHANGE =>
             {
                 if sent
-                    .iter()
-                    .any(|(id, n)| *n == Some(number) && *id != change.id)
+                    .expected
+                    .remove(&number)
+                    .is_some_and(|id| id != change.id)
                 {
                     return Err(invalid("Acknowledgement disagrees with project history."));
                 }
@@ -373,6 +731,8 @@ impl Worker {
             }
             reply @ (Reply::Available(_)
             | Reply::Missing(_)
+            | Reply::ProjectFull(_)
+            | Reply::UploadFull(_)
             | Reply::Uploaded(_)
             | Reply::BadHash(_)
             | Reply::Chunk { .. }
@@ -386,97 +746,168 @@ impl Worker {
 
         // An ack can overtake replay. Keep the change eligible for retry
         // until its place in history has reached the application queue.
-        while let Some(&(id, Some(number))) = sent.front()
+        while let Some(&(id, number)) = sent.acknowledged.front()
             && number <= self.config.seen
         {
-            sent.pop_front();
+            sent.acknowledged.pop_front();
+            self.pending_ids.remove(&id);
             self.pending.pop_front();
             self.emit(Event::Acknowledged { id, number });
         }
         Ok(())
     }
 
-    fn pump(
-        &mut self,
-        socket: &TcpStream,
-        rx: mpsc::Receiver<io::Result<Reply>>,
-        delay: &mut Duration,
-    ) -> io::Result<()> {
-        loop {
-            if self.stopped() {
-                return Ok(());
-            }
-            match rx.try_recv() {
-                Ok(Ok(Reply::Welcome)) => break,
-                Ok(Ok(Reply::Refused(reason))) => {
-                    self.emit(Event::Refused { reason });
-                    return Ok(());
+    fn command(&mut self, socket: &Connection, command: Command) -> io::Result<()> {
+        match command {
+            Command::Send(change) => {
+                // A second copy could look like a retry to a server
+                // still draining a batch refused for lack of space.
+                if self.pending_ids.insert(change.id) {
+                    self.pending.push_back(change);
                 }
-                Ok(Err(e)) => return Err(e),
-                Ok(_) => return Err(invalid("Expected a Moss welcome.")),
-                Err(mpsc::TryRecvError::Empty) => thread::park(),
-                Err(_) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            }
+            Command::File(job) => self.transfers.push(job),
+            Command::Status => {
+                let status = self.shared.status.lock().expect("status").take();
+                if let Some(status) = status {
+                    self.status = status;
+                    wire::write(socket, &Request::Status(self.status.clone()))?;
+                }
             }
         }
-        *delay = BACKOFF;
+        Ok(())
+    }
+
+    fn pump(
+        &mut self,
+        socket: &Connection,
+        rx: mpsc::Receiver<(io::Result<Reply>, i64)>,
+        delay: &mut Duration,
+    ) -> io::Result<()> {
+        let connected = Instant::now();
         self.transfers.reconnect();
+        self.shared.rtt.store(0, Ordering::Relaxed);
+        let remote = matches!(self.config.address, Address::Tls { .. });
+        let mut awaiting_room = None;
+        let mut room_number = 0;
         let generation = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.emit(Event::Connected);
-        let mut sent = VecDeque::new();
-        let mut ping = Instant::now();
-        let mut clock = Clock::default();
-        let mut outstanding = VecDeque::new();
+        let mut sent = Window::default();
+        let mut retry_at = None;
+        let mut retry_delay = PING;
+        let mut ping = connected;
+        let mut clock = Clock {
+            hold_until: remote.then_some(connected + 2 * PING),
+            ..Clock::default()
+        };
         while !self.stopped() {
             let mut idle = true;
-            if let Ok(message) = rx.try_recv() {
+            if let Ok((message, received)) = rx.try_recv() {
                 idle = false;
                 match message? {
-                    Reply::Pong { t0, time } if outstanding.pop_front() == Some(t0) => {
-                        let offset = clock.sample(t0, time, now());
-                        self.shared.offset.store(offset, Ordering::Relaxed);
+                    Reply::Refused(reason)
+                        if matches!(
+                            reason.as_str(),
+                            space::FULL | space::PROJECT_FULL | space::CHANGE_LIMIT
+                        ) =>
+                    {
+                        // The server skipped the unacknowledged tail. An earlier
+                        // ack can still be waiting for its place in replay.
+                        sent.unacknowledged = 0;
+                        retry_at = Some(Instant::now() + retry_delay);
+                        retry_delay = (retry_delay * 2).min(Duration::from_secs(60));
+                        if self.pause_reason.as_ref() != Some(&reason) {
+                            self.pause_reason = Some(reason.clone());
+                            self.emit(Event::ChangesPaused { reason });
+                        }
                     }
-                    reply => self.receive(reply, &mut sent)?,
+                    Reply::Refused(reason) => {
+                        self.emit(Event::Refused { reason });
+                        return Ok(());
+                    }
+                    Reply::Pong { t0, time } => {
+                        // A relay that repeatedly welcomes and then drops us
+                        // must not trigger a tight reconnect loop.
+                        if clock.pong(t0, time, received, &mut self.transfers, &self.shared)
+                            && connected.elapsed() >= 5 * PING
+                        {
+                            *delay = BACKOFF;
+                        }
+                    }
+                    reply => {
+                        if matches!(reply, Reply::Ack(..)) {
+                            retry_at = None;
+                        }
+                        if let Reply::Room(room) = &reply
+                            && room.number > room_number
+                        {
+                            room_number = room.number;
+                            awaiting_room = None;
+                        }
+                        // Older servers can start replay before the initial probe.
+                        if matches!(reply, Reply::Change(..)) {
+                            clock.busy_through = now();
+                        }
+                        self.receive(reply, &mut sent)?;
+                        if self.pending.is_empty() {
+                            self.pause_reason = None;
+                            retry_delay = PING;
+                        }
+                    }
                 }
             }
             if Instant::now() >= ping {
-                if outstanding.len() >= 10 {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                let t0 = now();
-                wire::write(socket, &Request::Ping { t0 })?;
-                outstanding.push_back(t0);
+                let request = clock.ping(
+                    remote && ping == connected,
+                    self.transfers.outstanding() > 0,
+                )?;
+                wire::write(socket, &request)?;
                 ping = Instant::now() + PING;
+            }
+            // A transport command can pass the whole backlog of edits and files.
+            if let Ok((when, room)) = self.room_input.try_recv() {
+                if when == generation {
+                    awaiting_room = Some(Instant::now() + Duration::from_secs(2));
+                    wire::write(socket, &Request::Room(room))?;
+                }
+                continue;
             }
             if let Ok(command) = self.input.try_recv() {
                 idle = false;
-                match command {
-                    Command::Send(change) => self.pending.push_back(change),
-                    Command::File(job) => self.transfers.push(job),
-                    Command::Status => {
-                        let status = self.shared.status.lock().expect("status").take();
-                        if let Some(status) = status {
-                            self.status = status;
-                            wire::write(socket, &Request::Status(self.status.clone()))?;
-                        }
-                    }
-                    Command::Room(when, room) => {
-                        if when == generation {
-                            wire::write(socket, &Request::Room(room))?;
-                        }
-                    }
-                }
+                self.command(socket, command)?;
             }
-            if sent.len() < 8
-                && let Some(change) = self.pending.get(sent.len())
+            // While paused, retry only the first refused change. Its ack
+            // opens the window for later edits again.
+            if sent.unacknowledged < CHANGE_WINDOW
+                && retry_at.is_none_or(|at| sent.unacknowledged == 0 && Instant::now() >= at)
+                && let Some(change) = self
+                    .pending
+                    .get(sent.acknowledged.len() + sent.unacknowledged)
             {
                 idle = false;
                 wire::write(socket, &Request::Send(change.clone()))?;
-                sent.push_back((change.id, None));
+                sent.unacknowledged += 1;
             }
-            if let Some(request) = self.transfers.request() {
+            if let Some(event) = self.transfers.finished() {
+                idle = false;
+                self.emit(event);
+            }
+            // A newer command can replace our echo in the server's outbox.
+            if awaiting_room.is_some_and(|until| Instant::now() >= until) {
+                awaiting_room = None;
+            }
+            let in_room = awaiting_room.is_some() || self.shared.in_room.load(Ordering::Relaxed);
+            self.transfers.set_room(in_room);
+            if (!remote || clock.hold_until.is_none_or(|until| Instant::now() >= until))
+                && let Some(request) = self.transfers.request()
+            {
                 idle = false;
                 match request {
-                    Ok(request) => wire::write(socket, &request)?,
+                    Ok(request) => {
+                        // A pong just after the last chunk still includes its delay.
+                        clock.busy_through = now();
+                        wire::write(socket, &request)?;
+                    }
                     Err(event) => self.emit(event),
                 }
             }
@@ -493,12 +924,185 @@ mod tests {
     use super::*;
 
     #[test]
+    fn heartbeat_continues_during_an_ordinary_chunk_write() {
+        use crate::{CHUNK_SIZE, tests};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let temp = tests::Temp::new();
+        let config = tests::config(listener.local_addr().unwrap(), 1);
+        let remote = matches!(config.address, Address::Tls { .. });
+        let (rooms, room_input) = mpsc::channel();
+        let (commands, input) = mpsc::channel();
+        let (output, events) = mpsc::sync_channel(128);
+        let shared = Arc::new(Shared::default());
+        let mut transfers = Transfers::new(shared.stop.clone());
+        let (started, writing) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        transfers.before_write = Some(Box::new(move |_| {
+            started.send(()).unwrap();
+            let _ = wait.recv_timeout(5 * PING);
+            Ok(())
+        }));
+        let mut worker = Worker {
+            create_until: None,
+            config,
+            resolver: Resolver::default(),
+            shared: shared.clone(),
+            input,
+            room_input,
+            output,
+            pending: VecDeque::new(),
+            pending_ids: HashSet::new(),
+            pause_reason: None,
+            status: Vec::new(),
+            transfers,
+        };
+        let client = Client {
+            remote,
+            rooms,
+            commands,
+            events,
+            shared,
+            worker: thread::spawn(move || worker.run()),
+        };
+        let (socket, _) = tests::accept_hello(&listener);
+        wire::write(&socket, &Reply::Welcome).unwrap();
+        let next = || wire::read::<Request>(&socket, 1024, Instant::now() + 3 * PING).unwrap();
+        assert!(matches!(next(), Request::Ping { .. }));
+        let hash = [1; 32];
+        client.download(hash, &temp.0);
+        assert!(matches!(next(), Request::Get { offset: 0, .. }));
+        wire::write(
+            &socket,
+            &Reply::Chunk {
+                hash,
+                offset: 0,
+                total: CHUNK_SIZE as u64 + 1,
+                bytes: vec![1; CHUNK_SIZE],
+            },
+        )
+        .unwrap();
+        writing.recv_timeout(3 * PING).unwrap();
+        let Request::Ping { t0 } = next() else {
+            panic!("expected a heartbeat during the write")
+        };
+        wire::write(&socket, &Reply::Pong { t0, time: now() }).unwrap();
+        assert_eq!(client.poll(), [Event::Connected]);
+        release.send(()).unwrap();
+        assert!(matches!(next(), Request::Get { offset, .. } if offset == CHUNK_SIZE as u64));
+        assert!(
+            matches!(client.poll().as_slice(), [Event::FileProgress { done, .. }] if *done == CHUNK_SIZE as u64)
+        );
+    }
+
+    #[test]
+    fn old_server_echo_keeps_original_v2_requests() {
+        let mut clock = Clock::default();
+        let mut transfers = Transfers::default();
+        let shared = Shared::default();
+        let Request::Ping { t0 } = clock.ping(true, false).unwrap() else {
+            panic!()
+        };
+        assert!(t0 < 0);
+        let time = now();
+        assert!(clock.pong(t0, time, time, &mut transfers, &shared));
+        assert!(clock.outstanding.is_empty());
+        assert!(clock.probe.is_none());
+        transfers.set_room(true);
+        transfers.push(Job {
+            hash: [0; 32],
+            path: PathBuf::new(),
+            upload: false,
+        });
+        assert!(matches!(transfers.request(), Some(Ok(Request::Get { .. }))));
+    }
+
+    #[test]
+    fn busy_probe_cannot_extend_the_deadline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let invite = crate::Invite::new(addr).unwrap();
+        let until = Instant::now() + Duration::from_millis(150);
+        let worker = thread::spawn(move || {
+            probe_reply(
+                &addr.into(),
+                &TlsOptions::default(),
+                &probe_hello(Some(&invite)),
+                until,
+            )
+        });
+        let (socket, _) = crate::tests::accept_hello(&listener);
+        wire::write(&socket, &Reply::Refused(wire::TOO_MANY_CONNECTIONS.into())).unwrap();
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().to_string(),
+            wire::TOO_MANY_CONNECTIONS
+        );
+    }
+
+    #[test]
+    fn unanswered_pings_end_a_one_way_connection() {
+        let mut pending = VecDeque::new();
+        // A 4 MiB frame at 256 kbit/s can queue over two minutes of pongs.
+        for t in 0..150 {
+            track_ping(&mut pending, t).unwrap();
+        }
+        assert!((150..=300).any(|t| track_ping(&mut pending, t).is_err()));
+    }
+
+    #[test]
+    fn a_busy_connection_accepts_its_first_clock_sample() {
+        let mut clock = Clock::default();
+        let shared = Shared::default();
+        let Request::Ping { t0 } = clock.ping(false, true).unwrap() else {
+            panic!()
+        };
+        let hours = 8 * 3600 * 1_000_000_i64;
+        let time = t0 + 50_000 + hours;
+        assert!(clock.pong(t0, time, t0 + 100_000, &mut Transfers::default(), &shared));
+        assert_eq!(shared.offset.load(Ordering::Relaxed), hours);
+    }
+
+    #[test]
+    fn repeated_busy_pongs_leave_time_for_transfers() {
+        let mut clock = Clock::default();
+        let shared = Shared::default();
+        for _ in 0..2 {
+            let Request::Ping { t0 } = clock.ping(false, true).unwrap() else {
+                panic!()
+            };
+            assert!(clock.pong(t0, t0 + 1, t0 + 2, &mut Transfers::default(), &shared));
+            if clock
+                .hold_until
+                .is_some_and(|until| until <= Instant::now())
+            {
+                return;
+            }
+            clock.hold_until = Some(Instant::now() - PING);
+        }
+        panic!("each busy pong extended the pause");
+    }
+
+    #[test]
+    fn a_sleep_invalidates_even_a_faster_clock_sample() {
+        let mut clock = Clock::default();
+        let shared = Shared::default();
+        clock.sample(100, 101, 102);
+        let t0 = 200;
+        clock.outstanding.push_back(t0);
+        clock.busy_through = t0;
+        let hours = 8 * 3600 * 1_000_000_i64;
+        let time = t0 + 50_000 + hours;
+        assert!(clock.pong(t0, time, t0 + 100_000, &mut Transfers::default(), &shared));
+        assert_eq!(shared.offset.load(Ordering::Relaxed), hours);
+    }
+
+    #[test]
     fn clock_forgets_the_old_minimum_after_sixteen_new_samples() {
         let mut clock = Clock::default();
-        assert_eq!(clock.sample(100, 201, 102), 100);
+        assert_eq!(clock.sample(100, 201, 102), (2, 100));
         for _ in 0..15 {
-            assert_eq!(clock.sample(100, 201, 140), 100);
+            assert_eq!(clock.sample(100, 201, 140), (2, 100));
         }
-        assert_eq!(clock.sample(100, 201, 140), 81);
+        assert_eq!(clock.sample(100, 201, 140), (40, 81));
     }
 }

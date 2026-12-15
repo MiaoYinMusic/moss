@@ -158,8 +158,10 @@ mod tests {
         let invite = moss_sync::Invite::new(host.address()).unwrap();
         assert!(!is_host_of(&profile, &invite.project));
         make_room_for(&profile, &invite.project).unwrap();
-        let client = moss_sync::Client::connect(moss_sync::ClientConfig {
+        let client = moss_sync::Client::create(moss_sync::ClientConfig {
             address: invite.address,
+            key: None,
+            tls: Default::default(),
             project: invite.project,
             secret: invite.secret,
             person: [1; 16],

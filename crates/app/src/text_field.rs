@@ -143,6 +143,9 @@ pub struct TextField {
     caret_visible: bool,
     /// The text was refused.
     pub is_wrong: bool,
+    pub(crate) masked: bool,
+    /// Keep readable text, such as an invitation, out of diagnostic dumps.
+    pub(crate) sensitive: bool,
 }
 
 #[derive(Clone)]
@@ -177,6 +180,8 @@ impl TextField {
             blink: None,
             caret_visible: true,
             is_wrong: false,
+            masked: false,
+            sensitive: false,
         }
     }
 
@@ -229,7 +234,7 @@ impl TextField {
             return;
         }
         // All intermediate spellings and the final commit are one undo step.
-        if self.marked.is_none() {
+        if !self.masked && self.marked.is_none() {
             if self.undo.len() == 100 {
                 self.undo.remove(0);
             }
@@ -259,6 +264,9 @@ impl TextField {
     }
 
     fn history(&mut self, redo: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         let (from, to) = if redo {
             (&mut self.redo, &mut self.undo)
         } else {
@@ -274,7 +282,7 @@ impl TextField {
 
     fn copy_selection(&mut self, cut: bool, window: &Window, cx: &mut Context<Self>) {
         let range = self.value.selection();
-        if !range.is_empty() {
+        if !self.masked && !range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text()[range.clone()].into()));
             if cut {
                 self.replace(range, "", false, None, window, cx);
@@ -426,6 +434,9 @@ impl EntityInputHandler for TextField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.masked {
+            return None;
+        }
         let bytes = byte_range(self.text(), range);
         *actual = Some(self.value.utf16(bytes.clone()));
         Some(self.text()[bytes].to_owned())
@@ -569,6 +580,9 @@ impl TextField {
         let text = if self.text().is_empty() {
             style.color = theme::text_dim();
             self.placeholder.clone()
+        } else if self.masked {
+            // Keep byte offsets identical for selection and scrolling.
+            "*".repeat(self.text().len()).into()
         } else {
             style.color = theme::text();
             self.text().to_owned().into()

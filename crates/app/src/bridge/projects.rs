@@ -190,11 +190,7 @@ impl ProjectStore {
         if path.extension().is_none_or(|ext| ext != "moss") || !path.is_dir() {
             return Err("Choose a project folder ending in .moss.".into());
         }
-        let (mut editor, notice) = Editor::open(path, me.clone()).map_err(sentence)?;
-        if editor.me() == me.id && editor.project().person(me.id) != Some(&me) {
-            editor.introduce(&me).map_err(sentence)?;
-        }
-        Ok((editor, notice))
+        Session::prepare_open(path, me).map_err(sentence)
     }
 
     pub fn create(folder: &Path, name: &str, me: Person) -> Result<Editor, String> {
@@ -275,17 +271,6 @@ pub fn start_event(
     setup: Setup,
     cx: &App,
 ) -> Task<Result<Outcome, String>> {
-    dispatch(store, event, folder, setup, Session::join, cx)
-}
-
-fn dispatch(
-    store: &ProjectStore,
-    event: &StartEvent,
-    folder: Option<PathBuf>,
-    setup: Setup,
-    join: fn(&str, &Path, Setup) -> Result<Session, SessionError>,
-    cx: &App,
-) -> Task<Result<Outcome, String>> {
     let store = store.clone();
     let event = event.clone();
     let prompt = match event {
@@ -346,10 +331,14 @@ fn dispatch(
                 name,
             } => {
                 check_invite(&invite)?;
-                let path = cx
-                    .background_spawn(async move { ProjectStore::destination(&folder, &name) })
+                let tls = setup.profile.tls_options();
+                let editor = cx
+                    .background_spawn(async move {
+                        let path = ProjectStore::destination(&folder, &name)?;
+                        Session::prepare_join(&invite, &path, me, tls).map_err(sentence)
+                    })
                     .await?;
-                join(&invite, &path, setup)
+                Session::finish_join(editor, setup)
             }
             StartEvent::OpenPanel | StartEvent::ChooseFolder => return Ok(Outcome::Cancelled),
         }
@@ -585,38 +574,55 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn join_passes_the_full_invite_and_a_fresh_copy_path(cx: &mut TestAppContext) {
-        fn invite() -> String {
-            format!(
-                "moss://127.0.0.1:4050/{}/{}",
-                "ab".repeat(16),
-                "cd".repeat(32)
-            )
+    async fn join_through_the_tls_relay_from_the_start_window(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
         }
-        fn join(link: &str, path: &Path, setup: Setup) -> Result<Session, SessionError> {
-            assert_eq!(link, invite());
-            assert!(path.ends_with("Duet.moss") && !path.exists());
-            Session::create(path, setup)
-        }
+        let mut owner = Rig::new("Anna");
+        let server = moss_sync::Server::start(owner.folder().join("relay"), 0).unwrap();
+        let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+        owner.profile.set_tls_options(relay.options());
+        owner
+            .profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        owner.share().unwrap();
+        owner.until("shared", |s| s.sharing().unsent == 0);
+        let invite = owner.sharing().invite.clone().unwrap();
         let rig = Rig::without_project("Sam");
+        rig.profile.set_tls_options(relay.options());
         let store = store(&rig);
         let data = store.start_data(Some(rig.folder().to_owned())).unwrap();
         let (view, cx) = cx.add_window_view(|window, cx| StartWindow::new(data, false, window, cx));
         let mut events = cx.events(&view);
         cx.simulate_resize(size(px(610.), px(500.)));
         click(cx, "join-invite");
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(invite()));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(invite.clone()));
         cx.simulate_keystrokes("cmd-v enter");
         cx.simulate_input("Duet");
         click(cx, "choose-project");
         let event = events.try_recv().unwrap();
         let result = cx
-            .update(|_, cx| dispatch(&store, &event, None, rig.setup(), join, cx))
+            .update(|_, cx| start_event(&store, &event, None, rig.setup(), cx))
             .await
             .unwrap();
-        assert!(matches!(result, Outcome::Opened { .. }));
+        let Outcome::Opened { mut session, .. } = result else {
+            panic!("join failed")
+        };
+        assert_eq!(session.path(), Some(rig.folder().join("Duet.moss")));
+        assert_eq!(session.sharing().invite.as_ref(), Some(&invite));
+        let start = std::time::Instant::now();
+        while session.project().name() != "Song" {
+            session.tick();
+            assert!(start.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            session.sharing().status,
+            moss_session::SharingStatus::Connected
+        );
         assert!(
-            cx.update(|_, cx| dispatch(&store, &event, None, rig.setup(), join, cx))
+            cx.update(|_, cx| start_event(&store, &event, None, rig.setup(), cx))
                 .await
                 .is_err()
         );

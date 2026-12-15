@@ -65,8 +65,11 @@ class Player:
         self.script = self.folder / script
         self.script.touch(exist_ok=False)
         self.number = 0
+        # The pair passes the invite from one copy to the other, so it asks
+        # for it in the state that Moss otherwise keeps without the secret.
         env = dict(os.environ, HOME=str(self.folder),
-                   MOSS_DRIVE_SETTINGS=str(self.folder / "settings"))
+                   MOSS_DRIVE_SETTINGS=str(self.folder / "settings"),
+                   MOSS_DRIVE_INCLUDE_INVITE="1")
         # One can have plug-ins that the other does not have.
         env["MOSS_DRIVE_PLUGINS"] = os.getenv("MOSS_DRIVE_PLUGINS_" + self.name.upper(), "")
         if Path(story).name == "drive-everything.py":

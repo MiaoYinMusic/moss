@@ -106,9 +106,7 @@ impl People {
     /// Beside the share button, if the project is shared. Those who play together
     /// are invited to be joined by name.
     pub fn together_button(&self, session: &Session) -> Option<Stateful<Div>> {
-        if session.sharing().status == SharingStatus::NotShared {
-            return None;
-        }
+        session.sharing().invite.as_ref()?;
         let is_on = session.follow_state().is_following;
         let other = self.online.iter().find(|p| p.together && !p.you);
         let is_invited = other.is_some() && !is_on;
@@ -191,9 +189,10 @@ impl People {
     pub fn share_event(&self, session: &mut Session, event: &ShareEvent) -> Result<(), String> {
         match event {
             // The others get the sounds of the plugins as they are saved.
-            ShareEvent::Share => session.save().and_then(|()| session.share()),
+            ShareEvent::Share => session.save().and_then(|()| session.begin_share()),
+            ShareEvent::Retry => session.begin_share(),
             ShareEvent::StopSharing => session.stop_sharing(),
-            ShareEvent::Close => Ok(()),
+            ShareEvent::Close | ShareEvent::Join => Ok(()),
         }
         .map_err(|e| e.to_string())
     }
@@ -380,6 +379,8 @@ fn presence(
     let share = ShareData {
         state,
         unsent: sharing.unsent,
+        uploads: sharing.uploads,
+        upload_errors: sharing.upload_errors.clone(),
         invite: sharing.invite.clone(),
         people: people.clone(),
         is_host: sharing.is_host,
@@ -509,6 +510,145 @@ mod tests {
         assert_ne!(third, theme::track(3).wave);
     }
 
+    fn relay_project() -> (Rig, moss_sync::Server, moss_sync::test_relay::Relay) {
+        let mut rig = Rig::new("Lee");
+        let server = moss_sync::Server::start(rig.folder().join("relay"), 0).unwrap();
+        let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+        rig.profile.set_tls_options(relay.options());
+        rig.profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        rig.share().unwrap();
+        rig.until("edits sent", |s| s.sharing().unsent == 0);
+        rig.close();
+        (rig, server, relay)
+    }
+
+    #[gpui::test]
+    fn try_again_reconnects_without_writing_history(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let (mut rig, _server, relay) = relay_project();
+        let mut untrusted = relay.options();
+        untrusted.extra_root_pem = None;
+        rig.profile.set_tls_options(untrusted);
+        rig.open();
+        rig.until("refused", |s| {
+            matches!(s.sharing().status, SharingStatus::Refused(_))
+        });
+        rig.profile.set_tls_options(relay.options());
+        let before = rig.history().len();
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut events = cx.events(&dialog);
+        let mut bridge = People::default();
+        cx.update(|_, cx| bridge.changed(&rig, &Changed::default(), None, None, Some(&dialog), cx));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("retry-share").unwrap().center();
+        cx.simulate_click(button, Default::default());
+        bridge
+            .share_event(&mut rig, &events.try_recv().unwrap())
+            .unwrap();
+        assert_eq!(rig.history().len(), before);
+        rig.until("reconnected", |s| {
+            s.sharing().status == SharingStatus::Connected
+        });
+    }
+
+    #[gpui::test]
+    fn relay_invite_waits_for_the_scan_and_both_uploads(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        use moss_media::{Format, write_wav};
+        use std::fs;
+
+        let (mut rig, _server, _relay) = relay_project();
+        let store = moss_media::Store::open(rig.song().join("files")).unwrap();
+        let recordings = [12_000, 48_000].map(|frames| {
+            let path = rig.folder().join(format!("{frames}.wav"));
+            write_wav(&path, &vec![0.25; frames], 48_000., 1, Format::Float32).unwrap();
+            (store.put_file(&path).unwrap(), path)
+        });
+        let project = fs::read_dir(rig.folder().join("relay"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.is_dir())
+            .unwrap();
+        rig.open();
+        assert_eq!(rig.sharing().unsent, 0);
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut bridge = People::default();
+        let mut refresh = |rig: &Rig| {
+            let changed = rig.changes.last().unwrap();
+            cx.update(|_, cx| bridge.changed(rig, changed, None, None, Some(&dialog), cx));
+            cx.run_until_parked();
+            cx.debug_bounds("copy-invite").is_some()
+        };
+        assert_eq!(rig.sharing().uploads, None);
+        assert!(!refresh(&rig), "the first scan has not returned");
+        let mut remaining = Vec::new();
+        crate::bridge::support::until([&mut rig], "Copy", |[rig]| {
+            let visible = refresh(rig);
+            if rig.jobs().iter().any(|job| job.kind == JobKind::Sending) {
+                remaining.push(rig.sharing().uploads.unwrap());
+                assert!(!visible);
+            }
+            if visible {
+                for (hash, path) in &recordings {
+                    let published = fs::read(project.join(hash.to_string())).unwrap();
+                    assert!(published == fs::read(path).unwrap());
+                }
+            }
+            visible
+        });
+        remaining.dedup();
+        assert_eq!(remaining, [2, 1]);
+        assert_eq!(rig.sharing().uploads, Some(0));
+    }
+
+    #[gpui::test]
+    fn copy_remains_available_with_an_explanation_for_a_refused_file(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let (mut rig, _server, _relay) = relay_project();
+        let store = moss_media::Store::open(rig.song().join("files")).unwrap();
+        let hash = store.put_bytes(b"original", "wav").unwrap();
+        let file = format!("{hash}.wav");
+        let path = store.path(&hash).unwrap();
+        std::fs::write(&path, b"damaged").unwrap();
+        rig.open();
+        crate::bridge::support::until([&mut rig], "checksum refusal", |[rig]| {
+            rig.notices().concat().contains("checksum")
+        });
+        let (dialog, cx) = cx.add_window_view(ShareDialog::new);
+        let mut bridge = People::default();
+        cx.update(|_, cx| bridge.changed(&rig, &Changed::default(), None, None, Some(&dialog), cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("copy-invite").is_some());
+        assert!(cx.debug_bounds("upload-errors").is_some());
+        let errors = rig.sharing().upload_errors.join(" ");
+        assert!(
+            errors.contains(&file) && errors.contains("checksum"),
+            "{errors}"
+        );
+        std::fs::write(path, b"original").unwrap();
+        let before = rig.history().len();
+        let mut events = cx.events(&dialog);
+        let button = cx.debug_bounds("retry-share").unwrap().center();
+        cx.simulate_click(button, Default::default());
+        bridge
+            .share_event(&mut rig, &events.try_recv().unwrap())
+            .unwrap();
+        assert_ne!(rig.sharing().uploads, Some(0));
+        rig.until("corrected file sent", |s| {
+            assert_eq!(s.sharing().status, SharingStatus::Connected);
+            s.sharing().uploads == Some(0) && s.sharing().upload_errors.is_empty()
+        });
+        assert_eq!(rig.history().len(), before);
+    }
+
     #[test]
     fn sharing_saves_first() {
         let mut rig = Rig::new("Lee");
@@ -617,6 +757,7 @@ mod tests {
             invite: Some("moss://loopback".into()),
             is_host: false,
             unsent: 2,
+            ..SharingState::default()
         };
         let person = PersonState {
             id,

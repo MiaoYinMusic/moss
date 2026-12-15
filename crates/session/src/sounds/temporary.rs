@@ -20,13 +20,17 @@ impl TemporaryFile {
     }
 
     pub fn with_extension(path: &Path, extension: &str) -> std::io::Result<Self> {
+        Self::create(path, extension).map(|(temp, _)| temp)
+    }
+
+    pub fn create(path: &Path, extension: &str) -> std::io::Result<(Self, std::fs::File)> {
         loop {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let number = NEXT.fetch_add(1, Ordering::Relaxed);
             let name = format!(".moss-{}-{number}.{extension}", std::process::id());
             let path = path.with_file_name(name);
-            match std::fs::File::create_new(&path) {
-                Ok(_) => return Ok(Self(path)),
+            match moss_model::project_file::create_new(&path) {
+                Ok(file) => return Ok((Self(path), file)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }

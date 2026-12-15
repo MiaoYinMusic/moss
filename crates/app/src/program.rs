@@ -26,7 +26,7 @@ use crate::layout::SavedWindow;
 use crate::panels::{self, Wanted};
 use crate::settings::Settings;
 use crate::shell::Shell;
-use crate::start_window::{StartData, StartEvent, StartWindow};
+use crate::start_window::{StartData, StartEvent, StartPage, StartWindow};
 use crate::workspace::Workspace;
 use crate::{commands, macos, plugins_tab, settings_window, theme, ui, updates};
 
@@ -112,6 +112,18 @@ impl Parts {
     /// repaired there.
     pub fn open(args: &Args, folder: &Path) -> Result<(Self, Option<String>), String> {
         let (profile, repaired) = Profile::open(folder).map_err(|error| error.to_string())?;
+        let extra_root_pem = args
+            .server_root
+            .as_ref()
+            .map(std::fs::read)
+            .transpose()
+            .map_err(|e| {
+                format!("Check the sharing certificate file given with --server-root. {e}")
+            })?;
+        profile.set_tls_options(moss_sync::TlsOptions {
+            extra_root_pem,
+            resolve: args.server_resolve.clone(),
+        });
         // Before any plugin: the first in a process to use CoreMIDI decides who
         // hears of new devices.
         let keyboards = Rc::new(Keyboards::open());
@@ -292,8 +304,21 @@ pub fn tell_in_dialog(message: &str, detail: &str, cx: &mut App) {
 
 /// `problem` says why the last wish could not be fulfilled.
 pub fn show_start(problem: Option<String>, cx: &mut App) {
+    show_chooser(problem, None, cx);
+}
+
+pub fn join_with_invite(cx: &mut App) {
+    show_chooser(None, Some(StartPage::Join), cx);
+}
+
+fn show_chooser(problem: Option<String>, page: Option<StartPage>, cx: &mut App) {
     if let Some((window, view)) = cx.global::<Program>().start.clone() {
-        let _ = window.update(cx, |_, window, _| window.activate_window());
+        let _ = window.update(cx, |view, window, cx| {
+            if let Some(page) = page {
+                view.select(page, window, cx);
+            }
+            window.activate_window();
+        });
         if let Some(problem) = problem {
             view.update(cx, |view, cx| view.set_error(problem, cx));
         }
@@ -312,7 +337,7 @@ pub fn show_start(problem: Option<String>, cx: &mut App) {
             // Without the list one can still make a project, or choose one.
             Err(error) => (StartData::without_recents(folder), Some(error)),
         };
-        let opening = cx.update(|cx| open_start(data, problem, cx));
+        let opening = cx.update(|cx| open_start(data, problem, page, cx));
         let opened = opening.await;
         cx.update(|cx| {
             let view = opened.and_then(|window| Ok((window, window.entity(cx)?)));
@@ -330,6 +355,7 @@ pub fn show_start(problem: Option<String>, cx: &mut App) {
 fn open_start(
     data: StartData,
     problem: Option<String>,
+    page: Option<StartPage>,
     cx: &mut App,
 ) -> gpui::Task<gpui::Result<WindowHandle<StartWindow>>> {
     let program = cx.global::<Program>();
@@ -346,6 +372,9 @@ fn open_start(
     cx.open_window(options, move |window, cx| {
         macos::colour_title_bar(window, theme::panel());
         let start = cx.new(|cx| StartWindow::new(data, has_project, window, cx));
+        if let Some(page) = page {
+            start.update(cx, |start, cx| start.select(page, window, cx));
+        }
         cx.subscribe(&start, |_, event: &StartEvent, cx| {
             let event = event.clone();
             // Opening a project may close the window that has just said this.
@@ -656,9 +685,9 @@ pub fn close_project(cx: &mut App) {
     });
 }
 
-/// Carries on, but asks first if others are connected through this copy of Moss.
+/// Ask before disconnecting other people or interrupting a server upload.
 /// The first button is the one that does it.
-fn ask_to_leave(
+pub(crate) fn ask_to_leave(
     buttons: &'static [&'static str],
     cx: &mut App,
     then: impl FnOnce(&mut App) + 'static,
@@ -666,25 +695,17 @@ fn ask_to_leave(
     if cx.global::<Program>().is_asking {
         return;
     }
-    let question = project(cx).and_then(|workspace| {
-        let workspace = workspace.read(cx);
-        if workspace.is_closed() || !workspace.session().sharing().is_host {
-            return None;
-        }
-        who_is_left(&workspace.session().people())
+    let question = project(cx).cloned().and_then(|workspace| {
+        workspace.update(cx, |w, _| leave_question(w.session_mut(), buttons[0]))
     });
     let window = cx.global::<Program>().project.as_ref().map(|open| open.0);
-    let (Some(question), Some(window)) = (question, window) else {
+    let (Some((question, detail)), Some(window)) = (question, window) else {
         return then(cx);
     };
     let answer = window.update(cx, |_, window, cx| {
-        let detail = "Moss connects them from this Mac. Until you open the project again, \
-            everybody works on a copy of their own. Then all changes come together.";
         panels::ask(&question, Some(detail), buttons, window, cx)
     });
-    let Ok(answer) = answer else {
-        return then(cx);
-    };
+    let Ok(answer) = answer else { return };
     cx.global_mut::<Program>().is_asking = true;
     cx.spawn(async move |cx| {
         let answer = answer.await;
@@ -696,6 +717,24 @@ fn ask_to_leave(
         });
     })
     .detach();
+}
+
+fn leave_question(session: &mut Session, action: &str) -> Option<(String, &'static str)> {
+    if session.sharing().is_host {
+        let detail = "Moss connects them from this Mac. Until you open the project again, \
+            everybody works on a copy of their own. Then all changes come together.";
+        return Some((who_is_left(&session.people())?, detail));
+    }
+    let pending = session.prepare_to_disconnect()?;
+    let sharing = session.sharing();
+    let detail = if sharing.invite.is_none() {
+        "Choose Share again when you reopen this project."
+    } else if matches!(sharing.status, moss_session::SharingStatus::Refused(_)) {
+        "The server refused the connection. Open Share to see why and reconnect."
+    } else {
+        "Moss will resume syncing when you reopen this project and connect to the server."
+    };
+    Some((format!("{pending} {action} anyway?"), detail))
 }
 
 fn who_is_left(people: &[PersonState]) -> Option<String> {
@@ -932,6 +971,487 @@ mod tests {
         let path = rig.folder().join("One.moss");
         let (session, _) = Session::open(&path, rig.setup()).unwrap();
         session.close().unwrap();
+    }
+
+    #[gpui::test]
+    fn opening_somebody_elses_relay_asks_once(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let mut owner = Rig::new("Anna");
+        let server = moss_sync::Server::start(owner.folder().join("relay"), 0).unwrap();
+        let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+        owner.profile.set_tls_options(relay.options());
+        owner
+            .profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        owner.share().unwrap();
+        owner.close();
+        let visitor = Rig::without_project("Ben");
+        visitor.profile.set_tls_options(relay.options());
+        begin(&visitor, &[], cx);
+        let open = StartEvent::Open { path: owner.song() };
+        perform_and_wait(open.clone(), cx);
+        assert_eq!(
+            cx.pending_prompt().unwrap().0,
+            format!("This project connects to {}. Connect?", relay.address())
+        );
+        cx.simulate_prompt_answer("Stay Offline");
+        cx.run_until_parked();
+        cx.update(close_project);
+        cx.run_until_parked();
+        perform_and_wait(open, cx);
+        assert!(!cx.has_pending_prompt());
+        assert!(cx.update(|cx| {
+            project(cx)
+                .unwrap()
+                .read(cx)
+                .session()
+                .sharing()
+                .invite
+                .is_none()
+        }));
+    }
+
+    fn shared_project(
+        cx: &mut TestAppContext,
+    ) -> (
+        Rig,
+        moss_sync::Server,
+        moss_sync::test_relay::Relay,
+        Entity<Workspace>,
+    ) {
+        let rig = Rig::without_project("Ann");
+        let server = moss_sync::Server::start(rig.folder().join("relay"), 0).unwrap();
+        let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+        rig.profile.set_tls_options(relay.options());
+        rig.profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        begin(&rig, &[], cx);
+        new_project(&rig, "Song", cx);
+        let open = cx.update(|cx| project(cx).unwrap().clone());
+        open.update(cx, |w, cx| {
+            w.with_session(cx, |session| {
+                session.begin_share().unwrap();
+                let (_, detail) = leave_question(session, "Close").unwrap();
+                assert!(detail.contains("Choose Share again"));
+            })
+        });
+        crate::bridge::support::until([], "edits and files sent", |_| {
+            open.update(cx, |w, cx| {
+                w.tick(cx);
+                let state = w.session().sharing();
+                state.invite.is_some() && state.unsent == 0 && state.uploads == Some(0)
+            })
+        });
+        (rig, server, relay, open)
+    }
+
+    #[test]
+    fn relay_close_checks_recording_before_and_after_stop_and_pending_imports() {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let mut rig = Rig::new("Ann");
+        let server = moss_sync::Server::start(rig.folder().join("relay"), 0).unwrap();
+        let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+        rig.profile.set_tls_options(relay.options());
+        rig.profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        let track = rig
+            .edit(|e| e.add_track(moss_model::TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let _input = rig.use_offline_input(1);
+        rig.arm_track(track, true);
+        rig.share().unwrap();
+        crate::bridge::support::until([&mut rig], "synchronized", |[s]| {
+            leave_question(s, "Close").is_none()
+        });
+        rig.record().unwrap();
+        let active = leave_question(&mut rig, "Close");
+        rig.stop();
+        let finishing = leave_question(&mut rig, "Quit");
+        rig.cancel_recording();
+        assert!(leave_question(&mut rig, "Close").is_none());
+        let path = rig.folder().join("voice.wav");
+        moss_media::write_wav(&path, &[0.25; 256], 48_000., 1, moss_media::Format::Float32)
+            .unwrap();
+        rig.import_audio(&path, None, 0).unwrap();
+        let importing = leave_question(&mut rig, "Close");
+        assert!(
+            active.is_some() && finishing.is_some() && importing.is_some(),
+            "active {active:?}, finishing {finishing:?}, import {importing:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn close_asks_about_the_take_it_will_finish(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let (rig, _server, _relay, open) = shared_project(cx);
+        let mut input = open.update(cx, |w, _| {
+            let s = w.session_mut();
+            let track = s
+                .edit(|e| e.add_track(moss_model::TrackKind::Audio, "Voice", None))
+                .unwrap();
+            let input = s.use_offline_input(1);
+            s.arm_track(track, true);
+            s.set_preferences(moss_session::Preferences {
+                count_in_bars: 0,
+                ..Default::default()
+            })
+            .unwrap();
+            input
+        });
+        crate::bridge::support::until([], "track sent", |_| {
+            open.update(cx, |w, cx| {
+                w.tick(cx);
+                leave_question(w.session_mut(), "Close").is_none()
+            })
+        });
+        open.update(cx, |w, _| {
+            let s = w.session_mut();
+            s.record().unwrap();
+            for _ in 0..20 {
+                s.tick();
+                let time = s.host_time();
+                let frames = s.advance(Duration::from_millis(10)).len() / 2;
+                input.feed(&vec![0.25; frames], time);
+            }
+            s.stop();
+            // No tick before Close. The writer still has to commit the take.
+            assert!(s.project().clips().next().is_none());
+        });
+        cx.update(close_project);
+        let question = cx.pending_prompt().expect("finishing recording").0;
+        assert!(question.contains("recording") && question.contains("Close"));
+        cx.simulate_prompt_answer("Close");
+        cx.run_until_parked();
+        assert!(open_project_name(cx).is_none());
+        let (session, _) = Session::open(&rig.folder().join("Song.moss"), rig.setup()).unwrap();
+        assert_eq!(session.project().clips().count(), 1);
+        session.close().unwrap();
+    }
+
+    #[test]
+    fn raising_the_quota_and_reopening_counts_the_resumed_upload() {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let mut rig = Rig::new("Ann");
+        let root = rig.folder().join("relay");
+        let server =
+            moss_sync::Server::start_with_project_limit(&root, 0, None, 1_000_000, 0, 16_384)
+                .unwrap();
+        let address = server.address();
+        let relay = moss_sync::test_relay::Relay::broadband(address);
+        rig.profile.set_tls_options(relay.options());
+        rig.profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        let store = moss_media::Store::open(rig.song().join("files")).unwrap();
+        store
+            .put_bytes(&vec![7; 2 * moss_sync::CHUNK_SIZE], "wav")
+            .unwrap();
+        rig.share().unwrap();
+        rig.until("quota refusal", |s| !s.sharing().upload_errors.is_empty());
+        assert!(rig.sharing().upload_errors[0].contains("space"));
+        rig.close();
+        drop(server);
+        let _raised = moss_sync::Server::start(&root, address).unwrap();
+        rig.open();
+        rig.until("resumed", |s| {
+            assert_ne!(s.sharing().uploads, Some(0));
+            s.jobs().iter().any(|j| {
+                j.kind == moss_session::JobKind::Sending && j.fraction.is_some_and(|f| f > 0.0)
+            })
+        });
+        assert!(rig.sharing().upload_errors.is_empty());
+        assert_eq!(rig.sharing().uploads, Some(1));
+        assert!(
+            leave_question(&mut rig, "Close")
+                .unwrap()
+                .0
+                .contains("1 file")
+        );
+        crate::bridge::support::until([&mut rig], "sent", |[s]| {
+            leave_question(s, "Close").is_none()
+        });
+    }
+
+    #[gpui::test]
+    fn restored_server_gets_missing_recordings_before_copy_or_close(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let mut rig = Rig::new("Ann");
+        let root = rig.folder().join("relay");
+        let mut server = moss_sync::Server::start(&root, 0).unwrap();
+        let address = server.address();
+        let relay = moss_sync::test_relay::Relay::start(address, false);
+        rig.profile.set_tls_options(relay.options());
+        rig.profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        let store = moss_media::Store::open(rig.song().join("files")).unwrap();
+        let takes = [1, 2, 3].map(|n| store.put_bytes(&[n; 256], "wav").unwrap());
+        rig.share().unwrap();
+        crate::bridge::support::until([&mut rig], "sent", |[s]| {
+            leave_question(s, "Close").is_none()
+        });
+        let project = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|p| p.is_dir())
+            .unwrap();
+        let (dialog, cx) = cx.add_window_view(crate::share_dialog::ShareDialog::new);
+        let mut bridge = crate::bridge::people::People::default();
+        let mut can_copy = |rig: &Rig| {
+            cx.update(|_, cx| {
+                bridge.changed(
+                    rig,
+                    rig.changes.last().unwrap(),
+                    None,
+                    None,
+                    Some(&dialog),
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("copy-invite").is_some()
+        };
+        assert!(can_copy(&rig));
+        for reopen in [true, false] {
+            if reopen {
+                rig.close();
+            }
+            drop(server);
+            if !reopen {
+                rig.until("offline", |s| {
+                    matches!(s.sharing().status, moss_session::SharingStatus::Offline(_))
+                });
+            }
+            for hash in &takes[..2] {
+                std::fs::remove_file(project.join(hash.to_string())).unwrap();
+            }
+            server = moss_sync::Server::start(&root, address).unwrap();
+            if reopen {
+                rig.open();
+            }
+            let mut counts = Vec::new();
+            crate::bridge::support::until([&mut rig], "rechecked", |[rig]| {
+                let copy = can_copy(rig);
+                if rig.sharing().status != moss_session::SharingStatus::Connected {
+                    return false;
+                }
+                let done = rig.sharing().uploads == Some(0);
+                assert_eq!(copy, done, "reopen={reopen}");
+                assert_eq!(leave_question(rig, "Close").is_none(), done);
+                if let Some(n) = rig.sharing().uploads {
+                    counts.push(n);
+                }
+                done
+            });
+            counts.dedup();
+            assert_eq!(counts, [3, 2, 1, 0], "reopen={reopen}");
+            for (i, hash) in takes.iter().enumerate() {
+                assert_eq!(
+                    std::fs::read(project.join(hash.to_string())).unwrap(),
+                    [i as u8 + 1; 256]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn closing_ignores_current_refusals_but_warns_about_unchecked_receipts_offline() {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let mut rig = Rig::new("Ann");
+        let server = moss_sync::Server::start(rig.folder().join("relay"), 0).unwrap();
+        let relay = moss_sync::test_relay::Relay::start(server.address(), false);
+        rig.profile.set_tls_options(relay.options());
+        rig.profile
+            .set_server(&relay.address().to_string(), "")
+            .unwrap();
+        let file = format!("{}.wav", moss_model::FileHash([11; 32]));
+        std::fs::write(rig.song().join("files").join(file), b"damaged").unwrap();
+        rig.share().unwrap();
+        rig.until("refusal", |s| {
+            !s.sharing().upload_errors.is_empty() && s.sharing().unsent == 0
+        });
+        assert!(leave_question(&mut rig, "Close").is_none());
+        rig.close();
+        let mut untrusted = relay.options();
+        untrusted.extra_root_pem = None;
+        rig.profile.set_tls_options(untrusted);
+        rig.open();
+        rig.until("refused and scanned", |s| {
+            matches!(s.sharing().status, moss_session::SharingStatus::Refused(_))
+                && s.sharing().uploads.is_some()
+        });
+        assert!(
+            leave_question(&mut rig, "Close")
+                .unwrap()
+                .0
+                .contains("1 file")
+        );
+        rig.save().unwrap();
+        let (question, detail) = leave_question(&mut rig, "Quit").unwrap();
+        assert!(question.contains("changes") && detail.contains("Open Share"));
+    }
+
+    #[gpui::test]
+    fn closing_waits_for_consent_when_only_files_are_left(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let (_rig, _server, _relay, open) = shared_project(cx);
+        open.update(cx, |w, cx| {
+            w.with_session(cx, |s| {
+                s.stop_sharing().unwrap();
+                let store = moss_media::Store::open(s.editor().folder().unwrap().files()).unwrap();
+                store.put_bytes(b"one", "wav").unwrap();
+                store.put_bytes(b"two", "wav").unwrap();
+                s.begin_share().unwrap();
+            })
+        });
+        crate::bridge::support::until([], "uploading", |_| {
+            open.update(cx, |w, cx| {
+                w.tick(cx);
+                let s = w.session();
+                assert_eq!(s.sharing().unsent, 0);
+                s.jobs()
+                    .iter()
+                    .any(|j| j.kind == moss_session::JobKind::Sending)
+            })
+        });
+        cx.update(close_project);
+        assert!(
+            cx.pending_prompt()
+                .expect("files pending")
+                .0
+                .contains("2 files")
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(cx.update(|cx| project(cx) == Some(&open)));
+        crate::bridge::support::until([], "uploaded", |_| {
+            open.update(cx, |w, cx| {
+                w.tick(cx);
+                w.session().sharing().uploads == Some(0)
+            })
+        });
+        cx.update(close_project);
+        assert!(!cx.has_pending_prompt());
+        assert!(cx.update(|cx| project(cx).is_none()));
+    }
+
+    #[gpui::test]
+    fn save_as_asks_before_leaving_the_original_on_the_server(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let (rig, _server, _relay, open) = shared_project(cx);
+        let window = cx.update(|cx| cx.global::<Program>().project.as_ref().unwrap().0);
+        for answer in ["Cancel", "Save As"] {
+            open.update(cx, |w, _| w.session_mut().save().unwrap());
+            window.update(cx, Shell::save_as).unwrap();
+            cx.simulate_new_path_selection(|dir| Some(dir.join("Copy")));
+            cx.run_until_parked();
+            let question = cx.pending_prompt().expect("pending changes").0;
+            assert!(
+                question.contains("change") && question.contains("Save As"),
+                "{question}"
+            );
+            cx.simulate_prompt_answer(answer);
+            cx.run_until_parked();
+            let copy = rig.folder().join("Copy.moss");
+            let cancelled = answer == "Cancel";
+            assert_eq!(copy.exists(), !cancelled);
+            open.update(cx, |w, _| {
+                assert_eq!(w.session().sharing_through_server(), cancelled);
+                assert_eq!(
+                    w.session().path(),
+                    Some(if cancelled { rig.song() } else { copy })
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn close_and_quit_capture_the_last_plugin_turn_before_asking(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let (rig, _server, _relay, open) = shared_project(cx);
+        let slot = open.update(cx, |w, _| {
+            let s = w.session_mut();
+            let track = s
+                .edit(|e| e.add_track(moss_model::TrackKind::Audio, "Voice", None))
+                .unwrap();
+            s.insert_plugin(track, crate::bridge::support::effect(), None)
+                .unwrap()
+        });
+        for (action, label, knob) in [
+            (close_project as fn(&mut App), "Close", 17),
+            (quit, "Quit", 29),
+        ] {
+            crate::bridge::support::until([], "plug-in and server ready", |_| {
+                open.update(cx, |w, cx| {
+                    w.tick(cx);
+                    w.session().slot_state(slot).status == moss_session::SlotStatus::Ready
+                        && leave_question(w.session_mut(), label).is_none()
+                })
+            });
+            rig.plugin().turn_knob(knob);
+            cx.update(action);
+            let question = cx.pending_prompt().expect("plug-in settings pending").0;
+            assert!(
+                question.contains("plug-in settings") && question.contains(label),
+                "{question}"
+            );
+            open.update(cx, |w, _| {
+                let hash = w
+                    .project()
+                    .slot(slot)
+                    .unwrap()
+                    .state
+                    .expect("captured before asking");
+                let store = moss_media::Store::open(rig.song().join("files")).unwrap();
+                let bytes = std::fs::read(store.path(&moss_media::Hash(hash.0)).unwrap()).unwrap();
+                assert_eq!(bytes[1], knob);
+            });
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn closing_or_quitting_asks_about_unsent_relay_edits(cx: &mut TestAppContext) {
+        if !moss_sync::test_relay::available() {
+            return;
+        }
+        let (_rig, _server, _relay, open) = shared_project(cx);
+        for (action, label) in [(close_project as fn(&mut App), "Close"), (quit, "Quit")] {
+            open.update(cx, |w, cx| {
+                w.with_session(cx, |session| session.save().unwrap())
+            });
+            cx.update(action);
+            let question = cx.pending_prompt().expect("pending changes").0;
+            assert!(
+                question.contains("change") && question.contains(label),
+                "{question}"
+            );
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            assert!(cx.update(|cx| project(cx) == Some(&open)));
+        }
     }
 
     #[gpui::test]

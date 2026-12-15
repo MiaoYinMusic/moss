@@ -6,7 +6,7 @@ use moss_model::{PersonId, TrackId};
 
 use crate::{Session, SessionError, Setup};
 
-use super::Sharing;
+use super::invite;
 
 /// The connection, for the Share dialog.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -19,6 +19,11 @@ pub struct SharingState {
     pub is_host: bool,
     /// Changes that the server does not have yet.
     pub unsent: usize,
+    /// Files still to check with the server or upload, including active transfers.
+    /// None while the media folder is unchecked and no count is available.
+    pub uploads: Option<usize>,
+    /// Failed or skipped files and scan errors for the Share dialog.
+    pub upload_errors: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -64,14 +69,44 @@ pub struct FollowState {
     pub leader: Option<PersonId>,
 }
 
+/// Only an explicit, checked Join can grant permission without prompting.
+pub struct PreparedJoin(moss_model::Editor);
+
 impl Session {
-    /// Starts a server inside of Moss and puts the project there. The invitation
+    /// The saved server awaiting a decision. The project stays offline until then.
+    pub fn pending_connection(&self) -> Option<String> {
+        self.sharing
+            .pending
+            .as_ref()
+            .map(|invite| invite.address.to_string())
+    }
+
+    /// Remember the answer for this project and server in this profile.
+    pub fn answer_connection(&mut self, allow: bool) -> Result<(), SessionError> {
+        let Some(invite) = self.sharing.pending.take() else {
+            return Ok(());
+        };
+        self.core.profile.remember_connection(&invite, allow)?;
+        if allow {
+            self.sharing.resume(&mut self.core, invite)?;
+        }
+        Ok(())
+    }
+
+    /// Shares on this Mac or waits for the configured server to accept the project. The invitation
     /// is in [`Session::sharing`] when this returns; files follow.
     ///
     /// A project that was shared before goes on with the same people and the same
     /// invitation. Save As makes one that can be shared with others.
     pub fn share(&mut self) -> Result<(), SessionError> {
         self.sharing.share(&mut self.core)
+    }
+
+    /// As in [`Session::share`], but finish a new share in subsequent
+    /// ticks. The invitation appears only after the server accepts the project.
+    /// When connected, retry failed uploads without reconnecting.
+    pub fn begin_share(&mut self) -> Result<(), SessionError> {
+        self.sharing.begin_share(&mut self.core)
     }
 
     /// Ends the connection. Everybody keeps a copy of the project.
@@ -84,11 +119,88 @@ impl Session {
     ///
     /// With a new invitation to the same project, `path` can also be the copy that
     /// is there already and not open. A wrong invitation leaves nothing behind.
-    /// Waits for the server: some milliseconds, and 3 seconds if it hangs.
+    /// Waits up to 3 seconds locally or 10 seconds for a remote server.
     pub fn join(invite: &str, path: &Path, setup: Setup) -> Result<Self, SessionError> {
-        Sharing::prepare_join(invite, path, &setup)?;
-        let (session, _) = Self::open(path, setup)?;
-        Ok(session)
+        let editor = Self::prepare_join(
+            invite,
+            path,
+            setup.profile.me().clone(),
+            setup.profile.tls_options(),
+        )?;
+        Self::finish_join(editor, setup)
+    }
+
+    /// Run the network and disk work of [`Session::join`] on a worker, then
+    /// pass the result to [`Session::finish_join`] on the UI thread.
+    pub fn prepare_join(
+        text: &str,
+        path: &Path,
+        me: moss_model::Person,
+        tls: moss_sync::TlsOptions,
+    ) -> Result<PreparedJoin, SessionError> {
+        invite::prepare_join(text, path, me, tls).map(PreparedJoin)
+    }
+
+    pub fn finish_join(join: PreparedJoin, setup: Setup) -> Result<Self, SessionError> {
+        if let Some(text) = join.0.folder().and_then(|f| f.local().invite.as_deref()) {
+            setup
+                .profile
+                .remember_connection(&invite::read(text)?, true)?;
+        }
+        Self::with_editor(join.0, setup)
+    }
+
+    /// Includes a new server share still waiting for its invitation.
+    pub fn sharing_through_server(&self) -> bool {
+        self.sharing.through_server()
+    }
+
+    /// Capture deferred plug-in edits before Close, Quit or Save As. Returns
+    /// the reason to ask before disconnecting from the sharing server.
+    pub fn prepare_to_disconnect(&mut self) -> Option<String> {
+        if !self.sharing_through_server() {
+            return None;
+        }
+        self.sharing.pending_settings |= self.sounds.finish_settings(&mut self.core, false);
+        let sharing = self.sharing();
+        let mut pending = Vec::new();
+        if sharing.invite.is_none() {
+            pending.push("Moss is still starting the share.".to_owned());
+        }
+        if self.sharing.pending_settings {
+            pending.push(
+                "The latest plug-in settings files and their edits may not reach the server."
+                    .to_owned(),
+            );
+        }
+        if self.has_pending_recording() {
+            pending.push("The current recording hasn’t reached the server.".to_owned());
+        }
+        if self
+            .jobs()
+            .iter()
+            .any(|job| job.kind == crate::JobKind::Importing)
+        {
+            pending.push("Files being imported haven’t reached the server.".to_owned());
+        }
+        // An edit can precede the next tick that sends it.
+        if !self.sharing.pending_settings
+            && (sharing.unsent > 0 || self.editor().unsent().next().is_some())
+        {
+            pending.push("Some changes haven’t reached the server.".to_owned());
+        }
+        match sharing.uploads {
+            Some(0) => {}
+            Some(1) => pending.push("Moss still needs to check or upload 1 file.".to_owned()),
+            Some(count) => pending.push(format!(
+                "Moss still needs to check or upload {count} files."
+            )),
+            None if pending.is_empty() => {
+                pending.push("Moss hasn’t finished checking files for upload.".to_owned())
+            }
+            None => {}
+        }
+        (!pending.is_empty()).then(|| pending.join(" "))
     }
 
     pub fn sharing(&self) -> &SharingState {

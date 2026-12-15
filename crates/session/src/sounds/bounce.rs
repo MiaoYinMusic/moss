@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use moss_engine::{Plan, Rendered, render_offline};
 use moss_media::{Format, write_wav};
-use moss_model::{NewRecording, Ticks};
+use moss_model::{NewRecording, Ticks, project_file};
 
 use super::Sounds;
 use super::bounce_plan::Snapshot;
@@ -61,10 +61,10 @@ fn reminder(core: &Core, request: &Request) -> Option<TemporaryFile> {
     let folder = core.unfinished_folder()?;
     let name = request.pieces.first()?.output_name();
     // A read-only project can still be bounced to a writable destination.
-    fs::create_dir_all(&folder).ok()?;
+    project_file::directory(&folder).ok()?;
     let file = TemporaryFile::with_extension(&folder.join("job"), "bounce").ok()?;
     let name: String = name.chars().filter(|c| !c.is_control()).take(255).collect();
-    fs::write(file.path(), format!("{REMINDER}{name}")).ok()?;
+    project_file::write(file.path(), format!("{REMINDER}{name}")).ok()?;
     Some(file)
 }
 
@@ -72,6 +72,9 @@ pub(super) fn report_interrupted(core: &mut Core) {
     let Some(folder) = core.unfinished_folder() else {
         return;
     };
+    if project_file::check_directory(&folder).is_err() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
@@ -85,7 +88,7 @@ pub(super) fn report_interrupted(core: &mut Core) {
         {
             continue;
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Ok(text) = project_file::open(&path).and_then(std::io::read_to_string) else {
             continue;
         };
         let Some(name) = text.strip_prefix(REMINDER) else {
@@ -530,15 +533,21 @@ mod tests {
     fn a_loading_instrument_is_not_restarted_after_the_deadline() {
         let mut rig = crate::support::Rig::new("Anna");
         let (track, slot) = rig.add_instrument("Keys");
+        let settings = moss_model::FileHash([42; 32]);
         rig.edit(|e| {
-            e.set_slot_state(slot, moss_model::FileHash([42; 32]))?;
+            e.set_slot_state(slot, settings)?;
             e.add_midi_clip(track, 0, 1000, "Notes")
         })
         .unwrap();
+        // A shared project waits for the missing file even if the disk
+        // worker finishes its lookup during the very first tick.
+        rig.share().unwrap();
         let folder = rig.folder().to_owned();
         rig.export_tracks(&[track], &folder, Default::default())
             .unwrap();
-        rig.tick();
+        rig.until("waiting for settings", |s| {
+            s.sounds.missing().contains(&settings)
+        });
         assert!(!rig.sounds.slots.is_settled());
         let job = rig.sounds.bouncing.front_mut().unwrap();
         assert!(matches!(job.step, Step::Settling));

@@ -751,6 +751,25 @@ fn imports_go_on_after_the_project_was_closed() {
     // They take longer than the project waits for them.
     let imports = std::mem::take(&mut rig.sounds.imports);
     assert!(imports.close(&rig.core).is_empty(), "nothing is lost");
+    assert!(!rig.song().join("unfinished/imports.txt").exists());
+    assert_eq!(
+        std::fs::read_dir(rig.profile.folder().join("imports"))
+            .unwrap()
+            .count(),
+        1
+    );
+    // A remounted disk can have a different device number. Only the inode
+    // and creation time of the log stay the same.
+    use std::os::unix::fs::MetadataExt;
+    let log = rig.song().join("changes.log").metadata().unwrap();
+    let birth = log
+        .created()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let list = format!("{}-{birth}.txt", log.ino());
+    assert!(rig.profile.folder().join("imports").join(list).is_file());
     std::fs::remove_file(rig.folder().join("Three.wav")).unwrap();
     rig.open();
     assert_eq!(rig.jobs().len(), 2);
@@ -775,9 +794,100 @@ fn imports_go_on_after_the_project_was_closed() {
     // A disk that refuses the list: at least the user hears of it.
     let path = rig.folder().join("One.wav");
     rig.import_audio(&path, None, 0).unwrap();
-    let unfinished = rig.song().join("unfinished");
+    let unfinished = rig.profile.folder().join("imports");
     let _ = std::fs::remove_dir_all(&unfinished);
     std::fs::write(&unfinished, "in the way").unwrap();
     let imports = std::mem::take(&mut rig.sounds.imports);
     assert_eq!(imports.close(&rig.core), ["the file “One.wav”"]);
+}
+
+#[test]
+fn a_project_import_list_is_ignored_with_one_notice() {
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("private.wav");
+    write_wav(&path, &[0.5; 4800], SAMPLE_RATE, 2, Format::Float32).unwrap();
+    let folder = rig.song().join("unfinished");
+    std::fs::create_dir_all(&folder).unwrap();
+    let list = folder.join("imports.txt");
+    let text = format!("0 0 {}\n", path.display());
+    std::fs::write(&list, &text).unwrap();
+    for _ in 0..2 {
+        rig.open();
+        assert!(rig.jobs().iter().all(|job| job.kind != JobKind::Importing));
+        rig.tick();
+        assert!(rig.core.store.list().unwrap().is_empty());
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), text);
+    }
+    assert_eq!(
+        rig.notices()
+            .iter()
+            .filter(|n| n.contains("ignored") && n.contains("imports"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn a_queue_saved_with_a_former_device_number_still_resumes() {
+    use std::os::unix::fs::MetadataExt;
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("One.wav");
+    write_wav(&path, &[0.5; 4800], SAMPLE_RATE, 2, Format::Float32).unwrap();
+    let log = rig.song().join("changes.log").metadata().unwrap();
+    let birth = log
+        .created()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let folder = rig.profile.folder().join("imports");
+    std::fs::create_dir_all(&folder).unwrap();
+    let old = folder.join(format!("{}-{}-{birth}.txt", log.dev() ^ 1, log.ino()));
+    std::fs::write(&old, format!("0 0 {}\n", path.display())).unwrap();
+    rig.open();
+    assert!(rig.jobs().iter().any(|job| job.kind == JobKind::Importing));
+    assert!(!old.exists());
+}
+
+#[test]
+fn an_import_queue_belongs_only_to_its_local_copy() {
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("private.wav");
+    write_wav(&path, &[0.5; 4800], SAMPLE_RATE, 2, Format::Float32).unwrap();
+    rig.import_audio(&path, None, BAR).unwrap();
+    let imports = std::mem::take(&mut rig.sounds.imports);
+    assert!(imports.close(&rig.core).is_empty());
+    rig.close();
+    let original = rig.folder().join("original.moss");
+    std::fs::rename(rig.song(), &original).unwrap();
+    std::fs::create_dir(rig.song()).unwrap();
+    std::fs::copy(original.join("changes.log"), rig.song().join("changes.log")).unwrap();
+    rig.open();
+    assert!(rig.jobs().iter().all(|job| job.kind != JobKind::Importing));
+    rig.close();
+    std::fs::rename(rig.song(), rig.folder().join("other.moss")).unwrap();
+    std::fs::rename(original, rig.song()).unwrap();
+    rig.open();
+    assert!(rig.jobs().iter().any(|job| job.kind == JobKind::Importing));
+}
+
+#[test]
+fn opening_never_moves_recordings_through_linked_folders() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    let mut rig = Rig::new("Anna");
+    let outside = rig.folder().join("private");
+    fs::create_dir(&outside).unwrap();
+    let path = outside.join("voice.caf");
+    fs::write(&path, "untouched").unwrap();
+    let unfinished = rig.song().join("unfinished");
+    symlink(&outside, &unfinished).unwrap();
+    rig.open();
+    assert_eq!(fs::read(&path).unwrap(), b"untouched");
+    fs::remove_file(&unfinished).unwrap();
+    fs::create_dir(&unfinished).unwrap();
+    fs::write(unfinished.join("voice.caf"), "damaged").unwrap();
+    symlink(&outside, unfinished.join("discarded")).unwrap();
+    rig.open();
+    assert_eq!(fs::read(&path).unwrap(), b"untouched");
 }

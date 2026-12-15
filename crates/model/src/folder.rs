@@ -11,7 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::project_file;
 use crate::{Change, ChangeError, ChangeId, EditError, PersonId, TrackId};
 
 const LOG: &str = "changes.log";
@@ -164,7 +165,10 @@ impl ProjectFolder {
         fs::create_dir(path).map_err(error)?;
         let lock = lock(path)?;
         fs::create_dir(path.join(FILES)).map_err(error)?;
-        let mut log = (OpenOptions::new().read(true).write(true).create_new(true))
+        let mut log = project_file::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
             .open(path.join(LOG))
             .map_err(error)?;
         log.write_all(LOG_HEADER).map_err(error)?;
@@ -192,11 +196,14 @@ impl ProjectFolder {
     pub(crate) fn open(path: &Path, person: PersonId) -> Result<(Self, Opened), FolderError> {
         let error = |error: io::Error| FolderError::Io(path.to_owned(), error);
         let log_path = path.join(LOG);
-        if !log_path.is_file() {
+        if !log_path.symlink_metadata().is_ok_and(|m| m.is_file()) {
             return Err(FolderError::NotAProject(path.to_owned()));
         }
         let lock = lock(path)?;
-        let mut log = (OpenOptions::new().read(true).write(true))
+        project_file::check_file(&log_path).map_err(error)?;
+        let mut log = project_file::options()
+            .read(true)
+            .write(true)
             .open(&log_path)
             .map_err(error)?;
         let mut bytes = Vec::new();
@@ -210,7 +217,7 @@ impl ProjectFolder {
         if length < bytes.len() {
             // The end is worth keeping: after a damaged block there may be more.
             let kept = unused_name(path);
-            fs::write(&kept, &bytes[length..]).map_err(error)?;
+            project_file::write(&kept, &bytes[length..]).map_err(error)?;
             log.set_len(length as u64).map_err(error)?;
             repaired = Some(format!(
                 "The end of the project was damaged, {} bytes. Moss opened what comes before it \
@@ -220,7 +227,7 @@ impl ProjectFolder {
             ));
         }
         log.seek(SeekFrom::Start(length as u64)).map_err(error)?;
-        fs::create_dir_all(path.join(FILES)).map_err(error)?;
+        project_file::directory(&path.join(FILES)).map_err(error)?;
 
         // Nothing in there is worth refusing to open the project.
         let mut local = read_local(&path.join(LOCAL)).unwrap_or(Local {
@@ -231,7 +238,7 @@ impl ProjectFolder {
             invite: None,
             inputs: BTreeMap::new(),
         });
-        if let Ok(bytes) = fs::read(path.join(EXTRA))
+        if let Ok(bytes) = project_file::read(&path.join(EXTRA))
             && let Some(data) = bytes.strip_prefix(EXTRA_HEADER)
             && let Ok(extra) = postcard::from_bytes(data)
         {
@@ -294,6 +301,19 @@ impl ProjectFolder {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The opened log keeps its inode and birth time across a rename or
+    /// remount. The device number can change when the disk comes back.
+    pub fn local_id(&self) -> io::Result<String> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = self.log.metadata()?;
+        let birth = meta
+            .created()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        Ok(format!("{}-{birth}", meta.ino()))
     }
 
     /// Where recordings, renders and plug-in settings belong. `moss-media` looks
@@ -366,8 +386,16 @@ impl ProjectFolder {
 
 fn lock(path: &Path) -> Result<File, FolderError> {
     let error = |error| FolderError::Io(path.to_owned(), error);
-    let file = (OpenOptions::new().write(true).create(true).truncate(false))
-        .open(path.join(LOCK))
+    let lock = path.join(LOCK);
+    match project_file::check_file(&lock) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(error(e)),
+        _ => {}
+    }
+    let file = project_file::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock)
         .map_err(error)?;
     // Who closes a project and opens it again may still find it locked for a moment:
     // a program that is just being started has copies of all open files.
@@ -385,6 +413,7 @@ fn lock(path: &Path) -> Result<File, FolderError> {
 }
 
 fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
+    project_file::check_directory(from)?;
     for file in fs::read_dir(from)? {
         let file = file?;
         let to = to.join(file.file_name());
@@ -392,8 +421,7 @@ fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
             fs::create_dir(&to)?;
             copy_files(&file.path(), &to)?;
         } else {
-            // On the same disk this takes no time and no space, whatever the size.
-            fs::copy(file.path(), to)?;
+            project_file::copy(&file.path(), &to)?;
         }
     }
     Ok(())
@@ -402,7 +430,7 @@ fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
 fn unused_name(path: &Path) -> PathBuf {
     let mut names = (1..).map(|n| path.join(format!("changes.damaged-{n}")));
     names
-        .find(|name| !name.exists())
+        .find(|name| name.symlink_metadata().is_err())
         .expect("a folder has fewer files than there are numbers")
 }
 
@@ -461,15 +489,11 @@ impl Local {
 fn write_local(folder: &Path, name: &str, header: &[u8], value: &impl Serialize) -> io::Result<()> {
     let bytes = postcard::to_extend(value, header.to_vec())
         .map_err(|error| io::Error::other(error.to_string()))?;
-    // A crash leaves the old file or the new one.
-    let path = folder.join(name);
-    let new = path.with_extension("new");
-    fs::write(&new, bytes)?;
-    fs::rename(new, path)
+    project_file::write(&folder.join(name), bytes)
 }
 
 fn read_local(path: &Path) -> Option<Local> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = project_file::read(path).ok()?;
     let bytes = bytes.strip_prefix(LOCAL_HEADER)?;
     let (mut local, rest) = postcard::take_from_bytes::<Local>(bytes).ok()?;
     local.inputs = postcard::from_bytes(rest).unwrap_or_default();

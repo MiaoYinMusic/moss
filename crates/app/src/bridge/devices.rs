@@ -100,6 +100,10 @@ fn device(info: moss_session::DeviceInfo) -> DeviceInfo {
 }
 
 impl Devices for SessionDevices {
+    fn profile(&self) -> Option<&Profile> {
+        Some(&self.profile)
+    }
+
     fn outputs(&self) -> Vec<DeviceInfo> {
         moss_session::output_devices()
             .into_iter()

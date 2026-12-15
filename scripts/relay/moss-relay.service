@@ -1,0 +1,15 @@
+[Unit]
+Description=Moss project sharing server
+
+[Service]
+ExecStart=%h/moss-relay/bin/moss-server %h/moss-relay/data 127.0.0.1:18795 --key-file %h/moss-relay/key
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

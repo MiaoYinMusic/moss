@@ -14,7 +14,11 @@ pub fn read(cx: &App) -> String {
     let mut out = String::new();
     // Writing to a string cannot fail.
     let _ = match program::project(cx) {
-        Some(workspace) => write_all(&mut out, workspace.read(cx)),
+        Some(workspace) => {
+            // drive-pair reads this line privately, then removes it from the dump.
+            let include_invite = std::env::var("MOSS_DRIVE_INCLUDE_INVITE").as_deref() == Ok("1");
+            write_all(&mut out, workspace.read(cx), include_invite)
+        }
         None => writeln!(out, "no project is open"),
     };
     // Reading the engine meters again would steal the peaks from the mixer.
@@ -34,7 +38,7 @@ pub fn read(cx: &App) -> String {
     out
 }
 
-fn write_all(out: &mut String, w: &Workspace) -> std::fmt::Result {
+fn write_all(out: &mut String, w: &Workspace, include_invite: bool) -> std::fmt::Result {
     let (session, project) = (w.session(), w.project());
     writeln!(out, "project {:?}", project.name())?;
     let signatures = project.bars().signatures();
@@ -70,7 +74,7 @@ fn write_all(out: &mut String, w: &Workspace) -> std::fmt::Result {
     }
     // From here on it is different on every computer.
     write_transport(out, w)?;
-    write_people(out, session)?;
+    write_people(out, session, include_invite)?;
     for job in session.jobs() {
         writeln!(out, "job {:?} {:?} {:?}", job.kind, job.name, job.fraction)?;
     }
@@ -332,14 +336,14 @@ fn write_transport(out: &mut String, w: &Workspace) -> std::fmt::Result {
     )
 }
 
-fn write_people(out: &mut String, session: &Session) -> std::fmt::Result {
+fn write_people(out: &mut String, session: &Session, include_invite: bool) -> std::fmt::Result {
     let sharing = session.sharing();
     let status = match &sharing.status {
         SharingStatus::NotShared => "not shared".to_owned(),
         status => format!("{status:?} host {}", sharing.is_host),
     };
     writeln!(out, "sharing {status} unsent {}", sharing.unsent)?;
-    if let Some(invite) = &sharing.invite {
+    if include_invite && let Some(invite) = &sharing.invite {
         writeln!(out, "invite {invite}")?;
     }
     let follow = session.follow_state();
@@ -376,16 +380,31 @@ mod tests {
     use crate::bridge::support::Rig;
 
     #[test]
+    fn diagnostics_omit_the_invitation_secret() {
+        let mut rig = Rig::new("private");
+        rig.share().unwrap();
+        let invite = rig.sharing().invite.as_ref().unwrap();
+        let mut out = String::new();
+        write_people(&mut out, &rig, false).unwrap();
+        assert!(!out.contains(invite.rsplit('/').next().unwrap()));
+        write_people(&mut out, &rig, true).unwrap();
+        assert_eq!(
+            out.lines().find_map(|line| line.strip_prefix("invite ")),
+            Some(invite.as_str())
+        );
+    }
+
+    #[test]
     fn solo_is_visible_only_in_the_local_part_of_the_state() {
         let rig = Rig::without_project("solo");
         let session = Session::with_editor(moss_model::demo::editor(0, 7), rig.setup()).unwrap();
         let drums = session.project().tracks_in_order()[1].id;
         let mut workspace = Workspace::demo(session);
         let mut before = String::new();
-        write_all(&mut before, &workspace).unwrap();
+        write_all(&mut before, &workspace, false).unwrap();
         workspace.session_mut().solo_tracks(&[drums], true);
         let mut after = String::new();
-        write_all(&mut after, &workspace).unwrap();
+        write_all(&mut after, &workspace, false).unwrap();
         let (shared, local) = after.split_once("\ntransport ").unwrap();
         assert_eq!(shared, before.split_once("\ntransport ").unwrap().0);
         assert!(!before.contains("\nsolo "));

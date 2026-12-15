@@ -3,7 +3,7 @@
 //! ```text
 //!  Editor ── changes ──► client ──► server ──► the clients of the others
 //!  Store  ◄─ files ────►   │          │
-//!  Engine ◄─ room ─────►   │          └── inside the Moss that shares (`host.rs`)
+//!  Engine ◄─ room ─────►   │          └── local host or remote relay
 //! ```
 //!
 //! * `api.rs`: what the window calls.
@@ -23,20 +23,20 @@ mod host;
 mod invite;
 mod people;
 mod room;
+mod uploads;
 
 use std::collections::BTreeSet;
-use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use moss_model::{Change, ChangeError, ChangeId, FileHash, PersonId, Ticks, TrackId};
-use moss_sync::{Client, ClientConfig, Event, Invite, MAX_CHANGE};
+use moss_sync::{Address, Client, ClientConfig, Event, Invite, MAX_CHANGE};
 
-pub use api::{FollowState, PersonState, SharingState, SharingStatus};
+pub use api::{FollowState, PersonState, PreparedJoin, SharingState, SharingStatus};
 
 use crate::ownership::Belongings;
 use crate::state::{Core, media_hash};
-use crate::{FileState, Job, SessionError, Setup};
+use crate::{FileState, Job, SessionError};
 use files::Files;
 use host::Host;
 use people::People;
@@ -49,6 +49,8 @@ const RETRY: Duration = Duration::from_secs(5);
 /// They are safe without that, too.
 const FAREWELL: Duration = Duration::from_millis(500);
 
+const LOCAL_START_FAILED: &str = "Moss could not start sharing on this Mac. Try again.";
+
 const UNREACHABLE: &str = "The copy of Moss that shares this project does not answer. You can \
     go on working. Moss tries again by itself, and then everybody gets what is new.";
 
@@ -56,6 +58,10 @@ const UNREACHABLE: &str = "The copy of Moss that shares this project does not an
 pub(crate) struct Sharing {
     state: SharingState,
     invite: Option<Invite>,
+    // Kept separate so ticks and automatic retries cannot send anything yet.
+    pending: Option<Invite>,
+    /// A new project is not shared until the first welcome.
+    creating: Option<Creation>,
     /// The server, if it runs here.
     host: Option<Arc<Host>>,
     /// It connects again by itself after an interruption.
@@ -64,9 +70,54 @@ pub(crate) struct Sharing {
     retry_at: Option<Instant>,
     /// My changes that the server has not numbered yet.
     unsent: BTreeSet<ChangeId>,
+    // Cancel can be followed by another Close before the next tick.
+    pending_settings: bool,
     files: Files,
     people: People,
     room: Room,
+}
+
+struct Creation {
+    until: Instant,
+    arrived: Arc<OnceLock<Instant>>,
+    queued: Vec<Event>,
+}
+
+impl Creation {
+    fn new(client: &Client, until: Instant) -> Self {
+        let arrived = Arc::new(OnceLock::new());
+        let first = arrived.clone();
+        let ui = std::thread::current().id();
+        // The first client event is the welcome or the connection error.
+        // Ignore the synchronous wake from set_waker itself.
+        client.set_waker(move || {
+            if first.get().is_none() && std::thread::current().id() != ui {
+                first.get_or_init(Instant::now);
+            }
+        });
+        // A fast reply can precede registration. Keep it for the first tick.
+        let queued = client.poll();
+        if !queued.is_empty() {
+            arrived.get_or_init(Instant::now);
+        }
+        Self {
+            until,
+            arrived,
+            queued,
+        }
+    }
+
+    fn poll(&mut self, client: &Client) -> Option<Vec<Event>> {
+        let polled_at = Instant::now();
+        let events = if self.queued.is_empty() {
+            client.poll()
+        } else {
+            std::mem::take(&mut self.queued)
+        };
+        // A busy window can tick long after the server has answered.
+        let arrived = self.arrived.get().copied().unwrap_or(polled_at);
+        (arrived < self.until).then_some(events)
+    }
 }
 
 impl Sharing {
@@ -76,22 +127,17 @@ impl Sharing {
         let invite = core.editor.folder().map(|folder| &folder.local().invite);
         let Some(Some(text)) = invite else { return };
         match invite::read(text) {
-            Ok(invite) => {
-                self.invite = Some(invite);
-                self.connect(core);
-            }
+            Ok(invite) => match core.profile.connection(&invite) {
+                Some(true) => {
+                    self.invite = Some(invite);
+                    self.connect(core);
+                }
+                None => self.pending = Some(invite),
+                Some(false) => {}
+            },
             Err(error) => self.state.status = SharingStatus::Refused(error.to_string()),
         }
         core.changed.sharing = true;
-    }
-
-    /// Makes a folder at `path` and gets ready to fill it with the project of the
-    /// invitation. `Session::join` opens it afterwards.
-    ///
-    /// Waits for the answer of the server, so that a wrong invitation leaves nothing
-    /// behind. If `path` is a copy of the same project, that one is used.
-    pub fn prepare_join(invite: &str, path: &Path, setup: &Setup) -> Result<(), SessionError> {
-        invite::prepare_join(invite, path, setup)
     }
 
     // ---- the connection -----------------------------------------------------
@@ -112,10 +158,12 @@ impl Sharing {
         let Some(mut invite) = self.invite.clone() else {
             return Ok(());
         };
-        if host::is_host_of(&core.profile, &invite.project) {
+        if matches!(invite.address, Address::Local(_))
+            && host::is_host_of(&core.profile, &invite.project)
+        {
             let host = Host::start(&core.profile)?;
-            if host.address() != invite.address {
-                invite.address = host.address();
+            if Address::Local(host.address()) != invite.address {
+                invite.address = host.address().into();
                 if let Some(folder) = core.editor.folder_mut() {
                     invite::remember(folder, &invite)?;
                 }
@@ -131,26 +179,42 @@ impl Sharing {
         self.state.is_host = self.host.is_some();
         self.state.invite = Some(invite.to_string());
 
+        self.client = Some(Client::join(Self::config(core, &invite)));
+        self.start_files(core, &invite);
+        self.catch_up(core);
+        Ok(())
+    }
+
+    fn config(core: &Core, invite: &Invite) -> ClientConfig {
         let me = core.editor.me();
         let person = core.editor.project().person(me);
-        let client = Client::connect(ClientConfig {
-            address: invite.address,
+        ClientConfig {
+            address: invite.address.clone(),
+            key: None,
+            tls: core.profile.tls_options(),
             project: invite.project,
             secret: invite.secret,
             person: me.to_bytes(),
             name: person.map(|me| me.name.clone()).unwrap_or_default(),
             colour: person.and_then(|me| me.colour).unwrap_or_default(),
             seen: core.editor.seen(),
-        });
+        }
+    }
+
+    fn start_files(&mut self, core: &Core, invite: &Invite) {
+        let log = uploads::Log::for_relay(core.profile.folder(), invite);
+        self.files.start_again(log);
+        self.state.uploads = None;
+    }
+
+    fn catch_up(&mut self, core: &mut Core) {
         // The client keeps them until it is connected. Those that the next tick would
         // send are among them.
         drop(core.editor.take_outgoing());
         let unsent: Vec<_> = core.editor.unsent().cloned().collect();
-        self.client = Some(client);
         self.unsent.clear();
-        self.files.start_again();
         self.send_changes(core, unsent);
-        Ok(())
+        self.state.unsent = self.unsent.len();
     }
 
     fn disconnect(&mut self, core: &mut Core) {
@@ -179,7 +243,20 @@ impl Sharing {
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
             self.connect(core);
         }
-        let events = self.client.as_ref().map(Client::poll).unwrap_or_default();
+        let events = match (&self.client, &mut self.creating, &self.invite) {
+            (Some(client), Some(creation), Some(invite)) => match creation.poll(client) {
+                Some(events) => events,
+                None => {
+                    let reason = match invite.address {
+                        Address::Local(_) => LOCAL_START_FAILED.into(),
+                        Address::Tls { .. } => invite.address.unreachable(),
+                    };
+                    return self.creation_failed(core, reason);
+                }
+            },
+            (Some(client), _, _) => client.poll(),
+            _ => Vec::new(),
+        };
         for event in events {
             self.handle(core, event);
             if self.client.is_none() {
@@ -201,16 +278,52 @@ impl Sharing {
         self.room.tick(core, self.client.as_ref(), is_connected);
     }
 
+    fn creation_failed(&mut self, core: &mut Core, reason: String) {
+        *self = Self::default();
+        self.state.status = SharingStatus::Refused(reason);
+        core.changed.sharing = true;
+    }
+
     fn handle(&mut self, core: &mut Core, event: Event) {
+        if self.creating.is_some() {
+            match event {
+                Event::Connected => {
+                    if let (Some(folder), Some(invite)) = (core.editor.folder_mut(), &self.invite) {
+                        if let Err(error) = invite::remember(folder, invite)
+                            .and_then(|()| core.profile.remember_connection(invite, true))
+                        {
+                            return self.creation_failed(core, error.to_string());
+                        }
+                        self.state.invite = Some(invite.to_string());
+                    }
+                    self.creating = None;
+                    self.catch_up(core);
+                }
+                Event::Disconnected { reason } if self.state.is_host => {
+                    return self.creation_failed(core, format!("{LOCAL_START_FAILED} {reason}"));
+                }
+                Event::Disconnected { reason } | Event::Refused { reason } => {
+                    return self.creation_failed(core, reason);
+                }
+                _ => return,
+            }
+        }
         match event {
             Event::Connected => {
+                self.files.connected();
                 self.state.status = SharingStatus::Connected;
                 core.changed.sharing = true;
             }
             Event::Disconnected { reason } => {
                 self.people.forget();
                 self.room.connection_lost(core);
-                let why = format!("{UNREACHABLE} ({reason})");
+                let why = if self.through_server() {
+                    format!(
+                        "The sharing server disconnected. Moss will try again automatically. {reason}"
+                    )
+                } else {
+                    format!("{UNREACHABLE} ({reason})")
+                };
                 self.state.status = SharingStatus::Offline(why);
                 core.changed.sharing = true;
             }
@@ -218,6 +331,7 @@ impl Sharing {
                 let why = invite::refusal(&reason);
                 self.give_up(core, SharingStatus::Refused(why));
             }
+            Event::ChangesPaused { reason } => core.notice(reason),
             Event::Changes(changes) => self.take_changes(core, changes),
             // My own changes also come back among the others, with their numbers.
             Event::Acknowledged { .. } => {}
@@ -267,7 +381,7 @@ impl Sharing {
             let now = self.client.as_ref().map(Client::server_time_us);
             self.room.others_have_set(&tempo, new_tempo.clone(), now);
         }
-        self.files.look_again();
+        self.files.project_changed();
         if let Err(error) = received {
             self.give_up(
                 core,
@@ -314,13 +428,26 @@ impl Sharing {
         }
         if !changes.is_empty() {
             self.files.look_again();
-            self.send_changes(core, changes);
+            // Until Welcome, only scan locally. catch_up sends the entire backlog.
+            if self.creating.is_none() {
+                self.send_changes(core, changes);
+            }
         }
-        if let Some(client) = connected(&self.client, &self.state) {
-            self.files.tick(core, client, missing);
+        let client = connected(&self.client, &self.state);
+        self.files.tick(core, client, Some(missing));
+        if let Some(client) = client {
             self.people.tell(core, client, self.room.is_following());
         }
-        if self.state.unsent != self.unsent.len() {
+        if let Some(errors) = self.files.take_errors() {
+            core.changed.sharing |= self.state.upload_errors != errors;
+            self.state.upload_errors = errors;
+        }
+        let uploads = self.files.uploads();
+        if self.unsent.is_empty() && uploads == Some(0) && self.state.upload_errors.is_empty() {
+            self.pending_settings = false;
+        }
+        if self.state.unsent != self.unsent.len() || self.state.uploads != uploads {
+            self.state.uploads = uploads;
             self.state.unsent = self.unsent.len();
             core.changed.sharing = true;
         }
@@ -350,7 +477,49 @@ impl Sharing {
     // ---- beginning and ending -----------------------------------------------
 
     pub fn share(&mut self, core: &mut Core) -> Result<(), SessionError> {
-        if self.is_shared() {
+        self.begin_share(core)?;
+        if self.pending.is_some() {
+            return Err(SessionError::say(
+                "Confirm the sharing server in the project window first.",
+            ));
+        }
+        self.wait_for_creation(core)
+    }
+
+    fn wait_for_creation(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        while self.creating.is_some() {
+            self.receive(core);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if self.invite.is_none()
+            && let SharingStatus::Refused(reason) = &self.state.status
+        {
+            return Err(SessionError::say(reason.clone()));
+        }
+        Ok(())
+    }
+
+    pub fn begin_share(&mut self, core: &mut Core) -> Result<(), SessionError> {
+        self.begin_share_with_timeout(core, Duration::from_secs(10))
+    }
+
+    fn begin_share_with_timeout(
+        &mut self,
+        core: &mut Core,
+        timeout: Duration,
+    ) -> Result<(), SessionError> {
+        if self.invite.is_some() {
+            if !self.state.upload_errors.is_empty() {
+                self.files.retry_uploads();
+                self.state.uploads = self.files.uploads();
+                core.changed.sharing = true;
+            }
+            if matches!(
+                self.state.status,
+                SharingStatus::Refused(_) | SharingStatus::Offline(_)
+            ) {
+                self.connect(core);
+            }
             return Ok(());
         }
         let Some(folder) = core.editor.folder() else {
@@ -358,36 +527,74 @@ impl Sharing {
                 "Save the project first. Then it can be shared.",
             ));
         };
-        let invite = match invite::last_known(folder) {
+        match invite::last_known(folder) {
             // The same people can go on with it.
-            Some(invite) => invite,
+            Some(invite) if core.profile.connection(&invite) != Some(true) => {
+                self.pending = Some(invite);
+                core.changed.sharing = true;
+                return Ok(());
+            }
+            Some(invite) => return self.resume(core, invite),
             None if core.editor.seen() > 0 => {
                 return Err(SessionError::say(
                     "This project was shared before, and its invitation is lost. Choose Save \
                      As, and share the new copy.",
                 ));
             }
-            None => {
-                let host = Host::start(&core.profile)?;
-                let invite = Invite::new(host.address())
-                    .map_err(|error| SessionError::Io("The project could not be shared", error))?;
-                host::make_room_for(&core.profile, &invite.project)?;
-                self.host = Some(host);
-                invite
-            }
+            None => {}
+        }
+
+        if core.profile.server_unsaved() {
+            return Err(SessionError::say(
+                "Sharing settings are not saved. In Settings → Sharing, enter a valid server or select This Mac.",
+            ));
+        }
+        let (address, key, host) = if core.profile.server_address().is_empty() {
+            let host = Host::start(&core.profile)?;
+            (host.address().into(), None, Some(host))
+        } else {
+            let address = core
+                .profile
+                .server_address()
+                .parse::<Address>()
+                .map_err(SessionError::say)?;
+            let text = core.profile.server_key();
+            let key = (!text.is_empty())
+                .then(|| moss_sync::parse_key(&text))
+                .transpose()
+                .map_err(SessionError::say)?;
+            (address, key, None)
         };
+        let invite = Invite::new(address)
+            .map_err(|error| SessionError::Io("The project could not be shared", error))?;
+        if host.is_some() {
+            host::make_room_for(&core.profile, &invite.project)?;
+        }
+        self.host = host;
+        let until = Instant::now() + timeout;
+        let client = Client::create_until(
+            ClientConfig {
+                key,
+                ..Self::config(core, &invite)
+            },
+            until,
+        );
+        self.start_files(core, &invite);
+        self.creating = Some(Creation::new(&client, until));
+        self.client = Some(client);
+        self.invite = Some(invite);
+        self.state.is_host = self.host.is_some();
+        self.state.status = SharingStatus::Connecting;
+        core.changed.sharing = true;
+        Ok(())
+    }
+
+    fn resume(&mut self, core: &mut Core, invite: Invite) -> Result<(), SessionError> {
         if let Some(folder) = core.editor.folder_mut() {
             invite::remember(folder, &invite)?;
         }
         self.invite = Some(invite);
         self.connect(core);
-        // Somebody may use the invitation at once, and before this client has been
-        // there, the server does not know the project. It takes a few milliseconds.
-        let start = Instant::now();
-        while self.state.is_host && !self.is_connected() && start.elapsed() < FAREWELL {
-            self.receive(core);
-            std::thread::sleep(Duration::from_millis(1));
-        }
         Ok(())
     }
 
@@ -396,7 +603,7 @@ impl Sharing {
             invite::retire(folder)?;
         }
         self.room.leave(core);
-        self.close();
+        self.close(None);
         core.changed.sharing = true;
         core.changed.jobs = true;
         Ok(())
@@ -404,18 +611,27 @@ impl Sharing {
 
     /// The project closes, or is copied with Save As and the copy is not shared.
     /// Afterwards, this is as new.
-    pub fn close(&mut self) {
+    pub fn close(&mut self, original: Option<&mut Core>) {
         // What arrives now is not for the editor: after Save As, that has another
         // project. It comes again when this one is opened.
+        // Shutdown can produce a settings file in the very last edit. Keep
+        // collecting the scan and advancing uploads within the same deadline.
+        let mut original = original.filter(|_| self.through_server());
         let start = Instant::now();
         while let Some(client) = connected(&self.client, &self.state)
-            && !self.unsent.is_empty()
+            && (!self.unsent.is_empty() || (original.is_some() && self.files.uploads() != Some(0)))
             && start.elapsed() < FAREWELL
         {
             for event in client.poll() {
                 if let Event::Acknowledged { id, .. } = event {
                     self.unsent.remove(&ChangeId::from_bytes(id));
+                } else if let Some(core) = original.as_deref_mut() {
+                    self.files.handle(core, event);
                 }
+            }
+            if let Some(core) = original.as_deref_mut() {
+                self.files.collect(core);
+                self.files.tick(core, Some(client), None);
             }
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -440,8 +656,14 @@ impl Sharing {
         needed.iter().filter(is_missing).count()
     }
 
+    fn through_server(&self) -> bool {
+        self.invite
+            .as_ref()
+            .is_some_and(|i| matches!(i.address, Address::Tls { .. }))
+    }
+
     pub fn is_shared(&self) -> bool {
-        self.state.status != SharingStatus::NotShared
+        self.invite.is_some()
     }
 
     /// Those who are there now, without me.

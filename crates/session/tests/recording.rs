@@ -1120,12 +1120,16 @@ fn a_recording_that_a_crash_has_interrupted_is_offered_and_recovered() {
     assert_eq!(found.track, "Voice");
     assert!((found.seconds - 1.5).abs() < 0.1, "{found:?}");
     assert!(found.when.elapsed().unwrap() < Duration::from_secs(60));
+    assert!(!singer.rig.has_pending_recording());
     singer.rig.recover_recording(&found.path).unwrap();
+    // Close can run before the first tick after Recover.
+    assert!(singer.rig.has_pending_recording());
     assert!(singer.rig.interrupted_recordings().is_empty());
     let track = singer.track;
     singer.rig.until("it is recovered", |session| {
         session.project().clips_on(track).count() == 1
     });
+    assert!(!singer.rig.has_pending_recording());
     let clip = &singer.clips()[0];
     assert_eq!(clip.start, expected[0].start);
     let recorded = (BAR + 3 * BEAT - 1_000)..=expected[0].end();

@@ -1,13 +1,21 @@
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{Change, Hash, Id, MAX_CHANGE, Person, Room};
 
-pub const PREFACE: &[u8; 6] = b"MOSS\x00\x01";
+pub const PREFACE: &[u8; 6] = b"MOSS\x00\x02";
+pub const TOO_MANY_CONNECTIONS: &str =
+    "This project has too many open connections on the sharing server.";
+pub const VERSION_ERROR: &str =
+    "The server runs a different version of Moss. Update Moss on both sides.";
+// Unreachable history positions reserve two read-only probes in Hello.
+pub const CHECK_SERVER: u64 = u64::MAX - 1;
+pub const CHECK_INVITE: u64 = u64::MAX;
 pub const MAX_CLIENTS: usize = 32;
 pub const FRAME_LIMIT: usize = MAX_CHANGE + 128;
 pub const SILENCE: Duration = Duration::from_secs(10);
@@ -18,6 +26,8 @@ pub struct Hello {
     pub secret: [u8; 32],
     pub person: Person,
     pub seen: u64,
+    pub create: bool,
+    pub key: Option<[u8; 32]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,6 +49,12 @@ pub enum Request {
         bytes: Vec<u8>,
     },
     Get {
+        hash: Hash,
+        offset: u64,
+    },
+    // Optional v2 extension. A negative first Ping asks about short chunks.
+    // Old servers echo it unchanged, supporting servers echo its magnitude.
+    GetShort {
         hash: Hash,
         offset: u64,
     },
@@ -67,6 +83,13 @@ pub enum Reply {
     },
     Missing(Hash),
     Available(Hash),
+    Checked,
+    // The server is receiving a long request. Pings queued behind it
+    // cannot reach the server until the last byte arrives.
+    Alive,
+    Ready,
+    UploadFull(Hash),
+    ProjectFull(Hash),
 }
 
 pub fn invalid(message: impl ToString) -> io::Error {
@@ -85,24 +108,147 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
     Ok(value)
 }
 
-pub fn write(mut socket: &TcpStream, value: &impl Serialize) -> io::Result<()> {
+// Do not send Hello until the server accepts our version. Closing a
+// socket with unread bytes can reset TCP and discard the v1 refusal.
+pub fn greet<T: Input>(mut socket: &T, hello: &Hello, until: Instant) -> io::Result<Reply>
+where
+    for<'a> &'a T: TimedWrite,
+{
+    socket.write_all_until(PREFACE, until)?;
+    match read(socket, 1024, until)? {
+        Reply::Ready => {
+            write_until(socket, &encode(hello)?, until)?;
+            read(socket, 1024, until)
+        }
+        Reply::Refused(reason) => Ok(Reply::Refused(reason)),
+        _ => Err(invalid(
+            "Expected a Moss sharing server. Check the address and port.",
+        )),
+    }
+}
+
+// On macOS shutdown can leave a send asleep until its socket timeout.
+// Keep each wait short, and renew the budget only after a positive write.
+pub const WRITE_WAIT: Duration = Duration::from_millis(200);
+pub trait TimedWrite {
+    fn write_until(&mut self, bytes: &[u8], until: Instant) -> io::Result<usize>;
+
+    fn write_all_until(&mut self, mut bytes: &[u8], until: Instant) -> io::Result<()> {
+        while !bytes.is_empty() {
+            remaining(until)?;
+            let n = self.write_until(bytes, until)?;
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            bytes = &bytes[n..];
+        }
+        remaining(until)?;
+        Ok(())
+    }
+}
+
+impl<W: Write> TimedWrite for W {
+    fn write_until(&mut self, bytes: &[u8], _: Instant) -> io::Result<usize> {
+        self.write(bytes)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Output<'a>(pub &'a TcpStream, pub &'a AtomicBool);
+impl TimedWrite for Output<'_> {
+    fn write_until(&mut self, bytes: &[u8], until: Instant) -> io::Result<usize> {
+        let until = until.min(Instant::now() + SILENCE);
+        loop {
+            if self.1.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            match self.0.write(&bytes[..bytes.len().min(64 * 1024)]) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::TimedOut
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    if Instant::now() >= until {
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+// Allow twice the transfer time at 256 kbit/s, plus the idle budget.
+// A slow but positive read or write never resets the start of a frame.
+fn frame_end(start: Instant, size: usize) -> Instant {
+    start + SILENCE + Duration::from_secs(size.div_ceil(16_000) as u64)
+}
+
+pub fn write(socket: impl TimedWrite, value: &impl Serialize) -> io::Result<()> {
+    write_from(socket, value, Instant::now())
+}
+
+fn write_from(socket: impl TimedWrite, value: &impl Serialize, start: Instant) -> io::Result<()> {
     let bytes = encode(value)?;
+    write_until(socket, &bytes, frame_end(start, bytes.len()))
+}
+
+fn write_until(mut socket: impl TimedWrite, bytes: &[u8], until: Instant) -> io::Result<()> {
     if bytes.len() > FRAME_LIMIT {
         return Err(invalid("Message too large."));
     }
-    socket.write_all(&(bytes.len() as u32).to_be_bytes())?;
-    socket.write_all(&bytes)
+    socket.write_all_until(&(bytes.len() as u32).to_be_bytes(), until)?;
+    socket.write_all_until(bytes, until)
 }
 
-// A peer sending one byte at a time must not extend the deadline.
-pub fn read_exact(mut socket: &TcpStream, mut bytes: &mut [u8], until: Instant) -> io::Result<()> {
-    while !bytes.is_empty() {
-        let remaining = until.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
+#[derive(Clone, Copy)]
+pub enum Deadline {
+    Greeting(Instant),
+    Frame(Instant),
+}
+
+impl Deadline {
+    fn until(self, size: usize) -> Instant {
+        match self {
+            Self::Frame(start) => frame_end(start, size),
+            Self::Greeting(until) => until,
         }
-        socket.set_read_timeout(Some(remaining))?;
-        let n = socket.read(bytes)?;
+    }
+}
+
+fn remaining(until: Instant) -> io::Result<Duration> {
+    until
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .map(|left| left.min(SILENCE))
+        .ok_or(io::ErrorKind::TimedOut.into())
+}
+
+impl From<Instant> for Deadline {
+    fn from(until: Instant) -> Self {
+        Self::Greeting(until)
+    }
+}
+
+pub trait Input {
+    fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize>;
+}
+
+impl Input for TcpStream {
+    fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        self.set_read_timeout(Some(remaining(deadline)?))?;
+        let mut socket = self;
+        socket.read(bytes)
+    }
+}
+
+pub fn read_exact(socket: &impl Input, mut bytes: &mut [u8], deadline: Instant) -> io::Result<()> {
+    while !bytes.is_empty() {
+        let n = socket.read_until(bytes, deadline)?;
+        remaining(deadline)?;
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -112,18 +258,19 @@ pub fn read_exact(mut socket: &TcpStream, mut bytes: &mut [u8], until: Instant) 
 }
 
 pub fn read<T: DeserializeOwned>(
-    socket: &TcpStream,
+    socket: &impl Input,
     limit: usize,
-    until: Instant,
+    deadline: impl Into<Deadline>,
 ) -> io::Result<T> {
+    let deadline = deadline.into();
     let mut length = [0; 4];
-    read_exact(socket, &mut length, until)?;
+    read_exact(socket, &mut length, deadline.until(0))?;
     let size = u32::from_be_bytes(length) as usize;
     if size == 0 || size > limit {
         return Err(invalid("Invalid message size."));
     }
     let mut bytes = vec![0; size];
-    read_exact(socket, &mut bytes, until)?;
+    read_exact(socket, &mut bytes, deadline.until(size))?;
     decode(&bytes)
 }
 
@@ -145,12 +292,22 @@ impl<'a> Reader<'a> {
         }
     }
 
-    pub fn read<T: DeserializeOwned>(&mut self, limit: usize, until: Instant) -> io::Result<T> {
+    pub fn read<T: DeserializeOwned>(
+        &mut self,
+        limit: usize,
+        mut alive: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<T> {
+        let started = Instant::now();
+        let mut last = started;
         loop {
             if let Some(message) = self.next(limit)? {
                 return Ok(message);
             }
-            self.fill(until)?;
+            self.fill(started)?;
+            if last.elapsed() >= Duration::from_secs(1) {
+                alive()?;
+                last = Instant::now();
+            }
         }
     }
 
@@ -172,18 +329,19 @@ impl<'a> Reader<'a> {
         Ok(Some(message))
     }
 
-    fn fill(&mut self, until: Instant) -> io::Result<()> {
+    fn fill(&mut self, start: Instant) -> io::Result<()> {
         const PART: usize = 64 * 1024;
-        let remaining = until.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        self.socket.set_read_timeout(Some(remaining))?;
         self.bytes.drain(..self.start);
         self.start = 0;
+        let size = self
+            .bytes
+            .first_chunk()
+            .map_or(0, |n| u32::from_be_bytes(*n) as usize);
+        let until = frame_end(start, size);
         let end = self.bytes.len();
         self.bytes.resize(end + PART, 0);
-        let count = self.socket.read(&mut self.bytes[end..])?;
+        let count = self.socket.read_until(&mut self.bytes[end..], until)?;
+        remaining(until)?;
         self.bytes.truncate(end + count);
         match count {
             0 => Err(io::ErrorKind::UnexpectedEof.into()),
@@ -203,4 +361,61 @@ pub fn now() -> i64 {
         (Instant::now(), wall.as_micros() as i64)
     });
     base + start.elapsed().as_micros() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn frame_budget_allows_a_slow_maximum_change() {
+        let start = Instant::now();
+        assert!(frame_end(start, MAX_CHANGE) > start + Duration::from_secs(135));
+        assert!(frame_end(start, 128) < start + Duration::from_secs(15));
+    }
+
+    #[test]
+    fn positive_reads_cannot_extend_a_frame_forever() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer, _) = listener.accept().unwrap();
+        let old = Instant::now() - Duration::from_secs(20);
+        write(&socket, &Reply::Welcome).unwrap();
+        let result = read::<Reply>(&peer, FRAME_LIMIT, Deadline::Frame(old));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let mut buffered = Reader::new(&peer);
+        buffered.bytes.extend(8u32.to_be_bytes());
+        buffered.bytes.push(1);
+        socket.write_all(&[2]).unwrap();
+        assert_eq!(
+            buffered.fill(old).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+    }
+
+    #[test]
+    fn single_byte_writes_share_the_header_deadline_with_the_body() {
+        #[derive(Default)]
+        struct Trickle(Vec<Instant>);
+        impl TimedWrite for &mut Trickle {
+            fn write_until(&mut self, _: &[u8], until: Instant) -> io::Result<usize> {
+                self.0.push(until);
+                Ok(1)
+            }
+        }
+        let mut output = Trickle::default();
+        let start = Instant::now();
+        let message = Reply::Refused("Try again.".into());
+        write_from(&mut output, &message, start).unwrap();
+        let size = encode(&message).unwrap().len();
+        assert_eq!(output.0, vec![frame_end(start, size); size + 4]);
+    }
+
+    #[test]
+    fn a_positive_write_cannot_renew_an_expired_frame() {
+        let old = Instant::now() - Duration::from_secs(20);
+        let result = write_from(&mut Vec::new(), &Reply::Welcome, old);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
 }

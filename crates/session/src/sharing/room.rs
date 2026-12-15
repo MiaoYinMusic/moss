@@ -3,7 +3,7 @@
 //! clock of the server where it has to be, and plays by itself.
 //!
 //! ```text
-//!  play ──► command, 0.3 s ahead ──► server ──► everybody, also me ──► start
+//!  play ──► command, at least 0.3 s ahead ──► server ──► everybody, also me ──► start
 //! ```
 
 use std::time::{Duration, Instant};
@@ -25,9 +25,17 @@ const DRIFT: f64 = 10_000.0;
 /// With more than this, people talk about different places. That cannot wait for a
 /// good moment.
 const FAR: f64 = 250_000.0;
-/// The command comes back from the server after some milliseconds. If not, the
-/// connection is about to break.
+/// Minimum wait for a Play echo before starting alone.
 const NO_ANSWER: Duration = Duration::from_secs(1);
+
+fn lead_time(client: &Client) -> i64 {
+    if !client.is_remote() {
+        return AHEAD;
+    }
+    // Before the first clean ping, allow for a 400 ms internet round trip.
+    // Leave some time for a listener with a longer route than the leader.
+    (2 * client.rtt_us().unwrap_or(400_000) + 100_000).clamp(400_000, 2_000_000)
+}
 
 type Cycle = Option<(Ticks, Ticks)>;
 
@@ -41,10 +49,8 @@ pub(super) struct Room {
     /// This computer does what the command says.
     is_in_step: bool,
     start: Option<Start>,
-    /// Where I have pressed play, until the answer comes.
-    asked: Option<(Instant, Ticks)>,
-    /// My commands that have not come back. Only the last of them counts.
-    unanswered: usize,
+    /// Only the latest command matters. The server can drop earlier echoes.
+    pending: Option<Pending>,
     /// Since when the position or the tempo here is another one.
     wrong_since: Option<Instant>,
     /// Comes back after leaving the room.
@@ -53,6 +59,12 @@ pub(super) struct Room {
     tempo_of_others: Option<TempoMap>,
     playing_tempo: Option<TempoMap>,
     needs_anchor: bool,
+}
+
+struct Pending {
+    server_time_us: i64,
+    until: Instant,
+    play: Option<Ticks>,
 }
 
 /// Playing begins at `tick` when the clock of the server is at `at`.
@@ -83,6 +95,9 @@ impl Room {
         }
         core.changed.sharing = true;
         if !on {
+            if let Some(client) = client {
+                client.set_in_room(false);
+            }
             let own = self.own_cycle;
             self.leave(core);
             if let Some((cycle, is_on)) = own {
@@ -105,6 +120,12 @@ impl Room {
         } else if core.transport.playing {
             self.go_on(core, client);
         }
+        client.set_in_room(self.needs_priority());
+    }
+
+    fn needs_priority(&self) -> bool {
+        self.pending.is_some()
+            || (self.is_in_step && self.command.is_some_and(|command| command.playing))
     }
 
     /// Enters the room, but does nothing until somebody gives the next command.
@@ -118,7 +139,7 @@ impl Room {
     pub fn leave(&mut self, core: &mut Core) {
         let start = self.start.filter(|start| !start.is_correction);
         let start = start.map(|start| start.tick);
-        let asked = self.asked.map(|(_, tick)| tick);
+        let asked = self.pending.as_ref().and_then(|pending| pending.play);
         if let Some(tick) = start.or(asked) {
             core.play_from(tick);
         }
@@ -127,7 +148,6 @@ impl Room {
         }
         *self = Self {
             command: self.command,
-            unanswered: self.unanswered,
             tempo_of_others: self.tempo_of_others.clone(),
             ..Self::default()
         };
@@ -167,18 +187,25 @@ impl Room {
 
     fn tell(&mut self, core: &Core, client: Option<&Client>, playing: bool, tick: Ticks) -> bool {
         let client = client.filter(|_| self.is_following && !core.transport.recording);
-        let is_told = client.is_some_and(|client| {
-            let wait = if playing { AHEAD } else { 0 };
-            let at = client.server_time_us() + wait;
-            client.set_room(command(core, playing, tick, at)).is_ok()
-        });
-        if is_told {
-            self.unanswered += 1;
-            self.asked = playing.then(|| (Instant::now(), tick));
-        } else {
-            (self.start, self.is_in_step) = (None, false);
+        if let Some(client) = client {
+            let wait = if playing { lead_time(client) } else { 0 };
+            let at = client.server_time_us().saturating_add(wait);
+            if client.set_room(command(core, playing, tick, at)).is_ok() {
+                let timeout = if playing {
+                    NO_ANSWER.max(Duration::from_micros(wait as u64) + Duration::from_millis(100))
+                } else {
+                    2 * NO_ANSWER
+                };
+                self.pending = Some(Pending {
+                    server_time_us: at,
+                    until: Instant::now() + timeout,
+                    play: playing.then_some(tick),
+                });
+                return true;
+            }
         }
-        is_told
+        (self.start, self.is_in_step) = (None, false);
+        false
     }
 
     /// The tempo or the cycle are different. Whoever has changed them tells the room.
@@ -224,7 +251,7 @@ impl Room {
             Some(start) if !start.is_correction => start.tick,
             _ if playing => {
                 let now = command(core, true, here as Ticks, 0);
-                position(&now, AHEAD, core.editor.project().tempo()).round() as Ticks
+                position(&now, lead_time(client), core.editor.project().tempo()).round() as Ticks
             }
             _ => here.round() as Ticks,
         };
@@ -243,13 +270,16 @@ impl Room {
         let is_mine = PersonId::from_bytes(command.controller) == core.editor.me();
         self.command = Some(command);
         core.changed.sharing = true;
-        if is_mine {
-            self.unanswered = self.unanswered.saturating_sub(1);
-            if self.unanswered > 0 {
-                return;
-            }
-            self.asked = None;
+        if is_mine
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.server_time_us != command.server_time_us)
+        {
+            // An earlier echo may still be on its way when I press Stop.
+            return;
         }
+        self.pending = None;
         if self.is_following && !core.transport.recording {
             self.obey(core, client.server_time_us());
         }
@@ -300,7 +330,11 @@ impl Room {
     /// In every tick, also without a connection: the clock goes on, and nobody has
     /// pressed stop.
     pub fn tick(&mut self, core: &mut Core, client: Option<&Client>, is_connected: bool) {
-        if self.asked.is_some_and(|(at, _)| at.elapsed() > NO_ANSWER) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| Instant::now() >= p.until)
+        {
             self.connection_lost(core);
         }
         let Some(client) = client else {
@@ -309,6 +343,8 @@ impl Room {
             }
             return;
         };
+        // Also covers leaving to record, waiting and a replacement client.
+        client.set_in_room(self.needs_priority());
         self.tick_at(
             core,
             client.server_time_us(),
@@ -317,6 +353,10 @@ impl Room {
     }
 
     fn tick_at(&mut self, core: &mut Core, now: i64, connected: Option<&Client>) {
+        // Until Stop comes back, correcting against the old Play would start us again.
+        if self.pending.as_ref().is_some_and(|p| p.play.is_none()) {
+            return;
+        }
         let Some(command) = self.command.filter(|it| self.is_in_step && it.playing) else {
             return;
         };
@@ -383,10 +423,11 @@ impl Room {
 
     /// What was sent last may be lost. Then this computer does it alone.
     pub fn connection_lost(&mut self, core: &mut Core) {
-        self.unanswered = 0;
-        if let Some((_, tick)) = self.asked.take() {
+        if let Some(pending) = self.pending.take() {
             (self.start, self.is_in_step) = (None, false);
-            core.play_from(tick);
+            if let Some(tick) = pending.play {
+                core.play_from(tick);
+            }
         }
     }
 }
@@ -509,6 +550,33 @@ mod tests {
 
     fn beat_at(command: &Command, second: f64) -> f64 {
         position(command, (second * 1e6) as i64, &TempoMap::default()) / BEAT
+    }
+
+    #[test]
+    fn a_missing_seek_echo_cannot_keep_transfers_slow() {
+        let mut rig = crate::support::Rig::new("Ben");
+        rig.share().unwrap();
+        let session: &mut crate::Session = &mut rig;
+        let client = session.sharing.client.as_ref().unwrap();
+        let mut room = Room::default();
+        room.wait(&mut session.core);
+        assert!(room.seek(&mut session.core, Some(client), ticks(2.)));
+        // The server dropped our echo in favour of the next person's Stop.
+        room.handle(
+            &mut session.core,
+            client,
+            Command {
+                playing: false,
+                ..playing(None)
+            },
+        );
+        assert!(room.pending.is_none());
+        assert!(room.seek(&mut session.core, Some(client), ticks(3.)));
+        let pending = room.pending.as_mut().unwrap();
+        assert!(pending.until <= Instant::now() + 2 * NO_ANSWER);
+        pending.until = Instant::now();
+        room.tick(&mut session.core, Some(client), true);
+        assert!(room.pending.is_none());
     }
 
     #[test]
