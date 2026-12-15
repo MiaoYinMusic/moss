@@ -434,8 +434,14 @@ struct Projects {
     root: PathBuf,
     stop: Arc<AtomicBool>,
     registry: Mutex<Registry>,
-    scanning: Mutex<bool>,
+    scanning: Mutex<Scan>,
     scan_finished: Condvar,
+}
+
+#[derive(Default)]
+struct Scan {
+    busy: bool,
+    waiting: usize,
 }
 
 #[derive(Default)]
@@ -605,18 +611,27 @@ impl Projects {
     }
 
     fn list(&self, wait: Duration) -> Result<Vec<ListedSession>, &'static str> {
-        let busy = self.scanning.lock().expect("list sessions");
-        let (mut busy, timeout) = self
-            .scan_finished
-            .wait_timeout_while(busy, wait, |busy| *busy)
-            .expect("list sessions");
-        if timeout.timed_out() {
-            return Err(LIST_BUSY);
+        let mut scan = self.scanning.lock().expect("list sessions");
+        // Leave workers free for greetings even during a slow disk scan.
+        if scan.busy {
+            if scan.waiting >= 8 {
+                return Err(LIST_BUSY);
+            }
+            scan.waiting += 1;
+            scan = self
+                .scan_finished
+                .wait_timeout_while(scan, wait, |scan| scan.busy)
+                .expect("list sessions")
+                .0;
+            scan.waiting -= 1;
+            if scan.busy {
+                return Err(LIST_BUSY);
+            }
         }
-        *busy = true;
-        drop(busy);
+        scan.busy = true;
+        drop(scan);
         let result = self.scan();
-        *self.scanning.lock().expect("list sessions") = false;
+        self.scanning.lock().expect("list sessions").busy = false;
         self.scan_finished.notify_one();
         result.map_err(|_| LIST_ERROR)
     }
@@ -1462,6 +1477,34 @@ mod tests {
     }
 
     #[test]
+    fn only_eight_list_requests_wait_for_the_scan() {
+        let temp = crate::tests::Temp::new();
+        let projects = Projects {
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        projects.scanning.lock().unwrap().busy = true;
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| assert!(projects.list(Duration::from_secs(3)).is_ok()));
+            }
+            let start = Instant::now();
+            while projects.scanning.lock().unwrap().waiting < 8 {
+                assert!(start.elapsed() < Duration::from_secs(2));
+                thread::sleep(Duration::from_millis(1));
+            }
+            let start = Instant::now();
+            let ninth = projects.list(Duration::from_secs(1));
+            let elapsed = start.elapsed();
+            projects.scanning.lock().unwrap().busy = false;
+            projects.scan_finished.notify_one();
+            assert_eq!(ninth, Err(LIST_BUSY));
+            assert!(elapsed < Duration::from_millis(500));
+        });
+        assert_eq!(projects.scanning.lock().unwrap().waiting, 0);
+    }
+
+    #[test]
     fn listing_waits_for_one_scan_and_releases_the_slot_on_error() {
         let temp = crate::tests::Temp::new();
         let projects = Projects {
@@ -1469,11 +1512,11 @@ mod tests {
             ..Projects::default()
         };
         let wait = Duration::from_millis(20);
-        *projects.scanning.lock().unwrap() = true;
+        projects.scanning.lock().unwrap().busy = true;
         let start = Instant::now();
         assert_eq!(projects.list(wait), Err(LIST_BUSY));
         assert!(start.elapsed() >= wait);
-        *projects.scanning.lock().unwrap() = false;
+        projects.scanning.lock().unwrap().busy = false;
         assert_eq!(projects.list(wait), Err(LIST_ERROR));
         fs::create_dir(&projects.root).unwrap();
         assert!(projects.list(wait).unwrap().is_empty());

@@ -420,6 +420,7 @@ fn a_stalled_download_does_not_delay_changes_or_room_commands() {
 enum Cut {
     Welcome,
     Ack,
+    Listing(std::sync::mpsc::Receiver<()>),
     Upload,
     Download,
     None,
@@ -473,12 +474,19 @@ fn proxy(address: SocketAddr, cuts: Vec<Cut>, test: impl FnOnce(SocketAddr)) {
                     let candidate = match cut {
                         Cut::Welcome => matches!(reply, Reply::Welcome),
                         Cut::Ack => matches!(reply, Reply::Ack(..)),
+                        Cut::Listing(_) => matches!(
+                            reply,
+                            Reply::Listed {
+                                confirmed: true,
+                                ..
+                            }
+                        ),
                         Cut::Upload => matches!(reply,Reply::Resume(_,n) if n>0),
                         Cut::Download => matches!(reply, Reply::Chunk { .. }),
                         Cut::None => false,
                     };
                     thread::sleep(Duration::from_micros((random() % 900) as u64));
-                    if candidate && (skip == 0 || matches!(cut, Cut::Welcome)) {
+                    if candidate && (skip == 0 || matches!(cut, Cut::Welcome | Cut::Listing(_))) {
                         let body = wire::encode(&reply).unwrap();
                         let count = random() as usize % body.len();
                         downstream
@@ -497,6 +505,9 @@ fn proxy(address: SocketAddr, cuts: Vec<Cut>, test: impl FnOnce(SocketAddr)) {
                 let _ = upstream.shutdown(Shutdown::Both);
                 let _ = downstream.shutdown(Shutdown::Both);
                 relay.join().unwrap();
+                if let Cut::Listing(resume) = cut {
+                    resume.recv_timeout(LIMIT).unwrap();
+                }
             }
         });
         test(local);
@@ -3157,29 +3168,66 @@ fn listing_five_hundred_closed_projects_skips_damage_and_never_repairs_logs() {
 }
 
 #[test]
+fn losing_a_listing_confirmation_cannot_undo_another_members_unlisting() {
+    let temp = Temp::new();
+    let server = Server::start_with_key(temp.0.join("server"), 0, Some(SERVER_KEY)).unwrap();
+    let mut b = Guest::owner(&server);
+    assert_eq!(b.listed(), None);
+    let (resume, wait) = std::sync::mpsc::channel();
+    proxy(
+        server.address(),
+        vec![Cut::Listing(wait), Cut::None],
+        |addr| {
+            let mut a = Guest::join(addr, 2);
+            assert_eq!(a.listed(), None);
+            a.client.set_listed(Some("Duet".into())).unwrap();
+            assert_eq!(b.listed().as_deref(), Some("Duet"));
+            a.wait(|e| matches!(e, Event::Disconnected { .. }));
+            b.client.set_listed(None).unwrap();
+            assert_eq!(b.listed(), None);
+            resume.send(()).unwrap();
+            a.wait(|e| matches!(e, Event::Connected));
+            a.wait(|e| matches!(e, Event::Listed(None)));
+            // The worker sends any queued listing before this edit.
+            a.client.send(change(5)).unwrap();
+            b.history(1);
+            assert!(sessions(&server).is_empty());
+            assert!(
+                a.events
+                    .iter()
+                    .any(|e| matches!(e, Event::ListingFailed { reason }
+            if reason.contains("connection was lost")))
+            );
+        },
+    );
+}
+
+fn listing_connection(listener: &TcpListener) -> TcpStream {
+    let (socket, _) = accept_hello(listener);
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    let ping = wire::read(&socket, 1024, Instant::now() + LIMIT).unwrap();
+    assert!(matches!(
+        ping,
+        Request::Ping {
+            t0: wire::LIST_PING
+        }
+    ));
+    wire::write(
+        &socket,
+        &Reply::Listed {
+            name: None,
+            confirmed: false,
+        },
+    )
+    .unwrap();
+    socket
+}
+
+#[test]
 fn listing_resends_only_the_last_unconfirmed_wish() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
-    let connect = || {
-        let (socket, _) = accept_hello(&listener);
-        wire::write(&socket, &Reply::Welcome).unwrap();
-        let ping = wire::read(&socket, 1024, Instant::now() + LIMIT).unwrap();
-        assert!(matches!(
-            ping,
-            Request::Ping {
-                t0: wire::LIST_PING
-            }
-        ));
-        wire::write(
-            &socket,
-            &Reply::Listed {
-                name: None,
-                confirmed: false,
-            },
-        )
-        .unwrap();
-        socket
-    };
+    let connect = || listing_connection(&listener);
     let next = |s: &TcpStream| wire::read::<Request>(s, 1024, Instant::now() + LIMIT).unwrap();
     let socket = connect();
     assert_eq!(guest.listed(), None);
@@ -3213,6 +3261,15 @@ fn listing_resends_only_the_last_unconfirmed_wish() {
     let socket = connect();
     assert_eq!(guest.listed(), None);
     assert!(matches!(next(&socket), Request::SetListed(None)));
+    wire::write(&socket, &Reply::ListingFailed("Disk error".into())).unwrap();
+    guest.wait(|e| matches!(e, Event::ListingFailed { .. }));
+    guest.client.set_status(vec![1]).unwrap();
+    assert!(matches!(next(&socket), Request::Status(_)));
+    drop(socket);
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    let socket = connect();
+    assert_eq!(guest.listed(), None);
+    assert!(matches!(next(&socket), Request::SetListed(None)));
     wire::write(
         &socket,
         &Reply::Listed {
@@ -3227,6 +3284,48 @@ fn listing_resends_only_the_last_unconfirmed_wish() {
     let socket = connect();
     assert_eq!(guest.listed(), None);
     guest.client.set_status(vec![1]).unwrap();
+    assert!(matches!(next(&socket), Request::Status(_)));
+}
+
+#[test]
+fn removal_queued_before_the_snapshot_survives_a_failed_reconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    guest.client.set_listed(None).unwrap();
+    let next = |s: &TcpStream| wire::read::<Request>(s, 1024, Instant::now() + LIMIT).unwrap();
+    let socket = listing_connection(&listener);
+    assert_eq!(guest.listed(), None);
+    assert!(matches!(next(&socket), Request::SetListed(None)));
+    drop(socket);
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    drop(accept_hello(&listener));
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    let socket = listing_connection(&listener);
+    assert_eq!(guest.listed(), None);
+    assert!(matches!(next(&socket), Request::SetListed(None)));
+}
+
+#[test]
+fn an_unsent_listing_also_expires_on_disconnect() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut guest = Guest::new(config(listener.local_addr().unwrap(), 1));
+    let connect = || listing_connection(&listener);
+    let next = |s: &TcpStream| wire::read::<Request>(s, 1024, Instant::now() + LIMIT).unwrap();
+    let socket = connect();
+    assert_eq!(guest.listed(), None);
+    // The second name is still queued behind the first request when we lose
+    // the connection. Neither name belongs on the next connection.
+    guest.client.set_listed(Some("First".into())).unwrap();
+    assert!(matches!(next(&socket), Request::SetListed(Some(_))));
+    guest.client.set_listed(Some("Queued".into())).unwrap();
+    drop(socket);
+    guest.wait(|e| matches!(e, Event::Disconnected { .. }));
+    guest.wait(
+        |e| matches!(e, Event::ListingFailed { reason } if reason.contains("connection was lost")),
+    );
+    let socket = connect();
+    assert_eq!(guest.listed(), None);
+    guest.client.set_status(vec![2]).unwrap();
     assert!(matches!(next(&socket), Request::Status(_)));
 }
 
@@ -3294,6 +3393,46 @@ fn listing_on_a_0_2_2_server_explains_the_refusal_and_sends_no_new_request() {
         guest.events.as_slice(),
         [Event::Connected, Event::People(_)]
     ));
+}
+
+#[test]
+fn upgrading_a_keyed_0_2_2_server_does_not_publish_an_existing_share() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut owner = Guest::with(Client::create(ClientConfig {
+        key: Some(SERVER_KEY),
+        ..config(addr, 1)
+    }));
+    let (socket, (_, _, _, _, create, key)) = old_server(&listener);
+    assert!(create && key == Some(SERVER_KEY));
+    wire::write(&socket, &0u8).unwrap(); // Welcome
+    owner.wait(|e| matches!(e, Event::Connected));
+    owner.client.set_listed(Some("Song".into())).unwrap();
+    let (tag, _): (u8, i64) = wire::read(&socket, 128, Instant::now() + LIMIT).unwrap();
+    assert_eq!(tag, 3);
+    drop(socket);
+    owner.wait(|e| matches!(e, Event::Disconnected { .. }));
+    let (socket, hello) = accept_hello(&listener);
+    assert!(!hello.create && hello.key.is_none());
+    wire::write(&socket, &Reply::Welcome).unwrap();
+    let next = || wire::read::<Request>(&socket, 1024, Instant::now() + LIMIT).unwrap();
+    assert!(matches!(
+        next(),
+        Request::Ping {
+            t0: wire::LIST_PING
+        }
+    ));
+    wire::write(
+        &socket,
+        &Reply::Listed {
+            name: None,
+            confirmed: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(owner.listed(), None);
+    owner.client.set_status(vec![1]).unwrap();
+    assert!(matches!(next(), Request::Status(_)));
 }
 
 #[test]

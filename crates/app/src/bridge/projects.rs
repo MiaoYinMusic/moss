@@ -351,13 +351,29 @@ pub fn start_event(
                 notices.extend(notice);
                 Session::with_editor(editor, setup)
             }
-            StartEvent::Rejoin { path, invite } => {
-                // The user left this project. Restore sharing only on an
-                // explicit Join, after checking the invitation and local history.
+            StartEvent::OpenSession {
+                path,
+                invite,
+                left: false,
+            } => {
+                let (editor, notice) = cx
+                    .background_spawn(async move {
+                        moss_session::SharedCopy::check(&path, &invite, false).map_err(sentence)?;
+                        ProjectStore::open(&path, me)
+                    })
+                    .await?;
+                notices.extend(notice);
+                Session::with_editor(editor, setup)
+            }
+            StartEvent::OpenSession {
+                path,
+                invite,
+                left: true,
+            } => {
                 let tls = setup.profile.tls_options();
                 let editor = cx
                     .background_spawn(async move {
-                        Session::prepare_join(&invite, &path, me, tls).map_err(sentence)
+                        Session::prepare_rejoin(&invite, &path, me, tls).map_err(sentence)
                     })
                     .await?;
                 Session::finish_join(editor, setup)

@@ -245,9 +245,13 @@ enum Command {
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
 
+const LISTING_LOST: &str = "The connection was lost before the server confirmed this. Check the session list and try again.";
+
 struct ListingWish {
     name: Option<String>,
     sent: bool,
+    // A removal on a capable server survives even a failed greeting on retry.
+    retry: bool,
 }
 
 #[derive(Default)]
@@ -420,14 +424,47 @@ impl Client {
         self.shared.can_list.load(Ordering::Acquire)
     }
 
-    /// Use None for invitation only. Keep the latest wish until confirmed.
-    /// Retry an unanswered request on reconnect. A refusal is final.
-    /// Older servers receive nothing.
+    /// Publishing expires with this connection. Retrying could undo another
+    /// member's decision to take the song off the list. Invitation only (None)
+    /// is safer to repeat, once per connection until the server confirms it.
+    /// Servers without a list receive nothing and cause no listing events.
     pub fn set_listed(&self, name: Option<String>) -> io::Result<()> {
+        self.queue_listing(name, self.shared.generation.load(Ordering::Acquire))
+    }
+
+    /// A delayed welcome must never publish a project on a later connection.
+    pub fn set_initial_listing(&self, name: String) -> io::Result<()> {
+        self.queue_listing(Some(name), 1)
+    }
+
+    /// A matching snapshot or broadcast is not confirmation of our request.
+    pub fn unlisting_pending(&self) -> bool {
+        self.shared
+            .listing
+            .lock()
+            .expect("listing")
+            .as_ref()
+            .is_some_and(|w| w.name.is_none())
+    }
+
+    fn queue_listing(&self, name: Option<String>, generation: u64) -> io::Result<()> {
         if name.as_deref().is_some_and(|n| !valid_listing(n)) {
             return Err(invalid(crate::INVALID_LISTING));
         }
-        *self.shared.listing.lock().expect("listing") = Some(ListingWish { name, sent: false });
+        let mut wish = self.shared.listing.lock().expect("listing");
+        // A caller can queue a name before the first welcome.
+        let current = self.shared.generation.load(Ordering::Acquire);
+        if (generation != current && !(generation == 0 && current == 1))
+            || (current != 0 && current.is_multiple_of(2))
+        {
+            return Err(io::Error::other(LISTING_LOST));
+        }
+        let retry = name.is_none() && wish.as_ref().is_some_and(|w| w.retry);
+        *wish = Some(ListingWish {
+            name,
+            sent: false,
+            retry,
+        });
         self.worker.thread().unpark();
         Ok(())
     }
@@ -634,7 +671,13 @@ impl Worker {
         }
         let mut delay = BACKOFF;
         while !self.stopped() {
-            match self.connect(&mut delay) {
+            let result = self.connect(&mut delay);
+            if self.end_listing() {
+                self.emit(Event::ListingFailed {
+                    reason: LISTING_LOST.into(),
+                });
+            }
+            match result {
                 Ok(()) => break,
                 Err(e) if !self.stopped() => self.emit(Event::Disconnected {
                     reason: e.to_string(),
@@ -647,6 +690,20 @@ impl Worker {
             }
             delay = next_delay(delay);
         }
+    }
+
+    // Return whether a caller needs to know about an abandoned publication.
+    fn end_listing(&self) -> bool {
+        let mut wish = self.shared.listing.lock().expect("listing");
+        let supported = self.shared.can_list.swap(false, Ordering::AcqRel);
+        let Some(w) = wish.as_mut() else { return false };
+        if w.name.is_none() && (supported || w.retry) {
+            w.retry = true;
+            w.sent = false;
+            return false;
+        }
+        *wish = None;
+        supported
     }
 
     fn connect(&mut self, delay: &mut Duration) -> io::Result<()> {
@@ -756,10 +813,6 @@ impl Worker {
                 }
             })?;
             let result = self.pump(socket, rx, delay);
-            self.shared.can_list.store(false, Ordering::Release);
-            if let Some(wish) = self.shared.listing.lock().expect("listing").as_mut() {
-                wish.sent = false;
-            }
             self.shared
                 .generation
                 .update(Ordering::Release, Ordering::Relaxed, |n| {
@@ -901,10 +954,9 @@ impl Worker {
                     }
                     Reply::ListingFailed(reason) if awaiting_listing => {
                         awaiting_listing = false;
-                        // The switch reverts on refusal. Never publish on a later
-                        // reconnect, but keep a newer choice still waiting to go.
+                        // Leave a refused removal marked sent until reconnect.
                         let mut wish = self.shared.listing.lock().expect("listing");
-                        if wish.as_ref().is_some_and(|w| w.sent) {
+                        if wish.as_ref().is_some_and(|w| w.sent && w.name.is_some()) {
                             *wish = None;
                         }
                         drop(wish);

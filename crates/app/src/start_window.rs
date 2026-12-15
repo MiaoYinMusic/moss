@@ -71,9 +71,10 @@ pub enum StartEvent {
     Open {
         path: PathBuf,
     },
-    Rejoin {
+    OpenSession {
         path: PathBuf,
-        invite: String,
+        invite: Invite,
+        left: bool,
     },
     OpenPanel,
     ChooseFolder,
@@ -742,14 +743,10 @@ impl StartWindow {
             secret: song.secret,
         };
         if let Some((path, left)) = self.local_copy(key) {
-            let path = path.to_owned();
-            return cx.emit(if left {
-                StartEvent::Rejoin {
-                    path,
-                    invite: invite.to_string(),
-                }
-            } else {
-                StartEvent::Open { path }
+            return cx.emit(StartEvent::OpenSession {
+                path: path.to_owned(),
+                invite,
+                left,
             });
         }
         let title = song.name.clone();
@@ -841,7 +838,13 @@ impl StartWindow {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let selected = self.selected_session.as_ref() == Some(&key);
-        let local = self.local_copy(&key).is_some();
+        let local = self.local_copy(&key).map(|(_, left)| {
+            if left {
+                "On this Mac · Left"
+            } else {
+                "On this Mac"
+            }
+        });
         let mut detail = div().flex().items_center().gap_1().min_w_0();
         if song.people.is_empty() {
             if let Some(time) = UNIX_EPOCH.checked_add(Duration::from_secs(song.changed)) {
@@ -886,9 +889,7 @@ impl StartWindow {
                     .child(div().truncate().child(song.name.clone()))
                     .child(detail),
             )
-            .when(local, |row| {
-                row.child(dim("On this Mac".into()).flex_none())
-            })
+            .children(local.map(|text| dim(text.into()).flex_none()))
             .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                 this.suggestion = None;
                 this.selected_session = Some(key.clone());
@@ -953,7 +954,13 @@ impl Render for StartWindow {
                 }),
             )
         };
+        let rejoin = self
+            .selected_session
+            .as_ref()
+            .and_then(|key| self.local_copy(key))
+            .is_some_and(|(_, left)| left);
         let label = match (self.selected, self.page) {
+            _ if rejoin => "Rejoin",
             _ if self.selected_session.is_some() => "Open",
             (Some(_), _) => "Open",
             (_, StartPage::New) => "Create",
@@ -1001,6 +1008,16 @@ impl Render for StartWindow {
                             .child("Sessions"),
                     )
                     .child(self.session_list(cx))
+                    .when(rejoin, |chooser| {
+                        chooser.child(
+                            ui::text(
+                                "rejoin-warning",
+                                "Rejoining will send changes made since you left to everyone.",
+                            )
+                            .flex_none()
+                            .text_xs(),
+                        )
+                    })
             })
             .when(self.page != StartPage::Join, |chooser| {
                 chooser
@@ -1737,7 +1754,10 @@ mod session_tests {
         });
         cx.simulate_keystrokes("down enter");
         let event = events.try_recv().unwrap();
-        assert!(matches!(&event, StartEvent::Open {path} if path == &copy.canonicalize().unwrap()));
+        assert!(
+            matches!(&event, StartEvent::OpenSession {path, left: false, ..} if path == &copy.canonicalize().unwrap())
+        );
+        assert!(cx.debug_bounds("rejoin-warning").is_none());
         let result = cx
             .update(|_, cx| projects::start_event(&store, &event, None, rig.setup(), cx))
             .await
@@ -1749,10 +1769,14 @@ mod session_tests {
         session.close().unwrap();
         let data = store.start_data(None).unwrap();
         cx.update(|window, cx| view.update(cx, |v, cx| v.set_data(data, window, cx)));
-        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("rejoin-warning").is_some());
+        cx.simulate_keystrokes("up");
+        assert!(cx.debug_bounds("rejoin-warning").is_none());
+        cx.simulate_keystrokes("down enter");
         let event = events.try_recv().unwrap();
         assert!(
-            matches!(&event, StartEvent::Rejoin {path, ..} if path == &copy.canonicalize().unwrap())
+            matches!(&event, StartEvent::OpenSession {path, left: true, ..} if path == &copy.canonicalize().unwrap())
         );
         let result = cx
             .update(|_, cx| projects::start_event(&store, &event, None, rig.setup(), cx))
@@ -1813,7 +1837,7 @@ mod session_tests {
         });
         cx.simulate_keystrokes("enter");
         assert!(
-            matches!(events.try_recv(), Ok(StartEvent::Open {path}) if path == Path::new("Local.moss"))
+            matches!(events.try_recv(), Ok(StartEvent::OpenSession {path, left: false, ..}) if path == Path::new("Local.moss"))
         );
         view.update(cx, |v, cx| {
             v.groups[0].sessions.pop();

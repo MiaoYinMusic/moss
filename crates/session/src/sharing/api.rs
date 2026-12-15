@@ -93,6 +93,25 @@ pub struct SharedCopy {
     pub left: bool,
 }
 
+impl SharedCopy {
+    /// Recheck the chooser's entry before opening can repair or write the folder.
+    pub fn check(path: &Path, invite: &moss_sync::Invite, left: bool) -> Result<(), SessionError> {
+        if Session::shared_project(path).is_some_and(|copy| {
+            copy.project == invite.project
+                && copy.left == left
+                && copy
+                    .server
+                    .eq_ignore_ascii_case(&invite.address.to_string())
+        }) && path.join("changes.log").is_file()
+        {
+            return Ok(());
+        }
+        Err(SessionError::say(
+            "This folder now holds another project. Choose a session again from the refreshed list.",
+        ))
+    }
+}
+
 /// Only an explicit, checked Join can grant permission without prompting.
 pub struct PreparedJoin(moss_model::Editor);
 
@@ -134,6 +153,9 @@ impl Session {
     }
 
     /// Choose before sharing, or change the listing for everybody.
+    /// A new share can publish only on its creation connection. Repeating
+    /// that choice could override someone else's removal. Moss retries
+    /// removal on reconnect until the server confirms it.
     pub fn set_listed(&mut self, listed: bool) -> Result<(), SessionError> {
         self.sharing.set_listed(&mut self.core, listed)
     }
@@ -172,7 +194,17 @@ impl Session {
         me: moss_model::Person,
         tls: moss_sync::TlsOptions,
     ) -> Result<PreparedJoin, SessionError> {
-        invite::prepare_join(text, path, me, tls).map(PreparedJoin)
+        invite::prepare_join(&invite::read(text)?, path, me, tls, false).map(PreparedJoin)
+    }
+
+    /// Rejoin a copy selected from the session list. Run on a worker.
+    pub fn prepare_rejoin(
+        invite: &moss_sync::Invite,
+        path: &Path,
+        me: moss_model::Person,
+        tls: moss_sync::TlsOptions,
+    ) -> Result<PreparedJoin, SessionError> {
+        invite::prepare_join(invite, path, me, tls, true).map(PreparedJoin)
     }
 
     pub fn finish_join(join: PreparedJoin, setup: Setup) -> Result<Self, SessionError> {
@@ -192,12 +224,17 @@ impl Session {
     /// Capture deferred plug-in edits before Close, Quit or Save As. Returns
     /// the reason to ask before disconnecting from the sharing server.
     pub fn prepare_to_disconnect(&mut self) -> Option<String> {
+        let removing = self.sharing.listing_wish == Some(false);
+        let warning = "This project is still in the server's session list.";
         if !self.sharing_through_server() {
-            return None;
+            return removing.then(|| warning.to_owned());
         }
         self.sharing.pending_settings |= self.sounds.finish_settings(&mut self.core, false);
         let sharing = self.sharing();
         let mut pending = Vec::new();
+        if removing {
+            pending.push(warning.to_owned());
+        }
         if sharing.invite.is_none() {
             pending.push("Moss is still starting the share.".to_owned());
         }

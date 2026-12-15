@@ -242,6 +242,23 @@ impl Profile {
         self.store_server(server, first)
     }
 
+    // After a failed write the saved destination is no longer the user's
+    // choice. Unrelated changes to the server list must not reset this guard.
+    fn save_server(
+        &self,
+        destination: bool,
+        change: impl FnOnce(&mut Data),
+    ) -> Result<(), SessionError> {
+        if destination {
+            self.server_save_failed.set(true);
+        }
+        self.change(change)?;
+        if destination {
+            self.server_save_failed.set(false);
+        }
+        Ok(())
+    }
+
     fn store_server(&self, server: SavedServer, choose: bool) -> Result<(), SessionError> {
         let address = server.address.to_string();
         let index = self.data.borrow().index(&address);
@@ -250,7 +267,8 @@ impl Profile {
                 "Remove a server first. Moss can remember up to 16 servers.",
             ));
         }
-        self.change(|data| {
+        let replacing = index.is_some() && index == self.data.borrow().chosen;
+        self.save_server(choose || replacing, |data| {
             let i = index.unwrap_or(data.servers.len());
             if i == data.servers.len() {
                 data.servers.push(server);
@@ -261,22 +279,20 @@ impl Profile {
                 data.chosen = Some(i);
                 data.server_incomplete = false;
             }
-        })?;
-        if choose {
-            self.server_save_failed.set(false);
-        }
-        Ok(())
+        })
     }
 
     pub fn remove_server(&self, address: &str) -> Result<(), SessionError> {
-        self.change(|data| {
-            if let Some(i) = data.index(address) {
-                data.servers.remove(i);
-                data.chosen = data
-                    .chosen
-                    .filter(|&n| n != i)
-                    .map(|n| if n > i { n - 1 } else { n });
-            }
+        let Some(i) = self.data.borrow().index(address) else {
+            return Ok(());
+        };
+        let chosen = self.data.borrow().chosen == Some(i);
+        self.save_server(chosen, |data| {
+            data.servers.remove(i);
+            data.chosen = data
+                .chosen
+                .filter(|&n| n != i)
+                .map(|n| if n > i { n - 1 } else { n });
         })
     }
 
@@ -286,12 +302,10 @@ impl Profile {
         if index.is_none() && !address.is_empty() {
             return Err(SessionError::say("Add this server first."));
         }
-        self.change(|data| {
+        self.save_server(true, |data| {
             data.chosen = index;
             data.server_incomplete = false;
-        })?;
-        self.server_save_failed.set(false);
-        Ok(())
+        })
     }
 
     /// Add and choose in one write.
@@ -306,10 +320,11 @@ impl Profile {
     /// For callers editing the chosen server in place. A draft in Add Server
     /// doesn't change the destination until it is confirmed.
     pub fn edit_server(&self, address: &str, key: &str) -> Result<(), SessionError> {
+        self.server_save_failed.set(true);
         match SavedServer::parse(address, key) {
             Ok(server) => self.store_server(server, true),
             Err(error) => {
-                self.change(|data| {
+                self.save_server(true, |data| {
                     if let Some(i) = data.chosen.take() {
                         data.servers.remove(i);
                     }

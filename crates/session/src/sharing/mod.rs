@@ -62,6 +62,8 @@ pub(crate) struct Sharing {
     invitation_only: bool,
     listed_on_server: bool,
     listing_wish: Option<bool>,
+    // Only needed when Share Again replaces the client with a new one.
+    retry_unlisting: bool,
     invite: Option<Invite>,
     // Kept separate so ticks and automatic retries cannot send anything yet.
     pending: Option<Invite>,
@@ -176,6 +178,7 @@ impl Sharing {
         client
             .set_listed(listed.then(|| listing_name(core)))
             .map_err(|e| SessionError::say(e.to_string()))?;
+        self.retry_unlisting = false;
         self.listing_wish = Some(listed);
         self.state.listed = Some(listed);
         self.state.listing_error = None;
@@ -222,6 +225,7 @@ impl Sharing {
         self.state.is_host = self.host.is_some();
         self.state.invite = Some(invite.to_string());
 
+        self.retry_unlisting = self.listing_wish == Some(false);
         self.client = Some(Client::join(Self::config(core, &invite)));
         self.start_files(core, &invite);
         self.catch_up(core);
@@ -263,7 +267,9 @@ impl Sharing {
     fn disconnect(&mut self, core: &mut Core) {
         (self.client, self.retry_at) = (None, None);
         self.state.listed = None;
-        self.listing_wish = None;
+        if self.listing_wish == Some(true) {
+            self.listing_wish = None;
+        }
         self.people.forget();
         self.room.connection_lost(core);
         core.changed.sharing = true;
@@ -352,11 +358,10 @@ impl Sharing {
                     self.catch_up(core);
                     // Publish only after the invitation is safe on disk. The
                     // client waits for a snapshot before sending the request.
-                    if self.listing_wish == Some(true)
+                    if self.listing_wish.take() == Some(true)
                         && let Some(client) = &self.client
-                        && let Err(error) = client.set_listed(Some(listing_name(core)))
+                        && let Err(error) = client.set_initial_listing(listing_name(core))
                     {
-                        self.listing_wish = None;
                         self.state.listing_error = Some(error.to_string());
                     }
                 }
@@ -386,18 +391,33 @@ impl Sharing {
                                 .iter()
                                 .any(|s| s.address() == &invite.address)
                     });
-                if server && self.client.as_ref().is_some_and(Client::can_list) {
+                // A confirmation can already be in the queue when the socket closes.
+                if server && let Some(client) = &self.client {
                     self.listed_on_server = name.is_some();
-                    if self.listing_wish == Some(self.listed_on_server) {
+                    if self.retry_unlisting && client.can_list() {
+                        match client.set_listed(None) {
+                            Ok(()) => self.retry_unlisting = false,
+                            Err(error) => self.state.listing_error = Some(error.to_string()),
+                        }
+                    } else if !self.retry_unlisting
+                        && self.listing_wish == Some(self.listed_on_server)
+                        && !client.unlisting_pending()
+                    {
                         self.listing_wish = None;
+                        self.state.listing_error = None;
                     }
-                    self.state.listed = Some(self.listing_wish.unwrap_or(self.listed_on_server));
-                    self.state.listing_error = None;
+                    self.state.listed = Some(if self.state.listing_error.is_some() {
+                        self.listed_on_server
+                    } else {
+                        self.listing_wish.unwrap_or(self.listed_on_server)
+                    });
                     core.changed.sharing = true;
                 }
             }
             Event::ListingFailed { reason } => {
-                self.listing_wish = None;
+                if self.listing_wish == Some(true) {
+                    self.listing_wish = None;
+                }
                 self.state.listed = Some(self.listed_on_server);
                 self.state.listing_error = Some(reason);
                 core.changed.sharing = true;
@@ -715,7 +735,7 @@ impl Sharing {
                 if let Event::Acknowledged { id, .. } = event {
                     self.unsent.remove(&ChangeId::from_bytes(id));
                 } else if let Event::Listed(name) = event {
-                    if self.listing_wish == Some(name.is_some()) {
+                    if self.listing_wish == Some(name.is_some()) && !client.unlisting_pending() {
                         self.listing_wish = None;
                     }
                 } else if matches!(event, Event::ListingFailed { .. }) {
