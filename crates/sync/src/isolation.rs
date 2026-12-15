@@ -119,6 +119,7 @@ const AARCH64: u32 = 0xc000_00b7;
 const LOAD: u16 = 0x20; // LD W ABS
 const EQUAL: u16 = 0x15; // JMP JEQ K
 const BIT_SET: u16 = 0x45; // JMP JSET K
+const AND: u16 = 0x54; // ALU AND K
 const RETURN: u16 = 0x06; // RET K
 const KILL: u32 = 0x8000_0000;
 const DENY: u32 = 0x0005_0001; // ERRNO | EPERM
@@ -195,7 +196,20 @@ fn send_to() -> Vec<Instruction> {
     for word in [arg(4), load(16 + 4 * 8 + 4)] {
         code.extend([word, instruction(EQUAL, 0, 1, 0), ret(DENY)]);
     }
-    code.extend(flag(3, 0x2000_0000, DENY, ALLOW)); // MSG_FASTOPEN
+    code.extend(one_of(3, &[0x4000])); // MSG_NOSIGNAL, so never MSG_FASTOPEN
+    code
+}
+
+// Rust and glibc only wait and wake here. The operations that lend priority
+// take any thread of the machine as an owner, and have had kernel bugs.
+fn futex() -> Vec<Instruction> {
+    // Without FUTEX_PRIVATE_FLAG and FUTEX_CLOCK_REALTIME.
+    let mut code = vec![arg(1), instruction(AND, !0x180, 0, 0)];
+    // LOCK_PI, UNLOCK_PI, TRYLOCK_PI, WAIT_REQUEUE_PI, CMP_REQUEUE_PI, LOCK_PI2.
+    for operation in [6, 7, 8, 11, 12, 13] {
+        case(&mut code, operation, &[ret(DENY)]);
+    }
+    code.push(ret(ALLOW));
     code
 }
 
@@ -232,7 +246,6 @@ fn filter(arch: u32) -> Vec<Instruction> {
         // One inherited listener and the streams it accepts.
         nr(51, 204),  // getsockname
         nr(288, 242), // accept4
-        nr(45, 207),  // recvfrom
         nr(48, 210),  // shutdown
         // glibc allocation, stack reclamation and hash table seeds.
         nr(12, 214),  // brk
@@ -253,7 +266,6 @@ fn filter(arch: u32) -> Vec<Instruction> {
         nr(60, 93),   // exit
         nr(231, 94),  // exit_group
         // Parking, channel contention and timeouts (including vDSO fallback).
-        nr(202, 98),  // futex
         nr(24, 124),  // sched_yield
         nr(219, 128), // restart_syscall
         nr(228, 113), // clock_gettime
@@ -278,6 +290,8 @@ fn filter(arch: u32) -> Vec<Instruction> {
     case(&mut code, nr(16, 29), &one_of(1, &[0x5421])); // ioctl(FIONBIO)
     case(&mut code, nr(54, 208), &socket_options());
     case(&mut code, nr(44, 206), &send_to());
+    case(&mut code, nr(45, 207), &one_of(3, &[0])); // recvfrom without flags
+    case(&mut code, nr(202, 98), &futex());
     code.push(ret(DENY));
     code
 }
@@ -332,6 +346,10 @@ mod tests {
                 0x20 => {
                     assert_eq!(insn.k % 4, 0);
                     a = words[insn.k as usize / 4];
+                    continue;
+                }
+                0x54 => {
+                    a &= insn.k;
                     continue;
                 }
                 0x15 => a == insn.k,
@@ -396,9 +414,23 @@ mod tests {
                 check(call, &[0, 4096, high | 5], DENY);
             }
             check([44, 206], &[3, 1, 1, 0x4000, 0], ALLOW);
-            check([44, 206], &[3, 1, 1, 0x2000_4000, 0], DENY);
+            for flags in [0, 1, 0x4001, 0x2000_4000] {
+                check([44, 206], &[3, 1, 1, flags, 0], DENY);
+            }
             for address in [1, high] {
-                check([44, 206], &[3, 1, 1, 0, address], DENY);
+                check([44, 206], &[3, 1, 1, 0x4000, address], DENY);
+            }
+            check([45, 207], &[3, 1, 1, high], ALLOW);
+            for flags in [1, 2, 0x4000_0000] {
+                check([45, 207], &[3, 1, 1, flags], DENY);
+            }
+            for flags in [0, 0x80, 0x180] {
+                for operation in [0, 1, 3, 4, 5, 9, 10] {
+                    check([202, 98], &[1, high | flags | operation], ALLOW);
+                }
+                for operation in [6, 7, 8, 11, 12, 13] {
+                    check([202, 98], &[1, high | flags | operation], DENY);
+                }
             }
             for command in [1, 2, 3, 4, 1030] {
                 check([72, 25], &[3, high | command], ALLOW);
