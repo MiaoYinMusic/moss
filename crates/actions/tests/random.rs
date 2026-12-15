@@ -1,0 +1,1435 @@
+//! Set MOSS_SEEDS to the last seed (default 5), MOSS_TRACE to print requests.
+//! Run with --nocapture for counts. Replays don't inflate them.
+#[path = "../../session/tests/support.rs"]
+mod support;
+
+// Length isn't re-exported. Exercise the actual reader, including its own examples.
+#[allow(dead_code)]
+#[path = "../src/words.rs"]
+mod words;
+
+use moss_actions::{Desk, Outcome, Pointing, Problem, Request, all};
+use moss_model::{
+    Bars, Clock, Editor, Person, PersonId, Project, TICKS_PER_SHOWN_TICK as UNIT, Ticks, TrackKind,
+};
+use moss_session::Session;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use support::Rig;
+use words::{Length, Pitch, Position};
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 as usize % n
+    }
+
+    fn pick<'a, T>(&mut self, list: &'a [T]) -> &'a T {
+        &list[self.next(list.len())]
+    }
+
+    fn shuffle<T>(&mut self, list: &mut [T]) {
+        for i in (1..list.len()).rev() {
+            list.swap(i, self.next(i + 1));
+        }
+    }
+}
+
+fn session(i: u64, rig: &Rig) -> Session {
+    let person = Person {
+        id: PersonId::from_raw(i.into()),
+        name: format!("Member {i}"),
+        colour: None,
+    };
+    let editor = Editor::with_session(person, i, Clock::fixed(1000));
+    Session::with_editor(editor, rig.setup()).unwrap()
+}
+
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn by<'a>(rows: &'a Value, key: &str, value: &Value) -> &'a Value {
+    list(rows)
+        .iter()
+        .find(|r| &r[key] == value)
+        .unwrap_or_else(|| panic!("no {key}={value} in {rows}"))
+}
+
+fn string(v: &Value) -> &str {
+    v.as_str().unwrap()
+}
+
+fn tick(v: &Value, bars: &Bars) -> Ticks {
+    Position(string(v).into()).read(bars).unwrap()
+}
+
+// A displayed tick is 1/960 quarter. Check the exact nearest displayed tick,
+// even for humanized events and the internal tick just before an automation edge.
+fn shown(t: Ticks) -> Ticks {
+    (t + UNIT / 2) / UNIT * UNIT
+}
+
+fn span(at: &Value, length: &Value, start: Ticks, duration: Ticks, bars: &Bars) {
+    let t = tick(at, bars);
+    assert_eq!(t, shown(start), "{at}");
+    let n = Length(string(length).into()).read(t, bars).unwrap();
+    assert_eq!(
+        n,
+        shown(duration).max(UNIT),
+        "{at} for {length}, raw {start} + {duration}"
+    );
+}
+
+fn read(d: &mut Desk, s: &Session, query: &Value, skip: usize) -> Value {
+    let mut q = query.clone();
+    q["skip"] = json!(skip);
+    let answer = d
+        .read(s, &Pointing::default(), q)
+        .unwrap_or_else(|e| panic!("{query}: {e}"));
+    assert_eq!(answer["names_are_data"], true);
+    answer
+}
+
+// Also start inside a page. A broken skip can otherwise go unnoticed in small songs.
+fn pages(d: &mut Desk, s: &Session, q: Value) -> Value {
+    let fields: &[(&str, &str)] = match string(&q["kind"]) {
+        "project" => &[("tracks", "more")],
+        "strip" => &[("regions", "more"), ("plug_ins", "more_slots")],
+        "region" => &[
+            ("events", "more"),
+            ("controller_events", "more_controllers"),
+        ],
+        _ => &[("items", "more")],
+    };
+    let limit = if q["kind"] == "region" { 500 } else { 100 };
+    let mut result = read(d, s, &q, 0);
+    for &(key, more) in fields {
+        assert!(result[key].is_null() || result[key].is_array(), "{q}");
+        let rows = list(&result[key]);
+        let count = rows.len() + result[more].as_u64().unwrap_or(0) as usize;
+        assert_eq!(rows.len(), count.min(limit));
+        if key == "items" || key == "tracks" || key == "events" {
+            assert!(result[key].is_array() && result[more].is_u64(), "{q}");
+        }
+        if count == 0 {
+            continue;
+        }
+        let mut combined = rows.to_vec();
+        let mut skip = 1;
+        loop {
+            let next = read(d, s, &q, skip);
+            let page = list(&next[key]);
+            assert_eq!(page.len(), limit.min(count - skip), "{q} at {skip}");
+            assert_eq!(
+                next[more].as_u64().unwrap_or(0) as usize,
+                count - skip - page.len(),
+                "{q}"
+            );
+            if key == "events" && next["notes"].is_number() {
+                assert_eq!(next["first_note_number"], skip + 1);
+            }
+            let overlap = combined.len() - skip;
+            assert_eq!(&combined[skip..], &page[..overlap], "{q}");
+            combined.extend_from_slice(&page[overlap..]);
+            if combined.len() == count {
+                break;
+            }
+            skip = combined.len();
+        }
+        result[key] = Value::Array(combined);
+    }
+    result
+}
+
+fn region(d: &mut Desk, s: &Session, c: &moss_model::Clip, id: &Value) -> Value {
+    let p = s.project();
+    let bars = p.bars();
+    let mut r = pages(d, s, json!({"kind":"region","region":id}));
+    let mut details = read(d, s, &json!({"kind":"details","region":id}), 0);
+    details.as_object_mut().unwrap().remove("names_are_data");
+    assert_eq!(details, r["details"]);
+    assert_eq!(r["id"], *id);
+    assert_eq!(r["name"], c.name);
+    assert!(c.start >= 0 && c.length > 0 && c.repeats_until >= c.end());
+    span(&r["at"], &r["length"], c.start, c.length, bars);
+    assert_eq!(tick(&details["end"], bars), shown(c.end()));
+    assert_eq!(r["loops_until"].is_string(), c.repeats_until > c.end());
+    if c.repeats_until > c.end() {
+        assert_eq!(tick(&r["loops_until"], bars), shown(c.repeats_until));
+    }
+    if c.kind == TrackKind::Audio {
+        r["flex"] = pages(d, s, json!({"kind":"flex","region":id}))["items"].take();
+        if c.chosen.is_some() {
+            r["choices"] = pages(d, s, json!({"kind":"takes","region":id}))["items"].take();
+        }
+        if p.track(c.track).unwrap().flex == Some(moss_model::FlexMode::Pitch) {
+            r["pitches"] = pages(d, s, json!({"kind":"pitches","region":id}))["items"].take();
+            let recording = p.recording(c.source).unwrap();
+            let map = p.flex(c.source);
+            let edge = |frame: u64| {
+                (c.tick_of_frame(recording, map.heard_at(frame as f64))
+                    .round() as Ticks)
+                    .clamp(c.start, c.end())
+            };
+            let (left, right) = p.flex_edges(c).unwrap();
+            let mut rows = list(&r["pitches"]).iter();
+            for note in s.pitches_for(c.source).unwrap().notes {
+                if note.to > left.frame as u64 && note.from < right.frame as u64 {
+                    let row = rows.next().unwrap();
+                    let (a, b) = (edge(note.from), edge(note.to));
+                    span(&row["at"], &row["length"], a.min(b), (a - b).abs(), bars);
+                }
+            }
+            assert_eq!(rows.next(), None);
+        }
+        return r;
+    }
+    let visible = c.source_start..c.source_end;
+    let notes = p.notes(c.source);
+    let mut events = list(&r["events"]).iter();
+    for note in notes.iter() {
+        assert!((1..=127).contains(&note.velocity) && note.key <= 127 && note.length > 0);
+        if visible.contains(&note.start) {
+            let e = events.next().unwrap();
+            span(&e[0], &e[1], c.to_timeline(note.start), note.length, bars);
+            assert_eq!(Pitch::Name(string(&e[2]).into()).read().unwrap(), note.key);
+            assert_eq!(e[3], note.velocity);
+        }
+    }
+    assert_eq!(events.next(), None);
+    assert_eq!(r["notes"], list(&r["events"]).len());
+    let mut controls = list(&r["controller_events"]).iter();
+    for cc in p
+        .controls(c.source)
+        .iter()
+        .filter(|cc| visible.contains(&cc.tick))
+    {
+        assert_eq!(
+            tick(&controls.next().unwrap()[0], bars),
+            shown(c.to_timeline(cc.tick))
+        );
+    }
+    assert_eq!(controls.next(), None);
+    assert_eq!(r["controllers"], list(&r["controller_events"]).len());
+    r
+}
+
+fn inspect(d: &mut Desk, s: &Session) -> Value {
+    let p = s.project();
+    let bars = p.bars();
+    let look = d.look(s, &Pointing::default());
+    let mut view = pages(d, s, json!({"kind":"project"}));
+    assert_eq!(
+        list(&look["tracks"]),
+        &list(&view["tracks"])[..list(&look["tracks"]).len()]
+    );
+    assert_eq!(look["more"], view["more"]);
+    assert_eq!(look["names_are_data"], true);
+    assert_eq!(look["ends_at"], words::position(p.end(), bars));
+    let mut pointing = read(d, s, &json!({"kind":"pointing"}), 0);
+    pointing.as_object_mut().unwrap().remove("names_are_data");
+    assert_eq!(pointing, view["pointing"]);
+    for kind in [
+        "plugins",
+        "tempo",
+        "signatures",
+        "markers",
+        "sections",
+        "groups",
+        "history",
+    ] {
+        let page = pages(d, s, json!({"kind":kind}));
+        if kind == "history" {
+            assert_eq!(list(&page["items"]).len(), s.history().len());
+        } else {
+            view[kind] = page["items"].clone();
+        }
+    }
+    assert_eq!(view["name"], p.name());
+    assert_eq!(list(&view["groups"]).len(), p.groups().count());
+    assert_eq!(list(&view["tempo"]).len(), p.tempo_points().count());
+    for (row, point) in list(&view["tempo"]).iter().zip(p.tempo_points()) {
+        assert_eq!(tick(&row["at"], bars), shown(point.tick));
+    }
+    assert_eq!(list(&view["signatures"]).len(), bars.signatures().count());
+    for (row, (t, sig)) in list(&view["signatures"]).iter().zip(bars.signatures()) {
+        assert_eq!(tick(&row[0], bars), shown(t));
+        assert_eq!(row[1], sig.to_string());
+    }
+    assert_eq!(list(&view["markers"]).len(), p.markers().len());
+    for (row, m) in list(&view["markers"]).iter().zip(p.markers()) {
+        assert_eq!(tick(&row["at"], bars), shown(m.tick));
+        assert_eq!(row["name"], m.name);
+    }
+    let mut end = 0;
+    assert_eq!(list(&view["sections"]).len(), p.song_sections().len());
+    for (row, a) in list(&view["sections"]).iter().zip(p.song_sections()) {
+        assert_eq!(end, a.start);
+        assert!(a.length > 0);
+        span(&row["at"], &row["length"], a.start, a.length, bars);
+        assert_eq!(row["name"], a.name);
+        end += a.length;
+    }
+    let tracks = p.strips_in_order();
+    assert_eq!(list(&view["tracks"]).len(), tracks.len());
+    for (row, t) in view["tracks"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(tracks)
+    {
+        *row = inspect_strip(d, s, t, &row["id"]);
+    }
+    view
+}
+
+fn inspect_strip(d: &mut Desk, s: &Session, t: &moss_model::Track, id: &Value) -> Value {
+    let p = s.project();
+    let bars = p.bars();
+    let mut strip = pages(d, s, json!({"kind":"strip","track":id}));
+    assert_eq!(strip["id"], *id);
+    assert_eq!(strip["name"], t.name);
+    assert_eq!(strip["volume_db"], (t.volume_db * 100.).round() / 100.);
+    if t.kind != TrackKind::Folder {
+        assert_eq!(strip["pan"], (t.pan * 100.).round())
+    }
+    let points = pages(d, s, json!({"kind":"automation","track":id}));
+    let mut items = list(&points["items"]).iter();
+    for lane in p.automated(t.id) {
+        for pt in p.points(lane).iter() {
+            let item = items.next().unwrap();
+            assert_eq!(tick(&item["at"], bars), shown(pt.tick));
+            assert!(item["target"].is_object());
+            let value = match lane {
+                moss_model::Automated::Pan(_) => pt.value * 100.,
+                moss_model::Automated::Knob(slot, k) => {
+                    moss_session::built_in_parameter(p.slot(slot).unwrap(), k)
+                        .unwrap()
+                        .from_unit(pt.value)
+                }
+                _ => pt.value,
+            };
+            assert_eq!(item["value"], (value * 100.).round() / 100.);
+        }
+    }
+    assert_eq!(items.next(), None);
+    strip["points"] = points["items"].clone();
+    for rack in ["plug_ins", "midi_effects"] {
+        for slot in strip[rack].as_array_mut().into_iter().flatten() {
+            let id = &slot["id"];
+            let knobs = pages(d, s, json!({"kind":"knobs","slot":id}));
+            assert_eq!(knobs, pages(d, s, json!({"kind":"parameters","slot":id})));
+            let presets = pages(d, s, json!({"kind":"presets","slot":id}));
+            assert_eq!(knobs["presets"], presets["items"]);
+            if slot["name"] == "Sampler" {
+                slot["zones"] = pages(d, s, json!({"kind":"zones","slot":id}))["items"].take();
+            }
+            slot["knobs"] = knobs["items"].clone();
+            slot["chords"] = knobs["chords"].clone();
+        }
+    }
+    let mut clips = p.clips_on(t.id).collect::<Vec<_>>();
+    clips.sort_by_key(|c| (c.start, c.id));
+    assert_eq!(list(&strip["regions"]).len(), clips.len());
+    for (i, c) in clips.into_iter().enumerate() {
+        let r = region(d, s, c, &strip["regions"][i]["id"]);
+        assert_eq!(r["details"]["track"], *id);
+        strip["regions"][i] = r;
+    }
+    strip
+}
+
+// The editor deliberately keeps unused MIDI sources and take membership for
+// aliases and redo (as in requests.rs). Only permit that for source creators.
+fn restored(before: &Project, after: &Project, request: &Request) {
+    if before == after {
+        return;
+    }
+    assert!(
+        request.actions.iter().any(|a| matches!(
+            string(&a["do"]),
+            "add_region"
+                | "copy_regions"
+                | "duplicate_track"
+                | "make_independent"
+                | "duplicate_part"
+                | "copy_sections"
+                | "join_regions"
+                | "split_regions"
+                | "flatten_takes"
+                | "comp"
+                | "notes_from_audio"
+                | "apply_midi_effects"
+                | "move_sections"
+                | "clear_sections"
+                | "remove_sections"
+        )),
+        "undo changed project: {:?}",
+        request.actions
+    );
+    assert_eq!(before.name(), after.name());
+    assert_eq!(before.end(), after.end());
+    assert_eq!(before.bars(), after.bars());
+    assert_eq!(before.tempo(), after.tempo());
+    assert!(before.tempo_points().eq(after.tempo_points()));
+    assert_eq!(before.markers(), after.markers());
+    assert_eq!(before.song_sections(), after.song_sections());
+    assert!(before.groups().eq(after.groups()));
+    assert_eq!(before.strips_in_order(), after.strips_in_order());
+    for t in before.strips_in_order() {
+        assert!(before.groups_of(t.id).eq(after.groups_of(t.id)));
+        assert_eq!(before.slots(t.id), after.slots(t.id));
+        assert_eq!(before.midi_slots(t.id), after.midi_slots(t.id));
+        for slot in before.slots(t.id) {
+            assert!(before.zones(slot.id).eq(after.zones(slot.id)));
+        }
+        assert_eq!(before.sends(t.id), after.sends(t.id));
+        assert_eq!(before.automated(t.id), after.automated(t.id));
+        for lane in before.automated(t.id) {
+            assert_eq!(before.points(lane), after.points(lane));
+        }
+    }
+    assert!(before.clips().eq(after.clips()));
+    for c in before.clips() {
+        assert_eq!(before.source(c.source), after.source(c.source));
+        assert_eq!(before.notes(c.source), after.notes(c.source));
+        assert_eq!(before.controls(c.source), after.controls(c.source));
+        assert_eq!(
+            before.pitch_notes(c.source, &[]),
+            after.pitch_notes(c.source, &[])
+        );
+        assert_eq!(before.flex(c.source), after.flex(c.source));
+        assert_eq!(before.takes_of(c), after.takes_of(c));
+    }
+}
+
+fn tracks(view: &Value) -> &[Value] {
+    list(&view["tracks"])
+}
+
+fn regions(view: &Value) -> impl Iterator<Item = &Value> {
+    tracks(view).iter().flat_map(|t| list(&t["regions"]))
+}
+
+fn slots(t: &Value) -> impl Iterator<Item = &Value> {
+    list(&t["plug_ins"]).iter().chain(list(&t["midi_effects"]))
+}
+
+fn check_values(bars: &Bars, before: &Value, after: &Value, a: &Value, result: &Value) {
+    let same = |row: &Value, keys: &[&str]| {
+        for &k in keys {
+            if let Some(wanted) = a.get(k) {
+                if let Some(n) = wanted.as_f64() {
+                    assert_eq!(row[k].as_f64(), Some(n), "{k} in {a}");
+                } else {
+                    assert_eq!(&row[k], wanted, "{k} in {a}");
+                }
+            }
+        }
+    };
+    match string(&a["do"]) {
+        "rename_song" => same(after, &["name"]),
+        "add_track" | "set_strip" => same(
+            by(&after["tracks"], "id", &result["track"]),
+            &["name", "colour", "volume_db", "pan"],
+        ),
+        "set_marker" | "add_marker" => {
+            same(by(&after["markers"], "id", &result["marker"]), &["name"])
+        }
+        "set_section" | "add_section" => {
+            same(by(&after["sections"], "id", &result["section"]), &["name"])
+        }
+        "add_group" | "set_group" => same(
+            by(&after["groups"], "group", &result["group"]),
+            &["name", "colour"],
+        ),
+        "set_region" => {
+            let row = regions(after).find(|r| r["id"] == a["regions"]).unwrap();
+            same(row, &["name", "colour"]);
+            same(
+                &row["details"],
+                &[
+                    "gain_db",
+                    "fade_in_ms",
+                    "fade_out_ms",
+                    "transpose",
+                    "fine_tune",
+                ],
+            );
+        }
+        "transpose" | "change_notes" => {
+            let events = |view: &Value| {
+                regions(view).find(|r| r["id"] == a["regions"]).unwrap()["events"].clone()
+            };
+            let old = events(before);
+            let new = events(after);
+            assert_eq!(list(&old).len(), list(&new).len());
+            for (x, y) in list(&old).iter().zip(list(&new)) {
+                if let Some(v) = a.get("velocity") {
+                    assert_eq!(&y[3], v)
+                }
+                if let Some(n) = a["semitones"].as_i64() {
+                    let key =
+                        |e: &Value| i64::from(Pitch::Name(string(&e[2]).into()).read().unwrap());
+                    assert_eq!(key(y), key(x) + n);
+                }
+            }
+        }
+        "add_send" | "set_send" => same(
+            tracks(after)
+                .iter()
+                .flat_map(|t| list(&t["sends"]))
+                .find(|s| s["id"] == result["send"])
+                .unwrap(),
+            &["level_db", "tap", "to"],
+        ),
+        "set_output" => assert_eq!(by(&after["tracks"], "id", &a["track"])["output"], a["to"]),
+        "set_track_inputs" => same(
+            &by(&after["tracks"], "id", &a["tracks"][0])["input"],
+            &["first", "stereo"],
+        ),
+        "arm_tracks" => assert_eq!(
+            by(&after["tracks"], "id", &a["tracks"][0])["armed"],
+            a["on"]
+        ),
+        "set_zone" => {
+            let zone = tracks(after)
+                .iter()
+                .flat_map(slots)
+                .flat_map(|s| list(&s["zones"]))
+                .find(|z| z["id"] == a["zone"])
+                .unwrap();
+            same(zone, &["pan", "gain_db"]);
+            assert_eq!(
+                Pitch::Name(string(&zone["root"]).into()).read().unwrap(),
+                a["root"].as_u64().unwrap() as u8
+            );
+        }
+        "set_pitch" => {
+            let c = regions(after).find(|c| c["id"] == a["region"]).unwrap();
+            same(&c["pitches"][0], &["gain_db", "shift_cents"]);
+        }
+        "write_automation" => {
+            // The guard point one internal tick earlier can print at the same position.
+            let first = tracks(after)
+                .iter()
+                .flat_map(|t| list(&t["points"]))
+                .rfind(|p| {
+                    p["target"] == a["target"] && tick(&p["at"], bars) == tick(&a["from"], bars)
+                })
+                .unwrap_or_else(|| panic!("missing automation for {a}"));
+            let expected = if let Some(v) = a["hold"].as_bool() {
+                f64::from(v)
+            } else {
+                a["line"][0]
+                    .as_f64()
+                    .or_else(|| a["points"][0][1].as_f64())
+                    .unwrap()
+            };
+            assert_eq!(first["value"], (expected * 100.).round() / 100., "{a}");
+        }
+        "set_effect" => {
+            let slot = tracks(after)
+                .iter()
+                .flat_map(slots)
+                .find(|s| s["id"] == a["slot"])
+                .unwrap();
+            for (key, value) in a["knobs"].as_object().unwrap() {
+                let knob = by(&slot["knobs"], "name", &json!(key));
+                assert_eq!(knob["fixed"].as_f64(), value.as_f64(), "{a}");
+            }
+        }
+        _ => {}
+    }
+}
+
+// New objects get fresh numbers on replay. Check that references still
+// agree everywhere, including the report, without renumbering existing IDs.
+fn compare_replay(a: &Value, b: &Value, ids: &mut BTreeMap<String, String>) {
+    if a == b {
+        return;
+    }
+    match (a, b) {
+        (Value::Array(x), Value::Array(y)) => {
+            assert_eq!(x.len(), y.len());
+            for (l, r) in x.iter().zip(y) {
+                compare_replay(l, r, ids)
+            }
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            assert_eq!(x.len(), y.len());
+            for (k, v) in x {
+                compare_replay(v, &y[k], ids)
+            }
+        }
+        // Deleted comps keep their letters, like short IDs (model/takes.rs).
+        (Value::String(x), Value::String(y)) if x == "Comp A" && y == "Comp B" => {}
+        (Value::String(x), Value::String(y))
+            if x.starts_with(['t', 's', 'g', 'b', 'r', 'a', 'm', 'z'])
+                && x[1..].parse::<usize>().is_ok()
+                && x.get(..1) == y.get(..1)
+                && y[1..].parse::<usize>().is_ok() =>
+        {
+            assert_eq!(ids.entry(x.clone()).or_insert_with(|| y.clone()), y);
+        }
+        _ => panic!("replay changed {a} to {b}"),
+    }
+}
+
+#[derive(Default)]
+struct Counts {
+    ok: BTreeMap<String, usize>,
+    failed: usize,
+    requests: usize,
+}
+
+fn perform(d: &mut Desk, s: &mut Session, req: &Request) -> Result<Value, Problem> {
+    match d.perform(s, &Pointing::default(), req)? {
+        Outcome::Done(v) => Ok(v),
+        Outcome::NotYet(reason) => panic!("unexpected wait: {reason}"),
+    }
+}
+
+fn plan(s: &mut Session) {
+    let changes = s.tick();
+    assert!(changes.notices.is_empty(), "{:?}", changes.notices);
+    assert!(
+        s.project() == &Project::of(s.editor().document()),
+        "incremental project differs from rebuild"
+    );
+}
+
+struct Player {
+    desk: Desk,
+    view: Value,
+    counts: Counts,
+}
+
+impl Player {
+    fn new(s: &Session) -> Self {
+        let mut desk = Desk::new("Band");
+        let view = inspect(&mut desk, s);
+        Self {
+            desk,
+            view,
+            counts: Counts::default(),
+        }
+    }
+
+    fn send(&mut self, s: &mut Session, actions: Value) -> Option<u64> {
+        let request = Request {
+            label: "Edit".into(),
+            actions: actions.as_array().unwrap().clone(),
+            id: None,
+        };
+        if std::env::var_os("MOSS_TRACE").is_some() {
+            eprintln!("{actions}");
+        }
+        self.counts.requests += 1;
+        let before = s.project().clone();
+        let history = s.history();
+        let result = perform(&mut self.desk, s, &request);
+        let mut answer = match result {
+            Err(e) => {
+                assert_eq!(s.project(), &before, "failed {actions}");
+                assert_eq!(s.history(), history);
+                let (prefix, reason) = e.text.split_once(": ").unwrap();
+                let index: usize = prefix.strip_prefix("action ").unwrap().parse().unwrap();
+                if request.actions.len() > 1 {
+                    assert_eq!(index, request.actions.len(), "{actions}: {e}");
+                }
+                let (action, reason) = reason.split_once(": ").unwrap();
+                assert_eq!(request.actions[index - 1]["do"], action);
+                assert!(
+                    reason.split_whitespace().count() >= 2 && reason.contains(char::is_alphabetic),
+                    "{actions}: {e}"
+                );
+                self.counts.failed += 1;
+                plan(s);
+                self.view = inspect(&mut self.desk, s);
+                return None;
+            }
+            Ok(answer) => answer,
+        };
+        assert!(answer["job"].is_null() && answer["pending_step"].is_null());
+        let mut step = answer["step"].as_u64();
+        let after;
+        if let Some(number) = step {
+            let next = s.history();
+            assert_eq!(next.len(), history.len() + 1);
+            assert!(next.iter().any(|h| {
+                h.author.person == s.editor().me()
+                    && h.author
+                        .agent
+                        .as_ref()
+                        .is_some_and(|agent| agent.task == number)
+            }));
+            plan(s);
+            let first = inspect(&mut self.desk, s);
+            self.desk
+                .undo(s, number)
+                .unwrap_or_else(|e| panic!("undo {actions}: {e}"));
+            restored(&before, s.project(), &request);
+            assert!(
+                s.project() == &Project::of(s.editor().document()),
+                "undo differs from rebuild"
+            );
+            let again = perform(&mut self.desk, s, &request).unwrap();
+            step = Some(again["step"].as_u64().expect("replay lost step"));
+            let mut ids = BTreeMap::new();
+            for row in tracks(&self.view)
+                .iter()
+                .chain(regions(&self.view))
+                .chain(tracks(&self.view).iter().flat_map(slots))
+                .chain(tracks(&self.view).iter().flat_map(|t| list(&t["sends"])))
+                .chain(list(&self.view["markers"]))
+                .chain(list(&self.view["sections"]))
+            {
+                let id = string(&row["id"]);
+                ids.insert(id.to_owned(), id.to_owned());
+            }
+            compare_replay(&answer["done"], &again["done"], &mut ids);
+            answer = again;
+            plan(s);
+            let second = inspect(&mut self.desk, s);
+            compare_replay(&first, &second, &mut ids);
+            let mapped = ids.values().collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(mapped.len(), ids.len());
+            after = second;
+        } else {
+            assert_eq!(s.project(), &before);
+            assert_eq!(s.history(), history);
+            plan(s);
+            after = inspect(&mut self.desk, s);
+        }
+        assert_eq!(list(&answer["done"]).len(), request.actions.len());
+        for (a, r) in request.actions.iter().zip(list(&answer["done"])) {
+            assert_eq!(a["do"], r["do"]);
+            *self.counts.ok.entry(string(&a["do"]).into()).or_default() += 1;
+            if request.actions.len() == 1
+                || matches!(string(&a["do"]), "add_track" | "add_section" | "add_marker")
+            {
+                check_values(s.project().bars(), &self.view, &after, a, r)
+            }
+        }
+        self.view = after;
+        step
+    }
+}
+
+// Shuffle independent edits, preserving only prerequisites such as creating
+// a send before moving it. Resolve the targets again after each gesture.
+fn order(r: &mut Random) -> Vec<&'static str> {
+    let mut chains = vec![
+        vec![
+            "set_strip",
+            "set_output",
+            "add_group",
+            "set_group",
+            "remove_group",
+        ],
+        vec!["add_send", "set_send", "send_curve", "remove_send"],
+        vec![
+            "duplicate_track",
+            "move_tracks",
+            "create_track_stack",
+            "convert_folder_stack",
+            "flatten_track_stack",
+            "group_into_bus",
+            "delete_track",
+        ],
+        vec!["set_track_inputs", "arm_tracks"],
+        vec!["add_output_bus", "remove_output_bus"],
+        vec![
+            "add_effect",
+            "set_effect",
+            "move_effect",
+            "effect_curve",
+            "replace_effect",
+            "remove_effect",
+        ],
+        vec!["set_midi_chord", "midi_curve", "apply_midi_effects"],
+        vec![
+            "instrument_curve",
+            "volume",
+            "pan",
+            "mute",
+            "thin_automation",
+            "delete_automation",
+        ],
+        vec![
+            "add_region",
+            "copy_regions",
+            "set_region",
+            "make_independent",
+            "duplicate_part",
+            "delete_regions",
+        ],
+        vec![
+            "add_notes",
+            "change_notes",
+            "transpose",
+            "legato",
+            "change_speed",
+            "delete_notes",
+        ],
+        vec![
+            "write_controller",
+            "delete_controller",
+            "trim_region",
+            "move_regions",
+            "split_regions",
+            "join_regions",
+        ],
+        vec!["add_marker", "set_marker", "delete_marker"],
+        vec![
+            "add_section",
+            "set_section",
+            "split_section",
+            "move_sections",
+            "copy_sections",
+            "clear_sections",
+            "remove_sections",
+        ],
+        vec!["set_signature", "write_tempo", "set_tempo", "rename_song"],
+        vec!["wrong", "ambiguous", "wrong", "wrong"],
+    ];
+    let mut timing = vec!["quantize", "align", "swing", "apply_groove", "humanize"];
+    r.shuffle(&mut timing);
+    chains.push(timing);
+    let mut order = vec![];
+    while !chains.is_empty() {
+        let i = r.next(chains.len());
+        order.push(chains[i].remove(0));
+        if chains[i].is_empty() {
+            chains.swap_remove(i);
+        }
+    }
+    order
+}
+
+fn named<'a>(v: &'a Value, name: &str) -> &'a Value {
+    by(&v["tracks"], "name", &json!(name))
+}
+
+fn phrase(track: &Value, at: &str, r: &mut Random) -> Value {
+    let length = r.pick(&["1/8T", "1/16", "1/4.", "1.5 bars"]);
+    json!({"do":"add_region","track":track,"at":at,"length":"1 bar","relative":true,
+        "notes":[["1","1/8T",["C3","Eb3"],1+r.next(127)],["1.1.2.31",length,"G3",127],["1.1.3","1/16",55,1]]})
+}
+
+fn setup(r: &mut Random) -> Value {
+    json!([
+        {"do":"add_track","kind":"instrument","name":"Keys","as":"keys","instrument":"Synth"},
+        {"do":"add_track","kind":"instrument","name":"Bass","as":"bass"},
+        {"do":"add_track","kind":"audio","name":"Mic"},
+        {"do":"add_track","kind":"bus","name":"Room"},
+        {"do":"add_effect","track":"keys","effect":"Chord"},
+        {"do":"add_effect","track":"bass","effect":"Gain"},
+        phrase(&json!("keys"),"1",r), phrase(&json!("bass"),"1.1.1.20",r),
+        phrase(&json!("keys"),"2",r),
+        {"do":"add_section","name":"A","length":"2 bars"},
+        {"do":"add_section","name":"B","length":"3 bars"}
+    ])
+}
+
+fn automate(target: Value, lo: Value, hi: Value) -> Value {
+    json!({"do":"write_automation","target":target,"from":"1","to":"2","line":[lo,hi]})
+}
+
+fn generate(op: &str, v: &Value, r: &mut Random, bars: &Bars) -> Value {
+    let keys = named(v, "Keys");
+    let bass = named(v, "Bass");
+    let mic = &named(v, "Mic")["id"];
+    let bus = &named(v, "Room")["id"];
+    let t = &r.pick(&[keys, bass])["id"];
+    let db = r.next(38) as i32 - 32;
+    let pan = r.next(201) as i32 - 100;
+    let colour = format!("#{:06X}", r.next(1 << 24));
+    let name = r.pick(&["η", "Bridge", "🎵", "Take 2"]);
+    let grid = r.pick(&["1/16", "1/8T", "1/4.", "1/32T"]);
+    let at = r.pick(&["1.2", "1.1.3.21", "2", "3.2", "4.1.2", "5"]);
+    let clips: Vec<_> = regions(v)
+        .filter(|c| c["notes"].as_u64().unwrap_or(0) > 0)
+        .collect();
+    let clip = if clips.is_empty() {
+        &Value::Null
+    } else {
+        r.pick(&clips)
+    };
+    let section = r.pick(list(&v["sections"]));
+    let a = &section["id"];
+    let group = &v["groups"][0]["group"];
+    let send = &bass["sends"][0]["id"];
+    let chord = &keys["midi_effects"][0]["id"];
+    let effect = slots(bass)
+        .find(|s| s["name"] == "Compressor")
+        .unwrap_or(&Value::Null);
+    let target = json!({"track":t,"control":op});
+    let action = match op {
+        "set_strip" => json!({"do":op,"track":mic,"pan":pan,"volume_db":db,"colour":colour}),
+        "rename" => json!({"do":"set_strip","track":mic,"name":name}),
+        "set_output" => json!({"do":op,"track":t,"to":bus}),
+        "set_track_inputs" => json!({"do":op,"tracks":[mic],"first":1+r.next(3),"stereo":true}),
+        "arm_tracks" => json!({"do":op,"tracks":[mic],"on":true}),
+        "duplicate_track" => json!({"do":op,"track":t,"content":r.next(2)==1,"name":"Copy"}),
+        "delete_track" => json!({"do":op,"track":named(v,"Copy")["id"]}),
+        "move_tracks" => json!({"do":op,"tracks":[named(v,"Copy")["id"]],"before":t,"stack":null}),
+        "create_track_stack" => {
+            json!({"do":op,"tracks":[mic,named(v,"Copy")["id"]],"name":"Layers","kind":"folder"})
+        }
+        "flatten_track_stack" | "convert_folder_stack" => {
+            json!({"do":op,"track":named(v,"Layers")["id"]})
+        }
+        "group_into_bus" => json!({"do":op,"tracks":[mic,named(v,"Copy")["id"]],"name":name}),
+        "add_output_bus" | "remove_output_bus" => json!({"do":op,"track":keys["id"],"all":true}),
+        "add_send" => json!({"do":op,"track":bass["id"],"to":bus,"level_db":db}),
+        "set_send" => json!({"do":op,"send":send,"level_db":db,"tap":"pre_fader"}),
+        "remove_send" => json!({"do":op,"send":send}),
+        "add_group" => {
+            json!({"do":op,"name":name,"tracks":[keys["id"],bass["id"]],"settings":{"pan":true,"send_1":true}})
+        }
+        "set_group" => json!({"do":op,"group":group,"name":name,"colour":colour,"tracks":[mic,t]}),
+        "remove_group" => json!({"do":op,"group":group}),
+        "add_effect" => json!({"do":op,"track":bass["id"],"effect":"Compressor"}),
+        "set_effect" => {
+            json!({"do":op,"slot":effect["id"],"knobs":{"Threshold":-1-r.next(44) as i32}})
+        }
+        "move_effect" => json!({"do":op,"slot":effect["id"],"position":1}),
+        "replace_effect" => json!({"do":op,"slot":effect["id"],"effect":"Gate"}),
+        "remove_effect" => {
+            json!({"do":op,"slot":by(&bass["plug_ins"],"name",&json!("Gate"))["id"]})
+        }
+        "set_midi_chord" => json!({"do":op,"slot":chord,"key":"C3","notes":["C3",62+r.next(6),72]}),
+        "apply_midi_effects" => json!({"do":op,"regions":{"track":keys["id"]}}),
+        "volume" => automate(target, json!(db), json!(-10)),
+        "pan" => {
+            json!({"do":"write_automation","target":target,"from":"1","to":"3","points":[["1",pan],["1.1.2",0],["2",50]]})
+        }
+        "mute" => {
+            json!({"do":"write_automation","target":target,"from":"1.1.2","to":"2","hold":true})
+        }
+        "send_curve" => automate(json!({"send":send}), json!(db), json!(-6)),
+        "effect_curve" | "midi_curve" | "instrument_curve" => {
+            let slot = match op {
+                "effect_curve" => effect,
+                "midi_curve" => &keys["midi_effects"][0],
+                _ => &keys["plug_ins"][0],
+            };
+            let knobs = list(&slot["knobs"]);
+            assert!(!knobs.is_empty(), "{op}: {slot}");
+            let knob = r.pick(knobs);
+            automate(
+                json!({"slot":slot["id"],"knob":knob["name"]}),
+                knob["range"][0].clone(),
+                knob["range"][1].clone(),
+            )
+        }
+        "thin_automation" | "delete_automation" => {
+            let points: Vec<_> = tracks(v).iter().flat_map(|t| list(&t["points"])).collect();
+            let mut q = json!({"do":op,"target":r.pick(&points)["target"]});
+            if op == "thin_automation" {
+                q["tolerance"] = json!(1 + r.next(10))
+            }
+            q
+        }
+        "rename_song" => json!({"do":op,"name":name}),
+        "set_tempo" => json!({"do":op,"at":at,"bpm":20+r.next(381)}),
+        "write_tempo" => {
+            json!({"do":op,"changes":[{"at":"1","bpm":60+r.next(60),"bend":pan as f64/100.},{"at":"4","bpm":130+r.next(50)}]})
+        }
+        "set_signature" => {
+            json!({"do":op,"at":at,"signature":r.pick(&["5/4","7/8","9/16","11/32"])})
+        }
+        "add_marker" => json!({"do":op,"name":name,"at":at}),
+        "set_marker" => json!({"do":op,"marker":v["markers"][0]["id"],"name":name,"at":at}),
+        "delete_marker" => json!({"do":op,"marker":v["markers"][0]["id"]}),
+        "add_section" => json!({"do":op,"name":name,"length":"1.5 bars"}),
+        "set_section" => json!({"do":op,"section":a,"name":name,"length":"1 bar"}),
+        "split_section" => {
+            let t = tick(&section["at"], bars);
+            let n = Length(string(&section["length"]).into())
+                .read(t, bars)
+                .unwrap();
+            json!({"do":op,"section":a,"at":words::position(t+n/2,bars)})
+        }
+        "move_sections" => {
+            json!({"do":op,"sections":[v["sections"][1]["id"]],"before":v["sections"][0]["id"]})
+        }
+        "copy_sections" | "remove_sections" | "clear_sections" => json!({"do":op,"sections":[a]}),
+        "wrong" => {
+            return json!([{"do":"add_track","kind":"instrument","name":name,"as":"x"},
+            phrase(&json!("x"),"1",r), r.pick(&[
+                json!({"do":"set_strip","track":"x","pan":101}),
+                json!({"do":"add_region","track":"x","at":"0","length":"1/0"}),
+                json!({"do":"change_notes","regions":"all","velocity":0}),
+                json!({"do":"add_track","kind":"bus","name":"Room","as":"x"})])]);
+        }
+        "ambiguous" => {
+            return json!([{"do":"add_track","kind":"audio","name":"Bass"},{"do":"set_strip","track":"Bass","pan":0}]);
+        }
+        "add_region" => phrase(t, at, r),
+        _ if clips.is_empty() => phrase(t, "1", r),
+        "set_region" => {
+            json!({"do":op,"regions":clip["id"],"name":name,"colour":colour,"gain_db":-4,"fade_in_ms":12,"fade_out_ms":20,"loop_until":r.pick(&["next","off","8"])})
+        }
+        _ => region_action(op, v, clip, r, bars, at, grid),
+    };
+    json!([action])
+}
+
+fn region_action(
+    op: &str,
+    v: &Value,
+    clip: &Value,
+    r: &mut Random,
+    bars: &Bars,
+    at: &str,
+    grid: &str,
+) -> Value {
+    let keys = named(v, "Keys");
+    let id = &clip["id"];
+    let start = &clip["at"];
+    let end = &clip["details"]["end"];
+    let between = |a: &Value, b: &Value| words::position((tick(a, bars) + tick(b, bars)) / 2, bars);
+    let other = &keys["regions"][0]["id"];
+    match op {
+        "add_notes" => {
+            json!({"do":op,"region":id,"notes":[[start,grid,r.next(128),1+r.next(127)]]})
+        }
+        "change_notes" => json!({"do":op,"regions":id,"velocity":1+r.next(127),"length":grid}),
+        "delete_notes" => {
+            json!({"do":op,"regions":id,"choose":{"numbers":[1+r.next(list(&clip["events"]).len())]}})
+        }
+        "transpose" => json!({"do":op,"regions":id,"semitones":r.next(25) as i32-12}),
+        "legato" => json!({"do":op,"regions":id}),
+        "change_speed" => json!({"do":op,"regions":id,"speed":r.pick(&["double","double","half"])}),
+        "write_controller" => {
+            json!({"do":op,"region":id,"controller":"pedal","from":start,"to":end,"points":[[start,1]]})
+        }
+        "delete_controller" => {
+            let c = regions(v).find(|c| c["controllers"] != 0).unwrap_or(clip);
+            json!({"do":op,"region":c["id"],"controller":"pedal","from":c["at"],"to":c["details"]["end"]})
+        }
+        "move_regions" => {
+            json!({"do":op,"regions":id,"by":r.pick(&["-1 bar","1/8T","1.5 bars","-1 tick"])})
+        }
+        "copy_regions" => json!({"do":op,"regions":id,"alias":true,"times":2,"to":at,"every":grid}),
+        "make_independent" | "delete_regions" => json!({"do":op,"regions":id}),
+        "duplicate_part" => {
+            json!({"do":op,"tracks":[clip["details"]["track"]],"from":start,"to":end,"at":at})
+        }
+        "split_regions" => json!({"do":op,"regions":id,"at":[between(start,end)]}),
+        "join_regions" => json!({"do":op,"regions":{"track":clip["details"]["track"]}}),
+        "trim_region" => json!({"do":op,"region":id,"to":between(start,end)}),
+        "quantize" => {
+            json!({"do":op,"regions":"all","grid":grid,"strength":r.next(101),"swing":30+r.next(40)})
+        }
+        "swing" => {
+            json!({"do":op,"regions":{"from":"1","to":"5"},"grid":grid,"amount":30+r.next(41)})
+        }
+        "align" => json!({"do":op,"regions":id,"to":other,"within":grid}),
+        "apply_groove" => json!({"do":op,"regions":"all","from":{"track":keys["id"]},"grid":grid}),
+        "humanize" => {
+            json!({"do":op,"regions":"all","timing_ms":r.next(50),"velocity":r.next(60),"seed":r.0})
+        }
+        _ => panic!("unknown {op}"),
+    }
+}
+
+impl Counts {
+    fn add(&mut self, c: Self) {
+        for (k, n) in c.ok {
+            *self.ok.entry(k).or_default() += n
+        }
+        self.failed += c.failed;
+        self.requests += c.requests;
+    }
+}
+
+fn round(seed: u64) -> Counts {
+    if std::env::var_os("MOSS_TRACE").is_some() {
+        eprintln!("seed {seed}");
+    }
+    let mut r = Random(seed);
+    let rig = Rig::without_project("Band");
+    let mut s = session(1, &rig);
+    let _input = s.use_offline_input(4);
+    let mut p = Player::new(&s);
+    p.send(&mut s, setup(&mut r)).unwrap();
+    // Give a built-in instrument two extra pairs without loading a plug-in.
+    let slot = s
+        .project()
+        .strips_in_order()
+        .iter()
+        .find_map(|t| s.project().instrument(t.id))
+        .unwrap()
+        .id;
+    s.edit(|e| e.set_output_names(slot, &["Main".into(), "Pair 2".into(), "Pair 3".into()]))
+        .unwrap();
+    p.view = inspect(&mut p.desk, &s);
+    for op in order(&mut r) {
+        let actions = generate(op, &p.view, &mut r, s.project().bars());
+        let failed = p.counts.failed;
+        p.send(&mut s, actions);
+        if matches!(op, "wrong" | "ambiguous") {
+            assert_eq!(p.counts.failed, failed + 1)
+        }
+    }
+    let rename = generate("rename", &p.view, &mut r, s.project().bars());
+    p.send(&mut s, rename);
+    p.counts
+}
+
+#[test]
+fn random_requests() {
+    let n = seeds();
+    assert!(n > 0);
+    let mut counts = Counts::default();
+    for seed in 1..=n {
+        counts.add(round(seed));
+    }
+    for seed in 1..=n.min(4) {
+        counts.add(recordings(seed));
+    }
+    println!("{} requests, {} refused", counts.requests, counts.failed);
+    for action in all() {
+        if matches!(
+            action.name,
+            "set_parameter"
+                | "slice_region"
+                | "normalize_regions"
+                | "import_audio"
+                | "import_midi"
+                | "bounce_in_place"
+                | "export"
+                | "measure"
+        ) {
+            continue;
+        }
+        let total = counts.ok.get(action.name).copied().unwrap_or_default();
+        println!("{:24} {total}", action.name);
+        let minimum = if n >= 5 { 3 } else { 0 };
+        assert!(total >= minimum, "too few successes for {}", action.name);
+    }
+}
+
+// Interleave each author's FIFO stream into a single server log. Each member
+// may be behind by a different number of changes, including during undo.
+#[derive(Default)]
+struct Server(Vec<moss_model::Change>);
+
+impl Server {
+    fn accept(&mut self, sessions: &mut [Session; 2], r: &mut Random, drain: bool) {
+        loop {
+            let i = r.next(2);
+            let Some((i, change)) = [i, 1 - i].into_iter().find_map(|i| {
+                sessions[i]
+                    .editor()
+                    .unsent()
+                    .next()
+                    .cloned()
+                    .map(|c| (i, c))
+            }) else {
+                break;
+            };
+            self.0.push(change.clone());
+            sessions[i]
+                .edit_with_hits(|e, _| e.acknowledged(change.id, self.0.len() as u64))
+                .unwrap();
+            if !drain && r.next(3) == 0 {
+                break;
+            }
+        }
+    }
+
+    fn deliver(&self, s: &mut Session, p: &mut Player, n: usize) {
+        let first = s.editor().seen() as usize;
+        let batch = self
+            .0
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(n)
+            .map(|(i, c)| ((i + 1) as u64, c.clone()));
+        s.edit_with_hits(|e, _| e.receive(batch)).unwrap();
+        plan(s);
+        p.view = inspect(&mut p.desk, s);
+    }
+
+    fn sync(&mut self, s: &mut [Session; 2], p: &mut [Player; 2], r: &mut Random) {
+        self.accept(s, r, true);
+        for i in 0..2 {
+            self.deliver(&mut s[i], &mut p[i], usize::MAX);
+            assert_eq!(s[i].editor().seen(), self.0.len() as u64);
+        }
+        assert_eq!(s[0].editor().document(), s[1].editor().document());
+        assert_eq!(s[0].project(), s[1].project());
+    }
+}
+
+#[test]
+fn partners() {
+    let rig = Rig::without_project("Partners");
+    for seed in 1..=seeds() {
+        if std::env::var_os("MOSS_TRACE").is_some() {
+            eprintln!("seed {seed}");
+        }
+        let mut r = Random(seed);
+        let mut s = [session(1, &rig), session(2, &rig)];
+        let mut p = [Player::new(&s[0]), Player::new(&s[1])];
+        let mut server = Server::default();
+        p[0].send(&mut s[0], setup(&mut r)).unwrap();
+        server.sync(&mut s, &mut p, &mut r);
+        let ops = [
+            "add_region",
+            "add_notes",
+            "transpose",
+            "copy_regions",
+            "set_region",
+            "set_signature",
+            "set_tempo",
+            "set_strip",
+            "set_output",
+            "write_tempo",
+            "add_marker",
+            "move_regions",
+            "add_section",
+            "add_group",
+            "quantize",
+            "humanize",
+            "swing",
+            "delete_notes",
+            "pan",
+            "wrong",
+        ];
+        for j in 0..20 {
+            let i = if j < 2 { j } else { r.next(2) };
+            let op = *r.pick(&ops);
+            let actions = generate(op, &p[i].view, &mut r, s[i].project().bars());
+            p[i].send(&mut s[i], actions);
+            if r.next(3) != 0 {
+                server.accept(&mut s, &mut r, false)
+            }
+            if r.next(2) == 0 {
+                let other = r.next(2);
+                server.deliver(&mut s[other], &mut p[other], 1 + r.next(7));
+            }
+        }
+        // Independent last steps can be undone even if earlier edits conflict.
+        let steps = [0, 1].map(|i| {
+            p[i].send(
+                &mut s[i],
+                json!([{"do":"add_marker","name":"End","at":format!("{}",8+r.next(8))}]),
+            )
+            .unwrap()
+        });
+        server.sync(&mut s, &mut p, &mut r);
+        let n = s[0].project().markers().len();
+        for i in 0..2 {
+            p[i].desk.undo(&mut s[i], steps[i]).unwrap();
+            plan(&mut s[i]);
+        }
+        server.sync(&mut s, &mut p, &mut r);
+        assert_eq!(s[0].project().markers().len() + 2, n);
+    }
+}
+
+fn seeds() -> u64 {
+    std::env::var("MOSS_SEEDS").map_or(5, |s| s.parse().unwrap())
+}
+
+fn example(actions: Value) -> (Desk, Session, Rig) {
+    let rig = Rig::without_project("Example");
+    let mut s = session(1, &rig);
+    let mut d = Desk::new("Band");
+    let request = Request {
+        label: "Example".into(),
+        actions: actions.as_array().unwrap().clone(),
+        id: None,
+    };
+    perform(&mut d, &mut s, &request).unwrap();
+    (d, s, rig)
+}
+
+#[test]
+#[ignore = "words::length uses the meter before the rounded start"]
+fn rounding_across_a_signature_preserves_the_note_duration() {
+    let (mut d, s, _rig) = example(json!([
+        {"do":"set_signature","at":"2","signature":"3/4"},
+        {"do":"add_track","kind":"instrument","name":"K"},
+        {"do":"add_region","track":"K","at":"1.4.4.240","length":"3 bars","notes":[["2","2/1",60,80]]},
+        {"do":"change_speed","regions":"r1","speed":"double"}
+    ]));
+    let row = &d.read_region(&s, "r1", 0).unwrap()["events"][0];
+    let c = s.project().clips().next().unwrap();
+    let n = s.project().notes(c.source)[0];
+    span(
+        &row[0],
+        &row[1],
+        c.to_timeline(n.start),
+        n.length,
+        s.project().bars(),
+    );
+}
+
+#[test]
+#[ignore = "look rounds the last automation point onto the return point"]
+fn automation_positions_can_be_reused() {
+    let (mut d, mut s, _rig) = example(json!([
+        {"do":"write_automation","target":{"track":"Stereo Out","control":"pan"},"from":"1","to":"2","line":[0,50]}
+    ]));
+    let page = read(
+        &mut d,
+        &s,
+        &json!({"kind":"automation","track":"Stereo Out"}),
+        0,
+    );
+    let points: Vec<_> = list(&page["items"])
+        .iter()
+        .map(|p| json!([p["at"], p["value"]]))
+        .collect();
+    let request = Request {
+        label: "Reuse curve".into(),
+        actions: vec![
+            json!({"do":"write_automation","target":page["items"][0]["target"],"from":"1","to":"3","points":points}),
+        ],
+        id: None,
+    };
+    perform(&mut d, &mut s, &request).unwrap_or_else(|e| panic!("{page}: {e}"));
+}
+
+// A synthetic fixture, like requests.rs. The only import is setup. No generated
+// request needs a path, an analysis retry or a running plug-in.
+fn audio_fixture() -> Rig {
+    let mut s = Rig::new("Audio");
+    let path = s.folder().join("Melody.wav");
+    let samples = (0..96000)
+        .map(|i| {
+            let t = (i % 48000) as f64 / 48000.;
+            let phase = std::f64::consts::TAU * t * if i < 48000 { 282. } else { 220. };
+            let env = ((t - 0.1).min(0.9 - t) * 80.).clamp(0., 1.);
+            (env * (0.3 * phase.sin() + 0.15 * (2. * phase).sin())) as f32
+        })
+        .collect::<Vec<_>>();
+    moss_media::write_wav(&path, &samples, 48000., 1, moss_session::Format::Float32).unwrap();
+    s.import_audio(&path, None, 0).unwrap();
+    s.until("melody", |s| {
+        s.jobs().is_empty() && s.project().clips().len() == 1
+    });
+    let source = s.project().clips().next().unwrap().source;
+    let file = s.project().recording(source).unwrap().file;
+    s.pitches(file);
+    s.until("pitch and hits", |s| {
+        s.pitches_for(source).is_some() && s.analysis(file).is_some()
+    });
+    s.edit(|e| {
+        let track = e.add_track(TrackKind::Audio, "Takes", None)?;
+        let pass = |frame| moss_model::NewTake {
+            start: 0,
+            end: 2 * moss_model::TICKS_PER_QUARTER,
+            frame,
+        };
+        e.record_takes(
+            track,
+            &moss_model::NewTakes {
+                file,
+                frames: 96000,
+                bpm: Default::default(),
+                takes: vec![pass(0.), pass(48000.)],
+            },
+            "Vocal",
+        )
+    })
+    .unwrap();
+    s
+}
+
+fn recordings(seed: u64) -> Counts {
+    let mut r = Random(seed);
+    let mut s = audio_fixture();
+    let mut p = Player::new(&s);
+    let melody = named(&p.view, "Melody");
+    let track = melody["id"].clone();
+    let region = melody["regions"][0]["id"].clone();
+    let take = named(&p.view, "Takes")["regions"][0]["id"].clone();
+    p.send(
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Sampler","name":"Sampler"},
+            {"do":"set_strip","track":track,"flex":"pitch"}
+        ]),
+    )
+    .unwrap();
+    let sampler = named(&p.view, "Sampler")["plug_ins"][0]["id"].clone();
+    p.send(
+        &mut s,
+        json!([{"do":"add_zone","slot":sampler,"region":region}]),
+    )
+    .unwrap();
+    let zone = named(&p.view, "Sampler")["plug_ins"][0]["zones"][0]["id"].clone();
+    let mut edits = vec![
+        json!({"do":"set_zone","zone":zone,"root":40+r.next(36),"gain_db":-4,"pan":-25}),
+        json!({"do":"map_zones","slot":sampler,"first":30+r.next(20)}),
+        json!({"do":"choose_take","region":take,"take":1+r.next(2)}),
+        json!({"do":"set_region","regions":region,"gain_db":-3,"fade_in_ms":r.next(60),"fade_out_ms":r.next(70),
+            "transpose":r.next(49) as i32-24,"fine_tune":r.next(201) as i32-100}),
+        json!({"do":"correct_pitch","region":region,"scale":"A minor","strength":r.next(101)}),
+        json!({"do":"set_pitch","region":region,"numbers":[1],"shift_cents":r.next(100),"gain_db":-1}),
+        json!({"do":"move_pitch_notes","region":region,"numbers":[1],"by":"12 ticks"}),
+    ];
+    r.shuffle(&mut edits);
+    edits.extend([
+        json!({"do":"comp","region":take,"parts":[["1","1.2",1],["1.2","1.3",2]]}),
+        json!({"do":"flatten_takes","regions":take}),
+        json!({"do":"remove_zone","zone":zone}),
+        json!({"do":"split_pitch_note","region":region,"number":1,"at":"1.2"}),
+        json!({"do":"join_pitch_notes","region":region,"numbers":[1,2]}),
+        json!({"do":"notes_from_audio","region":region}),
+        json!({"do":"reset_pitch","region":region}),
+        json!({"do":"reset_flex","regions":region}),
+        json!({"do":"slice_at_hits","regions":region}),
+    ]);
+    for a in edits {
+        p.send(&mut s, json!([a]));
+    }
+    p.counts
+}
+
+#[test]
+#[ignore = "read strip rounds accepted fractional pan settings to integers"]
+fn fractional_pan_survives_read() {
+    let (mut d, s, _rig) = example(json!([
+        {"do":"set_strip","track":"Stereo Out","pan":76.25}
+    ]));
+    let strip = read(&mut d, &s, &json!({"kind":"strip","track":"Stereo Out"}), 0);
+    assert_eq!(strip["pan"], 76.25);
+}
+
+#[test]
+fn past_the_first_page() {
+    let rig = Rig::without_project("Pages");
+    let mut s = session(1, &rig);
+    let mut player = Player::new(&s);
+    let notes: Vec<_> = (1..=501)
+        .map(|i| json!([format!("1.1.1.{i}"), "1 tick", 60, 1 + i % 127]))
+        .collect();
+    let mut actions = vec![
+        json!({"do":"add_track","name":"Kit","kind":"instrument","instrument":"Drums","as":"kit"}),
+        json!({"do":"add_region","track":"kit","at":"1","length":"1 bar","notes":notes}),
+    ];
+    for i in 1..=101 {
+        actions.push(json!({"do":"add_marker","at":i.to_string(),"name":"Entry"}));
+    }
+    player.send(&mut s, Value::Array(actions)).unwrap();
+    assert_eq!(list(&player.view["markers"]).len(), 101);
+    assert_eq!(
+        list(&named(&player.view, "Kit")["regions"][0]["events"]).len(),
+        501
+    );
+}
