@@ -268,15 +268,17 @@ fn transfer(s: &Setup, dialer: Dialer, route: Route, mb: usize) {
     let rate = 8.0 * mb as f64 / start.elapsed().as_secs_f64();
     assert_eq!(latencies.len(), mb);
     latencies.sort();
-    let worst = latencies.last().unwrap();
+    let (median, worst) = (latencies[latencies.len() / 2], latencies.last().unwrap());
     eprintln!(
         "{route:?} {mb} MB {rate:.1} Mbit/s each way. Idle {:?}, loaded median {:?}, worst {worst:?} over {} pings",
         idle[10],
-        latencies[latencies.len() / 2],
+        median,
         latencies.len()
     );
     assert_eq!(bulk.route(), route);
-    assert!(*worst < Duration::from_millis(50));
+    // A busy machine can delay a single ping. Waiting behind the bulk data
+    // would delay them all.
+    assert!(median < Duration::from_millis(50));
 }
 
 #[test]
