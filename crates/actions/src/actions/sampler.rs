@@ -78,7 +78,7 @@ fn zone(s: &Stage, name: &str) -> Result<ZoneId, Problem> {
     }
 }
 
-/// Change a Sampler zone. File times are seconds, end excluded. Moving a shared slice edge trims its neighbour too.
+/// Change a Sampler zone. File times are seconds, end excluded. In audible Slice mode a shared edge trims its neighbour too.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Set {
@@ -105,12 +105,6 @@ struct Set {
     /// Choke group. Zero is independent.
     choke: Option<u8>,
 }
-fn frames(seconds: f64) -> Result<u64, Problem> {
-    Ok(
-        (check(seconds, 0., i64::MAX as f64 / SAMPLE_RATE, "seconds")? * SAMPLE_RATE).round()
-            as u64,
-    )
-}
 impl Act for Set {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let id = zone(s, &self.zone)?;
@@ -128,35 +122,38 @@ impl Act for Set {
         if let Some([a, b]) = self.velocities {
             z.velocities = (a, b);
         }
+        let name = s.name_of(Thing::Zone(id));
+        let length = (s.frames)(original.file).or_else(|| {
+            s.project()
+                .clips()
+                .filter_map(|c| s.project().recording(c.source))
+                .find(|r| r.file == original.file)
+                .map(|r| r.frames)
+        });
+        let limit = length.unwrap_or(original.end) as f64 / SAMPLE_RATE;
+        let frames = |t: f64, field: &str| {
+            if length.is_none() && !(0.0..=limit).contains(&t) {
+                return Err(Problem::new(format!(
+                    "{name}: wait for the sample to load before setting {field} outside the known range."
+                )));
+            }
+            check(t, 0., limit, &format!("{name} {field}"))?;
+            Ok((t * SAMPLE_RATE).round() as u64)
+        };
         if let Some(t) = self.start_seconds {
-            z.start = frames(t)?;
+            z.start = frames(t, "start_seconds")?;
         }
         if let Some(t) = self.end_seconds {
-            let end = frames(t)?;
-            if end > z.end {
-                let max = (s.frames)(z.file)
-                    .or_else(|| {
-                        s.project()
-                            .clips()
-                            .filter_map(|c| s.project().recording(c.source))
-                            .find(|r| r.file == z.file)
-                            .map(|r| r.frames)
-                    })
-                    .ok_or_else(|| {
-                        Problem::new("Wait for the sample to load before extending it.")
-                    })?;
-                check(
-                    end as f64 / SAMPLE_RATE,
-                    0.,
-                    max as f64 / SAMPLE_RATE,
-                    "end_seconds",
-                )?;
-            }
-            z.end = end;
+            z.end = frames(t, "end_seconds")?;
+        }
+        if z.start >= z.end {
+            return Err(Problem::new(format!(
+                "{name}: set start_seconds before end_seconds."
+            )));
         }
         if let Some(value) = self.loop_seconds {
             z.sustain = match value {
-                Some([a, b]) => Some((frames(a)?, frames(b)?)),
+                Some([a, b]) => Some((frames(a, "loop_seconds")?, frames(b, "loop_seconds")?)),
                 None => {
                     z.crossfade = 0;
                     None
@@ -164,7 +161,7 @@ impl Act for Set {
             };
         }
         if let Some(t) = self.crossfade_seconds {
-            z.crossfade = frames(t)?;
+            z.crossfade = frames(t, "crossfade_seconds")?;
         }
         if let Some(v) = self.gain_db {
             z.gain_db = check(v, -96., 24., "gain_db")?;
@@ -181,11 +178,19 @@ impl Act for Set {
         if let Some(v) = self.choke {
             z.choke = v;
         }
-        let slicing = s
-            .project()
-            .slot(slot)
-            .and_then(|slot| slot.knobs.get(&2040))
-            == Some(&2.);
+        if let Some((a, b)) = z.sustain
+            && (a < z.start || a >= b || b > z.end)
+        {
+            return Err(Problem::new(format!(
+                "{name}: give increasing loop_seconds inside start_seconds and end_seconds, or clear the loop with null."
+            )));
+        }
+        if z.crossfade > z.sustain.map_or(0, |(a, b)| (b - a) / 2) {
+            return Err(Problem::new(format!(
+                "{name}: set crossfade_seconds to at most half the loop, or zero without a loop."
+            )));
+        }
+        let slicing = super::effects::heard(s, slot, 2040) == Some(2.);
         Session::change_zone_in(s.editor, id, z, slicing)?;
         Ok(
             json!({"zone":s.name_of(Thing::Zone(id)),"root":pitch(z.root),"start_seconds":z.start as f64/SAMPLE_RATE,"end_seconds":z.end as f64/SAMPLE_RATE}),

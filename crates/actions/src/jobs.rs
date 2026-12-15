@@ -51,6 +51,7 @@ pub(crate) const ACTIONS: &[Action] = &[
     action::<Measure>("measure", "Files", r#"{"from":"1","to":"2"}"#),
 ];
 pub(crate) enum Local {
+    Solo { on: bool, linked: bool },
     Arm { on: bool, linked: bool },
     Inputs(moss_model::InputChannels),
 }
@@ -74,6 +75,10 @@ impl Local {
         };
         let before = armed(s);
         match self {
+            Self::Solo { on, linked } => {
+                crate::actions::groups::solo(s, tracks, on, linked, names, report);
+                return Ok(());
+            }
             Self::Arm { on, linked } => {
                 let active = s.groups_active();
                 s.set_groups_active(linked);
@@ -377,6 +382,7 @@ impl Act for Export {
 }
 
 /// Measure LUFS, peak, RMS and spectrum for a mix or track after pan, including region gain and fades.
+/// Track and region measurements ignore solo. A mix includes solo.
 /// A region alone excludes gain, fades and spectrum. MIDI notes that began before from stay silent. Send alone.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

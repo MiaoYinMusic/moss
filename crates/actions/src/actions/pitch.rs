@@ -4,13 +4,14 @@ use crate::{
     Problem,
     names::Thing,
     stage::Stage,
-    words::{Length, Pitch, Position, check, length, pitch, position},
+    words::{Length, Pitch, Position, bar_ticks, check, length, pitch, position},
 };
 use moss_model::{Clip, FlexMode, PitchEdit, PitchNote, PitchScale, Project, Recording, Ticks};
 use moss_session::{FileState, Pitches};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::num::NonZeroUsize;
 
 const GROUP: &str = "Flex Pitch";
 pub(super) const ACTIONS: &[Action] = &[
@@ -173,6 +174,7 @@ fn scale(name: &str) -> Result<PitchScale, Problem> {
 struct Correct {
     region: String,
     /// Increasing numbers from read pitches, or omit for all visible notes.
+    #[schemars(with = "Option<Vec<NonZeroUsize>>")]
     numbers: Option<Vec<usize>>,
     /// Chromatic, A minor, D major, Bb minor, etc.
     scale: String,
@@ -196,6 +198,7 @@ impl Act for Correct {
 struct Set {
     region: String,
     /// Increasing note numbers from read pitches.
+    #[schemars(with = "Vec<NonZeroUsize>")]
     numbers: Vec<usize>,
     /// Absolute target pitch, e.g. F#3. Omit when giving shift_cents.
     pitch: Option<Pitch>,
@@ -245,11 +248,13 @@ impl Act for Set {
 }
 
 /// Move Flex Pitch notes by a signed length or set the position and duration of one note.
+/// Extend a trimmed region before moving a hidden note edge.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Move {
     region: String,
     /// Increasing note numbers from read pitches.
+    #[schemars(with = "Vec<NonZeroUsize>")]
     numbers: Vec<usize>,
     /// Signed length such as "-12 ticks". Omit when giving at.
     by: Option<Length>,
@@ -264,7 +269,13 @@ impl Act for Move {
         let (a, b) = span(s.project(), c, r, q.notes[0]);
         let start = match (self.by, self.at) {
             (Some(l), None) => match l.0.strip_prefix('-') {
-                Some(v) => a - Length(v.into()).read(a, s.bars())?,
+                Some(v) => {
+                    let length = Length(v.into());
+                    let ticks = length.read(a, s.bars())?;
+                    a + length
+                        .bar_count()
+                        .map_or(-ticks, |count| bar_ticks(a, -count, s.bars()))
+                }
                 None => a + l.read(a, s.bars())?,
             },
             (None, Some(at)) if q.notes.len() == 1 => at.read(s.bars())?,
@@ -296,9 +307,25 @@ impl Act for Move {
         } else {
             (left, right)
         };
+        let region = s.name_of(Thing::Region(c.id));
+        let (first, last) = s.project().flex_edges(c).ok_or_else(|| {
+            Problem::new(format!(
+                "{region}: choose an audio region with Flex Pitch notes."
+            ))
+        })?;
+        // A window drag can hold a hidden edge still. A requested move must move both ends.
+        if let Some(i) = q.notes.iter().position(|n| {
+            (left != 0 && (n.from as i64) < first.frame) || (right != 0 && n.to as i64 > last.frame)
+        }) {
+            return Err(Problem::new(format!(
+                "{region} note {} has an edge hidden by the trim. Extend the region to show the whole note before moving it.",
+                self.numbers[i]
+            )));
+        }
         s.editor
-            .move_pitch_notes(c.id, &q.notes, &q.all, left, right)?;
-        Ok(json!({"notes":q.notes.len()}))
+            .move_pitch_notes(c.id, &q.notes, &q.all, left, right)
+            .map_err(|e| Problem::new(format!("{region} notes {:?}: {e}", self.numbers)))?;
+        Ok(json!({"notes":if left==0 && right==0 {0} else {q.notes.len()}}))
     }
 }
 
@@ -307,6 +334,7 @@ impl Act for Move {
 #[serde(deny_unknown_fields)]
 struct Split {
     region: String,
+    #[schemars(with = "NonZeroUsize")]
     number: usize,
     at: Position,
 }
@@ -330,6 +358,7 @@ impl Act for Split {
 #[serde(deny_unknown_fields)]
 struct Join {
     region: String,
+    #[schemars(with = "Vec<NonZeroUsize>")]
     numbers: Vec<usize>,
 }
 impl Act for Join {
@@ -345,19 +374,28 @@ impl Act for Join {
     }
 }
 
-/// Restore recorded pitches and undo splits and joins for chosen notes. Use reset_flex separately for timing.
+/// Restore recorded pitches. Select both halves to undo a split. A remaining split is reported as split_kept.
+/// Use reset_flex separately for timing.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Reset {
     region: String,
     /// Increasing numbers from read pitches. Omit for all visible notes.
+    #[schemars(with = "Option<Vec<NonZeroUsize>>")]
     numbers: Option<Vec<usize>>,
 }
 impl Act for Reset {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
         let q = choose(s, &self.region, self.numbers.as_deref())?;
         s.editor.reset_pitch(q.clip.id, &q.notes)?;
-        Ok(json!({"notes":q.notes.len()}))
+        // A saved half still divides the original analysis at its edge.
+        let source = s
+            .project()
+            .clip(q.clip.id)
+            .ok_or_else(|| Problem::new("Read pitches again."))?
+            .source;
+        let kept = s.editor.pitch_split_remains(source, &q.notes);
+        Ok(json!({"notes":q.notes.len(),"split_kept":kept}))
     }
 }
 
@@ -367,6 +405,7 @@ impl Act for Reset {
 struct Midi {
     region: String,
     /// Increasing numbers from read pitches. Omit for all visible notes.
+    #[schemars(with = "Option<Vec<NonZeroUsize>>")]
     numbers: Option<Vec<usize>>,
     /// Existing instrument track. Omit for a new Synth track.
     track: Option<crate::stage::TrackRef>,

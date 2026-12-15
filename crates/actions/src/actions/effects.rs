@@ -10,7 +10,7 @@ use crate::{
     words::check,
 };
 use moss_effects::{Effect, Kind, Parameter, Unit};
-use moss_model::{BuiltIn, Device, MidiEffect, SlotId, TrackId};
+use moss_model::{Automated, BuiltIn, Device, MidiEffect, SlotId, TrackId};
 use moss_session::{Instrument, ParameterInfo, Session};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -47,6 +47,8 @@ pub(super) const ACTIONS: &[Action] = &[
 /// Metadata captured before the editor is borrowed for a request.
 #[derive(Default)]
 pub(crate) struct Catalog {
+    playhead: f64,
+    held: BTreeMap<Automated, f64>,
     pub plugins: Vec<Device>,
     pub values: BTreeMap<(SlotId, u32), f64>,
     pub parameters: BTreeMap<SlotId, Rc<[ParameterInfo]>>,
@@ -69,6 +71,8 @@ impl Catalog {
             }
         }
         Self {
+            playhead: session.playhead().max(0.),
+            held: session.held_knobs().collect(),
             plugins: session.installed_plugins(),
             parameters,
             values,
@@ -160,56 +164,94 @@ pub(crate) fn info(p: &Parameter) -> Value {
         Kind::Switch => json!({"choices":["Off","On"],"range":[0,1],"unit":"switch"}),
     }
 }
-fn options(device: &Device) -> Problem {
-    let choices = moss_session::built_in_parameters(device)
-        .unwrap_or_default()
-        .iter()
-        .map(|p| {
-            let range = match p.kind {
-                Kind::Range { min, max, .. } => format!("{} to {}", p.text(min), p.text(max)),
-                Kind::Choice(items) => items.join("/"),
-                Kind::Switch => "Off/On".into(),
-            };
-            format!("{} ({range})", title(p))
-        })
-        .collect::<Vec<_>>();
-    Problem::new(format!(
-        "choose a knob and value for {} from {}",
-        device.name(),
-        choices.join(", ")
-    ))
+// Keep the working row as short as the knob name, even for long input.
+fn distance(name: &str, candidate: &str) -> usize {
+    let mut row: Vec<_> = (0..=candidate.len()).collect();
+    for a in name.bytes() {
+        let mut diagonal = row[0];
+        row[0] += 1;
+        for (i, b) in candidate.bytes().enumerate() {
+            let above = row[i + 1];
+            row[i + 1] =
+                (diagonal + usize::from(!a.eq_ignore_ascii_case(&b))).min(1 + above.min(row[i]));
+            diagonal = above;
+        }
+    }
+    row[candidate.len()]
 }
 pub(super) fn knob(device: &Device, name: &str) -> Result<&'static Parameter, Problem> {
-    moss_session::built_in_parameters(device)
-        .ok_or_else(|| {
-            Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
-        })?
-        .iter()
+    let list = moss_session::built_in_parameters(device).ok_or_else(|| {
+        Problem::new("Choose a built-in instrument or effect, or use parameter for a plug-in.")
+    })?;
+    list.iter()
         .find(|p| title(p).eq_ignore_ascii_case(name))
-        .ok_or_else(|| options(device))
+        .ok_or_else(|| {
+            let nearest = list
+                .iter()
+                .map(title)
+                .min_by_key(|n| distance(name, n))
+                .unwrap_or_default();
+            Problem::new(format!(
+                "{} has no knob “{name}”. Try “{nearest}” or read knobs.",
+                device.name()
+            ))
+        })
 }
 pub(super) fn plain(device: &Device, p: &Parameter, value: &Value) -> Result<f64, Problem> {
-    value
+    let midi = device.midi_effect().is_some();
+    let parsed = value
         .as_f64()
         .or_else(|| p.parse_unclamped(value.as_str()?))
         .or_else(|| {
-            if p.kind == Kind::Switch {
-                value.as_bool().map(f64::from)
+            value
+                .as_bool()
+                .filter(|_| p.kind == Kind::Switch)
+                .map(f64::from)
+        });
+    parsed
+        .filter(|v| p.clamp(*v) == *v && (!midi || v.fract() == 0.))
+        .ok_or_else(|| {
+            let range = match p.kind {
+                Kind::Range { min, max, unit, .. } => {
+                    let whole = if midi && unit == Unit::Semitones {
+                        "whole semitones from "
+                    } else if midi {
+                        "whole numbers from "
+                    } else {
+                        ""
+                    };
+                    format!("{whole}{} to {}", p.text(min), p.text(max))
+                }
+                Kind::Choice(items) => items.join("/"),
+                Kind::Switch => "Off or On".into(),
+            };
+            let why = if parsed.is_none() {
+                "unrecognized value or unit"
             } else {
-                None
-            }
+                "invalid setting"
+            };
+            Problem::new(format!("{} {why} {value}. Choose {range}.", title(p)))
         })
-        .filter(|v| p.clamp(*v) == *v && (device.midi_effect().is_none() || v.fract() == 0.))
-        .ok_or_else(|| options(device))
 }
+
+pub(super) fn heard(s: &Stage, id: SlotId, knob: u16) -> Option<f64> {
+    let of = Automated::Knob(id, knob);
+    let position = s.catalog.held.get(&of).copied().or_else(|| {
+        s.project()
+            .heard_curve(of)
+            .map(|c| c.at(s.catalog.playhead))
+    });
+    Session::knob_in(s.project(), id, knob, position)
+}
+
 pub(super) type Knobs = BTreeMap<String, Value>;
 pub(super) fn apply(
     s: &mut Stage,
     id: SlotId,
-    preset: Option<String>,
-    knobs: Option<Knobs>,
+    preset: Option<&str>,
+    knobs: Option<&Knobs>,
     new: bool,
-) -> Result<(), Problem> {
+) -> Result<Vec<&'static Parameter>, Problem> {
     if let Some(name) = preset {
         let list = presets(
             &s.project()
@@ -234,13 +276,13 @@ pub(super) fn apply(
         .slot(id)
         .ok_or_else(|| Problem::new("choose a slot from look"))?;
     let device = &slot.device;
-    if moss_session::built_in_parameters(device).is_none() {
+    let Some(parameters) = moss_session::built_in_parameters(device) else {
         if knobs.is_some() {
             return Err(Problem::new(
                 "use set_parameter for one running AU or VST3 parameter or write_automation",
             ));
         }
-        return Ok(());
+        return Ok(vec![]);
     };
     let mut values = if new
         && let Some(e) = device
@@ -251,12 +293,19 @@ pub(super) fn apply(
     } else {
         vec![]
     };
-    for (name, v) in knobs.unwrap_or_default() {
-        let p = knob(device, &name)?;
+    let mut seen = BTreeMap::new();
+    for (name, v) in knobs.into_iter().flatten() {
+        let p = knob(device, name)?;
+        if let Some(other) = seen.insert(p.id, name) {
+            return Err(Problem::new(format!(
+                "“{other}” and “{name}” are the same knob. Give {} once.",
+                title(p)
+            )));
+        }
         let value = if v.is_null() {
             None
         } else {
-            Some(plain(device, p, &v)?)
+            Some(plain(device, p, v)?)
         };
         values.retain(|(id, _)| *id != p.id);
         values.push((p.id, value));
@@ -264,8 +313,45 @@ pub(super) fn apply(
     if !values.is_empty() {
         s.editor.turn_knobs(id, &values)?;
     }
-    Ok(())
+    Ok(parameters
+        .iter()
+        .filter(|p| preset.is_some() || seen.contains_key(&p.id))
+        .collect())
 }
+
+fn settings(
+    s: &mut Stage,
+    slots: &[SlotId],
+    preset: Option<String>,
+    knobs: Option<Knobs>,
+) -> Result<Value, Problem> {
+    let mut names = Vec::new();
+    let mut report = serde_json::Map::new();
+    for &id in slots {
+        let name = s.name_of(Thing::Slot(id));
+        let changed =
+            apply(s, id, preset.as_deref(), knobs.as_ref(), false).map_err(|e| Problem {
+                text: format!("{name}: {}", e.text),
+                ..e
+            })?;
+        for p in changed {
+            let fixed = Session::knob_in(s.project(), id, p.id, None).unwrap_or(p.default);
+            let mut item = json!({"fixed":fixed,"text":p.text(fixed)});
+            let of = Automated::Knob(id, p.id);
+            if s.project().heard_curve(of).is_some() || s.catalog.held.contains_key(&of) {
+                item["heard"] = json!(heard(s, id, p.id));
+            }
+            report.entry(name.clone()).or_insert_with(|| json!({}))[title(p)] = item;
+        }
+        names.push(name);
+    }
+    let mut result = json!({"slot":names[0],"slots":names});
+    if !report.is_empty() {
+        result["knobs"] = Value::Object(report);
+    }
+    Ok(result)
+}
+
 fn index(
     s: &Stage,
     track: TrackId,
@@ -294,6 +380,7 @@ fn index(
 /// Insert Gain, EQ, Compressor, Gate, Reverb, Delay, Limiter, Synth, Drums, Sampler or an installed plug-in by name (append AU or VST3 in parentheses to distinguish formats).
 /// MIDI effects go before the instrument. Choose Arpeggiator, Chord, Transposer, Velocity, Note Repeater or Randomizer.
 /// An instrument takes the place of the current instrument.
+/// Returns knob settings by slot and knob name, with heard values for automated knobs.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Add {
@@ -307,6 +394,7 @@ struct Add {
     preset: Option<String>,
     /// Names from read knobs to numbers or strings with units, e.g. {"Length":"60%","Rate":"1/8"}.
     knobs: Option<Knobs>,
+    /// Alias for the first slot.
     r#as: Option<String>,
 }
 impl Act for Add {
@@ -332,22 +420,21 @@ impl Act for Add {
                 "Choose compatible, unlocked tracks with room for the effect.",
             ));
         }
-        let mut names = vec![];
-        for &id in &slots {
-            apply(s, id, self.preset.clone(), self.knobs.clone(), false)?;
-            names.push(s.name_of(Thing::Slot(id)));
-        }
-        let name = s.made(Thing::Slot(slots[0]), self.r#as.as_deref())?;
-        Ok(json!({"slot":name,"slots":names}))
+        let result = settings(s, &slots, self.preset, self.knobs)?;
+        s.made(Thing::Slot(slots[0]), self.r#as.as_deref())?;
+        Ok(result)
     }
 }
 
 /// Bypass a plug-in or turn built-in knobs by name. Include the group, e.g. Band 3 Gain.
 /// Numbers use plain units. MIDI effects use whole numbers. Null resets one knob.
+/// Returns knobs by slot and name with fixed settings and, under automation, heard values.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Set {
-    slot: String,
+    /// Give one slot or a list of distinct slots. All must accept the settings.
+    slot: Option<String>,
+    slots: Option<Vec<String>>,
     bypass: Option<bool>,
     /// Track or bus feeding the detector of a Compressor, Gate or plug-in. Null disconnects it.
     #[serde(default, deserialize_with = "super::nullable")]
@@ -359,7 +446,25 @@ struct Set {
 }
 impl Act for Set {
     fn act(self, s: &mut Stage) -> Result<Value, Problem> {
-        let id = s.slot(&self.slot)?.id;
+        let names = match (self.slot, self.slots) {
+            (Some(name), None) => vec![name],
+            (None, Some(names)) if !names.is_empty() => names,
+            _ => return Err(Problem::new("Give slot or a nonempty list of slots.")),
+        };
+        let mut ids = vec![];
+        for name in names {
+            let id = s
+                .slot(&name)
+                .map_err(|e| Problem::new(format!("{name}: {e}")))?
+                .id;
+            if ids.contains(&id) {
+                return Err(Problem::new(format!(
+                    "Give {} only once.",
+                    s.name_of(Thing::Slot(id))
+                )));
+            }
+            ids.push(id);
+        }
         if self.bypass.is_none()
             && self.side_chain.is_none()
             && self.preset.is_none()
@@ -370,28 +475,36 @@ impl Act for Set {
             ));
         }
         if let Some(input) = self.side_chain {
-            let device = &s.slot(&self.slot)?.device;
-            if input.is_some()
-                && device.plugin().is_none()
-                && !matches!(
-                    device
-                        .built_in()
-                        .and_then(|b| Effect::from_number(b.effect)),
-                    Some(Effect::Compressor | Effect::Gate)
-                )
-            {
-                return Err(Problem::new(
-                    "Choose a Compressor, Gate or plug-in with a side chain.",
-                ));
+            for &id in &ids {
+                let device = &s
+                    .project()
+                    .slot(id)
+                    .ok_or_else(|| Problem::new("Read strip and choose a current slot."))?
+                    .device;
+                if input.is_some()
+                    && device.plugin().is_none()
+                    && !matches!(
+                        device
+                            .built_in()
+                            .and_then(|b| Effect::from_number(b.effect)),
+                        Some(Effect::Compressor | Effect::Gate)
+                    )
+                {
+                    return Err(Problem::new(format!(
+                        "{} has no side chain. Choose a Compressor, Gate or plug-in.",
+                        s.name_of(Thing::Slot(id))
+                    )));
+                }
             }
             let source = input.map(|t| s.track(&t).map(|t| t.id)).transpose()?;
-            s.editor.set_side_chain(&[id], source)?;
+            s.editor.set_side_chain(&ids, source)?;
         }
         if let Some(b) = self.bypass {
-            s.editor.bypass_slot(id, b)?;
+            for &id in &ids {
+                s.editor.bypass_slot(id, b)?;
+            }
         }
-        apply(s, id, self.preset, self.knobs, false)?;
-        Ok(json!({"slot":s.name_of(Thing::Slot(id))}))
+        settings(s, &ids, self.preset, self.knobs)
     }
 }
 
@@ -419,7 +532,11 @@ impl Act for Move {
             Some(old.id),
             old.device.midi_effect().is_some(),
         )?;
-        s.editor.move_slot(old.id, to, at)?;
+        s.editor.move_slot(old.id, to, at).map_err(|e| {
+            let slot = s.name_of(Thing::Slot(old.id));
+            let track = s.name_of(Thing::Track(to));
+            Problem::new(format!("{slot} to {track}: {e}"))
+        })?;
         Ok(json!({"slot":s.name_of(Thing::Slot(old.id)),"position":at+1}))
     }
 }
@@ -442,7 +559,7 @@ impl Act for Replace {
         let id = s
             .editor
             .replace_slot(old, s.catalog.device(&self.effect)?, None)?;
-        apply(s, id, self.preset, self.knobs, true)?;
+        apply(s, id, self.preset.as_deref(), self.knobs.as_ref(), true)?;
         Ok(json!({"slot":s.made(Thing::Slot(id),self.r#as.as_deref())?}))
     }
 }

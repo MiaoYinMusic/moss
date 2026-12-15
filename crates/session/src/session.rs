@@ -1242,7 +1242,15 @@ impl Session {
             .flat_map(|&t| self.linked(t, Field::GROUP_SOLO))
             .filter(|&id| id != TrackId::OUTPUT)
             .collect();
-        for track in &tracks {
+        self.solo_strips(&tracks, on);
+    }
+
+    /// The caller has already resolved groups. Ignore mixer selection.
+    pub fn solo_strips(&mut self, tracks: &BTreeSet<TrackId>, on: bool) {
+        for track in tracks {
+            if *track == TrackId::OUTPUT || self.project().track(*track).is_none() {
+                continue;
+            }
             match on {
                 true => self.core.mix.soloed.insert(*track),
                 false => self.core.mix.soloed.remove(track),

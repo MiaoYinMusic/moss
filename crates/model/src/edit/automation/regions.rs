@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::{finite, passed_points};
+use super::{End, finite, passed_points};
 use crate::value::Birth;
 use crate::{
-    Clip, Control, ControlId, ControlKind, Curve, EditError, Editor, MAX_TIME, NewControl,
+    Clip, Control, ControlId, ControlKind, Curve, EditError, Editor, Field, MAX_TIME, NewControl,
     PersonId, Point, PointId, SlotId, SourceId, Ticks, TrackId, TrackKind,
 };
 
@@ -242,6 +242,47 @@ impl RegionLane {
         Ok(())
     }
 
+    pub fn cut(
+        self,
+        editor: &mut Editor,
+        range: Range<Ticks>,
+        fixed: f64,
+    ) -> Result<usize, EditError> {
+        let mut count = 0;
+        let clips: Vec<_> = editor
+            .project
+            .clips_on(self.track)
+            .filter(|c| {
+                !c.muted
+                    && c.sound_from == self.track
+                    && c.start < range.end
+                    && c.end() > range.start
+                    && editor.notes_locked_by(c.source).is_none()
+            })
+            .map(|c| {
+                (
+                    c.source,
+                    c.to_source(range.start.max(c.start)).max(0),
+                    c.to_source(range.end.min(c.end())),
+                )
+            })
+            .collect();
+        for (source, start, end) in clips {
+            let events = editor.project.controls(source);
+            let ticks = events
+                .iter()
+                .filter(|c| c.kind == self.kind)
+                .map(|c| c.tick);
+            let span = start..end;
+            let n = super::cut_count(&span, ticks);
+            if n > 0 {
+                editor.write_controls(source, self.kind, span, &[], fixed)?;
+                count += n;
+            }
+        }
+        Ok(count)
+    }
+
     pub fn write(
         self,
         editor: &mut Editor,
@@ -249,23 +290,52 @@ impl RegionLane {
         range: Range<Ticks>,
         new: Vec<(Ticks, f64)>,
         fixed: f64,
-        release: Option<Ticks>,
+        end: End,
     ) -> Result<Option<PersonId>, EditError> {
-        let last = release.unwrap_or(range.end - 1);
+        let last = match end {
+            End::Ride(t) => t,
+            _ => range.end - 1,
+        };
         let mut locked = None;
         let windows = windows(editor, self.track, range.start..last + 1, &mut locked);
-        if windows.is_empty() && release.is_none() {
+        if windows.is_empty() && !matches!(end, End::Ride(_)) {
             if let Some(source) = locked {
                 editor.check_notes(source)?;
             }
             return Err(no_region());
         }
         let curve = Curve::new(self.kind.motion(), new);
+        let final_tick = windows.last().map(|w| w.last);
         for window in windows {
             let points = curve.as_ref().map_or_else(Vec::new, |c| window.points(c));
             let after = range.end.min(window.end);
             let span = window.first - window.zero..after - window.zero;
+            let right = span.end;
             editor.write_controls_since(pass, window.source, self.kind, span, &points, fixed)?;
+            if matches!(end, End::Hold)
+                && Some(window.last) == final_tick
+                && let Some(&(_, value)) = points.last()
+            {
+                let events = editor.project.controls(window.source);
+                for c in events
+                    .iter()
+                    .filter(|c| c.kind == self.kind && c.tick >= right)
+                {
+                    if c.tick == right {
+                        editor.put(c.id, Field::DELETED, true);
+                    } else {
+                        editor.put_control(
+                            window.source,
+                            &NewControl {
+                                tick: c.tick - 1,
+                                kind: self.kind,
+                                amount: value as f32,
+                            },
+                        )?;
+                        break;
+                    }
+                }
+            }
         }
         Ok(locked.and_then(|source| editor.notes_locked_by(source)))
     }
@@ -291,6 +361,13 @@ impl Window {
             let last = all.partition_point(|p| p.0 < self.last);
             points.extend(all[first..last].iter().map(|p| (p.0 - self.zero, p.1)));
             points.push(sample(self.last));
+        }
+        // A source stores one value per tick when writing controls.
+        // Put the incoming side of a jump on the tick just before it.
+        for i in 1..points.len() {
+            if points[i - 1].0 == points[i].0 && points[i].0 > self.first - self.zero {
+                points[i - 1].0 -= 1;
+            }
         }
         points
     }
