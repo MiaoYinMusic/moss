@@ -3,11 +3,12 @@
 use gpui::Context;
 use moss_model::{PointId, Ticks};
 
-use super::{Item, choice, command, renamed};
+use super::{COLOURS, Item, Popup, choice, command, renamed};
 use crate::commands::{
     ConfigureGlobalTracks, Copy, Cut, DeleteSelection, Paste, SetLocators, Split,
     ToggleGlobalTracks,
 };
+use crate::entry::Subject;
 use crate::globals::{EditTempo, GlobalTrack, RenameGlobal, Selected, USUAL_NAMES};
 use crate::shell::Shell;
 
@@ -15,7 +16,7 @@ impl Shell {
     pub(super) fn global_items(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
         let globals = &self.timeline.read(cx).globals;
         let tracks = GlobalTrack::ALL.map(|track| {
-            let is_seen = globals.is_shown && globals.visible.has(track);
+            let is_seen = globals.shows(track);
             choice(track.name(), is_seen, move |shell, cx| {
                 (shell.timeline).update(cx, |t, cx| t.toggle_global_track(track, cx));
             })
@@ -48,6 +49,7 @@ impl Shell {
         };
         let mut names: Vec<_> = USUAL_NAMES.map(name).into();
         names.push(rename());
+        names.push(colour());
         items.splice(
             0..0,
             [
@@ -72,12 +74,110 @@ impl Shell {
                 0,
                 vec![
                     rename(),
+                    colour(),
                     command::<SetLocators>(false),
                     command::<DeleteSelection>(false),
                 ],
             );
         }
         items
+    }
+
+    pub(super) fn global_colours(&self, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let selected = &self.timeline.read(cx).globals.selected;
+        let project = self.document.read(cx).project();
+        let colours = COLOURS.map(|(name, colour)| {
+            let active = match selected {
+                Selected::Sections(ids) => project
+                    .song_sections()
+                    .iter()
+                    .filter(|s| ids.contains(&s.id))
+                    .all(|s| s.colour == colour),
+                Selected::Markers(ids) => project
+                    .markers()
+                    .iter()
+                    .filter(|m| ids.contains(&m.id))
+                    .all(|m| m.colour == colour),
+                _ => false,
+            };
+            choice(name, active, move |shell, cx| {
+                let selected = &shell.timeline.read(cx).globals.selected;
+                match selected {
+                    Selected::Sections(ids) => {
+                        let ids: Vec<_> = ids.iter().copied().collect();
+                        shell.document.update(cx, |w, cx| {
+                            w.edit(cx, |e| e.colour_song_sections(&ids, colour))
+                        });
+                    }
+                    Selected::Markers(ids) => {
+                        let ids: Vec<_> = ids.iter().copied().collect();
+                        shell
+                            .document
+                            .update(cx, |w, cx| w.edit(cx, |e| e.colour_markers(&ids, colour)));
+                    }
+                    _ => {}
+                }
+            })
+        });
+        vec![colours.into()]
+    }
+
+    pub(super) fn signature_items(&self, at: Option<Ticks>, cx: &Context<Self>) -> Vec<Vec<Item>> {
+        let t = self.timeline.read(cx);
+        let start = at.unwrap_or_else(|| {
+            self.document
+                .read(cx)
+                .project()
+                .bars()
+                .at(t.playhead(cx))
+                .start
+        });
+        let time = if at.is_none() {
+            "Time Signature Change at Playhead…"
+        } else {
+            "Time Signature Change Here…"
+        };
+        let key = if at.is_none() {
+            "Key Signature Change at Playhead…"
+        } else {
+            "Key Signature Change Here…"
+        };
+        let mut items = vec![vec![
+            choice(time, false, move |shell, cx| {
+                shell
+                    .timeline
+                    .update(cx, |_, cx| cx.emit(Subject::Signature { start }));
+            }),
+            choice(key, false, move |shell, cx| {
+                shell
+                    .timeline
+                    .update(cx, |_, cx| cx.emit(Subject::Key { start }));
+            }),
+        ]];
+        if at.is_some() && t.globals.has_selection() {
+            items.push(vec![command::<DeleteSelection>(false)]);
+        }
+        items
+    }
+
+    pub(super) fn chord_items(&self, at: Ticks, id: Option<moss_model::ChordId>) -> Vec<Vec<Item>> {
+        let Some(id) = id else {
+            return vec![vec![choice("Create Chord", false, move |shell, cx| {
+                shell.timeline.update(cx, |t, cx| t.add_chord(at, cx));
+            })]];
+        };
+        vec![
+            vec![choice("Edit Chord…", false, move |shell, cx| {
+                shell.timeline.update(cx, |t, cx| t.edit_chord(id, cx));
+            })],
+            vec![
+                command::<Cut>(false),
+                command::<Copy>(false),
+                command::<Paste>(false),
+                command::<DeleteSelection>(false),
+            ],
+            vec![command::<SetLocators>(false)],
+        ]
     }
 
     /// `point` is what one has clicked on, or the tempo that is in effect there.
@@ -122,6 +222,13 @@ impl Shell {
             vec![command::<ConfigureGlobalTracks>(false)],
         ]
     }
+}
+
+fn colour() -> Item {
+    choice("Color", false, |shell, cx| {
+        shell.open_popup = Some(Popup::GlobalColour);
+        cx.notify();
+    })
 }
 
 fn rename() -> Item {

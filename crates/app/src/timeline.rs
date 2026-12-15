@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::automation_lanes::{Automation, CurveDrag};
 use crate::bench::Bench;
 use crate::frame_stats::FrameClock;
-use crate::globals::{BoxDrag, Globals, Selected, TempoDrag, Visible};
+use crate::globals::{BoxDrag, ChordDrag, Globals, Selected, TempoDrag, Visible};
 use crate::grid::Grid;
 use crate::menus::{OpenMenu, Popup};
 use crate::region_clipboard::Clipboard;
@@ -120,10 +120,7 @@ impl Default for View {
     }
 }
 
-/// The user wants to edit the time signature at this bar line, or add one.
-pub struct EditSignature(pub Ticks);
-
-impl EventEmitter<EditSignature> for Timeline {}
+impl EventEmitter<crate::entry::Subject> for Timeline {}
 
 /// The user wants to look into this region.
 pub struct OpenEditor(pub ClipId);
@@ -179,6 +176,7 @@ pub enum Gesture {
     Signature(SignatureDrag),
     /// Of a marker or a section.
     Box(BoxDrag),
+    Chord(ChordDrag),
     Tempo(TempoDrag),
     Swipe(Swipe),
     Curve(CurveDrag),
@@ -196,6 +194,7 @@ impl Timeline {
         .detach();
         // Shared edits can change both lane counts and track order.
         cx.subscribe(&document, |this, _, _: &ProjectChanged, cx| {
+            this.show_initial_globals(false, cx);
             this.layout_lanes(cx);
         })
         .detach();
@@ -302,6 +301,8 @@ impl Timeline {
             }
             Gesture::Header(drag) => !drag.ordering() && project.track(drag.track).is_none(),
             Gesture::Box(drag) => !drag.is_in(project),
+            Gesture::Chord(drag) => !drag.is_in(project),
+            Gesture::Signature(drag) => !drag.is_in(project),
             Gesture::Swipe(swipe) => !swipe.is_current(project),
             Gesture::Curve(drag) => {
                 project.track(drag.lane.track).is_none()
@@ -671,7 +672,14 @@ impl Timeline {
     // A release after undo must not write the old preview over the restored curve.
     pub(crate) fn cancel_before_history(&mut self, cx: &mut Context<Self>) {
         match self.gesture {
-            Some(Gesture::Curve(_) | Gesture::Header(_) | Gesture::Tempo(_) | Gesture::Box(_)) => {
+            Some(
+                Gesture::Curve(_)
+                | Gesture::Header(_)
+                | Gesture::Tempo(_)
+                | Gesture::Box(_)
+                | Gesture::Chord(_)
+                | Gesture::Signature(_),
+            ) => {
                 if let Some(Gesture::Header(drag)) = self.gesture.take() {
                     self.cancel_header(drag, cx);
                 }
@@ -722,6 +730,7 @@ impl Timeline {
             Gesture::Header(drag) => Gesture::Header(self.move_header(drag, event.position, cx)),
             Gesture::Cycle(drag) => Gesture::Cycle(self.move_cycle(drag, event, cx)),
             Gesture::Signature(drag) => Gesture::Signature(self.move_signature(drag, event, cx)),
+            Gesture::Chord(drag) => Gesture::Chord(self.move_chord(drag, event, cx)),
             Gesture::Box(drag) => Gesture::Box(self.move_box(drag, event)),
             Gesture::Tempo(drag) => Gesture::Tempo(self.move_tempo(drag, event)),
             Gesture::Swipe(swipe) => Gesture::Swipe(self.move_swipe(swipe, event)),
@@ -756,6 +765,7 @@ impl Timeline {
             Some(Gesture::Header(drag)) => self.release_header(drag, cx),
             Some(Gesture::Cycle(drag)) => self.release_cycle(drag, cx),
             Some(Gesture::Signature(drag)) => self.release_signature(drag, cx),
+            Some(Gesture::Chord(drag)) => self.release_chord(drag, cx),
             Some(Gesture::Box(drag)) => self.release_box(drag, cx),
             Some(Gesture::Tempo(drag)) => self.release_tempo(drag, cx),
             Some(Gesture::Swipe(swipe)) => self.release_swipe(swipe, cx),

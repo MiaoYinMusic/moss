@@ -37,6 +37,7 @@ const NEEDED: f32 = 1012.0;
 const FACE: f32 = 20.0;
 const SKIP: f32 = 2.0 * (ui::BAR_BUTTON + 1.0);
 const VOLUME: f32 = 136.0;
+const KEY: f32 = 62.0;
 const LOAD: f32 = 46.0;
 const STATUS: f32 = 150.0;
 
@@ -48,6 +49,7 @@ struct Room {
     /// Rewind and forward.
     skip: bool,
     volume: bool,
+    key: bool,
     /// How hard the computer works.
     load: bool,
     /// What must be said in words.
@@ -57,6 +59,7 @@ struct Room {
 /// How the display makes place for something more important.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Lcd {
+    key: bool,
     load: bool,
     /// The tempo, the signature and the time give way.
     only_first: bool,
@@ -80,6 +83,7 @@ impl Room {
             skip: take(SKIP),
             volume: take(VOLUME),
             load: take(LOAD),
+            key: take(KEY),
             // It takes the place of the ring.
             status: take(STATUS - busy::RING),
         }
@@ -164,6 +168,7 @@ impl Shell {
         let needs_place = is_urgent && !room.status;
         let has_volume = room.volume && has_audio && !needs_place;
         let lcd = Lcd {
+            key: room.key,
             load: room.load || self.has_dropouts,
             only_first: needs_place && !room.volume,
             no_division: self.has_dropouts && !room.load,
@@ -494,6 +499,7 @@ impl Shell {
         if shows_project {
             parts.push(self.render_tempo(cx));
             parts.push(self.render_signature(cx));
+            parts.extend(room.key.then(|| self.render_key(cx)));
             parts.extend((!room.no_division).then(|| self.render_division(window, cx)));
         }
         parts.extend(room.load.then(|| self.render_load(cx)));
@@ -668,6 +674,44 @@ impl Shell {
                     .child(part("lcd-unit", signature.unit(), Number::SignatureUnit)),
             )
             .child(caption("Time"))
+    }
+
+    fn render_key(&self, cx: &mut Context<Self>) -> Div {
+        let key = self
+            .document
+            .read(cx)
+            .project()
+            .keys()
+            .at(self.status.playhead as Ticks);
+        let tonic = key.tonic().to_string().replace('#', "♯").replace('b', "♭");
+        let mode = if key.is_minor() { "min" } else { "maj" };
+        let text = format!("{tonic}{mode}");
+        let button = div()
+            .id("lcd-key")
+            .debug_selector(|| "lcd-key".to_owned())
+            .relative()
+            .min_w(px(46.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .cursor_pointer()
+            .tooltip(ui::tip("Change the key at the playhead"))
+            .child(small_digits(text.clone()))
+            .child(caption("Key"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let w = this.document.read(cx);
+                let at = w.playhead() as Ticks;
+                if let Some((start, _)) = w
+                    .project()
+                    .keys()
+                    .iter()
+                    .take_while(|(t, _)| *t <= at)
+                    .last()
+                {
+                    this.open_entry(Subject::Key { start }, true, window, cx);
+                }
+            }));
+        div().child(ui::findable(button, "lcd-key", text))
     }
 
     /// How a bar is divided, which is also what things snap to.
@@ -1015,14 +1059,17 @@ mod tests {
             word: true,
             skip: true,
             volume: true,
+            key: true,
             load: true,
             status: true,
         };
-        assert_eq!(Room::of(1440.0, 0, false), all);
+        assert_eq!(Room::of(1600.0, 0, false), all);
+        assert!(Room::of(1440.0, 0, false).key);
         let shared = Room::of(1440.0, 2, true);
         assert_eq!(
             shared,
             Room {
+                key: false,
                 status: false,
                 ..all
             }

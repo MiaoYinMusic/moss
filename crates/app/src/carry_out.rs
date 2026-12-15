@@ -164,6 +164,13 @@ impl Shell {
             .on_action(in_timeline::<ToggleTempoTrack>(cx, |t, cx| {
                 t.toggle_global_track(GlobalTrack::Tempo, cx);
             }))
+            .on_action(in_timeline::<ToggleSignatureTrack>(cx, |t, cx| {
+                t.toggle_global_track(GlobalTrack::Signature, cx);
+            }))
+            .on_action(in_timeline::<ToggleChordTrack>(cx, |t, cx| {
+                t.toggle_global_track(GlobalTrack::Chord, cx);
+            }))
+            .on_action(in_timeline::<CreateChord>(cx, Timeline::new_chord))
             .on_action(in_timeline::<ZoomToFit>(cx, Timeline::zoom_to_fit))
             .on_action(in_timeline::<ZoomIn>(cx, |t, cx| t.zoom_by(ZOOM_STEP, cx)))
             .on_action(in_timeline::<ZoomOut>(cx, |t, cx| {
@@ -208,11 +215,12 @@ impl Shell {
         let ids = &w.selection().regions;
         // Each view owns its snapshot. A note copy supersedes any saved regions.
         let can_paste = !self.roll.read(cx).has_clipboard()
-            && (!t.globals.copied.is_empty()
+            && (!t.globals.copied_chords.is_empty()
+                || !t.globals.copied.is_empty()
                 || !(t.clipboard.is_empty() && t.automation.copied.is_empty())
                     && w.selection().track.is_some());
-        let has_points = t.automation.has_selection() || t.globals.has_tempo_selected();
-        let can_delete = !ids.is_empty() || has_points || t.globals.has_selection();
+        let can_copy = t.automation.has_selection() || t.globals.can_copy();
+        let can_delete = !ids.is_empty() || can_copy || t.globals.has_selection();
         let root = root
             .when(can_paste, |root| {
                 root.on_action(in_timeline::<Paste>(cx, |t, cx| t.paste(cx)))
@@ -223,7 +231,7 @@ impl Shell {
                     Timeline::delete_selected,
                 ))
             })
-            .when(has_points, |root| {
+            .when(can_copy, |root| {
                 root.on_action(in_shell::<Cut>(cx, |s, cx| s.copy_regions(true, cx)))
                     .on_action(in_shell::<Copy>(cx, |s, cx| s.copy_regions(false, cx)))
             });
@@ -232,11 +240,14 @@ impl Shell {
         let root = root.when(splits_section, |root| {
             root.on_action(in_timeline::<Split>(cx, Timeline::split_section))
         });
+        let root = root.when(
+            t.globals.has_chords_selected() || w.project().clips().len() != 0,
+            |root| root.on_action(in_timeline::<SelectAll>(cx, Timeline::select_all)),
+        );
         if w.project().clips().len() == 0 {
             return root;
         }
         let root = root
-            .on_action(in_timeline::<SelectAll>(cx, |t, cx| t.select_all(cx)))
             .on_action(in_timeline::<PreviousRegion>(cx, |t, cx| {
                 t.neighbor(false, cx)
             }))
@@ -337,8 +348,8 @@ impl Shell {
 
     fn copy_regions(&mut self, cut: bool, cx: &mut Context<Self>) {
         let t = self.timeline.read(cx);
-        let has_points = t.automation.has_selection() || t.globals.has_tempo_selected();
-        if has_points || !self.document.read(cx).selection().regions.is_empty() {
+        let can_copy = t.automation.has_selection() || t.globals.can_copy();
+        if can_copy || !self.document.read(cx).selection().regions.is_empty() {
             self.timeline.update(cx, |t, cx| t.copy(cut, cx));
             self.roll
                 .update(cx, crate::piano_roll::PianoRoll::clear_clipboard);

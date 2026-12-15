@@ -8,8 +8,8 @@ import wave
 
 BAR = 61_440
 # At 1600 x 960, zoomed out three times, below the ruler: the sections, the markers, the
-# signatures and the tempo, and after that the tracks, each 84 high.
-SECTIONS, MARKERS, TEMPO, TRACKS = 141, 163, (196, 262), 262
+# tempo, signatures and chords, and after that the tracks, each 84 high.
+SECTIONS, MARKERS, TEMPO, TRACKS = 141, 163, (174, 240), 304
 MARGIN = 9
 
 

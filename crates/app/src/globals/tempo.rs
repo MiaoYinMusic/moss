@@ -647,6 +647,7 @@ impl Timeline {
         for it in &mut copied {
             it.0 -= first;
         }
+        self.globals.copied_chords.clear();
         self.globals.copied = copied;
         self.automation.copied.clear();
         true

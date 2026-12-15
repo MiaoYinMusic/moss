@@ -191,6 +191,10 @@ impl Timeline {
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         let w = self.document.read(cx);
+        if self.globals.has_chords_selected() {
+            let ids = w.project().chords().iter().map(|c| c.id).collect();
+            return self.select_global(Selected::Chords(ids), cx);
+        }
         self.select(
             w.selection().track,
             // Every hidden region belongs to a visible overview block.
@@ -377,7 +381,7 @@ impl Timeline {
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
-        if self.copy_tempo(cx) || self.copy_points(cx) {
+        if self.copy_chords(cx) || self.copy_tempo(cx) || self.copy_points(cx) {
             if cut {
                 self.delete_selected(cx);
             }
@@ -389,7 +393,7 @@ impl Timeline {
         }
         self.clipboard = Clipboard::copy(w);
         self.automation.copied.clear();
-        self.globals.copied.clear();
+        self.globals.clear_clipboard();
         cx.notify();
         if cut {
             self.delete_selected(cx);
@@ -398,6 +402,9 @@ impl Timeline {
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         let at = self.playhead(cx);
+        if !self.globals.copied_chords.is_empty() {
+            return self.paste_chords(at, cx);
+        }
         if !self.globals.copied.is_empty() {
             return self.paste_tempo(at, cx);
         }

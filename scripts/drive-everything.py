@@ -53,11 +53,12 @@ def pictures(person, scene):
         # Keep the comp lanes and the one short bar in the smaller viewport.
         dx, dy = {"comp": (0, -252), "arrangement": (-320, 0)}.get(scene, (0, 0))
         scroll = size == "1120,480" and (dx or dy)
+        y = 390 if scene == "arrangement" else 350
         if scroll:
-            person.do(f"scroll 700,350 {dx} {dy}", "wait-idle")
+            person.do(f"scroll 700,{y} {dx} {dy}", "wait-idle")
         person.do(f"text {name}.txt", f"shot {name}.png")
         if scroll:
-            person.do(f"scroll 700,350 {-dx} {-dy}", "wait-idle")
+            person.do(f"scroll 700,{y} {-dx} {-dy}", "wait-idle")
     if scene == "pitch":
         person.do("click #audio-snap", "click #audio-snap", "click #audio-menu", "click #audio-Smart")
     if scene == "mixer":
