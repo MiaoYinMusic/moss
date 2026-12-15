@@ -6,12 +6,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::connection::{Connection, Resolver};
+use crate::connection::{Connection, Opening, Resolver};
 use crate::space;
 use crate::transfers::{Job, Transfers};
 use crate::wire::{self, Hello, Reply, Request, SILENCE, invalid, now};
 use crate::{Address, ListedSession, ServerLink, TlsOptions, valid_listing};
 use crate::{Change, Hash, Id, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, Room};
+use moss_direct::{Auth, Route};
 
 #[derive(Clone)]
 pub struct ClientConfig {
@@ -150,10 +151,21 @@ fn probe_reply(
     until: Instant,
 ) -> io::Result<Reply> {
     let mut delay = BACKOFF;
+    let resolver = Resolver::default();
+    let auth = match hello.seen {
+        wire::CHECK_SERVER => None,
+        wire::CHECK_INVITE => Some(Auth::Project {
+            id: hello.project,
+            secret: hello.secret,
+        }),
+        _ => hello.key.map(Auth::Key),
+    };
     loop {
-        let socket = Connection::connect(address, tls, &Resolver::default(), until)?;
-        let reply = wire::greet(&socket, hello, until);
-        drop(socket);
+        let reply = match Connection::connect(address, tls, &resolver, auth.as_ref(), until)? {
+            Opening::Connected(socket) => wire::greet(socket.as_ref(), hello, until),
+            Opening::Checked => Ok(Reply::Checked),
+            Opening::Refused(reason) => Ok(Reply::Refused(reason)),
+        };
         match reply {
             Ok(Reply::Checked) if hello.seen != wire::LIST_SESSIONS => return Ok(Reply::Checked),
             Ok(reply @ Reply::Sessions(_)) if hello.seen == wire::LIST_SESSIONS => {
@@ -415,6 +427,19 @@ impl Client {
         self.remote
     }
 
+    /// The path in use now. A live connection can move between paths.
+    pub fn route(&self) -> Option<Route> {
+        if !self.remote {
+            return None;
+        }
+        let socket = self.shared.socket.lock().expect("connection");
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        if generation.is_multiple_of(2) {
+            return None;
+        }
+        socket.as_ref().map(|s| s.route())
+    }
+
     /// True after the first Listed event on this connection.
     pub fn can_list(&self) -> bool {
         self.shared.can_list.load(Ordering::Acquire)
@@ -654,12 +679,27 @@ impl Worker {
         let create_until = self.create_until.take();
         let key = self.config.key.take();
         let config = &self.config;
+        let until = create_until.unwrap_or_else(|| Instant::now() + SILENCE);
+        let auth = if create_until.is_some() {
+            // An unkeyed server also accepts CHECK_KEY. The actual Hello
+            // still distinguishes a missing key from an all-zero key.
+            Auth::Key(key.unwrap_or_default())
+        } else {
+            Auth::Project {
+                id: config.project,
+                secret: config.secret,
+            }
+        };
         let socket = match Connection::connect(
             &config.address,
             &config.tls,
             &self.resolver,
-            create_until.unwrap_or_else(|| Instant::now() + SILENCE),
+            Some(&auth),
+            until,
         ) {
+            Ok(Opening::Connected(socket)) => socket,
+            Ok(Opening::Refused(reason)) => return self.refused(reason),
+            Ok(Opening::Checked) => return Err(invalid("Expected a Moss welcome.")),
             Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                 // A new network can intercept TLS after a successful welcome.
                 // Never bypass verification or discard the queued edits.
@@ -674,20 +714,30 @@ impl Worker {
                 });
                 return Ok(());
             }
-            result => result?,
+            Err(e) => return Err(e),
         };
-        let socket = Arc::new(socket);
         *self.shared.socket.lock().expect("connection") = Some(socket.clone());
-        let result = self.session(&socket, delay, create_until, key);
+        let result = self.session(&socket, delay, until, create_until.is_some(), key);
         self.shared.socket.lock().expect("connection").take();
         result
+    }
+
+    fn refused(&self, reason: String) -> io::Result<()> {
+        if reason == wire::TOO_MANY_CONNECTIONS {
+            return Err(io::Error::other(reason));
+        }
+        self.emit(Event::Refused {
+            reason: version_message(reason),
+        });
+        Ok(())
     }
 
     fn session(
         &mut self,
         socket: &Connection,
         delay: &mut Duration,
-        create_until: Option<Instant>,
+        until: Instant,
+        create: bool,
         key: Option<[u8; 32]>,
     ) -> io::Result<()> {
         if self.stopped() {
@@ -703,7 +753,7 @@ impl Worker {
                 project: config.project,
                 secret: config.secret,
                 key,
-                create: create_until.is_some(),
+                create,
                 seen: config.seen,
                 person: Person {
                     id: config.person,
@@ -712,19 +762,11 @@ impl Worker {
                     status: self.status.clone(),
                 },
             },
-            create_until.unwrap_or_else(|| Instant::now() + SILENCE),
+            until,
         )?;
         match welcome {
             Reply::Welcome => (),
-            Reply::Refused(reason) if reason == wire::TOO_MANY_CONNECTIONS => {
-                return Err(io::Error::other(reason));
-            }
-            Reply::Refused(reason) => {
-                self.emit(Event::Refused {
-                    reason: version_message(reason),
-                });
-                return Ok(());
-            }
+            Reply::Refused(reason) => return self.refused(reason),
             _ => return Err(invalid("Expected a Moss welcome.")),
         }
         thread::scope(|scope| {

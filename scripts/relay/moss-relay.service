@@ -4,20 +4,20 @@ Description=Moss project sharing server
 [Service]
 # Never start a build that does not isolate itself, also after a reboot.
 ExecStartPre=/bin/sh -c '%h/moss-relay/bin/moss-server 2>&1 | grep -q "Landlock and seccomp"'
-ExecStart=%h/moss-relay/bin/moss-server %h/moss-relay/data 127.0.0.1:18795 --key-file %h/moss-relay/key
+ExecStart=%h/moss-relay/bin/moss-server %h/moss-relay/data 127.0.0.1:18795 --direct --key-file %h/moss-relay/key
 Restart=always
 RestartSec=3s
 UMask=0077
 NoNewPrivileges=yes
-RestrictAddressFamilies=AF_INET
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 SystemCallArchitectures=native
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
-# 64 greetings, 32 clients with three threads each, four shared threads.
-TasksMax=192
+# 64 greetings, 32 clients with three threads each, shared workers and the door.
+TasksMax=224
 # 32 clients with 4 MiB outboxes, 2 MiB upload queues and frame buffers.
 # Leave room for history indexes and thread stacks.
 MemoryMax=2G

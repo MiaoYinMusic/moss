@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 from pathlib import Path
 import socket
@@ -151,7 +152,13 @@ fake_build() {
         body = (HERE / script).read_text().split("<<'REMOTE'\n")[1].split("\nREMOTE")[0]
         body = (HERE / "funnel.sh").read_text() + "\n" + body
         stubs = """
-unit=fake
+cat() {
+    if [[ $1 == /proc/*/task/*/children ]]; then
+        if [[ $MODE == wrong_child ]]; then echo 99; else echo "84 "; fi
+    else
+        command cat "$@"
+    fi
+}
 loginctl() {
     [[ $* == "show-user $(id -un) -p Linger --value" ]] || return 1
     case $MODE in
@@ -208,7 +215,16 @@ ss() {
     if [[ $MODE == no_listener ]] && grep -q restart "$HOME/service" && ! cmp -s "$HOME/running" "$HOME/moss-relay/bin/moss-server"; then
         return 1
     fi
-    echo "LISTEN 0 1 127.0.0.1:18795 0.0.0.0:* users:((moss,pid=$(listener),fd=1))"; }
+    local pid=$(listener)
+    if grep -q ' --direct ' "$HOME/.config/systemd/user/moss-relay.service"; then
+        echo "LISTEN 0 1 127.0.0.1:51000 0.0.0.0:* users:((moss,pid=$pid,fd=3))"
+        pid=84
+        echo "LISTEN 0 1 127.0.0.1:51001 0.0.0.0:* users:((moss,pid=$pid,fd=4))"
+        if [[ $MODE == public_bind ]]; then
+            echo "LISTEN 0 1 0.0.0.0:51002 0.0.0.0:* users:((moss,pid=$pid,fd=6))"
+        fi
+    fi
+    echo "LISTEN 0 1 127.0.0.1:18795 0.0.0.0:* users:((moss,pid=$pid,fd=1))"; }
 fake_funnel() {
     case "$*" in
         'funnel status --json')
@@ -227,6 +243,8 @@ fake_funnel() {
     esac
 }
 """
+        stubs += "unit=" + shlex.quote((HERE / "moss-relay.service").read_text()) + "\n"
+        body = body.replace("/proc/$child/exe", "$HOME/running")
         body = body.replace("tailscale", "fake_funnel").replace("/proc/$pid/exe", "$HOME/running")
         if mode == "missing":
             stubs += "unset -f fake_funnel\n"
@@ -314,6 +332,20 @@ fake_funnel() {
     reset()
     ok, calls = run("install.sh", other)
     assert ok and not calls and not marker.exists()
+    assert " --direct " in unit.read_text()
+    previous_direct = unit.read_text().replace(" --direct ", " --direct --direct-lookup none ")
+    unit.write_text(previous_direct)
+    marker.write_text(ownership)
+    ok, calls = run("install.sh", original, "rollback")
+    assert not ok and calls == ["off", "on"] and unit.read_text() == previous_direct
+    reset()
+    binary.write_text("#!/bin/bash\necho '--key-file --check'\nexit 1\n")
+    ok, calls = run("install.sh", other, arg="--funnel")
+    assert not ok and not calls and not (home / "service").exists()
+    for mode in ("wrong_child", "public_bind"):
+        reset()
+        ok, calls = run("install.sh", other, mode, "--funnel")
+        assert not ok and not calls and not marker.exists()
     reset()
     ok, calls = run("install.sh", other, "never", "--funnel")
     assert not ok and not calls and not marker.exists()
@@ -429,7 +461,7 @@ def check_log(server):
 def main():
     usage = subprocess.run([SERVER], capture_output=True, text=True)
     flags = ("Usage: moss-server", "--key-file", "--max-gb", "--reserve-gb", "--project-gb",
-             "--project-connections", "--project-changes", "--check")
+             "--project-connections", "--project-changes", "--check", "--direct", "--direct-lookup")
     assert usage.returncode and all(flag in usage.stderr for flag in flags)
     print(usage.stderr.strip())
     with tempfile.TemporaryDirectory() as folder:
@@ -437,7 +469,7 @@ def main():
         key = folder / "key"
         key.write_text("12" * 32)
         with subprocess.Popen([SERVER, folder / "data", f"{LOOPBACK}:0", "--key-file", key,
-                               "--project-changes", "1000000"],
+                               "--project-changes", "1000000", "--direct", "--direct-lookup", "none"],
                               text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
             try:
                 line = server.stdout.readline().strip()

@@ -29,8 +29,8 @@ server_usage() {
 has_isolation() {
     grep -Fxq 'On Linux, Moss isolates the server with Landlock and seccomp before starting any threads.' <<< "$1"
 }
-if ! usage=$(server_usage) || [[ $usage != *--key-file* || $usage != *--check* ]]; then
-    echo "Build a version of moss-server with --key-file and --check support before installing." >&2
+if ! usage=$(server_usage) || [[ $usage != *--key-file* || $usage != *--check* || $usage != *--direct* ]]; then
+    echo "Build a version of moss-server with --key-file, --check and --direct support before installing." >&2
     exit 1
 fi
 if ! has_isolation "$usage"; then
@@ -65,20 +65,32 @@ fi
 chmod 600 "$key"
 
 listener_pid() {
-    local pid sockets
+    local pid sockets child
     pid=$(before_deadline systemctl --user show -p MainPID --value moss-relay.service) || return 1
     [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+    # After rollback the restored unit may still use a single process.
+    child=$pid
+    if grep -Eq '^ExecStart=.* --direct( |$)' "$service"; then
+        child=$(before_deadline cat "/proc/$pid/task/$pid/children") || return 1
+        [[ $child =~ ^([1-9][0-9]*)[[:space:]]*$ ]] || return 1
+        child=${BASH_REMATCH[1]}
+        [[ /proc/$child/exe -ef /proc/$pid/exe ]] || return 1
+    fi
     sockets=$(before_deadline ss -H -ltnp) || return 1
     # Reject a second listener on this port (including IPv6), or a different
     # process occupying loopback while the service is restarting.
-    before_deadline awk -v pid="$pid" '
-        /:18795[[:space:]]/ || index($0, "pid=" pid ",") {
-            if ($4 != "127.0.0.1:18795" || !index($0, "pid=" pid ",")) exit 1
+    before_deadline awk -v pid="$pid" -v child="$child" '
+        /:18795[[:space:]]/ {
+            if ($4 != "127.0.0.1:18795" || !index($0, "pid=" child ",")) exit 1
             count++
+            next
+        }
+        index($0, "pid=" pid ",") || index($0, "pid=" child ",") {
+            if (child == pid || $4 !~ /^127[.]0[.]0[.]1:[0-9]+$/) exit 1
         }
         END { if (count != 1) exit 1 }
     ' <<< "$sockets" || return 1
-    echo "$pid"
+    echo "$pid $child"
 }
 
 wait_for_server() {
@@ -200,7 +212,7 @@ fi
 if $public; then publish; fi
 updating=false
 rm -f "$previous"
-echo "Moss is listening only on 127.0.0.1:18795."
+echo "Moss is ready on 127.0.0.1:18795."
 if ! $public; then
     echo "To keep it running after logout, run on the server: loginctl enable-linger $user"
 fi

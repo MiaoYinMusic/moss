@@ -32,7 +32,7 @@ fn credentials() -> &'static Credentials {
 }
 
 fn generate() -> Option<Credentials> {
-    let folder = std::env::temp_dir().join(format!("moss-relay-tls-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("moss-door-tls-{}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
     // A config file also works with the LibreSSL shipped with macOS.
     fs::write(
@@ -83,7 +83,7 @@ extendedKeyUsage = serverAuth
     })
 }
 
-pub(crate) fn certificate() -> &'static [u8] {
+pub fn certificate() -> &'static [u8] {
     &credentials().cert
 }
 

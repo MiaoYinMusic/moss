@@ -4154,6 +4154,7 @@ name = "moss-sync"
 version = "0.2.2"
 dependencies = [
  "libc",
+ "moss-direct",
  "postcard",
  "rustls",
  "rustls-pki-types",

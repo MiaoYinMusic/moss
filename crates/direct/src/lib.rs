@@ -115,6 +115,9 @@ impl Resolver for SystemDns {
 fn relays(lookup: Lookup, own: RelayConfig) -> RelayMap {
     let map = match lookup {
         Lookup::None => RelayMap::empty(),
+        #[cfg(any(test, feature = "test-relay"))]
+        Lookup::Iroh => panic!("Public lookup disabled in tests"),
+        #[cfg(not(any(test, feature = "test-relay")))]
         Lookup::Iroh => RelayMode::Default.relay_map(),
     };
     map.insert(own.url.clone(), own.into());
@@ -169,7 +172,7 @@ async fn endpoint(
     if !ip {
         builder = builder.clear_ip_transports();
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-relay"))]
     if ip {
         builder = builder
             .clear_ip_transports()
@@ -235,3 +238,7 @@ async fn bridge(
 #[cfg(test)]
 #[path = "../tests/transport/mod.rs"]
 mod transport;
+
+#[cfg(any(test, feature = "test-relay"))]
+#[path = "../tests/support/mod.rs"]
+pub mod test_relay;

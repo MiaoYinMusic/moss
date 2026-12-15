@@ -1,5 +1,4 @@
-#[path = "../support/mod.rs"]
-mod support;
+use crate::test_relay as support;
 use crate::{
     Auth, DialOptions, Dialer, Door, DoorOptions, Link, Lookup, Offer, Route, Welcome, request,
     response,

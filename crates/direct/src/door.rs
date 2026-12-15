@@ -42,7 +42,31 @@ pub struct Door {
 impl Door {
     /// Wait up to 15 seconds for a round trip through the local relay.
     pub fn start(options: DoorOptions) -> io::Result<Self> {
+        Self::start_with_relay(options, net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)
+    }
+
+    /// Both sockets can be bound before giving up TCP bind rights.
+    pub fn start_with_relay(options: DoorOptions, relay: net::TcpListener) -> io::Result<Self> {
+        Self::launch(options, relay, true)
+    }
+
+    #[cfg(feature = "test-relay")]
+    pub fn relay_only(options: DoorOptions) -> io::Result<Self> {
+        Self::launch(
+            options,
+            net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
+            false,
+        )
+    }
+
+    fn launch(options: DoorOptions, relay: net::TcpListener, ip: bool) -> io::Result<Self> {
         let deadline = Instant::now() + Duration::from_secs(15);
+        if !relay.local_addr()?.ip().is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Bind the relay to loopback.",
+            ));
+        }
         if !options.listener.local_addr()?.ip().is_loopback() || !options.server.ip().is_loopback()
         {
             return Err(io::Error::new(
@@ -59,7 +83,7 @@ impl Door {
                 let rt = runtime()?;
                 let result = rt.block_on(async {
                     tokio::select! {
-                        result = serve(options, ready) => result,
+                        result = serve(options, relay, ip, ready) => result,
                         _ = shutdown => Ok(()),
                     }
                 });
@@ -127,12 +151,17 @@ impl AccessControl for AccessList {
     }
 }
 
-async fn serve(options: DoorOptions, ready: mpsc::SyncSender<()>) -> io::Result<()> {
+async fn serve(
+    options: DoorOptions,
+    relay: net::TcpListener,
+    ip: bool,
+    ready: mpsc::SyncSender<()>,
+) -> io::Result<()> {
     let listener = TcpListener::from_std(options.listener)?;
     let key = SecretKey::from_bytes(&options.key);
     let probe_key = SecretKey::generate();
     let token = hex(&SecretKey::generate().to_bytes());
-    let mut http = HttpRelay::new((Ipv4Addr::LOCALHOST, 0));
+    let mut http = HttpRelay::from_http_listener(relay)?;
     http.access = Arc::new(AccessList {
         own: [key.public(), probe_key.public()],
         token: token.clone(),
@@ -164,7 +193,7 @@ async fn serve(options: DoorOptions, ready: mpsc::SyncSender<()>) -> io::Result<
             lookup: options.lookup,
             ..Default::default()
         },
-        true,
+        ip,
         true,
     )
     .await?;

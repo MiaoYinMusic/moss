@@ -25,6 +25,7 @@ pub use client::{
     Client, ClientConfig, Event, check_key, check_listener, check_server, list_sessions,
 };
 pub use connection::{Address, TlsOptions, UNENCRYPTED};
+pub use moss_direct::Route;
 pub use server::{ProjectLimits, Server};
 
 pub type Id = [u8; 16];

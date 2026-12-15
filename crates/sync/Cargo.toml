@@ -6,6 +6,7 @@ publish.workspace = true
 description = "Sharing a project: the small server, the connection to it, and the room for listening together."
 
 [dependencies]
+moss-direct.workspace = true
 libc.workspace = true
 serde.workspace = true
 postcard.workspace = true
@@ -15,6 +16,9 @@ rustls.workspace = true
 webpki-roots.workspace = true
 rustls-pki-types.workspace = true
 
+[dev-dependencies]
+moss-direct = { workspace = true, features = ["test-relay"] }
+
 [features]
 # Shared only by loopback integration tests.
-test-relay = []
+test-relay = ["moss-direct/test-relay"]

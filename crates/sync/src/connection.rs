@@ -7,14 +7,15 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use moss_direct::{Auth, DialOptions, Dialer, Link, Route, Welcome};
 use rustls::{ClientConnection, RootCertStore};
 use rustls_pki_types::{CertificateDer, DnsName, ServerName, pem::PemObject};
 
-use crate::wire::{self, invalid};
+use crate::wire::{self, Input, TimedWrite, invalid};
 
 pub const UNENCRYPTED: &str = "This invite is for a Moss on another computer without encryption. Ask the owner to share through a server (Settings → Sharing).";
 const ADDRESS: &str = "Enter the server’s DNS name and port, such as relay.moss.test:8443.";
@@ -91,8 +92,19 @@ pub struct TlsOptions {
     pub resolve: Option<(String, SocketAddr)>,
 }
 
+pub(crate) enum Opening {
+    Connected(Arc<Connection>),
+    Checked,
+    Refused(String),
+}
+
+enum Socket {
+    Tcp(TcpStream),
+    Link(Link),
+}
+
 pub(crate) struct Connection {
-    socket: TcpStream,
+    socket: Socket,
     closed: AtomicBool,
     tls: Option<Mutex<ClientConnection>>,
     // Arrived from the socket, but not yet taken by TLS. Only the reader uses it.
@@ -121,6 +133,7 @@ struct Pool {
 
 pub(crate) struct Resolver {
     pool: Arc<Pool>,
+    private: OnceLock<Dialer>,
     #[cfg(test)]
     lookup: Option<Arc<dyn Fn() -> Vec<SocketAddr> + Send + Sync>>,
 }
@@ -130,6 +143,7 @@ impl Default for Resolver {
         static SHARED: LazyLock<Arc<Pool>> = LazyLock::new(Arc::default);
         Self {
             pool: SHARED.clone(),
+            private: OnceLock::new(),
             #[cfg(test)]
             lookup: None,
         }
@@ -142,6 +156,7 @@ impl Resolver {
         // Isolate simulated DNS changes from concurrent tests.
         Self {
             pool: Arc::default(),
+            private: OnceLock::new(),
             lookup: Some(Arc::new(lookup)),
         }
     }
@@ -214,61 +229,161 @@ impl Resolver {
             })?;
         Ok(())
     }
+
+    fn dialer(&self, options: &TlsOptions) -> &Dialer {
+        if cfg!(any(test, feature = "test-relay"))
+            || options.extra_root_pem.is_some()
+            || options.resolve.is_some()
+        {
+            self.private.get_or_init(|| {
+                Dialer::new(DialOptions {
+                    lookup: moss_direct::Lookup::None,
+                    extra_root_pem: options.extra_root_pem.clone(),
+                    resolve: options.resolve.clone(),
+                })
+            })
+        } else {
+            // Process lifetime. Closing the last window never waits for Tokio.
+            static SHARED: LazyLock<Dialer> = LazyLock::new(|| Dialer::new(DialOptions::default()));
+            &SHARED
+        }
+    }
 }
 
 impl Connection {
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        let _ = self.socket.shutdown(Shutdown::Both);
+        let _ = match &self.socket {
+            Socket::Tcp(socket) => socket.shutdown(Shutdown::Both),
+            Socket::Link(link) => link.stream.shutdown(Shutdown::Both),
+        };
+    }
+
+    pub fn route(&self) -> Route {
+        match &self.socket {
+            Socket::Link(link) => link.route(),
+            Socket::Tcp(_) => Route::Entrance,
+        }
+    }
+
+    fn new(socket: Socket, tls: Option<ClientConnection>) -> Arc<Self> {
+        Arc::new(Self {
+            socket,
+            tls: tls.map(Mutex::new),
+            received: Default::default(),
+            closed: Default::default(),
+        })
     }
 
     pub fn connect(
         address: &Address,
         options: &TlsOptions,
         resolver: &Resolver,
+        auth: Option<&Auth>,
         until: Instant,
-    ) -> io::Result<Self> {
+    ) -> io::Result<Opening> {
         address.validate().map_err(invalid)?;
-        let (socket, tls) = match address {
-            Address::Local(addr) => (
-                TcpStream::connect_timeout(addr, remaining(until)?.min(Duration::from_secs(2)))?,
-                None,
-            ),
-            Address::Tls { host, port } => {
-                let failed = || io::Error::other(address.unreachable());
-                let addresses = match &options.resolve {
-                    Some((name, addr)) if host.eq_ignore_ascii_case(name) => vec![*addr],
-                    _ => resolver.resolve(host, *port, until).map_err(|_| failed())?,
-                };
-                let mut connected = None;
-                for addr in addresses {
-                    if let Ok(stream) =
-                        TcpStream::connect_timeout(&addr, remaining(until).map_err(|_| failed())?)
+        let (host, port) = match address {
+            Address::Local(addr) => {
+                let socket = TcpStream::connect_timeout(
+                    addr,
+                    remaining(until)?.min(Duration::from_secs(2)),
+                )?;
+                socket.set_nodelay(true)?;
+                socket.set_write_timeout(Some(wire::WRITE_WAIT))?;
+                return Ok(Opening::Connected(Self::new(Socket::Tcp(socket), None)));
+            }
+            Address::Tls { host, port } => (host, *port),
+        };
+        let failed = || io::Error::other(address.unreachable());
+        let addresses = match &options.resolve {
+            Some((name, addr)) if host.eq_ignore_ascii_case(name) => vec![*addr],
+            _ => resolver.resolve(host, port, until).map_err(|_| failed())?,
+        };
+        let entrance = || {
+            let socket = addresses
+                .iter()
+                .find_map(|addr| TcpStream::connect_timeout(addr, remaining(until).ok()?).ok())
+                .ok_or_else(failed)?;
+            Self::tls(socket, host, options, until).map_err(|error| {
+                if error.kind() == io::ErrorKind::InvalidData {
+                    error
+                } else {
+                    failed()
+                }
+            })
+        };
+        // Cache only the absence of a door. A failed dial says nothing
+        // about whether a fresh offer will work on the next connection.
+        static OLD: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+        let name = address.to_string().to_ascii_lowercase();
+        let old = {
+            let now = Instant::now();
+            let mut old = OLD.lock().expect("door cache");
+            old.retain(|_, expiry| *expiry > now);
+            old.contains_key(&name)
+        };
+        if !old {
+            let answer = entrance()?.ask(auth, &name, until);
+            match answer {
+                Ok(Welcome::Hello) if auth.is_none() => return Ok(Opening::Checked),
+                Ok(Welcome::Refused(reason)) => return Ok(Opening::Refused(reason)),
+                Ok(Welcome::Offer(offer)) if auth.is_some() => {
+                    let deadline = until.min(Instant::now() + Duration::from_secs(6));
+                    if let Ok(link) = resolver
+                        .dialer(options)
+                        .connect(host, port, &offer, deadline)
                     {
-                        connected = Some(stream);
-                        break;
+                        link.stream.set_write_timeout(Some(wire::WRITE_WAIT))?;
+                        return Ok(Opening::Connected(Self::new(Socket::Link(link), None)));
                     }
                 }
-                let socket = connected.ok_or_else(failed)?;
-                socket.set_nodelay(true)?;
-                let tls = handshake(&socket, host, options, until).map_err(|error| {
-                    if error.kind() == io::ErrorKind::InvalidData {
-                        error
-                    } else {
-                        failed()
-                    }
-                })?;
-                (socket, Some(Mutex::new(tls)))
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                    OLD.lock()
+                        .expect("door cache")
+                        .insert(name, Instant::now() + Duration::from_secs(600));
+                }
+                // A network that is just coming back says nothing about the server.
+                _ => {}
             }
-        };
+        }
+        entrance().map(Opening::Connected)
+    }
+
+    pub(super) fn tls(
+        socket: TcpStream,
+        host: &str,
+        options: &TlsOptions,
+        until: Instant,
+    ) -> io::Result<Arc<Self>> {
         socket.set_nodelay(true)?;
+        let tls = handshake(&socket, host, options, until)?;
         socket.set_write_timeout(Some(wire::WRITE_WAIT))?;
-        Ok(Self {
-            socket,
-            tls,
-            received: Default::default(),
-            closed: Default::default(),
-        })
+        Ok(Self::new(Socket::Tcp(socket), Some(tls)))
+    }
+
+    fn ask(&self, auth: Option<&Auth>, host: &str, until: Instant) -> io::Result<Welcome> {
+        let mut socket = self;
+        socket.write_all_until(&moss_direct::request(auth, host), until)?;
+        let mut bytes = [0; 8192];
+        let mut used = 0;
+        while used < bytes.len() {
+            let n = self.read_until(&mut bytes[used..], until)?;
+            if n == 0 {
+                break;
+            }
+            used += n;
+            if !bytes[..used].starts_with(&b"HTTP/"[..used.min(5)]) {
+                // 0.2.2 answers with its own refusal.
+                return Err(io::ErrorKind::Unsupported.into());
+            }
+            // A TLS terminator may close without sending close_notify.
+            remaining(until)?;
+            if let Ok(answer) = moss_direct::response(&bytes[..used]) {
+                return Ok(answer);
+            }
+        }
+        Err(invalid("Expected a sharing response."))
     }
 }
 
@@ -343,8 +458,12 @@ fn handshake(
 
 impl wire::Input for Connection {
     fn read_until(&self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize> {
+        let socket = match &self.socket {
+            Socket::Tcp(socket) => socket,
+            Socket::Link(link) => return link.stream.read_until(bytes, deadline),
+        };
         let Some(tls) = &self.tls else {
-            return self.socket.read_until(bytes, deadline);
+            return socket.read_until(bytes, deadline);
         };
         let mut received = self.received.lock().expect("received");
         loop {
@@ -368,7 +487,7 @@ impl wire::Input for Connection {
             }
             // Read outside the TLS lock so the writer can always send a ping.
             let mut encrypted = [0; 8192];
-            let n = self.socket.read_until(&mut encrypted, deadline)?;
+            let n = socket.read_until(&mut encrypted, deadline)?;
             if n == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
@@ -379,8 +498,14 @@ impl wire::Input for Connection {
 
 impl wire::TimedWrite for &Connection {
     fn write_until(&mut self, bytes: &[u8], until: Instant) -> io::Result<usize> {
+        let socket = match &self.socket {
+            Socket::Tcp(socket) => socket,
+            Socket::Link(link) => {
+                return wire::Output(&link.stream, &self.closed).write_until(bytes, until);
+            }
+        };
         let Some(tls) = &self.tls else {
-            return wire::Output(&self.socket, &self.closed).write_until(bytes, until);
+            return wire::Output(socket, &self.closed).write_until(bytes, until);
         };
         let mut encrypted = Vec::new();
         let count = {
@@ -391,7 +516,7 @@ impl wire::TimedWrite for &Connection {
             }
             count
         };
-        wire::Output(&self.socket, &self.closed).write_all_until(&encrypted, until)?;
+        wire::Output(socket, &self.closed).write_all_until(&encrypted, until)?;
         Ok(count)
     }
 }
