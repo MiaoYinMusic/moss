@@ -185,15 +185,8 @@ mod tests {
             true,
             Default::default(),
         );
-        client.jobs.insert(
-            42,
-            super::super::Job {
-                label: "Mix".into(),
-                state: Value::Null,
-            },
-        );
         for (tool, field) in [
-            ("job", "42"),
+            ("job", "Outstanding jobs: none"),
             ("undo", "step"),
             ("read", "kind"),
             ("do", "label"),

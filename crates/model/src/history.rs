@@ -658,11 +658,16 @@ impl Editor {
             entries.try_for_each(|(_, entry)| check(object, entry))
         };
 
-        // A pass writes its boundary values from the previous curve. Even a
-        // pass entirely inside another one can therefore depend on it.
+        // An agent writes the values around its range from the curve before. Even
+        // a pass entirely inside another one can therefore depend on it. People
+        // ride the same curve at the same time and take back only their own ride.
         let mut curves = HashMap::new();
         let mut lanes = HashMap::new();
-        for write in &step.change.writes {
+        let passes = match by {
+            UndoBy::Agent(_) => step.change.writes.as_slice(),
+            UndoBy::Keyboard | UndoBy::History => &[],
+        };
+        for write in passes {
             let Some(record) = self.document.record(write.object) else {
                 continue;
             };
