@@ -756,7 +756,9 @@ impl Shell {
     }
 
     pub fn play_from_selection(&mut self, cx: &mut Context<Self>) {
-        let range = self.timeline.update(cx, |t, cx| t.selection_range(cx));
+        let range = self.timeline.update(cx, |t, cx| {
+            t.selected_boxes_range(cx).or_else(|| t.selection_range(cx))
+        });
         let Some((start, _)) = range else {
             return self.play_or_stop(cx);
         };

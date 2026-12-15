@@ -412,7 +412,7 @@ impl Timeline {
         if drag.shown == drag.start {
             return;
         }
-        self.globals.selected = drag.signature.selected(drag.shown);
+        self.select_global(drag.signature.selected(drag.shown), cx);
         let (from, to) = (drag.start, drag.shown);
         match drag.signature {
             Signature::Time(_) => self.perform(Command::MoveSignature { from, to }, cx),

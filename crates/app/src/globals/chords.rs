@@ -17,11 +17,12 @@ enum Part {
     Right,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ChordDrag {
     grabbed: ChordSpan,
     part: Part,
     neighbour: Option<ChordSpan>,
+    others: Vec<ChordSpan>,
     pressed: Pt,
     pressed_tick: f64,
     now: Pt,
@@ -31,9 +32,26 @@ pub struct ChordDrag {
 }
 
 impl ChordDrag {
-    pub fn is_in(&self, project: &Project) -> bool {
-        let present = |c: ChordSpan| project.chord_at(c.start) == Some(&c);
-        present(self.grabbed) && self.neighbour.is_none_or(present)
+    /// Follow new symbols, but never move a chord from a different place.
+    pub fn refresh(&mut self, project: &Project) -> bool {
+        let present = |c: &mut ChordSpan| {
+            let Some(now) = project.chord_at(c.start) else {
+                return false;
+            };
+            c.chord = now.chord;
+            now.id == c.id && now.start == c.start && now.length == c.length
+        };
+        present(&mut self.grabbed)
+            && self.neighbour.as_mut().is_none_or(present)
+            && self.others.iter_mut().all(present)
+    }
+
+    fn includes(&self, c: ChordSpan) -> bool {
+        c.id == self.grabbed.id
+            || self
+                .others
+                .binary_search_by_key(&c.start, |it| it.start)
+                .is_ok()
     }
 
     pub fn cursor(&self) -> CursorStyle {
@@ -97,9 +115,13 @@ impl Timeline {
         }
     }
 
-    pub fn edit_chord(&mut self, id: ChordId, cx: &mut Context<Self>) {
+    fn show_chord_track(&mut self) {
         self.globals.is_shown = true;
         *self.globals.visible.of(GlobalTrack::Chord) = true;
+    }
+
+    pub fn edit_chord(&mut self, id: ChordId, cx: &mut Context<Self>) {
+        self.show_chord_track();
         self.select_global(Selected::Chords([id].into()), cx);
         cx.emit(Subject::Chord { id });
     }
@@ -190,10 +212,20 @@ impl Timeline {
             Part::Body => None,
         }
         .copied();
+        let others = match &self.globals.selected {
+            Selected::Chords(ids) if matches!(part, Part::Body) && ids.len() > 1 => project
+                .chords()
+                .iter()
+                .filter(|c| c.id != grabbed.id && ids.contains(&c.id))
+                .copied()
+                .collect(),
+            _ => Vec::new(),
+        };
         self.gesture = Some(Gesture::Chord(ChordDrag {
             grabbed,
             part,
             neighbour,
+            others,
             pressed: p,
             pressed_tick: self.tick_under(p),
             now: p,
@@ -220,7 +252,11 @@ impl Timeline {
         let c = drag.grabbed;
         let (min, max) = match drag.part {
             Part::Body => {
-                let (first, last) = self.selected_boxes_range(cx).unwrap_or((c.start, c.end()));
+                let first = drag
+                    .others
+                    .first()
+                    .map_or(c.start, |a| a.start.min(c.start));
+                let last = drag.others.last().map_or(c.end(), |b| b.end().max(c.end()));
                 (-first, MAX_TIME - last)
             }
             Part::Left => (drag.neighbour.map_or(-at, |n| 1 - n.length), c.length - 1),
@@ -234,7 +270,7 @@ impl Timeline {
     }
 
     pub fn chord_tag(&self, cx: &Context<Self>) -> Option<(Pt, String)> {
-        let Some(Gesture::Chord(d)) = self.gesture else {
+        let Some(Gesture::Chord(d)) = &self.gesture else {
             return None;
         };
         let position = self.position_text(d.anchor() + d.by?, cx);
@@ -259,7 +295,7 @@ impl Timeline {
     ) {
         let list = self.document.read(cx).project().chords();
         let here = visible(list, from, to);
-        let (d, by) = match self.gesture {
+        let (d, by) = match &self.gesture {
             Some(Gesture::Chord(d)) if let Some(by) = d.by => (d, by),
             _ => {
                 for &c in here {
@@ -277,7 +313,7 @@ impl Timeline {
         let mut drops = Vec::new();
         if moving {
             for &c in visible(list, from - by, to - by) {
-                if self.chord_selected(c.id) {
+                if d.includes(c) {
                     drops.push(ChordSpan {
                         start: c.start + by,
                         ..c
@@ -288,14 +324,14 @@ impl Timeline {
             drops.push(d.resized(by));
         }
         for &c in here {
-            let selected = self.chord_selected(c.id);
             let removed = match d.part {
-                Part::Body => selected && !d.modifiers.alt,
+                Part::Body => d.includes(c) && !d.modifiers.alt,
                 _ => c.id == drops[0].id,
             };
             if removed {
                 continue;
             }
+            let selected = !moving && self.chord_selected(c.id);
             let mut start = c.start;
             let first = drops.partition_point(|d| d.end() <= start);
             for cut in drops[first..].iter().take_while(|it| it.start < c.end()) {
@@ -306,7 +342,7 @@ impl Timeline {
                             length: cut.start - start,
                             ..c
                         },
-                        selected && !moving,
+                        selected,
                     );
                 }
                 start = cut.end();
@@ -318,7 +354,7 @@ impl Timeline {
                         length: c.end() - start,
                         ..c
                     },
-                    selected && !moving,
+                    selected,
                 );
             }
         }
@@ -327,8 +363,8 @@ impl Timeline {
         }
     }
 
-    pub fn release_chord(&mut self, d: ChordDrag, cx: &mut Context<Self>) {
-        if !d.is_in(self.document.read(cx).project()) {
+    pub fn release_chord(&mut self, mut d: ChordDrag, cx: &mut Context<Self>) {
+        if !d.refresh(self.document.read(cx).project()) {
             return;
         }
         let Some(by) = d.by else {
@@ -347,8 +383,8 @@ impl Timeline {
             self.document.update(cx, |w, cx| {
                 w.edit(cx, |e| e.resize_chord(c.id, c.start, c.end()))
             });
-        } else if let Selected::Chords(ids) = &self.globals.selected {
-            let ids: Vec<_> = ids.iter().copied().collect();
+        } else {
+            let ids: Vec<_> = d.others.iter().chain([&d.grabbed]).map(|c| c.id).collect();
             let new = self.document.update(cx, |w, cx| {
                 w.edit(cx, |e| {
                     if d.modifiers.alt {
@@ -403,6 +439,7 @@ impl Timeline {
             })
         });
         if let Some(ids) = ids {
+            self.show_chord_track();
             self.select_global(Selected::Chords(ids.into_iter().collect()), cx);
         }
     }

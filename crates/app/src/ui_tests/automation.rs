@@ -3,8 +3,9 @@
 use super::*;
 use crate::automation_lanes::{LANE_HEIGHT, Lane};
 use crate::commands;
+use crate::globals::Selected;
 use crate::menus::OpenMenu;
-use moss_model::{Automated, Point as CurvePoint, Tap};
+use moss_model::{Automated, Chord, Point as CurvePoint, Tap};
 use moss_session::AutomationMode;
 
 const BEAT: Ticks = TICKS_PER_QUARTER;
@@ -413,6 +414,40 @@ fn a_fast_option_pencil_stroke_holds_each_grid_step(cx: &mut TestAppContext) {
         close(curve.at((BEAT - 1) as f64), 0.);
         close(curve.at((2 * BEAT + step) as f64), 0.);
         r.press("cmd-z", false);
+    }
+}
+
+#[gpui::test]
+fn cut_after_pasting_automation_leaves_chords_and_tempo_alone(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.simulate_keystrokes("g a");
+    r.edit(|e| {
+        e.add_chord(0, None, Chord::parse("Am").unwrap()).unwrap();
+        e.add_points(Automated::Tempo, &[(2 * BAR, 90.)]).unwrap();
+    });
+    r.add_points(VOLUME, &[(BEAT, -6.)]);
+    let point = r.on_curve(r.lanes(0)[0], BEAT, -6.);
+    let chord = r.global(GlobalTrack::Chord, BEAT);
+    let tempo = r.on_tempo(2 * BAR, 90.);
+    for at in [chord, tempo] {
+        r.click(point);
+        r.press("cmd-c", false);
+        r.click(at);
+        assert!(r.timeline(|t| t.globals.can_copy() && !t.automation.has_selection()));
+        r.cx.simulate_keystrokes(". cmd-v");
+        let tick = r.playhead() as Ticks;
+        assert_eq!(r.selected_ticks(VOLUME), [tick]);
+        assert_eq!(
+            r.timeline(|t| t.globals.selected.clone()),
+            Selected::Nothing
+        );
+        r.press("cmd-x", false);
+        assert_eq!(r.ticks(VOLUME), [BEAT]);
+        r.press("cmd-v", false);
+        assert_eq!(r.selected_ticks(VOLUME), [tick]);
+        r.press("backspace", false);
+        assert_eq!(r.project(|p| p.chords().len()), 1);
+        assert_eq!(r.ticks(Automated::Tempo), [2 * BAR]);
     }
 }
 

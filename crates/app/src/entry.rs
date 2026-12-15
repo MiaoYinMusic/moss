@@ -101,7 +101,7 @@ impl Shell {
         let events = cx.subscribe_in(&field, window, |this, _, event, window, cx| match event {
             TextFieldEvent::Changed => this.update_music(cx),
             TextFieldEvent::Confirmed => this.confirm_entry(window, cx),
-            TextFieldEvent::Cancelled => this.cancel_entry(window, cx),
+            TextFieldEvent::Cancelled => this.close_entry(window, cx),
         });
         // Something else has the focus now and keeps it.
         let blur = cx.on_blur(&focus, window, |this, _, cx| {
@@ -265,7 +265,7 @@ impl Shell {
                         .justify_end()
                         .gap_2()
                         .child(ui::button("dialog-cancel", "Cancel").on_click(
-                            cx.listener(|this, _, window, cx| this.cancel_entry(window, cx)),
+                            cx.listener(|this, _, window, cx| this.close_entry(window, cx)),
                         ))
                         .child(ui::toggle("dialog-ok", "OK", true).on_click(
                             cx.listener(|this, _, window, cx| this.confirm_entry(window, cx)),
@@ -287,7 +287,7 @@ impl Shell {
                 .items_start()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, window, cx| this.cancel_entry(window, cx)),
+                    cx.listener(|this, _, window, cx| this.close_entry(window, cx)),
                 )
                 .child(dialog),
         )

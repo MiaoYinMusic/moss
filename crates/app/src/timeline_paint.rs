@@ -117,7 +117,7 @@ impl Element for TimelineElement {
                 .update(cx, |timeline, cx| paint(timeline, *playhead, window, cx))
         });
         self.0.update(cx, |timeline, cx| {
-            match timeline.gesture {
+            match &timeline.gesture {
                 Some(Gesture::Region(d)) => window.set_window_cursor_style(d.cursor()),
                 Some(Gesture::Band(_)) => window.set_window_cursor_style(CursorStyle::Crosshair),
                 Some(Gesture::Header(_) | Gesture::Signature(_)) => {

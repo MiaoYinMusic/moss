@@ -29,7 +29,7 @@ pub(super) enum Music {
     Chord {
         span: ChordSpan,
         chord: Chord,
-        /// A proposed length is not written until we leave the field.
+        /// Only confirmation writes the proposed length.
         after: Option<Ticks>,
     },
 }
@@ -175,21 +175,6 @@ impl Shell {
                 w.edit(cx, |e| e.set_key(start, Some(key), transpose))
             })
             .is_some()
-    }
-
-    pub(super) fn cancel_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.check_entry(window, cx);
-        if let Some(entry) = &self.entry
-            && let Music::Chord {
-                span,
-                after: Some(length),
-                ..
-            } = entry.music
-            && span.chord.symbol() == entry.proposed
-        {
-            self.extend_chord(span, length, cx);
-        }
-        self.close_entry(window, cx);
     }
 
     fn extend_chord(&mut self, span: ChordSpan, length: Ticks, cx: &mut Context<Self>) -> bool {
