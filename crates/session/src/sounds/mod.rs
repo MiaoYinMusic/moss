@@ -205,7 +205,8 @@ impl Sounds {
     pub fn missing(&self) -> Vec<FileHash> {
         // Settings are small, and nothing sounds without them.
         let settings = self.slots.missing().chain(self.renders.missing());
-        settings.chain(self.files.missing()).collect()
+        let heard = settings.chain(self.files.missing());
+        heard.chain(self.renders.inputs()).collect()
     }
 
     pub fn peaks(&self, file: FileHash) -> Option<Arc<Peaks>> {
