@@ -372,10 +372,11 @@ impl Sharing {
                     self.catch_up(core);
                     // Publish only after the invitation is safe on disk. The
                     // client waits for a snapshot before sending the request.
-                    if self.listing_wish.take() == Some(true)
+                    if self.listing_wish == Some(true)
                         && let Some(client) = &self.client
                         && let Err(error) = client.set_initial_listing(listing_name(core))
                     {
+                        self.listing_wish = None;
                         self.state.listing_error = Some(error.to_string());
                     }
                 }
@@ -395,18 +396,18 @@ impl Sharing {
                 core.changed.sharing = true;
             }
             Event::Listed(name) => {
-                // This Mac also speaks the protocol, but has no public list.
-                let server = self.through_server()
-                    || self.invite.as_ref().is_some_and(|invite| {
-                        !self.state.is_host
-                            && core
-                                .profile
+                // A copy hosted in Moss also speaks the protocol but has no list.
+                // On loopback only a saved server link identifies a session list.
+                if self.through_server()
+                    && let Some(client) = &self.client
+                    && (client.is_remote()
+                        || self.invite.as_ref().is_some_and(|invite| {
+                            core.profile
                                 .servers()
                                 .iter()
                                 .any(|s| s.address() == &invite.address)
-                    });
-                // A confirmation can already be in the queue when the socket closes.
-                if server && let Some(client) = &self.client {
+                        }))
+                {
                     self.listed_on_server = name.is_some();
                     if self.retry_unlisting && client.can_list() {
                         match client.set_listed(None) {
@@ -438,11 +439,14 @@ impl Sharing {
             }
             Event::Disconnected { reason } => {
                 self.state.listed = None;
+                if self.listing_wish == Some(true) {
+                    self.listing_wish = None;
+                }
                 self.people.forget();
                 self.room.connection_lost(core);
                 let why = if self.through_server() {
                     format!(
-                        "The sharing server disconnected. Moss will try again automatically. {reason}"
+                        "The sharing server disconnected. You can go on working. Moss will try again automatically. {reason}"
                     )
                 } else {
                     format!("{UNREACHABLE} ({reason})")
@@ -786,9 +790,7 @@ impl Sharing {
     }
 
     fn through_server(&self) -> bool {
-        self.invite
-            .as_ref()
-            .is_some_and(|i| matches!(i.address, Address::Tls { .. }))
+        self.is_shared() && !self.state.is_host
     }
 
     pub fn is_shared(&self) -> bool {
@@ -923,3 +925,41 @@ fn connected<'a>(client: &'a Option<Client>, state: &SharingState) -> Option<&'a
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn the_initial_snapshot_keeps_the_publication_checked_until_confirmed() {
+    let mut rig = crate::support::Rig::new("Anna");
+    let server =
+        moss_sync::Server::start_with_key(rig.folder().join("relay"), 0, Some([7; 32])).unwrap();
+    rig.profile
+        .add_server(
+            moss_sync::ServerLink {
+                address: server.address().into(),
+                key: [7; 32],
+            }
+            .into(),
+        )
+        .unwrap();
+    let session: &mut crate::Session = &mut rig;
+    session.begin_share().unwrap();
+    let sharing = &mut session.sharing;
+    // Deliver one event at a time, as if the server paused after the snapshot.
+    let client = sharing.client.as_ref().unwrap();
+    let creation = sharing.creating.as_mut().unwrap();
+    loop {
+        if !creation.poll(client).unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    sharing.handle(&mut session.core, Event::Connected);
+    assert_eq!(sharing.state.listed, None);
+    sharing.handle(&mut session.core, Event::Listed(None));
+    assert_eq!(sharing.state.listed, Some(true));
+    sharing.handle(&mut session.core, Event::Listed(Some("Song".into())));
+    assert_eq!(sharing.state.listed, Some(true));
+    assert_eq!(sharing.listing_wish, None);
+    sharing.handle(&mut session.core, Event::Listed(None));
+    assert_eq!(sharing.state.listed, Some(false));
+}

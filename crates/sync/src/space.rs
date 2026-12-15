@@ -54,6 +54,8 @@ pub fn full(error: &io::Error) -> bool {
 
 #[derive(Default, Clone)]
 pub struct Space {
+    #[cfg(test)]
+    pub fail_sync: Option<std::path::PathBuf>,
     usage: Option<Arc<Mutex<Usage>>>,
     project: Id,
     pub max_changes: u64,
@@ -84,6 +86,8 @@ impl Space {
         }
         let (used, projects) = scan(root)?;
         Ok(Self {
+            #[cfg(test)]
+            fail_sync: None,
             usage: Some(Arc::new(Mutex::new(Usage {
                 root: root.to_owned(),
                 max,
@@ -155,11 +159,26 @@ impl Space {
         write()
     }
 
-    // Keep names stable during a recount. Otherwise a rename from
-    // a partial to a published name can skip or double-count the file.
+    pub fn sync_folder(&self, folder: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        if self.fail_sync.as_deref() == Some(folder) {
+            return Err(io::Error::other("Directory sync failed"));
+        }
+        fs::File::open(folder)?.sync_all()
+    }
+
     pub fn publish(&self, temporary: &Path, path: &Path) -> io::Result<()> {
-        let _usage = self.usage.as_ref().map(|s| s.lock().expect("server space"));
-        fs::rename(temporary, path)
+        let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        // Keep names stable during a recount, but release the lock before sync.
+        let rename = |from: &Path, to: &Path| {
+            let _usage = self.usage.as_ref().map(|s| s.lock().expect("server space"));
+            fs::rename(from, to)
+        };
+        rename(temporary, path)?;
+        self.sync_folder(folder).inspect_err(|_| {
+            // A retry must not mistake an unsynced upload for a finished one.
+            let _ = rename(path, temporary);
+        })
     }
 
     pub fn remove(&self, path: &Path) -> io::Result<()> {

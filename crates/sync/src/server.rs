@@ -598,6 +598,10 @@ impl Projects {
             return Ok(Ok(project.clone()));
         }
         let log = Log::open_in(&folder.join("changes"), space.clone())?;
+        // Welcome covers the project directory, its key and the new history.
+        // Retry both syncs even if the names survived a previous failed attempt.
+        space.sync_folder(&folder)?;
+        space.sync_folder(&self.root)?;
         let project = Arc::new(Project {
             published: AtomicU64::new(log.count()),
             log: Mutex::new(log),
@@ -651,7 +655,7 @@ impl Projects {
                 continue;
             }
             let folder = entry.path();
-            let Some((secret, name)) = read_listing(&folder) else {
+            let Ok(Some((secret, name))) = read_listing(&folder) else {
                 continue;
             };
             // Never open or repair a log just to find its last edit.
@@ -709,25 +713,31 @@ impl Projects {
 }
 
 // A damaged or stale listing must not disclose a different project's secret.
-fn read_listing(folder: &Path) -> Option<([u8; 32], String)> {
-    fn small_file(path: &Path, limit: u64) -> Option<Vec<u8>> {
-        let meta = fs::symlink_metadata(path).ok()?;
+fn read_listing(folder: &Path) -> io::Result<Option<([u8; 32], String)>> {
+    fn small_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        let meta = fs::symlink_metadata(path)?;
         if !meta.is_file() || meta.len() > limit {
-            return None;
+            return Err(invalid(LIST_ERROR));
         }
         let mut bytes = Vec::new();
-        File::open(path)
-            .ok()?
-            .take(limit + 1)
-            .read_to_end(&mut bytes)
-            .ok()?;
-        (bytes.len() as u64 <= limit).then_some(bytes)
+        File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(invalid(LIST_ERROR));
+        }
+        Ok(bytes)
     }
-    let bytes = small_file(&folder.join("listing"), (32 + 2 + MAX_NAME) as u64)?;
-    let (secret, name): ([u8; 32], String) = wire::decode(&bytes).ok()?;
-    let key = small_file(&folder.join("key"), 32)?.try_into().ok()?;
-    (valid_listing(&name) && same_key(&key, &Sha256::digest(secret).into()))
-        .then_some((secret, name))
+    let key = small_file(&folder.join("key"), 32)?
+        .try_into()
+        .map_err(|_| invalid(LIST_ERROR))?;
+    let bytes = match small_file(&folder.join("listing"), (32 + 2 + MAX_NAME) as u64) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
+    };
+    let (secret, name): ([u8; 32], String) = wire::decode(&bytes)?;
+    if !valid_listing(&name) || !same_key(&key, &Sha256::digest(secret).into()) {
+        return Err(invalid(LIST_ERROR));
+    }
+    Ok(Some((secret, name)))
 }
 
 fn write_listing(
@@ -740,7 +750,9 @@ fn write_listing(
     let temp = folder.join("listing.tmp");
     space.replace_listing(&temp, None)?;
     let Some(name) = name else {
-        return space.replace_listing(&path, None);
+        space.replace_listing(&path, None)?;
+        // A retry after a failed sync may already see the name gone.
+        return space.sync_folder(folder);
     };
     let bytes = wire::encode(&(secret, name))?;
     let mut file = File::options()
@@ -755,7 +767,8 @@ fn write_listing(
     if result.is_err() {
         let _ = space.replace_listing(&temp, None);
     }
-    result
+    result?;
+    space.sync_folder(folder)
 }
 
 fn same_key(a: &[u8; 32], b: &[u8; 32]) -> bool {
@@ -774,9 +787,13 @@ struct Project {
 }
 
 impl Project {
-    fn subscribe(&self, socket: &Arc<TcpStream>) -> io::Result<()> {
+    fn subscribe(&self, socket: &Arc<TcpStream>) -> io::Result<bool> {
         let _listing = self.listing.lock().expect("listing");
-        let name = read_listing(&self.folder).map(|(_, name)| name);
+        let Ok(listing) = read_listing(&self.folder) else {
+            // No snapshot is safer than claiming a public project is private.
+            return Ok(false);
+        };
+        let name = listing.map(|(_, name)| name);
         let mut live = self.live.lock().expect("room");
         let peer = live
             .peers
@@ -790,7 +807,8 @@ impl Project {
                 name,
                 confirmed: false,
             },
-        )
+        )?;
+        Ok(true)
     }
 
     fn set_listed(
@@ -1181,7 +1199,8 @@ fn read_loop(
     let mut read_already = None;
     let mut refused = None;
     let mut first_ping = true;
-    let mut listing = false;
+    let mut wants_listing = false;
+    let mut subscribed = false;
     loop {
         let request = match read_already.take() {
             Some(request) => request,
@@ -1196,13 +1215,15 @@ fn read_loop(
                         time: wire::now(),
                     },
                 )?;
-                if first_ping && t0 == wire::LIST_PING {
-                    project.subscribe(socket)?;
-                    listing = true;
+                if first_ping {
+                    wants_listing = t0 == wire::LIST_PING;
+                    first_ping = false;
                 }
-                first_ping = false;
+                if wants_listing && !subscribed {
+                    subscribed = project.subscribe(socket)?;
+                }
             }
-            Request::SetListed(name) if listing => {
+            Request::SetListed(name) if subscribed => {
                 if let Err(reason) = project.set_listed(socket, &hello.secret, name) {
                     refusals
                         .lock()
@@ -1535,6 +1556,83 @@ mod tests {
                 status: Vec::new(),
             },
             seen: 0,
+        }
+    }
+
+    #[test]
+    fn directory_sync_errors_prevent_confirmation_even_on_retry() {
+        let temp = crate::tests::Temp::new();
+        let mut projects = Projects {
+            root: temp.0.clone(),
+            ..Projects::default()
+        };
+        let hello = hello();
+        let folder = temp.0.join(hex(&hello.project));
+        for path in [&temp.0, &folder] {
+            projects.space.fail_sync = Some(path.clone());
+            assert!(projects.get(&hello, || Ok(())).is_err());
+        }
+        projects.space.fail_sync = None;
+        let project = projects.get(&hello, || Ok(())).unwrap().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let socket = Arc::new(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let list = |name: Option<&str>| {
+            project.set_listed(&socket, &hello.secret, name.map(str::to_owned))
+        };
+        list(Some("Song")).unwrap();
+        project.listing.lock().unwrap().fail_sync = Some(folder.clone());
+        assert!(list(Some("Renamed")).is_err());
+        assert!(list(None).is_err());
+        assert!(!folder.join("listing").exists());
+        assert!(list(None).is_err());
+        project.listing.lock().unwrap().fail_sync = None;
+        list(None).unwrap();
+
+        projects.space.fail_sync = Some(folder.clone());
+        let store = files::Store::open(folder, projects.stop.clone(), projects.space);
+        let hash = Sha256::digest(b"x").into();
+        assert!(store.put(hash, 1, 0, b"x".to_vec()).is_err());
+        assert!(matches!(store.offer(hash, 1).unwrap(), Reply::Resume(_, 1)));
+    }
+
+    #[test]
+    fn unreadable_listing_or_key_waits_for_another_ping_on_the_same_connection() {
+        for file in ["listing", "key"] {
+            let temp = crate::tests::Temp::new();
+            let server = Server::start(&temp.0, 0).unwrap();
+            let socket = TcpStream::connect(server.address()).unwrap();
+            let deadline = Instant::now() + GREETING;
+            let next = || wire::read::<Reply>(&socket, wire::FRAME_LIMIT, deadline).unwrap();
+            let hello = hello();
+            assert!(matches!(
+                wire::greet(&socket, &hello, deadline).unwrap(),
+                Reply::Welcome
+            ));
+            assert!(matches!(next(), Reply::People(_)));
+            let folder = temp.0.join(hex(&hello.project));
+            write_listing(&folder, &Space::default(), &hello.secret, Some("Song")).unwrap();
+            let path = folder.join(file);
+            let saved = folder.join("saved");
+            fs::rename(&path, &saved).unwrap();
+            fs::create_dir(&path).unwrap();
+            wire::write(
+                &socket,
+                &Request::Ping {
+                    t0: wire::LIST_PING,
+                },
+            )
+            .unwrap();
+            assert!(matches!(next(), Reply::Pong { .. }));
+            // The status echo follows the snapshot attempt.
+            wire::write(&socket, &Request::Status(vec![1])).unwrap();
+            assert!(matches!(next(), Reply::People(_)));
+            fs::remove_dir(&path).unwrap();
+            fs::rename(saved, path).unwrap();
+            wire::write(&socket, &Request::Ping { t0: 7 }).unwrap();
+            assert!(matches!(next(), Reply::Pong { t0: 7, .. }));
+            assert!(
+                matches!(next(), Reply::Listed { name: Some(name), confirmed: false } if name == "Song")
+            );
         }
     }
 

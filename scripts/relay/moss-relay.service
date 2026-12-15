@@ -7,6 +7,7 @@ ExecStartPre=/bin/sh -c '%h/moss-relay/bin/moss-server 2>&1 | grep -q "Landlock 
 ExecStart=%h/moss-relay/bin/moss-server %h/moss-relay/data 127.0.0.1:18795 --direct --key-file %h/moss-relay/key
 Restart=always
 RestartSec=3s
+TimeoutStopSec=5s
 UMask=0077
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK

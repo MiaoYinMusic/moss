@@ -38,16 +38,12 @@ pub struct ShareData {
 }
 
 impl ShareData {
-    fn remote(&self) -> bool {
-        self.invite
-            .as_deref()
-            .is_some_and(|link| link.starts_with("moss+tls://"))
+    fn through_server(&self) -> bool {
+        self.invite.is_some() && !self.is_host
     }
 
     fn can_disconnect(&self) -> bool {
-        // A server joined by a loopback link has a list, too. Its invitations
-        // use the same scheme as those of a project hosted on this Mac.
-        self.is_host || self.remote() || (self.listed.is_some() && self.invite.is_some())
+        self.is_host || self.through_server()
     }
 
     fn can_retry(&self) -> bool {
@@ -68,7 +64,8 @@ impl ShareData {
             ShareState::Refused { reason } => format!("Not connected. {reason}"),
         };
         match self.unsent {
-            0 if self.state == ShareState::Connected && self.remote() => match self.uploads {
+            0 if self.state == ShareState::Connected && self.through_server() => match self.uploads
+            {
                 None => format!("{status} · Checking files…"),
                 Some(0) if !self.upload_errors.is_empty() => {
                     format!("{status} · Some files weren’t shared")
@@ -156,13 +153,14 @@ impl ShareDialog {
             self.is_complete = false;
         }
         // A reconnect can arrive in the same tick as the disconnect.
-        if data.remote() && (data.state != ShareState::Connected || data.uploads != Some(0)) {
+        if data.through_server() && (data.state != ShareState::Connected || data.uploads != Some(0))
+        {
             self.is_complete = false;
             self.copied = false;
         }
         self.is_complete |= data.state == ShareState::Connected
             && data.unsent == 0
-            && (!data.remote() || data.uploads == Some(0));
+            && (!data.through_server() || data.uploads == Some(0));
         self.confirming &= data.can_disconnect();
         self.data = data;
         cx.notify();
@@ -571,11 +569,15 @@ mod tests {
                 state: ShareState::Connected,
                 invite: Some("moss://127.0.0.1:1234/example".into()),
                 listed,
+                uploads: Some(1),
                 ..Default::default()
             };
+            assert!(data.connection().contains("1 file left"));
             dialog.update(cx, |d, cx| d.set_data(data, cx));
             cx.run_until_parked();
-            assert_eq!(cx.debug_bounds("leave-project").is_some(), listed.is_some());
+            assert!(cx.debug_bounds("leave-project").is_some());
+            assert!(cx.debug_bounds("copy-invite").is_none());
+            assert_eq!(cx.debug_bounds("show-session").is_some(), listed.is_some());
             assert!(cx.debug_bounds("stop-sharing").is_none());
         }
         click(cx, "leave-project");

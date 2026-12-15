@@ -238,7 +238,7 @@ impl Profile {
     /// The first server is the default. Adding another leaves the choice alone,
     /// including an explicit choice of This Mac.
     pub fn add_server(&self, server: SavedServer) -> Result<(), SessionError> {
-        let first = self.data.borrow().servers.is_empty();
+        let first = self.data.borrow().servers.is_empty() && !self.server_unsaved();
         self.store_server(server, first)
     }
 
@@ -249,14 +249,11 @@ impl Profile {
         destination: bool,
         change: impl FnOnce(&mut Data),
     ) -> Result<(), SessionError> {
-        if destination {
-            self.server_save_failed.set(true);
-        }
-        self.change(change)?;
-        if destination {
-            self.server_save_failed.set(false);
-        }
-        Ok(())
+        self.change(change).inspect_err(|_| {
+            if destination {
+                self.server_save_failed.set(true);
+            }
+        })
     }
 
     fn store_server(&self, server: SavedServer, choose: bool) -> Result<(), SessionError> {
@@ -279,7 +276,11 @@ impl Profile {
                 data.chosen = Some(i);
                 data.server_incomplete = false;
             }
-        })
+        })?;
+        if choose {
+            self.server_save_failed.set(false);
+        }
+        Ok(())
     }
 
     pub fn remove_server(&self, address: &str) -> Result<(), SessionError> {
@@ -305,7 +306,9 @@ impl Profile {
         self.save_server(true, |data| {
             data.chosen = index;
             data.server_incomplete = false;
-        })
+        })?;
+        self.server_save_failed.set(false);
+        Ok(())
     }
 
     /// Add and choose in one write.
@@ -506,8 +509,7 @@ impl Data {
                 "server.key" => secret = value,
                 "server.other" => {
                     let (host, key) = value.split_once(' ').unwrap_or((value, ""));
-                    if data.servers.len() < MAX_SERVERS
-                        && data.index(host).is_none()
+                    if data.index(host).is_none()
                         && let Some(server) = SavedServer::stored(host, key)
                     {
                         data.servers.push(server);
@@ -532,7 +534,6 @@ impl Data {
                     data.servers.remove(i);
                 }
                 data.servers.insert(0, chosen);
-                data.servers.truncate(MAX_SERVERS);
                 data.chosen = Some(0);
             } else {
                 data.server_incomplete = true;
@@ -745,6 +746,62 @@ mod tests {
         assert!(profile.chosen_server().is_none());
         assert!(profile.servers().is_empty());
         assert!(profile.choose_server("missing.test:80").is_err());
+    }
+
+    #[test]
+    fn replacing_the_saved_server_does_not_confirm_a_failed_choice() {
+        let folder = TempFolder::new("failed-choice");
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        let a = SavedServer::parse("a.test:443", &"ab".repeat(32)).unwrap();
+        profile.add_server(a.clone()).unwrap();
+        profile
+            .add_server(SavedServer::parse("b.test:443", "").unwrap())
+            .unwrap();
+        let blocked = folder.path().join("profile.new");
+        fs::create_dir(&blocked).unwrap();
+        assert!(profile.choose_server("b.test:443").is_err());
+        profile.add_server(a).unwrap();
+        assert!(profile.server_unsaved());
+        fs::remove_dir(blocked).unwrap();
+        profile
+            .add_server(SavedServer::parse("a.test:443", &"cd".repeat(32)).unwrap())
+            .unwrap();
+        assert!(profile.chosen_server().is_none());
+        profile.remove_server("a.test:443").unwrap();
+        assert!(profile.server_unsaved());
+        profile.choose_server("b.test:443").unwrap();
+        assert_eq!(profile.server_address(), "b.test:443");
+    }
+
+    #[test]
+    fn an_older_moss_can_choose_a_seventeenth_server_without_losing_keys() {
+        let folder = TempFolder::new("seventeen");
+        let server = |n| {
+            SavedServer::parse(&format!("studio.test:{n}"), &format!("{n:02x}").repeat(32)).unwrap()
+        };
+        let mut text = format!(
+            "me.id = 1\nserver.address = studio.test:17\nserver.key = {}\n",
+            server(17).key_text()
+        );
+        for n in 1..=16 {
+            text.push_str(&format!(
+                "server.other = studio.test:{n} {}\n",
+                server(n).key_text()
+            ));
+        }
+        fs::write(folder.path().join(FILE), text).unwrap();
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert_eq!(profile.chosen_server(), Some(server(17)));
+        assert_eq!(profile.servers().len(), 17);
+        profile.choose_server("").unwrap();
+        drop(profile);
+        let (profile, _) = Profile::open(folder.path()).unwrap();
+        assert_eq!(profile.servers().len(), 17);
+        for n in 1..=17 {
+            assert!(profile.servers().contains(&server(n)));
+        }
+        assert!(profile.add_server(server(18)).is_err());
+        profile.add_server(server(16)).unwrap();
     }
 
     #[test]

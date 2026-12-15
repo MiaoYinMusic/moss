@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import shutil
+import signal
 from pathlib import Path
 import socket
 import socketserver
@@ -91,23 +92,35 @@ def deployment(folder, address, unavailable):
     second = {"TCP": dict(original["TCP"], **{"10000": original["TCP"]["8443"]}),
               "AllowFunnel": {"host.test:8443": True, "host.test:10000": True}}
     ambiguous = dict(original, AllowFunnel={"host.test:8443": True, "extra.test:8443": True})
+    old_unit = ("ExecStart=%h/moss-relay/bin/moss-server %h/moss-relay/data "
+                "127.0.0.1:18795 --key-file %h/moss-relay/key\n")
+
     failures = []
     probe = """#!/bin/bash
 version=VERSION
 if [[ $# == 0 ]]; then
-    # The local binary runs on macOS. Model the extra Linux usage line.
-    "$SERVER" 2>&1 | grep -vF 'Landlock'
+    if [[ $version == old ]]; then
+        echo 'Usage: moss-server <folder> <port or IP:port> [--key-file <file>] [--max-gb <n>] [--reserve-gb <n>] [--project-gb <n>] [--project-changes <n>] [--project-connections <n>]'
+        echo '       moss-server --check <IP:port>'
+    else
+        "$SERVER" 2>&1 | grep -vF 'Landlock'
+    fi
     if [[ $MODE != unsafe_new && ( $MODE != unsafe_old || $version != old ) ]]; then
         echo 'On Linux, Moss isolates the server with Landlock and seccomp before starting any threads.'
     fi
     exit 1
+fi
+if [[ $1 == %h/moss-relay/data ]]; then
+    # The 0.2.2 program rejects a unit that passes --direct.
+    [[ $version != old || " $* " != *" --direct "* ]] || exit 1
+    exit 0
 fi
 [[ $* == '--check 127.0.0.1:18795' ]] || exit 2
 echo "$version" >> "$HOME/probes"
 target=$LISTENER
 case $MODE in
     slow) [[ $(wc -l < "$HOME/probes") -ge 2 ]] || target=$UNAVAILABLE ;;
-    rollback|stopped|unsafe_old) [[ $version == old ]] || target=$UNAVAILABLE ;;
+    rollback|stopped|unsafe_old) [[ $version != new ]] || target=$UNAVAILABLE ;;
     never|legacy) target=$UNAVAILABLE ;;
 esac
 "$SERVER" --check "$target" || exit 1
@@ -123,7 +136,7 @@ touch "$HOME/ready"
         unit.parent.mkdir(parents=True)
         binary.write_text(probe.replace("VERSION", "new"))
         binary.chmod(0o700)
-        unit.touch()
+        unit.write_text(old_unit)
         (home / "running").write_text(probe.replace("VERSION", "old"))
 
     def build(mode=""):
@@ -147,7 +160,28 @@ fake_build() {
             failures.append(f"wrong build staging or cleanup on {mode}: {stage}")
         assert (result.returncode == 0) == (mode != "failed_build")
 
-    def run(script, status, mode="", arg=""):
+    # Service and Funnel commands interrupt in the fakes. For the other steps
+    # inject the signal just after the corresponding command in the remote body.
+    kill_after = {
+        "free": "    require_free_port",
+        "unmarked": "    remove_rule",
+        "staged": '> "$stage/unit"',
+        "unit": 'mv -f "$stage/unit" "$service"',
+        "port": "\nrequire_free_port",
+        "checked": 'if ready_pid=$(listener_pid) && before_deadline "$server" --check 127.0.0.1:18795; then',
+        "verified": "publish() {",
+        "marker": 'mv -f "$stage/marker" "$marker"',
+        "status": "current=$(funnel_state)",
+        "published": 'echo "Funnel forwards $current."',
+        "previous": 'rm -f "$previous"',
+        "old unit": '        mv -f "$stage/unit" "$service"',
+        "reloaded": "        systemctl --user daemon-reload",
+        "old staged": 'ln "$backup/server" "$stage/server"',
+        "old program": '        mv -f "$stage/server" "$server"',
+        "old checked": "systemctl --user restart moss-relay.service && wait_for_server && verify_listener; then",
+    }
+
+    def run(script, status, mode="", arg="", interrupt="", retry=False):
         # Only the here-document, never the ssh wrapper.
         body = (HERE / script).read_text().split("<<'REMOTE'\n")[1].split("\nREMOTE")[0]
         body = (HERE / "funnel.sh").read_text() + "\n" + body
@@ -170,15 +204,29 @@ loginctl() {
 systemctl() {
     echo "$*" >> "$HOME/service"
     case "$2" in
-        is-active) [[ $MODE != stopped ]] || return 3 ;;
-        restart|stop|disable)
+        is-active) [[ $MODE != stopped && ( $CONFIG == "$OUR_RULE" || -d $base/rollback ) ]] || return 3 ;;
+        daemon-reload|enable)
+            if [[ $MODE == "$2" && ! -f $HOME/tried ]]; then
+                touch "$HOME/tried"
+                return 1
+            fi
+            if [[ $2 == daemon-reload && -f ${service:-} ]]; then cp "$service" "$HOME/loaded"; fi ;;
+        start|restart|stop|disable)
             rm -f "$HOME/ready"
             if [[ $CONFIG == "$OUR_RULE" ]]; then touch "$HOME/exposed"; fi
             if [[ $MODE == restart_error && $2 == restart && ! -f $HOME/tried ]]; then
                 touch "$HOME/tried"
                 return 1
+            fi
+            if [[ $2 == start || $2 == restart ]]; then
+                local args
+                read -ra args <<< "$(grep '^ExecStart=' "$HOME/loaded")"
+                [[ ${#args[@]} -gt 1 ]] || return 1
+                "$server" "${args[@]:1}" || return 1
+                cp "$server" "$HOME/live"
             fi ;;
     esac
+    if [[ $INTERRUPT == "$2" ]]; then kill -KILL "$$"; fi
     if [[ $2 == show ]]; then listener; fi
 }
 listener() {
@@ -234,25 +282,37 @@ fake_funnel() {
         'funnel --tls-terminated-tcp=8443 off')
             echo off >> "$HOME/calls"
             [[ $MODE != fail ]] || return 1
-            if [[ $MODE != stuck ]]; then CONFIG='{}'; fi ;;
+            if [[ $MODE != stuck ]]; then CONFIG='{}'; fi
+            if [[ $INTERRUPT == off ]]; then kill -KILL "$$"; fi ;;
         'funnel --bg --tls-terminated-tcp=8443 tcp://127.0.0.1:18795')
             [[ -f $HOME/ready ]] || touch "$HOME/premature"
             echo on >> "$HOME/calls"
-            CONFIG=$OUR_RULE ;;
+            CONFIG=$OUR_RULE
+            if [[ $INTERRUPT == on ]]; then kill -KILL "$$"; fi ;;
         *) echo unexpected >> "$HOME/calls"; return 1 ;;
     esac
 }
 """
         stubs += "unit=" + shlex.quote((HERE / "moss-relay.service").read_text()) + "\n"
-        body = body.replace("/proc/$child/exe", "$HOME/running")
-        body = body.replace("tailscale", "fake_funnel").replace("/proc/$pid/exe", "$HOME/running")
+        if not (home / "live").exists():
+            shutil.copy(home / "running", home / "live")
+        body = body.replace("/proc/$child/exe", "$HOME/live")
+        body = body.replace("tailscale", "fake_funnel").replace("/proc/$pid/exe", "$HOME/live")
+        if interrupt in kill_after:
+            step = kill_after[interrupt] + "\n"
+            assert step in body, step
+            body = body.replace(step, step + 'kill -KILL "$$"\n', 1)
         if mode == "missing":
             stubs += "unset -f fake_funnel\n"
         result = subprocess.run(["bash", "-s", "--", arg], input=stubs + body, text=True,
                                 capture_output=True, env=dict(os.environ, HOME=str(home), MODE=mode,
-                                SERVER=str(SERVER), LISTENER=f"{LOOPBACK}:{address[1]}",
+                                SERVER=str(SERVER), LISTENER=f"{LOOPBACK}:{address[1]}", INTERRUPT=interrupt,
                                 UNAVAILABLE=f"{LOOPBACK}:{unavailable[1]}",
                                 CONFIG=json.dumps(status), OUR_RULE=json.dumps(original)), timeout=10)
+        if interrupt:
+            assert result.returncode == -signal.SIGKILL, (interrupt, result)
+        if retry:
+            assert result.stderr.count("interrupted installation") == 1, result
         if (home / "premature").exists():
             failures.append(f"published before protocol check on {mode}")
         if mode in ("never", "legacy", "replaced") and "Funnel remains off" not in result.stderr:
@@ -268,7 +328,6 @@ fake_funnel() {
     binary.rename(home / "new")
     shutil.copy(home / "running", binary)
     binary.chmod(0o700)
-    unit.write_text("old unit")
     build("failed_build")
     assert binary.read_bytes() == (home / "running").read_bytes()
     build()
@@ -281,10 +340,52 @@ fake_funnel() {
         failures.append("second build overwrote the verified executable")
     ok, calls = run("install.sh", other, "stopped", "--funnel")
     if (ok or calls != ["on"] or binary.read_bytes() != (home / "running").read_bytes()
-            or unit.read_text() != "old unit" or (home / "probes").read_text().split()[-1] != "old"):
+            or unit.read_text() != old_unit or (home / "probes").read_text().split()[-1] != "old"):
         failures.append("no rollback after building with the service stopped")
     if previous.exists():
         failures.append("left a stale backup after rollback")
+
+    def upgrade():
+        reset()
+        marker.write_text(ownership)
+        shutil.copy(home / "running", previous)
+        previous.chmod(0o755)
+
+    for failure in ("daemon-reload", "enable"):
+        upgrade()
+        ok, calls = run("install.sh", original, failure)
+        assert not ok and calls == ["off", "on"], failure
+        assert binary.read_bytes() == (home / "running").read_bytes() and unit.read_text() == old_unit
+        assert (home / "probes").read_text().split() == ["old"]
+
+    # Kill the remote shell itself. Neither EXIT nor a signal handler gets a turn.
+    interruptions = [
+        "off", "free", "unmarked", "staged", "unit", "port", "daemon-reload", "enable", "restart",
+        "checked", "verified", "marker", "on", "status", "published", "previous",
+    ]
+    during_rollback = ["old unit", "reloaded", "old staged", "old program", "old checked"]
+    for step in interruptions + during_rollback:
+        for mode in ("", "rollback"):
+            upgrade()
+            candidate = binary.read_bytes()
+            first = "rollback" if step in during_rollback else ""
+            ok, calls = run("install.sh", original, first, interrupt=step)
+            assert not ok and calls in (["off"], ["off", "on"]), (step, calls)
+            status = original if calls[-1] == "on" else {}
+            (home / "calls").unlink()
+            ok, calls = run("install.sh", status, mode, retry=True)
+            assert ok == (mode == ""), (step, mode, calls)
+            assert calls == (["off", "on"] if status else ["on"]), (step, mode, calls)
+            assert marker.read_text() == ownership and not (home / "exposed").exists()
+            assert not previous.exists() and not (base / "rollback").exists()
+            if ok:
+                assert binary.read_bytes() == candidate and " --direct " in unit.read_text()
+            else:
+                assert binary.read_bytes() == (home / "running").read_bytes()
+                assert unit.read_text() == old_unit and (home / "probes").read_text().split()[-1] == "old"
+    print(f"{len(interruptions)} interrupted upgrades and {len(during_rollback)} interrupted rollbacks "
+          "passed both retry paths.")
+
     reset()
     marker.write_text(ownership)
     ok, calls = run("install.sh", original, "stall_usage")
@@ -309,7 +410,7 @@ fake_funnel() {
         marker.write_text(ownership)
         ok, calls = run("install.sh", original, mode)
         if (ok or calls or not marker.exists() or marker.read_text() != ownership
-                or any(base.glob("rollback.*")) or unit.read_text()):
+                or (base / "rollback").exists() or unit.read_text() != old_unit):
             failures.append(f"changed a public server before confirming linger on {mode}")
     for mode in ["fail", "missing", "unavailable", "stuck", "late_failure"]:
         reset()
@@ -335,6 +436,7 @@ fake_funnel() {
     assert " --direct " in unit.read_text()
     previous_direct = unit.read_text().replace(" --direct ", " --direct --direct-lookup none ")
     unit.write_text(previous_direct)
+    (home / "live").write_text(probe.replace("VERSION", "prior"))
     marker.write_text(ownership)
     ok, calls = run("install.sh", original, "rollback")
     assert not ok and calls == ["off", "on"] and unit.read_text() == previous_direct
@@ -452,8 +554,7 @@ def key_privacy(address):
                 assert bytes([byte]) * 32 not in reply and f"{byte:02x}".encode() * 32 not in reply
 
 
-def check_log(server):
-    log = server.stderr.read()
+def check_log(log):
     assert "refused" in log and "joined" in log
     assert "ab" * 32 not in log.lower() and "12" * 32 not in log
 
@@ -470,7 +571,8 @@ def main():
         key.write_text("12" * 32)
         with subprocess.Popen([SERVER, folder / "data", f"{LOOPBACK}:0", "--key-file", key,
                                "--project-changes", "1000000", "--direct", "--direct-lookup", "none"],
-                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              start_new_session=True) as server:
             try:
                 line = server.stdout.readline().strip()
                 print(line)
@@ -496,9 +598,11 @@ def main():
                 check(folder, b"\0\0\0\1\x0f\0\0\0\1\0")  # Ready then Welcome.
                 key_privacy(address)
             finally:
-                server.terminate()
-                server.wait(timeout=5)
-            check_log(server)
+                # Like the unit, signal both processes. The door inherits stderr,
+                # so reaching EOF also checks that it exited within the deadline.
+                os.killpg(server.pid, signal.SIGTERM)
+                _, log = server.communicate(timeout=5)
+            check_log(log)
 
 
 if __name__ == "__main__":

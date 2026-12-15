@@ -78,6 +78,7 @@ impl Door {
         }
         options.listener.set_nonblocking(true)?;
         let (ready, started) = mpsc::sync_channel(1);
+        let (open, opening) = oneshot::channel();
         let (stop, shutdown) = oneshot::channel();
         let worker = thread::Builder::new()
             .name("moss-door".into())
@@ -85,7 +86,7 @@ impl Door {
                 let rt = runtime()?;
                 let result = rt.block_on(async {
                     tokio::select! {
-                        result = serve(options, relay, ip, ready) => result,
+                        result = serve(options, relay, ip, ready, opening) => result,
                         _ = shutdown => Ok(()),
                     }
                 });
@@ -98,7 +99,10 @@ impl Door {
             worker: Some(worker),
         };
         match started.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(()) => Ok(door),
+            Ok(()) => match open.send(()) {
+                Ok(()) => Ok(door),
+                Err(()) => Err(door.wait()),
+            },
             Err(mpsc::RecvTimeoutError::Disconnected) => Err(door.wait()),
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 // Drop signals cancellation, but never wait beyond the startup deadline.
@@ -179,6 +183,7 @@ async fn serve(
     relay: net::TcpListener,
     ip: bool,
     ready: mpsc::SyncSender<()>,
+    opening: oneshot::Receiver<()>,
 ) -> io::Result<()> {
     let listener = TcpListener::from_std(options.listener)?;
     let key = SecretKey::from_bytes(&options.key);
@@ -236,8 +241,14 @@ async fn serve(
     tokio::select! {
         _ = relay.join() => Err(io::Error::other("The relay stopped. Restart the door.")),
         result = health(&ep, &probe, target, ready) => result,
-        result = accept_quic(&ep, options.server, access) => result,
-        result = accept_tcp(listener, entrance) => result,
+        result = async {
+            // Leave early connections queued until launch accepts the first ping.
+            opening.await.map_err(io::Error::other)?;
+            tokio::select! {
+                result = accept_quic(&ep, options.server, access) => result,
+                result = accept_tcp(listener, entrance) => result,
+            }
+        } => result,
     }
 }
 
@@ -403,6 +414,49 @@ async fn health(
         result = echo_probe(probe, ep.id()) => result,
         result = check => result,
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn early_connections_wait_for_the_first_health_check() {
+    use tokio::io::AsyncWriteExt;
+
+    let bind = || net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let listener = bind();
+    listener.set_nonblocking(true).unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    client
+        .write_all(b"GET /ping HTTP/1.1\r\n\r\n")
+        .await
+        .unwrap();
+    let options = DoorOptions {
+        listener,
+        server: bind().local_addr().unwrap(),
+        key: [1; 32],
+        lookup: Lookup::None,
+        check: Box::new(|_| Ok(())),
+    };
+    let (ready, started) = mpsc::sync_channel(1);
+    let (open, opening) = oneshot::channel();
+    let worker = tokio::spawn(serve(options, bind(), false, ready, opening));
+    timeout(TEN, async {
+        while started.try_recv().is_err() {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(matches!(client.try_read(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    open.send(()).unwrap();
+    let mut reply = String::new();
+    timeout(TEN, client.read_to_string(&mut reply))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(reply.starts_with("HTTP/1.1 200 OK"));
+    worker.abort();
 }
 
 #[cfg(test)]

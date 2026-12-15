@@ -219,6 +219,7 @@ impl Session {
         Self::with_editor(join.0, setup)
     }
 
+    /// Another process hosts this share, including a server on loopback.
     /// Includes a new server share still waiting for its invitation.
     pub fn sharing_through_server(&self) -> bool {
         self.sharing.through_server()
@@ -270,7 +271,14 @@ impl Session {
                 "Moss still needs to check or upload {count} files."
             )),
             None if pending.is_empty() => {
-                pending.push("Moss hasn’t finished checking files for upload.".to_owned())
+                // Even a text edit schedules a rescan. An empty folder has
+                // nothing to upload while the worker catches up.
+                let empty = self.editor().folder().is_some_and(|folder| {
+                    std::fs::read_dir(folder.files()).is_ok_and(|mut files| files.next().is_none())
+                });
+                if !empty {
+                    pending.push("Moss hasn’t finished checking files for upload.".to_owned());
+                }
             }
             None => {}
         }
@@ -300,4 +308,44 @@ impl Session {
     pub fn follow_state(&self) -> FollowState {
         self.sharing.follow_state()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn loopback_uploads_warn_before_closing_even_without_a_saved_server() {
+    use crate::support::Rig;
+    let mut owner = Rig::new("Anna");
+    let server =
+        moss_sync::Server::start_with_key(owner.folder().join("relay"), 0, Some([7; 32])).unwrap();
+    owner
+        .profile
+        .add_server(
+            moss_sync::ServerLink {
+                address: server.address().into(),
+                key: [7; 32],
+            }
+            .into(),
+        )
+        .unwrap();
+    owner.begin_share().unwrap();
+    assert!(owner.sharing_through_server());
+    owner.until("invitation", |s| s.sharing().invite.is_some());
+    let mut guest = Rig::without_project("Ben");
+    guest.join(owner.sharing().invite.as_deref().unwrap());
+    guest.until("caught up", |s| {
+        s.sharing().unsent == 0 && s.sharing().uploads == Some(0)
+    });
+    guest.core.store.put_bytes(b"recording", "wav").unwrap();
+    guest.sharing.files.look_again();
+    guest.until("only audio left", |s| {
+        s.sharing().uploads == Some(1) && s.sharing().unsent == 0
+    });
+    assert!(
+        guest
+            .prepare_to_disconnect()
+            .unwrap()
+            .contains("upload 1 file")
+    );
+    guest.until("audio sent", |s| s.sharing().uploads == Some(0));
+    assert!(guest.prepare_to_disconnect().is_none());
 }
