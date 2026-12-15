@@ -7,8 +7,8 @@ use crate::{
     words::{Length, Position, bar_ticks, check, colour, position},
 };
 use moss_model::{
-    Choice, Clip, ClipId, ClipTarget, EditError, Editor, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS,
-    Stroke, Ticks, TrackKind,
+    Choice, Clip, ClipId, ClipTarget, EditError, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS, Stroke,
+    Ticks, TrackKind,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -371,8 +371,17 @@ impl Act for Join {
             match s.editor.join_clips(&ids) {
                 Ok(id) => joined.push(s.made(Thing::Region(id), self.r#as.as_deref())?),
                 Err(error) => {
+                    let muted: Vec<_> = group.iter().filter(|c| c.muted).map(|c| c.id).collect();
+                    let why = if !muted.is_empty() && muted.len() < ids.len() {
+                        format!(
+                            "unmute {} or leave them out before joining",
+                            s.region_names(&muted).join(", ")
+                        )
+                    } else {
+                        format!("{}: {error}", s.region_names(&ids).join(", "))
+                    };
                     for c in group {
-                        s.leave_out(&chosen, c, error.to_string())?;
+                        s.leave_out(&chosen, c, why.clone())?;
                     }
                 }
             }
@@ -430,7 +439,8 @@ struct Set {
     /// #RRGGBB or auto.
     colour: Option<String>,
     mute: Option<bool>,
-    /// A position capped at the next region on this track, "next" or "off".
+    /// A position is capped at the next region when this action runs.
+    /// "next" follows later changes on this track. "off" stops looping.
     /// Change stretch_percent and follow_tempo in a separate action first.
     loop_until: Option<String>,
     gain_db: Option<f64>,
@@ -442,6 +452,8 @@ struct Set {
     fade_out_curve: Option<i8>,
     /// Crossfade into the next touching region using fade_out_ms.
     fade_type: Option<Fade>,
+    /// Requires a track without Flex Time. Enabling Slicing or Polyphonic
+    /// plays reversed regions forward. Use bounce_in_place to keep the edits.
     reverse: Option<bool>,
     /// Audio duration, 25 to 400 percent of original.
     stretch_percent: Option<f64>,
@@ -521,6 +533,16 @@ impl Act for Set {
                 }
                 setting = Some(Loop::Until(end));
             }
+            if self.reverse == Some(true)
+                && !moss_model::FlexMode::allows_reverse(
+                    s.project().track(c.track).and_then(|track| track.flex),
+                )
+            {
+                let track = s.name_of(Thing::Track(c.track));
+                return Err(Problem::new(format!(
+                    "Move this region to a track without Flex, turn off Flex on {track}, or use bounce_in_place and reverse the bounce."
+                )));
+            }
             let ids = &[c.id];
             s.editor.group("Change Region", |e| {
                 if let Some(n) = &self.name {
@@ -538,12 +560,10 @@ impl Act for Set {
                 if let Some(v) = self.gain_db {
                     e.set_clip_gain(ids, v)?;
                 }
-                if self.fade_in_ms.is_some() || self.fade_out_ms.is_some() {
-                    e.set_clip_fades(
-                        ids,
-                        self.fade_in_ms.unwrap_or(c.fade_in_ms),
-                        self.fade_out_ms.unwrap_or(c.fade_out_ms),
-                    )?;
+                for (incoming, ms) in [(true, self.fade_in_ms), (false, self.fade_out_ms)] {
+                    if let Some(ms) = ms {
+                        e.set_fade_length(ids, incoming, ms)?;
+                    }
                 }
                 for (incoming, curve) in [(true, self.fade_in_curve), (false, self.fade_out_curve)]
                 {
@@ -636,69 +656,12 @@ impl Act for Part {
         if b <= a {
             return Err(Problem::new("choose an end after the start"));
         }
-        let clips: Vec<_> = s
-            .project()
-            .clips()
-            .filter(|c| tracks.contains(&c.track) && c.start < b && c.repeats_until > a)
-            .cloned()
-            .collect();
-        let mut copies = vec![];
-        for c in clips {
-            // Only a partial first pass needs its own copy. Full passes can loop.
-            let first = a.max(c.start);
-            let pass = first - (first - c.start) % c.length;
-            let end = c.repeats_until.min(b);
-            let mut copy = |pass, from, until| -> Result<(), Problem> {
-                let id = copy_pass(s.editor, &c, pass, from, until, at - a)?;
-                copies.push(id);
-                Ok(())
-            };
-            if first > pass {
-                copy(pass, first, end.min(pass + c.length))?;
-                if end > pass + c.length {
-                    copy(pass + c.length, pass + c.length, end)?;
-                }
-            } else {
-                copy(pass, first, end)?;
-            }
-        }
+        let copies = s.editor.duplicate_part(&tracks, a, b, at)?;
         if copies.is_empty() {
             return Err(Problem::new("choose tracks with regions in the range"));
         }
         Ok(json!({"regions":s.region_names(&copies)}))
     }
-}
-
-fn copy_pass(
-    e: &mut Editor,
-    c: &Clip,
-    pass: Ticks,
-    from: Ticks,
-    until: Ticks,
-    by: Ticks,
-) -> Result<ClipId, EditError> {
-    let original = ClipTarget {
-        clip: c.id,
-        track: c.track,
-        start: c.start,
-    };
-    let id = e.copy_clips(&[original], false)?[0];
-    e.loop_clips(&[id], Loop::Off)?;
-    if from > pass {
-        e.trim_left(&[(id, c.start + from - pass)])?;
-    }
-    if until < pass + c.length {
-        e.trim_right(&[(id, c.start + until - pass)])?;
-    }
-    e.move_clips(&[ClipTarget {
-        clip: id,
-        track: c.track,
-        start: from + by,
-    }])?;
-    if until > pass + c.length {
-        e.loop_clips(&[id], Loop::Until(until + by))?;
-    }
-    Ok(id)
 }
 
 /// Choose a whole take or comp by number from read takes. Both count from 1.
@@ -750,8 +713,13 @@ impl Act for Comp {
             }
             let take = if let Some(n) = n {
                 let take = f.takes.get(n.wrapping_sub(1)).ok_or_else(folder)?;
-                if end <= take.start || start >= take.end {
-                    return Err(Problem::new("choose a take that covers this part"));
+                if start < take.start || end > take.end {
+                    let from = position(c.to_timeline(take.start), s.bars());
+                    let to = position(c.to_timeline(take.end), s.bars());
+                    let id = s.name_of(Thing::Region(c.id));
+                    return Err(Problem::new(format!(
+                        "{id}: take {n} covers {from} to {to}. Shorten the part or choose another take."
+                    )));
                 }
                 Some(take.id)
             } else {

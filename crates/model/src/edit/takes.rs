@@ -632,9 +632,13 @@ impl Editor {
         let Some((first, others)) = sections.split_first() else {
             return Err(EditError::Impossible("this comp is silent everywhere"));
         };
-        if clip.looped != Loop::Off && !others.is_empty() {
+        if clip.looped != Loop::Off
+            && (!others.is_empty()
+                || first.start != clip.source_start
+                || first.end != clip.source_end)
+        {
             return Err(EditError::Impossible(
-                "switch off the loop of this region first; its parts cannot repeat together",
+                "Switch off the loop first. Flattening would change what repeats.",
             ));
         }
         let mut regions = vec![clip.id];

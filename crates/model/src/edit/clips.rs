@@ -798,6 +798,11 @@ impl Editor {
                     "only regions on the same track can be joined",
                 ));
             }
+            if others.iter().any(|c| c.muted != first.muted) {
+                return Err(EditError::Impossible(
+                    "Unmute the muted regions or leave them out before joining.",
+                ));
+            }
             if first.kind == TrackKind::Audio
                 && others
                     .iter()
@@ -847,9 +852,28 @@ impl Editor {
                 return Ok(first.id);
             }
             if first.kind == TrackKind::Audio {
-                return Err(EditError::Impossible(
-                    "only audio regions that were split before can be joined",
-                ));
+                let why = if clips.iter().any(|c| c.looped != Loop::Off) {
+                    "Turn off looping before joining these recordings."
+                } else if others.iter().any(|c| c.gain_db != first.gain_db) {
+                    "Match the region gains before joining, or use Bounce in Place."
+                } else if clips.windows(2).any(|p| p[0].end() < p[1].start) {
+                    "Close the gap between the regions before joining."
+                } else if clips.windows(2).any(|p| p[0].end() > p[1].start) {
+                    "Remove the overlap between the regions before joining."
+                } else if others
+                    .iter()
+                    .any(|c| (c.source, c.chosen) != (first.source, first.chosen))
+                {
+                    "Choose parts of the same recording or use Bounce in Place."
+                } else if others.iter().any(|c| {
+                    (c.follow_tempo, c.reverse, c.stretch)
+                        != (first.follow_tempo, first.reverse, first.stretch)
+                }) {
+                    "Match Follow Tempo, Reverse and Stretch before joining."
+                } else {
+                    "Choose consecutive parts of the source recording or use Bounce in Place."
+                };
+                return Err(EditError::Impossible(why));
             }
             if others
                 .iter()

@@ -295,11 +295,31 @@ impl FlexMap {
         Self(slice(&self.0), Some(slice(clock)))
     }
 
-    /// Whether a marker holds the hit at this frame already.
-    pub(crate) fn holds(&self, frame: i64) -> bool {
-        let next = self.0.partition_point(|point| point.frame < frame);
-        let near = &self.0[next.saturating_sub(1)..self.0.len().min(next + 1)];
-        (near.iter()).any(|point| (point.frame - frame).abs() <= SAME_HIT)
+    /// Edge markers hold the cut, not nearby attacks. A detected attack
+    /// exactly at the cut still belongs to this pass.
+    pub(crate) fn hit_frames(
+        &self,
+        edges: (FlexPoint, FlexPoint),
+        transients: impl Iterator<Item = i64>,
+    ) -> Vec<i64> {
+        let (first, last) = edges;
+        let start = self.0.partition_point(|p| p.frame <= first.frame);
+        let end = self.0.partition_point(|p| p.frame < last.frame);
+        let markers = &self.0[start.min(end)..end];
+        let free = transients.filter(|&frame| {
+            if !(first.frame..last.frame).contains(&frame) {
+                return false;
+            }
+            let next = markers.partition_point(|p| p.frame < frame);
+            // Another microphone of the same pass may be a little early or late.
+            !markers[next.saturating_sub(1)..markers.len().min(next + 1)]
+                .iter()
+                .any(|p| (p.frame - frame).abs() <= SAME_HIT)
+        });
+        let mut frames: Vec<_> = markers.iter().map(|p| p.frame).chain(free).collect();
+        frames.sort_unstable();
+        frames.dedup();
+        frames
     }
 
     pub fn changes_tempo(&self) -> bool {

@@ -76,6 +76,18 @@ impl Editor {
         mode: FlexMode,
         options: QuantizeOptions,
     ) -> Result<crate::Retimed, EditError> {
+        self.quantize_recording_on(clip, transients, options.grid(grid)?, mode, options)
+    }
+
+    /// A grid may follow changes of beat length within this pass.
+    pub fn quantize_recording_on(
+        &mut self,
+        clip: ClipId,
+        transients: &[i64],
+        grid: crate::SwingGrid,
+        mode: FlexMode,
+        options: QuantizeOptions,
+    ) -> Result<crate::Retimed, EditError> {
         self.edit(ChangeKind::Edit, "Quantize Audio", |editor| {
             let track = editor.find_clip(clip)?.track;
             let done = editor.quantize_audio_with(clip, transients, grid, options)?;
@@ -245,26 +257,21 @@ impl Editor {
         grid: Ticks,
         strength: f64,
     ) -> Result<(), EditError> {
-        self.quantize_audio_with(
-            clip,
-            transients,
-            grid,
-            QuantizeOptions {
-                strength,
-                ..Default::default()
-            },
-        )
-        .map(drop)
+        let options = QuantizeOptions {
+            strength,
+            ..Default::default()
+        };
+        self.quantize_audio_with(clip, transients, options.grid(grid)?, options)
+            .map(drop)
     }
 
     fn quantize_audio_with(
         &mut self,
         clip: ClipId,
         transients: &[i64],
-        grid: Ticks,
+        lines: crate::SwingGrid,
         options: QuantizeOptions,
     ) -> Result<crate::Retimed, EditError> {
-        let lines = options.grid(grid)?;
         let mut done = crate::Retimed::default();
         self.edit(ChangeKind::Edit, "Quantize Audio", |editor| {
             let scope = editor.gesture.as_ref();
@@ -483,14 +490,9 @@ impl Editor {
         to: &dyn Fn(i64, f64) -> f64,
     ) -> Vec<(FlexPoint, f64)> {
         let (first, last) = flexing.edges;
-        let markers = flexing.map.points().iter().map(|point| point.frame);
-        let free = transients.iter().copied();
-        let free = free.filter(|frame| !flexing.map.holds(*frame));
-        let mut frames: Vec<_> = (markers.chain(free))
-            .filter(|frame| (first.frame..last.frame).contains(frame))
-            .collect();
-        frames.sort_unstable();
-        frames.dedup();
+        let frames = flexing
+            .map
+            .hit_frames(flexing.edges, transients.iter().copied());
         let mut hits: Vec<(FlexPoint, f64)> = Vec::new();
         for frame in frames {
             let tick = flexing.tick_of(frame);
@@ -720,6 +722,26 @@ mod tests {
         .unwrap();
         assert!(!map(&e, x).is_empty());
         assert!(map(&e, y).is_empty());
+    }
+
+    #[test]
+    fn boundary_does_not_compete_with_the_first_hit() {
+        let (mut e, [x, _, _]) = kit();
+        let mode = FlexMode::Slicing;
+        e.quantize_recording_with(
+            x,
+            &[360, 25000],
+            BEAT,
+            mode,
+            QuantizeOptions {
+                strength: 0.5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(map(&e, x).heard_at(360.), 180.);
+        e.quantize_recording(x, &[360, 25000], BEAT, mode).unwrap();
+        assert_eq!(map(&e, x).heard_at(360.), 0.);
     }
 
     #[test]

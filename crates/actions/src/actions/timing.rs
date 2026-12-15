@@ -5,10 +5,13 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::events::{Choose, Linked, no_match};
 use super::{Act, Action, action};
 use crate::Problem;
-use crate::stage::{Regions, Stage};
+use crate::names::Thing;
+use crate::stage::{Chosen, Regions, Stage};
 use crate::words::Length;
+use std::collections::BTreeSet;
 
 const GROUP: &str = "Timing";
 
@@ -48,6 +51,8 @@ pub(super) const ACTIONS: &[Action] = &[
 #[serde(deny_unknown_fields)]
 struct Quantize {
     regions: Regions,
+    /// Limit this edit to matching notes. Choose MIDI regions only. Controllers stay in place.
+    choose: Option<Choose>,
     /// The smallest step, such as "1/16".
     grid: Length,
     /// Where the second of every two steps lies, in percent from 1 to 99. 50 is straight
@@ -67,6 +72,8 @@ struct Quantize {
 #[serde(deny_unknown_fields)]
 struct Swing {
     regions: Regions,
+    /// Limit this edit to matching notes. Choose MIDI regions only. Controllers stay in place.
+    choose: Option<Choose>,
     /// The notes that swing in pairs: "1/8" for jazz and blues, "1/16" for funk and house.
     grid: Length,
     /// Where the second of every two steps will lie, in percent from 25 to 75. 50 is
@@ -78,13 +85,14 @@ struct Swing {
 
 /// Bring what is played in some regions to the beginnings in others, for example the bass
 /// to the kick drum. Only what is near enough to a counterpart goes there; what lies
-/// between two of those moves in proportion.
+/// between two of those moves in proportion. Beyond the matches, interpolate
+/// to the fixed edges of each region. Use make_independent for aliases of the reference.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Align {
     /// What moves.
     regions: Regions,
-    /// What it is brought to. This stays as it is.
+    /// What it is brought to. These regions stay still even when included in regions.
     to: Regions,
     /// The furthest way that a beginning may go. The default is "1/32".
     within: Option<Length>,
@@ -116,6 +124,8 @@ struct ApplyGroove {
 #[serde(deny_unknown_fields)]
 struct Humanize {
     regions: Regions,
+    /// Limit this edit to matching notes. Choose MIDI regions only. Controllers stay in place.
+    choose: Option<Choose>,
     /// The furthest way that a beginning goes in either direction, up to 50 milliseconds.
     timing_ms: Option<f64>,
     /// The largest change of velocity in either direction, up to 60.
@@ -135,17 +145,22 @@ impl Act for Quantize {
             strength: percent("strength", self.strength, 100.)?,
             range: range * moss_model::TICKS_PER_SHOWN_TICK,
         };
-        let grid = options.grid(step)?;
+        let grid = meter_grid(&self.grid, options.grid(step)?)?;
         let bars = stage.bars().clone();
         let chosen = stage.regions(&self.regions)?;
-        let regions = stage.retimings(&chosen)?;
+        let regions = targets(stage, &chosen, self.choose.as_ref())?;
         let (audio, midi): (Vec<_>, Vec<_>) = regions.into_iter().partition(|r| r.mode.is_some());
-        let mut report = move_regions(stage, &midi, Moves::Beginnings, "Quantize", &|onset| {
-            Onset {
+        let mut report = move_regions(
+            stage,
+            &midi,
+            self.choose,
+            Moves::Beginnings,
+            "Quantize",
+            &|_, onset| Onset {
                 at: options.place(grid, &bars, onset.at),
                 ..onset
-            }
-        })?;
+            },
+        )?;
         let mut moved = Vec::new();
         let mut hits = 0;
         let mut stayed = 0;
@@ -157,10 +172,10 @@ impl Act for Quantize {
             .with_groups(true, &Default::default(), |editor| {
                 for region in &audio {
                     let Some(mode) = region.mode else { continue };
-                    match editor.quantize_recording_with(
+                    match editor.quantize_recording_on(
                         region.clip,
                         &region.transients,
-                        step,
+                        grid,
                         mode,
                         options,
                     ) {
@@ -196,10 +211,17 @@ impl Act for Swing {
         let now = swing_grid(stage, &self.grid, self.now)?;
         let grid = swing_grid(stage, &self.grid, Some(self.amount))?;
         let bars = stage.bars().clone();
-        retime(stage, &self.regions, Moves::Time, "Swing", &|onset| Onset {
-            at: grid.bend_from(&now, &bars, onset.at),
-            ..onset
-        })
+        retime(
+            stage,
+            &self.regions,
+            self.choose,
+            Moves::Time,
+            "Swing",
+            &|_, onset| Onset {
+                at: grid.bend_from(&now, &bars, onset.at),
+                ..onset
+            },
+        )
     }
 }
 
@@ -212,18 +234,51 @@ impl Act for Align {
             .transpose()?;
         let within = within.unwrap_or(moss_model::TICKS_PER_WHOLE / 32) as f64;
         let strength = percent("strength", self.strength, 100.0)?;
-        let reference: Vec<f64> = reference_onsets(stage, &self.to)?
+        let references = stage.regions(&self.to)?;
+        let reference: Vec<f64> = reference_onsets(stage, &references)?
             .iter()
             .map(|o| o.at)
             .collect();
         // Only regions that can actually move should influence the anchors.
-        let chosen = stage.regions(&self.regions)?;
-        let regions = stage.retimings(&chosen)?;
+        let mut chosen = stage.regions(&self.regions)?;
+        // A reference in "all" is already aligned. A distinct alias would
+        // write into the reference, even if only the alias was selected.
+        let fixed: BTreeSet<_> = references.clips.iter().map(|c| c.id).collect();
+        chosen.clips.retain(|c| !fixed.contains(&c.id));
+        let mut regions = stage.retimings(&chosen)?;
+        let eligible = regions.len();
+        for c in &chosen.clips {
+            if !regions.iter().any(|r| r.clip == c.id) {
+                continue;
+            }
+            let partners = stage.editor.quantize_partners(c.id)?;
+            if let Some(reference) = references.clips.iter().find(|other| {
+                partners.contains(&other.id)
+                    || ((c.kind == moss_model::TrackKind::Instrument || c.chosen.is_some())
+                        && other.source == c.source)
+            }) {
+                let name = stage.name_of(Thing::Region(reference.id));
+                let advice = if c.kind == moss_model::TrackKind::Instrument {
+                    "Use make_independent on the target first."
+                } else {
+                    "Choose a different, independent reference."
+                };
+                stage.leave_out(
+                    &chosen,
+                    c,
+                    format!("Align would move the reference {name}. {advice}"),
+                )?;
+                regions.retain(|r| r.clip != c.id);
+            }
+        }
+        if eligible > 0 && regions.is_empty() {
+            return Err(no_match(stage));
+        }
         let mut played = Vec::new();
         for region in &regions {
             if let Some(clip) = stage.project().clip(region.clip) {
                 let hits: Vec<_> = region.transients.iter().map(|&frame| (frame, 1.)).collect();
-                let onsets = stage.project().onsets(clip, &hits);
+                let onsets = stage.project().audible_onsets(clip, &hits);
                 played.extend(onsets.iter().map(|o| o.at));
             }
         }
@@ -235,12 +290,19 @@ impl Act for Align {
             .iter()
             .map(|(from, to)| milliseconds(tempo, *from, *to).abs());
         let way = ways.sum::<f64>() / anchors.pairs().len().max(1) as f64;
-        let mut report = move_regions(stage, &regions, Moves::Beginnings, "Align", &|onset| {
-            Onset {
-                at: onset.at + (anchors.place(onset.at) - onset.at) * strength,
+        let mut report = move_regions(
+            stage,
+            &regions,
+            None,
+            Moves::Beginnings,
+            "Align",
+            &|clip, onset| Onset {
+                at: onset.at
+                    + (anchors.place_in(onset.at, clip.start as f64, clip.end() as f64) - onset.at)
+                        * strength,
                 ..onset
-            }
-        })?;
+            },
+        )?;
         report["with_counterpart"] = json!(anchors.pairs().len());
         report["of"] = json!(played.len());
         report["average_distance_before_ms"] = json!((way * 10.).round() / 10.);
@@ -255,18 +317,25 @@ impl Act for ApplyGroove {
             percent("timing", self.timing, 100.0)?,
             percent("velocity", self.velocity, 0.0)?,
         );
-        let played = reference_onsets(stage, &self.from)?;
+        let references = stage.regions(&self.from)?;
+        let played = reference_onsets(stage, &references)?;
         let bars = stage.bars().clone();
-        let groove = Groove::of(&played, &bars, step, self.bars.unwrap_or(1));
+        let grid = meter_grid(
+            &self.grid,
+            SwingGrid::new(step, SwingGrid::STRAIGHT)
+                .ok_or_else(|| Problem::new("choose a grid"))?,
+        )?;
+        let groove = Groove::on_grid(&played, &bars, grid, self.bars.unwrap_or(1));
         let groove = groove.ok_or_else(|| {
             Problem::new("a groove has 1 to 16 bars, and something must be played there")
         })?;
         let mut report = retime(
             stage,
             &self.regions,
+            None,
             Moves::Beginnings,
             "Apply Groove",
-            &|onset| {
+            &|_, onset| {
                 let (at, strength) = groove.place(&bars, onset.at);
                 let strength = strength.unwrap_or(onset.strength);
                 Onset {
@@ -277,16 +346,10 @@ impl Act for ApplyGroove {
         )?;
         // Measure each offset at the bar where it was played, including ramps.
         let tempo = stage.project().tempo();
-        let grid = SwingGrid::new(step, SwingGrid::STRAIGHT)
-            .ok_or_else(|| Problem::new("choose a grid"))?;
         let mut offsets = vec![Vec::new(); groove.steps().len()];
         for onset in &played {
             let line = grid.nearest(&bars, onset.at);
-            let tick = line.round() as Ticks;
-            let bar = bars.at(tick);
-            let index = (bar.index % self.bars.unwrap_or(1)) * bar.signature.bar_length() / step
-                + (tick - bar.start) / step;
-            if let Some(list) = offsets.get_mut(index as usize) {
+            if let Some(list) = offsets.get_mut(groove.index(&bars, line)) {
                 list.push(milliseconds(tempo, line, onset.at));
             }
         }
@@ -314,9 +377,10 @@ impl Act for Humanize {
         retime(
             stage,
             &self.regions,
+            self.choose,
             Moves::Beginnings,
             "Humanize",
-            &|onset| {
+            &|_, onset| {
                 // From the place itself, so that the notes of a chord stay together and the
                 // order in which regions come does not matter.
                 let place = seed ^ onset.at.to_bits().rotate_left(17);
@@ -340,59 +404,102 @@ fn random(seed: u64) -> f64 {
     (x ^ (x >> 31)) as f64 / u64::MAX as f64 * 2.0 - 1.0
 }
 
+fn targets(
+    stage: &mut Stage,
+    chosen: &Chosen,
+    choose: Option<&Choose>,
+) -> Result<Vec<moss_model::Retiming>, Problem> {
+    if choose.is_some()
+        && let Some(c) = chosen
+            .clips
+            .iter()
+            .find(|c| c.kind == moss_model::TrackKind::Audio)
+    {
+        let id = stage.name_of(Thing::Region(c.id));
+        return Err(Problem::new(format!(
+            "{id} is a recording. Omit choose or select only MIDI regions."
+        )));
+    }
+    stage.retimings(chosen)
+}
+
 fn retime(
     stage: &mut Stage,
     regions: &Regions,
+    choose: Option<Choose>,
     moves: Moves,
     label: &str,
-    to: &dyn Fn(Onset) -> Onset,
+    to: &dyn Fn(&moss_model::Clip, Onset) -> Onset,
 ) -> Result<Value, Problem> {
     let chosen = stage.regions(regions)?;
-    let regions = stage.retimings(&chosen)?;
-    move_regions(stage, &regions, moves, label, to)
+    let regions = targets(stage, &chosen, choose.as_ref())?;
+    move_regions(stage, &regions, choose, moves, label, to)
 }
 
 fn move_regions(
     stage: &mut Stage,
     regions: &[moss_model::Retiming],
+    choose: Option<Choose>,
     moves: Moves,
     label: &str,
-    to: &dyn Fn(Onset) -> Onset,
+    to: &dyn Fn(&moss_model::Clip, Onset) -> Onset,
 ) -> Result<Value, Problem> {
-    let mut seen = std::collections::BTreeSet::new();
+    let before = Linked::new(stage, regions.iter().map(|r| r.clip));
+    let mut without_match = Vec::new();
+    let mut selected = choose.as_ref().map(|_| BTreeSet::new());
+    let mut seen = BTreeSet::new();
     let mut shared = Vec::new();
     for r in regions {
         let Some(c) = stage.project().clip(r.clip) else {
             continue;
         };
+        if let (Some(q), Some(selected)) = (&choose, &mut selected) {
+            let picked = q.pick(stage, c, regions.len())?;
+            if picked.is_empty() {
+                without_match.push(c.id);
+                continue;
+            }
+            selected.extend(picked.into_iter().map(|n| (c.id, n.id)));
+        }
         let can_share = c.kind == moss_model::TrackKind::Instrument || c.chosen.is_some();
         if (can_share && !seen.insert(c.source)) || c.repeats_until > c.end() {
             shared.push(stage.name_of(crate::names::Thing::Region(r.clip)));
         }
     }
-    let done = stage.editor.retime(regions, moves, label, to)?;
+    if selected.as_ref().is_some_and(BTreeSet::is_empty) {
+        return Err(no_match(stage));
+    }
+    let (done, controllers) =
+        stage
+            .editor
+            .retime_with(regions, moves, label, selected.as_ref(), to)?;
     let moved_with: Vec<_> = (done.together.iter())
         .map(|&clip| stage.name_of(crate::names::Thing::Region(clip)))
         .collect();
-    Ok(json!({
+    let mut answer = json!({
+        "controllers_moved":controllers,
         "moved_with": moved_with,
         "shared_or_looped":shared,
         "regions": regions.len(),
         "notes_moved": done.notes,
         "hits_moved": done.hits,
         "could_not_move": done.stayed,
-    }))
+    });
+    if !without_match.is_empty() {
+        answer["without_match"] = json!(stage.region_names(&without_match));
+    }
+    before.report(stage, &mut answer);
+    Ok(answer)
 }
 
-fn reference_onsets(stage: &mut Stage, regions: &Regions) -> Result<Vec<Onset>, Problem> {
-    let chosen = stage.regions(regions)?;
+fn reference_onsets(stage: &mut Stage, chosen: &Chosen) -> Result<Vec<Onset>, Problem> {
     let mut all = Vec::new();
     for clip in &chosen.clips {
         let first = match crate::stage::onsets(stage.project(), stage.hits, clip) {
             Ok(first) => first,
             Err(e) if e.is_early => return Err(e),
             Err(e) => {
-                stage.leave_out(&chosen, clip, e.text)?;
+                stage.leave_out(chosen, clip, e.text)?;
                 continue;
             }
         };
@@ -414,8 +521,21 @@ fn step(stage: &Stage, length: &Length) -> Result<Ticks, Problem> {
 
 fn swing_grid(stage: &Stage, step: &Length, swing: Option<f64>) -> Result<SwingGrid, Problem> {
     let swing = within("swing", swing, 50.0, 25.0, 75.0)? / 100.0;
-    let step = self::step(stage, step)?;
-    SwingGrid::new(step, swing).ok_or_else(|| Problem::new("there is no such grid"))
+    let grid = SwingGrid::new(self::step(stage, step)?, swing)
+        .ok_or_else(|| Problem::new("there is no such grid"))?;
+    meter_grid(step, grid)
+}
+
+fn meter_grid(length: &Length, grid: SwingGrid) -> Result<SwingGrid, Problem> {
+    let Some(count) = length.0.trim().trim_end_matches('s').strip_suffix("beat") else {
+        return Ok(grid);
+    };
+    count
+        .trim()
+        .parse()
+        .ok()
+        .and_then(|n| grid.in_beats(n))
+        .ok_or_else(|| Problem::new("Give a positive number of beats."))
 }
 
 fn percent(name: &str, value: Option<f64>, default: f64) -> Result<f64, Problem> {

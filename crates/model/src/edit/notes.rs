@@ -327,14 +327,9 @@ impl Editor {
             let at = clip.map_or(note.start, |c| c.to_timeline(note.start));
             let tick = options.place(lines, self.project.bars(), at as f64).round() as Ticks;
             let start = clip.map_or(tick, |c| c.to_source(tick));
-            // A note can cross a split if the other half still plays it here.
-            // An alias elsewhere does not make it audible here.
             if let Some(clip) = clip
-                && !windows.iter().any(|c| {
-                    c.track == clip.track
-                        && (c.source_start..c.source_end).contains(&start)
-                        && c.to_timeline(start) == tick
-                })
+                && (!clip.stays_visible(&windows, note.start, start)
+                    || start > MAX_TIME - note.length)
             {
                 return *note;
             }
@@ -564,11 +559,15 @@ impl Editor {
             let mut new: BTreeMap<_, _> = (steps.iter())
                 .map(|&(tick, value)| (tick, value as f32))
                 .collect();
-            // Nothing plays after the end of the source.
+            // A manually extended region can play beyond the source end.
             let goes_on = editor
                 .project
                 .source(source)
-                .is_some_and(|s| range.end < s.end);
+                .is_some_and(|s| range.end < s.end)
+                || editor
+                    .project
+                    .clips()
+                    .any(|c| c.source == source && range.end < c.source_end);
             if goes_on && !lane.iter().any(|c| c.tick == range.end) {
                 new.extend(before(range.end).map(|was| (range.end, was)));
             }
@@ -819,6 +818,34 @@ mod tests {
             colour: None,
         };
         Editor::with_session(person, 1, Clock::fixed(1000))
+    }
+
+    #[test]
+    fn piano_roll_quantize_cannot_move_into_a_muted_split() {
+        let mut e = editor();
+        let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+        let clip = e.add_midi_clip(track, 0, 4 * BEAT, "Keys").unwrap();
+        let source = e.project().clip(clip).unwrap().source;
+        let ids = e
+            .add_notes(
+                source,
+                &[NewNote {
+                    start: BEAT,
+                    length: BEAT / 2,
+                    key: 60,
+                    velocity: 80,
+                }],
+            )
+            .unwrap();
+        let right = e.split_clips(&[clip], 2 * BEAT).unwrap();
+        e.mute_clips(&right, true).unwrap();
+        e.quantize_notes_in(clip, &ids, 2 * BEAT, Default::default())
+            .unwrap();
+        assert_eq!(e.project().notes(source)[0].start, BEAT);
+        e.mute_clips(&right, false).unwrap();
+        e.quantize_notes_in(clip, &ids, 2 * BEAT, Default::default())
+            .unwrap();
+        assert_eq!(e.project().notes(source)[0].start, 2 * BEAT);
     }
 
     #[test]

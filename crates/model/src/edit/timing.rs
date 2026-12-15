@@ -44,7 +44,9 @@ pub struct Retimed {
 }
 
 #[derive(Default)]
-struct Handled {
+struct Handled<'a> {
+    selected: Option<&'a BTreeSet<(ClipId, NoteId)>>,
+    controllers_moved: usize,
     notes: BTreeSet<NoteId>,
     controls: BTreeSet<ControlId>,
     hits: BTreeSet<(crate::SourceId, i64)>,
@@ -63,10 +65,18 @@ impl Project {
         Ok(())
     }
 
-    /// What begins in a region, on the timeline, in the first pass of a loop:
-    /// notes, or the flex markers and `transients` of a recording. These are frames
-    /// of the file with how clear they are.
+    /// Inspect the first pass including the stored Flex marker at the cut.
+    /// For listening and timing references use `audible_onsets`.
     pub fn onsets(&self, clip: &Clip, transients: &[(i64, f64)]) -> Vec<Onset> {
+        self.first_pass(clip, transients, true)
+    }
+
+    /// Notes or hits in playback order, without markers that only hold a cut.
+    pub fn audible_onsets(&self, clip: &Clip, transients: &[(i64, f64)]) -> Vec<Onset> {
+        self.first_pass(clip, transients, false)
+    }
+
+    fn first_pass(&self, clip: &Clip, transients: &[(i64, f64)], stored: bool) -> Vec<Onset> {
         if clip.kind == TrackKind::Instrument {
             let notes = self.notes(clip.source);
             let shown = notes.iter().filter(|note| clip.shows(note.start));
@@ -81,22 +91,58 @@ impl Project {
         else {
             return Vec::new();
         };
-        let map = self.flex(clip.source);
-        let found = |frame: i64| transients.iter().find(|t| t.0 == frame).map(|t| t.1);
-        let markers = map.points().iter().map(|point| point.frame);
-        let mut hits: Vec<(i64, f64)> = markers.map(|f| (f, found(f).unwrap_or(1.0))).collect();
-        hits.extend(transients.iter().filter(|hit| !map.holds(hit.0)));
-        hits.retain(|hit| (first.frame..last.frame).contains(&hit.0));
-        hits.sort_unstable_by_key(|hit| hit.0);
-        let onsets = hits.into_iter().map(|(frame, strength)| Onset {
-            at: clip.tick_of_frame(recording, map.heard_at(frame as f64)),
-            strength,
-        });
-        onsets.collect()
+        let (map, edges) = if stored || self.track(clip.track).is_some_and(|t| t.flex.is_some()) {
+            (self.flex(clip.source), (first, last))
+        } else {
+            let plain = |p: crate::FlexPoint| crate::FlexPoint::new(p.heard_at, p.heard_at);
+            (crate::FlexMap::default(), (plain(first), plain(last)))
+        };
+        let mut frames = map.hit_frames(edges, transients.iter().map(|t| t.0));
+        if stored
+            && first.frame < last.frame
+            && map.points().binary_search(&first).is_ok()
+            && frames.first() != Some(&first.frame)
+        {
+            frames.insert(0, first.frame);
+        }
+        if clip.reversed {
+            frames.reverse();
+        }
+        let strengths: std::collections::BTreeMap<_, _> = transients.iter().copied().collect();
+        frames
+            .into_iter()
+            .map(|frame| Onset {
+                at: clip.tick_of_frame(recording, map.heard_at(frame as f64)),
+                strength: strengths.get(&frame).copied().unwrap_or(1.),
+            })
+            .collect()
     }
 }
 
 impl Clip {
+    /// Split halves share one placement. Every audible placement must
+    /// still show the event, including aliases outside the selection.
+    pub(super) fn stays_visible(&self, windows: &[&Clip], old: Ticks, new: Ticks) -> bool {
+        if old == new {
+            return true;
+        }
+        if !(0..=MAX_TIME).contains(&new) {
+            return false;
+        }
+        windows
+            .iter()
+            .filter(|c| c.shows(old) && (!c.muted || c.id == self.id))
+            .all(|c| {
+                c.shows(new)
+                    || windows.iter().any(|other| {
+                        other.track == c.track
+                            && other.muted == c.muted
+                            && other.shows(new)
+                            && other.to_timeline(new) == c.to_timeline(new)
+                    })
+            })
+    }
+
     fn shows(&self, source_tick: Ticks) -> bool {
         (self.source_start..self.source_end).contains(&source_tick)
     }
@@ -117,15 +163,33 @@ impl Editor {
         label: &str,
         to: &dyn Fn(Onset) -> Onset,
     ) -> Result<Retimed, EditError> {
+        self.retime_with(regions, moves, label, None, &|_, onset| to(onset))
+            .map(|(done, _)| done)
+    }
+
+    /// Choose notes in the region where they were selected. A note selection
+    /// leaves controllers alone. Also return the number of moved controllers.
+    pub fn retime_with(
+        &mut self,
+        regions: &[Retiming],
+        moves: Moves,
+        label: &str,
+        selected: Option<&BTreeSet<(ClipId, NoteId)>>,
+        to: &dyn Fn(&Clip, Onset) -> Onset,
+    ) -> Result<(Retimed, usize), EditError> {
         self.edit(ChangeKind::Edit, label, |editor| {
             let mut all = Retimed::default();
-            let mut done = Handled::default();
+            let mut done = Handled {
+                selected,
+                ..Default::default()
+            };
             for region in regions {
                 let clip = editor.find_clip(region.clip)?;
+                let place = |onset| to(&clip, onset);
                 if clip.kind == TrackKind::Instrument {
-                    editor.retime_notes(&clip, moves, label, to, &mut done, &mut all)?;
+                    editor.retime_notes(&clip, moves, label, &place, &mut done, &mut all)?;
                 } else {
-                    editor.retime_hits(region, &clip, to, &mut done, &mut all)?;
+                    editor.retime_hits(region, &clip, &place, &mut done, &mut all)?;
                 }
             }
             // Copies of a take can share a map but play on different tracks.
@@ -138,7 +202,7 @@ impl Editor {
                     editor.enable_timing(clip.track, mode)?;
                 }
             }
-            Ok(all)
+            Ok((all, done.controllers_moved))
         })
     }
 
@@ -152,16 +216,11 @@ impl Editor {
         all: &mut Retimed,
     ) -> Result<(), EditError> {
         let source = clip.source;
-        // The other half of a region that has been split shows the same notes.
-        let windows: Vec<Clip> = (self.project.clips())
-            .filter(|other| {
-                other.source == source
-                    && other.track == clip.track
-                    && other.start - other.source_start == clip.start - clip.source_start
-            })
-            .cloned()
+        let windows: Vec<_> = self
+            .project
+            .clips()
+            .filter(|c| c.source == source)
             .collect();
-        let is_shown = |tick: Ticks| windows.iter().any(|window| window.shows(tick));
         let place = |tick: Ticks, strength: f64| {
             to(Onset {
                 at: clip.to_timeline(tick) as f64,
@@ -172,21 +231,25 @@ impl Editor {
 
         let mut moved: Vec<Note> = Vec::new();
         for note in self.project.notes(source).iter() {
-            if !clip.shows(note.start) || !done.notes.insert(note.id) {
+            if !clip.shows(note.start)
+                || done
+                    .selected
+                    .is_some_and(|ids| !ids.contains(&(clip.id, note.id)))
+                || !done.notes.insert(note.id)
+            {
                 continue;
             }
             let strength = f64::from(note.velocity) / 127.0;
             let new = place(note.start, strength);
-            let mut start = in_source(new.at);
-            if !is_shown(start) {
-                start = note.start;
-                all.stayed += 1;
-            }
+            let start = in_source(new.at);
             let length = match moves {
                 Moves::Beginnings => note.length,
                 Moves::Time => (in_source(place(note.end(), strength).at) - start).max(1),
             };
-            let start = start.clamp(0, MAX_TIME - length);
+            if !clip.stays_visible(&windows, note.start, start) || start > MAX_TIME - length {
+                all.stayed += 1;
+                continue;
+            }
             let velocity = match new.strength == strength {
                 true => note.velocity,
                 false => (new.strength * 127.0).round().clamp(1.0, 127.0) as u8,
@@ -202,20 +265,29 @@ impl Editor {
                 moved.push(new);
             }
         }
+        let controls: Vec<Control> = if moves == Moves::Time && done.selected.is_none() {
+            (self.project.controls(source).iter())
+                .filter(|control| clip.shows(control.tick) && done.controls.insert(control.id))
+                .filter_map(|control| {
+                    let tick = in_source(place(control.tick, 0.).at);
+                    if tick == control.tick {
+                        return None;
+                    }
+                    if !clip.stays_visible(&windows, control.tick, tick) {
+                        all.stayed += 1;
+                        return None;
+                    }
+                    Some(Control { tick, ..*control })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         // Also if nothing moves: whoever may not change these notes should know.
         self.change_notes(source, &moved, label)?;
-
-        if moves == Moves::Time {
-            let controls: Vec<Control> = (self.project.controls(source).iter())
-                .filter(|control| clip.shows(control.tick) && done.controls.insert(control.id))
-                .map(|control| Control {
-                    tick: in_source(place(control.tick, 0.0).at).max(0),
-                    ..*control
-                })
-                .collect();
-            if !controls.is_empty() {
-                self.change_controls(source, &controls, label)?;
-            }
+        if !controls.is_empty() {
+            done.controllers_moved += controls.len();
+            self.change_controls(source, &controls, label)?;
         }
         Ok(())
     }
