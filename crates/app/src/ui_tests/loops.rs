@@ -136,7 +136,7 @@ fn the_selected_regions_loop_together(cx: &mut TestAppContext) {
     let other = r.document.update(r.cx, |w, cx| {
         let other = w.edit(cx, |e| {
             let track = e.add_track(TrackKind::Instrument, "Shaker", Some(TRACK))?;
-            e.add_midi_clip(track, BAR, BAR, "Shaker")
+            e.add_midi_clip(track, BAR, 3 * BAR / 2, "Shaker")
         });
         w.select(Some(TRACK), vec![id, other.unwrap()], cx);
         other.unwrap()
@@ -150,7 +150,7 @@ fn the_selected_regions_loop_together(cx: &mut TestAppContext) {
     let after = [id, other].map(|id| looped(&mut r, id).0);
     assert_eq!(after, [Loop::Off; 2], "one step for both");
 
-    // One that ends elsewhere keeps its loop.
+    // One that loops to another time keeps doing so.
     r.document.update(r.cx, |w, cx| {
         w.edit(cx, |e| e.loop_clips(&[other], Loop::Until(6 * BAR)));
     });
@@ -272,6 +272,13 @@ fn the_loop_handle_leaves_with_the_region(cx: &mut TestAppContext) {
     assert_eq!(handle(&mut r), None, "zoomed away from the pointer");
     let at = edge(&mut r, 2 * BAR, 0.3);
     assert_eq!(hover(&mut r, at).1, Some(id));
+    // Escape ends a drag, with the pointer elsewhere.
+    let to = edge(&mut r, 3 * BAR, 0.3);
+    r.drag_moves(at, to, Modifiers::default());
+    r.press("escape", false);
+    assert_eq!(looped(&mut r, id).0, Loop::Off);
+    assert_eq!(handle(&mut r), None, "dragged away");
+    assert_eq!(hover(&mut r, at).1, Some(id));
     r.document
         .update(r.cx, |w, cx| w.edit(cx, |e| e.delete_clips(&[id])));
     assert_eq!(handle(&mut r), None);
@@ -292,9 +299,28 @@ fn the_first_copy_is_not_pasted_onto_the_original(cx: &mut TestAppContext) {
         assert_eq!(starts(&mut r), [BAR, 2 * BAR]);
         r.press("cmd-z", false);
     }
-    // What was cut leaves room for itself.
+    // Nor when a copy before it ends where it begins.
+    let strip = r.in_seek_strip(0);
+    r.click(strip);
+    r.press("cmd-v", false);
+    let strip = r.in_seek_strip(0);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [0, BAR, 2 * BAR]);
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    // What was cut leaves room for itself, until the cut is undone.
     r.click(at);
     assert_eq!(r.selected(), [id]);
+    r.press("cmd-x", false);
+    r.press("cmd-z", false);
+    assert_eq!(starts(&mut r), [BAR]);
+    let strip = r.in_seek_strip(BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [BAR, 2 * BAR]);
+    r.press("cmd-z", false);
+    r.click(at);
     r.press("cmd-x", false);
     let strip = r.in_seek_strip(BAR);
     r.click(strip);

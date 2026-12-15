@@ -580,6 +580,7 @@ impl Timeline {
         }
         self.focus.focus(window, cx);
         self.hover = None;
+        self.loop_edge = None;
         self.document.update(cx, Workspace::dismiss_notice);
         let position = event.position;
         let tick = self.tick_under(position);

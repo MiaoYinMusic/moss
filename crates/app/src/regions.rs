@@ -149,6 +149,12 @@ pub struct Pasted {
 }
 
 impl Pasted {
+    /// The main track of a stack stands for those in it.
+    fn is_on(&self, track: TrackId, project: &Project) -> bool {
+        let mut clips = self.ids.iter().filter_map(|id| project.clip(*id));
+        self.track == track || clips.any(|c| c.track == track)
+    }
+
     /// Where they are now. Somebody else may have moved or deleted them.
     fn range(&self, project: &Project) -> Option<Range<Ticks>> {
         let clips = self.ids.iter().filter_map(|id| project.clip(*id));
@@ -421,7 +427,8 @@ impl Timeline {
             return;
         }
         self.clipboard = Clipboard::copy(w);
-        let copied = w.selection().track.filter(|_| !cut).map(|track| Pasted {
+        // Also after a cut, for when it is undone.
+        let copied = w.selection().track.map(|track| Pasted {
             ids: w.selection().regions.clone(),
             track,
             start: 0,
@@ -451,10 +458,12 @@ impl Timeline {
         // Never on top of what was copied, or of another copy. While stopped, the
         // playhead already waits behind the last one.
         let project = self.document.read(cx).project();
-        let before = self.pasted.iter().filter(|p| p.track == track);
-        let at = before
-            .filter_map(|p| p.range(project))
-            .fold(at, |at, p| if p.contains(&at) { p.end } else { at });
+        let taken = self.pasted.iter().filter(|p| p.is_on(track, project));
+        let taken: Vec<_> = taken.filter_map(|p| p.range(project)).collect();
+        let mut at = at;
+        while let Some(range) = taken.iter().find(|range| range.contains(&at)) {
+            at = range.end;
+        }
         let pasted = self.document.update(cx, |w, cx| {
             if !w.session().closed(track, false)
                 && w.project()
@@ -608,12 +617,13 @@ impl Timeline {
                 cross: crossing.is_some(),
             };
         }
-        let is_title = y < clip_title_bottom(self.viewport.track_height());
+        let height = self.viewport.track_height();
+        let is_title = y < clip_title_bottom(height).min(height / 2.);
         let at_loop = c.repeats_until as f64 - tick < edge;
         if is_title && at_loop {
             return Part::Loop;
         }
-        if y > self.viewport.track_height() - 16. {
+        if y > height - 16. {
             if left {
                 return Part::Left;
             }
@@ -640,7 +650,7 @@ impl Timeline {
         }
         // As in Logic Pro, the rest of the right edge loops in its upper half. The
         // lower half of both edges trims.
-        let upper = y < self.viewport.track_height() / 2.;
+        let upper = y < height / 2.;
         if at_loop && (upper || c.looped != Loop::Off) {
             return Part::Loop;
         }
@@ -954,8 +964,8 @@ impl Timeline {
         for c in w.selected_regions().chain(extra) {
             let takes_part = match drag.part {
                 Part::Curve { .. } | Part::Fade { .. } => false,
-                // Such as all microphones of the drums. Others keep their loops.
-                Part::Loop => c.repeats_until == anchor.repeats_until,
+                // One that loops to another time keeps doing so.
+                Part::Loop => c.looped == Loop::Off || c.repeats_until == anchor.repeats_until,
                 _ => true,
             };
             if !takes_part && c.id != anchor.id {
