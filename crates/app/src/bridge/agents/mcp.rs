@@ -29,9 +29,9 @@ fn tools() -> Value {
         tool("do",r#"Edit in order as one undo step. Use as for later references and a fresh id per request. Retry with the same label and actions. Send jobs alone. Example {"label":"Set tempo","actions":[{"do":"set_tempo","at":"1","bpm":112}]}"#,
             json!({"label":string,"id":string,"actions":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"object","properties":{"do":string},"required":["do"]}}}),&["label","actions"]),
         tool("undo",r#"Undo a step by this agent. Use the returned integer, for example {"step":2}"#,json!({"step":number}),&["step"]),
-        tool("measure",r#"Queue integrated LUFS, peak, RMS and bands in dBFS. Mix or track after pan includes region gain and fades. Region alone excludes both and spectrum. Then call job and check remarks for missing sounds. Example {"from":"1","to":"5","track":"t2"}"#,json!({"from":string,"to":string,"track":string,"region":string}),&[]),
+        tool("measure",r#"Measure integrated LUFS, peak, RMS and bands in dBFS. Mix or track after pan includes gain and fades. Audio region alone excludes both and spectrum. MIDI region measures its track. Use tracks or each (1 bar, 1 beat, section, or hit for a recording) for up to 500 rows. Check remarks. After 25 seconds use the returned job number. Example {"from":"1","to":"5","track":"t2"}"#,json!({"from":string,"to":string,"track":string,"tracks":{"type":"array","items":string,"minItems":1},"region":string,"each":string}),&[]),
         tool("transport",r#"Local playback only. Give at for seek, from and to for cycle, in bars. Example {"action":"play","at":"2.3"}"#,json!({"action":{"type":"string","enum":["play","stop","seek","cycle","cycle_off"]},"at":string,"from":string,"to":string}),&["action"]),
-        tool("job",r#"Wait for a result, which can be collected once. After 25 seconds it gives the progress (0 to 1) instead. Or request cancellation. Example {"job":1,"cancel":false}"#,json!({"job":number,"cancel":{"type":"boolean"}}),&["job"])
+        tool("job",r#"Wait for a result. The last 100 results can be read again. After 25 seconds it gives the progress (0 to 1) instead. Or request cancellation. Example {"job":1,"cancel":false}"#,json!({"job":number,"cancel":{"type":"boolean"}}),&["job"])
     ]})
 }
 

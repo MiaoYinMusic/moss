@@ -331,10 +331,18 @@ impl ProjectFolder {
         let mut local = self.local.clone();
         change(&mut local);
         // 0.2.1 rewrites local on every open, dropping everything after the invite.
-        if local.inputs != self.local.inputs || local.window_extra != self.local.window_extra {
+        let extra =
+            local.inputs != self.local.inputs || local.window_extra != self.local.window_extra;
+        if extra {
             local.write_extra(&self.path)?;
         }
-        write_local(&self.path, LOCAL, LOCAL_HEADER, &local)?;
+        if let Err(error) = write_local(&self.path, LOCAL, LOCAL_HEADER, &local) {
+            // Reopening must not restore inputs from a failed change.
+            if extra {
+                self.local.write_extra(&self.path)?;
+            }
+            return Err(error);
+        }
         self.local = local;
         Ok(())
     }

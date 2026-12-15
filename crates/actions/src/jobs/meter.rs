@@ -3,7 +3,7 @@
 use moss_session::{SAMPLE_RATE, Session};
 use serde_json::{Value, json};
 use std::f64::consts::TAU;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 const N: usize = 2048;
@@ -67,38 +67,114 @@ impl Meter {
             self.bands[band] += (x * x + y * y) / N as f64;
         }
     }
-    fn finish(mut self) -> Value {
+    fn finish(&mut self) -> Value {
         if !self.block.is_empty() {
             self.analyze();
         }
         let db = |x: f64| (x > 0.).then(|| (200. * x.log10()).round() / 10.);
-        let rms = |e: f64| db((e / (2 * self.count.max(1)) as f64).sqrt());
-        let levels = self.levels.finish();
+        let frames = std::mem::take(&mut self.count);
+        let rms = |e: f64| db((e / (2 * frames.max(1)) as f64).sqrt());
+        let levels = self.levels.finish_interval();
         let round = |v: f64| v.is_finite().then(|| (v * 10.).round() / 10.);
         json!({
-            "frames":self.count, "peak_dbfs":round(levels.peak_dbfs), "rms_dbfs":db(levels.rms),
+            "frames":frames, "peak_dbfs":round(levels.peak_dbfs), "rms_dbfs":db(levels.rms),
             "loudness_lufs": round(levels.loudness_lufs),
-            "band_edges_hz":EDGES, "bands_dbfs":self.bands.map(rms)
+            "band_edges_hz":EDGES, "bands_dbfs":std::mem::take(&mut self.bands).map(rms)
         })
     }
 }
 
-pub(super) fn measure(path: &Path, frames: usize, progress: &AtomicUsize) -> Result<Value, String> {
-    let mut meter = Meter::new();
-    Session::read_render(path, |chunk, fraction| {
-        if progress.load(Relaxed) == usize::MAX {
-            return false;
-        }
-        // The full mix renderer includes a tail. Only meter the requested time.
-        let n = chunk.len().min(2 * frames.saturating_sub(meter.count));
-        meter.add(&chunk[..n]);
-        progress.fetch_max((fraction * 100.) as usize, Relaxed);
-        true
-    })?;
-    if progress.load(Relaxed) == usize::MAX {
-        return Err("Cancelled".into());
+pub(super) fn measure(
+    paths: &[PathBuf],
+    plan: &super::measure::Plan,
+    progress: &AtomicUsize,
+) -> Result<Value, String> {
+    if paths.len() != plan.names.len() {
+        return Err("A track render is missing. Measure the tracks again.".into());
     }
-    Ok(meter.finish())
+    let mut columns = vec![
+        "track",
+        "from",
+        "to",
+        "peak_dbfs",
+        "rms_dbfs",
+        "loudness_lufs",
+        "bands_dbfs",
+    ];
+    if plan.windows.first().is_some_and(|w| w.hit.is_some()) {
+        columns.extend(["seconds", "strength"]);
+    }
+    let mut rows = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let mut meter = Meter::new();
+        let mut cursor = 0;
+        let mut windows = plan.windows.iter().peekable();
+        Session::read_render(path, |chunk, fraction| {
+            if progress.load(Relaxed) == usize::MAX {
+                return false;
+            }
+            let end = cursor + chunk.len() / 2;
+            let mut samples = chunk;
+            while cursor < end
+                && let Some(window) = windows.peek()
+            {
+                let range = &window.frames;
+                if cursor < range.start {
+                    // Run the filters through the lead-in and the gaps between hits.
+                    let n = range.start.min(end) - cursor;
+                    for &[l, r] in samples[..2 * n].as_chunks::<2>().0 {
+                        meter.levels.add(l.into(), r.into());
+                    }
+                    cursor += n;
+                    samples = &samples[2 * n..];
+                    if cursor == range.start {
+                        meter.levels.finish_interval();
+                    }
+                    continue;
+                }
+                let n = range.end.min(end) - cursor;
+                meter.add(&samples[..2 * n]);
+                cursor += n;
+                samples = &samples[2 * n..];
+                if cursor == range.end {
+                    let levels = meter.finish();
+                    if plan.table {
+                        let mut row =
+                            vec![json!(plan.names[i]), json!(window.from), json!(window.to)];
+                        row.extend(columns[3..7].iter().map(|&key| levels[key].clone()));
+                        if let Some((seconds, strength)) = window.hit {
+                            row.extend([
+                                json!((seconds * 1e6).round() / 1e6),
+                                json!((strength * 1000.).round() / 1000.),
+                            ]);
+                        }
+                        rows.push(Value::Array(row));
+                    } else {
+                        rows.push(levels);
+                    }
+                    windows.next();
+                }
+            }
+            progress.fetch_max(
+                ((i as f64 + fraction) * 100. / paths.len() as f64) as usize,
+                Relaxed,
+            );
+            true
+        })?;
+        if progress.load(Relaxed) == usize::MAX {
+            return Err("Cancelled".into());
+        }
+        if windows.peek().is_some() {
+            return Err("The render ended early. Measure a shorter range.".into());
+        }
+    }
+    let mut answer = if plan.table {
+        json!({"columns":columns,"rows":rows,"band_edges_hz":EDGES})
+    } else {
+        rows.pop().ok_or("Choose a longer range to measure.")?
+    };
+    answer["remarks"] = json!(plan.remarks);
+    Ok(answer)
 }
 #[cfg(test)]
 mod tests {

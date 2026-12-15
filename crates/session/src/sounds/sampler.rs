@@ -300,6 +300,7 @@ pub(super) fn finish(
     let c = p
         .clip(id)
         .ok_or_else(|| SessionError::say("This region was removed. Select another region."))?;
+    result.remarks.push("The new Sampler strip starts at 0 dB, centered, with Stereo Out and no sends. It does not copy the original volume, pan, mute, output, sends or effects. The samples include the rendered effects.".into());
     let (start, end) = piece.range;
     let repeats_until = c.repeats_until;
     let mut cuts = match at {

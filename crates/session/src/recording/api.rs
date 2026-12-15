@@ -71,6 +71,16 @@ pub struct InterruptedRecording {
 }
 
 impl Session {
+    /// Playback keeps its original plan until recording ends. A piano roll
+    /// edit now would disagree with what the musician is playing along to.
+    pub fn check_note_edit(&self) -> Result<(), &'static str> {
+        if self.transport().recording {
+            Err("Stop recording before editing notes or moving the playhead.")
+        } else {
+            Ok(())
+        }
+    }
+
     /// A synthetic input never requires microphone permission.
     pub fn has_offline_input(&self) -> bool {
         self.recording.input_is_fed || self.core.is_offline
@@ -98,6 +108,10 @@ impl Session {
             let _ = self.arm_for_recording(&ids, track, on, false);
             return;
         }
+        self.arm_linked(track, on, &[]);
+    }
+
+    pub(crate) fn arm_linked(&mut self, track: TrackId, on: bool, priority: &[TrackId]) {
         let mut tracks = self.linked(track, moss_model::Field::GROUP_RECORD_ENABLE);
         tracks.remove(&track);
         // A group must not send the keyboard to a track without an instrument.
@@ -108,7 +122,18 @@ impl Session {
                 || self.strip_selection.contains(&other)
         });
         let mut changed = false;
-        for other in tracks.into_iter().chain([track]) {
+        // Arming displaces the previous user of an input. Apply named
+        // strips last, in reverse order, and finally the clicked strip.
+        let named: Vec<_> = priority
+            .iter()
+            .copied()
+            .filter(|id| tracks.remove(id))
+            .collect();
+        for other in tracks
+            .into_iter()
+            .chain(named.into_iter().rev())
+            .chain([track])
+        {
             changed |= self.arm_one(other, on);
         }
         if changed {

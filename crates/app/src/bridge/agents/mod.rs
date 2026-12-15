@@ -55,6 +55,7 @@ struct Call {
     args: Value,
     // "selected" must not follow a later click while waiting for analysis.
     pointing: Option<Pointing>,
+    measurement: Option<Value>,
     received: Instant,
     progress: u64,
     next: Instant,
@@ -189,7 +190,7 @@ impl Agents {
         }
         // Drain cancellations and disconnects before choosing one call for this tick.
         self.clients.retain_mut(|c| {
-            if c.receive() {
+            if c.receive(s) {
                 true
             } else {
                 c.cancel_jobs(s);
@@ -243,13 +244,13 @@ impl Agents {
     /// Take our completions before Workspace drains the human's jobs.
     pub fn collect(&mut self, s: &mut Session) {
         for c in &mut self.clients {
-            for (&id, job) in &mut c.jobs {
-                if job.state["finished"] != true {
-                    job.state = c.desk.job(s, id).unwrap_or_else(
-                        |e| serde_json::json!({"job":id,"finished":true,"error":e.text}),
-                    );
-                }
-            }
+            c.jobs.retain(|&id, job| {
+                let Ok(state) = c.desk.job(s, id) else {
+                    return false;
+                };
+                job.state = state;
+                job.state["finished"] != true
+            });
         }
     }
 }
@@ -286,7 +287,7 @@ impl Client {
         self.cancel_jobs(s);
         self.peer.reply(Reply::Closed(reason.into()));
     }
-    fn receive(&mut self) -> bool {
+    fn receive(&mut self, s: &mut Session) -> bool {
         if !self.peer.alive() {
             return false;
         }
@@ -296,7 +297,15 @@ impl Client {
             };
             match msg {
                 Request::Hello { .. } => return false,
-                Request::Cancel(key) => self.calls.retain(|call| call.key != key),
+                Request::Cancel(key) => self.calls.retain(|call| {
+                    if call.key == key
+                        && call.measurement.is_some()
+                        && let Some(id) = call.args["job"].as_u64()
+                    {
+                        self.desk.cancel(s, id);
+                    }
+                    call.key != key
+                }),
                 Request::Call { key, tool, args } => {
                     if self.calls.len() >= 16 || !args.is_object() {
                         return false;
@@ -307,6 +316,7 @@ impl Client {
                         tool,
                         args,
                         pointing: None,
+                        measurement: None,
                         received: now,
                         progress: 0,
                         next: now,
@@ -345,10 +355,24 @@ impl Client {
                 {
                     self.jobs.entry(id).or_insert(Job {
                         label,
-                        state: Value::Null,
+                        state: serde_json::json!({"job":id,"finished":false,"progress":null}),
                     });
+                    if call.tool == "measure" {
+                        // Wait on the same queue as job. Keep the submission for timeout.
+                        call.tool = "job".into();
+                        call.args = serde_json::json!({"job":id});
+                        call.measurement = Some(result);
+                        self.calls.push_front(call);
+                        return;
+                    }
                 }
-                self.peer.reply(Reply::Answer(key, Ok(result)));
+                let answer = match call.measurement {
+                    Some(queued) if result["finished"] != true => Ok(queued),
+                    Some(_) if result["error"].is_string() => Err(result),
+                    Some(_) => Ok(result["result"].clone()),
+                    None => Ok(result),
+                };
+                self.peer.reply(Reply::Answer(key, answer));
             }
             Err(e) if e.is_early && call.received.elapsed() < Duration::from_secs(120) => {
                 call.progress += 1;
@@ -476,6 +500,7 @@ mod tests {
             tool: tool.into(),
             args,
             pointing: None,
+            measurement: None,
             received: Instant::now().checked_sub(waited).unwrap(),
             progress: 0,
             next: Instant::now(),
@@ -490,5 +515,69 @@ mod tests {
         assert!(client.is_ready(&call("job", json!({"job":2}), now)));
         client.jobs.insert(1, state(true));
         assert!(client.is_ready(&call("job", json!({"job":1}), now)));
+    }
+
+    #[test]
+    fn measure_waits_on_its_job_without_submitting_it_twice() {
+        let mut rig = crate::bridge::support::Rig::new("Anna");
+        let (peer, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        other
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut reader = std::io::BufReader::new(other);
+        let mut reply = || {
+            let bytes = wire::line(&mut reader, wire::MAX).unwrap().unwrap();
+            let Reply::Answer(3, Ok(data)) = serde_json::from_slice(&bytes).unwrap() else {
+                panic!(
+                    "expected a measure answer, got {}",
+                    String::from_utf8_lossy(&bytes)
+                )
+            };
+            data
+        };
+        let mut c = Client::new(1, "Codex".into(), Peer::start(peer).unwrap(), true);
+        let measure = || Call {
+            key: 3,
+            tool: "measure".into(),
+            args: json!({"from":"1","to":"2"}),
+            pointing: None,
+            measurement: None,
+            received: Instant::now(),
+            progress: 1,
+            next: Instant::now(),
+        };
+        c.run(&mut rig, measure());
+        let mut call = c
+            .calls
+            .pop_front()
+            .expect("keep the call until the job finishes");
+        assert!(!c.is_ready(&call));
+        call.received -= WAIT_FOR_JOB;
+        assert!(c.is_ready(&call));
+        c.run(&mut rig, call);
+        assert_eq!(c.jobs.len(), 1);
+        assert_eq!(reply()["job"], 1);
+        c.cancel_jobs(&mut rig);
+        c.run(&mut rig, measure());
+        let call = c.calls.pop_front().unwrap();
+        let mut agents = Agents::default();
+        agents.clients.push_back(c);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !agents.clients[0].is_ready(&call) {
+            assert!(Instant::now() < deadline);
+            rig.tick();
+            agents.collect(&mut rig);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let c = &mut agents.clients[0];
+        c.run(&mut rig, call);
+        let result = reply();
+        assert_eq!(result["frames"], 96000);
+        assert!(result.get("job").is_none());
+        assert_eq!(
+            c.execute(&mut rig, &Pointing::default(), "job", &json!({"job":2}))
+                .unwrap()["result"],
+            result
+        );
     }
 }

@@ -28,7 +28,7 @@ impl Session {
         if !(0..MAX_TIME).contains(&at) {
             return Err(TOO_LONG.into());
         }
-        self.place_midi(path, at, midi_file::read(path)?, None)
+        self.place_midi(path, at, midi_file::read(path)?, None, &mut Vec::new())
     }
 
     pub(crate) fn place_midi(
@@ -37,6 +37,7 @@ impl Session {
         at: Ticks,
         mut song: Song,
         by: Option<&crate::AgentEdit>,
+        remarks: &mut Vec<String>,
     ) -> Result<Vec<ClipId>, SessionError> {
         let mut skipped = Vec::new();
         let mut limited = 0;
@@ -78,8 +79,12 @@ impl Session {
                     .collect()
             })
         })?;
+        let mut report = |text: String| {
+            self.core.notice(&text);
+            remarks.push(text);
+        };
         if limited > 0 {
-            self.core.notice(format!(
+            report(format!(
                 "MIDI import adjusted tempos outside 20 to 400 BPM ({limited})."
             ));
         }
@@ -105,7 +110,7 @@ impl Session {
         }
         if !skipped.is_empty() {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            self.core.notice(format!(
+            report(format!(
                 "MIDI import of “{name}” left out {}.",
                 skipped.join(", ")
             ));

@@ -214,25 +214,57 @@ impl Session {
         track: Option<TrackId>,
         range: BounceRange,
     ) -> Result<JobId, SessionError> {
-        let format = Format::Float32;
-        if let Some(id) = track {
-            let options = ExportOptions {
-                format,
-                range,
-                render: RenderOptions {
-                    include_volume_pan: true,
-                    ..Default::default()
-                },
-            };
-            self.export(
-                BounceSource::Tracks(vec![id]),
-                folder,
-                options,
-                Purpose::Measure,
-            )
-        } else {
-            self.render_mix(&folder.join("Mix.wav"), range, format, Purpose::Measure)
+        self.render_measurements(folder, &[track.unwrap_or(TrackId::OUTPUT)], range)
+    }
+
+    /// One snapshot, one file per strip in caller order. Stereo Out taps the mix.
+    pub fn render_measurements(
+        &mut self,
+        folder: &Path,
+        tracks: &[TrackId],
+        range: BounceRange,
+    ) -> Result<JobId, SessionError> {
+        let range = self.bounce_range(range)?;
+        if tracks.is_empty() || !folder.is_dir() {
+            return Err(SessionError::say(
+                "Choose tracks and a folder for measurement.",
+            ));
         }
+        let project = self.project();
+        let mut pieces = Vec::new();
+        for (index, &id) in tracks.iter().enumerate() {
+            let strip = project
+                .track(id)
+                .ok_or_else(|| SessionError::say("Choose a track that is still in the song."))?;
+            let mix = id == TrackId::OUTPUT;
+            let clips = if strip.kind == moss_model::TrackKind::Bus {
+                let sources = project.upstream([id]);
+                project
+                    .clips()
+                    .filter(|c| sources.contains(&c.track))
+                    .map(|c| c.id)
+                    .collect()
+            } else {
+                project.clips_on(id).map(|c| c.id).collect()
+            };
+            pieces.push(Piece {
+                name: strip.name.clone(),
+                range,
+                clips,
+                tracks: if mix { vec![] } else { vec![id] },
+                path: Some(folder.join(format!("{}.wav", index + 1))),
+            });
+        }
+        self.enqueue(Request {
+            pieces,
+            skipped_muted: false,
+            purpose: Purpose::Measure,
+            format: Format::Float32,
+            render: RenderOptions {
+                include_volume_pan: true,
+                ..Default::default()
+            },
+        })
     }
 
     fn render_mix(
@@ -321,25 +353,7 @@ impl Session {
             FilesPerBounce::Track
         };
         let range = self.bounce_range(options.range)?;
-        // Keep a metered folder as one signal. Export still splits its strips.
-        let (mut pieces, skipped_muted) = if matches!(purpose, Purpose::Measure)
-            && let BounceSource::Tracks(selected) = &source
-            && let [id] = selected.as_slice()
-            && self.project().stack_kind(*id) == Some(moss_model::StackKind::Folder)
-        {
-            (
-                vec![Piece {
-                    name: "Folder".into(),
-                    tracks: vec![*id],
-                    clips: BTreeSet::new(),
-                    range,
-                    path: None,
-                }],
-                false,
-            )
-        } else {
-            source.pieces(self.project(), grouping, false)?
-        };
+        let (mut pieces, skipped_muted) = source.pieces(self.project(), grouping, false)?;
         let mut used = BTreeSet::new();
         for piece in &mut pieces {
             if regions {

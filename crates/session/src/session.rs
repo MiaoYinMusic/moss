@@ -875,12 +875,14 @@ impl Session {
                 "There are too few inputs. Choose a lower input or select fewer audio tracks.",
             ));
         }
+        let previous = self.core.mix.inputs.clone();
+        let mut changed = Vec::new();
         let mut first = input.first;
         let mut assigned = Vec::new();
         for &id in &ids {
             let channels = InputChannels { first, ..input };
             if self.track_input(id) != channels {
-                self.recording.take_input_level(&self.core, id);
+                changed.push(id);
                 self.core.mix.inputs.insert(id, channels);
             }
             if self.core.mix.armed.contains(&id) {
@@ -888,12 +890,20 @@ impl Session {
             }
             first += input.count();
         }
+        // Do not change monitoring, meters or arms until the settings are safe.
+        if let Err(error) = self.core.remember_inputs() {
+            self.core.mix.inputs = previous;
+            return Err(error);
+        }
+        for id in changed {
+            self.recording.take_input_level(&self.core, id);
+        }
         let mut armed = std::mem::take(&mut self.core.mix.armed);
         armed.retain(|&id| ids.contains(&id) || !assigned.contains(&self.track_input(id)));
         self.core.mix.armed = armed;
         self.core.changed.tracks = true;
         self.recording.track_changed(&mut self.core);
-        self.core.remember_inputs()
+        Ok(())
     }
 
     /// Keep the original targets while macOS asks for microphone permission.
@@ -933,7 +943,7 @@ impl Session {
             }
         } else {
             let selection = std::mem::replace(&mut self.strip_selection, ids);
-            self.arm_track(lead, on);
+            self.arm_linked(lead, on, &members);
             self.strip_selection = selection;
         }
         Ok(())
@@ -1728,6 +1738,29 @@ mod group_tests {
         s.rename_tracks(&[keys, pad], "Keys").unwrap();
         assert_eq!(s.history().len(), n + 1);
         assert_eq!(s.project().track(pad).unwrap().name, "Keys");
+    }
+
+    #[test]
+    fn the_lead_and_then_the_first_strip_win_each_input() {
+        let (mut s, _, a, b) = kit();
+        let _input = s.use_offline_input(2);
+        let c = s
+            .edit(|e| e.add_track(TrackKind::Audio, "Other", None))
+            .unwrap();
+        let mono = InputChannels {
+            first: 0,
+            stereo: false,
+        };
+        s.set_track_inputs(&[a, b], mono).unwrap();
+        s.set_track_inputs(&[c], InputChannels { first: 1, ..mono })
+            .unwrap();
+        s.set_groups_active(false);
+        for (first, last) in [(b, c), (c, b)] {
+            s.arm_for_recording(&[a, first, last], a, true, false)
+                .unwrap();
+            assert!(s.track_state(a).armed && s.track_state(first).armed);
+            assert!(!s.track_state(last).armed);
+        }
     }
 
     #[test]

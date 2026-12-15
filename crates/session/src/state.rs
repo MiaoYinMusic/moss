@@ -326,7 +326,7 @@ impl Core {
         }
         let inputs = self.mix.inputs.clone();
         let saved = folder.update_local(|local| local.inputs = inputs);
-        saved.map_err(|error| SessionError::Io("The input could not be remembered", error))
+        saved.map_err(|error| SessionError::Io("The input could not be remembered. Check that the project folder is writable and try again", error))
     }
 
     pub fn track_kind(&self, track: TrackId) -> Option<TrackKind> {

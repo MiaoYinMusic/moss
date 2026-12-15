@@ -65,6 +65,17 @@ impl Client {
                         "Collect completed jobs before starting more work.",
                     ));
                 }
+                if req
+                    .actions
+                    .iter()
+                    .any(|a| a["do"] == "arm_tracks" && a["on"] == true)
+                {
+                    use crate::macos::{self, MicrophoneAccess};
+                    let denied =
+                        !s.has_offline_input() && macos::microphone() == MicrophoneAccess::Denied;
+                    self.desk
+                        .set_microphone_denied(denied.then_some(macos::MICROPHONE_DENIED));
+                }
                 match self.desk.perform(s, p, &req)? {
                     Outcome::Done(result) => Ok(result),
                     Outcome::NotYet(why) => Err(Problem {
@@ -82,20 +93,15 @@ impl Client {
             "transport" => transport(s, args),
             "job" => {
                 let id = args["job"].as_u64().ok_or_else(invalid)?;
-                let job = self.jobs.get(&id).ok_or_else(|| {
-                    Problem::new("Choose an outstanding job from this connection.")
-                })?;
-                let answer = job.state.clone();
-                if answer["finished"] == true {
-                    self.jobs.remove(&id);
-                } else if args["cancel"] == true && self.desk.cancel(s, id) {
-                    let state = self.desk.job(s, id)?;
-                    if state["finished"] == true {
-                        self.jobs.remove(&id);
-                    }
-                    return Ok(state);
+                if let Some(job) = self.jobs.get(&id)
+                    && args["cancel"] != true
+                {
+                    return Ok(job.state.clone());
                 }
-                Ok(answer)
+                if args["cancel"] == true {
+                    self.desk.cancel(s, id);
+                }
+                self.desk.job(s, id)
             }
             _ => Err(invalid()),
         }
