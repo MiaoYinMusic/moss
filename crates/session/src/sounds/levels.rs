@@ -43,6 +43,7 @@ pub struct RegionLevels {
 #[derive(Debug, Default)]
 pub struct LevelResult {
     pub regions: BTreeMap<ClipId, RegionLevels>,
+    pub gain_db: BTreeMap<ClipId, f64>,
     pub limited: Vec<ClipId>,
     pub skipped: Vec<ClipId>,
 }
@@ -302,6 +303,7 @@ fn apply(
             // Keep its balance whenever the group has a reference.
             if !result.regions[&c.id].peak_dbfs.is_finite() || !highest[&group(c)].is_finite() {
                 result.skipped.push(c.id);
+                result.gain_db.insert(c.id, c.gain_db);
                 continue;
             }
             let db = target.level - highest[&group(c)];
@@ -309,6 +311,9 @@ fn apply(
                 result.limited.push(c.id);
             }
             e.set_clip_gain(&[c.id], db)?;
+            result
+                .gain_db
+                .insert(c.id, db.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB));
         }
         Ok(())
     })?;
@@ -364,6 +369,13 @@ impl Meter {
         }
     }
 
+    /// Start another interval without a new transient in the K-weighting filters.
+    pub fn finish_interval(&mut self) -> RegionLevels {
+        let last = std::mem::take(self);
+        self.filters = last.filters;
+        last.finish()
+    }
+
     pub fn finish(self) -> RegionLevels {
         let mean = |threshold| {
             let mut n = 0usize;
@@ -404,6 +416,19 @@ mod tests {
             }
         }
         meter.finish()
+    }
+
+    #[test]
+    fn a_constant_level_has_only_one_filter_transient() {
+        let mut meter = Meter::default();
+        for interval in 0..2 {
+            for _ in 0..4 * STEP {
+                meter.add(0.5, 0.5);
+            }
+            let row = meter.finish_interval();
+            assert_eq!(row.rms, 0.5);
+            assert_eq!(row.loudness_lufs.is_finite(), interval == 0);
+        }
     }
 
     #[test]

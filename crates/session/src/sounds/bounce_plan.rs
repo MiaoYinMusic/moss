@@ -174,10 +174,16 @@ impl Snapshot {
 
     pub fn needs(&self, sounds: &Sounds, piece: &Piece, options: RenderOptions) -> Vec<Need> {
         let (start, end) = piece.range;
+        let isolated = Mix::default();
+        let mix = if piece.tracks.is_empty() {
+            &self.mix
+        } else {
+            &isolated
+        };
         let inputs = self.inputs(sounds, piece, options);
         let needs = inputs.iter().flat_map(|input| {
             let mut planner = Planner::for_bounce();
-            planner.plan(&self.project, input, &self.mix, None, false);
+            planner.plan(&self.project, input, mix, None, false);
             planner.needs(start)
         });
         let mut needs = Need::together(needs);
@@ -193,11 +199,17 @@ impl Snapshot {
         notes: &mut Vec<String>,
         multiple: bool,
     ) -> (Plan, Vec<Part>, Ticks) {
+        let isolated = Mix::default();
+        let mix = if piece.tracks.is_empty() {
+            &self.mix
+        } else {
+            &isolated
+        };
         let inputs = self.inputs(sounds, piece, options);
         let planned: Vec<_> = (inputs.iter())
             .map(|input| {
                 let mut planner = Planner::for_bounce();
-                let plan = planner.plan(&self.project, input, &self.mix, None, false);
+                let plan = planner.plan(&self.project, input, mix, None, false);
                 (plan, planner)
             })
             .collect();
@@ -206,7 +218,7 @@ impl Snapshot {
             .zip(planned.iter().map(|(_, planner)| planner));
         let file = multiple.then(|| piece.output_name());
         let mut missing = BTreeSet::new();
-        notes.extend(remarks(&self.project, &self.mix, all, file, &mut missing));
+        notes.extend(remarks(&self.project, mix, all, file, &mut missing));
         let keys = inputs.iter().find(|input| input.role == Role::Key);
         let is_key =
             |key| keys.is_some_and(|input| input.tracks.iter().any(|&id| key_of(id) == key));

@@ -209,6 +209,11 @@ impl Desk {
         };
         let mut work = None;
         let mut request_pitch = None;
+        // Check the draft, including indirect changes such as quantizing.
+        let protected = session
+            .check_note_edit()
+            .err()
+            .map(|why| (why, session.project().clone()));
         let result = session.edit_with_analysis(|editor, hits, pitches, frames| {
             editor.set_agent(Some(by.agent.clone()));
             let done = editor.group_within(moss_session::MAX_CHANGE, &request.label, |editor| {
@@ -253,6 +258,16 @@ impl Desk {
                             return Err(EditError::Impossible("an action has failed"));
                         }
                     }
+                }
+                if let Some((why, before)) = &protected
+                    && let Some(clip) = before.clips().find(|c| {
+                        c.kind == moss_model::TrackKind::Instrument
+                            && before.notes(c.source) != editor.project().notes(c.source)
+                    })
+                {
+                    let id = names.of(crate::names::Thing::Region(clip.id));
+                    problem = Some(Problem::new(format!("{id} — {why}")));
+                    return Err(EditError::Impossible(why));
                 }
                 Ok(())
             });

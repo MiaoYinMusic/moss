@@ -328,7 +328,7 @@ fn finish(d: &mut Desk, s: &mut Rig, n: u64) -> Value {
         s.tick();
         let job = d.job(s, n).unwrap();
         if job["finished"] == true {
-            assert!(d.job(s, n).is_err());
+            assert_eq!(d.job(s, n).unwrap(), job);
             return job;
         }
         std::thread::sleep(std::time::Duration::from_millis(2));
@@ -1276,7 +1276,6 @@ fn measuring_one_region_returns_its_levels_without_an_edit() {
     let (mut d, mut rig) = prepare();
     let before = rig.editor().document().clone();
     for bad in [
-        json!({"do":"measure","region":"r1"}),
         json!({"do":"measure","region":"r3","from":"2"}),
         json!({"do":"measure","region":"r3","track":"Clicks"}),
     ] {

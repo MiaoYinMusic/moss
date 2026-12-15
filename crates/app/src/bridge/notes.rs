@@ -183,13 +183,11 @@ impl Notes {
         roll: &Entity<PianoRoll>,
         cx: &mut App,
     ) -> Result<(), String> {
-        if session.transport().recording
-            && !matches!(
-                event,
-                RollEvent::Close | RollEvent::PreviewOn { .. } | RollEvent::PreviewOff { .. }
-            )
-        {
-            return Err("Stop recording before editing notes or moving the playhead.".into());
+        if !matches!(
+            event,
+            RollEvent::Close | RollEvent::PreviewOn { .. } | RollEvent::PreviewOff { .. }
+        ) {
+            session.check_note_edit()?;
         }
         match *event {
             RollEvent::GoTo(tick) => {

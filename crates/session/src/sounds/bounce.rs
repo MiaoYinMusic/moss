@@ -2,7 +2,8 @@
 //! session accepts the whole job, so cancellation cannot publish late work.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use moss_engine::{Plan, Rendered, render_offline};
@@ -33,6 +34,31 @@ pub(super) struct Bouncing {
     result: BounceResult,
     // Dropping a completed or cancelled job removes its reminder.
     reminder: Option<TemporaryFile>,
+    folder: Option<Arc<PrivateFolder>>,
+}
+
+// The writer may outlive cancellation. Only the last owner, after all
+// temporary files are gone, tries to remove the new directory.
+struct PrivateFolder(PathBuf);
+impl Drop for PrivateFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+impl crate::Session {
+    /// Only for a newly created directory dedicated to this job.
+    pub fn remove_empty_render_folder(&mut self, id: JobId, folder: PathBuf) {
+        if let Some(job) = self.sounds.bouncing.iter_mut().find(|b| b.id == id)
+            && job
+                .request
+                .pieces
+                .iter()
+                .all(|p| p.path.as_deref().and_then(Path::parent) == Some(&folder))
+        {
+            job.folder = Some(Arc::new(PrivateFolder(folder)));
+        }
+    }
 }
 
 enum Step {
@@ -48,6 +74,7 @@ pub(super) struct Written {
     pub recording: Option<NewRecording>,
     pub peak: f32,
     hits: Vec<u64>,
+    _folder: Option<Arc<PrivateFolder>>,
 }
 
 const REMINDER: &str = "MOSSBOUNCE1\n";
@@ -111,11 +138,12 @@ impl Bouncing {
         let snapshot = Snapshot::new(
             core,
             sounds,
-            request.pieces.first().is_some_and(|p| p.tracks.is_empty()),
+            request.pieces.iter().any(|p| p.tracks.is_empty()),
         );
         Self {
             id,
             reminder: reminder(core, &request),
+            folder: None,
             request,
             snapshot,
             since: Instant::now(),
@@ -308,6 +336,7 @@ impl Bouncing {
                 if !options.include_tail {
                     samples.truncate(2 * rendered.tail_start);
                 }
+                let folder = self.folder.clone();
                 Step::Writing(Task::start(move |signals| {
                     let peak = normalize(&mut samples, options.normalize);
                     if !signals.report(0.0) {
@@ -340,6 +369,7 @@ impl Bouncing {
                         Vec::new()
                     };
                     Ok(Written {
+                        _folder: folder,
                         hits,
                         file,
                         recording,
@@ -393,6 +423,27 @@ impl Bouncing {
                 .ok_or_else(|| SessionError::say("Load the region again."))?;
             let before = &self.snapshot.project;
             let now = core.editor.project();
+            if let Some(clip) = before.clip(id) {
+                let track = clip.track;
+                let automation = |p: &moss_model::Project| {
+                    p.automated(track)
+                        .into_iter()
+                        .filter(|of| {
+                            matches!(
+                                of,
+                                moss_model::Automated::Knob(..)
+                                    | moss_model::Automated::Parameter(..)
+                            )
+                        })
+                        .map(|of| (of, p.heard_curve(of).cloned()))
+                        .collect::<Vec<_>>()
+                };
+                if !self.snapshot.same_slots(now, track) || automation(before) != automation(now) {
+                    return Err(SessionError::say(
+                        "The effects changed. Convert the region again.",
+                    ));
+                }
+            }
             if before.tempo() != now.tempo()
                 || before.clip(id) != now.clip(id)
                 || now
@@ -580,6 +631,7 @@ mod tests {
             let file = TemporaryFile::beside(&folder.join("test")).unwrap();
             job.written.push(Written {
                 hits: vec![],
+                _folder: None,
                 file,
                 recording: None,
                 peak: 0.5,
