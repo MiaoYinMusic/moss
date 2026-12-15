@@ -1,0 +1,344 @@
+//! Looping a region at its edge, and pasting regions one after the other.
+
+use moss_model::{Clip, Loop};
+
+use super::*;
+
+/// The first row.
+const TRACK: TrackId = TrackId::from_raw(1);
+
+/// A region of one bar at the second bar, with nothing else on its track.
+fn beat(r: &mut Rig, length: Ticks) -> ClipId {
+    let others = r.project(|p| p.clips_on(TRACK).map(|c| c.id).collect::<Vec<_>>());
+    let beat = r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.delete_clips(&others)?;
+            e.add_midi_clip(TRACK, BAR, length, "Beat")
+        })
+        .unwrap()
+    });
+    r.cx.run_until_parked();
+    beat
+}
+
+/// Just left of a time on the first track, at a part of its height.
+fn edge(r: &mut Rig, tick: Ticks, part: f32) -> Point<Pixels> {
+    let height = r.timeline(|t| t.viewport.track_height());
+    r.at(tick, 0) + point(px(-3.), px(height * part - 40.))
+}
+
+fn hover(r: &mut Rig, at: Point<Pixels>) -> (Option<gpui::CursorStyle>, Option<ClipId>) {
+    r.cx.simulate_mouse_move(at, None, Modifiers::default());
+    let handle = handle(r);
+    (r.timeline(|t| t.cursor), handle)
+}
+
+fn handle(r: &mut Rig) -> Option<ClipId> {
+    (r.timeline.clone()).update(r.cx, |t, cx| t.loop_handle(cx))
+}
+
+fn starts(r: &mut Rig) -> Vec<Ticks> {
+    let mut starts: Vec<_> = r.project(|p| p.clips_on(TRACK).map(|c| c.start).collect());
+    starts.sort_unstable();
+    starts
+}
+
+fn looped(r: &mut Rig, id: ClipId) -> (Loop, Ticks) {
+    r.project(|p| p.clip(id).map(|c| (c.looped, c.repeats_until)).unwrap())
+}
+
+#[gpui::test]
+fn the_upper_half_of_the_right_edge_loops_and_the_lower_half_trims(cx: &mut TestAppContext) {
+    use gpui::CursorStyle::{OpenHand, PointingHand, ResizeLeftRight};
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    for (part, cursor, handle) in [
+        (0.1, PointingHand, Some(id)),
+        (0.45, PointingHand, Some(id)),
+        (0.55, ResizeLeftRight, None),
+        (0.9, ResizeLeftRight, None),
+    ] {
+        let at = edge(&mut r, 2 * BAR, part);
+        assert_eq!(hover(&mut r, at), (Some(cursor), handle), "{part}");
+    }
+    let middle = edge(&mut r, BAR * 3 / 2, 0.45);
+    assert_eq!(hover(&mut r, middle), (Some(OpenHand), None));
+
+    let (from, to) = (edge(&mut r, 2 * BAR, 0.45), edge(&mut r, 5 * BAR, 0.45));
+    r.drag(from, to);
+    assert_eq!(looped(&mut r, id), (Loop::Until(5 * BAR), 5 * BAR));
+    assert_eq!(starts(&mut r), [BAR], "one region that repeats");
+    // The whole edge of the last repeat changes how often it repeats.
+    for part in [0.1, 0.45, 0.9] {
+        let at = edge(&mut r, 5 * BAR, part);
+        assert_eq!(hover(&mut r, at), (Some(PointingHand), Some(id)), "{part}");
+    }
+    let (from, to) = (edge(&mut r, 5 * BAR, 0.45), edge(&mut r, BAR * 3 / 2, 0.45));
+    r.drag(from, to);
+    assert_eq!(looped(&mut r, id), (Loop::Off, 2 * BAR));
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    assert_eq!(looped(&mut r, id), (Loop::Off, 2 * BAR));
+    assert!(
+        r.project(|p| p.clip(id).is_some()),
+        "one step for each drag"
+    );
+}
+
+#[gpui::test]
+fn a_loop_stops_at_the_next_region(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_midi_clip(TRACK, 4 * BAR, BAR, "Fill"));
+    });
+    r.cx.run_until_parked();
+    let (from, to) = (edge(&mut r, 2 * BAR, 0.3), edge(&mut r, 6 * BAR, 0.3));
+    r.drag(from, to);
+    assert_eq!(looped(&mut r, id), (Loop::Until(4 * BAR), 4 * BAR));
+    // There is no room behind a region that another one covers in part.
+    r.press("cmd-z", false);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.add_midi_clip(TRACK, 3 * BAR / 2, BAR / 4, "Fill"));
+    });
+    r.cx.run_until_parked();
+    let (from, to) = (edge(&mut r, 2 * BAR, 0.3), edge(&mut r, 3 * BAR, 0.3));
+    r.drag(from, to);
+    assert_eq!(looped(&mut r, id), (Loop::Off, 2 * BAR));
+}
+
+#[gpui::test]
+fn a_loop_snaps_to_whole_passes_that_are_not_on_the_grid(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let length = BAR - 100 * T;
+    let id = beat(&mut r, length);
+    let (from, to) = (
+        edge(&mut r, BAR + length, 0.3),
+        edge(&mut r, BAR + 3 * length, 0.3),
+    );
+    r.drag(from, to);
+    let end = BAR + 3 * length;
+    assert_eq!(looped(&mut r, id), (Loop::Until(end), end));
+    // Only the last pass has the handle.
+    let first = edge(&mut r, BAR + length, 0.1);
+    assert_eq!(hover(&mut r, first).1, None);
+    // Away from them, it snaps to the grid.
+    let (from, to) = (edge(&mut r, end, 0.3), edge(&mut r, 5 * BAR / 2, 0.3));
+    r.drag(from, to);
+    let until = looped(&mut r, id).1;
+    assert_eq!(until % (BAR / 4), 0, "{until}");
+}
+
+#[gpui::test]
+fn the_selected_regions_loop_together(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    let other = r.document.update(r.cx, |w, cx| {
+        let other = w.edit(cx, |e| {
+            let track = e.add_track(TrackKind::Instrument, "Shaker", Some(TRACK))?;
+            e.add_midi_clip(track, BAR, 3 * BAR / 2, "Shaker")
+        });
+        w.select(Some(TRACK), vec![id, other.unwrap()], cx);
+        other.unwrap()
+    });
+    r.cx.run_until_parked();
+    let (from, to) = (edge(&mut r, 2 * BAR, 0.3), edge(&mut r, 4 * BAR, 0.3));
+    r.drag(from, to);
+    assert_eq!(looped(&mut r, id), (Loop::Until(4 * BAR), 4 * BAR));
+    assert_eq!(looped(&mut r, other), (Loop::Until(4 * BAR), 4 * BAR));
+    r.press("cmd-z", false);
+    let after = [id, other].map(|id| looped(&mut r, id).0);
+    assert_eq!(after, [Loop::Off; 2], "one step for both");
+
+    // One that loops to another time keeps doing so.
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.loop_clips(&[other], Loop::Until(6 * BAR)));
+    });
+    r.cx.run_until_parked();
+    let (from, to) = (edge(&mut r, 2 * BAR, 0.3), edge(&mut r, 4 * BAR, 0.3));
+    r.drag(from, to);
+    assert_eq!(looped(&mut r, id), (Loop::Until(4 * BAR), 4 * BAR));
+    assert_eq!(looped(&mut r, other), (Loop::Until(6 * BAR), 6 * BAR));
+}
+
+#[gpui::test]
+fn pasting_again_continues_after_what_was_pasted(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    let at = edge(&mut r, BAR * 3 / 2, 0.5);
+    r.click(at);
+    assert_eq!(r.selected(), [id]);
+    r.press("cmd-c", false);
+    let strip = r.in_seek_strip(3 * BAR);
+    r.click(strip);
+    for _ in 0..3 {
+        r.press("cmd-v", false);
+    }
+    assert_eq!(starts(&mut r), [BAR, 3 * BAR, 4 * BAR, 5 * BAR]);
+    assert_eq!(r.playhead(), (6 * BAR) as f64, "it waits for the next one");
+    // The playhead goes back and forward with them.
+    r.press("cmd-z", false);
+    assert_eq!(r.playhead(), (5 * BAR) as f64);
+    r.press("cmd-z", false);
+    assert_eq!(r.playhead(), (4 * BAR) as f64);
+    r.press("cmd-shift-z", false);
+    assert_eq!(r.playhead(), (5 * BAR) as f64);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [BAR, 3 * BAR, 4 * BAR, 5 * BAR]);
+    // Not if the user has moved it.
+    let strip = r.in_seek_strip(2 * BAR);
+    r.click(strip);
+    r.press("cmd-z", false);
+    assert_eq!(r.playhead(), (2 * BAR) as f64);
+    r.press("cmd-shift-z", false);
+    // The playhead still says where, also inside of what was pasted.
+    let strip = r.in_seek_strip(8 * BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r).last(), Some(&(8 * BAR)));
+}
+
+#[gpui::test]
+fn pasting_during_playback_overlaps_nothing_and_playback_goes_on(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    beat(&mut r, BAR);
+    let at = edge(&mut r, BAR * 3 / 2, 0.5);
+    r.click(at);
+    r.press("cmd-c", false);
+    if r.is_cycling() {
+        r.press("c", false);
+    }
+    let strip = r.in_seek_strip(3 * BAR);
+    r.click(strip);
+    r.press("space", false);
+    r.advance(100);
+    assert!(r.is_playing());
+    r.press("cmd-v", false);
+    r.advance(100);
+    let before = r.playhead();
+    r.press("cmd-v", false);
+    r.press("cmd-v", false);
+    assert_eq!(r.playhead(), before);
+    let found = starts(&mut r);
+    assert!(found[1] >= 3 * BAR, "{found:?}");
+    let first = found[1];
+    assert_eq!(found[1..], [first, first + BAR, first + 2 * BAR]);
+    // Somebody else moves the second one a little. The next one follows it.
+    let second = r.project(|p| {
+        let mut clips = p.clips_on(TRACK);
+        clips.find(|c| c.start == first + BAR).unwrap().id
+    });
+    r.document.update(r.cx, |w, cx| {
+        let target = ClipTarget {
+            clip: second,
+            track: TRACK,
+            start: first + 4 * BAR,
+        };
+        w.edit(cx, |e| e.move_clips(&[target]));
+    });
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r)[2], first + BAR, "the gap that is there now");
+}
+
+#[gpui::test]
+fn a_loop_without_an_end_is_pasted_in_a_row_too(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    beat(&mut r, BAR);
+    let at = edge(&mut r, BAR * 3 / 2, 0.5);
+    r.click(at);
+    r.press("ctrl-l", false);
+    r.press("cmd-c", false);
+    let strip = r.in_seek_strip(3 * BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [BAR, 3 * BAR, 4 * BAR]);
+    let overlaps = r.project(|p| {
+        let mut clips: Vec<&Clip> = p.clips_on(TRACK).collect();
+        clips.sort_by_key(|c| c.start);
+        clips.windows(2).any(|c| c[0].repeats_until > c[1].start)
+    });
+    assert!(!overlaps);
+}
+
+#[gpui::test]
+fn the_loop_handle_leaves_with_the_region(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    let at = edge(&mut r, 2 * BAR, 0.3);
+    assert_eq!(hover(&mut r, at).1, Some(id));
+    r.press("cmd-right", false);
+    r.cx.run_until_parked();
+    assert_eq!(handle(&mut r), None, "zoomed away from the pointer");
+    let at = edge(&mut r, 2 * BAR, 0.3);
+    assert_eq!(hover(&mut r, at).1, Some(id));
+    // Escape ends a drag, with the pointer elsewhere.
+    let to = edge(&mut r, 3 * BAR, 0.3);
+    r.drag_moves(at, to, Modifiers::default());
+    r.press("escape", false);
+    assert_eq!(looped(&mut r, id).0, Loop::Off);
+    assert_eq!(handle(&mut r), None, "dragged away");
+    assert_eq!(hover(&mut r, at).1, Some(id));
+    r.document
+        .update(r.cx, |w, cx| w.edit(cx, |e| e.delete_clips(&[id])));
+    assert_eq!(handle(&mut r), None);
+}
+
+#[gpui::test]
+fn the_first_copy_is_not_pasted_onto_the_original(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    let at = edge(&mut r, BAR * 3 / 2, 0.5);
+    r.click(at);
+    r.press("cmd-c", false);
+    for start in [BAR, BAR * 3 / 2] {
+        let strip = r.in_seek_strip(start);
+        r.click(strip);
+        assert_eq!(r.playhead(), start as f64);
+        r.press("cmd-v", false);
+        assert_eq!(starts(&mut r), [BAR, 2 * BAR]);
+        r.press("cmd-z", false);
+    }
+    // Nor when a copy before it ends where it begins.
+    let strip = r.in_seek_strip(0);
+    r.click(strip);
+    r.press("cmd-v", false);
+    let strip = r.in_seek_strip(0);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [0, BAR, 2 * BAR]);
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    // What was cut leaves room for itself, until the cut is undone.
+    r.click(at);
+    assert_eq!(r.selected(), [id]);
+    r.press("cmd-x", false);
+    r.press("cmd-z", false);
+    assert_eq!(starts(&mut r), [BAR]);
+    let strip = r.in_seek_strip(BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [BAR, 2 * BAR]);
+    r.press("cmd-z", false);
+    r.click(at);
+    r.press("cmd-x", false);
+    let strip = r.in_seek_strip(BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [BAR]);
+    // On another track, the playhead alone decides.
+    r.click(at);
+    r.press("cmd-c", false);
+    let track = r.document.update(r.cx, |w, cx| {
+        let add =
+            |e: &mut moss_model::Editor| e.add_track(TrackKind::Instrument, "Shaker", Some(TRACK));
+        let track = w.edit(cx, add).unwrap();
+        w.select(Some(track), vec![], cx);
+        track
+    });
+    let strip = r.in_seek_strip(BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    let pasted = r.selected()[0];
+    assert_eq!(r.clip(pasted), (track, BAR));
+}
